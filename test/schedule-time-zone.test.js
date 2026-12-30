@@ -150,7 +150,7 @@ test("intervals, one-offs, queued runs and paused schedules keep their own timin
   assert.equal(isRunNow(updateBot(manual.id, { name: "Updated" })), true);
   assert.equal(next(manual), initial);
   const queued = botsView().bots[0];
-  assert.match(previewTimes(queued.schedule, queued, now).runs[0].text, /Run now queued/);
+  assert.match(previewTimes(queued.schedule, queued, now).runs[0].text, /Background run queued/);
   await tick(initial);
   assert.equal(next(manual), local(2027, 0, 4, 8));
   await tick(Date.UTC(2027, 0, 4, 13));

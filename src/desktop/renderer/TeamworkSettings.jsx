@@ -41,7 +41,7 @@ function Pair({ pair, decide, saving, paused }) {
   </ExpandableRow>;
 }
 
-export function TeamworkSettings({ api, learningMode }) {
+export function TeamworkSettings({ api, learningMode, privateWork }) {
   const request = useLoader(api.learning.teamwork);
   const { data, reload, setData } = request;
   const [limit, setLimit] = useState(5);
@@ -59,6 +59,7 @@ export function TeamworkSettings({ api, learningMode }) {
       <SettingRow label="Background conversations" description={learningMode === 'off'
         ? 'Paused while Learn from my work is off.'
         : paused ? 'Conversations and saved roles are paused. You can still invite bots with @.'
+        : !privateWork ? 'Idle conversations are paused. Both bots must allow private work and scheduled tasks must be on.'
         : 'Up to two conversations a day. Each reserves two model requests from your daily learning limit.'}>
         <Select value={data.scope} aria-label="Background conversations" disabled={saving}
           onChange={event => run(event.target.value)}>

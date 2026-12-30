@@ -91,6 +91,43 @@ function afterRestart() {
   }));
 }
 
+test("the editor remembers only its own latest skip beyond the previews, even after review", async () => {
+  const bot = profile("Warehouse");
+  const job = task("Weekly count", bot);
+  const lastSkipped = { kind: "make_directory", reason: "rule" };
+  const skipped = { approval: { mode: "auto", refused: 1 }, review: { skipped: 1, lastSkipped } };
+  record(job, 0, { approval: { mode: "ask", refused: 2 } });
+  const { started } = record(job, 1, skipped);
+  const id = [bot.id, job.id, runStem(started)].join("/");
+  for (let i = 2; i < 14; i++) record(job, i, { outcome: "Finished" });
+  await setReviewed(id, true);
+  const { items, lastSkips } = await reviewList();
+  assert.deepEqual(lastSkips, { [job.id]: { id, skipped: 1, lastSkipped } });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].started, time(0));
+  const item = (await scheduleViewAsync()).jobs.find(entry => entry.id === job.id);
+  assert.ok(item.runStarts.includes(started));
+  assert.ok(!item.recentRuns.some(entry => entry.started === started));
+  const { markup } = await import("./fixtures/renderer-components.js");
+  const { createElement } = await import("react");
+  const { ReportDirectory, LastSkippedStep } = await import("../src/desktop/renderer/RunReport.jsx");
+  const render = (owner, task) => markup(() => createElement(ReportDirectory.Provider, { value: { lastSkips } },
+    createElement(LastSkippedStep, { owner, task })));
+  const shown = render(bot, item);
+  assert.ok(shown.includes(started));
+  assert.match(shown, /Warehouse skipped “Create a folder”\. A shared Ask rule/);
+  assert.equal(render({ id: "main", name: "Gizmo" }, item), "");
+  assert.equal(render(bot, { ...item, runStarts: [time(13)] }), "");
+  assert.equal(render(bot, { id: bot.id, recentRuns: [{ taskId: job.id, started, ...skipped }] }), "");
+  // A newer report with only a count cannot inherit the previous decision.
+  record(job, 14, { approval: { mode: "ask", refused: 3 } });
+  const legacy = (await reviewList()).lastSkips[job.id];
+  assert.deepEqual(legacy, { id: [bot.id, job.id, runStem(time(14))].join("/"), skipped: 3 });
+  const older = render(bot, scheduleView().jobs.find(entry => entry.id === job.id));
+  assert.match(older, /Warehouse skipped 3 steps/);
+  assert.doesNotMatch(older, /folder|rule|approval in this mode/);
+});
+
 test("concurrent acknowledgements survive restart, and Undo reopens just one run without changing its report", async () => {
   const inbox = profile("Inbox");
   const one = task("Invoices", inbox), two = task("Meetings", inbox);

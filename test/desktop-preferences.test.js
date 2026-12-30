@@ -13,7 +13,7 @@ import { temporaryFolder } from "./helpers/fixture-home.js";
 
 const fixture = temporaryFolder("orion-preferences-");
 const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null, botGroups: [], pinnedBots: [],
-  automaticFollowUps: true, mutedFollowUps: [], automaticActions: true, mutedActions: [] };
+  automaticChoiceMade: false, automaticFollowUps: false, mutedFollowUps: [], automaticActions: false, mutedActions: [] };
 let serial = 0;
 // A data folder of its own: files names what is in it before the first start.
 function dataFolder(files = {}) {
@@ -46,10 +46,13 @@ test("an upgraded install keeps its usage figures on", async () => {
   assert.equal((await createPreferences(withSessions).ensure()).showUsage, true, "saved conversations");
 });
 
-test("follow-ups work without setup, can be muted separately, and respect deletion and transfer", async () => {
+test("follow-ups wait for a choice, can be muted separately, and respect deletion and transfer", async () => {
   const data = dataFolder({ config: "MODEL=fixture\n" });
   const preferences = createPreferences(data);
-  assert.equal((await preferences.ensure()).automaticFollowUps, true);
+  assert.equal((await preferences.ensure()).automaticFollowUps, false);
+  await assert.rejects(preferences.set({ automaticChoiceMade: true }), /Unknown/);
+  assert.equal(preferences.read().automaticChoiceMade, false);
+  assert.deepEqual(portablePreferences(JSON.stringify({ automaticChoiceMade: true })), {});
   await preferences.set({ automaticFollowUps: false, mutedFollowUps: ["main", "abeccbad"] });
   for (const mutedFollowUps of ["main", ["main", "main"], ["bad"], [undefined]]) {
     await assert.rejects(preferences.set({ automaticFollowUps: true, mutedFollowUps }));
@@ -57,16 +60,20 @@ test("follow-ups work without setup, can be muted separately, and respect deleti
   await assert.rejects(preferences.set({ automaticFollowUps: 0 }));
   const saved = createPreferences(data).read();
   assert.equal(saved.automaticFollowUps, false);
+  assert.equal(saved.automaticChoiceMade, true);
   assert.deepEqual(saved.mutedFollowUps, ["main", "abeccbad"]);
   assert.deepEqual(portablePreferences(JSON.stringify({ mutedFollowUps: ["main", "main", {}], automaticFollowUps: "bad" })), { mutedFollowUps: ["main"] });
   await preferences.forgetBot("abeccbad");
   assert.deepEqual(preferences.read().mutedFollowUps, ["main"]);
 });
 
-test("automatic work defaults on and can be muted without losing messages", async () => {
+test("automatic work requires a separate choice and can be muted without losing messages", async () => {
   const data = dataFolder({ config: "MODEL=fixture\n" });
   const preferences = createPreferences(data);
-  assert.equal((await preferences.ensure()).automaticActions, true);
+  assert.equal((await preferences.ensure()).automaticActions, false);
+  await preferences.set({ automaticFollowUps: true });
+  assert.equal(preferences.read().automaticActions, false);
+  await preferences.set({ automaticActions: true });
   await preferences.set({ mutedActions: ["main", "abeccbad"] });
   await assert.rejects(preferences.set({ automaticActions: false, mutedActions: ["main", "main"] }));
   await assert.rejects(preferences.set({ automaticActions: "yes" }));
@@ -84,12 +91,12 @@ test("resuming a bot leaves its local permission revision out of the window and 
   const data = dataFolder();
   const preferences = createPreferences(data);
   await preferences.ensure();
-  await preferences.set({ mutedActions: ["abeccbad"] });
+  await preferences.set({ automaticFollowUps: true, automaticActions: true, mutedActions: ["abeccbad"] });
   const saved = await preferences.set({ mutedActions: [] });
   const raw = () => JSON.parse(readFileSync(data.path, "utf8"));
   const { automaticResumes } = raw();
   assert.ok(automaticResumes.abeccbad);
-  assert.deepEqual(saved, defaults);
+  assert.deepEqual(saved, { ...defaults, automaticChoiceMade: true, automaticFollowUps: true, automaticActions: true });
   assert.equal(portablePreferences(readFileSync(data.path, "utf8")).automaticResumes, undefined);
   await preferences.set({ theme: "dark", automaticActions: true, mutedActions: [] });
   assert.deepEqual(raw().automaticResumes, automaticResumes);

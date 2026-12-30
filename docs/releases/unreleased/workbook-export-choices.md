@@ -1,0 +1,1 @@
+Files now lets you review suggested spreadsheet edits or request a values-only copy. Before you draft an export, Gizmo explains that the new workbook drops formulas and charts and won’t recalculate. Save a copy keeps the original workbook intact.

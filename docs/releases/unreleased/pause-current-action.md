@@ -1,0 +1,1 @@
+Choose **Pause after current action** beside the running reply, even without a checklist. Actions already underway can finish. Choose **Resume task** to continue. **Pause queue** only keeps later requests from starting.

@@ -13,6 +13,7 @@ import { IS_MAC } from './app-shortcuts.js';
 import { browserShortcut } from '../shortcuts.js';
 import { PanelHead } from './PanelHead.jsx';
 import { BotAvatar } from './BotAvatar.jsx';
+import { FOLDER_SETTINGS } from './bots-view.js';
 import { plural } from './text-format.js';
 
 const BrowserBot = createContext(null);
@@ -721,7 +722,7 @@ function ProfileOptions({ chatId, onClose, onError }) {
       : 'Bots using this profile share sign-ins and browsing history. Each bot keeps its own tabs.'}</p>}
     <p>Bots can read pages you sign into. Password fields and cookies stay out of model requests.</p>
     <div className="wrap-row">
-      <Button variant="outline" small icon="sliders" onClick={() => onManage(botId, 'computer')}>Computer settings</Button>
+      <Button variant="outline" small icon="sliders" onClick={() => onManage(botId, 'computer')}>{FOLDER_SETTINGS}</Button>
       <ConfirmButton disabled={clearing || ownBrowser == null} confirmLabel={ownBrowser ? 'Sign out and clear this bot’s history?' : 'Sign out and clear shared history?'}
         onConfirm={clear}>{clearing ? 'Clearing…' : 'Clear browsing data'}</ConfirmButton>
     </div>

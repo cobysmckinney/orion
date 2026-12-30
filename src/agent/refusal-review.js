@@ -4,7 +4,7 @@
 import { lstatSync } from "node:fs";
 import { basename, dirname, join, normalize } from "node:path";
 import { resolveAbsPath } from "../paths.js";
-import { withdrawn } from "../message-input.js";
+import { TASK_PAUSE_TEXT, withdrawn } from "../message-input.js";
 import { isPlanRequest } from "./plan-controls.js";
 
 const editVerbs = new Set([
@@ -295,7 +295,7 @@ function repeatLast(value, names) {
 }
 
 export function reconsideration(evidence, text) {
-  if (!evidence.denials.size || isPlanRequest(text)) return null;
+  if (!evidence.denials.size || isPlanRequest(text) || text.split("\n\n").includes(TASK_PAUSE_TEXT)) return null;
   const { value: masked, names } = fileReferences(text, evidence.actions);
   const value = masked.trim().toLowerCase().replaceAll("’", "'").replace(/[ \t]+/g, " ");
   if (evidence.heldEditTargets.size) {

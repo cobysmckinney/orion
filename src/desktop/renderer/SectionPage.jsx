@@ -27,10 +27,10 @@ function placeContent({ page, review, chatId, list, owner, refresh, requests, ha
     case 'memory': return <MemoryPage key={owner.id} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} focus={requests.memoryFocus} onError={onError} onOpenSession={handlers.openSession} />;
     case 'bots': return <BotsPage key={requests.botFocus?.nonce} bots={directory} tasks={timetable} focus={requests.botFocus}
       refresh={refresh} onLibraryChanged={onLibraryChanged} onCompose={handlers.composeForBot}
-      onEdit={handlers.manageBot} onCancel={onBack} onError={onError} onChat={handlers.openBot} onOpenSession={handlers.openSession} />;
+      onEdit={handlers.manageBot} onSpecialist={handlers.chatActions.specialistDraft} onCancel={onBack} onError={onError} onChat={handlers.openBot} onOpenSession={handlers.openSession} />;
     case 'skills': return <SkillsPage key={owner.id} owner={owner} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} focus={requests.botFocus?.skillName} onError={onError} onCompose={handlers.composeForBot} />;
     case 'review': return <ReviewPage review={review} handlers={handlers} />;
-    case 'bot-history': return <HistoryPage key={chatId + owner.id} chatId={chatId} owner={owner} list={list} previous={previous} rememberSearch={rememberSearch}
+    case 'bot-history': return <HistoryPage key={chatId + owner.id} chatId={chatId} owner={owner} list={list} previous={previous} rememberSearch={rememberSearch} initialFilter={requests.historyFilter}
       profiles={directory.profiles} handlers={handlers} onManage={requests.showBots} onMemory={requests.showMemory} refresh={refresh} />;
     case 'action-history': return <ChangesPage key={chatId} chatId={chatId} refresh={refresh} />;
     case 'usage': return <main className="page" aria-label="Usage"><UsageSettings refresh={refresh} /></main>;
@@ -83,7 +83,8 @@ export function SectionPage(props) {
   const target = props.page === 'bot-history' ? selected && (selected.botId ?? orion.id) : props.requests.botFocus?.target;
   const owner = props.directory.profiles.find(profile => profile.id === target);
   const library = ['skills', 'memory'].includes(props.page);
-  const title = dialog && focus ? 'Create a bot' : focus?.section === 'appearance' ? 'Bot appearance'
+  const title = focus?.section === 'duplicate' ? 'Use as a template'
+    : dialog && focus ? 'Create a bot' : focus?.section === 'appearance' ? 'Bot appearance'
     : library && owner ? `${owner.qualifiedName ?? owner.name} · ${placeTitle(props.page)}` : placeTitle(props.page);
   // Keep one return trip to a result's management page, never the rows
   // themselves or any expiring references issued by the main process.

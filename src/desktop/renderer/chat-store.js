@@ -8,11 +8,13 @@ import { appendTail, LIVE_TAIL_CHARS } from '../step-progress.js';
 import { isTransientEvent } from '../chats/replay-buffer.js';
 import { chatEnd, CHAT_ENDINGS } from '../chat-outcome.js';
 import { earlierNotice, recentMessages, rowChars, transcriptWindow } from './transcript-window.js';
+import { ID_PATTERNS } from '../ipc/contract.js';
 import { isBotId } from '../../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
 import { sourceDetails, taskSources } from '../../task-sources.js';
 import { BRAND } from './brand.js';
 import { activityEntry } from './activity-view.js';
+import { MAX_ARTIFACTS, MAX_INPUT_FILES, MAX_OUTPUT_FILES, MAX_TURN_FILES, mergeFileViews } from '../../file-lists.js';
 import { ARTIFACT_ID, artifactOf } from './artifact-view.js';
 import { FOLLOW_UP } from '../../ui-roles.js';
 import { isFailure } from '../../outcomes.js';
@@ -52,6 +54,7 @@ export function createChat(id) {
     // The documents this conversation created or showed, oldest first:
     // { id, kind, title, name, bytes, version, updatedAt }.
     artifacts: [],
+    outputs: [], inputs: [],
     // Counts the conversations this chat has held (/new, /resume). Artifact
     // ids restart at a1 in each, so an id means something only with this.
     conversation: 0,
@@ -196,6 +199,7 @@ function addMessage(chat, event, now) {
     entry.attachmentNames = source.attachmentNames.filter(name => typeof name === 'string');
     if (entry.attachmentNames.length && typeof source.prompt === 'string') entry.prompt = source.prompt;
   }
+  if (source.files && source.receipt) entry.files = turnFilesView(source.files);
   if (entry.role === FOLLOW_UP && typeof source.artifactId === 'string' && ARTIFACT_ID.test(source.artifactId)) {
     entry.artifactId = source.artifactId;
   }
@@ -236,10 +240,13 @@ function addArtifact(chat, event, now, replay) {
   const artifact = artifactOf(event.artifact);
   if (!artifact) return chat;
   const listed = chat.artifacts.some((item) => item.id === artifact.id);
-  let next = { ...chat, artifacts: listed ? chat.artifacts.map((item) => (item.id === artifact.id ? artifact : item)) : [...chat.artifacts, artifact] };
+  let next = { ...chat, artifacts: listed ? chat.artifacts.map((item) => (item.id === artifact.id ? artifact : item)) : [...chat.artifacts, artifact].slice(-MAX_ARTIFACTS) };
   const entryId = `artifact-${artifact.id}-v${artifact.version}`;
   if (event.card !== false && chat.currentTurn && entryIndex(chat.entries, entryId) === -1) {
-    next = appendEntry(next, { id: entryId, role: 'ARTIFACT', text: '', at: now, turnId: chat.currentTurn, artifact });
+    // A later reply can show a file an earlier one wrote. The card says
+    // what this reply did, while the conversation still counts the output.
+    const card = event.previewOnly === true ? { ...artifact, shown: true } : artifact;
+    next = appendEntry(next, { id: entryId, role: 'ARTIFACT', text: '', at: now, turnId: chat.currentTurn, artifact: card });
   }
   if (event.show === true && !replay) next = { ...next, artifactRequest: { id: artifact.id, nonce: event.seq ?? now } };
   return next;
@@ -285,6 +292,15 @@ function startStep(chat, event, now) {
   return appendEntry(chat, step);
 }
 
+function attachHelper(chat, { id, requestId, helperId }) {
+  if (!chat.currentTurn || !Number.isSafeInteger(id) || !Number.isSafeInteger(requestId) || requestId < 1 ||
+      typeof helperId !== 'string' || !ID_PATTERNS.REPLY_ID.test(helperId)) return chat;
+  const index = entryIndex(chat.entries, `step-${id}`);
+  const step = chat.entries[index];
+  if (step?.role !== 'STEP' || step.status !== 'running' || step.turnId !== chat.currentTurn || step.parent || step.speaker || step.helper) return chat;
+  return replaceEntry(chat, index, { ...step, helper: { requestId, helperId } });
+}
+
 // Output of a running step so far: a bounded plain-text tail, shown while it
 // runs. Ignored for unknown or finished steps.
 function progressStep(chat, event) {
@@ -299,17 +315,20 @@ function progressStep(chat, event) {
 // The final result replaces the live output.
 function finishStep(chat, event, now) {
   const id = `step-${event.id}`;
-  const done = { live: undefined, status: event.ok ? 'done' : 'failed', summary: String(event.summary ?? ''), detail: String(event.detail ?? ''),
+  const done = { live: undefined, status: event.stopped ? 'stopped' : event.ok ? 'done' : 'failed', summary: String(event.summary ?? ''), detail: String(event.detail ?? ''),
     duration_ms: Number.isFinite(event.duration_ms) ? event.duration_ms : undefined };
   if (event.ok && event.source) done.source = sourceDetails(event.source);
   const index = entryIndex(chat.entries, id);
+  if (chat.entries[index]?.helper) done.helper = undefined;
   if (index !== -1) return releaseHeld(replaceEntry(chat, index, { ...chat.entries[index], ...done }));
   return appendEntry(chat, { id, role: 'STEP', label: String(event.label ?? 'Tool'), at: now, turnId: chat.currentTurn, ...done });
 }
 
 function startTurn(chat, event, now, replay) {
   const id = `turn-${event.seq ?? chat.seq}`;
-  return { ...chat, currentTurn: id, turns: withTurn(chat, id, { id, startedAt: now, replayed: Boolean(replay) }) };
+  const turn = { id, startedAt: now, replayed: Boolean(replay) };
+  if (typeof event.pauseId === 'string' && ID_PATTERNS.REPLY_ID.test(event.pauseId)) turn.pauseId = event.pauseId;
+  return { ...chat, currentTurn: id, turns: withTurn(chat, id, turn) };
 }
 
 function changeReceipt(chat, receipt) {
@@ -328,7 +347,8 @@ function finishTurn(chat, event, now) {
   // A notice can split one turn into several visible groups. Attach
   // sources once, to the completed answer, even when a read was earlier.
   const sources = taskSources(chat.entries.filter(entry => entry.turnId === id && entry.source).map(entry => entry.source));
-  next.turns = withTurn(chat, id, { ...chat.turns[id], finishedAt: now, outcome: event.outcome ? String(event.outcome) : 'Finished',
+  const { pauseId, pausing, ...completed } = chat.turns[id];
+  next.turns = withTurn(chat, id, { ...completed, finishedAt: now, outcome: event.outcome ? String(event.outcome) : 'Finished',
     ...(event.receipt && { receipt: event.receipt }),
     ...(sources.length && { sources }),
     ...(event.hasActions === true && { hasActions: true }) });
@@ -345,13 +365,21 @@ function finishTurn(chat, event, now) {
 function releaseFollowUp(chat, nonce, replay) {
   if (!chat.followUp || chat.followUp.next) return chat;
   const next = { ...chat, followUp: null };
-  return replay ? next : offerInput(next, { kind: 'update', text: chat.followUp.text, nonce, ifEmpty: true });
+  return replay ? next : offerInput(next, { kind: 'update', text: chat.followUp.text, ...(chat.followUp.quote && { quote: chat.followUp.quote }), nonce, ifEmpty: true });
 }
 
 // 'queued': waiting for Gizmo to read it. 'applied': it was read and follows
 // as the user's own message. 'cancelled': the task stopped first.
 function applyFollowUp(chat, event, now, replay) {
-  if (event.status === 'queued') return { ...chat, followUp: { text: String(event.text ?? ''), ...(event.next === true ? { next: true } : {}) } };
+  if (event.status === 'queued') {
+    const turn = chat.turns[chat.currentTurn];
+    const next = { ...chat, followUp: { text: String(event.text ?? ''), ...(event.quote && { quote: event.quote }), ...(event.next === true && { next: true }) } };
+    if (turn?.pauseId && event.pausing === true) {
+      next.turns = withTurn(chat, turn.id, { ...turn, pausing: true });
+      if (!next.followUp.text) next.followUp = null;
+    }
+    return next;
+  }
   if (event.status === 'applied') return chat.followUp ? { ...chat, followUp: null } : chat;
   if (event.status === 'cancelled') return releaseFollowUp(chat, event.seq ?? now, replay);
   return chat;
@@ -363,11 +391,16 @@ const SIDE_ANSWER_LIMIT = 100_000;
 // Events for a question other than the one shown are ignored.
 function applySide(chat, event) {
   if (!Number.isSafeInteger(event.id)) return chat;
-  if (event.phase === 'start') return { ...chat, side: { id: event.id, question: String(event.question ?? ''), text: '', status: 'answering', error: '' } };
+  if (event.phase === 'open' && event.turns?.length) {
+    const { question, answer } = event.turns.at(-1);
+    return { ...chat, side: { id: event.id, question, text: answer, status: 'done', error: '', previous: event.turns.slice(0, -1) } };
+  }
+  if (event.phase === 'start') return { ...chat, side: { id: event.id, question: String(event.question ?? ''), text: '', status: 'answering', error: '',
+    ...(event.previous && { previous: event.previous }) } };
   const side = chat.side;
   if (!side || side.id !== event.id || side.status !== 'answering') return chat;
   if (event.phase === 'delta') return { ...chat, side: { ...side, text: (side.text + String(event.text ?? '')).slice(0, SIDE_ANSWER_LIMIT) } };
-  if (event.phase === 'done') return { ...chat, side: { ...side, status: 'done' } };
+  if (event.phase === 'done') return { ...chat, side: { ...side, status: 'done', ...(event.canKeep && { canKeep: true }) } };
   if (event.phase === 'error') return { ...chat, side: { ...side, status: 'error', error: String(event.text ?? '') } };
   return chat;
 }
@@ -376,12 +409,17 @@ function applySide(chat, event) {
 // bounded display data. The ids name them for "Show in folder"; the paths
 // stay in the main process.
 const FILE_KINDS = new Set(['created', 'changed', 'moved', 'copied', 'saved']);
-export function turnFilesView(event) {
-  const files = (Array.isArray(event?.files) ? event.files : []).slice(0, 20)
+function fileViews(event, limit) {
+  return (Array.isArray(event?.files) ? event.files : []).slice(0, limit)
     .filter(file => file && Number.isSafeInteger(file.id) && file.id > 0 && typeof file.name === 'string' && file.name)
-    .map(file => ({ id: file.id, name: file.name.slice(0, 255), folder: typeof file.folder === 'string' ? file.folder.slice(0, 1024) : '',
-      kind: FILE_KINDS.has(file.kind) ? file.kind : 'changed' }));
-  return { files, more: Number.isSafeInteger(event?.more) && event.more > 0 ? event.more : 0 };
+    .map(file => {
+      const artifact = artifactOf(file.artifact);
+      return { id: file.id, name: file.name.slice(0, 255), folder: typeof file.folder === 'string' ? file.folder.slice(0, 1024) : '',
+        kind: FILE_KINDS.has(file.kind) ? file.kind : 'changed', ...(artifact?.fileId === file.id && { artifact }) };
+    });
+}
+export function turnFilesView(event) {
+  return { files: fileViews(event, MAX_TURN_FILES), more: Number.isSafeInteger(event?.more) && event.more > 0 ? event.more : 0 };
 }
 
 function setTurnFiles(chat, event) {
@@ -389,7 +427,8 @@ function setTurnFiles(chat, event) {
   if (!id) return chat;
   const view = turnFilesView(event);
   if (!view.files.length) return chat;
-  return { ...chat, turns: withTurn(chat, id, { ...chat.turns[id], files: view }) };
+  const outputs = mergeFileViews(chat.outputs, view.files);
+  return { ...chat, outputs, turns: withTurn(chat, id, { ...chat.turns[id], files: view }) };
 }
 
 function setTurnUsage(chat, text) {
@@ -404,6 +443,7 @@ function setTurnUsage(chat, text) {
 function resetChat(chat) {
   return { ...createChat(chat.id), seq: chat.seq, hydrated: chat.hydrated, queue: chat.queue,
     failedSends: chat.failedSends, attachmentRequests: chat.attachmentRequests,
+    ...(chat.restoreInput?.quote && { restoreInput: chat.restoreInput }),
     groups: chat.groups === BUILDING ? BUILDING : [],
     commands: chat.commands, meta: chat.meta, model: chat.model, phase: chat.phase, phaseSince: chat.phaseSince,
     focusRequest: chat.focusRequest, followRequest: chat.followRequest + 1, conversation: chat.conversation + 1 };
@@ -447,6 +487,7 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
     case 'history': return addHistory(chat, event, now);
     case 'append': return appendText(chat, event.id, String(event.text ?? ''));
     case 'step-start': return startStep(chat, event, now);
+    case 'step-helper': return attachHelper(chat, event);
     case 'step-progress': return progressStep(chat, event);
     case 'step-finish': return finishStep(chat, event, now);
     case 'plan': return { ...chat, plan: Array.isArray(event.plan) ? event.plan : [], planControl: event.control ?? null };
@@ -454,6 +495,12 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
       ? { objective: event.continuation.objective, outcome: String(event.continuation.outcome ?? ''), ...(event.continuation.manual === true && { manual: true }) } : null };
     case 'usage': return { ...setTurnUsage(chat, event.text), sessionUsage: String(event.sessionText ?? '') };
     case 'turn-files': return setTurnFiles(chat, event);
+    case 'conversation-files': return { ...chat, outputs: fileViews(event, MAX_OUTPUT_FILES) };
+    case 'incoming-files': {
+      if (!Array.isArray(event.files)) return chat;
+      const names = event.files.slice(-MAX_INPUT_FILES).filter(name => typeof name === 'string' && name).map(name => name.slice(0, 255));
+      return { ...chat, inputs: [...chat.inputs, ...names].slice(-MAX_INPUT_FILES) };
+    }
     case 'activity': return addActivity(chat, activityEntry(`activity-${chat.id}-${event.seq ?? now}`, event, now));
     case 'reasoning-visible': return { ...chat, reasoning: Boolean(event.visible) };
     case 'prompt': return { ...chat, prompt: event, questionDraft: matchingAnswer(chat, event) };
@@ -696,6 +743,7 @@ function keepUnsent(chat, payload, id) {
 // A live event has a sequence unique in this chat, including when the
 // snapshot is still loading and there is no store revision for it yet.
 function keepReturned(chat, draft, id = `restore-${chat.id}-${draft.nonce}`) {
+  if (draft.quote) return keepUnsent(chat, { conversation: chat.conversation, ...draft }, id);
   return keepUnsent(chat, {
     kind: draft.kind ?? 'submit', text: draft.text, attachments: draft.attachments, conversation: chat.conversation,
   }, id);
@@ -705,7 +753,7 @@ function keepReturned(chat, draft, id = `restore-${chat.id}-${draft.nonce}`) {
 // precedence, and a displaced follow-up always remains recoverable.
 function offerInput(chat, draft) {
   const pending = chat.restoreInput;
-  if (pending?.text && pending.kind === 'update') return { ...keepReturned(chat, pending), restoreInput: draft };
+  if (pending?.text && (pending.kind === 'update' || pending.quote)) return { ...keepReturned(chat, pending), restoreInput: draft };
   if ((pending?.text || pending?.review) && draft.kind === 'update') return keepReturned(chat, draft);
   return { ...chat, restoreInput: withStagedFiles(pending, draft) };
 }
@@ -741,7 +789,13 @@ export function unsentInput(store, chatId, text, nonce, attachments = [], { mode
 // removal or close. A late failure must never recreate a closed chat.
 export function failedSend(store, chatId, payload) {
   if (!store.chats[chatId] || (!payload.text && !payload.attachments?.length)) return store;
-  return updateChat(store, chatId, chat => keepUnsent(chat, payload, store.draftRevision + 1));
+  return updateChat(store, chatId, chat => {
+    // Let the user correct a stale quote in place. If they already started
+    // another draft, the composer keeps this complete message in Unsent.
+    const nonce = store.draftRevision + 1;
+    if (payload.quote && !chat.restoreInput) return offerInput(chat, { ...payload, nonce, ifEmpty: true });
+    return keepUnsent(chat, payload, nonce);
+  });
 }
 
 // Retry and Discard can outlive the composer. Keep their pending state in
@@ -1065,5 +1119,7 @@ export function awaitingUserNotice(list, selectedChatId, bots = null) {
 // A chat can be marked Done once it has a conversation and is not working
 // (Done is "settle" in code and stored data).
 export function canSettle(summary) {
-  return Boolean(summary?.sessionId) && summary.settled !== true && !['working', 'awaiting_approval'].includes(summary.status);
+  return Boolean(summary?.sessionId) && !summary.botId && !summary.settled && !summary.kept && !summary.pending &&
+    !summary.hasDraft && !summary.workspaceMismatch && !summary.browserWait && !summary.browserPaused &&
+    !['working', 'awaiting_approval'].includes(summary.status);
 }

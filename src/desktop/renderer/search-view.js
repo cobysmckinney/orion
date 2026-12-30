@@ -29,7 +29,7 @@ export function historyKey(row) {
   // Keep a saved preview with its session even when its chat closes.
   const source = row.type === 'chat' ? row.sessionId ?? row.chatId : row.reportId ?? row.jobId ?? row.chatId ?? row.sessionId;
   return JSON.stringify([row.owner, row.type, source,
-    row.artifactId ?? row.fileId ?? row.attachmentId ?? row.name, row.inChat && row.at]);
+    row.artifactId ?? row.fileId ?? row.outputId ?? row.attachmentId ?? row.name, row.inChat && row.at]);
 }
 
 // /new can reuse both the chat id and 'a1'. An unopened chat instead

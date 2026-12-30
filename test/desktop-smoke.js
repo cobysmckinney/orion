@@ -1,8 +1,12 @@
 // Run with npm run test:desktop. Uses the actual desktop entrypoint, isolated
 // configuration and a local fake provider; never touches the user's credentials.
+// --replies exercises completed answers, quoted follow-ups and comparison tables.
 // --setup starts without configuration and goes through first-run setup.
 // --review exercises startup notices, the cross-bot list, run receipts, Undo and schedule preview.
+// --background-approval also starts a paused fixture task through its real button.
 // --artifacts runs just the focused Files panel checks after setup.
+// --open-work covers saving separate reply suggestions and managing one bot’s checklist.
+// --idle-choice checks consent, per-bot previews, mutes and watched folder scopes.
 // --continuity covers reply details, saved preferences, workflows, plans and queues.
 // --events checks event setup, background detection and a linked alert before the first message.
 // --actions checks a private checklist. Add --mission for an isolated specialist run.
@@ -12,9 +16,9 @@
 // test. --os-focus also checks typing into a page and, only on an isolated
 // GitHub-hosted runner, the native clipboard. --window-in-front puts a
 // window of its own in front of the app's, to check that the run passes so.
-import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, webContents } from 'electron';
+import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, shell, webContents } from 'electron';
 import os from 'node:os';
-import { checkContinuity, continuityResponse } from './helpers/continuity-smoke.js';
+import { checkContinuity, continuityResponse, holdDropReplies } from './helpers/continuity-smoke.js';
 import { createCopyCheck } from './helpers/smoke-clipboard.js';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
@@ -119,6 +123,13 @@ let smokeOtherTab = 't1';
 let smokePauseTab = 't1';
 // The file the "Write the summary file" reply creates: an absolute path.
 let summaryPath = '';
+let heldExplanation, finishComparison;
+const COMPARISON = [
+  '| Model | Price |', '| --- | ---: |', '| [Birch](https://one.example/birch) | 2 |', '| Alder | 10 |',
+  '| [Cedar](https://two.example/cedar) | 2 |', '| Drift | |', '',
+  '| Detail | Value |', '| --- | --- |', '| @Price-watch-bot | -12.50 |', '| A \\| B | **=1+1** |', '',
+  '| Shown |', '| --- |', '| Included | Omitted |',
+].join('\n');
 function browserScript(messages, response, site) {
   const users = messages.filter(message => message.role === 'user').map(message => JSON.stringify(message.content ?? ''));
   const results = new Map(messages.filter(message => message.role === 'tool').map(message => [message.tool_call_id, String(message.content ?? '')]));
@@ -210,8 +221,24 @@ const ARTIFACT_CALLS = [
   ['call_art_pdf', { type: 'pdf', title: 'Supplier report', page: { size: 'A4' }, html: '<!doctype html><html><body><h1>Supplier report</h1><p>Two suppliers.</p><div style="page-break-before:always"><h1>Appendix</h1></div></body></html>' }],
 ];
 function artifactScript(messages, response) {
+  const fixture = dirname(workbookPath);
   const users = messages.filter(message => message.role === 'user').map(message => JSON.stringify(message.content ?? ''));
   const results = new Map(messages.filter(message => message.role === 'tool').map(message => [message.tool_call_id, String(message.content ?? '')]));
+  if (users.some(text => text.includes('Check the quarterly input'))) {
+    if (!results.has('call_existing')) return toolCall(response, 'call_existing', 'show_artifact', { path: join(fixture, 'Quarterly source.html') });
+    return say(response, 'Checked the input.');
+  }
+  if (users.some(text => text.includes('Create the quarterly files'))) {
+    if (!results.has('call_memo')) return toolCall(response, 'call_memo', 'write_document',
+      { path: join(fixture, 'Quarterly memo.docx'), markdown: '# Quarterly memo' });
+    if (!results.has('call_budget')) return toolCall(response, 'call_budget', 'write_document',
+      { path: join(fixture, 'Quarterly budget.xlsx'), sheets: [{ name: 'Costs', rows: [['Supplier', 'Total'], ['Northwind', 1200]] }] });
+    if (!results.has('call_csv')) return toolCall(response, 'call_csv', 'edit_file',
+      { path: join(fixture, 'Quarterly costs.csv'), old_str: '', new_str: 'Supplier,Total\nNorthwind,1200\n' });
+    if (!results.has('call_check_csv')) return toolCall(response, 'call_check_csv', 'read_file',
+      { path: join(fixture, 'Quarterly costs.csv') });
+    return say(response, 'Quarterly files ready.');
+  }
   if (users.some(text => text.includes('Ask before making it'))) {
     if (!results.has('call_art_ask')) return toolCall(response, 'call_art_ask', 'create_artifact', { type: 'html', title: 'Approval check', html: '<p>content-not-shown-in-approval</p>' });
     return say(response, 'Approved and made.');
@@ -236,7 +263,7 @@ function artifactScript(messages, response) {
 }
 
 let plannerSuggestions = 0, startupSuggestions = 0;
-function fakeProvider(request, response, body, models) {
+function fakeProvider(request, response, body, models, fixture) {
   if (request.url.startsWith('/site/login') || request.url.startsWith('/site/account')) {
     const signIn = new URL(request.url, 'http://smoke').searchParams.get('user');
     const user = request.url.startsWith('/site/login') ? signIn : /smoke_user=(\w+)/.exec(request.headers.cookie ?? '')?.[1];
@@ -274,6 +301,23 @@ function fakeProvider(request, response, body, models) {
     const { url } = JSON.parse(feedback.content);
     return say(response, url ? `[Issue filed](${url})` : 'No issue filed.');
   }
+  if (lastText.includes('Compare four display models')) {
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const event = (delta, reason) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: reason }] }) + '\n\n';
+    response.write(event({ content: COMPARISON + '\n\n' }));
+    finishComparison = () => response.end(event({}, 'stop') + 'data: [DONE]\n\n');
+    return;
+  }
+  if (lastText.includes('Check the preserved comparison')) {
+    const unchanged = messages.some(item => item.role === 'assistant' && item.content?.trim() === COMPARISON);
+    return say(response, unchanged ? 'The comparison still has its source order.' : 'The answer changed.');
+  }
+  if (lastText.includes('Show a quoted instruction example')) return say(response, '## **Example**\n\n/stop @Inbox report.pdf');
+  if (!lastText.includes('untrusted quoted text') && lastText.includes('Hold the explanation request open')) { heldExplanation = response; return; }
+  if (lastText.includes('untrusted quoted text') && lastText.includes('/stop @Inbox report.pdf')) {
+    const question = messages.at(-2);
+    return say(response, question?.role === 'user' && question.content.endsWith('\nWhy is this example here?') && !question.content.includes('/stop') ? 'Explanation with the selected passage.' : 'Missing separate question.');
+  }
   if (lastText.includes('Suggest searching across bots')) {
     return toolCall(response, 'call_feedback', 'submit_gizmo_issue', {
       kind: 'feature', action: 'Search', subject: 'chat history', option: 'across bots', benefit: 'Find information faster',
@@ -308,6 +352,18 @@ function fakeProvider(request, response, body, models) {
     return say(response, JSON.stringify({ specific: planner, specialty: planner ? 'Meeting coordination' : '' }));
   }
   if (continuityResponse(messages, lastText, response, { say, toolCall })) return;
+  if (lastText.includes('File the warehouse count and prepare the dispatch folder') ||
+      lastText.includes('Prepare the dispatch folder for review.') ||
+      messages.some(message => ['call_count_note', 'call_dispatch_folder'].includes(message.tool_call_id))) {
+    const received = id => messages.some(message => message.tool_call_id === id);
+    if (lastText.includes('File the warehouse count') && !received('call_count_note')) {
+      return toolCall(response, 'call_count_note', 'edit_file', { path: 'Count.txt', old_str: '', new_str: 'Four cartons' });
+    }
+    if (!received('call_dispatch_folder')) {
+      return toolCall(response, 'call_dispatch_folder', 'make_directory', { path: join(fixture, 'warehouse', 'Dispatch') });
+    }
+    return say(response, 'The dispatch check is finished.');
+  }
   if (lastText.includes('Did the monitor drop below $300 yet?') || messages.some(message => message.tool_call_id === 'call_price')) {
     const priceTask = /- ([0-9a-f]{8}) Morning price check/.exec(messages.map(message => message.content).join('\n'))?.[1];
     if (!priceTask) return say(response, 'The task was missing from the bot’s instructions.');
@@ -334,7 +390,7 @@ function fakeProvider(request, response, body, models) {
   if (lastText.includes('Check in with @All')) {
     const speaker = /GIZMO BOT BOARD\nYou are @([\w-]+)\./.exec(lastText)?.[1];
     if (speaker) return say(response, speaker + ' checked in.');
-    const everyone = ['Gizmo', 'Morning-inbox-summary', 'Supplier-portal-bot', 'Price-watch-bot', 'Calendar'];
+    const everyone = ['Gizmo', 'Inbox-specialist', 'Supplier-portal-bot', 'Price-watch-bot', 'Calendar'];
     return say(response, everyone.every(name => body.includes(name + ' checked in.'))
       ? 'Everyone checked in.' : 'Missing a check-in.');
   }
@@ -370,6 +426,9 @@ function fakeProvider(request, response, body, models) {
       return say(response, text.includes('price is $4') ? '@Price-watch-bot when was it updated?' : 'Missing the price.');
     }
     return say(response, text.includes('The quote was updated today.') ? 'The quote is current.' : 'Missing an update.');
+  }
+  if (lastText.includes('Check the two Friday arrangements')) {
+    return say(response, 'For Friday:\n- Confirm the venue\n- Confirm catering');
   }
   // The provider form's connection check asks for one list_files call.
   if (lastText.includes('Check the Gizmo tool connection') && !messages.some(message => message.role === 'tool')) {
@@ -439,12 +498,13 @@ function fakeProvider(request, response, body, models) {
 
 // Exercise selection through the real bridge and request builder without
 // signing in, sending a token anywhere or changing the test user's mail.
-async function withOutlookMailbox(check) {
+async function withOutlookMailbox(check, reads = 4) {
   const { sharedGraphConnection } = await import('../src/graph/connection.js');
   const { cloudNamed } = await import('../src/graph/clouds.js');
   const { session } = sharedGraphConnection();
   const { status, accessToken } = session;
-  const account = { username: 'work@example.org', tenant: 'test', cloud: 'Global', signed_in_at: new Date().toISOString() };
+  const account = { username: 'work@example.org', tenant: 'test', cloud: 'Global', signed_in_at: new Date().toISOString(),
+    permissions: ['Mail.Read', 'Calendars.Read', 'User.Read'] };
   const fetch = globalThis.fetch;
   const requests = [];
   try {
@@ -460,8 +520,8 @@ async function withOutlookMailbox(check) {
         receivedDateTime: new Date().toISOString(), from: { emailAddress: { address: 'vendor@example.org' } },
         parentFolderId: 'inbox', webLink: 'https://outlook.office.com/mail/inbox/id/one' }] });
     };
-    await check();
-    assert.deepEqual(requests, ['GET', 'GET', 'GET', 'GET']);
+    await check(requests);
+    assert.deepEqual(requests, Array(reads).fill('GET'));
   } finally {
     session.status = status;
     session.accessToken = accessToken;
@@ -476,7 +536,7 @@ async function withGmailMailbox(check, expected = ['messages', 'messages/other',
   const { appService } = await import('../src/apps/index.js');
   const { GOOGLE_APP } = await import('../src/apps/google.js');
   const { AppProblem } = await import('../src/apps/request.js');
-  const { gmailAccount, gmailHeaders } = appService;
+  const { gmailAccount, gmailHeaders, directory } = appService;
   const account = { address: 'team@example.org', ref: 'fixture-google' };
   const rows = ['other', 'quote'].map(id => ({
     id, threadId: 'thread-' + id, labelIds: ['INBOX'], internalDate: String(Date.now() - 60000),
@@ -501,6 +561,7 @@ async function withGmailMailbox(check, expected = ['messages', 'messages/other',
     return rows.find(row => path === 'messages/' + row.id);
   }
   try {
+    appService.directory = () => ({ apps: [{ id: 'google', connection: { account: account.address, scheduled: true, granted: ['gmail'] } }] });
     appService.gmailAccount = expected => {
       if (expected) assert.deepEqual(expected, account);
       return account;
@@ -510,10 +571,10 @@ async function withGmailMailbox(check, expected = ['messages', 'messages/other',
       options.check();
       return GOOGLE_APP.gmailHeaders(request, selection);
     };
-    await check();
+    await check(requests);
     assert.deepEqual(requests, expected);
   } finally {
-    Object.assign(appService, { gmailAccount, gmailHeaders });
+    Object.assign(appService, { gmailAccount, gmailHeaders, directory });
   }
 }
 
@@ -537,7 +598,7 @@ for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_EN
 const server = createServer((request, response) => {
   let body = '';
   request.on('data', chunk => { body += chunk; });
-  request.on('end', () => fakeProvider(request, response, body, listedModels));
+  request.on('end', () => fakeProvider(request, response, body, listedModels, fixture));
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 mkdirSync(join(fixture, '.edith'));
@@ -563,7 +624,7 @@ writeFileSync(join(fixture, '.edith/learning/suggestions.json'), JSON.stringify(
 writeFileSync(join(fixture, '.edith/schedule.json'), JSON.stringify({ jobs: [{
   id: 'f1f1f1f1', name: 'Morning inbox summary', schedule: '0 8 * * 1-5', prompt: 'Summarize unread email.', workspace: fixture,
   allow_computer: false, enabled: true, created_at: '2026-09-20T10:00:00.000Z',
-  next_run_at: process.argv.includes('--review') ? '2026-12-18T16:00:00.000Z' : '2099-01-01T08:00:00.000Z',
+  next_run_at: process.argv.includes('--review') ? '2026-12-18T16:00:00.000Z' : new Date(2099, 0, 1, 8).toISOString(),
   last_run_at: null, last_status: null, runs: 0 }, {
   id: 'b0b0b0b0', kind: 'bot', name: 'Supplier portal bot', schedule: null, prompt: 'Check the supplier portal for new orders.', workspace: fixture,
   allow_computer: true, enabled: true, created_at: '2026-09-20T10:00:00.000Z', next_run_at: null,
@@ -571,11 +632,15 @@ writeFileSync(join(fixture, '.edith/schedule.json'), JSON.stringify({ jobs: [{
   id: 'b1b1b1b1', kind: 'bot', name: 'Price watch bot', specialty: 'Supplier quotes', schedule: null, prompt: 'Report the widget price.', workspace: fixture,
   allow_computer: false, enabled: true, created_at: '2026-09-20T10:00:00.000Z', next_run_at: null,
   last_run_at: '2026-09-21T09:00:00.000Z', last_status: 'Finished', runs: 1 },
-  ...process.argv.includes('--events') || process.argv.includes('--actions') ? [{
+  ...process.argv.includes('--events') || process.argv.includes('--actions') || process.argv.includes('--idle-choice') ? [{
     id: 'b2b2b2b2', kind: 'bot', name: 'Launch planner', schedule: null, prompt: 'Prepare board slides for tomorrow.', workspace: fixture,
     allow_computer: false, enabled: true, created_at: new Date(Date.now() - 600_000).toISOString(), next_run_at: null,
     last_run_at: null, last_status: null, runs: 0 }] : []] }));
-if (process.argv.includes('--mission')) {
+if (process.argv.includes('--events') || process.argv.includes('--actions')) {
+  const { createPreferences } = await import('../src/desktop/preferences.js');
+  await createPreferences().set({ automaticFollowUps: true, automaticActions: true });
+}
+if (process.argv.includes('--mission') || process.argv.includes('--idle-choice')) {
   const { changeBotComputer } = await import('../src/bots.js');
   await changeBotComputer('b2b2b2b2', { ownFolder: true, ownBrowser: false }, () => {});
 }
@@ -599,6 +664,7 @@ let lastWait = '';
 const timeout = setTimeout(() => { console.error(`Desktop smoke test timed out${lastWait ? ` waiting for: ${lastWait}` : ''}`); app.exit(1); }, 180000);
 let result = 1;
 try {
+  if (process.argv.includes('--continuity')) holdDropReplies(ipcMain);
   await import('../src/desktop/main.js');
   await app.whenReady();
   for (let i = 0; !BrowserWindow.getAllWindows().length && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 25));
@@ -675,17 +741,196 @@ try {
     }
     throw new Error(`Timed out: ${code}`);
   }
-  // The creator opens on the name and face. A draft can be resumed,
+  async function checkMorningBriefing() {
+    const starters = "window.orion.bots.view().then(view => view.bots.filter(bot => bot.starter === 'morning-briefing'))";
+    const open = async () => {
+      await clickBot('#new-bot');
+      await clickBot('.starter-choice button:last-child');
+    };
+    await open();
+    await until("!!document.querySelector('.creation-dialog time[datetime]')");
+    assert.equal(await js("document.querySelector('.creation-dialog input[type=time]').value"), '07:45');
+    await clickBot('.creation-dialog .editor-actions .text-button');
+    await until("!document.querySelector('.creation-dialog')");
+    assert.deepEqual(await js(starters), []);
+    await open();
+    await fill('.creation-dialog input[type=time]', '06:37');
+    await fill('.creation-dialog select', 'google');
+    await fill('.creation-dialog textarea', 'Prioritize the morning team review.');
+    await until("document.querySelector('.creation-dialog time')?.textContent.includes(':37')");
+    await shot('morning-briefing-preview');
+    await js("(() => { const form = document.querySelector('.creation-dialog form'); form.requestSubmit(); form.requestSubmit(); })()");
+    await until("!!document.querySelector('.briefing-setup .primary-button:disabled')");
+    const saved = await js(starters);
+    assert.equal(saved.length, 1);
+    const [bot] = saved;
+    assert.equal(bot.mission, 'Prioritize the morning team review.');
+    assert.equal(bot.enabled, false);
+    assert.ok(bot.briefingSkill);
+    const tasks = `window.orion.schedule().then(view => view.jobs.filter(task => task.botId === '${bot.id}'))`;
+    const [task] = await js(tasks);
+    assert.deepEqual([task.schedule, task.enabled, task.nextRunAt, task.briefSource], ['37 6 * * 1-5', false, null, 'google']);
+    assert.ok(await js(`window.orion.skills('${bot.id}').then(skills => skills.some(skill => skill.name === 'morning-briefing' && !skill.builtIn))`));
+    await clickBot('.briefing-setup .outline-button');
+    await until("document.querySelector('.briefing-setup')?.textContent.includes('Connect Google Workspace')");
+    assert.ok(await js("document.querySelector('.briefing-setup .primary-button').disabled"));
+    await shot('morning-briefing-paused');
+    await clickBot('#place-back');
+    await open();
+    await until("document.querySelector('.briefing-setup')?.textContent.includes(':37')");
+    assert.deepEqual((await js(tasks)).map(entry => entry.id), [task.id]);
+    await clickBot('#place-back');
+    await botOptions(bot.id, 'Delete');
+    await clickBot('.delete-bot [type=submit]');
+    await until(`!document.querySelector('.delete-bot, [data-bot-id="${bot.id}"]')`);
+  }
+
+  async function checkQuietTemplate(id) {
+    const view = "window.orion.bots.view().then(view => view.bots)";
+    const original = `${view}.then(bots => bots.find(bot => bot.id === '${id}'))`;
+    const before = await js(original);
+    await botOptions(id, 'Use as a template');
+    await until("!!document.querySelector('.creation-dialog[aria-label=\"Use as a template\"] .template-note')");
+    assert.equal(await js("document.querySelector('.creation-dialog textarea').value"), before.mission);
+    assert.match(await js("document.querySelector('.template-note').textContent"), /Ask.*follow-ups and actions start off.*permissions stay with the original/);
+    await fill('.creation-dialog .bot-fields input', 'Template specialist');
+    await fill('.creation-dialog textarea', 'Summarize new reports for me.');
+    await shot('quiet-bot-template');
+    await clickBot('.creation-dialog [type=submit]');
+    await until("document.getElementById('chat-title')?.textContent === 'Template specialist'");
+    const copy = `${view}.then(bots => bots.find(bot => bot.name === 'Template specialist'))`;
+    const created = await js(copy);
+    assert.deepEqual([created.mission, created.schedule, created.approvalMode, created.enabled, created.quiet],
+      ['Summarize new reports for me.', null, 'ask', false, true]);
+    assert.notEqual(created.workspace, before.workspace);
+    assert.ok(!created.notebook && created.computer.ownBrowser && created.computer.ownFolder);
+    assert.ok(await js(`window.orion.schedule().then(view => !view.jobs.some(task => task.botId === '${created.id}'))`));
+    await clickBot('#bot-panel-toggle');
+    await until("!!document.querySelector('#bot-follow-ups:not(:checked)') && !!document.querySelector('#bot-automatic-actions:disabled:not(:checked)')");
+    if (!process.argv.includes('--review')) {
+      // All bots are quiet here, so the copy waits for that choice as well.
+      assert.ok(await js("document.getElementById('bot-follow-ups').disabled"));
+      const chooseIdle = async mode => {
+        await clickBot('.bot-follow-ups .bot-panel-more');
+        await clickBot('#idle-' + mode);
+        await until(`window.orion.preferences().then(view => view.automaticFollowUps === ${mode === 'private'})`);
+        await until(`document.querySelector('[data-automatic-bot="${created.id}"]')?.textContent.includes('Follow-ups are off') === ${mode === 'private'}`);
+        await clickBot('#place-back');
+        await clickBot('#bot-panel-toggle');
+      };
+      await chooseIdle('private');
+      await clickBot('#bot-follow-ups:enabled');
+      await until("!!document.querySelector('#bot-follow-ups:checked') && !!document.querySelector('#bot-automatic-actions:enabled:not(:checked)')");
+      assert.equal((await js(copy)).approvalMode, 'ask');
+      await shot('template-allow-actions');
+      await clickBot('#bot-automatic-actions');
+      await until("!!document.querySelector('#bot-automatic-actions:checked')");
+      assert.equal((await js(copy)).approvalMode, 'auto');
+      await chooseIdle('quiet');
+      await until("!!document.querySelector('#bot-follow-ups:disabled:not(:checked)')");
+    }
+    await clickBot('.bot-panel [aria-label="Close bot details"]');
+    await closeBotConversation();
+    await botOptions(created.id, 'Delete');
+    await clickBot('.delete-bot [type=submit]');
+    await until(`!document.querySelector('.delete-bot, [data-bot-id="${created.id}"]')`);
+    assert.deepEqual(await js(original), before);
+  }
+
+  // Activity turns a paused on-demand bot back on without adding a schedule.
+  async function checkPausedOnDemand(id, jobs) {
+    const saved = () => jobs().find(job => job.id === id);
+    const before = saved();
+    await js(`window.orion.bots.action('${id}', 'pause')`);
+    refreshSchedule();
+    await clickBot(`#bots-list [data-bot-id="${id}"] .chat-open`);
+    await clickBot('#bot-panel-toggle');
+    await until("!!document.getElementById('enable-work-note')");
+    assert.equal(saved().enabled, false);
+    await shot('paused-on-demand-bot');
+    await clickBot('.bot-panel button[aria-describedby="enable-work-note"]');
+    await until("!!document.querySelector('.bot-panel') && !document.getElementById('enable-work-note')");
+    const { automatic_resume: resumed, ...after } = saved();
+    assert.ok(resumed, 'arrivals while paused are not replayed');
+    assert.deepEqual(after, before);
+    await clickBot('.bot-panel [aria-label="Close bot details"]');
+    await closeBotConversation();
+  }
+
+  // Automatic work the user has since withdrawn stays out of the chat. It
+  // leaves no unread mark there, and Activity still opens the report.
+  async function checkWithheldReport(id, jobs) {
+    const { writeRunRecord } = await import('../src/run-records.js');
+    const started = new Date().toISOString();
+    writeRunRecord(jobs().find(job => job.id === id), { started, finished: started, outcome: 'Finished',
+      reply: 'A report from withdrawn work.', automatic: 'w'.repeat(43) });
+    refreshSchedule();
+    await until(`window.orion.bots.view().then(view => view.bots.find(bot => bot.id === '${id}').missionStarts[0] === '${started}')`);
+    assert.doesNotMatch(await js(`document.querySelector('.bot-item[data-bot-id="${id}"] .chat-sub')?.textContent ?? ''`), /new report/i);
+    await clickBot(`#bots-list [data-bot-id="${id}"] .chat-open`);
+    await clickBot('#bot-panel-toggle');
+    await clickBot(`.bot-panel [data-thread="${id}"]`);
+    await until("document.querySelector('.thread-results li')?.textContent.includes('A report from withdrawn work.')");
+    await shot('withheld-report');
+    assert.equal(await js("document.querySelector('.bot-panel .thread-back').textContent"), 'Activity');
+    await clickBot('.bot-panel .thread-back');
+    await until(`document.activeElement?.dataset.thread === '${id}'`);
+    await clickBot('.bot-panel [aria-label="Close bot details"]');
+    assert.equal(await js("document.getElementById('conversation').textContent.includes('withdrawn work')"), false);
+    await closeBotConversation();
+  }
+
+  async function checkBriefingTemplate() {
+    await clickBot('#new-bot');
+    await fill('.creation-dialog .bot-editor input', 'On-demand briefing');
+    await fill('.creation-dialog textarea', 'My custom draft');
+    await clickBot('.change-appearance');
+    await clickBot('.avatar-dialog .custom-shape');
+    await fill('.look-controls select', '8');
+    await fill('.look-controls input[aria-label=Tilt]', '-17');
+    await clickBot('.look-dialog .primary-button');
+    await clickBot('.avatar-dialog .primary-button');
+    await until("!document.querySelector('.avatar-dialog')");
+    const path = "document.querySelector('.setup-face .bot-avatar path').getAttribute('d')";
+    const silhouette = await js(path);
+    await clickBot('.bot-starters button:nth-child(4)');
+    await until("document.querySelector('.bot-editor textarea')?.value.startsWith('Give me a short daily brief')");
+    await fill('.bot-editor textarea', 'Brief me on the latest team meeting.');
+    await clickBot('.bot-starters button:last-child');
+    assert.equal(await js("document.querySelector('.bot-editor textarea').value"), 'My custom draft');
+    assert.equal(await js(path), silhouette);
+    await clickBot('.bot-starters button:nth-child(4)');
+    assert.equal(await js("document.querySelector('.bot-editor textarea').value"), 'Brief me on the latest team meeting.');
+    assert.equal(await js("document.getElementById('bot-work').value"), 'manual');
+    await shot('on-demand-briefing');
+    await clickBot('.creation-dialog [type=submit]');
+    await until("document.getElementById('chat-title')?.textContent === 'On-demand briefing' && document.getElementById('input')?.isContentEditable");
+    const bot = await js("window.orion.bots.view().then(view => view.bots.find(bot => bot.name === 'On-demand briefing'))");
+    assert.deepEqual([bot.schedule, bot.enabled, bot.approvalMode, bot.quiet, bot.starter], [null, false, 'ask', true, undefined]);
+    assert.equal(bot.mission, 'Brief me on the latest team meeting.');
+    assert.ok(await js(`window.orion.schedule().then(view => !view.jobs.some(task => task.botId === '${bot.id}'))`));
+    await until(`JSON.parse(localStorage.getItem('orion.botLooks'))['${bot.id}']?.shape.tilt === -17`);
+    assert.equal(await js(`document.querySelector('[data-bot-id="${bot.id}"] .bot-avatar path').getAttribute('d')`), silhouette);
+    await closeBotConversation();
+    await botOptions(bot.id, 'Delete');
+    await clickBot('.delete-bot [type=submit]');
+    await until(`!document.querySelector('.delete-bot, [data-bot-id="${bot.id}"]')`);
+  }
+
+  // The creator opens on the job and suggested face. A draft can be resumed,
   // and previewing expressions never changes an existing profile.
   async function chooseAvatar() {
     assert.equal(await js("document.querySelector('.creation-dialog:modal .bot-editor input').value"), '');
     assert.ok(await js("document.querySelector('.bot-editor button[type=submit]').disabled"));
-    assert.ok(await js("!document.querySelector('.creation-dialog :is(.bot-starters, textarea, .bot-computer-options, .custom-color)')"));
+    assert.ok(await js("!!document.querySelector('.creation-dialog .bot-starters') && !!document.querySelector('.bot-editor textarea')"));
+    assert.ok(await js("!document.querySelector('.creation-dialog :is(.avatar-shapes,.avatar-colors,.avatar-expressions,.custom-shape,.bot-computer-options)')"));
+    assert.equal(await js("document.querySelectorAll('.creation-dialog .change-appearance').length"), 1);
+    assert.equal(await js("document.getElementById('bot-work').value"), 'manual');
+    await shot('new-bot-job');
     await fill('.bot-editor input', 'My planner');
     assert.ok(await js("document.querySelector('.bot-editor').checkValidity()"), 'a name is enough for a bot');
-    await clickBot('.bot-editor .add-instructions');
-    await until("document.activeElement.matches('.bot-editor textarea')");
     await fill('.bot-editor textarea', 'Manage my calendar and schedule meetings.');
+    await fill('#bot-work', 'automatic');
     await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'AI suggests on save'");
     await fill('.bot-editor input[name=specialty]', 'Weekly planning');
     await clickBot('#place-back');
@@ -696,8 +941,9 @@ try {
     assert.equal(await js("document.querySelector('.bot-editor input[name=specialty]').value"), 'Weekly planning');
     assert.equal(await js("document.querySelector('.bot-editor textarea').value"), 'Manage my calendar and schedule meetings.');
     await fill('.bot-editor input[name=specialty]', '');
-    assert.ok(await js("document.querySelector('.creation-dialog:modal .avatar-shapes')?.clientHeight > 0"), 'the creator offers a visible shape picker');
-    await clickBot('.preview-button');
+    assert.equal(await js("document.getElementById('bot-work').value"), 'automatic');
+    assert.ok(await js("document.querySelector('.creation-dialog:modal .setup-face .bot-avatar')?.clientHeight > 0"));
+    await clickBot('.change-appearance');
     await key({ key: 'n', ctrlKey: true });
     await key({ key: '1', code: 'Digit1', ctrlKey: true });
     assert.ok(await js("!!document.querySelector('.avatar-dialog[open] .avatar-shapes')"), 'a shortcut cannot discard the preview or the draft profile');
@@ -722,11 +968,12 @@ try {
         animations().some(animation => !first.includes(animation) && animation.playState === 'running');
     })()`), 'selecting Done again plays a different short finish on both previews unless motion is reduced');
     await clickBot('.avatar-dialog[open] .primary-button');
-    await until("!document.querySelector('.avatar-dialog[open]') && !!document.querySelector('.avatar-shapes [aria-label=Kite][aria-pressed=true]')");
-    await clickBot('.preview-button');
+    await until("!document.querySelector('.avatar-dialog[open]') && document.querySelector('.setup-face [role=img]')?.ariaLabel === 'Green · Kite'");
+    await clickBot('.change-appearance');
+    assert.ok(await js("!!document.querySelector('.avatar-dialog [aria-label=Kite][aria-pressed=true]')"));
     await clickBot('.avatar-dialog[open] .avatar-colors [aria-label=Pink]');
     await clickBot('.avatar-dialog[open] .text-button');
-    await until("!document.querySelector('.avatar-dialog[open]') && !!document.querySelector('.avatar-colors [aria-label=Green][aria-pressed=true]')");
+    await until("!document.querySelector('.avatar-dialog[open]') && document.querySelector('.setup-face [role=img]')?.ariaLabel === 'Green · Kite'");
     assert.equal(await js("document.querySelector('.bot-editor input').value"), 'My planner');
     await shot('bot-new');
   }
@@ -827,21 +1074,37 @@ try {
     await key({ key: 'Enter' }, input);
     await until("document.querySelectorAll('.invited-bots li').length === 2");
     assert.equal(await js(input + '.value.trim()'), request);
-    assert.deepEqual(await js("[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.label)"), labels);
+    const invited = ['@Price-watch-bot', '@Gizmo'];
+    const draftLabels = "[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.label)";
+    assert.deepEqual(await js(draftLabels), invited, 'paths start as editable text alongside the invitations');
+    await clickBot('#draft-paths');
+    await until("document.getElementById('draft-paths').textContent === 'Expand paths'");
+    assert.deepEqual(await js(draftLabels), labels);
+    assert.equal(await js(input + '.value.trim()'), request, 'shortening preserves quotes and paths');
     await shot('bots-invited');
     await clickBot('#send');
     await until("!!document.querySelector('.work-summary .board-team') && " + idle);
     const sent = "[...document.querySelectorAll('#messages .message-user')].at(-1)";
-    assert.deepEqual(await js(`[...${sent}.querySelectorAll('.reference-chip')].map(chip => chip.textContent)`), labels);
+    assert.deepEqual(await js(`[...${sent}.querySelectorAll('.reference-chip')].map(chip => chip.textContent)`), invited);
+    assert.equal(await js(`${sent}.querySelectorAll('.compact-path').length`), 0, 'the draft choice never shortens a sent message');
+    assert.equal(await js(`${sent}.querySelector('.message-content').innerText.includes(${JSON.stringify('"' + folder + '"')})`), true);
     assert.equal(await js(`${sent}.querySelector('strong').textContent`), '@Price-watch-bot', 'emphasis alone never invites');
-    assert.equal(await js(`(() => {
+    const copySelection = () => js(`(() => {
       const message = ${sent}.querySelector('.message-content');
       const selection = getSelection(), clipboardData = new DataTransfer();
       selection.selectAllChildren(message);
       message.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData }));
       selection.removeAllRanges();
       return clipboardData.getData('text/plain');
-    })()`), request.replaceAll('**', ''), 'a selection keeps quotes, full paths and paragraph breaks without new lines around chips');
+    })()`);
+    assert.equal(await copySelection(), request.replaceAll('**', ''), 'a selection keeps quotes, full paths and paragraph breaks');
+    await js(`${sent}.querySelector('.message-paths').click()`);
+    await until(`${sent}.querySelectorAll('.compact-path').length === 3`);
+    assert.deepEqual(await js(`[...${sent}.querySelectorAll('.reference-chip, .compact-path')].map(node => node.textContent)`), labels);
+    assert.deepEqual(await js(`[...${sent}.querySelectorAll('.compact-path')].map(node => [node.title, node.getAttribute('aria-label')])`),
+      [folder, 'C:\\Team\\Q1 Plans', 'docs/readme.md'].map(path => [path, path]));
+    assert.equal(await js(`${sent}.querySelectorAll('button[data-kind=folder], button[data-kind=file]').length`), 0);
+    assert.equal(await copySelection(), request.replaceAll('**', ''), 'copy restores shortened paths, including their quotes');
     await shot('message-references');
     assert.equal(await js("document.querySelectorAll('.work-summary .board-team .bot-avatar').length"), 2);
     assert.ok(await js("[...document.querySelectorAll('#messages .answer')].at(-1).textContent.includes('The quote is current.')"));
@@ -852,8 +1115,6 @@ try {
     assert.equal(await js("!!document.querySelector('.board-post b')"), false);
     await until("window.orion.learning.teamwork().then(view => view.pairs.length === 3 && view.pairs.every(pair => pair.tasks > 0))");
     await shot('bot-board');
-    await checkCopy(`${sent}.querySelector('[data-kind=folder]')`, text => text === folder, 'the chip copies the full folder path');
-    await checkCopy(`${sent}.querySelector('[data-kind=file]')`, text => text === 'docs/readme.md', 'a second chip copies only the relative path');
     await checkCopy(`${sent}.querySelector('.message-actions button')`, text => text === request, 'the whole message keeps paths and handles');
     const examples = '~~~text\n@Price-watch-bot docs/readme.md\n~~~\n\n| Example |\n| --- |\n|@Price-watch-bot|\n\n```txt\nexample.txt';
     await fill('#input', examples);
@@ -1109,9 +1370,83 @@ try {
       return { tab, url, session: tabContents(url).session };
     };
     const computer = async () => {
-      await botOptions(id, 'Computer');
+      await botOptions(id, 'Folder and browser profile');
       await until("!!document.querySelector('#bot-computer')?.offsetWidth");
+      assert.equal(await js("document.querySelector('#bot-computer-title').textContent"), 'Folder and browser profile');
     };
+    const afterSave = async () => {
+      await until("!!document.querySelector('#bot-computer [role=status]') && !document.querySelector('#bot-computer .primary-button')");
+      await clickBot('#place-back');
+      await until("document.getElementById('input')?.value === 'Keep this draft with this bot'");
+      assert.deepEqual((await browserState()).tabs, []);
+    };
+    const locations = which => js(`[...document.querySelectorAll('.${which}-location dd')].map(item => item.textContent)`);
+    const saveSwitch = () => clickBot('#bot-computer .primary-button');
+    const waiting = "document.querySelector('#bot-computer .row-actions .text-button')?.textContent === 'Cancel switch'";
+    async function switchSeparately(session, changeProfile) {
+      const { tasksOf } = await import('../src/bots.js');
+      const { addJob, removeJob } = await import('../src/schedule.js');
+      const folders = () => tasksOf(id).map(task => task.workspace);
+      const old = [bot.workspace, bot.workspace];
+      assert.deepEqual(folders(), old);
+      const invoices = await visit('switch', '/site/invoices?bot=');
+      const slow = async () => {
+        await tabContents(invoices.url).executeJavaScript("document.querySelector('a[href$=\"slow.bin\"]').click()", true);
+        await until("window.orion.browser.state().then(view => view.downloads[0]?.state === 'progressing')");
+      };
+      await slow();
+      await computer();
+      await shot('bot-computer');
+      await clickBot('#bot-own-folder');
+      const current = await locations('current'), next = await locations('next');
+      assert.deepEqual(current, [bot.workspace, join(bot.workspace, 'Downloads'), 'Only this bot and its tasks']);
+      assert.deepEqual(next, [bot.locations.original, app.getPath('downloads'), current[2]]);
+      await shot('folder-only');
+      await saveSwitch();
+      await until(waiting);
+      await clickBot('#bot-computer .row-actions .text-button');
+      await until("document.querySelector('#bot-computer [role=alert]')?.textContent.includes('canceled')");
+      assert.equal((await browserState()).downloads[0].state, 'progressing');
+      assert.deepEqual(folders(), old);
+      await saveSwitch();
+      await until(waiting);
+      // Replace one of two tasks while the real browser transfer is held.
+      // These calls take the schedule lock, which the wait must leave free.
+      removeJob(tasksOf(id).find(task => task.name === 'Weekly check').id);
+      addJob({ botId: id, name: 'Replacement check', schedule: '0 11 * * 1', enabled: false,
+        prompt: 'Use the fixture.', workspace: fixture, approvalMode: 'ask' });
+      finishSlowDownload();
+      await until("document.querySelector('#bot-computer [role=alert]')?.textContent.includes('task list changed') && document.querySelector('.folder-tasks')?.textContent.includes('Replacement check')");
+      assert.deepEqual(folders(), old);
+      assert.equal(tabContents(invoices.url).session, session);
+      assert.equal(readFileSync(join(current[1], 'slow.bin'), 'utf8'), 'first part last part');
+      assert.ok(!await js("!!document.querySelector('#bot-computer .primary-button')"));
+      await clickBot('#bot-computer .row-actions .outline-button');
+      await clickBot('#bot-wait-downloads');
+      assert.match(await js("document.querySelector('#bot-computer').textContent"), /stops this bot’s unfinished downloads/);
+      await clickBot('#bot-wait-downloads');
+      await slow();
+      await saveSwitch();
+      await until(waiting);
+      assert.deepEqual(folders(), old);
+      finishSlowDownload();
+      await afterSave();
+      assert.equal(readFileSync(join(current[1], 'slow (1).bin'), 'utf8'), 'first part last part');
+      assert.deepEqual(folders(), [next[0], next[0]]);
+      assert.equal((await visit('same-profile')).session, session, 'changing the folder keeps website sign-ins');
+      await computer();
+      assert.deepEqual(await locations('current'), next);
+      await clickBot('#bot-own-browser');
+      const shared = await locations('next');
+      assert.deepEqual(shared.slice(0, 2), next.slice(0, 2));
+      assert.match(shared[2], /Shared with Gizmo/);
+      await shot('profile-only');
+      await changeProfile(async () => {
+        await saveSwitch();
+        await afterSave();
+      });
+      assert.deepEqual(folders(), [next[0], next[0]]);
+    }
     const switchBoth = async () => {
       const choice = "document.getElementById('bot-own-browser').checked";
       const previous = await js(choice);
@@ -1123,11 +1458,12 @@ try {
       assert.equal(await js(choice), !previous, 'visiting Tasks keeps the pending computer change');
       assert.equal((await js(saved)).computer.ownBrowser, previous, 'switching tabs does not apply it');
       await clickBot('#bot-own-folder');
-      await clickBot('#bot-computer .primary-button');
-      await until("!!document.querySelector('#bot-computer [role=status]') && !document.querySelector('#bot-computer .primary-button')");
-      await clickBot('#place-back');
-      await until("document.getElementById('input')?.value === 'Keep this draft with this bot'");
-      assert.deepEqual((await browserState()).tabs, []);
+      assert.ok(await js("document.getElementById('bot-wait-downloads').checked"));
+      assert.match(await js("document.querySelector('#bot-computer').textContent"), /closes this bot’s tabs/);
+      assert.match(await js("document.querySelector('.folder-tasks').textContent"), /Run bot instructions/);
+      await shot('folder-settings-preview');
+      await saveSwitch();
+      await afterSave();
     };
 
     assert.deepEqual(bot.computer, { ownFolder: true, ownBrowser: true });
@@ -1172,9 +1508,7 @@ try {
     await clickBot('#browser-library [data-section=history]');
     await fill(search, 'orders');
     await until(historyRow(separate.url));
-    await computer();
-    await shot('bot-computer');
-    await failNextHistory(switchBoth, separate.url);
+    await switchSeparately(separate.session, change => failNextHistory(change, separate.url));
     assert.equal(await js(directory), null);
     assert.equal((await js(saved)).computer.ownBrowser, false);
     assert.ok((await js(history)).includes(main.url));
@@ -1364,7 +1698,7 @@ try {
       await clickBot('#new-task');
       await until("!!document.querySelector('.task-dialog[open] .when-fields select')");
       assert.equal(await js("!!document.getElementById('task-approval-mode')"), false);
-      assert.equal(await js("!!document.getElementById('bot-learns')"), false);
+      assert.equal(await js("!!document.querySelector('#bot-learns, #task-specialist')"), false);
       await fill(task + ' input', name);
       await fill(task + ' textarea', 'Review the new documents.');
       await fill(task + ' .when-fields select', kind);
@@ -1384,7 +1718,7 @@ try {
     await until(`!!document.querySelector('${first} [title="Pause schedule"]')`);
     await clickBot(first + ' .row-controls button:last-child');
     await until("document.querySelector('.task-dialog[open] input')?.value === 'Daily research'");
-    assert.equal(await js("!!document.getElementById('bot-learns')"), false);
+    assert.equal(await js("!!document.querySelector('#bot-learns, #task-specialist')"), false);
     await fill(task + ' input', 'Research brief');
     await clickBot(task + ' [type=submit]');
     await until(`document.querySelector('${first} .row-title')?.textContent.includes('Research brief')`);
@@ -1456,15 +1790,17 @@ try {
     await until("document.querySelector('.bot-editor input')?.value === 'Updated form bot copy'");
     assert.equal(await js("document.querySelector('.bot-editor input[name=specialty]').value"), 'Project planning');
     assert.equal(await js("!!document.querySelector('.when-fields select')"), false);
-    assert.ok(await js("!document.querySelector('.creation-dialog .bot-editor textarea')"));
+    assert.equal(await js("document.querySelector('.creation-dialog .bot-editor textarea').value"), 'Check the smoke fixture.');
     assert.equal((await js(saved)).mission, 'Check the smoke fixture.');
     assert.equal(await js("!!document.getElementById('bot-approval-mode')"), false);
+    await clickBot('.creation-dialog .change-appearance');
     assert.ok(await js("!!document.querySelector('.custom-shape[aria-pressed=true]') && !!document.querySelector('.avatar-colors [aria-label=Pink][aria-pressed=true]')"));
     await clickBot('.custom-shape');
     await until("document.querySelector('.look-controls input[aria-label=Tilt]')?.value === '-19'");
     await clickBot('.look-dialog .editor-actions button:first-child');
     await until("document.querySelector('.look-controls input[aria-label=Tilt]')?.value === '5'");
     await clickBot('.look-dialog .primary-button');
+    await clickBot('.avatar-dialog .primary-button');
     assert.equal(await js(`${profile}.shape.tilt`), -19, 'a copy edits only its own shape');
     await clickBot('#place-back');
     await until("document.getElementById('input')?.value === 'Keep this draft with this bot'");
@@ -1646,10 +1982,21 @@ try {
   const selectedChat = () => js("document.querySelector('[data-chat-id].selected')?.dataset.chatId ?? null");
   async function clearChat() {
     const before = await js("window.orion.chats.list()");
-    await until("!!document.querySelector('#clear-chat:enabled + .chat-menu-root #chat-menu-toggle')");
-    await js("document.getElementById('clear-chat').focus(); document.getElementById('clear-chat').click()");
+    assert.equal(await js("!!document.getElementById('clear-chat')"), false);
+    if (await js("document.getElementById('input').value")) {
+      // A task starts over the existing draft. Exercise the legacy reset
+      // bridge separately without typing over the draft we want to protect.
+      await chooseInMenu('new-chat-task');
+      await clickBot('#task-start-confirm:enabled');
+      await until("document.querySelector('#messages')?.textContent.includes('next message starts a new task')");
+      assert.equal(await js("document.getElementById('input').value"), 'A draft for later');
+      assert.deepEqual(await js(`window.orion.chats.submit('${before.activeChatId}', '/new')`), { cleared: true });
+    } else {
+      await send('/new');
+      await until("document.getElementById('input').value === ''");
+    }
     await until("!!document.querySelector('.landing #messages:empty') && document.activeElement?.id === 'input'");
-    assert.equal(await js("document.getElementById('clear-chat').disabled"), true);
+    assert.equal(await js("!!document.querySelector('#start-conversation:enabled')"), true);
     const after = await js("window.orion.chats.list()");
     assert.equal(after.activeChatId, before.activeChatId);
     assert.equal(after.chats.length, before.chats.length);
@@ -1825,11 +2172,20 @@ try {
   // working bridge; its Quit quits and its Reload brings the app back (#771).
   async function checkCrashLoop() {
     const loaded = () => new Promise(resolve => window.webContents.once('did-finish-load', resolve));
+    const draftCounted = "window.orion.chats.list().then(({ chats, activeChatId }) => chats.find(chat => chat.id === activeChatId).hasDraft === true)";
+    await until("!!document.getElementById('input')");
+    await fill('#input', 'Text that a crash loses');
+    await until(draftCounted);
     for (let crash = 1; crash <= 3; crash++) {
       const reloaded = loaded();
       window.webContents.forcefullyCrashRenderer();
       await reloaded;
       if (crash < 3) await until("!!document.getElementById('input')");
+      // Main must not keep a chat open for text that is gone.
+      if (crash === 1) {
+        assert.equal(await js("document.getElementById('input').value"), '');
+        await until(`${draftCounted}.then(counted => !counted)`);
+      }
     }
     assert.match(window.webContents.getURL(), /\/crashed\.html\?pack=/);
     assert.match(await js("document.getElementById('pack-path').textContent"), /gizmo-debug-.+-incident-renderer_gone\.txt$/);
@@ -1885,6 +2241,126 @@ try {
   const answerText = "lastTurn().querySelector('.answer')?.textContent ?? ''";
   const idle = "document.getElementById('stop')?.hidden === true && document.getElementById('status')?.textContent === ''";
 
+  // A real completed reply, a real in-flight request, and the desktop
+  // bridge. Only the provider and clipboard are stand-ins.
+  async function checkReplyControls() {
+    const example = '/stop @Inbox report.pdf';
+    const question = 'Why is this example here?';
+    await send('Show a quoted instruction example');
+    await until(`lastTurn().querySelector('.answer [data-reply-id] p')?.textContent === '${example}' && ${idle}`);
+    await js("window.quoteExample = lastTurn().querySelector('.answer [data-reply-id] p'); true");
+    assert.equal(await js("!!quoteExample.querySelector('button, .reference-chip')"), false,
+      'a filename in an example has no file action');
+    await send('Hold the explanation request open');
+    await waitFor(() => !!heldExplanation);
+    try {
+      await js('getSelection().selectAllChildren(quoteExample)');
+      await until("document.getElementById('quote-selection')?.textContent === 'Quote in reply'");
+      assert.equal(await js("getSelection().toString().replace(/\\s+/g, ' ').trim()"), example);
+      await clickBot('#quote-selection');
+      await until(`document.querySelector('.reply-quote blockquote')?.textContent === '${example}'`);
+      await fill('#input', question);
+      assert.equal(await js("!!document.querySelector('.invited-bots, .attachment-chip, .reply-quote .reference-chip')"), false);
+      await clickBot('#update-task');
+      await until(`document.querySelector('.queued-follow-up blockquote')?.textContent === '${example}'`);
+      assert.equal(await js("document.querySelector('.queued-follow-up .message-content').textContent"), question);
+      assert.equal(await js(idle), false, 'a quoted /stop cannot stop a task');
+      assert.equal(await js("!!document.querySelector('.reply-quote')"), false);
+    } finally {
+      say(heldExplanation, 'Original answer.');
+      heldExplanation = null;
+    }
+    await until(idle);
+    await until(`(${answerText}).includes('Explanation with the selected passage.') && ${idle}`);
+    assert.equal(await js("[...document.querySelectorAll('#messages .message-user .message-content')].at(-1).textContent"), question);
+    await js('delete window.quoteExample');
+    await checkComparisonTables();
+  }
+
+  async function checkComparisonTables() {
+    await send('Compare four display models');
+    await waitFor(() => !!finishComparison);
+    const wrappers = "lastTurn().querySelectorAll('.answer .table-wrap')";
+    try {
+      await until(`${wrappers}.length === 3`);
+      assert.equal(await js("!!lastTurn().querySelector('.copy-rows, .table-sort')"), false, 'no controls on a streaming reply');
+    } finally {
+      finishComparison();
+      finishComparison = null;
+    }
+    await until(`${idle} && lastTurn().querySelectorAll('.copy-rows').length === 3`);
+    await js(`window.comparisonTables = Array.from(${wrappers}); true`);
+    const first = 'comparisonTables[0]', second = 'comparisonTables[1]';
+    const price = `${first}.querySelector('th:last-child')`;
+    const order = () => js(`Array.from(${first}.querySelectorAll('tbody tr'), row => row.cells[0].textContent)`);
+    const ascending = ['Birch', 'Cedar', 'Alder', 'Drift'];
+    assert.equal(await js(`${price}.querySelector('button').getAttribute('aria-label')`), 'Sort by Price ascending');
+    await js(`${price}.click()`);
+    assert.deepEqual(await order(), ascending);
+    assert.equal(await js(`${price}.getAttribute('aria-sort')`), 'ascending');
+    assert.match(await js(`${first}.querySelector('[role=status]').textContent`), /Price.*ascending/);
+    // A quotation still addresses the cell in the original answer even
+    // after the table moves it to another row on screen.
+    await js(`getSelection().selectAllChildren(${first}.querySelector('tbody tr:nth-child(2) a'))`);
+    await until("!!document.getElementById('quote-selection')");
+    await clickBot('#quote-selection');
+    await until("document.querySelector('.reply-quote blockquote')?.textContent === 'Cedar'");
+    await clickBot('.reply-quote button:first-child');
+    await until("getSelection().anchorNode?.parentElement.href === 'https://two.example/cedar'");
+    await clickBot('.reply-quote button:last-child');
+    await until("!document.querySelector('.reply-quote')");
+    const opened = [];
+    const open = shell.openExternal;
+    const intercept = async url => { opened.push(url); };
+    shell.openExternal = intercept;
+    try {
+      assert.equal(shell.openExternal, intercept);
+      await js(`${first}.querySelectorAll('a').forEach(link => link.click())`);
+      await waitFor(() => opened.length === 2);
+      assert.deepEqual(opened, ['https://one.example/birch', 'https://two.example/cedar']);
+    } finally { shell.openExternal = open; }
+    const modelRows = 'Model\tPrice\nBirch\t2\nCedar\t2\nAlder\t10\nDrift\t';
+    await checkCopy(`${first}.querySelector('.copy-rows')`, text => text === modelRows, 'tab-separated rows include the last blank price');
+    await checkCopy("lastTurn().querySelector('.message-actions button')", text => text === COMPARISON, 'Copy as Markdown still has the source order');
+    const chip = `${second}.querySelector('.reference-chip')`;
+    await checkCopy(chip, text => text === '@Price-watch-bot', 'the chip copies its whole handle');
+    await until(`${chip}?.textContent === 'Copied'`);
+    await js(`${second}.querySelector('.table-sort').click()`);
+    const details = "Detail\tValue\n'@Price-watch-bot\t-12.50\nA | B\t'=1+1";
+    await checkCopy(`${second}.querySelector('.copy-rows')`, text => text === details, 'sort and copy use the chip label during copy feedback');
+    assert.equal(await js(`${chip}.textContent`), 'Copied');
+    await checkCopy(chip, text => text === '@Price-watch-bot', 'the moved chip still works');
+    // Neither way of copying works. Nothing here reaches the clipboard.
+    await js(`window.copyAttempts = [];
+      navigator.clipboard.writeText = async () => { copyAttempts.push('clipboard'); throw new Error('Unavailable'); };
+      document.execCommand = command => { copyAttempts.push(command); throw new Error('Unavailable'); }; true`);
+    try {
+      await js(`${first}.querySelector('.copy-rows').click()`);
+      await until(`${first}.querySelector('[role=status]').textContent.includes('Copy failed')`);
+      assert.deepEqual(await js('window.copyAttempts'), ['clipboard', 'copy']);
+      assert.equal(await js("!!document.querySelector('body > textarea[readonly]')"), false);
+      assert.deepEqual(await order(), ascending);
+    } finally { await js('delete navigator.clipboard.writeText; delete document.execCommand; delete window.copyAttempts; true'); }
+    const inspector = window.webContents.debugger;
+    const attached = inspector.isAttached();
+    if (!attached) inspector.attach('1.3');
+    try {
+      await js(`${price}.querySelector('button').focus()`);
+      for (const type of ['rawKeyDown', 'keyUp']) await inspector.sendCommand('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+    } finally { if (!attached) inspector.detach(); }
+    assert.deepEqual(await order(), ['Alder', 'Birch', 'Cedar', 'Drift']);
+    assert.equal(await js(`${price}.getAttribute('aria-sort')`), 'descending');
+    assert.equal(await js("document.activeElement.getAttribute('aria-label')"), 'Restore original order');
+    await js('document.activeElement.click()');
+    assert.deepEqual(await order(), ['Birch', 'Alder', 'Cedar', 'Drift']);
+    assert.equal(await js(`${first}.querySelectorAll('[aria-sort]').length`), 0);
+    assert.match(await js(`${first}.querySelector('[role=status]').textContent`), /Original row order/);
+    assert.match(await js("comparisonTables[2].querySelector('.table-warning').textContent"), /columns were omitted/);
+    await js('delete window.comparisonTables');
+    await send('Check the preserved comparison');
+    await until(`(${answerText}).includes('The comparison still has its source order.') && ${idle}`);
+  }
+
   // The command menu and message recall (#211), shortcuts and text size
   // (#208), Copy (#214), a reply's files (#215) and Help (#219), in the shown
   // chat (chatId). Nothing here opens the file manager.
@@ -1918,13 +2394,24 @@ try {
     assert.equal(await js("lastTurn().querySelector('.outcome')?.textContent"), 'Verified', 'the summary was read back before cleanup');
     assert.equal(await js("lastTurn().querySelector('.reply-file-kind').textContent"), 'Created');
     assert.deepEqual(await js("[...lastTurn().querySelectorAll('.answer .reference-chip')].map(chip => [chip.textContent, chip.title])"),
-      [['smoke-summary.md', 'Show in folder · smoke-summary.md'], ['the Q4 report', 'Copy · /reports/other.md']],
-      'only the saved file can be revealed, a local link keeps its label and code stays literal');
+      [['smoke-summary.md', 'Show in folder · smoke-summary.md']], 'only the saved file has a file action');
+    assert.equal(await js("lastTurn().querySelector('.answer').textContent.includes('See the Q4 report and code.js.')"), true,
+      'unrecorded local links keep their label as plain text and code stays literal');
     // Written in the chat's folder: the row says which, and the file is there.
     const written = join(await js("lastTurn().querySelector('.reply-file-folder').textContent"), 'smoke-summary.md');
     assert.equal(written, summaryPath);
     assert.equal(readFileSync(written, 'utf8'), '# Summary\n');
     await shot('reply-files');
+    const reveal = shell.showItemInFolder;
+    const revealed = [];
+    const intercept = path => { revealed.push(path); };
+    shell.showItemInFolder = intercept;
+    try {
+      assert.equal(shell.showItemInFolder, intercept);
+      await js("lastTurn().querySelector('.answer .reference-chip').click()");
+      await waitFor(() => revealed.length > 0);
+      assert.deepEqual(revealed, [written], 'the recorded id resolves to the original file through the bridge');
+    } finally { shell.showItemInFolder = reveal; }
     rmSync(written, { force: true });
     assert.equal(await js(`window.orion.chats.clearDirectory(${JSON.stringify(chatId)})`), null);
     await stayBehind();
@@ -2030,7 +2517,8 @@ try {
       throw new Error('The browser run did not finish.');
     };
     assert.equal(window.contentView.children.length, 0, 'no page is shown before the panel opens');
-    assert.deepEqual(await browserState(), { chatId: (await js('window.orion.chats.list()')).activeChatId,
+    // The Finish check already opened and closed a tab in this profile.
+    assert.deepEqual(await browserState(), { chatId: (await js('window.orion.chats.list()')).activeChatId, ownBrowser: false,
       tabs: [], activeTabId: null, downloads: [], maxAgentTabs: 8, waiting: [], waitingTabs: [], paused: [] });
     assert.match(await js("window.orion.browser.navigate('tab-1', 'x').then(() => 'accepted', error => error.message)"), /Invalid tab/);
     assert.match(await js("window.orion.browser.setBounds({ x: 0, y: 0, width: 999999, height: 600 }).then(() => 'accepted', error => error.message)"), /Invalid browser bounds/);
@@ -2841,13 +3329,19 @@ try {
     const originalMessageBox = dialog.showMessageBox;
     let clearWarning;
     try {
+      const prior = await selectedChat();
+      const earlier = await js(`window.orion.chats.list().then(view => view.chats.find(chat => chat.id === '${prior}').conversationId)`);
       dialog.showMessageBox = async (_window, options) => { clearWarning = options; return { response: 0 }; };
-      await until("!!document.querySelector('#clear-chat:enabled')");
-      await js("document.getElementById('clear-chat').click()");
+      await send('/new');
       await waitFor(() => clearWarning);
       assert.match(clearWarning.detail, /browser note/);
       assert.equal(clearWarning.buttons[clearWarning.defaultId], 'Cancel');
+      await until("document.getElementById('input').value === '/new' && !document.getElementById('send').disabled");
+      assert.equal(await selectedChat(), prior);
+      assert.equal(await js(`window.orion.chats.list().then(view => view.chats.find(chat => chat.id === '${prior}').conversationId)`), earlier);
+      assert.equal((await browserState()).activeTabId, handedTab);
       assert.equal(await js("document.querySelector('.queued-note')?.textContent"), 'Use the blue folder');
+      await fill('#input', '');
     } finally { dialog.showMessageBox = originalMessageBox; }
     for (let index = 2; index <= 5; index++) {
       assert.equal(await js(`window.orion.browser.takeOver(${quotedTab})`), true);
@@ -3071,6 +3565,66 @@ try {
   assert.equal(await js("!!document.querySelector('.tour-layer')"), false, 'Done closes the tour');
   assert.equal(await js("!!document.querySelector('#sidebar [role=menu]')"), false, 'the sidebar has no menu');
   assert.equal(await js("'rdp' in window.orion"), false);
+  // A blank chat has no session yet. Reuse the exact earlier copy through
+  // the real History worker, bridge and composer without sending a prompt.
+  async function checkHistoryAttachmentDraft() {
+    const { saveSession } = await import('../src/sessions.js');
+    const { storeAttachmentFromBytes } = await import('../src/attachments.js');
+    const { ATTACHMENTS_DIR } = await import('../src/constants.js');
+    const leases = ['March', 'June'].map((month, index) => {
+      const file = storeAttachmentFromBytes('lease.pdf', Buffer.from(month));
+      saveSession({ messages: [{ role: 'user', content: month + ' lease terms', attachments: [file],
+        sent_at: new Date(2026, index ? 5 : 2, 15, 12).toISOString() }] });
+      return file.path;
+    });
+    const renewal = join(fixture, 'renewal.pdf');
+    writeFileSync(renewal, 'Renewal');
+    const picker = dialog.showOpenDialog;
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [renewal] });
+    const text = 'Compare the renewal with this lease';
+    const march = "[...document.querySelectorAll('.history-item')].find(row => row.textContent.includes('March lease terms'))";
+    const open = async () => {
+      await clickBot('#history-toggle');
+      await clickBot('[data-filter=files]');
+      await clickBot('.history-file-types button:last-child');
+      await fill('#history-search', 'lease.pdf');
+      await until("document.querySelectorAll('.history-attachment button').length === 2");
+    };
+    try {
+      await fill('#input', text);
+      await clickBot('#attach');
+      await clickBot('#attach-files');
+      await until("document.querySelector('.attachment-name')?.textContent === 'renewal.pdf'");
+      await open();
+      assert.equal(await js(march + ".querySelector('.history-attachment button').textContent"), 'Use in draft');
+      assert.ok(await js(march + ".querySelector('time').dateTime.includes('2026-03')"));
+      await shotAcross('history-attachments');
+      await js(march + ".querySelector('.history-attachment button').click()");
+      await until("document.activeElement.id === 'input' && document.querySelectorAll('.attachment-chip').length === 2");
+      assert.equal(await js("document.getElementById('input').value"), text);
+      assert.deepEqual(await js("[...document.querySelectorAll('.attachment-name')].map(node => node.textContent)"), ['renewal.pdf', 'lease.pdf']);
+      const copies = readdirSync(ATTACHMENTS_DIR, { recursive: true }).filter(file => file.endsWith('-lease.pdf'))
+        .map(file => join(ATTACHMENTS_DIR, file)).filter(file => !leases.includes(file));
+      assert.equal(copies.length, 1);
+      assert.equal(readFileSync(copies[0], 'utf8'), 'March');
+      await clickBot('[aria-label="Remove lease.pdf"]');
+      await until("document.querySelectorAll('.attachment-chip').length === 1");
+      assert.deepEqual(leases.map(file => readFileSync(file, 'utf8')), ['March', 'June']);
+      rmSync(leases[0]);
+      await open();
+      assert.equal(await js(march + ".querySelector('.history-attachment button').textContent"), 'Choose file');
+      let opened = false;
+      dialog.showOpenDialog = async () => { opened = true; return { canceled: true }; };
+      await js(march + ".querySelector('.history-attachment button').click()");
+      await until(march + "?.querySelector('.history-attachment button').textContent === 'Choose file'");
+      assert.ok(opened);
+      await clickBot('#place-back');
+      await until("document.getElementById('input')?.value === " + JSON.stringify(text));
+      assert.equal(await js("document.querySelectorAll('.attachment-chip').length"), 1);
+      await clickBot('[aria-label="Remove renewal.pdf"]');
+      await fill('#input', '');
+    } finally { dialog.showOpenDialog = picker; }
+  }
   // Artifacts: documents Gizmo creates as files, their cards in the reply
   // and the panel that shows them in a page with no network and no bridge.
   async function checkArtifacts() {
@@ -3136,7 +3690,7 @@ try {
       ['Supplier summary', 'Supplier spend.xlsx', 'Supplier review', 'Supplier report']);
     assert.match(await js("lastTurn().querySelector('.artifact-card .artifact-card-detail').textContent"), /^Page · \d+ (B|KB)$/);
     assert.equal(await js("document.querySelector('#artifact-toggle .artifact-count').textContent"), '4');
-    assert.equal(await js("document.getElementById('artifact-toggle').getAttribute('aria-label')"), 'Files (4)');
+    assert.equal(await js("document.getElementById('artifact-toggle').getAttribute('aria-label')"), 'Files, 4');
     for (const name of ['Supplier summary.html', 'Supplier review.pptx', 'Supplier report.pdf']) {
       assert.ok(existsSync(join(fixture, '.edith/artifacts', name)), `${name} is a file in Gizmo's artifacts folder`);
     }
@@ -3222,20 +3776,57 @@ try {
     assert.equal(await pageJs("document.querySelector('details p').textContent"), 'Mention Fabrikam.');
     await pageShot('artifact-page-pptx');
 
-    // Something drawn over the panel hides the page; it comes back after.
-    await chooseInMenu('activity-toggle');
-    assert.equal(await viewCount(0), 0, 'the page hides under the drawer');
-    await chooseInMenu('activity-toggle');
-    assert.equal(await viewCount(1), 1, 'the page comes back');
-
     // The refused deck is still unresolved. Successfully writing the
     // other files must not silently make this a finished task (#1098).
     const newTask = "[...document.querySelectorAll('.continuing-chip button')].find(button => button.textContent === 'Start a new task instead')";
     await until(`!!(${newTask})`);
     assert.match(await js("document.querySelector('.continuing-text').textContent"), /Make the artifacts/);
     await js(`(${newTask}).click()`);
+    await clickBot('#task-start-confirm');
     await until("!document.querySelector('.continuing-chip')");
     await until(idle);
+
+    // Local review controls belong to the app, outside the offline page.
+    await clickBot('[aria-controls=file-review]');
+    const addReview = async (section, comment) => {
+      await clickBot('#file-review button[aria-expanded=false]');
+      await fill('#file-review label:first-child textarea', section);
+      await fill('#file-review label:nth-child(2) textarea', comment);
+      await clickBot('#file-review button[type=submit]:enabled');
+      await until("!document.querySelector('#file-review form')");
+    };
+    await addReview('Slide 2, Overview', 'Update heading');
+    await addReview('Slide 3, Overview', 'Correct the total');
+    await clickBot('#file-review [aria-label^="Edit note 1"]');
+    await fill('#file-review label:nth-child(2) textarea', 'Quarterly results');
+    await clickBot('#file-review button[type=submit]:enabled');
+    await until("document.querySelector('#file-review li p')?.textContent === 'Quarterly results'");
+    await clickBot('#file-review [aria-label^="Resolve note 2"]');
+    await clickBot('#file-review [aria-label^="Reopen note 2"]:enabled');
+    await until("document.querySelectorAll('#file-review input[type=checkbox]').length === 2");
+    await selectArtifact("document.querySelector('#artifact-reload').click()");
+    await clickBot('[aria-controls=file-review]');
+    await clickBot('#file-review [aria-label^="Include note 1"]');
+    await clickBot('#file-review [aria-label^="Include note 2"]');
+    await until("document.querySelectorAll('#file-review input:checked').length === 2");
+    await shotAcross('file-review');
+    assert.equal(await pageJs("typeof window.orion"), 'undefined');
+    assert.equal(await pageJs("document.body.textContent.includes('Quarterly results')"), false);
+    await clickBot('#file-review [aria-label^="Include note 2"]');
+    await clickBot('#file-review .primary-button:enabled');
+    await until("document.activeElement?.id === 'input' && document.activeElement.value.includes('Quarterly results') && document.querySelectorAll('.attachment-chip').length === 1");
+    assert.doesNotMatch(await js("document.getElementById('input').value"), /Correct the total/);
+    assert.equal(await js("document.querySelector('.attachment-name').textContent"), 'Supplier review.pptx');
+    assert.equal(await js("document.querySelectorAll('#file-review input[type=checkbox]').length"), 2, 'drafting leaves both notes open');
+    await clickBot('.attachment-chip button');
+    await until("!document.querySelector('.attachment-chip')");
+    await fill('#input', '');
+
+    // Something drawn over the panel hides the page; it comes back after.
+    await chooseInMenu('activity-toggle');
+    assert.equal(await viewCount(0), 0, 'the page hides under the drawer');
+    await chooseInMenu('activity-toggle');
+    assert.equal(await viewCount(1), 1, 'the page comes back');
 
     // A revision is a new version of the same artifact: the card says so and
     // the panel shows the new file.
@@ -3338,11 +3929,144 @@ try {
       await until("!document.querySelector('.attachment-chip')");
       await fill('#input', '');
     } finally { dialog.showOpenDialog = picker; }
+    // A real workbook with formula results, a missing cache, an identifier
+    // and a chart. Neither choice sends the message or changes this file.
+    const budget = readFileSync(join(import.meta.dirname, 'fixtures/budget-with-chart.xlsx'));
+    writeFileSync(workbookPath, budget);
+    await selectArtifact("document.getElementById('artifact-reload').click()");
+    await pageUntil("document.body.textContent.includes('=SUM(B2:C2)')");
+    await until("!!document.querySelector('.file-actions')");
+    await chooseAction('More');
+    assert.equal(await js("document.querySelector('.file-actions').textContent.includes('Create a revised version')"), false);
+    await chooseAction('Export a values-only copy');
+    await until("!!document.querySelector('.workbook-notice')");
+    assert.match(await js("document.querySelector('.workbook-notice').textContent"), /stored values.*drops formulas, charts.*won’t recalculate/);
+    assert.equal(await js("document.getElementById('input').value"), '');
+    assert.equal(await js("document.querySelectorAll('.attachment-chip').length"), 0);
+    await shotAcross('workbook-export', async () => {
+      await chooseAction('Cancel');
+      await chooseAction('Export a values-only copy');
+    }, async () => {
+      assert.equal(await js(`(() => {
+        const panel = document.querySelector('.file-actions').getBoundingClientRect();
+        const notice = document.querySelector('.workbook-notice');
+        const draft = notice.parentElement.querySelector('button');
+        return draft.getAttribute('aria-describedby') === notice.id &&
+          notice.getBoundingClientRect().top >= panel.top && draft.getBoundingClientRect().bottom <= panel.bottom + 1;
+      })()`), true);
+    });
+    await chooseAction('Cancel');
+    assert.equal(await js("document.querySelector('.workbook-notice')"), null);
+    assert.equal(await js("document.querySelectorAll('.attachment-chip').length"), 0);
+    const saveDialog = dialog.showSaveDialog;
+    const exactCopy = join(fixture, 'Budget copy.xlsx');
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: exactCopy });
+    try {
+      await clickBot('#artifact-save[aria-label="Save a copy"]');
+      await until("document.querySelector('#artifact-panel').textContent.includes('Saved a copy as Budget copy.xlsx')");
+      assert.deepEqual(readFileSync(exactCopy), budget);
+    } finally { dialog.showSaveDialog = saveDialog; }
+    await chooseAction('Review suggested edits');
+    await until("document.getElementById('input')?.value.includes('Do not change the workbook or create a file') && document.querySelectorAll('.attachment-chip').length === 1");
+    await clickBot('.attachment-chip button');
+    await until("!document.querySelector('.attachment-chip')");
+    await fill('#input', '');
+    await chooseAction('More');
+    await chooseAction('Export a values-only copy');
+    await chooseAction('Draft export request');
+    await until("document.getElementById('input')?.value.startsWith('Export a values-only') && document.querySelectorAll('.attachment-chip').length === 1");
+    assert.match(await js("document.getElementById('input').value"), /missing formula results blank.*new, unused name/);
+    await clickBot('.attachment-chip button');
+    await until("!document.querySelector('.attachment-chip')");
+    await fill('#input', '');
+    await clickBot('[aria-controls=file-review]');
+    await addReview('Budget!B2', 'Round up to 50');
+    await clickBot('#file-review [aria-label^="Include note 1"]');
+    await chooseAction('Export a values-only copy');
+    await until("!!document.querySelector('#file-review .workbook-notice')");
+    assert.equal(await js("document.getElementById('input').value"), '');
+    await chooseAction('Draft export request');
+    await until("document.getElementById('input')?.value.includes('Budget!B2 — Round up to 50') && document.querySelectorAll('.attachment-chip').length === 1");
+    assert.match(await js("document.getElementById('input').value"), /Apply only these edits to the values-only copy/);
+    assert.deepEqual(readFileSync(workbookPath), budget);
+    await clickBot('.attachment-chip button');
+    await until("!document.querySelector('.attachment-chip')");
+    await fill('#input', '');
     await js("document.getElementById('panel-close').click()");
     await until("!document.getElementById('artifact-panel')");
     // A new conversation in the chat starts without the old one's artifacts.
     await fill('#input', '/new'); await js("document.getElementById('composer').requestSubmit()");
     await until("document.getElementById('artifact-toggle')?.getAttribute('aria-label') === 'Files' && !document.querySelector('.artifact-count')");
+    await checkHistoryAttachmentDraft();
+    // Three actual writes. The workbook is reported both by its writer
+    // and the preview, and an incoming attachment is also shown later.
+    await send('Create the quarterly files as a Word memo, Excel workbook and CSV.');
+    await until(`(${answerText}).includes('Quarterly files ready.')`, 800);
+    await until(idle);
+    await pageUntil("document.body.textContent.includes('Northwind')");
+    await shotAcross('reply-outputs');
+    const source = join(fixture, 'Quarterly source.html');
+    writeFileSync(source, '<!doctype html><p>Existing source</p>');
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [source] });
+    try {
+      await chooseInMenu('attach-files', 'attach');
+      await until("document.querySelector('.attachment-chip')?.textContent.includes('Quarterly source.html')");
+    } finally { dialog.showOpenDialog = picker; }
+    await send('Check the quarterly input and preview the existing HTML.');
+    await until(`(${answerText}).includes('Checked the input.')`, 800);
+    await until(idle);
+    await pageUntil("document.body.textContent.includes('Existing source')");
+    assert.equal(await pageJs('typeof window.orion'), 'undefined');
+    const checkFiles = async () => {
+      await until("document.querySelector('#artifact-toggle .artifact-count')?.textContent === '3'");
+      assert.equal(await js("document.querySelector('#panel-files').getAttribute('aria-label')"), 'Files, 3');
+      assert.equal(await js("document.querySelector('#artifact-panel .file-scope h2').textContent"), 'Outputs in this conversation (3)');
+      assert.deepEqual(await js("[...document.querySelectorAll('#files-list .reply-file-name')].map(node => node.textContent)"), ['Quarterly memo.docx', 'Quarterly costs.csv']);
+      assert.deepEqual(await js("[...document.querySelectorAll('#files-list .files-item')].map(node => node.getAttribute('aria-label'))"), ['Preview Quarterly budget.xlsx']);
+      assert.equal(await js("document.querySelector('#artifact-panel .incoming-files .incoming-file').textContent"), 'Quarterly source.html');
+      assert.equal(await js("document.querySelectorAll('#messages .incoming-attachments .reference-chip').length"), 1);
+      assert.equal(await js("document.querySelectorAll('#files-list button').length"), 3);
+      const reply = "document.querySelector('#messages .reply-files')";
+      assert.equal(await js(reply + ".querySelectorAll('h2').length"), 1);
+      assert.deepEqual(await js(`[...${reply}.querySelectorAll('.reply-file-name')].map(node => node.textContent)`), ['Quarterly memo.docx', 'Quarterly costs.csv']);
+      assert.equal(await js(reply + ".querySelectorAll('.artifact-card').length"), 1);
+      assert.equal(await js(reply + ".querySelector('.artifact-card-title').textContent"), 'Quarterly budget.xlsx');
+      assert.equal(await js(reply + ".querySelector('.artifact-card-open').textContent.trim()"), 'Preview');
+      assert.equal(await js(reply + ".querySelectorAll('.reply-file-reveal').length"), 2);
+    };
+    await checkFiles();
+    await shotAcross('conversation-files');
+    const savedId = await js(`window.orion.chats.list().then(view => view.chats.find(item => item.id === ${JSON.stringify(chat)}).sessionId)`);
+    assert.ok(savedId);
+    await clickBot('#panel-close');
+    await send('/new');
+    await until("!document.querySelector('.artifact-count') && !document.querySelector('.reply-files')");
+    await send('/resume ' + savedId);
+    await until("!!document.querySelector('#messages .message-reply .reply-files .artifact-card')");
+    await clickBot('#messages .message-reply .reply-files .artifact-card');
+    await pageUntil("document.body.textContent.includes('Northwind')");
+    await checkFiles();
+    const originalReveal = shell.showItemInFolder, revealed = [];
+    shell.showItemInFolder = path => revealed.push(path);
+    try {
+      await clickBot('#messages .reply-files .reply-file');
+      await waitFor(() => revealed.length === 1);
+      assert.deepEqual(revealed, [join(fixture, 'Quarterly memo.docx')]);
+      await clickBot('#files-list .file-locations li:last-child .reply-file');
+      await waitFor(() => revealed.length === 2);
+      assert.equal(revealed[1], join(fixture, 'Quarterly costs.csv'));
+      assert.equal(await js("document.querySelector('.file-scope button').textContent"), 'All files from this bot');
+      await clickBot('.file-scope button');
+      await until("document.querySelector('.history-page [data-filter=files]')?.getAttribute('aria-pressed') === 'true'");
+      assert.equal(await js("document.getElementById('history-scope').value"), 'current');
+      await fill('#history-search', 'Quarterly costs.csv');
+      await until("document.querySelector('.history-item[data-kind=file] .history-hit')?.textContent.includes('Quarterly costs.csv')");
+      renameSync(revealed[1], join(fixture, 'Moved costs.csv'));
+      await clickBot('.history-item[data-kind=file] .history-hit');
+      await until("document.querySelector('.history-item .form-error')?.textContent.includes('moved or deleted')");
+      assert.equal(revealed.length, 2);
+      await clickBot('#place-back');
+    } finally { shell.showItemInFolder = originalReveal; }
   }
   await until("window.orion.tour.status().then(view => view.seenVersion === view.version)");
   await until("document.activeElement?.id === 'input'");
@@ -3390,10 +4114,43 @@ try {
     assert.equal(await js("document.getElementById('folder-clear').getAttribute('aria-label')"), `Stop working in ${projectFolder}`);
     assert.equal(await js(`window.orion.chats.snapshot(${folderChat}).then(view => view.events.findLast(event => event.type === 'meta').meta.directory)`), projectFolder, "the folder is the shown chat's");
     await shot('folder');
+    if (process.argv.includes('--conversations')) {
+      const { checkOpenConversations } = await import('./desktop-conversations.js');
+      await checkOpenConversations({ js, fill, idle, until, selectedChat, browserState, send, shot, shotAcross, click: clickBot, projectFolder,
+        waitForRequest: () => waitFor(() => cancellationPending) });
+      assert.deepEqual(errors, []);
+      result = 0;
+      console.log('Open conversations, drafts, browser tabs and safe closing at capacity passed.');
+      return;
+    }
     await js("document.getElementById('folder-clear').click()");
     await until("!document.querySelector('.folder-chip')");
   } finally { dialog.showOpenDialog = realOpenDialog; }
 
+  if (process.argv.includes('--replies')) {
+    await checkReplyControls();
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Completed reply controls passed.');
+    return;
+  }
+  if (process.argv.includes('--idle-choice')) {
+    const { checkIdleChoice } = await import('./helpers/idle-choice-smoke.js');
+    await checkIdleChoice({ js, until, click: clickBot, fill, shotAcross });
+    assert.equal(startupSuggestions, 0, 'no startup request was made before opting in');
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Initial Quiet, explicit opt-in, private work, folder choices, mutes and global pause passed.');
+    return;
+  }
+  if (process.argv.includes('--open-work')) {
+    const { checkOpenWork } = await import('./helpers/open-work-smoke.js');
+    await checkOpenWork({ js, fill, idle, click: clickBot, until, send, shotAcross });
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Saving reply suggestions, editing and closing one item, source and schedule links passed.');
+    return;
+  }
   if (process.argv.includes('--actions')) {
     const { checkAutomaticWork } = await import('./desktop-event-triggers.js');
     await checkAutomaticWork({ window, js, fill, click: clickBot, until, shot, mission: process.argv.includes('--mission') });
@@ -3405,13 +4162,15 @@ try {
   if (process.argv.includes('--events')) {
     const { checkEventTriggers } = await import('./desktop-event-triggers.js');
     await checkEventTriggers({ window, fixture, js, fill, click: clickBot, until, shot, shotAcross, withGmailMailbox, refreshSchedule });
+    await until("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b0b0b0b0')?.inferredSpecialty === 'Order intake')");
+    assert.equal(startupSuggestions, 1, 'an opted-in, unlabeled bot is classified once at startup');
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Automatic first message, follow-up controls, event setup, scheduling, pings, reports and pause/resume passed.');
     return;
   }
   if (process.argv.includes('--continuity')) {
-    await checkContinuity({ fixture, js, fill, idle, shotAcross, until, waitFor, selectedChat, botOptions, contents: window.webContents });
+    await checkContinuity({ fixture, js, fill, idle, shotAcross, until, waitFor, selectedChat, botOptions, askFor, contents: window.webContents });
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Desktop corrections, workflows, plan, queue, scheduled review and scoped permissions passed.');
@@ -3432,6 +4191,17 @@ try {
     const { checkTaskThreads } = await import('./desktop-task-threads.js');
     await checkTaskThreads({ window, js, until, click: clickBot, fill, send, shot });
   };
+  const checkBackgroundApproval = async manual => {
+    const { checkSkippedStep } = await import('./desktop-background-approval.js');
+    await checkSkippedStep({ window, fixture, js, until, waitFor, click: clickBot, fill, send, shot, idle, botOptions, refreshSchedule, manual });
+  };
+  if (process.argv.includes('--background-approval')) {
+    await checkBackgroundApproval(true);
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Paused one-off run, approval explanation and editable follow-up passed.');
+    return;
+  }
   if (process.argv.includes('--threads')) {
     await checkThreads();
     assert.deepEqual(errors, []);
@@ -3485,7 +4255,7 @@ try {
     await until(`${idle} && document.querySelectorAll('.brief-item').length === 3`);
     assert.match(await js("document.querySelector('.decision-brief').textContent"), /14:30.*shipping promise.*shared calendar was unavailable/s);
     assert.deepEqual(await js("[...document.querySelectorAll('.brief-item')].map(item => [...item.querySelectorAll('.row-actions button')].map(button => button.textContent))"),
-      [['Draft a reply', 'Watch for a reply', 'Dismiss'], ['Dismiss'], ['Show draft', 'Dismiss']]);
+      [['Draft a reply', 'Watch for a reply', 'Hide until changed'], ['Hide until changed'], ['Show draft', 'Hide until changed']]);
     assert.equal(readJobs().length, before);
     await shot('decision-brief');
     await click('.brief-more summary');
@@ -3496,14 +4266,33 @@ try {
     await until("document.querySelector('.brief-hidden')?.textContent.includes('Snoozed until')");
     await click('.brief-hidden button');
     await until("document.querySelectorAll('.brief-item').length === 3");
-    await click('.brief-more summary');
-    await click('.brief-more[open] .brief-options button:first-child');
-    await until("document.querySelector('.brief-hidden')?.textContent.includes('Resolved')");
+    await click('.brief-item .row-actions button:last-child');
+    await until("document.querySelector('.brief-hidden [role=status]')?.textContent === 'Hidden until changed'");
+    await until("document.activeElement.matches('.brief-hidden button')");
+    await shot('hidden-until-changed');
     await click('.brief-hidden button');
     await until("document.querySelectorAll('.brief-item').length === 3");
+    await click('.brief-more summary');
+    assert.equal(await js("document.querySelector('.brief-more[open] button').textContent"), 'Check again later');
+    await click('.brief-more[open] button');
+    await until("document.querySelector('.task-dialog input')?.value.startsWith('Check again later')");
+    assert.match(await js("document.querySelector('.task-dialog').textContent"), /Read-only follow-up/);
+    await click('.task-dialog .editor-actions [type=button]');
+    await click('#place-back');
+    await until("document.querySelectorAll('.brief-item').length === 3");
+    assert.equal(readJobs().length, before, 'Hiding, snoozing, undoing and canceling a draft schedule nothing');
+    const originalRequest = async () => {
+      await click('.turn .message-actions .reply-reuse');
+      await until('!!document.querySelector(".workflow-editor[open] .workflow-preview")');
+      if (await js('!!document.querySelector(".workflow-source")')) await click('.workflow-source [aria-pressed=false]');
+      await until('document.querySelector(".workflow-preview")?.getAttribute("aria-label") === "Original request"');
+      assert.equal(await js('document.querySelector(".workflow-preview pre").textContent'), request);
+      assert.equal(readJobs().length, before);
+    };
     const draftSkill = async () => {
-      await click('.turn .message-actions [aria-label="Reply actions"]');
-      await click('.reply-menu [role="menuitem"]:last-child');
+      await originalRequest();
+      await click('.workflow-destination button:first-child');
+      await click('.workflow-form button[type=submit]');
     };
     await draftSkill();
     await until("document.getElementById('input')?.value.startsWith('/author-skill check-my-inbox')");
@@ -3526,8 +4315,9 @@ try {
     assert.equal(await js(idle), true, 'only a draft');
     await fill('#input', 'Keep this draft.');
     const repeat = async () => {
-      await click('.turn .message-actions [aria-label="Reply actions"]');
-      await js("[...document.querySelectorAll('.reply-menu [role=menuitem]')].find(b => b.textContent.trim() === 'Repeat on a schedule').click()");
+      await originalRequest();
+      await click('.workflow-destination button:nth-child(2)');
+      await click('.workflow-form button[type=submit]');
       await until("document.querySelectorAll('.task-dialog .schedule-preview time').length === 3");
       assert.equal(await js("document.querySelector('.task-dialog textarea').value"), request);
     };
@@ -3578,9 +4368,65 @@ try {
     await click('.task-dialog .editor-actions [type=button]');
     assert.equal(readJobs().find(job => job.id === saved.id).last_day, secondLocalDay);
     assert.equal(saved.runs, 0);
-    await click('.task-shortcuts button:last-child');
-    await until("document.querySelector('.task-dialog textarea')?.value.includes('Waiting on others')");
-    await click('.task-dialog .editor-actions [type=button]');
+    // Opening and editing an inbox draft reads account metadata only. This
+    // profile keeps the scheduler off, so a ready account is available now.
+    const inboxAccount = (source, text) => `document.querySelector('.brief-sources [data-source="${source}"]')?.textContent.includes('${text}')`;
+    const newInbox = async () => {
+      assert.equal(await js("document.querySelector('.task-shortcuts button:last-child').textContent.trim()"), 'Check my inbox');
+      await click('.task-shortcuts button:last-child');
+      await until("document.querySelector('.task-dialog textarea')?.value.includes('Waiting on others')");
+      assert.equal(await js("document.querySelector('.task-dialog').getAttribute('aria-label')"), 'Check my inbox');
+      assert.equal(await js("document.querySelector('.task-dialog .when-fields select').value"), 'once');
+      assert.equal(await js("document.querySelector('#brief-calendar').checked"), false);
+    };
+    await withGmailMailbox(async () => {
+      await newInbox();
+      await until(inboxAccount('gmail', 'Available now'));
+      assert.equal(await js("document.querySelector('.brief-sources select').value"), 'google');
+      assert.match(await js("document.querySelector('.brief-preview').textContent"), /Read only.*mail only/);
+      await shotAcross('inbox-once', null, async () => {
+        assert.equal(await js("document.querySelector('.task-dialog').scrollWidth <= document.querySelector('.task-dialog').clientWidth"), true);
+        assert.equal(await js("document.querySelector('.task-dialog .editor-actions').getBoundingClientRect().bottom <= innerHeight"), true);
+      });
+      await click('#brief-calendar');
+      await until(inboxAccount('calendar', 'select Calendar'));
+      assert.match(await js("document.querySelector('.task-dialog textarea').value"), /Meeting prep/);
+      await shot('inbox-missing-calendar');
+      await fill('.task-dialog textarea', 'Prioritize supplier replies.');
+      await click('#brief-calendar');
+      await until(inboxAccount('gmail', 'Available now'));
+      assert.equal(await js("document.querySelector('.task-dialog textarea').value"), 'Prioritize supplier replies.');
+      await click('.task-dialog [type=submit]');
+      await until("!document.querySelector('.task-dialog[open]')");
+      const inbox = readJobs().find(job => job.prompt === 'Prioritize supplier replies.');
+      assert.deepEqual(inbox.requiredSources, ['mail']);
+      assert.equal(inbox.briefSource, 'google');
+      assert.equal(inbox.approval_mode, 'ask');
+      assert.match(inbox.schedule, /^at /);
+      assert.equal(inbox.runs, 0);
+      const row = `.row[data-task-id="${inbox.id}"]`;
+      await click(row + ' [aria-label="Edit Inbox check"]');
+      await until("document.querySelector('.task-dialog textarea')?.value === 'Prioritize supplier replies.'");
+      assert.equal(await js("document.querySelector('#brief-calendar').checked"), false);
+      assert.equal(await js("document.querySelector('.brief-sources select').value"), 'google');
+      await click('.task-dialog .editor-actions [type=button]');
+      await click(row + ' .row-head');
+      await click(row + ' .danger-button');
+      await click(row + ' .danger-button.armed');
+      await until(`!document.querySelector('${row}')`);
+    }, []);
+    await withOutlookMailbox(async () => {
+      await newInbox();
+      await until(inboxAccount('outlook', 'Available now'));
+      await click('#brief-calendar');
+      await fill('.task-dialog .when-fields select', 'daily');
+      await until("document.querySelector('.task-dialog .when-fields input[type=time]')?.value === '08:00'");
+      assert.match(await js("document.querySelector('.brief-preview').textContent"), /Read only.*mail and calendar separately/);
+      await until(inboxAccount('outlook-calendar', 'Available now'));
+      await shot('inbox-daily-brief');
+      await click('.task-dialog .editor-actions [type=button]');
+    }, 0);
+    assert.equal(readJobs().length, before + 1);
     await click('#place-back');
     await until("document.getElementById('input')?.value === 'Keep this draft.'");
     await click('.brief-item button:nth-child(2)');
@@ -3624,7 +4470,17 @@ try {
       assert.notEqual(await js("document.querySelector('.watch-fields select').value"), 'thread-quote');
       await fill('.watch-fields select:has([value=both])', 'both');
       await fill('.watch-fields select:has([value="15"])', '15');
-      await shotAcross('watch-gmail');
+      await shotAcross('watch-gmail', null, async () => {
+        assert.ok(await js(`(() => {
+          const dialog = document.querySelector('.task-dialog');
+          const actions = dialog.querySelector('.editor-actions');
+          return dialog.scrollWidth <= dialog.clientWidth + 1 &&
+            Math.abs(actions.getBoundingClientRect().bottom - dialog.getBoundingClientRect().bottom) < 3;
+        })()`), 'the sticky buttons sit at the dialog edge, with no preview text below them');
+      });
+      await js("const watchDialog = document.querySelector('.task-dialog'); watchDialog.scrollTop = watchDialog.scrollHeight");
+      await until("document.querySelector('.mail-watch-preview').getBoundingClientRect().bottom <= document.querySelector('.task-dialog .editor-actions').getBoundingClientRect().top");
+      await shot('watch-gmail-preview');
       await click('.task-dialog [type=submit]');
       await until("!document.querySelector('.task-dialog[open]')");
       const saved = readJobs().find(job => job.kind === 'gmail');
@@ -3641,8 +4497,16 @@ try {
       await until(`!document.querySelector('${row}')`);
       assert.equal(readJobs().some(job => job.id === saved.id), false);
     });
-    await withOutlookMailbox(async () => {
+    await withOutlookMailbox(async requests => {
       await click('.task-shortcuts button:first-child');
+      await until("!!document.querySelector('.mail-watch-chooser[open]')");
+      assert.equal(await js("document.querySelector('.task-shortcuts button').textContent.trim()"), 'Watch mail');
+      assert.equal(await js("!!document.querySelector('.watch-mailbox, .event-fields')"), false);
+      await shotAcross('watch-mail', null, async () => {
+        assert.equal(await js("document.querySelector('.mail-watch-chooser').scrollWidth <= document.querySelector('.mail-watch-chooser').clientWidth"), true);
+      });
+      assert.equal(requests.length, 0, 'opening Watch mail must not fetch conversations');
+      await click('.mail-watch-chooser .bot-destination:first-child');
       await until("document.querySelector('.task-dialog select')?.options.length === 2");
       const choice = await js("document.querySelector('.task-dialog select').options[1].value");
       assert.notEqual(choice, 'private');
@@ -3651,6 +4515,9 @@ try {
       await fill('.task-dialog select:has([value=deadline])', 'deadline');
       await fill('.task-dialog select:has([value="15"])', '15');
       assert.match(await js("document.querySelector('.task-dialog').textContent"), /work@example.org.*Quote for delivery/s);
+      await until("document.querySelector('.mail-watch-preview')?.textContent.includes('Every 15 minutes')");
+      assert.match(await js("document.querySelector('.mail-watch-preview').textContent"),
+        /work@example.org.*first reply.*still waiting at the deadline.*No model.*during the pause/s);
       await shot('watch-thread');
       await click('.task-dialog [type=submit]');
       await until("!document.querySelector('.task-dialog[open]')");
@@ -3800,14 +4667,21 @@ try {
     ] });
     await js(`window.orion.chats.openSession('${fromFile.id}')`);
     await until("document.getElementById('messages')?.textContent.includes('The delivery is on time.')");
-    await click('.message-reply [aria-label="Reply actions"]');
-    await click('.reply-menu [role="menuitem"]');
+    await click('.message-reply .reply-reuse');
+    await until('!!document.querySelector(".workflow-editor[open] .workflow-preview")');
+    assert.equal(await js('!!document.querySelector(".workflow-source, .workflow-form textarea")'), false);
+    assert.match(await js('document.querySelector(".workflow-preview").textContent'), /Original request only.*Summarize this file.*originals won’t be attached/s);
+    assert.doesNotMatch(await js('document.querySelector(".workflow-editor").textContent'), /Private attachment content/);
+    await shot('reuse-original-file');
+    await click('.workflow-destination button:nth-child(2)');
+    await click('.workflow-form button[type=submit]');
     await until("!!document.querySelector('.task-dialog input[type=checkbox][required]')");
     assert.equal(await js("document.querySelector('.task-dialog textarea').value"), 'Summarize this file.');
     assert.equal(await js("document.querySelector('.task-dialog form').checkValidity()"), false);
     assert.doesNotMatch(await js("document.querySelector('.task-dialog').textContent"), /Private attachment content/);
     await click('.task-dialog .editor-actions [type=button]');
     await checkThreads();
+    await checkBackgroundApproval(false);
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Startup notices, review, acknowledgement, action history, file restoration and schedule previews passed.');
@@ -3816,6 +4690,7 @@ try {
   // Slash commands.
   await fill('#input', '/sa');
   assert.ok(await js("document.querySelectorAll('#suggestions button').length >= 1"));
+  assert.match(await js("document.getElementById('suggestions').textContent"), /Keep this conversation in History/);
   await js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true}))");
   assert.match(await js("document.getElementById('input').value"), /^\/save /);
 
@@ -3872,27 +4747,53 @@ try {
   await until("!document.querySelector('.delete-chat-prompt')");
   assert.equal(await js("document.activeElement?.id"), 'chat-menu-toggle', 'cancelling deletion returns focus to the chat menu button');
 
-  // Pinned work survives a fresh chat and can be recalled through the bot.
-  await chooseInMenu('keep-conversation');
-  await until("window.orion.chats.list().then(view => view.chats.some(item => item.kept))");
-  assert.equal(await js("document.activeElement?.id"), 'chat-menu-toggle', 'pinning returns focus to the chat menu button');
-  await openMenuFor('keep-conversation');
-  await until("document.getElementById('keep-conversation').getAttribute('aria-checked') === 'true'");
-  await closeMenu();
+  async function checkConversationRetention() {
+    const { loadSession } = await import('../src/sessions.js');
+    const bots = ['b1b1b1b1', 'main', 'b0b0b0b0'];
+    const pins = 'window.orion.preferences().then(view => view.pinnedBots)';
+    const current = 'window.orion.chats.list().then(view => view.chats.find(item => item.id === view.activeChatId))';
+    for (const id of bots) await botOptions(id, 'Pin bot');
+    await until(pins + '.then(ids => ids.length === 3)');
+    await openMenuFor('keep-conversation');
+    assert.equal(await js("document.getElementById('keep-conversation').getAttribute('aria-label')"), 'Keep in History');
+    await chooseInMenu('keep-conversation');
+    await until(current + '.then(chat => chat.kept)');
+    assert.equal(await js("document.activeElement?.id"), 'chat-menu-toggle', 'keeping returns focus to the chat menu button');
+    assert.deepEqual(await js(pins), bots, 'keeping a conversation uses no sidebar slot');
+    await openMenuFor('keep-conversation');
+    await until("document.getElementById('keep-conversation').getAttribute('aria-checked') === 'true'");
+    assert.equal(await js("document.getElementById('keep-conversation').getAttribute('aria-label')"), 'Stop keeping in History');
+    assert.match(await js("document.getElementById('keep-conversation-hint').textContent"), /automatic cleanup.*either limit/i);
+    await closeMenu();
+    await botOptions('main', 'Unpin bot');
+    await until(pins + '.then(ids => ids.length === 2)');
+    const chat = await js(current);
+    assert.ok(chat.kept && loadSession(chat.sessionId).kept, 'unpinning the owner leaves the conversation protected');
+    await chooseInMenu('keep-conversation');
+    await until(current + '.then(chat => !chat.kept)');
+    assert.equal(loadSession((await js(current)).sessionId).kept, false, 'stopping leaves a readable save');
+    assert.deepEqual(await js(pins), [bots[0], bots[2]]);
+    await chooseInMenu('keep-conversation');
+    await until(current + '.then(chat => chat.kept)');
+    for (const id of [bots[0], bots[2]]) await botOptions(id, 'Unpin bot');
+    await until(pins + '.then(ids => !ids.length)');
+  }
+  await checkConversationRetention();
   await fill('#input', 'A draft for later');
   await clearChat();
   assert.equal(await js("document.getElementById('input').value"), 'A draft for later');
   assert.equal(await js("typeof window.orion.sessions"), 'undefined');
   assert.equal(await js("!!document.getElementById('nav-history')"), false);
-  // Pinned history is a local read. Opening the match while composing
+  // Kept history is a local read. Opening the match while composing
   // must leave both the current conversation and its draft intact.
   await key({ key: 'k', ctrlKey: true });
   await until("document.activeElement?.id === 'history-search'");
+  assert.equal(await js("document.querySelector('.history-page [data-filter=pinned]').textContent"), 'Kept');
   await js("document.querySelector('.history-page [data-filter=pinned]').click()");
   await fill('#history-search', 'no such conversation');
   await until("document.querySelector('.history-page .empty')?.textContent.includes('No matches')");
   await fill('#history-search', 'Hello');
-  await until("document.querySelector('.history-hit')?.textContent.includes('Pinned')");
+  await until("document.querySelector('.history-hit')?.textContent.includes('Kept')");
   await key({ key: 'ArrowDown' }, "document.getElementById('history-search')");
   await until("document.activeElement?.matches('.history-hit')");
   await key({ key: 'ArrowUp' }, 'document.activeElement');
@@ -4058,7 +4959,9 @@ try {
   assert.equal(await js("document.getElementById('messages').textContent.includes('Hello from the second chat')"), false);
   assert.equal(await js("!!document.getElementById('prompt')"), false);
   assert.equal(await js("document.getElementById('input').value"), 'draft kept for later');
-  assert.equal(await js("document.getElementById('clear-chat').disabled"), true, 'a running task cannot be cleared');
+  await openMenuFor('new-chat-task');
+  assert.equal(await js("document.getElementById('new-chat-task').disabled"), true, 'a running task cannot be replaced');
+  await closeMenu();
   await shot('first-chat-working');
   await fill('#input', '');
   await js("document.getElementById('stop').click()");
@@ -4073,7 +4976,9 @@ try {
   await until("!!document.querySelector('#prompt.approval-risky')");
   assert.equal(await selectedChat(), secondChat);
   assert.equal(await statusOf(secondChat), 'awaiting_approval');
-  assert.equal(await js("document.getElementById('clear-chat').disabled"), true, 'a pending approval cannot be cleared');
+  await openMenuFor('new-chat-task');
+  assert.equal(await js("document.getElementById('new-chat-task').disabled"), true, 'a pending approval cannot be replaced');
+  await closeMenu();
   await js("document.getElementById('cancel').click()");
   await until(`!document.getElementById('prompt') && ${idle} && (${answerText}).includes('not run')`);
   // The finished reply folds its work into one line above the answer.
@@ -4178,17 +5083,13 @@ try {
   assert.equal(await js("!!document.querySelector('[data-setting=RECOVERY_ENABLED], [data-setting=CONFIRM_TOOLS], [data-setting=AGENTS_ENABLED]')"), false);
   assert.equal(await js("window.orion.getSettings().then(value => value.recoveryEnabled === false)"), false);
   await shot('settings-behavior');
-  assert.equal(await js("document.getElementById('automatic-follow-ups').checked"), true);
-  assert.equal(await js("document.getElementById('automatic-actions').checked"), true);
-  await clickBot('#automatic-actions');
-  await until("window.orion.preferences().then(view => view.automaticActions === false && view.automaticFollowUps)");
-  await clickBot('#automatic-actions');
-  await until("window.orion.preferences().then(view => view.automaticActions === true)");
-  await clickBot('#automatic-follow-ups');
-  await until("window.orion.preferences().then(view => view.automaticFollowUps === false)");
-  await until("document.querySelector('#automatic-actions:disabled:not(:checked)') !== null");
-  await clickBot('#automatic-follow-ups');
-  await until("window.orion.preferences().then(view => view.automaticFollowUps === true)");
+  assert.equal(await js("window.orion.preferences().then(view => view.automaticChoiceMade)"), false);
+  await clickBot('#idle-suggestions');
+  await until("window.orion.preferences().then(view => !view.automaticActions && view.automaticFollowUps)");
+  await clickBot('#idle-private');
+  await until("window.orion.preferences().then(view => view.automaticActions && view.automaticFollowUps)");
+  await clickBot('#idle-quiet');
+  await until("window.orion.preferences().then(view => !view.automaticActions && !view.automaticFollowUps && view.automaticChoiceMade)");
   const scope = '#settings-teamwork select';
   const teamRow = '#settings-teamwork .row-head';
   await until("document.querySelector('#settings-teamwork select')?.value === 'shared'");
@@ -4481,8 +5382,7 @@ try {
   // earlier version is retained but is no longer a separate active memory.
   await clickBot('#place-back');
   await until("document.getElementById('welcome')?.textContent.includes('Review 4 saved memories')");
-  await until("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b0b0b0b0')?.inferredSpecialty === 'Order intake')");
-  assert.equal(startupSuggestions, 1, 'an existing unlabeled bot is classified once at startup');
+  assert.equal(startupSuggestions, 0, 'an older profile without an idle choice skips startup classification');
   // Only bots go in the roster. Tasks appear under their owner.
   const botsPage = 'main.bots-page';
   const rowNames = `[...document.querySelectorAll('${botsPage} .rows > .row .row-title > span:first-child')].map(node => node.textContent).join('|')`;
@@ -4523,25 +5423,68 @@ try {
   await shot('upcoming-new-task');
   await clickBot('.task-dialog[open] .editor-actions [type=button]');
   await until("!document.querySelector('.task-dialog[open]')");
-  // Convert a task to a specialist without losing its schedule or records.
-  await clickBot(`${botsPage} .row[data-task-id=f1f1f1f1] button[aria-label="Edit Morning inbox summary"]`);
-  await until("document.querySelector('.task-dialog[open] input')?.value === 'Morning inbox summary' && document.getElementById('bot-learns')?.checked === false");
-  assert.equal(await js("!!document.getElementById('task-approval-mode')"), false);
-  await js("document.getElementById('bot-learns').click()");
-  await until("document.querySelector('.task-dialog[open] button[type=submit]')?.textContent === 'Save as a bot'");
-  await clickBot('.task-dialog[open] button[type=submit]');
-  await until("document.getElementById('chat-title')?.textContent === 'Morning inbox summary'");
-  await until("document.querySelector('.bot-item[data-bot-id=f1f1f1f1]')?.classList.contains('selected') === true");
+  // Draft from the unsaved fields without ever saving or moving the monitor.
+  const scheduledJobs = () => JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs;
+  // Every write also notes the local minute of a calendar slot in the file.
+  const savedTask = id => {
+    const { next_run_clock: _, ...job } = scheduledJobs().find(job => job.id === id);
+    return job;
+  };
+  const originalTask = savedTask('f1f1f1f1');
+  const originalIds = scheduledJobs().map(job => job.id);
+  const copyTask = async () => {
+    await clickBot(`${botsPage} .row[data-task-id=f1f1f1f1] button[aria-label="Edit Morning inbox summary"]`);
+    await until("document.querySelector('.task-dialog[open] input')?.value === 'Morning inbox summary'");
+    assert.equal(await js("!!document.querySelector('#task-approval-mode, #bot-learns')"), false);
+    assert.equal(await js("document.getElementById('task-specialist')?.textContent"), 'Create a specialist from these instructions');
+    await fill('.task-dialog[open] input', 'Inbox specialist');
+    await fill('.task-dialog[open] textarea', 'Review important email on request.');
+    await fill('.task-dialog[open] .when-fields select', 'daily');
+    await js("document.getElementById('task-specialist').focus()");
+    await shot('task-specialist-action');
+    await clickBot('#task-specialist');
+    await until("document.querySelector('.creation-dialog[open] .bot-editor input')?.value === 'Inbox specialist'");
+    assert.equal(await js("document.querySelector('.creation-dialog textarea').value"), 'Review important email on request.');
+    assert.equal(await js("!!document.querySelector('.when-fields')"), false);
+    assert.deepEqual(scheduledJobs().map(job => job.id), originalIds);
+    assert.deepEqual(savedTask(originalTask.id), originalTask);
+  };
+  await copyTask();
+  await clickBot('.creation-dialog .editor-actions .text-button');
+  await until("!document.querySelector('.bots-page')");
+  assert.deepEqual(scheduledJobs().map(job => job.id), originalIds);
+  await botOptions('main', 'Scheduled tasks');
+  await copyTask();
+  await shot('task-specialist');
+  await clickBot('.creation-dialog button[type=submit]');
+  await until("document.getElementById('chat-title')?.textContent === 'Inbox specialist'");
+  const madeBot = scheduledJobs().find(job => job.name === 'Inbox specialist');
+  assert.notEqual(madeBot.id, originalTask.id);
+  assert.deepEqual([madeBot.kind, madeBot.schedule, madeBot.next_run_at, madeBot.bot_tasks], ['bot', null, null, undefined]);
+  assert.equal(madeBot.enabled, false);
+  assert.equal(madeBot.prompt, 'Review important email on request.');
+  assert.deepEqual(savedTask(originalTask.id), originalTask);
+  assert.deepEqual(scheduledJobs().filter(job => job.next_run_at).map(job => job.id), [originalTask.id]);
+  await until(`document.querySelector('.bot-item[data-bot-id="${madeBot.id}"]')?.classList.contains('selected') === true`);
+  await clickBot('#bot-panel-toggle');
+  await until("!!document.querySelector('#bot-follow-ups:disabled:not(:checked)') && !!document.querySelector('#bot-automatic-actions:disabled:not(:checked)')");
+  assert.equal(madeBot.outreach_since, null);
+  assert.equal(await js("!!document.getElementById('enable-work-note')"), false, 'a quiet bot is allowed through its follow-ups instead');
+  await shot('task-specialist-paused');
+  await clickBot('.bot-panel [aria-label="Close bot details"]');
   await closeBotConversation();
-  // A welcome shortcut to the next task follows its owner, even when it was
-  // just moved from Gizmo into a new specialist.
+  // The welcome shortcut still belongs to Gizmo, with the original task id.
   await until("document.querySelector('#welcome .brief-row')?.textContent.includes('Morning inbox summary')");
   const counts = await js("orion.libraryCounts()");
   assert.deepEqual(Object.keys(counts).sort(), ['memories', 'personalSkills']);
   assert.ok(Object.values(counts).every(Number.isSafeInteger));
   await clickBot('#welcome .brief-row');
   await until("!!document.querySelector('.bots-page .row[data-task-id=f1f1f1f1]')");
+  assert.equal(await js("document.querySelector('.bots-page .profile-header h2 .main-label')?.textContent"), 'Main');
   await clickBot('#place-back');
+  await checkMorningBriefing();
+  await checkQuietTemplate('b1b1b1b1');
+  await checkBriefingTemplate();
   // A new bot opens in its own chat, with no schedule required.
   await clickBot('#new-bot');
   await until(`!!document.querySelector('${botsPage} .bot-editor input') && !document.querySelector('.when-fields')`);
@@ -4551,7 +5494,7 @@ try {
   assert.equal(await js(`document.querySelector('${botsPage} .editor button[type=submit]').textContent`), 'Create bot');
   await js(`document.querySelector('${botsPage} .editor button[type=submit]').click()`);
   await until("document.getElementById('chat-title')?.textContent === 'Smoke form bot'");
-  const formBot = JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs.find(job => job.name === 'Smoke form bot');
+  const formBot = scheduledJobs().find(job => job.name === 'Smoke form bot');
   assert.deepEqual([formBot.kind, formBot.approval_mode], ['bot', 'auto']);
   await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"]')?.classList.contains('selected') === true`);
   assert.equal(formBot.specialty, undefined, 'inference leaves the override empty');
@@ -4606,11 +5549,9 @@ try {
   await until(`window.orion.preferences().then(view => view.botGroups[0].botIds.length === 2 && !view.botLooks["${formBot.id}"] && !view.pinnedBots.includes("${formBot.id}"))`);
   await until("!document.querySelector('.sidebar-group .empty-group') && document.querySelector('.group-toggle .caption')?.textContent.startsWith('2')");
   await deleteBotGroup(teammates);
-  await until("!!document.querySelector('#bots-list .bot-item[data-bot-id=f1f1f1f1]') && !document.querySelector('#bots-list [data-task-id]')");
-  const madeBot = JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs.find(job => job.id === 'f1f1f1f1');
-  assert.equal(madeBot.kind, 'bot');
-  // This legacy job had no stored mode. It inherits autonomous execution.
-  assert.equal(await js("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'f1f1f1f1').approvalMode)"), 'auto');
+  await until(`!!document.querySelector('#bots-list .bot-item[data-bot-id="${madeBot.id}"]') && !document.querySelector('#bots-list [data-task-id]')`);
+  assert.equal(await js(`window.orion.bots.view().then(view => view.bots.find(bot => bot.id === '${madeBot.id}').approvalMode)`), 'ask');
+  assert.deepEqual(savedTask(originalTask.id), originalTask);
   // A bot's row opens the chat with that bot: its bar and intro, and no row
   // among the other chats. Closing it goes back to the chat shown before.
   const shownBeforeBot = (await js("window.orion.chats.list()")).activeChatId;
@@ -4668,16 +5609,21 @@ try {
   await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
   await until(`document.getElementById('chat-title')?.textContent === 'Price watch bot' && ${hasRunReport}`);
   assert.equal(await js("[...document.querySelectorAll('#conversation .message-notice')].filter(node => node.textContent.includes('Widgets cost $4 today.')).length"), 1, 'the report is placed once');
+  await closeBotConversation();
+  await checkPausedOnDemand('b1b1b1b1', scheduledJobs);
+  await checkWithheldReport('b1b1b1b1', scheduledJobs);
+  await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
+  await until(`document.getElementById('chat-title')?.textContent === 'Price watch bot' && ${hasRunReport}`);
   // /schedule follows the active bot without adding a message.
   const checkScheduleFor = async name => {
     await send('/schedule');
     await until(`document.querySelector('.profile-header h2')?.textContent.includes(${JSON.stringify(name)}) && !!document.querySelector('#new-task')`);
-    assert.equal(await js("!!document.querySelector('.row[data-task-id=f1f1f1f1]')"), false, 'another bot’s task stays out');
+    assert.equal(await js("!!document.querySelector('.row[data-task-id=f1f1f1f1]')"), name === 'Gizmo', 'only the original owner lists the task');
     await js("document.getElementById('place-back').click()");
     await until("!document.querySelector('.place') && !!document.getElementById('conversation')");
   };
   await checkScheduleFor('Price watch bot');
-  await shotAcross('clear-chat');
+  await shotAcross('conversation-header');
   await clearChat();
   await until("document.querySelector('.landing .welcome h1')?.textContent === 'Price watch bot'");
   assert.equal(await js(hasRunReport), false);
@@ -4686,6 +5632,13 @@ try {
   await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
   await until("document.querySelector('.landing .welcome h1')?.textContent === 'Price watch bot' && document.getElementById('input')?.disabled === false");
   assert.equal(await js(hasRunReport), false, 'ending the session keeps the old report out of the new conversation');
+  // The empty chat offers the newest report it may have, not the withheld one.
+  await until("document.querySelector('.bot-latest .bot-run-head')?.textContent.includes('Last report')");
+  await clickBot('.bot-latest .bot-run-head');
+  await until("!!document.querySelector('.bot-latest .report')?.textContent.trim()");
+  assert.match(await js("document.querySelector('.bot-latest').textContent"), /Widgets cost \$4 today\./);
+  assert.doesNotMatch(await js("document.getElementById('welcome').textContent"), /withdrawn work/);
+  await shot('last-report');
   await closeBotConversation();
   await js(`document.querySelector('[data-chat-id="${shownBeforeBot}"] .chat-open')?.click()`);
   await until("!!document.getElementById('conversation') && !document.querySelector('.place')");
@@ -4863,7 +5816,10 @@ try {
   await checkPanelFault();
   // Done switches to a fresh conversation. Undo returns to the original.
   const settledChat = await selectedChat();
+  await js(`window.orion.chats.keep(${JSON.stringify(settledChat)}, false)`);
   await chooseInMenu('settle-chat');
+  await until("!!document.querySelector('#finish-confirm:enabled')");
+  await js("document.getElementById('finish-confirm').click()");
   await until(`!${chatItem(settledChat)} && !!document.querySelector('.done-toast') && document.querySelector('[data-chat-id].selected')?.dataset.chatId !== ${JSON.stringify(settledChat)}`);
   assert.equal(await js("document.querySelectorAll('#messages .turn, #messages .message-user').length"), 0, 'a new chat is shown');
   assert.equal(await js("!!document.querySelector('.settled-group, #settled-list')"), false, 'there is no Settled group');
@@ -4871,6 +5827,8 @@ try {
   await js("document.getElementById('done-undo').click()");
   await until(`!!${chatItem(settledChat)} && document.querySelector('[data-chat-id].selected')?.dataset.chatId === ${JSON.stringify(settledChat)} && !document.querySelector('.done-toast')`);
   await chooseInMenu('settle-chat');
+  await until("!!document.querySelector('#finish-confirm:enabled')");
+  await js("document.getElementById('finish-confirm').click()");
   await until(`!${chatItem(settledChat)} && !!document.querySelector('.done-toast')`);
   // A finished conversation opens from the current bot's History.
   await js("document.getElementById('history-toggle').click()");
@@ -4889,50 +5847,66 @@ try {
   await send('Back to this one');
   await until(`!!${chatItem(settledChat)} && !document.querySelector('.done-banner') &&
     document.querySelectorAll('#messages .answer').length > ${beforeReopen} && ${idle}`);
-  // Done by Gizmo (#748): a reply that marks the work finished leaves the
-  // shown chat in Chats; once the user has seen it and goes to another chat
-  // the notice offers Undo. Pinned work stays open, so
-  // this one is pinned, so it is unpinned first. Seen means shown while the
-  // window is focused (#825 round 5): the app's window answers as not
-  // focused at first, as with another program in front, whatever the
-  // operating system's focus is in this run.
-  await js(`window.orion.chats.keep(${JSON.stringify(settledChat)}, false)`);
-  const appWindowFocused = window.isFocused;
-  let appFocused = false;
-  window.isFocused = () => appFocused;
-  const pause = () => new Promise(resolve => setTimeout(resolve, 300));
-  let otherChat = null;
-  try {
-    await send('Finish the smoke errand');
-    await until(`${idle} && [...document.querySelectorAll('#messages .answer')].some(answer => answer.textContent.includes('The errand is finished.'))`);
-    await pause();
-    assert.ok(await js(workIsOpen(settledChat)), 'the chat stays while it is shown');
-    await js("document.querySelector('#bots-list [data-bot-id=b0b0b0b0] .chat-open').click()");
-    await until("!!document.querySelector('#bots-list [data-bot-id=b0b0b0b0].selected')");
-    otherChat = await selectedChat();
-    assert.notEqual(otherChat, settledChat);
-    await pause();
-    assert.ok(await js(workIsOpen(settledChat)), 'a reply that finished while the window was not focused was not seen');
-    await openEarlier(settledChat);
-    await until(selectedIs(settledChat));
-    await pause();
-    // The window gets focus: the chat on screen has been seen.
-    appFocused = true;
-    window.emit('focus');
-    await pause();
-    assert.ok(await js(workIsOpen(settledChat)), 'the chat stays while it is shown');
-    await openEarlier(otherChat);
-    await until(`!${chatItem(settledChat)} && (document.querySelector('.done-toast')?.textContent ?? '').includes('Gizmo marked')`);
-  } finally { window.isFocused = appWindowFocused; }
-  assert.equal((await js("window.orion.chats.list()")).chats.find(chat => chat.id === settledChat).settledByModel, true);
-  // Undo reopens the work and keeps the current specialist in view.
-  await js("document.getElementById('done-undo').click()");
-  await until(workIsOpen(settledChat));
-  await until("!document.querySelector('.done-toast')");
-  await pause();
-  assert.ok(await js(selectedIs(otherChat)), 'Undo after Done by Gizmo does not show the chat');
+  // A model-marked reply suggests Finish. Navigation and Cancel are inert,
+  // including when a draft or an ordinary browser tab belongs to this chat.
+  await send('Finish the smoke errand');
+  await until(`${idle} && !!document.getElementById('suggest-finish')`);
+  assert.deepEqual(await browserState(), { chatId: settledChat,
+    tabs: [], activeTabId: null, downloads: [], maxAgentTabs: 8, waiting: [], waitingTabs: [], paused: [] });
+  const finishTab = await js("window.orion.browser.open('')");
+  const ownsTab = `${browserTabs}.then(ids => ids.split(',').includes(${JSON.stringify(finishTab)}))`;
+  await until(ownsTab);
+  for (const link of ['history-toggle', 'settings', 'nav-usage']) {
+    await js(`document.getElementById('${link}').click()`);
+    await until("!!document.getElementById('place-back')");
+    assert.ok(await js(workIsOpen(settledChat)));
+    await js("document.getElementById('place-back').click()");
+    await until(`${selectedIs(settledChat)} && !!document.getElementById('suggest-finish')`);
+    assert.ok(await js(ownsTab));
+    assert.equal(await js("!!document.querySelector('.done-toast')"), false);
+  }
+  await fill('#input', 'An unsent question');
+  await until("!document.getElementById('suggest-finish')");
+  await js("document.getElementById('settings').click()");
+  await until("!!document.getElementById('settings-tab-behavior')");
+  await js("document.getElementById('settings-tab-behavior').click()");
+  await until("document.getElementById('idle-cleanup')?.value === '7'");
+  for (const enabled of [false, true]) {
+    await js("document.getElementById('suggest-finish-setting').click()");
+    await until(`window.orion.preferences().then(settings => settings.modelDone === ${enabled} && settings.autoDoneDays === 7)`);
+  }
+  await js("document.getElementById('idle-cleanup').value = '0'; document.getElementById('idle-cleanup').dispatchEvent(new Event('change', { bubbles: true }))");
+  await until("window.orion.preferences().then(settings => settings.autoDoneDays === 0)");
+  await js("document.getElementById('place-back').click()");
+  await until("document.getElementById('input')?.value === 'An unsent question'");
+  await js("document.querySelector('#bots-list [data-bot-id=b0b0b0b0] .chat-open').click()");
+  await until("!!document.querySelector('#bots-list [data-bot-id=b0b0b0b0].selected')");
+  const otherChat = await selectedChat();
+  assert.notEqual(otherChat, settledChat);
+  assert.ok(await js(workIsOpen(settledChat)));
   await openEarlier(settledChat);
+  await until("document.getElementById('input')?.value === 'An unsent question'");
+  await fill('#input', '');
+  await until("!!document.getElementById('suggest-finish')");
+  await js("document.getElementById('suggest-finish').click()");
+  await until("document.activeElement?.textContent === 'Cancel'");
+  await shot('finish-confirm');
+  assert.match(await js("document.getElementById('finish-chat-text').textContent"), /closes all its browser tabs.*Undo.*conversation only/);
+  await js("document.activeElement.click()");
+  await until("document.activeElement?.id === 'suggest-finish'");
+  assert.ok(await js(ownsTab));
+  await js("document.getElementById('suggest-finish').click()");
+  await until("!!document.querySelector('#finish-confirm:enabled')");
+  await js("document.getElementById('finish-confirm').click()");
+  await until("!!document.getElementById('done-undo')");
+  const finishedChats = (await js("window.orion.chats.list()")).chats;
+  assert.ok(finishedChats.find(chat => chat.id === settledChat).settled);
+  assert.ok(!finishedChats.find(chat => chat.id === otherChat).settled);
+  await js("document.getElementById('done-undo').click()");
   await until(selectedIs(settledChat));
+  assert.ok(await js(workIsOpen(settledChat)));
+  assert.equal(await js(ownsTab), false);
+  assert.equal(await js("window.orion.browser.reopen()"), null, "Undo does not restore the chat’s closed tabs");
   await js(`window.orion.chats.keep(${JSON.stringify(settledChat)}, true)`);
   // Usage limit: the only provider switched off for the day fails a message
   // at once with the reason; Settings shows it and Re-enable restores it.
@@ -4951,6 +5925,10 @@ try {
   await openEarlier(settledChat);
   await until("!!document.getElementById('conversation')");
   await checkChatConveniences(settledChat);
+  // The file exercise just removed its output. Its pending evidence check
+  // must not turn the quoted example into a partial answer.
+  await clearChat();
+  await checkReplyControls();
   await checkBrowser();
   await checkArtifacts();
   // A place opens in the main area: visiting every place shows one at a
@@ -5019,7 +5997,7 @@ try {
   const pinned = 'b1b1b1b1,main,b0b0b0b0';
   await until(`window.orion.preferences().then(view => view.pinnedBots.join() === '${pinned}')`);
   assert.equal(await selectedChat(), shownChat);
-  await botOptions('f1f1f1f1');
+  await botOptions(madeBot.id);
   assert.match(await js("document.querySelector('.header-menu.bot-options [aria-disabled=true]')?.textContent"), /Unpin a bot first/);
   await key({ key: 'Escape' }, 'document.activeElement');
   await until("!document.querySelector('.header-menu.bot-options')");

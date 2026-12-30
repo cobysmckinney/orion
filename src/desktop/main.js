@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog, Menu, shell, clipboard, crashReporter, powerMonitor, powerSaveBlocker, net, utilityProcess, Notification, screen, session, Tray, nativeImage, nativeTheme } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
 import { createAgent } from '../agent.js';
@@ -74,8 +74,9 @@ import { createBrowserManager } from './browser-view.js';
 import { hardenRendererProcesses } from './page-hardening.js';
 import { setBrowserHost, browserHost } from '../browser/host.js';
 import { createArtifactManager } from './artifact-view.js';
-import { createArtifactStager } from './artifact-actions.js';
-import { requireArtifactFile, saveArtifactCopy } from './artifact-files.js';
+import { createArtifactReview, createArtifactStager } from './artifact-actions.js';
+import { createComparisonActions } from './comparison-actions.js';
+import { requireArtifactFile, requireOutputFile, saveArtifactCopy } from './artifact-files.js';
 import { setArtifactHost } from '../artifacts/host.js';
 import { ARTIFACT_KINDS, artifactKindOf, opensInOwnApp } from '../artifacts/kinds.js';
 import { ARTIFACT_ID } from '../artifacts/store.js';
@@ -91,6 +92,7 @@ import { applyTheme, windowBackground } from './theme.js';
 import { contextMenuTemplate } from './context-menu.js';
 import { createAttentionNotifier } from './attention.js';
 import { startBotOutreach } from './outreach.js';
+import { automaticOptions, setAutomaticFolder } from './automatic-settings.js';
 import { closePromptOptions, closePromptAnswer, onCloseSetting } from './close-prompt.js';
 import { createWindowStateStore } from './window-state.js';
 import { APP_USER_MODEL_ID, ICON_ICO, ICON_PNG, STABLE_PNG_NAME, stableIconPath, refreshShortcuts, refreshMenuEntry, refreshLauncherCommands, refreshTerminalCommand, relaunchCommandLine, terminalCommandPaths, terminalCommandText, addGizmoCommand } from './app-identity.js';
@@ -204,7 +206,7 @@ async function withBackground(view) {
   if (view.scheduler?.enabled === false && !view.scheduler.runsDisabled) {
     for (const item of view.jobs ?? view.bots ?? []) item.runNowDisabled = SCHEDULING_PAUSED;
   }
-  return { ...view, background: await backgroundStatus() };
+  return { ...view, ...(view.bots && { downloadsFolder: app.getPath('downloads') }), background: await backgroundStatus() };
 }
 
 // A run's notification, raised here while this window runs the scheduler, so
@@ -429,7 +431,7 @@ const AUTO_DONE_CHECK_MS = 60 * 60 * 1000;
 let autoDoneTimer = null;
 
 // Makes the chats left idle long enough Done; never one at work, waiting
-// on the user (in the chat or in its browser), pinned or shown (chats.js
+// on the user (in the chat or in its browser), kept or shown (chats.js
 // autoDone). Best effort.
 function runAutoDone() {
   if (closing) return;
@@ -463,13 +465,13 @@ function createChats() {
     // A chat made Done (settled) or closed: its browser tabs close (#810).
     onChatEnd: (chatId, options) => browser?.endChat(chatId, options),
     resetBrowser: chatId => browser?.endChat(chatId),
-    // Done by Gizmo (./chats/model-done.js): the setting, whether the
-    // window is on screen (visible, not minimized, and focused), and the
-    // chats whose browser waits on the user:
-    // a hand-off, a dialog or certificate, or a tab the user has taken over.
+    waitForDownloads: (id, signal) => browser?.waitForDownloads(id, signal),
+    downloading: id => browser?.downloading(id),
+    // A suggestion can never bypass a pending browser decision.
     modelDone: () => preferences.read().modelDone,
     onScreen: () => windowInFront(window),
-    browserWaiting: () => browser ? [...browser.waitingChats().map(entry => entry.chat), ...browser.pausedChats()] : [],
+    browserHasTabs: id => Boolean(browser?.hasTabs(id)),
+    browserWaiting: () => browser ? [...browser.waitingChats().map(entry => entry.chat), ...browser.pausedChats(), ...browser.downloadingChats()] : [],
     onRun(event) {
       if (event.type === 'start') outreach?.cancel();
       attention.run(event);
@@ -558,10 +560,12 @@ function installChatHandlers() {
     return chats.create(options);
   });
   handle('chats:close', chatId => chats.close(chatId));
+  handle('chats:close-idle', (chatId, sessionId) => chats.closeIdle(chatId, sessionId));
   handle('chats:rename', (chatId, title) => chats.rename(chatId, title));
   // Which providers this chat's requests use (balancing, usage limits). No keys.
   handle('chats:routing', chatId => routingView(chats.get(chatId).agent.selection));
-  handle('chats:settle', (chatId, settled = true) => chats.settle(chatId, settled));
+  handle('chats:set-draft', (chatId, occupied) => chats.setDraft(chatId, occupied));
+  handle('chats:settle', (chatId, settled = true, suggestion) => chats.settle(chatId, settled, { suggestion }));
   // The renderer shows the chat (true) or a page over it (false).
   handle('chats:in-view', showing => {
     if (typeof showing !== 'boolean') throw new Error('Invalid view state.');
@@ -571,6 +575,11 @@ function installChatHandlers() {
   handle('chats:delete', chatId => chats.deleteChat(chatId));
   // The window's own preferences; a shorter automatic Done applies at once.
   handle('preferences:get', () => preferences.read());
+  handle('preferences:automatic-options', () => automaticOptions());
+  handle('preferences:automatic-folder', (id, revision, scope) => writePreferences(() => {
+    outreach?.cancel();
+    return setAutomaticFolder(id, revision, scope);
+  }));
   handle('preferences:set', changes => writePreferences(async () => {
     if (['automaticFollowUps', 'mutedFollowUps', 'automaticActions', 'mutedActions'].some(key => changes?.[key] !== undefined)) outreach?.cancel();
     const view = await preferences.set(changes);
@@ -587,6 +596,10 @@ function installChatHandlers() {
   handle('chats:edit-queue', (...args) => chats.taskQueues.edit(...args));
   handle('chats:submit', (...args) => chats.submitDraft(...args));
   handle('chats:cancel', chatId => chats.cancel(chatId));
+  handle('chats:stop-helper', (chatId, requestId, helperId) => {
+    if (chats.activeChatId !== chatId || chats.draining) return false;
+    return chats.get(chatId).agent.stopHelper(requestId, helperId);
+  });
   handle('chats:answer', (chatId, id, value) => chats.answer(chatId, id, value));
   handle('chats:close-admin', chatId => chats.closeAdmin(chatId));
   handle('chats:set-reasoning', (chatId, visible) => {
@@ -613,11 +626,12 @@ function installChatHandlers() {
   // "Show in folder" under a reply: selects a file that reply wrote. The
   // renderer names it by the id from the reply's 'turn-files' event; the path
   // comes from the chat's own record, and it is shown, never opened.
-  handle('chats:reveal-file', (chatId, fileId) => {
+  handle('chats:reveal-file', async (chatId, fileId) => {
     if (!Number.isSafeInteger(fileId) || fileId < 1) throw new Error('Invalid file.');
     const path = chats.get(chatId).ui.recordedFile?.(fileId);
     if (!path) throw new Error('This bot has no record of that file.');
-    if (!existsSync(path)) throw new Error('That file is no longer there. It may have been moved or deleted.');
+    await requireOutputFile(path);
+    if (chats.get(chatId).ui.recordedFile?.(fileId) !== path) throw new Error('This conversation changed.');
     shell.showItemInFolder(path);
     return true;
   });
@@ -640,11 +654,15 @@ function installChatHandlers() {
     if (chats.activeChatId !== chatId || chats.draining) throw new Error('Open the active task to change its plan.');
     return chats.get(chatId).agent.controlPlan(...args);
   });
-  handle('chats:task-update', async (chatId, taskId, text) => {
+  handle('chats:pause-task', (chatId, pauseId) => {
+    if (chats.activeChatId !== chatId || chats.draining) throw new Error('Open the active task to pause it.');
+    return chats.get(chatId).agent.pauseTask(pauseId);
+  });
+  handle('chats:task-update', async (chatId, taskId, text, quote) => {
     const { agent } = chats.get(chatId);
     const { taskEvidence, taskUpdate } = agent.sessionSnapshot();
     const correction = combineFollowUps(taskUpdate, taskId, validateTaskCorrection(taskId, text, taskEvidence?.taskId, agent.busy));
-    await chats.updateTask(chatId, taskId, correction);
+    await chats.updateTask(chatId, taskId, correction, quote);
     // Accepted only when this correction is the one on record: an earlier
     // one's status must not report a refused correction as received.
     const update = agent.sessionSnapshot().taskUpdate;
@@ -657,6 +675,14 @@ function installChatHandlers() {
     return chats.sideQuestion(chatId, validateSideQuestion(text));
   });
   handle('chats:side-dismiss', (chatId, id) => chats.dismissSide(chatId, id));
+  handle('chats:side-list', async chatId => {
+    await chats.whenStarted(chatId);
+    return chats.listSides(chatId);
+  });
+  handle('chats:side-open', (chatId, threadId) => chats.openSide(chatId, threadId));
+  handle('chats:side-keep', (chatId, id) => chats.keepSide(chatId, id));
+  handle('chats:side-continue', (chatId, id, text) => chats.continueSide(chatId, id, validateSideQuestion(text)));
+  handle('chats:side-forget', (chatId, id) => chats.forgetSide(chatId, id));
   handle('chats:usage', chatId => data.usageView(chats.get(chatId).agent.usageSnapshot().session));
   // Numbers only (src/agent/context-report.js); no conversation content.
   handle('chats:context', chatId => chats.get(chatId).agent.contextSnapshot());
@@ -694,7 +720,8 @@ function installAttachmentHandlers() {
 // which must be idle; a session already open in another chat is focused there.
 function installSessionHandlers() {
   installReplyHandlers({ handle, chats, reveal: path => shell.showItemInFolder(path) });
-  installHistoryHandlers({ handle, chats, sessionList, reveal: path => shell.showItemInFolder(path) });
+  installHistoryHandlers({ handle, chats, sessionList, reveal: path => shell.showItemInFolder(path),
+    choose: () => dialog.showOpenDialog(window, { title: 'Choose file', properties: ['openFile'] }) });
   handle('chats:resume', (chatId, id, here = false) => chats.resumeInto(chatId, id, { here }));
 }
 
@@ -899,9 +926,18 @@ function installArtifactHandlers() {
   onQuit(() => { setArtifactHost(null); artifacts.dispose(); });
   handle('artifacts:show', (chatId, id) => { chats.get(chatId); return artifacts.user.show(chatId, id); });
   handle('artifacts:reload', () => artifacts.user.reload());
-  const stageArtifact = createArtifactStager({ chats, displayed: artifacts.displayed, lookup: record,
+  const preview = { chats, displayed: artifacts.displayed, lookup: record };
+  handle('artifacts:review', createArtifactReview(preview));
+  const stageArtifact = createArtifactStager({ ...preview,
     choose: () => dialog.showOpenDialog(window, { title: 'Compare with another file', properties: ['openFile'] }) });
   handle('artifacts:stage', (chatId, ...args) => chats.get(chatId).draftFiles.copy(() => stageArtifact(chatId, ...args)));
+  const comparisons = createComparisonActions({ ...preview,
+    choose: () => dialog.showSaveDialog(window, { title: 'Save for later comparison',
+      defaultPath: join(app.getPath('documents'), 'Research comparison.html'),
+      filters: [{ name: 'HTML report', extensions: ['html'] }] }),
+    confirm: async options => (await dialog.showMessageBox(window, options)).response === 1 });
+  handle('artifacts:save-comparison', comparisons.save);
+  handle('artifacts:refresh-comparison', comparisons.refresh);
   handle('artifacts:clear', () => artifacts.user.clear());
   handle('artifacts:bounds', value => artifacts.user.setBounds(panelBounds(value, 'artifact')));
   // A copy where the user chooses: the save dialog is shown here.
@@ -954,6 +990,7 @@ function installDictationHandlers() {
 // the main window's own page passes `handle`.
 function installBrowserHandlers() {
   browser = createBrowserManager({ profilePath: BROWSER_PROFILE_DIR, send: sendEvent,
+    onTabsChanged: () => chats.browserTabsChanged(),
     computerForChat: chatId => bots.computerFor(chats.get(chatId).botId),
     onHandoff: ({ chatId, kind }) => attention.browser({ chatId, kind, title: chats.get(chatId).title }),
     // A chat at work keeps its tabs loaded (#810).
@@ -1466,7 +1503,7 @@ app.whenReady().then(async () => {
   window.webContents.session.setPermissionRequestHandler(permissions.request);
   window.webContents.session.setPermissionCheckHandler(permissions.check);
   window.on('focus', () => { window.flashFrame(false); attention.focused(); chats?.windowShown(); });
-  // Back on screen: the shown chat's finished reply is seen (Done by Gizmo).
+  // Only the visible chat can accept a suggestion to finish.
   for (const name of ['show', 'restore']) window.on(name, () => chats?.windowShown());
   // A sign-in start can quit from the tray without ever restoring the
   // saved placement. Don't replace it with the hidden window's bounds.
@@ -1495,7 +1532,7 @@ app.whenReady().then(async () => {
   // A run this app starts may use its browser (src/browser/run-channel.js).
   const runJob = (job, options) => spawnJobProcess(job, { ...options,
     serve: options.automatic ? null : browserRunServer(browserHost, bots.computerFor(ownerOf(job))) });
-  function scheduleEvent({ type, job, result, removed, automatic, delayText = '' }) {
+  function scheduleEvent({ type, job, result, removed, automatic, automaticKey, delayText = '' }) {
     if (type === 'started') outreach?.cancel();
     const label = automatic ? "Automatic work" : "Scheduled task";
     globalActivity((type === 'started' ? `${label} started: ${job.name}` : `${label} ${job.name}: ${result.outcome}`) + delayText);
@@ -1504,7 +1541,8 @@ app.whenReady().then(async () => {
     // or busy chat, including when the scheduler failed to save the file.
     if (type === 'finished' && !removed && !result.quiet && !hasTaskThread(job)) {
       chats.botRunFinished(job.id, {
-        outcome: result.outcome, report: result.reply || result.error, recorded: Boolean(result.runRecord) });
+        outcome: result.outcome, report: result.reply || result.error, recorded: Boolean(result.runRecord),
+        ...(automatic && { automatic: automaticKey ?? null }) });
     }
   }
   // A run that needs the model waits for the network after sleep (#777).

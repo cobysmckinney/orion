@@ -408,7 +408,7 @@ function checkUrl(value) {
 
 // Redirects are followed by hand so every hop is checked as a public
 // http(s) URL before it is requested.
-async function fetchFollowing(url, signal, { lookup } = {}) {
+async function fetchFollowing(url, signal, { lookup, exactAddress = false } = {}) {
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     // DNS has no fetch signal of its own. The same deadline covers the
@@ -421,6 +421,7 @@ async function fetchFollowing(url, signal, { lookup } = {}) {
     const location = response.headers.get("location");
     if (response.status >= 300 && response.status < 400 && location) {
       await response.body?.cancel();
+      if (exactAddress) throw new Error("The reviewed page redirected to another address.");
       current = checkUrl(new URL(location, current));
       continue;
     }
@@ -679,19 +680,27 @@ export async function webFetchTool(args = {}, context = {}) {
   if (args.query !== undefined && typeof args.query !== "string") return { error: "query must be text.", not_executed: true };
   const query = String(args.query ?? "").trim().slice(0, MAX_QUERY_CHARS);
   const started = Date.now();
-  const cached = cachedPage(url.href);
+  // A one-off comparison has permission for the displayed addresses only.
+  // Don't reuse a prior read, change another task's cached pages or save
+  // a download if the source changed since the original answer.
+  const reviewed = context.reviewedPage === true;
+  const cached = !reviewed && cachedPage(url.href);
   if (cached) {
     return pageResult({ url: url.href, final_url: cached.finalUrl, status: cached.status, content_type: cached.contentType,
       duration_ms: Date.now() - started, from_cache: true }, cached.page, start, maxChars, cached.downloadTruncated, cached.hint, query);
   }
   try {
     const signal = requestSignal(context.signal, FETCH_TIMEOUT_MS);
-    const { response, finalUrl } = await fetchFollowing(url, signal, { lookup: context.lookup });
+    const { response, finalUrl } = await fetchFollowing(url, signal, { lookup: context.lookup, exactAddress: reviewed });
     const contentType = response.headers.get("content-type") || "";
     const type = contentType.split(";")[0].trim().toLowerCase();
     const disposition = response.headers.get("content-disposition") || "";
     const extension = response.ok ? documentExtension(type, finalUrl, disposition) : "";
     if (extension) {
+      if (reviewed) {
+        await response.body?.cancel();
+        return { url: url.href, error: "The source returned a document instead of a public text page." };
+      }
       return await documentResult(response, { url: url.href, final_url: finalUrl, status: response.status, content_type: type || "unknown" },
         { extension, disposition, started, signal });
     }
@@ -712,7 +721,7 @@ export async function webFetchTool(args = {}, context = {}) {
     const page = isHtml ? { ...htmlToText(raw, finalUrl), source: pageSource(raw, finalUrl), fetchedAt } : { title: "", text: raw, source: null, fetchedAt };
     const reason = isHtml ? unreadablePageReason({ html: raw, text: page.text, requestedUrl: url.href, finalUrl }) : "";
     const hint = reason ? interactiveWebHint(reason) : "";
-    rememberPage([url.href, finalUrl], { finalUrl, status: response.status, contentType: base.content_type, page, downloadTruncated, hint });
+    if (!reviewed) rememberPage([url.href, finalUrl], { finalUrl, status: response.status, contentType: base.content_type, page, downloadTruncated, hint });
     return pageResult(base, page, start, maxChars, downloadTruncated, hint, query);
   } catch (error) {
     if (context.signal?.aborted) throw error;

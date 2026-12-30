@@ -122,7 +122,8 @@ export async function createArtifactTool(args = {}, context = {}) {
     path: written.path, outcome_unknown: true,
     error: "The file changed immediately after saving. Check the current file before trying again.",
   };
-  const record = { ...registerArtifact(context.state, { kind: request.type, title: request.title, path: written.path, bytes: written.bytes }) };
+  const record = { ...registerArtifact(context.state, { kind: request.type, title: request.title, path: written.path, bytes: written.bytes,
+    comparison: written.facts.same_bytes === true ? context.comparison ?? null : null }) };
   recordDiagnostic("artifact_created", { kind: request.type, bytes: written.bytes });
   const preview = await previewResult(announceArtifact(context.state, record), record, context);
   return {
@@ -146,9 +147,9 @@ export async function showArtifactTool(args = {}, context = {}) {
   let file;
   try { file = checkShowRequest(args); }
   catch (error) { return refusal(error); }
-  const record = { ...registerArtifact(context.state, { kind: file.kind, title: file.title, path: file.path, bytes: file.bytes }) };
+  const record = { ...registerArtifact(context.state, { kind: file.kind, title: file.title, path: file.path, bytes: file.bytes, shown: true }) };
   const [preview, outline] = await Promise.all([
-    previewResult(announceArtifact(context.state, record), record, context), outlineOf(record, context.signal),
+    previewResult(announceArtifact(context.state, record, { previewOnly: true }), record, context), outlineOf(record, context.signal),
   ]);
   return { ...(preview.preview_status === "failed" ? { ok: false, error: "The file preview failed." } : { ok: true }),
     action: preview.shown_to_user ? "artifact_shown" : "artifact_listed", id: record.id, type: file.kind, title: record.title, path: file.path,
@@ -203,13 +204,21 @@ export default {
     save: (state) => saveArtifacts(state),
     restore: (state, value) => restoreArtifacts(state, value),
   },
-  // A resumed conversation lists its artifacts again (no cards: their place
-  // in the conversation is not known).
+  // The restored reply records supply their own cards. Rebuild the panel
+  // separately, including older previews with no recorded reply.
   conversationRestored: (state) => { for (const record of state?.items ?? []) announceArtifact(state, record, { show: false, card: false }); },
   // The desktop reads a chat's artifacts through these (agent.featureAction).
   actions: {
     artifacts: (state) => listArtifacts(state),
     artifactRecord: (state, id) => { const record = findArtifact(state, id); return record ? { ...record } : null; },
+    // Review edits replace the list, leaving checkpoint snapshots untouched.
+    setArtifactNotes(state, id, notes) {
+      const record = findArtifact(state, id);
+      if (!record) return false;
+      if (notes?.length) record.notes = notes;
+      else delete record.notes;
+      return true;
+    },
     // An unattended draft joins this chat's Files without opening a panel
     // over the user's current work. The host post persists both together.
     addDraft(state, file) {

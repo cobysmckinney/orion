@@ -15,6 +15,7 @@ const { createBot, updateBot, deleteBot, deleteBotAsync } = await import("../src
 const { withBotKnowledge } = await import("../src/bot-knowledge.js");
 const { reserveTeamDialogue, takeReflectionSlot } = await import("../src/learning/state.js");
 const { createTeamChats } = await import("../src/learning/team-chats.js");
+const { createPreferences } = await import("../src/desktop/preferences.js");
 const { teamworkView, setTeamScope, decideTeamwork, teamState, teamGuidance,
   recordTeamTask, claimTeamChat, currentTeamChat, releaseTeamChat, forgetTeamBot } = await import("../src/learning/teamwork.js");
 const file = join(CONFIG_DIR, "learning", "teamwork.json");
@@ -23,9 +24,10 @@ const day = 86_400_000;
 const epoch = Date.UTC(2026, 11, 15);
 let a, b;
 const make = name => createBot({ name, mission: "Private role for " + name });
-beforeEach(() => {
+beforeEach(async () => {
   removeTree(CONFIG_DIR);
   saveConfig({ LEARNING: "auto", LEARNING_DAILY_LIMIT: "20" });
+  await createPreferences().set({ automaticFollowUps: true, automaticActions: true });
   a = make("Analyst").id;
   b = make("Writer").id;
 });
@@ -52,6 +54,37 @@ function fixture(t, options = {}) {
   };
   return { ...chats, calls, changes, offer, tomorrow: () => { now += day; } };
 }
+
+test("idle role requests need both bots’ permission without disabling explicit team work", async t => {
+  const f = fixture(t);
+  const preferences = createPreferences();
+  await preferences.set({ automaticFollowUps: false });
+  f.offer();
+  assert.equal(await f.flush(), undefined);
+  await preferences.set({ automaticFollowUps: true, automaticActions: false });
+  f.offer();
+  assert.equal(await f.flush(), undefined);
+  await preferences.set({ automaticActions: true, mutedFollowUps: [a] });
+  f.offer();
+  assert.equal(await f.flush(), undefined);
+  await preferences.set({ mutedFollowUps: [], mutedActions: [b] });
+  f.offer();
+  assert.equal(await f.flush(), undefined);
+  await preferences.set({ mutedActions: [] });
+  f.offer();
+  saveConfig({ SCHEDULER_ENABLED: "0" });
+  assert.equal(await f.flush(), "skipped");
+  assert.deepEqual(f.calls, []);
+  saveConfig({ SCHEDULER_ENABLED: "1" });
+  f.offer({}, async () => {
+    await preferences.set({ mutedActions: [b] });
+    return replies[0];
+  });
+  assert.equal(await f.flush(), "unchanged");
+  assert.equal(f.calls.length, 1);
+  assert.equal(teamworkView().pairs[0].conversations, 0);
+  assert.equal(teamworkView().pairs[0].tasks, 6);
+});
 
 test("history is per pair and the next discussion reverses speakers with the previous roles", async t => {
   const f = fixture(t);

@@ -5,7 +5,7 @@
 // src/schedule-preview.js and the rest from views the page already has.
 import { previewSlot, NETWORK_WAIT_MINUTES } from '../../schedule-preview.js';
 import { sameSchedule } from '../../schedule-spec.js';
-import { UNATTENDED_MODE_NOTES } from '../../approval-wording.js';
+import { RUN_ONCE_LABEL } from '../../approval-wording.js';
 
 // What a clock change does to a run (clockChangeAt, src/schedule-preview.js).
 export const CLOCK_NOTES = Object.freeze({
@@ -31,7 +31,7 @@ function queuedTime(item) {
 }
 
 function queuedPreview(at, item, now, stopAfter = item.pauseAfterRun) {
-  return { at, iso: new Date(at).toISOString(), text: `Run now queued · ${runTimeText(at, now)}`,
+  return { at, iso: new Date(at).toISOString(), text: `Background run queued · ${runTimeText(at, now)}`,
     note: !stopAfter ? 'Runs with the saved changes as soon as the scheduler is ready.'
       : item.completedOneOff || item.ended ? 'Runs once more. No further runs are scheduled.' : 'Runs once with the saved changes, then stays paused.' };
 }
@@ -61,19 +61,21 @@ export function previewTimes(spec, item = null, now = Date.now(), lastDay = item
 
 // Why the listed times may not happen as shown, or ''.
 export function previewStateText({ item, scheduler, spec, times } = {}) {
-  if (times?.ended) return 'Ended. Change Last day and review the new times to start again. Run now still works once.';
+  if (times?.ended) return `Ended. Change Last day and review the new times to start again. ${RUN_ONCE_LABEL} still works once.`;
   if (times?.restarting) return 'Saving turns this ended task back on. Missed runs from the old schedule stay skipped.';
   if (item?.runsDisabled || scheduler?.runsDisabled) return 'Your administrator has paused scheduled runs. These are the times it would run.';
   if (scheduler && scheduler.enabled === false) return 'Scheduled tasks are turned off in Settings. These are the times it would run.';
   if (item?.completedOneOff && spec && !sameSchedule(spec, item.schedule)) return 'Saving a new schedule turns this completed task back on.';
-  if (item?.schedule && item.enabled === false) return 'This schedule is paused. These are the times it would run if you resumed it now.';
+  if (item?.enabled === false && (item.schedule || spec)) return 'This schedule is paused. These are the times it would run if you resumed it now.';
   return '';
 }
 
-function approvalFact(mode, direct) {
+function approvalFact(mode, direct, item) {
   if (direct) return 'Nothing to approve: it runs without a model.';
-  const note = UNATTENDED_MODE_NOTES[mode === 'ask' ? 'ask' : 'auto'];
-  return `Nobody is there to approve during a scheduled run or Run now. ${note}`;
+  const modeNote = mode === 'ask' ? 'Changes need prior permission.' : 'Routine changes can run automatically.';
+  const paused = item?.pauseAfterRun || (item?.enabled === false && !item.completedOneOff);
+  return `In chat, you can answer an approval request. With ${RUN_ONCE_LABEL} or a scheduled run, steps that need an answer are skipped and reported. ${modeNote}`
+    + (paused ? ' Running once leaves the schedule paused.' : '');
 }
 
 // background: the sign-in status from main (`background`). The scheduler
@@ -91,10 +93,10 @@ function missedFact(scheduler, background, direct, lastDay) {
 }
 
 // Sources appear in the editor only when the task needs them.
-export function previewFacts({ approvalMode = 'auto', scheduler = null, background = null, direct = false, lastDay = null } = {}) {
+export function previewFacts({ item = null, approvalMode = 'auto', scheduler = null, background = null, direct = false, lastDay = null } = {}) {
   const missed = missedFact(scheduler, background, direct, lastDay);
   return [
-    { id: 'approvals', label: 'Approvals', text: approvalFact(approvalMode, direct) },
+    { id: 'approvals', label: 'Approvals', text: approvalFact(approvalMode, direct, item) },
     { id: 'missed', label: 'Missed times', text: missed.text, ...(missed.tone ? { tone: missed.tone } : {}) },
     { id: 'clock', label: 'Clock changes', text: CLOCK_RULES },
   ];

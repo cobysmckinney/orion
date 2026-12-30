@@ -69,8 +69,15 @@ export function resetImportedFolders(directory) {
 
 // A request for a later look belongs to exactly this evidence. New
 // instructions, another chat or a different set of files get a new key.
+// A suggestion accepted after an exchange was considered inherits that
+// decision until the individual item has a decision of its own.
+export function lastCheck(checks, reason) {
+  return checks.findLast(item => item.key === reason.key) ??
+    (reason.exchangeKey ? checks.findLast(item => item.key === reason.exchangeKey) : undefined);
+}
+
 export function opportunity(checks, reason, now) {
-  const last = checks.findLast(item => item.key === reason.key);
+  const last = lastCheck(checks, reason);
   if (last) return last.next && now >= last.next && now - last.observed <= REVIEW_HORIZON;
   return now >= reason.observed && now - reason.observed <= DAY;
 }
@@ -108,7 +115,7 @@ export async function claimOpportunity(store, reason, chatId, context, now) {
   await store.updateAsync(current => {
     const checks = current.checks.filter(item => now - item.at <= REVIEW_HORIZON + DAY);
     if (!opportunity(checks, reason, now) || !withinLimits(checks, reason.owner, now)) return;
-    const prior = checks.filter(item => item.key === reason.key);
+    const prior = checks.filter(item => item.key === reason.key || item.key === reason.exchangeKey);
     const entry = { owner: reason.owner, key: reason.key, chat: fingerprint(chatId), context, at: now,
       pending: true, next: now + INTERRUPTED_RETRY,
       observed: prior.at(-1)?.observed ?? reason.observed };
@@ -154,10 +161,29 @@ export async function deliverDraft(store, entry, post) {
   return posted;
 }
 
+// Closing one item retires its outstanding decisions without refunding
+// requests, consuming a message slot or changing any sibling's decision.
+function retire(checks, key) {
+  let changed = false;
+  for (const item of checks) {
+    if (item.key !== key || !item.next) continue;
+    delete item.pending;
+    delete item.next;
+    changed = true;
+  }
+  return changed;
+}
+
+export async function retireOpportunity(store, key) {
+  await store.updateAsync(current => {
+    if (retire(current.checks, key)) return current;
+  });
+}
+
 // The chat saves the message synchronously. Check ownership and duplicates,
 // then save it before recording delivery, without yielding to a quit between
 // the two writes. A refused post leaves the original pending claim intact.
-export async function finishOpportunity(store, { entry, attempts }, decision, post) {
+export async function finishOpportunity(store, { entry, attempts }, decision, post, closed) {
   let posted = false;
   const sending = decision?.decision === "message";
   // Never wait on a lock with evidence that could go stale. A pending
@@ -166,6 +192,12 @@ export async function finishOpportunity(store, { entry, attempts }, decision, po
   await store.updateAsync(current => {
     const item = current.checks.findLast(row => row.key === entry.key);
     if (!item || item.at !== entry.at || !item.pending) return;
+    // Unlike a busy chat, a closed item must never be retried. Read its
+    // saved state here, after acquiring the lock, even for a later decision.
+    if (closed?.()) {
+      retire(current.checks, entry.key);
+      return current;
+    }
     if (decision?.action === "mission") {
       // The scheduler yielded to other work before reserving this action.
       // Keep the request in the daily budget without spending a revisit.

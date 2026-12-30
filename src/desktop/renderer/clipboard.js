@@ -11,9 +11,13 @@ export async function copyText(text) {
   field.setAttribute('readonly', '');
   field.style.position = 'fixed';
   field.style.opacity = '0';
+  const previous = document.activeElement;
   document.body.append(field);
-  field.select();
-  const copied = document.execCommand('copy');
-  field.remove();
-  if (!copied) throw new Error('Copy failed.');
+  try {
+    field.select();
+    if (!document.execCommand('copy')) throw new Error('Copy failed.');
+  } finally {
+    field.remove();
+    previous?.focus({ preventScroll: true });
+  }
 }

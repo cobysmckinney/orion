@@ -34,6 +34,6 @@ Gizmo returns a link to the new issue or to a matching recent report. If the sha
 
 ## Debug packs
 
-When something fails, Gizmo saves a debug pack on this computer with the error, recent events and what was running. It leaves out your conversations, page content, keys, passwords and what tools were asked to do. Open **⋯ → Activity and diagnostics** in the chat header to copy or open a pack. You decide whether to share it.
+When something fails, Gizmo saves a debug pack on this computer with the error, recent events and what was running. It leaves out your conversations, page content, keys, passwords and what tools were asked to do. Open **⋯ → Run details** in the chat header to copy or open a pack. You decide whether to share it.
 
 The reference is in [Troubleshooting](../troubleshooting.md).

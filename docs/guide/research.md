@@ -29,7 +29,17 @@ Some networks limit the default search service. When that happens Gizmo says the
 
 ## A report you can check and refresh
 
-For a reusable report, turn on [Compare sources](../skills-and-subagents.md#optional-skills) for this bot in **Skills** and ask for a structured report. Gizmo then keeps a list of claims, each with a number, its status, a link, the date the source was published or updated, and the date Gizmo read it. It marks claims as current, aging or stale, shows where sources disagree, and lists what it could not confirm. A claim with no source it read is marked unavailable, and a page with no date is marked undated.
+The Research starter **Compare sources** puts a question in the composer. You can stop at the answer.
+
+1. On an answer with public web sources, choose **Save for later comparison**. Pick a new HTML file. Check the listed pages and the file location before you confirm. Gizmo uses the built-in Compare sources procedure once for this bot. Your skill settings stay the same.
+2. In the same bot’s conversation, open the saved report in **Files** and choose **Refresh**. Review the pages and the original file again. Approve the write if Gizmo asks. You can look at another conversation or write your next message meanwhile. To end the check, choose **Stop**. If you edit the file while Gizmo works, it leaves your edits alone.
+3. Read **Changes since last verified run**. **Last attempt** tells you when Gizmo tried. **Last verified** advances only when it can check every listed claim against a fresh page. If a page times out, the report shows the gap and keeps the previous verified value. A later retry still compares against the last complete check. **Reload from the file** just shows what’s on disk.
+
+This shortcut tracks quoted values on up to eight public text pages. It needs the original addresses, so links with private parameters are excluded. For an existing report, a larger comparison or sources that require sign-in, you can still ask for a refresh in chat.
+
+## A custom report
+
+Turn on [Compare sources](../skills-and-subagents.md#optional-skills) for this bot in **Skills** and ask for a structured report. Gizmo then keeps a list of claims, each with a number, its status, a link, the date the source was published or updated, and the date Gizmo read it. It marks claims as current, aging or stale, shows where sources disagree, and lists what it could not confirm. A claim with no source it read is marked unavailable, and a page with no date is marked undated.
 
 ```
 /skills run evidence-brief Compare the plans and prices of our three project trackers. Make a
@@ -54,7 +64,7 @@ structured report and tell me only what changed since the last verified run.
 
 A scheduled run skips any step that needs your approval. If saving the file is one of them, the run puts the report in its own report and says it was not saved. See [Do a task regularly](do-a-task-regularly.md).
 
-For a mailbox, turn on **Inbox catch-up** for the bot and ask it to keep its inbox report in a fixed file and list what is new, changed or resolved since the last one, citing each thread by sender, subject and date. Tell it what to leave out of the file, since it is saved on this computer. Scheduled digests keep the mailbox read-only. Replies still need your approval. See [Check my inbox every morning](inbox-every-morning.md).
+For a read-only mailbox report with verified coverage, see [Check my inbox every morning](inbox-every-morning.md). For a custom report in a file, turn on **Inbox catch-up** for the bot and ask it to list what is new, changed or resolved since the last one, citing each thread by sender, subject and date. Tell it what to leave out of the file, since it is saved on this computer. The skill uses your usual approval rules.
 
 ## Keep the result
 

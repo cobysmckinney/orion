@@ -244,7 +244,7 @@ test("a delayed cron start keeps the minimum gap until its next automatic run", 
   assert.deepEqual(starts, [noon + 285_000]);
   schedule.queueJobRun(task.id);
   await tickOnce(run);
-  assert.equal(next(), noon + 615_000, "Run now starts immediately and the next automatic start is spaced from it");
+  assert.equal(next(), noon + 615_000, "Run once in background starts immediately and the next automatic start is spaced from it");
   t.mock.timers.setTime(next());
   await tickOnce(run);
   assert.deepEqual(starts, [noon + 285_000, noon + 315_000, noon + 615_000]);
@@ -409,8 +409,8 @@ test("Resume explains a missed one-off and leaves it paused until the user choos
   bots.updateBot(bot.id, { enabled: false });
   const paused = schedule.readJobs();
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 7_200_000 });
-  await assert.rejects(data.jobActionFromDesktop(task.id, "resume"), /time has passed.*new time.*Run now/);
-  await assert.rejects(botsData.botActionFromDesktop(bot.id, "resume"), /time has passed.*new time.*Run now/);
+  await assert.rejects(data.jobActionFromDesktop(task.id, "resume"), /time has passed.*new time.*Run once in background/);
+  await assert.rejects(botsData.botActionFromDesktop(bot.id, "resume"), /time has passed.*new time.*Run once in background/);
   assert.deepEqual(schedule.readJobs(), paused);
   await data.jobActionFromDesktop(task.id, "run");
   await tickOnce(finishedRun);
@@ -561,8 +561,10 @@ test("a run that reported itself is not recorded or announced a second time", as
 test("a run killed at the time limit is recorded and announced (a real job process)", async () => {
   const bot = queuedBot("Hangs");
   const notifications = [];
-  // The process is stopped long before it could load the agent, so no model is involved.
-  await tickOnce((job, options) => spawnJobProcess(job, { ...options, timeoutMs: 1 }), { notify: async (args) => { notifications.push(args); } });
+  // Killed directly, because the tree stop can take long enough on Windows for
+  // the process to load and report its own timeout. No model is involved.
+  const stop = (child) => child.kill("SIGKILL");
+  await tickOnce((job, options) => spawnJobProcess(job, { ...options, timeoutMs: 1, stop }), { notify: async (args) => { notifications.push(args); } });
   const after = bots.findBot(bot.id);
   assert.equal(after.last_status, "Timed out");
   assert.equal(after.child_pid, undefined);

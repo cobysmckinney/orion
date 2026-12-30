@@ -8,6 +8,7 @@ import { compareChecks, describeCheck, fingerprint, MAX_CHECKS } from "./task-ob
 import { needsReview } from "./run-outcome.js";
 import { isSuccess, partialOutcome } from "./outcomes.js";
 import { redactText } from "./learning/redact.js";
+import { MAIL_ONLY, requiredBriefSources } from "./daily-brief.js";
 
 const SUCCESS_LIMIT = 8;
 const LIMITS = { processed: 16, observations: 6, outstanding: 6, markers: 4 };
@@ -15,11 +16,17 @@ const line = (value, max = 160) => redactText(String(value ?? "").slice(0, 2048)
   .replace(/https?:\/\/\S+/gi, "[link]").replace(/[\s\x00-\x1f\u202a-\u202e\u2066-\u2069]+/g, " ").trim().slice(0, max).toWellFormed();
 const bounded = (values, size) => Array.isArray(values) ? values.slice(-size).map(value => line(value)).filter(Boolean) : [];
 const notesOf = history => Object.fromEntries(Object.entries(LIMITS).map(([key, size]) => [key, bounded(history?.[key], size)]));
-const scope = job => fingerprint([job.id, job.ownerBotId, job.created_at, job.workspace, job.prompt, job.scope, job.briefSource, job.history_generation]);
+// Preserve the scope of existing two-source briefs.
+const scope = job => fingerprint([job.id, job.ownerBotId, job.created_at, job.workspace, job.prompt, job.scope, job.briefSource,
+  job.history_generation, ...(requiredBriefSources(job) === MAIL_ONLY ? MAIL_ONLY : [])]);
 
-function currentHistory(job) {
+function currentHistory(job, accountKey) {
   const history = job.continuity;
   if (!history || history.scope !== scope(job)) return null;
+  // The provider can stay the same while its signed-in mailbox changes.
+  // Never send an earlier mailbox's notes to the next run. No account
+  // information, including the comparison key, belongs in a report.
+  if (accountKey !== undefined && (!accountKey || accountKey !== history.accountKey)) return null;
   const checks = history.verified?.checks;
   const validTime = run => typeof run?.at === "string" && Number.isFinite(Date.parse(run.at));
   if (!Array.isArray(history.successes) || history.successes.length > SUCCESS_LIMIT || !history.successes.every(validTime) ||
@@ -91,9 +98,9 @@ export async function resetTaskHistory(id, revision) {
   return { revision: null };
 }
 
-export function taskContext(job) {
+export function taskContext(job, accountKey) {
   if (!recurringTask(job)) return "";
-  const history = currentHistory(job);
+  const history = currentHistory(job, accountKey);
   const prior = history && compactContext(history);
   return [
     "", "", "RECURRING TASK",
@@ -191,8 +198,10 @@ function evaluate(record, observed, previous) {
     checked, comparison, changes, attention: Boolean(gap || partial || needsReview(record)) };
 }
 
-function advance(job, record, observed, notes) {
-  const previous = currentHistory(job);
+function advance(job, record, observed, notes, accountKey) {
+  // A sign-in outage may hide the mailbox temporarily. Keep its verified
+  // baseline for recovery, but only a matching account can reuse it.
+  const previous = currentHistory(job, accountKey ?? undefined);
   const result = evaluate(record, observed, previous);
   const { checked, comparison, changes, attention } = result;
   const at = record.finished;
@@ -219,6 +228,7 @@ function advance(job, record, observed, notes) {
   }
   const continuity = {
     revision: randomUUID(), scope: scope(job), last, successes: successes.slice(-SUCCESS_LIMIT), ...details,
+    accountKey: accountKey ?? previous?.accountKey,
     verified: checked ? { at, checks: observed.checks } : previous?.verified,
     digest: decision.digest, ...digest,
   };
@@ -228,7 +238,7 @@ function advance(job, record, observed, notes) {
 // The process that records the report also decides on the alert. A removed
 // task stays gone. A late result still has a report but cannot re-seed a
 // reset history or overwrite a newer success. Persist the report first.
-export async function saveTaskRun(job, record, observed, notes, write) {
+export async function saveTaskRun(job, record, observed, notes, write, accountKey) {
   if (!recurringTask(job)) return { record, runRecord: write(job, record), notify: true };
   let saved;
   let writing = false;
@@ -245,7 +255,7 @@ export async function saveTaskRun(job, record, observed, notes, write) {
       const next = stale ? {
         record: evaluate(record, { problem: "Task or history changed while this run was in progress." }).record,
         decision: { notify: true },
-      } : advance(current, record, observed ?? { checks: [] }, notes);
+      } : advance(current, record, observed ?? { checks: [] }, notes, accountKey);
       writing = true;
       saved = { record: next.record, runRecord: write(job, next.record), ...next.decision };
       return stale ? current : { ...current, continuity: next.continuity };

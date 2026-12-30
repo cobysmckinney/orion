@@ -34,6 +34,10 @@ export function OptionalSkillRow({ skill, library, expanded, onExpand, onOpenApp
           <Button small icon="chat" disabled={library.disabled} onClick={() => library.compose(skill, example)}>Try in chat</Button>
           <Button small disabled={library.disabled} onClick={() => library.compose(skill)}>Use skill</Button>
         </div>}
+        {name === 'mail-digest' && !conflict && library.inbox && <>
+          <p>Chat uses your usual approvals. For a read-only report with verified source checks, choose a one-time or repeating task.</p>
+          <Button small icon="clock" disabled={library.disabled} onClick={library.inbox}>Check my inbox</Button>
+        </>}
       </div>
       {skill.content && <details>
         <summary>Read instructions</summary>

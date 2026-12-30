@@ -27,6 +27,38 @@ const { ReviewPage } = await import("../src/desktop/renderer/ReviewPage.jsx");
 const { waitingNow } = await import("../src/desktop/renderer/waiting-now.js");
 
 const NOOP = () => {};
+
+test("open conversations stay scoped and find drafts and pending files before a first message", async () => {
+  const { OpenConversations, openConversations } = await import("../src/desktop/renderer/OpenConversations.jsx");
+  const list = [
+    { id: "blank", directory: "/Work & reports" },
+    { id: "file", hasDraft: true },
+    { id: "tab", settled: true, hasTabs: true },
+    { id: "done", settled: true },
+    { id: "input", status: "awaiting_approval" },
+    { id: "return", settled: true },
+    { id: "bot", botId: "aabbccdd" },
+  ];
+  const profiles = [{ id: "main", name: "Gizmo" }, { id: "aabbccdd", name: "Inbox" }];
+  const drafts = { file: { text: "", staging: {} }, return: { failedCount: 1 }, bot: { text: "<b>Private note</b>" } };
+  function rowsFor(scope, query = "") {
+    return openConversations(list, profiles, id => drafts[id], scope, query);
+  }
+  const rows = rowsFor("main");
+  assert.deepEqual(rows.map(row => row.chat.id), ["input", "file", "return", "blank", "tab"]);
+  assert.deepEqual(rowsFor("main", "private"), []);
+  assert.deepEqual(rowsFor("all", "private note").map(row => row.chat.id), ["bot"]);
+  const show = rows => markup(OpenConversations, { rows, list, handlers: {}, onClosed: NOOP });
+  const main = show(rows);
+  assert.match(main, /Needs approval/);
+  assert.match(main, /Adding files/);
+  assert.match(main, /Unsent message/);
+  assert.match(main, /Tabs open/);
+  assert.match(main, /Work &amp; reports/);
+  assert.equal(main.match(/aria-label="Close conversation/g).length, 2);
+  assert.doesNotMatch(main, /Private note/);
+  assert.match(show(rowsFor("aabbccdd")), /&lt;b&gt;Private note&lt;\/b&gt;/);
+});
 const cleanup = SCENARIOS.find((item) => item.id === "cleanup").request;
 // The recorded run that stops at a risky command, played up to its approval.
 const waiting = await play(cleanup);
@@ -40,6 +72,38 @@ test("the app, crash page and first-run welcome all identify Gizmo", async () =>
   }
   const { FirstRun } = await import("../src/desktop/renderer/FirstRun.jsx");
   assert.match(markup(FirstRun), /<h1 id="first-run-title"[^>]*>Welcome to Gizmo<\/h1>/);
+});
+
+test("the idle preview explains global pauses, per-bot choices and separate document access", async () => {
+  const { botChoice, AutomaticWorkSettings } = await import("../src/desktop/renderer/AutomaticWork.jsx");
+  const both = { automaticChoiceMade: true, automaticFollowUps: true, automaticActions: true };
+  const planner = { id: "bb1aa234", enabled: true, drafts: true, assignment: true, folder: { scope: "documents" } };
+  const view = (options, bot = {}, pause = "") => botChoice({ ...planner, ...bot }, { ...both, ...options }, pause);
+  assert.equal(botChoice(planner, {}, "").mode, "Quiet");
+  for (const stopped of [view({ automaticFollowUps: false }), view({ mutedFollowUps: [planner.id] }),
+    view({}, { enabled: false }), view({}, {}, "Paused by your administrator.")]) {
+    assert.equal(stopped.mode, "Quiet");
+    assert.match(stopped.why, /folder watch is paused/);
+    assert.ok(!stopped.names && !stopped.documents);
+  }
+  for (const suggestions of [view({ automaticActions: false }), view({ mutedActions: [planner.id] }),
+    view({}, { restricted: true }), view({}, { drafts: false, assignment: false })]) {
+    assert.equal(suggestions.mode, "Suggestions");
+    assert.ok(suggestions.names && !suggestions.documents);
+    assert.match(suggestions.why, /Only new filenames/);
+  }
+  for (const bot of [{ quiet: true }, { quiet: true, enabled: false }]) {
+    assert.equal(view({}, bot).mode, "Quiet");
+    assert.match(view({}, bot).why, /^Follow-ups are off\. Allow them in Activity\./);
+  }
+  assert.match(view({}, { starter: true, enabled: false }).why, /^Follow-ups are off\. The briefing has its own schedule\./);
+  assert.equal(view({}).mode, "Suggestions and private work");
+  assert.match(view({}).why, /drafts.*assignment.*document contents/);
+  assert.equal(view({}).documents, true);
+  assert.match(view({}, { assignment: false, assignmentBlock: "scheduled" }).why, /Activity.*Only new filenames/);
+  const admin = markup(AutomaticWorkSettings, { values: { runsDisabled: true }, preferences: both, onPreferences: NOOP });
+  assert.match(admin, /Paused by your administrator/);
+  assert.match(admin, /id="idle-private"[^>]*disabled=""/);
 });
 
 test("Needs review explains only available actions and shows expired groups without a dead report link", () => {
@@ -82,6 +146,23 @@ test("the service picker keeps a saved Azure provider editable without offering 
   assert.doesNotMatch(setup, /value="azure"/);
   assert.match(setup, /value="other" selected="">Other[^]*value="codex"/);
   assert.match(setup, /id="first-run-format"[^]*value="google" selected="">Google-compatible/);
+});
+
+test("reply actions offer one task review and an original-only preview keeps user text inactive", async () => {
+  const { MessageActions } = await import("../src/desktop/renderer/Message.jsx");
+  const { WorkflowEditor } = await import("../src/desktop/renderer/WorkflowEditor.jsx");
+  const request = { text: "Summarize <b>orders</b>\n\n📎 orders.csv\nPrivate attachment body" };
+  const actions = markup(MessageActions, { request, text: "The report is ready." });
+  assert.equal(actions.match(/Reuse this task/g)?.length, 1);
+  assert.match(actions, /aria-haspopup="dialog"[^>]*>[^]*Reuse this task/);
+  assert.doesNotMatch(actions, /Save workflow|Repeat on a schedule|Draft a skill|role="menu"/);
+  assert.doesNotMatch(markup(MessageActions, { text: "Notice" }), /Reuse this task/);
+  const fallback = markup(WorkflowEditor, { request });
+  assert.match(fallback, /aria-label="Reuse this task"/);
+  assert.match(fallback, /Original request only[^]*Summarize &lt;b&gt;orders&lt;\/b&gt;/);
+  assert.match(fallback, /Draft skill[^]*Schedule[^]*Create a specialist/);
+  assert.match(fallback, /Cancel[^]*Choose schedule/);
+  assert.doesNotMatch(fallback, /<b>|orders\.csv|Private attachment|<textarea|Edit details|Save skill/);
 });
 
 test("provider checks show discovery as neutral and offer a recovery action for the failed step", () => {
@@ -136,7 +217,7 @@ test("the shared schedule controls keep mission timing, run reports and administ
   const running = controls({ bot });
   assert.match(running, /No reports yet/);
   assert.doesNotMatch(running, /Delete bot|Delete task/, "removing a mission schedule must keep the bot");
-  assert.match(running, /<button [^>]*disabled=""[^>]*><svg[^]*? Run now<\/button>/);
+  assert.match(running, /<button [^>]*disabled=""[^>]*><svg[^]*? Run once in background<\/button>/);
   assert.match(running, /title="Pause schedule"><input type="checkbox" aria-label="Schedule for Scout" aria-description="Resume sets the next run\. Missed runs don’t queue up\." checked=""/);
   assert.match(running, /aria-label="Edit Scout"[^]*>Remove schedule<\/button>/);
   const task = controls({ job });
@@ -148,7 +229,7 @@ test("the shared schedule controls keep mission timing, run reports and administ
   for (const type of ["bot", "job"]) {
     const limited = controls({ [type]: { ...job, runsDisabled: true, recentRuns: [{ outcome: "Finished" }] } });
     assert.match(limited, /Recent reports[^]*>Finished</);
-    assert.doesNotMatch(limited, /Run now|class="report"/);
+    assert.doesNotMatch(limited, /Run once in background|class="report"/);
     assert.match(limited, /title="Resume schedule"><input type="checkbox" disabled="" aria-label="Schedule for Digest"/);
   }
 });
@@ -400,6 +481,50 @@ test("a restart keeps the side or queue choice and holds both send buttons for f
   }
 });
 
+test("file copies and restored chips never choose a destination for a correction or a side question", () => {
+  const file = { id: "revision", name: "revised.csv" };
+  const text = "Use the revised totals";
+  const original = { text, addressed: "turn-4", attachments: [file] };
+  const show = (saved, turn = "turn-4") => markup(Composer, {
+    chatId: "chat-a", commands: [], busy: !!turn, turn, conversationId: "live", saved,
+  });
+  const active = show(original);
+  assert.match(active, /aria-pressed="true">Update current task</);
+  assert.match(active, /aria-pressed="false">Move text and file to queue</);
+  assert.match(active, /aria-label="Send correction now" aria-describedby="attachment-note"/);
+  assert.match(active, /Only your text will update this task/);
+  assert.match(show({ ...original, attachments: [file, { id: "b", name: "notes.txt" }] }), /Move text and files to queue/);
+  const waiting = markup(Composer, { chatId: "chat-a", commands: [], busy: true, turn: "turn-4",
+    waiting: true, answering: true, conversationId: "live", saved: original });
+  assert.match(waiting, /aria-pressed="false">Move text and file to queue/);
+  assert.doesNotMatch(waiting, /Send correction now/);
+  assert.match(waiting, /<button id="update-task"[^>]* hidden=""[^>]* disabled=""/);
+  for (const turn of [null, "turn-5"]) {
+    for (const extra of [{}, { attachments: [] }, { staging: { addressed: "turn-4" }, attachments: [] }]) {
+      const changed = show({ ...original, ...extra }, turn);
+      assert.match(changed, /Choose where to send this draft/);
+      assert.match(changed, /aria-describedby="changed-task"/);
+      assert.doesNotMatch(changed, /aria-pressed="true">(?:Update current task|Send now|Queue next task|Move text)/);
+      assert.match(changed, /<button id="update-task"[^>]* disabled=""/);
+      assert.match(changed, /<button id="send"[^>]* disabled=""/);
+    }
+  }
+  for (const saved of [{ ...original, mode: "side" }, { ...original, text: "/btw What changed?" }]) {
+    const copying = show({ ...saved, attachments: [], staging: { addressed: "turn-4" } });
+    assert.match(copying, /aria-pressed="true" disabled="">Ask a side question</);
+    assert.match(copying, /<button id="update-task"[^>]* disabled=""[^>]*aria-label="Ask the side question"/);
+    const aside = show(saved, "turn-5");
+    assert.match(aside, /aria-pressed="true">Ask a side question</);
+    assert.match(aside, /aria-label="Ask the side question"/);
+    assert.doesNotMatch(aside, /Send correction now|Move text|Choose where to send/);
+  }
+  const queued = show({ ...original, mode: "queue", addressed: null }, "turn-5");
+  assert.match(queued, /aria-pressed="true">Queue next task</);
+  assert.match(queued, /aria-label="Add to task queue"/);
+  assert.match(queued, /These files go only with this queued task/);
+  assert.doesNotMatch(queued, /Send correction now|Choose where to send/);
+});
+
 test("All previews every recipient before sending and keeps the finished board compact", () => {
   const { profiles } = botRoster({ bots: Array.from({ length: 7 }, (_, index) => ({
     id: String(index).padStart(8, "0"), name: "Bot" + index,
@@ -481,7 +606,8 @@ test("the sidebar offers only bots, with live status, task results and access to
   const row = markup(ScheduleRow, { entry: { type: "task", item: task }, onAction: NOOP, onEdit: NOOP });
   assert.match(row, /data-task-id="t1"/);
   assert.match(row, /Clean &lt;b&gt;Downloads&lt;\/b&gt;[^]*?Paused[^]*?2 new results/);
-  assert.match(row, /Run now/);
+  assert.match(row, /aria-label="Run once in background · Clean &lt;b&gt;Downloads&lt;\/b&gt;"/);
+  assert.match(row, /aria-description="Steps that need your approval are skipped and reported\. The schedule stays paused\."/);
   // Frequent destinations stay visible. The Tools menu is checked open in the desktop smoke test.
   const places = [...html.matchAll(/<button type="button" id="([\w-]+)" class="place-row"[^>]*><svg[^]*?<\/svg><span>([^<]+)<\/span><\/button>/g)];
   assert.deepEqual(places.map(([, id, label]) => [id, label]), [["nav-review", "Needs review"], ["nav-apps", "Skills"], ["nav-usage", "Usage"], ["nav-help", "Help"], ["settings", "Settings"]]);
@@ -519,32 +645,45 @@ test("a windowed conversation offers earlier pages beside the live messages and 
 });
 
 test("the header offers only useful conversation actions and keeps optional totals with diagnostics", () => {
+  assert.equal(waiting.store.chats[waiting.chatId].commands.find(item => item.command === "/save").description,
+    "Keep this conversation in History", "the demo's command picker uses the same wording");
   const empty = conversationMenu({ summary: {}, groups: [{ entry: { role: "SYSTEM", text: "Welcome" } }] });
-  assert.match(empty, /Activity and diagnostics/);
-  assert.match(empty, /id="new-conversation"/);
+  assert.match(empty, /Run details/);
+  assert.match(empty, /aria-label="Conversation actions"/);
+  assert.match(empty, /id="new-chat-task"[^]*Start a new task in this conversation…<small>Keep messages, draft and tabs/);
+  assert.doesNotMatch(empty, /New conversation|clear-chat/);
   assert.equal(empty.match(/<button /g).length, 2);
   assert.doesNotMatch(empty, /separator/);
   const groups = [{ entry: { role: "YOU", text: "Summarize this" } }];
   const unsaved = conversationMenu({ groups });
   assert.match(unsaved, /Copy messages/);
-  assert.doesNotMatch(unsaved, /Mark done|keep-conversation/);
+  assert.doesNotMatch(unsaved, /Finish…|keep-conversation/);
   const summary = { sessionId: "saved" };
   const sessionUsage = "1,200 tokens";
   const saved = conversationMenu({ summary, groups, sessionUsage });
   assert.deepEqual([...saved.matchAll(/<button [^>]*id="([^"]+)"/g)].map(match => match[1]),
-    ["new-conversation", "copy-conversation", "settle-chat", "keep-conversation", "rename-chat", "activity-toggle", "delete-chat"]);
+    ["new-chat-task", "copy-conversation", "settle-chat", "keep-conversation", "rename-chat", "activity-toggle", "delete-chat"]);
   assert.doesNotMatch(saved, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|tokens|End session/);
   assert.match(saved, /Delete conversation…/);
+  assert.match(saved, /Finish…<small>Save in History and close tabs/);
+  for (const hold of [{ hasDraft: true }, { pending: { count: 1 } }, { kept: true }, { browserWait: "dialog" }, { browserPaused: true }]) {
+    assert.doesNotMatch(conversationMenu({ summary: { ...summary, ...hold }, groups }), /settle-chat/);
+  }
   const pinned = conversationMenu({ summary: { ...summary, kept: true, settled: true }, groups, sessionUsage, showUsage: true });
-  assert.match(pinned, /aria-checked="true"[^]*Unpin/);
-  assert.doesNotMatch(pinned, /Mark done/);
-  assert.match(pinned, /Activity and diagnostics<small>1,200 tokens in this session/);
+  assert.match(saved, /aria-checked="false" aria-label="Keep in History" aria-describedby="keep-conversation-hint"/);
+  assert.match(saved, /Keep in History<small id="keep-conversation-hint">Protect this conversation from automatic cleanup\./);
+  const kept = conversationMenu({ summary: { ...summary, kept: true, settled: true }, groups, sessionUsage, showUsage: true });
+  assert.match(kept, /aria-checked="true" aria-label="Stop keeping in History" aria-describedby="keep-conversation-hint"/);
+  assert.match(kept, /Stop keeping in History<small id="keep-conversation-hint">Automatic cleanup can remove this conversation when History reaches either limit\./);
+  assert.doesNotMatch(saved + kept, /\b(?:Unpin|Pin)\b/);
+  assert.doesNotMatch(kept, /Finish…/);
+  assert.match(kept, /Run details<small>1,200 tokens in this session/);
   const preview = conversationMenu({ summary: { ...summary, workspaceMismatch: true }, groups });
   assert.match(preview, /id="keep-conversation"[^>]*disabled/);
   assert.match(preview, /Copy messages/);
   const busy = conversationMenu({ summary, groups, busy: true });
-  assert.doesNotMatch(busy, /Mark done/);
-  for (const id of ["keep-conversation", "delete-chat"]) assert.match(busy, new RegExp(`id="${id}"[^>]*disabled`));
+  assert.doesNotMatch(busy, /Finish…/);
+  for (const id of ["new-chat-task", "keep-conversation", "delete-chat"]) assert.match(busy, new RegExp(`id="${id}"[^>]*disabled`));
 });
 
 test("specialists keep their messages and only offer a background run for actual instructions", () => {
@@ -552,12 +691,14 @@ test("specialists keep their messages and only offer a background run for actual
     groups: [{ entry: { role: "RUN REPORT", text: "Done" } }] });
   const bot = { id: "scout", mission: "Check the portal." };
   const menu = specialist(bot);
-  assert.match(menu, /Copy messages[^]*Activity and diagnostics[^]*Run instructions now[^]*End session/);
-  assert.doesNotMatch(menu, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|Mark done|Pin|Rename|Delete/);
-  for (const mission of [undefined, "", "  ", DEFAULT_MISSION]) assert.doesNotMatch(specialist({ mission }), /Run instructions now/);
+  assert.match(menu, /Copy messages[^]*Run details[^]*Run once in background[^]*End session/);
+  assert.match(menu, /Steps that need your approval are skipped and reported/);
+  assert.match(specialist({ ...bot, schedule: "every 1h", enabled: false }), /The schedule stays paused/);
+  assert.doesNotMatch(menu, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|Finish…|Pin|keep-conversation|Rename|Delete/);
+  for (const mission of [undefined, "", "  ", DEFAULT_MISSION]) assert.doesNotMatch(specialist({ mission }), /Run once in background/);
   assert.match(specialist({ ...bot, runNow: true }), /disabled="" title="Already queued\."/);
   assert.match(specialist({ ...bot, lastStatus: "running" }), /disabled="" title="Already running\."/);
-  assert.match(specialist(bot, true), /id="new-conversation"[^>]*disabled/);
+  assert.match(specialist(bot, true), /id="new-chat-task"[^>]*disabled/);
   assert.match(specialist(bot, true), /bot-bar-close"[^>]*disabled/);
 });
 
@@ -588,7 +729,8 @@ test("only pinned bots get tiles, and compact mode keeps their order and labels"
   const props = { ...botRoster({ bots }, []), list: [{ id: "kept", botId: bots[0].id, kept: true }] };
   const plain = markup(Sidebar, props);
   assert.doesNotMatch(plain, /data-tile|data-pinned|More bots|pinned-heading/);
-  assert.match(plain, /Pinned conversation/);
+  assert.match(plain, /Conversation kept in History/);
+  assert.doesNotMatch(plain, /Pinned conversation/);
   const pinnedBots = [bots[2].id, "main"];
   const rowIds = html => [...html.matchAll(/data-bot-id="(\w+)"/g)].map(match => match[1]);
   const pinned = markup(Sidebar, { ...props, pinnedBots });
@@ -697,9 +839,14 @@ test("home prioritizes decisions and unsent work, and offers only starters the a
   assert.equal(botPresence(orion, { outcome: "Finished", status: "idle" }).sub, "Finished");
   const account = { permissions: ["Mail.Read", "Calendars.ReadWrite"] };
   const starters = everydayStarters({ account, signedIn: true });
-  assert.deepEqual(starters.slice(-2).map(item => item.label), ["Prepare for my next meeting", "Find emails needing a reply"]);
+  assert.deepEqual(starters.slice(-2).map(item => item.label), ["Prepare for my next meeting", "Check my inbox"]);
   const google = { granted: ["calendar", "gmail"] };
-  assert.match(everydayStarters(null, google)[2].text, /Gmail and Google Calendar/);
+  const mixed = { signedIn: true, account: { permissions: ["Calendars.Read"] } };
+  for (const choices of [starters, everydayStarters(null, google), everydayStarters(mixed, { granted: ["gmail"] })]) {
+    assert.equal(choices.filter(item => item.inbox).length, 1);
+    assert.equal(choices.at(-1).text, undefined, "opens a task instead of an ordinary prompt");
+    assert.doesNotMatch(JSON.stringify(choices), /Gmail and Outlook|both accounts|What needs attention/);
+  }
   assert.deepEqual(everydayStarters(null, { ...google, removing: true }), everydayStarters(null));
   assert.equal(starters.filter(item => item.attach).length, 1);
   assert.deepEqual(everydayStarters({ account, signedIn: false }), everydayStarters(null));

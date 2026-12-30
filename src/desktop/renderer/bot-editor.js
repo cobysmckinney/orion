@@ -1,14 +1,15 @@
 import { JOB_APPROVAL_MODES } from '../../approval-wording.js';
-import { containsSecret } from '../../learning/redact.js';
+import { repeatDraft } from '../repeat-draft.js';
 import { MAX_NAME_CHARS } from '../../schedule-spec.js';
-import { BOT_TEMPLATES, templateSpecialty } from '../../bot-profile.js';
-export { DEFAULT_MISSION } from '../../bot-profile.js';
+import { BOT_TEMPLATES, DEFAULT_MISSION, templateSpecialty } from '../../bot-profile.js';
+export { DEFAULT_MISSION };
 import { BOT_PALETTE, SHAPES, colorHex } from './bot-appearance.js';
-import { scheduleFrom, whenFromSchedule } from './schedule-view.js';
-import { BRIEF_REQUEST, briefFields } from '../../daily-brief.js';
-import { GOOGLE_SCOPES } from '../../apps/directory.js';
-import { lacksPermission, requiredPermission } from '../../graph/permissions.js';
-import { sentMessageParts } from './composer-input.js';
+import { DEFAULT_WHEN, scheduleFrom, whenFromSchedule } from './schedule-view.js';
+import { BRIEF_REQUEST, INBOX_REQUEST, MAIL_AND_CALENDAR, MAIL_ONLY, MORNING_BRIEFING, briefFields, requiredBriefSources } from '../../daily-brief.js';
+import { localWatchTime } from '../../outlook-watch.js';
+import { briefingAccount, googleBriefingAccount } from '../briefing-setup.js';
+export { briefingAccount, googleBriefingAccount };
+export { repeatDraft };
 
 // The placeholder is never the value submitted as a manual override.
 // A reply for the saved profile cannot describe an unsaved edit or a copy.
@@ -32,24 +33,6 @@ const suggestedColors = [
 const oval = 7;
 const suggestedShapes = SHAPES.map((_, index) => (index + oval) % SHAPES.length);
 
-// Older messages can include a saved attachment description and inline
-// contents. New messages distinguish a typed paperclip from a real file.
-export function repeatDraft(request) {
-  const recorded = Array.isArray(request.attachmentNames);
-  const text = recorded ? sentMessageParts(request.text, request.attachmentNames, request.prompt).prompt : request.text;
-  const at = text.search(recorded ? /(?:^|\r?\n)ATTACHED FILES \(copies saved by / : /(?:^|\r?\n)(?:📎 |ATTACHED FILES \(copies saved by )/u);
-  const attached = at >= 0 || (recorded && request.attachmentNames.length > 0);
-  const original = (at < 0 ? text : text.slice(0, at)).trim();
-  const privateText = original.length > 1000 || containsSecret(original) ||
-    /(?:https?:\/\/\S+[?#@]\S+|\b(?:approv(?:e|ed|al|als)|authori[sz](?:e|ed|ation)|consent|you (?:have|had) (?:my )?permission|go ahead (?:and|with)|without asking)\b)/i.test(original) ||
-    /\b(?:confidential|sensitive|access token|private (?:key|document|report|data)|pass(?:word|phrase|code)|credit card|bank account|social security|medical record)\b/i.test(original) ||
-    /(?:^|\n)\s*(?:[>|]|~{3}|\x60{3}|(?:begin |pasted )?(?:document|file|transcript|email|report) (?:body|content|text)|\S+\t\S+\t)/i.test(original) ||
-    /[^\s<>]+@[^\s<>]+\.[a-z]{2,}|\b\d[\d .()-]{7,}\d\b/i.test(original);
-  const instructions = privateText ? '' : original;
-  const needsContext = privateText || attached || /\b(?:this|that|these|those|attached|above|previous|earlier|same as|it|them)\b/i.test(instructions);
-  return { instructions, name: instructions.split(/\r?\n/)[0].slice(0, 64).toWellFormed(), needsContext, attached };
-}
-
 // Reuse only the user's request. Never paste a model reply, a saved
 // attachment or its description into a command. Quote every input line
 // so bot handles in the original request cannot route this new draft.
@@ -62,9 +45,11 @@ export function skillDraft(request) {
   return '/author-skill ' + name + ' Turn this task into a reusable workflow. Ask which details should vary and leave out private information.' + files + example;
 }
 
+export const INBOX_STARTER = { icon: 'check', label: 'Check my inbox', inbox: true, hint: 'Choose mail only or add calendar. Run once or repeat.' };
+
 export const BOT_STARTERS = [
   { label: 'Inbox',
-    starter: { icon: 'check', label: 'Prioritize mail', text: 'Which recent messages need a reply today? List them by urgency, with a link to each. Leave my inbox unchanged.' },
+    starter: INBOX_STARTER,
     instructions: BOT_TEMPLATES.Inbox.instructions },
   { label: 'Writing',
     starter: { icon: 'pencil', label: 'Polish a draft', text: 'Make this clearer while keeping my tone. Give me a draft to review.\n\n' },
@@ -73,7 +58,7 @@ export const BOT_STARTERS = [
     starter: { icon: 'search', label: 'Compare sources', text: 'Where do reliable sources agree or disagree on the following topic? Include links.\n\n' },
     instructions: BOT_TEMPLATES.Research.instructions },
   { label: 'Briefing',
-    starter: { icon: 'clock', label: 'Today’s brief', text: BRIEF_REQUEST },
+    starter: { ...INBOX_STARTER, daily: true },
     instructions: BOT_TEMPLATES.Briefing.instructions },
   { label: 'Custom', instructions: '' },
 ];
@@ -103,49 +88,92 @@ function suggestedFace(profiles, lookFor) {
 }
 
 export function briefingTask(form) {
-  if (form.label !== 'Briefing' || form.daily === false) return null;
+  if (form.label !== 'Briefing' || form.daily !== true) return null;
   return { name: 'Daily brief', schedule: scheduleFrom({ kind: 'daily', time: form.time }),
     prompt: BRIEF_REQUEST, ...briefFields(form.briefSource) };
 }
 
-// A status read never starts a sign-in. A temporary sign-in belongs to the
-// desktop process and cannot be used by the scheduled task's process.
-export function briefingAccount(microsoft, required = [['messages', 'mail'], ['calendarView', 'calendar']]) {
-  if (microsoft === undefined) return { name: 'Checking Microsoft 365…' };
-  if (!microsoft) return { name: 'Account status unavailable', warning: 'Check your connection' };
-  const { username, name, permissions } = microsoft.account ?? {};
-  const label = username || name || (microsoft.signedIn ? 'Signed in' : 'Not signed in');
-  if (!microsoft.signedIn) return { name: label, warning: microsoft.problem ? 'Sign in again' : 'Sign in to Microsoft 365' };
-  const missing = required
-    .filter(([resource]) => lacksPermission(permissions, requiredPermission({ segments: ['me', resource], effect: 'read' })))
-    .map(([, label]) => label);
-  if (missing.length) return { name: label, warning: 'Allow read access to ' + missing.join(' and '), missing: true };
-  if (microsoft.saved === false) return { name: label, warning: 'This sign-in is temporary. Check saved access for scheduled runs' };
-  return { name: label };
+// Templates change instructions only. Each draft belongs to that template,
+// including an intentionally blank one. Keep the chosen identity and mode.
+export function chooseTemplate(form, selected, starter) {
+  if (selected === starter.label) return form;
+  const templates = { ...form.templates, [selected]: form.instructions };
+  return { ...form, label: starter.label, instructions: templates[starter.label] ?? starter.instructions, templates };
 }
 
-export function googleBriefingAccount(connection, required = ['gmail', 'calendar']) {
-  if (connection === undefined) return { name: 'Checking Google Workspace…' };
-  if (!connection || connection.removing) return { name: 'Not connected', warning: 'Connect Google Workspace' };
-  const name = connection.account || 'Google Workspace';
-  const missing = GOOGLE_SCOPES.filter(({ id }) => required.includes(id) && !connection.granted?.includes(id));
-  if (missing.length) return { name, warning: 'Reconnect and select ' + missing.map(scope => scope.name).join(' and ') };
-  if (connection.session) return { name, warning: 'Reconnect with “Remember on this computer” and “Allow scheduled reads”' };
-  return { name, ...(!connection.scheduled && { warning: 'Allow scheduled reads for Google Workspace' }) };
+// Send only the visible profile fields. Drafts of other templates, looks,
+// timing controls and previous conversations never enter this request.
+export function saveBotProfile(api, target, section, form) {
+  const fields = { name: form.name.trim(), specialty: form.specialty.trim(), mission: form.instructions.trim() || DEFAULT_MISSION };
+  const duplicate = section === 'duplicate';
+  if (target !== 'new' && !duplicate) return api.bots.action(target, 'profile', { ...fields, approvalMode: form.approvalMode });
+  const firstTask = duplicate ? null : morningTask(form);
+  const options = duplicate ? { quiet: true } : firstTask ? { starter: form.starter, enabled: false }
+    : { workMode: form.workMode ?? 'manual' };
+  return api.bots.create({ ...fields, ...options, approvalMode: options.workMode === 'automatic' ? 'auto' : 'ask',
+    schedule: null, firstTask, computer: form.computer });
+}
+
+// A complete starter is separate from the on-demand Briefing instruction
+// template. Keep a draft for each choice as the person compares them.
+export function changeStarter(form, morning) {
+  if (Boolean(form.starter) === morning) return form;
+  const { name, instructions, specialty } = form;
+  const saved = { name, instructions, specialty };
+  if (!morning) return { ...form, ...form.blankDraft, starter: undefined, morningDraft: saved };
+  return { ...form, ...(form.morningDraft ?? { name: name || 'Morning briefing', ...BOT_TEMPLATES.Briefing }),
+    starter: MORNING_BRIEFING, blankDraft: saved, briefTime: form.briefTime ?? '07:45', briefSource: form.briefSource ?? 'microsoft' };
+}
+
+export function morningTask(form) {
+  if (form.starter !== MORNING_BRIEFING) return null;
+  return { name: 'Morning briefing', schedule: scheduleFrom({ kind: 'weekdays', time: form.briefTime }),
+    prompt: BRIEF_REQUEST + ' Use the morning-briefing skill.', enabled: false, ...briefFields(form.briefSource) };
+}
+
+// Only the Briefing template starts with a daily schedule. Even a single
+// inbox check goes through the scheduler's read-only dispatcher.
+export function inboxDraft(daily = false, now = Date.now()) {
+  const task = daily && briefingTask({ label: 'Briefing', daily: true, time: DEFAULT_WHEN.time });
+  return { brief: true, name: task ? task.name : 'Inbox check', instructions: task ? task.prompt : INBOX_REQUEST,
+    kind: task ? 'daily' : 'once', at: localWatchTime(new Date(now + 5 * 60_000)),
+    requiredSources: task ? task.requiredSources : MAIL_ONLY };
+}
+
+// Replace only the starter defaults. Keep the person's own procedure and
+// title while they change the independently enforced coverage.
+export function includeCalendar(form, include) {
+  const previous = requiredBriefSources(form) === MAIL_AND_CALENDAR;
+  const before = inboxDraft(previous);
+  const after = inboxDraft(include);
+  return { ...form, requiredSources: after.requiredSources,
+    name: form.name === before.name ? after.name : form.name,
+    instructions: form.instructions === before.instructions ? after.instructions : form.instructions };
+}
+
+// Never assemble a brief from two accounts or silently change the selected
+// mailbox when the user asks for calendar coverage. Never suggest a Google
+// account that this bot may not use.
+export function suggestedBriefAccount(microsoft, google, botId) {
+  if (!google || google.removing || !google.granted?.includes('gmail')) return 'microsoft';
+  if (google.botIds != null && !google.botIds.includes(botId)) return 'microsoft';
+  return briefingAccount(microsoft, [['messages', 'mail']]).warning ? 'google' : 'microsoft';
 }
 
 // Duplicate only the profile. The new bot starts on demand, with its own
 // conversation and notebook. It never inherits a schedule or permissions.
 export function editorForm(entry, lookFor, duplicate = false, profiles = []) {
   const item = entry?.item;
-  const base = { ...whenFromSchedule(null), learns: true, approvalMode: 'auto', computer: { ownFolder: true, ownBrowser: true } };
-  if (!item) return { ...base, name: '', specialty: '', instructions: '', look: suggestedFace(profiles, lookFor) };
+  const base = { ...whenFromSchedule(null), approvalMode: 'auto', computer: { ownFolder: true, ownBrowser: true } };
+  if (!item) return { ...base, name: '', specialty: '', instructions: '', workMode: 'manual', approvalMode: 'ask',
+    look: suggestedFace(profiles, lookFor) };
   const look = lookFor(item.id);
   const specialty = item.specialty ?? '';
-  if (duplicate) return { ...base, look, specialty, name: item.name.slice(0, MAX_NAME_CHARS - ' copy'.length).toWellFormed() + ' copy', instructions: item.mission, approvalMode: 'auto' };
+  if (duplicate) return { ...base, look, specialty, name: item.name.slice(0, MAX_NAME_CHARS - ' copy'.length).toWellFormed() + ' copy',
+    instructions: item.mission, approvalMode: 'ask', quiet: true };
   const bot = entry.type === 'bot';
-  return { ...whenFromSchedule(item.schedule), look, name: item.name, learns: bot, ...(bot && { specialty }),
-    ...(item.briefSource && { briefSource: item.briefSource }),
+  return { ...whenFromSchedule(item.schedule), look, name: item.name, ...(bot && { specialty }),
+    ...(item.briefSource && { briefSource: item.briefSource, requiredSources: requiredBriefSources(item) }),
     instructions: (bot ? item.mission : item.prompt) ?? '',
     approvalMode: JOB_APPROVAL_MODES.includes(item.approvalMode) ? item.approvalMode : base.approvalMode };
 }

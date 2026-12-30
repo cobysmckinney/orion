@@ -128,6 +128,7 @@ export function ReplyDetails({ receipt }) {
   const chatId = useContext(ReplyChat);
   const [section, setSection] = useState('');
   const [notice, setNotice] = useState('');
+  const save = useSubmission(() => api.artifacts.saveComparison(chatId, receipt.id));
   if (!chatId || !(receipt.sources || receipt.actions || receipt.more || receipt.correction || notice)) return null;
   const toggle = name => setSection(current => current === name ? '' : name);
   return <div className="reply-details">
@@ -141,9 +142,13 @@ export function ReplyDetails({ receipt }) {
       {!!receipt.actions && <Button small variant="text" aria-expanded={section === 'actions'} onClick={() => toggle('actions')}>
         Action history · {receipt.actions}
       </Button>}
+      {receipt.comparison && <Button small variant="text" disabled={save.saving} onClick={() => save.run()}>
+        Save for later comparison
+      </Button>}
       {receipt.unavailable > 0 && <span className="caption reply-warning">{receipt.unavailable} unavailable</span>}
       {receipt.more && <span className="caption">Partial history</span>}
     </div>
+    {save.error && <p role="alert">{save.error}</p>}
     {section && <ReplyPanel chatId={chatId} id={receipt.id} section={section} revision={receipt} />}
   </div>;
 }

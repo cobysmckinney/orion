@@ -5,6 +5,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { MAX_VIEW_BYTES } from "./kinds.js";
 import { artifactIdentity } from "./file-identity.js";
+import { fileRevision } from "../file-writes.js";
 
 const changed = { problem: "The file changed while it was being read. Reload it to try again." };
 
@@ -44,6 +45,13 @@ async function preview({ path, kind, title, revision }) {
   }
   if (file.problem) return file;
   const { bytes } = file;
+  const result = await render(bytes, kind, title);
+  // Fingerprint the actual input, never the simplified Office preview.
+  if (!result.problem) result.revision = fileRevision(bytes);
+  return result;
+}
+
+async function render(bytes, kind, title) {
   if (kind === "html") return { body: bytes };
   if (kind === "pdf") return bytes.subarray(0, 5).toString("latin1") === "%PDF-" ? { body: bytes } : { problem: "It is not a PDF file." };
   let outline;

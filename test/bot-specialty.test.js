@@ -9,6 +9,7 @@ const { CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { createSpecialtyQueue } = await import("../src/desktop/bot-specialties.js");
+const { createPreferences } = await import("../src/desktop/preferences.js");
 const { installAutomationHandlers } = await import("../src/desktop/automation-handlers.js");
 const { botsView } = await import("../src/desktop/bots-data.js");
 const { botRosterHandles, botMentions, matchingBots } = await import("../src/bot-mentions.js");
@@ -23,9 +24,36 @@ const mission = "When the star vanishes behind the Moon, time its disappearance 
 const label = "Stellar occultation timing";
 const create = fields => createBot({ name: "Lynx", mission, ...fields });
 
-beforeEach(() => {
+beforeEach(async () => {
   process.env.TOOL_MODE = "native";
   removeTree(CONFIG_DIR);
+  await createPreferences().set({ automaticFollowUps: true });
+});
+
+test("unset, Quiet and muted profiles spend no startup request and a late label cannot outlive consent", async () => {
+  removeTree(CONFIG_DIR);
+  const bot = create();
+  const preferences = createPreferences();
+  let calls = 0;
+  const launch = async () => {
+    const queue = createSpecialtyQueue({ callModel: async () => {
+      calls++;
+      await preferences.set({ automaticFollowUps: false });
+      return answer(label);
+    } });
+    queue.start();
+    await queue.idle();
+  };
+  await launch();
+  await preferences.set({ automaticFollowUps: false });
+  await launch();
+  await preferences.set({ automaticFollowUps: true, mutedFollowUps: [bot.id] });
+  await launch();
+  assert.equal(calls, 0);
+  await preferences.set({ mutedFollowUps: [] });
+  await launch();
+  assert.equal(calls, 1);
+  assert.equal(findBot(bot.id).specialty_ai, undefined);
 });
 
 test("startup processes missing labels one at a time and reuses the results across launches and roster reads", async () => {

@@ -106,6 +106,7 @@ function runView(fields) {
     session: session && session !== "not saved" ? session : null,
     workspace: text(fields.workspace), evidence: text(fields.evidence),
     ...executionFacts(fields),
+    ...(fields.automatic !== undefined && { automatic: text(fields.automatic, 64) }),
     coverage: coverageOf(fields.coverage), ...(approval ? { approval } : {}),
     report: report === NO_REPLY ? "" : report,
     errors: errorList(fields.errors),
@@ -163,7 +164,9 @@ function fileVersion(file) {
   } catch { return null; } // A transient failure must not stick.
 }
 
-function rememberSummary(id, stem, key, summary, markdown) {
+const summaryToKeep = (id, stem, run) => ({ summary: summarizeRun(id, stem, run), automatic: run.automatic });
+
+function rememberSummary(id, stem, key, saved, markdown) {
   if (!key || (!markdown && key === "-")) return;
   let cached = summaries.get(id);
   if (!cached) {
@@ -179,17 +182,23 @@ function rememberSummary(id, stem, key, summary, markdown) {
     cached.delete(oldest);
   }
   // A substring can retain the entire report. Copy just the small view.
-  cached.set(stem, { key, markdown, summary: structuredClone(summary) });
+  cached.set(stem, { key, markdown, saved: structuredClone(saved) });
 }
 
-export function executionSummary(id, stem) {
+export const executionSummary = (id, stem) => savedSummary(id, stem)?.summary ?? null;
+
+// Whether a report came from automatic work decides if it may be posted.
+// Keep that permission stamp apart from the summary, which views show.
+export const automaticStamp = (id, stem) => savedSummary(id, stem)?.automatic;
+
+function savedSummary(id, stem) {
   if (!validJobId(id) || !runStartedOf(stem)) return null;
   const base = join(runsDirectory(id), stem);
   // The JSON is authoritative. A change to its human-readable copy
   // matters only when the summary actually came from that copy.
   let key = fileVersion(base + ".json");
   const cached = summaries.get(id)?.get(stem);
-  if (cached && key === cached.key && (!cached.markdown || cached.markdown === fileVersion(base + ".md"))) return cached.summary;
+  if (cached && key === cached.key && (!cached.markdown || cached.markdown === fileVersion(base + ".md"))) return cached.saved;
   summaries.get(id)?.delete(stem);
   let markdown;
   const run = readRun(id, stem, {
@@ -198,12 +207,12 @@ export function executionSummary(id, stem) {
     beforeMarkdown: () => { markdown = fileVersion(base + ".md"); },
   });
   if (!run) return null;
-  const summary = summarizeRun(id, stem, run);
+  const saved = summaryToKeep(id, stem, run);
   if (key && key === fileVersion(base + ".json") &&
       (markdown === undefined || (markdown && markdown !== "-" && markdown === fileVersion(base + ".md")))) {
-    rememberSummary(id, stem, key, summary, markdown);
+    rememberSummary(id, stem, key, saved, markdown);
   }
-  return summary;
+  return saved;
 }
 
 // Review can cover the full retained history of many jobs. Keep file reads
@@ -339,6 +348,7 @@ export function parseLegacyRunRecord(markdown, { requireRecord = false } = {}) {
     approval: legacyApproval(field("Approval")),
     review: review && { skipped: Number(review[1]), blocked: Number(review[2]), denied: Number(review[3]), uncertain: Number(review[4]) },
     provider: field("Model provider"),
+    ...(field("Started by") === "Automatic work" && { automatic: null }),
     actionCounts: actions && { attempted: Number(actions[1]), verified: Number(actions[2]) },
     workspace: field("Workspace"), evidence: field("Evidence"),
     coverage: coverage ? { partial: coverage[1] === "partial", gaps: Number(coverage[2]), artifacts: Number(coverage[3]), changes: Number(coverage[4]) } : null,
@@ -355,6 +365,7 @@ function runMarkdown(job, record, reply) {
     `- Started: ${record.started}`, `- Finished: ${record.finished}`, `- Outcome: ${record.outcome}`,
     `- Session: ${record.sessionId ?? "not saved"}`, `- Workspace: ${record.workspace}`,
     `- Evidence: ${record.evidence}`,
+    ...(record.automatic ? ["- Started by: Automatic work"] : []),
     ...(record.provider ? [`- Model provider: ${record.provider}`] : []),
     ...(record.actionCounts ? [`- Actions: ${record.actionCounts.attempted} attempted, ${record.actionCounts.verified} verified`] : []),
     ...(refusedStepsLine(record.approval) ? [`- Approval: ${refusedStepsLine(record.approval)}`] : []),
@@ -397,7 +408,7 @@ export function removeRunRecords(id) {
 
 // Writes the record of a run and returns the path of its Markdown. record:
 // { started, finished (ISO times), outcome, reply, errors[], sessionId,
-// workspace?, evidence?, coverage?, approval? ({ mode, refused }), review? }.
+// workspace?, evidence?, coverage?, approval? ({ mode, refused }), review?, automatic? (permission stamp) }.
 export function writeRunRecord(job, record) {
   if (!validJobId(job?.id)) throw new Error("Invalid job id.");
   if (!isRunStart(record.started)) throw new Error("Invalid run start time.");
@@ -406,6 +417,7 @@ export function writeRunRecord(job, record) {
   const full = {
     started: record.started, finished: record.finished, outcome: record.outcome, sessionId: record.sessionId ?? null,
     ...executionFacts(record),
+    ...(record.automatic && { automatic: text(record.automatic, 64) }),
     workspace: record.workspace ?? process.cwd(), evidence: record.evidence ?? "unavailable", coverage: record.coverage ?? null,
     ...(approvalOf(record.approval) ? { approval: approvalOf(record.approval) } : {}),
     errors: (record.errors ?? []).map(String),
@@ -419,6 +431,6 @@ export function writeRunRecord(job, record) {
   pruneOldRuns(job);
   const stem = runStem(record.started);
   const run = runView({ ...full, report: reply, session: full.sessionId });
-  rememberSummary(job.id, stem, fileVersion(base + ".json"), summarizeRun(job.id, stem, run));
+  rememberSummary(job.id, stem, fileVersion(base + ".json"), summaryToKeep(job.id, stem, run));
   return `${base}.md`;
 }

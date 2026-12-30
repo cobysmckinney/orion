@@ -7,7 +7,7 @@ import { MAIN_BOT } from './bot-appearance.js';
 import { LogoMark } from './Logo.jsx';
 import { BRAND } from './brand.js';
 import { relativeTime } from './chat-store.js';
-import { orion, findBots, sidebarRoster, botPresence, botRowLabel, mainConversation, botChatOf, otherBotWork } from './bots-view.js';
+import { orion, FOLDER_SETTINGS, findBots, sidebarRoster, botPresence, botRowLabel, mainConversation, botChatOf, otherBotWork } from './bots-view.js';
 import { MAX_PINNED_BOTS, toggleBotPin } from './bot-pins.js';
 import { SearchField, whenLabel, useMinute, useChange, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
 import { PLACES, FOOT_PLACES } from './nav-view.js';
@@ -93,7 +93,7 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, 
         {sub && <span className="chat-sub">{unsent && <b>Draft · </b>}{sub}</span>}
         {tone === 'working' && sub !== 'Working' && sub !== 'Running' && <span className="sr-only"> Working</span>}
         {pinned && <span className="sr-only"> Pinned bot</span>}
-        {chat?.kept && <span className="sr-only"> Pinned conversation</span>}
+        {chat?.kept && <span className="sr-only"> Conversation kept in History</span>}
       </span>
     </button>
     <span className="chat-actions">
@@ -107,8 +107,8 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, 
         ['skills', 'layers', 'Skills'],
         ['memory', 'memory', 'Memory'],
         ...(!main ? [['notebook', 'library', 'Notebook']] : []),
-        ['computer', 'folder', 'Computer'],
-        ...(!main ? [['duplicate', 'copy', 'Duplicate bot']] : []),
+        ['computer', 'folder', FOLDER_SETTINGS],
+        ...(!main ? [['duplicate', 'copy', 'Use as a template']] : []),
       ].map(([section, icon, text], index) => <MenuItem key={section} autoFocus={!index} onClick={act(() => onManage(bot.id, section))}>
         <Icon name={icon} size={16} />{text}
       </MenuItem>)}

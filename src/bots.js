@@ -20,16 +20,18 @@ import { knowledgeRoot } from "./bot-knowledge.js";
 import { eventLabel, isEventTask } from "./event-task.js";
 import { pruneFileChanges } from "./file-undo-store.js";
 import { checkBotQueues } from "./task-queue.js";
+import { openWorkStore } from "./open-work.js";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { workspaceDirectory } from "./workspace.js";
 import { scheduleSlot } from "./schedule-spec.js";
-import { isBriefFollowUp, isDailyBrief, withBriefScope } from "./daily-brief.js";
-import { withComputer } from "./bot-computer.js";
+import { isBriefFollowUp, isDailyBrief, MORNING_BRIEFING, withBriefScope } from "./daily-brief.js";
+import { applyComputerChoice, checkComputerSettings, computerLocations } from "./bot-computer.js";
 import { processAlive } from "./process-owner.js";
 import { BOTS_DIR } from "./constants.js";
 import { readJobs, updateJobs, updateJobsAsync, addJob, addJobAsync, findJob, queueJobRun, queueJobRunAsync, parseSchedule, isOnDemand, isBotJob, isRunNow, nextRunAfter, resumeSlot, sameSchedule, convertJobToBot, convertJobToBotAsync, checkJobName, checkJobPrompt, checkJobApprovalMode } from "./schedule.js";
-import { isRunStart, listRunStems, readRun as readRunRecord, runStartedOf, runStem, summarizeRun } from "./run-records.js";
+import { automaticStamp, isRunStart, listRunStems, readRun as readRunRecord, runStartedOf, runStem, summarizeRun } from "./run-records.js";
+import { missionDeliveries } from "./automatic-work.js";
 import { removeScheduledJob, removeScheduledJobAsync } from "./scheduler.js";
 import { containsSecret, redactText } from "./learning/redact.js";
 import { forgetTeamBot } from "./learning/teamwork.js";
@@ -38,8 +40,9 @@ import { recordDiagnostic } from "./diagnostics.js";
 import { defineStore, writeWholeFile } from "./core/store.js";
 import { withStoreLock, withStoreLockAsync } from "./store-file.js";
 import { clipLine } from "./plain-text.js";
-import { reportExcerpt, REPORT_NOTICE, UNSAVED_REPORT_NOTICE, REPORT_PAGE_CHARS } from "./run-report-text.js";
+import { NOT_SHARED, reportExcerpt, REPORT_NOTICE, UNSAVED_REPORT_NOTICE, REPORT_PAGE_CHARS } from "./run-report-text.js";
 import { executionLine } from "./run-outcome.js";
+import { skippedApproval, skippedExplanation } from "./run-review-facts.js";
 import { isBotId } from "./bot-tasks.js";
 import { isReplyId } from "./reply-records.js";
 import { checkSpecialty } from "./bot-profile.js";
@@ -141,8 +144,8 @@ export async function createBotAsync(fields) {
   return addJobAsync(newBotJob(fields));
 }
 
-function newBotJob({ name, mission, specialty, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask }) {
-  return { kind: "bot", name, schedule, prompt: mission, specialty, workspace, approvalMode, computer, firstTask };
+function newBotJob({ name, mission, specialty, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask, enabled, starter, workMode }) {
+  return { kind: "bot", name, schedule, prompt: mission, specialty, workspace, approvalMode, computer, firstTask, enabled, starter, workMode };
 }
 
 // A scheduled task becomes a bot ("Make this a bot"): the same job, so its
@@ -174,12 +177,39 @@ export async function updateBotAsync(id, changes = {}, now = Date.now()) {
   return edit.updated();
 }
 
+// Only Activity can grant a new draft permission to approach the user.
+// A scheduled mission or Run now is never permission to take other actions.
+export async function allowBotWork(id, actions) {
+  checkId(id);
+  await updateJobsAsync(jobs => {
+    const bot = jobs.find(job => isBotJob(job) && job.id === id);
+    if (!bot || bot.outreach_since === undefined || bot.starter || bot.approval_mode !== "ask" ||
+        (actions ? !bot.outreach_since || !bot.enabled : bot.outreach_since !== null)) {
+      throw new Error("Review this bot’s automatic follow-ups first.");
+    }
+    if (bot.last_status === "running" || bot.pause_after_run || isRunNow(bot) || (bot.schedule && !bot.enabled)) {
+      throw new Error("Wait for the run to finish or resume the paused schedule first.");
+    }
+    if (actions && (bot.schedule || isDailyBrief(bot) || isBriefFollowUp(bot))) {
+      throw new Error("Automatic actions cannot change permissions for this scheduled or read-only mission.");
+    }
+    const next = { ...bot, enabled: true, approval_mode: actions ? "auto" : "ask",
+      outreach_since: new Date().toISOString() };
+    return jobs.map(job => job === bot ? next : job);
+  });
+}
+
 // updateBot's change of the job list; updated() is the bot as saved.
 function botEdit(id, changes, now) {
   checkId(id);
   let updated = null;
   const change = (jobs) => jobs.map((job) => {
     if (job.id !== id || !isBotJob(job)) return job;
+    // Enabling automatic work in Activity must not start a schedule that
+    // someone added after the panel opened. Check under the schedule lock.
+    if (changes.onDemandOnly && job.schedule) throw new Error("This bot now has a schedule. Review it in Scheduled tasks.");
+    // A quiet bot or a paused briefing has its own review for this.
+    if (changes.onDemandOnly && (job.outreach_since === null || job.starter)) throw new Error("Review this bot’s automatic follow-ups first.");
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name, "name must not be empty.");
     if (changes.mission !== undefined) next.prompt = checkJobPrompt(changes.mission, { field: "mission", max: MAX_MISSION_CHARS });
@@ -211,6 +241,11 @@ function botEdit(id, changes, now) {
     // real change moves the next run (renaming an "every 1d" bot must not
     // push it a day out).
     const scheduleChanged = changes.schedule !== undefined && next.schedule !== job.schedule;
+    // The reviewed, read-only task is the starter's schedule. Resuming
+    // the parent instead would run a second, unrestricted assignment.
+    if (job.starter === MORNING_BRIEFING && ((!job.enabled && next.enabled) || (scheduleChanged && next.schedule))) {
+      throw new Error("Review Morning briefing setup in Tasks first.");
+    }
     // Removing the timing must not suddenly deliver the old schedule's
     // backlog to chat. Keep its history available under Activity.
     if (scheduleChanged && !next.schedule) next.missionThread = true;
@@ -234,19 +269,48 @@ function botEdit(id, changes, now) {
   return { change, updated: savedBot };
 }
 
-// Computer settings belong to the host, never to bot_update. Change the
-// working folder of every owned task under the same lock as its profile.
-export async function changeBotComputer(id, settings, checkIdle) {
+function reviewedTaskIds(bot, jobs) {
+  const ids = tasksOf(bot.id, jobs).map(task => task.id);
+  if (bot.schedule) ids.push(bot.id);
+  return ids;
+}
+
+// A download can take much longer than a schedule write. Capture the
+// review before waiting, then repeat the checks inside the lock. Older
+// internal callers without a preview are bound to the initial snapshot.
+export async function changeBotComputer(id, settings, checkIdle, waitForDownloads) {
   checkId(id);
-  let profile;
-  await updateJobsAsync(jobs => {
+  const choice = checkComputerSettings(settings);
+  const wait = settings.waitForDownloads ?? true;
+  const ids = settings.taskIds;
+  if (typeof wait !== "boolean" || (ids !== undefined && (!Array.isArray(ids) || !ids.every(isBotId) || new Set(ids).size !== ids.length))) {
+    throw new Error("Invalid folder and browser profile review.");
+  }
+  let expected = ids && new Set(ids);
+  let revision = settings.revision;
+  function check(jobs) {
     const bot = jobs.find(item => item.id === id && isBotJob(item));
     if (!bot) throw new Error("This bot is no longer available.");
+    const current = reviewedTaskIds(bot, jobs);
+    expected ??= new Set(current);
+    if (expected.size !== current.length || current.some(task => !expected.has(task))) {
+      throw new Error("The task list changed. Review the updated tasks before saving.");
+    }
+    const locations = computerLocations(bot);
+    if (revision === undefined) revision = locations.revision;
+    if (revision !== locations.revision) throw new Error("The folder or browser profile changed. Review the new settings before saving.");
     if ([bot, ...tasksOf(id, jobs)].some(job => job.last_status === "running" || processAlive(job.child_pid, job.child_started))) {
       throw new Error("Wait for this bot's scheduled work to finish first.");
     }
-    checkIdle?.();
-    profile = withComputer(bot, settings);
+    return bot;
+  }
+  check(readJobs());
+  if (wait) await waitForDownloads?.();
+  let profile;
+  await updateJobsAsync(jobs => {
+    const bot = check(jobs);
+    checkIdle?.(wait);
+    profile = applyComputerChoice(bot, choice);
     return jobs.map(job => job === bot ? profile : job.ownerBotId === id ? { ...job, workspace: profile.workspace } : job);
   });
   return profile;
@@ -275,8 +339,7 @@ export function botRemovalCheck(bot, review, profile) {
     if (!current || (removed && current !== removed)) throw new Error("That bot no longer exists.");
     if (current.name !== bot.name) throw new Error("The bot was renamed. Review it before deleting.");
     checkBotQueues(bot.id);
-    const ids = tasksOf(bot.id, jobs).map(task => task.id);
-    if (current.schedule) ids.push(bot.id);
+    const ids = reviewedTaskIds(current, jobs);
     expected ??= new Set(review?.taskIds ?? ids);
     if ((review && ids.length !== review.tasks) || ids.length !== expected.size || ids.some(id => !expected.has(id))) {
       throw new Error("The task list changed. Review this bot’s tasks before deleting it.");
@@ -322,7 +385,7 @@ export async function deleteBotAsync(id, check) {
 // Once the job is gone, let writers already holding their locks finish
 // before removing what they saved. Later writers check the job under lock.
 function botStores(id) {
-  return [notebookStore(notebookPath(id)), previousNotebookStore(id), pendingChatStore(id), reportedStore(id)];
+  return [notebookStore(notebookPath(id)), previousNotebookStore(id), pendingChatStore(id), reportedStore(id), openWorkStore(id)];
 }
 
 export function readNotebook(id) {
@@ -600,7 +663,10 @@ const runsOf = (id) => (isBotId(id) ? id : null);
 // the record), or null when it cannot be read.
 export function readRunSummary(id, stem, reportLimit, options) {
   const run = readRunRecord(id, stem, options);
-  return run && summarizeRun(id, stem, run, reportLimit);
+  const summary = run && summarizeRun(id, stem, run, reportLimit);
+  // Keep the permission stamp out of model, roster and history views.
+  if (options === DELIVERY_READ && run?.automatic !== undefined) summary.automatic = run.automatic;
+  return summary;
 }
 
 // Combine the bot's own runs with its tasks. Run records stay with their
@@ -627,7 +693,9 @@ function runFor(id, { stem, taskId, taskName }, written, { forReport, reportLimi
   return result;
 }
 
-export function recentRuns(id, limit = 10, jobs, reportLimit, history) {
+// delivery: the decision for each permission stamp (missionDeliveries). A
+// mission report the chat may not have is marked notInChat.
+export function recentRuns(id, limit = 10, jobs, reportLimit, history, delivery) {
   let owner;
   try {
     jobs ??= readJobs();
@@ -636,11 +704,24 @@ export function recentRuns(id, limit = 10, jobs, reportLimit, history) {
   } catch { /* runs without it */ }
   const names = runNames(id, jobs ?? [], history).slice(0, limit);
   const written = names.length && owner ? notebookVersionsByRun(owner) : {};
-  return names.map(name => runFor(id, name, written, { reportLimit, history })).filter(Boolean);
+  const kept = ({ stem, taskId }) => Boolean(delivery) && !taskId &&
+    delivery(history ? history.get(id)?.automatic?.get(stem) : automaticStamp(id, stem)) !== "owed";
+  return names.map(name => {
+    const run = runFor(id, name, written, { reportLimit, history });
+    return run && kept(name) ? { ...run, notInChat: true } : run;
+  }).filter(Boolean);
 }
 
-function recentRunLines(id) {
-  const runs = recentRuns(id, RECENT_RUNS_IN_PROMPT);
+// Recent runs for the model, in chat or in a run that reports there. It
+// must not repeat a report that its chat may not have, but it can say where
+// the user finds it.
+export function chatRuns(bot, limit, reportLimit, jobs) {
+  return recentRuns(bot.id, limit, jobs, reportLimit, undefined, missionDeliveries(bot))
+    .map(({ notInChat, ...run }) => notInChat ? { ...run, report: NOT_SHARED, truncated: false } : run);
+}
+
+function recentRunLines(task) {
+  const runs = chatRuns(task, RECENT_RUNS_IN_PROMPT);
   if (!runs.length) return "(none yet)";
   return runs.map((run) => {
     const when = run.started ? new Date(run.started).toLocaleString() : "unknown time";
@@ -674,28 +755,45 @@ function reportedThrough(id) {
 // The newest mission report for an older bot opening for the first time,
 // plus the reports of its new tasks. One scheduler runs one job at a time,
 // so the existing reported-through time covers the merged timeline.
-function unreportedNames(id, { jobs = readJobs(), history, options } = {}) {
-  const through = reportedThrough(id);
+// delivery: the decision for each permission stamp (missionDeliveries).
+// Decide it here, before counting or limiting, so that the unread count is
+// always the number of reports the chat would be given.
+// through: the newest run already in the chat, from the marker or the chat.
+function unreportedNames(id, { jobs = readJobs(), history, options, delivery = () => "owed", through = reportedThrough(id) } = {}) {
   const names = runNames(checkId(id), jobs, history, options).filter(({ stem }) => runStartedOf(stem) !== null);
-  if (through) return names.filter(({ stem }) => stem > runStem(through));
-  const newestMission = names.find(name => !name.taskId);
-  return names.filter(name => name.taskId || name === newestMission);
+  const stateOf = ({ stem, taskId }) => taskId ? "owed" : delivery(history ? history.get(id)?.automatic?.get(stem)
+    : readRunSummary(id, stem, 0, options)?.automatic);
+  if (through) {
+    const unread = names.filter(name => name.stem > runStem(through)).map(name => ({ name, state: stateOf(name) }));
+    // The marker covers every earlier run. Give nothing newer than a
+    // blocked report, or the chat could never be given that one.
+    const blocked = unread.findLastIndex(({ state }) => state === "blocked");
+    return unread.slice(blocked + 1).filter(({ state }) => state === "owed").map(({ name }) => name);
+  }
+  const newestMission = names.find(name => !name.taskId && stateOf(name) !== "withheld");
+  return names.filter(name => name.taskId || (name === newestMission && stateOf(name) === "owed"));
 }
 
-export function unreportedRunCount(id, jobs, history) {
-  return unreportedNames(id, { jobs, history }).length;
+export function unreportedRunCount(id, jobs, history, delivery) {
+  return unreportedNames(id, { jobs, history, options: DELIVERY_READ, delivery }).length;
 }
 
 // The reports the chat is owed: { runs, earlier }. runs: the newest ones,
 // oldest first, at most MAX_REPORTS_AT_ONCE; earlier: how many older ones are
 // left out (they stay in the bot's run history).
-export function unreportedRuns(id, jobs) {
-  const names = unreportedNames(id, { jobs, options: DELIVERY_READ });
-  if (!names.length) return { runs: [], earlier: 0 };
+// posted: the run the chat's saved conversation has last. It can be newer
+// than the marker. Start after it whatever the decision for it is now.
+// confirm: that run, while the marker has yet to reach it.
+export function unreportedRuns(id, jobs, { delivery, posted } = {}) {
+  const marker = reportedThrough(id);
+  const confirm = isRunStart(posted) && (!marker || posted > marker) ? posted : undefined;
+  const names = unreportedNames(id, { jobs, options: DELIVERY_READ, delivery, through: confirm ?? marker });
+  const saved = confirm && { confirm };
+  if (!names.length) return { runs: [], earlier: 0, ...saved };
   const written = notebookVersionsByRun(id);
   const runs = names.slice(0, MAX_REPORTS_AT_ONCE).reverse()
     .map(name => runFor(id, name, written, { forReport: true }));
-  return { runs, earlier: Math.max(0, names.length - MAX_REPORTS_AT_ONCE) };
+  return { runs, earlier: Math.max(0, names.length - MAX_REPORTS_AT_ONCE), ...saved };
 }
 
 // The chat was given the report of the run that started at `started`, and
@@ -721,8 +819,8 @@ function reportedChange(id, started) {
 
 // A run's report as it is placed in the bot's chat: { note, text }. text is
 // the message the user reads; note tells the model what that message is.
-// run: { started?, outcome, report, truncated?, recorded?, approval? }. A run that refused steps
-// says how many, and the mode it worked in (refusedStepsLine).
+// An on-demand mission can post directly in its bot's chat. Keep the same
+// historical explanation there as in the reader for a scheduled report.
 export function runReportPost(run = {}) {
   const outcome = String(run.outcome ?? "Finished").replace(/\s+/g, " ").trim().slice(0, 40) || "Finished";
   const when = isRunStart(run.started) ? new Date(run.started).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
@@ -731,7 +829,9 @@ export function runReportPost(run = {}) {
   const notice = run.truncated || report.length > RUN_REPORT_CHARS ? `**${warning}**\n\n` : "";
   const body = notice + reportExcerpt(report, RUN_REPORT_CHARS - notice.length).report;
   const task = run.taskName ? ` · ${clipLine(String(run.taskName), 200).replace(/[\\*`_\[\]<>~]/g, "\\$&")}` : "";
-  const refused = refusedStepsLine(run.approval);
+  const refused = run.botName
+    ? skippedExplanation(clipLine(run.botName, 100), skippedApproval(run)).replace(/[\\*`_\[\]<>~]/g, "\\$&")
+    : refusedStepsLine(run.approval);
   const activity = executionLine(run).replace(/[\\*`_\[\]<>~]/g, "\\$&");
   const footer = (activity ? `\n\n_${activity}_` : "") + (refused ? `\n\n_${refused}_` : "") + (Number.isSafeInteger(run.notebookVersion) && run.notebookVersion > 0
     ? `\n\n_Notebook changed (version ${run.notebookVersion}). Open Notebook → Versions to see what changed._` : "");
@@ -898,7 +998,7 @@ export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pend
     // A task with its own checkpoints gets bounded context from the
     // scheduler. Replaying older reports here would defeat its reset.
     ...(scheduledTask && (task.continuity || task.history_generation) ? [] :
-      ["RECENT RUNS (newest first)", recentRunLines(task.id), ""]),
+      ["RECENT RUNS (newest first)", recentRunLines(task), ""]),
     ...pendingChatSection(exchanges, readOnly),
     "HOW TO WORK",
     "1. Use the notebook to skip rediscovery: where things are, steps that worked, what to skip, and where the last run left off.",
@@ -940,8 +1040,8 @@ function botStateLine(bot, hasTasks) {
 }
 
 // The first page of the newest report, earlier ones as one line each.
-function chatRunLines(id) {
-  const runs = recentRuns(id, RECENT_RUNS_IN_PROMPT, undefined, REPORT_PAGE_CHARS);
+function chatRunLines(bot) {
+  const runs = chatRuns(bot, RECENT_RUNS_IN_PROMPT, REPORT_PAGE_CHARS);
   if (!runs.length) return "(no unattended runs yet)";
   return runs.map((run, index) => {
     const head = `- ${run.started ? localTime(run.started) : "unknown time"}${run.taskName ? ` · ${run.taskName}` : ""} · ${run.outcome}`;
@@ -973,7 +1073,7 @@ export function botChatBrief(bot) {
     readNotebook(bot.id) || "(empty: nothing learned yet)",
     "",
     "RECENT UNATTENDED RUNS (newest first, with their reports)",
-    chatRunLines(bot.id),
+    chatRunLines(bot),
     "",
     "IN THIS CHAT",
     "- Scheduled reports stay with each task in Activity. When asked about a scheduled result, use read_scheduled_result to check and link the run. For a scheduled mission use your bot id.",

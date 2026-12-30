@@ -1,12 +1,11 @@
 // A change gives a bot a reason to think. Only the desktop that owns
 // the live chats can offer work, with no stored trigger or new schedule.
 import { existsSync } from "node:fs";
-import { accessRevision, readAutomaticAccess } from "../automatic-access.js";
-import { actionsEnabled, automaticMission, waitingForWorkFolder } from "../automatic-work.js";
+import { accessRevision, backgroundAllowed, readAutomaticAccess, subscribed } from "../automatic-access.js";
+import { actionsEnabled, automaticMission, mayDeliverMission, waitingForWorkFolder, watchedFolder } from "../automatic-work.js";
 import { MAIN_BOT_IDENTITY } from "../bot-mentions.js";
 import { isBotId, isBotJob, ownerOf } from "../bot-tasks.js";
 import { listBots, readNotebook } from "../bots.js";
-import { readTunables } from "../config.js";
 import { SCHEDULE_PATH } from "../constants.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { machinePolicy } from "../machine-policy.js";
@@ -15,33 +14,19 @@ import { intactJobs } from "../schedule.js";
 import { unansweredPostsStart } from "../agent/host-posts.js";
 import { MINUTE, REVIEW_HORIZON, outreachDecision, outreachPrompt, recentExchange } from "../agent/outreach.js";
 import { assignmentReason, confirmFiles, conversationReason, fingerprint, inspectFiles, notebookReason, ownerKey, taskReport, unresolvedReason } from "./outreach-sources.js";
-import { actionAvailable, claimAction, claimOpportunity, deliverDraft, finishOpportunity, opportunity, outreachStore, saveFolders, withinLimits } from "./outreach-state.js";
+import { actionAvailable, claimAction, claimOpportunity, deliverDraft, finishOpportunity, lastCheck, opportunity, outreachStore, retireOpportunity, saveFolders, withinLimits } from "./outreach-state.js";
 import { canDraft, draftReceiptKey, prepareDraft, recoverDraft, saveDraft } from "./outreach-drafts.js";
+import { stillLinked, workReasons } from "./work-links.js";
 
 const idOf = bot => isBotJob(bot) ? bot.id : null;
 // Gizmo can follow up even on an installation that never had a schedule.
 const directory = () => existsSync(SCHEDULE_PATH) ? intactJobs() : [];
-const subscribed = (bot, prefs) => bot?.enabled === true && !prefs.mutedFollowUps?.includes(bot.id);
 const active = (bot, prefs) => subscribed(bot, prefs) && bot.last_status !== "running";
 const identity = bot => fingerprint(ownerKey(bot), bot.name, bot.prompt, bot.computer, bot.workspace,
   bot.approval_mode, bot.mission_updated_at, bot.schedule, bot.missionThread, bot.next_run_at, bot.last_run_at);
 // Until the first post, a specialist's empty chat has no saved session id.
 const contextOf = (chat, end = chat.agent.conversation.length) => chat.botId && !end ? fingerprint("empty", chat.botId, chat.agent.selection)
   : fingerprint(chat.agent.conversationId, chat.agent.selection, end, chat.agent.conversation[end - 1]);
-
-function backgroundAllowed(preferences, policy) {
-  return preferences.automaticFollowUps !== false && !policy.disableScheduledRuns && readTunables().tunables.schedulerEnabled !== false;
-}
-
-// A restored profile can carry a creation time from another computer.
-// Only a bot absent at startup can be new before the first idle check.
-// If the directory is unavailable, start with a fresh folder baseline.
-function atStartup(jobs) {
-  try {
-    const schedule = jobs();
-    return schedule && { owners: new Set(listBots(schedule).map(ownerKey)), permissions: readAutomaticAccess() };
-  } catch { return null; }
-}
 
 function draftReceipt(file, kind, source) {
   if (!file) return `I couldn’t confirm that my ${kind} was saved. I won’t try again automatically.`;
@@ -56,8 +41,6 @@ function draftReceipt(file, kind, source) {
 
 export function createBotOutreach({ chats, preferences, notify = () => {}, available = () => true, runMission,
   now = Date.now, policy = machinePolicy, jobs = directory, store = outreachStore() }) {
-  const launched = now();
-  let previousScan = atStartup(jobs);
   let controller = null;
   let closed = false;
 
@@ -85,23 +68,28 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       let deferAssignment = false;
       const add = (reason, selection, documents) => {
         if (!room || !reason || !opportunity(state.checks, reason, time)) return;
-        const previous = state.checks.findLast(item => item.key === reason.key);
+        const previous = lastCheck(state.checks, reason);
         choices.push({ bot, reason, previous, selection, documents, access });
       };
-      if (isBotJob(bot)) {
+      if (isBotJob(bot) && permissions.folders?.[bot.id]) {
         try {
-          const createdHere = previousScan && !previousScan.owners.has(owner) && Date.parse(bot.created_at) >= launched &&
-            !bot.automatic_resume && accessRevision(bot, previousScan.permissions) === access;
-          const { snapshot, choices: batches, settling } = await inspectFiles(bot, schedule, state, time, rules, { createdHere, room, access });
-          if (snapshot) folders[owner] = snapshot;
-          // Give arrivals one check before starting an assignment without
-          // inputs. A long copy must never block the chat or other work.
-          deferAssignment = settling;
-          for (const batch of batches ?? []) {
-            // Keep this batch open instead of spending the decision on
-            // a message while the assignment's destination is blocked.
-            if (batch.documents.length && runMission && actionsEnabled(bot, prefs) && waitingForWorkFolder(bot, rules)) continue;
-            add(batch.reason, batch.selection, batch.documents);
+          // Even a message-only decision can send names to the provider.
+          // Verify the user's folder choice before enumerating anything.
+          const binding = watchedFolder(bot, rules);
+          if (binding) {
+            const { snapshot, choices: batches, settling } = await inspectFiles(bot, schedule, state, time, rules, { binding, room, access });
+            if (snapshot) folders[owner] = snapshot;
+            // Give arrivals one check before starting an assignment without
+            // inputs. A long copy must never block the chat or other work.
+            deferAssignment = settling;
+            // Keep a batch open instead of spending the decision on a
+            // message while the assignment's destination is blocked. A
+            // filenames-only choice never leads to that assignment.
+            const blocked = runMission && permissions.folders[bot.id].scope === "documents" &&
+              actionsEnabled(bot, prefs) && waitingForWorkFolder(bot, rules);
+            for (const batch of batches ?? []) {
+              if (!blocked || !batch.documents.length) add(batch.reason, batch.selection, batch.documents);
+            }
           }
         } catch (error) {
           // Only a temporary absence keeps the previous observations.
@@ -118,7 +106,9 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
             item.chat === fingerprint(chat.id) && opportunity(state.checks, item, time))) {
           await chats.prepareOutreach(idOf(bot), chat.id).catch(() => null);
         }
-        if (chats.outreachReady(chat)) add(conversationReason(bot, chat, time));
+        if (chats.outreachReady(chat)) {
+          for (const reason of workReasons(bot, chat, conversationReason(bot, chat, time))) add(reason);
+        }
       }
       if (isBotJob(bot)) {
         // Each has its own revisit time and permitted actions. Rank by
@@ -140,12 +130,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
         add(reason);
       }
     }
-    if (idle()) {
-      await saveFolders(store, state.folders, folders);
-      // Include muted bots without reading their folders. Their first
-      // check on resuming should start with what is already there.
-      previousScan = { owners: new Set(bots.map(ownerKey)), permissions };
-    }
+    if (idle()) await saveFolders(store, state.folders, folders);
     return choices.sort((a, b) => Number(Boolean(b.previous)) - Number(Boolean(a.previous)) || b.reason.observed - a.reason.observed);
   }
 
@@ -166,7 +151,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       const issue = await unresolvedReason(found, schedule.find(job => job.id === reason.taskId), schedule, now(), rules);
       return issue?.key === reason.key && issue.evidence === reason.evidence;
     }
-    if (reason.chatId) return conversationReason(found, chat, now())?.key === reason.key;
+    if (reason.chatId) return conversationReason(found, chat, now())?.key === (reason.exchangeKey ?? reason.key);
     if (reason.source === "updated notebook") return notebookReason(found, now(), chat)?.key === reason.key;
     return assignmentReason(found, now(), chat)?.key === reason.key;
   }
@@ -174,7 +159,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
   function offered({ bot, reason, documents, selection }) {
     const actions = [];
     let mission;
-    if (actionsEnabled(bot, preferences.read()) && actionAvailable(store.read().checks, reason.owner, now())) {
+    if (!reason.exchangeKey && actionsEnabled(bot, preferences.read()) && actionAvailable(store.read().checks, reason.owner, now())) {
       const rules = policy();
       // A filename alone is not an instruction to prepare a draft. Only
       // the bot's existing assignment can authorize work with new files.
@@ -188,10 +173,10 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     return { actions, mission };
   }
 
-  async function postDraft(entry, bot, chat, file, kind, ready, source) {
+  async function postDraft(entry, bot, chat, file, kind, ready, authorized, source) {
     const message = draftReceipt(file, kind, source);
     const posted = await deliverDraft(store, entry, () => ready() && chats.postFollowUp(chat, message, file));
-    if (posted) notify({ title: bot.name, body: file ? "I prepared something for you in Files." : "I have a follow-up for you.", chatId: chat.id });
+    if (posted && authorized()) notify({ title: bot.name, body: file ? "I prepared something for you in Files." : "I have a follow-up for you.", chatId: chat.id });
     return posted;
   }
 
@@ -210,34 +195,40 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       if (!target && !(id && entry.draft.empty)) continue;
       const chat = await chats.prepareOutreach(id, target?.id).catch(() => null);
       if (!chat) continue;
-      const ready = () => {
-        if (!idle() || !chats.outreachReady(chat) || chat.botId !== id) return false;
-        // Before first contact the specialist itself owns the draft. Its
-        // one chat may have received its first message after a restart.
-        if (!(id && entry.draft.empty) && messageStamp(chat.agent.conversationId) !== entry.draft.session) return false;
+      const authorized = () => {
         const current = id ? jobs()?.find(row => row.id === id) : MAIN_BOT_IDENTITY;
         const settings = preferences.read();
         const managed = policy();
         return active(current, settings) && ownerKey(current) === entry.owner && actionsEnabled(current, settings) &&
           canDraft(managed) && backgroundAllowed(settings, managed);
       };
+      const ready = () => {
+        if (!idle() || !chats.outreachReady(chat) || chat.botId !== id) return false;
+        // Before first contact the specialist itself owns the draft. Its
+        // one chat may have received its first message after a restart.
+        if (!(id && entry.draft.empty) && messageStamp(chat.agent.conversationId) !== entry.draft.session) return false;
+        return authorized();
+      };
       if (!ready()) continue;
       let file;
       try { file = await recoverDraft(entry.draft, signal); }
       catch { continue; } // A temporarily unavailable folder can wait until the next idle check.
       if (!file && time - entry.at < 5 * MINUTE) continue;
-      if (await postDraft(entry, bot, chat, file, entry.draft.checklist ? "checklist" : "draft", ready)) return true;
+      if (await postDraft(entry, bot, chat, file, entry.draft.checklist ? "checklist" : "draft", ready, authorized)) return true;
     }
     return false;
   }
 
   // Also check at the instant a claim, post or notification is delivered.
   // A mission can finish after the user changes the bot's permissions.
-  function permitted({ bot, access }, action) {
+  function permitted({ bot, access, selection }, action, afterRun = false) {
     const found = isBotJob(bot) ? jobs()?.find(row => row.id === bot.id) : bot;
     const prefs = preferences.read();
-    return active(found, prefs) && ownerKey(found) === ownerKey(bot) && backgroundAllowed(prefs, policy()) &&
-      accessRevision(found) === access && (!action || actionsEnabled(found, prefs));
+    const rules = policy();
+    return active(found, prefs) && (afterRun ? ownerKey(found) === ownerKey(bot) : identity(found) === identity(bot)) &&
+      backgroundAllowed(prefs, rules) &&
+      accessRevision(found) === access && (!action || actionsEnabled(found, prefs)) &&
+      (!selection || watchedFolder(found, rules)?.key === selection.directory);
   }
 
   async function act({ choice, chat, claim, decision, mission, valid, ready, signal }) {
@@ -253,7 +244,8 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       // Only a still-pending mission can be deferred. A successful
       // reservation is final, even if the worker failed to start.
       if (!started) await finishOpportunity(store, claim, decision);
-      else if (!closed && permitted(choice, true) && chats.historyChats(bot.id).includes(chat)) {
+      else if (!closed && permitted(choice, true, true) && chats.historyChats(bot.id).includes(chat) &&
+          mayDeliverMission(jobs()?.find(row => row.id === bot.id), mission.key, policy())) {
         notify({ title: bot.name, body: "I have an update on my assignment.", chatId: chat.id });
       }
       return;
@@ -273,7 +265,8 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     try { file = await saveDraft(request, signal); }
     catch { recordDiagnostic("bot_follow_up", { outcome: "save_failed" }); }
     if (!enabled() || !file) return;
-    await postDraft(claim.entry, bot, chat, file, decision.action, enabled, reason.source);
+    await postDraft(claim.entry, bot, chat, file, decision.action,
+      () => enabled() && canDraft(policy()), () => permitted(choice, true) && canDraft(policy()), reason.source);
   }
 
   async function consider(choice, signal) {
@@ -288,7 +281,9 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     if (previous && previous.context !== exchangeContext && previous.context !== context) return false;
     if (previous && reason.chatId && previous.chat !== fingerprint(chat.id)) return false;
     const notebook = isBotJob(bot) ? readNotebook(bot.id) : "";
-    const ready = (action = false) => idle() && chats.outreachReady(chat) && contextOf(chat) === context && permitted(choice, action);
+    const linked = () => (!reason.exchangeKey && reason.source !== "conversation") || stillLinked(bot, reason);
+    const closed = reason.exchangeKey ? () => !linked() : undefined;
+    const ready = (action = false) => idle() && chats.outreachReady(chat) && contextOf(chat) === context && permitted(choice, action) && linked();
     const valid = async () => await current(choice, chat, context, notebook) && ready();
     if (!await valid()) return false;
     const claim = await claimOpportunity(store, reason, chat.id, exchangeContext, now());
@@ -296,22 +291,28 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     const { actions, mission } = offered(choice);
     let decision;
     try {
-      if (!await valid()) return true;
+      if (!await valid()) {
+        if (closed?.()) await retireOpportunity(store, reason.key);
+        return true;
+      }
       const exchange = recentExchange(chat.agent.conversation);
-      const prompt = outreachPrompt({ ...reason, name: bot.name, mission: bot.prompt, notebook, actions,
-        exchange: exchange && now() - exchange.at <= REVIEW_HORIZON ? exchange : null, revisit: Boolean(previous) }, now());
-      const reply = await chat.agent.considerOutreach(prompt, AbortSignal.any([signal, AbortSignal.timeout(30_000)]), actions.includes("draft"));
+      // Never send edited titles, the checklist or sibling commitments.
+      const facts = reason.exchangeKey ? {} : { mission: bot.prompt, notebook,
+        exchange: exchange && now() - exchange.at <= REVIEW_HORIZON ? exchange : null };
+      const prompt = outreachPrompt({ ...reason, ...facts, name: bot.name, actions, revisit: Boolean(previous) }, now());
+      const reply = await chat.agent.considerOutreach(prompt, AbortSignal.any([signal, AbortSignal.timeout(30_000)]), actions.includes("draft"), () => ready(actions.length > 0));
       // Malformed model output is a decision to stay quiet. Reserve the
       // single retry for an unavailable model or transport failure.
       if (reply) decision = outreachDecision(reply, reason.evidence, now(), { actions, mission: bot.prompt }) ?? { decision: "quiet" };
     } catch { /* No provider details, model text or user data in diagnostics. */ }
-    if (!signal.aborted && await valid()) {
+    if (closed?.()) await retireOpportunity(store, reason.key);
+    else if (!signal.aborted && await valid()) {
       if (decision?.decision === "act") {
         await act({ choice, chat, claim, decision, mission, valid, ready, signal });
         return true;
       }
-      const posted = await finishOpportunity(store, claim, decision, text => ready() && chats.postFollowUp(chat, text));
-      if (posted) notify({ title: bot.name, body: "I have a follow-up for you.", chatId: chat.id });
+      const posted = await finishOpportunity(store, claim, decision, text => ready() && chats.postFollowUp(chat, text), closed);
+      if (posted && !closed?.() && permitted(choice, false)) notify({ title: bot.name, body: "I have a follow-up for you.", chatId: chat.id });
     }
     return true;
   }
@@ -323,7 +324,6 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       const prefs = preferences.read();
       const rules = policy();
       if (!backgroundAllowed(prefs, rules)) {
-        previousScan = null;
         await saveFolders(store, store.read().folders, {});
         return;
       }

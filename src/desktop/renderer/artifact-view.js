@@ -18,7 +18,23 @@ const count = value => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
 export function artifactOf(source) {
   if (!source || typeof source !== 'object' || typeof source.id !== 'string' || !ARTIFACT_ID.test(source.id) || !Object.hasOwn(KINDS, source.kind)) return null;
   return { id: source.id, kind: source.kind, title: text(source.title, 120) || text(source.name, 120) || 'Untitled', name: text(source.name, 200),
-    bytes: count(source.bytes), version: Math.max(1, count(source.version)), updatedAt: count(source.updatedAt) };
+    bytes: count(source.bytes), version: Math.max(1, count(source.version)), updatedAt: count(source.updatedAt),
+    ...(count(source.fileId) && { fileId: source.fileId }), ...(source.shown === true && { shown: true }),
+    ...(source.kind === 'html' && source.comparison === true && { comparison: true }) };
+}
+
+// Only main knows whether a receipt and a preview point to the same
+// file. Use that identity everywhere, never a match on the display name.
+export function conversationFiles(artifacts = [], outputs = []) {
+  const written = new Map(outputs.map(file => [file.id, file]));
+  const previews = [], shown = [];
+  for (const item of artifacts) {
+    const output = written.delete(item.fileId);
+    if (!output && item.shown) shown.push(item);
+    else previews.push(item);
+  }
+  const others = [...written.values()];
+  return { previews, others, shown, count: previews.length + others.length };
 }
 
 export const kindLabel = kind => KINDS[kind]?.label ?? 'Document';

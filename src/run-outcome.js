@@ -1,6 +1,7 @@
 import { isSuccess, partialOutcome } from "./outcomes.js";
 import { plainLine } from "./approval-wording.js";
 import { reviewInfo, reviewCounts, reviewLine } from "./run-review-facts.js";
+import { requiredBriefSources } from "./daily-brief.js";
 
 // A saved result and a live task use the same vocabulary on every surface.
 // A paused schedule can still have an in-flight or manually queued run.
@@ -24,7 +25,9 @@ export function executionFacts(run) {
   const attempted = count(run.actionCounts?.attempted);
   if (attempted) facts.actionCounts = { attempted, verified: Math.min(attempted, count(run.actionCounts.verified)) };
   if (Array.isArray(run.sourceChecks)) {
-    facts.sourceChecks = ["mail", "calendar"].map(source => {
+    const required = requiredBriefSources(run);
+    if (run.requiredSources !== undefined) facts.requiredSources = required;
+    facts.sourceChecks = required.map(source => {
       const check = run.sourceChecks.find(value => value?.source === source);
       const status = sourceStates.includes(check?.status) ? check.status : "not checked";
       const at = typeof check?.at === "string" && Number.isFinite(Date.parse(check.at)) ? new Date(check.at).toISOString() : null;

@@ -35,8 +35,8 @@ export function loadRunSummaries(jobs, review = false) {
     const request = ++serial;
     reader ??= startReader();
     // No prompts, notebook contents, names or watch configuration.
-    reader.postMessage({ request, review, jobs: jobs.map(({ id, kind, ownerBotId, last_session }) =>
-      ({ id, kind, ownerBotId, last_session })) });
+    reader.postMessage({ request, review, jobs: jobs.map(({ id, kind, ownerBotId, last_session, schedule, missionThread }) =>
+      ({ id, kind, ownerBotId, last_session, schedule: Boolean(schedule), missionThread })) });
     pending.set(request, { resolve, reject });
     reader.ref();
   });

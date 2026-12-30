@@ -54,10 +54,14 @@ export function installRecovery(ctx) {
     // Count from the end of this exact snapshot (including pending results).
     // Restoring an older session can prepend a summary before the checkpoint.
     const start = messages.indexOf(ctx.taskStartMessage);
+    // Earlier readers reject extra fields inside taskUpdate. Keep the
+    // reference for an unread question beside it until it joins history.
+    const { quote, ...update } = ctx.latestTaskUpdate ?? {};
+    const pendingQuote = update.status === "received" ? quote : undefined;
     return { toolMode: ctx.toolMode, conversationId: ctx.conversationId, lastPostId: ctx.lastPostId, plan: ctx.plan, activeSkills: [...activeSkills],
-      taskEvidence: ctx.activeTaskEvidence?.snapshot() ?? null, taskUpdate: ctx.latestTaskUpdate, taskWorkspace: ctx.taskWorkspace, openTask: ctx.openTask,
+      taskEvidence: ctx.activeTaskEvidence?.snapshot() ?? null, taskUpdate: ctx.latestTaskUpdate ? update : null, pendingQuote, taskWorkspace: ctx.taskWorkspace, openTask: ctx.openTask,
       taskStart: ctx.activeTaskEvidence && start >= 0 ? { taskId: ctx.activeTaskEvidence.taskId, fromEnd: messages.length - start } : null,
-      replyRecords: ctx.replyRecords, botHandoff: ctx.botHandoff, knowledgeHolds: [...ctx.knowledgeHolds],
+      replyRecords: ctx.replyRecords, outputFiles: ctx.outputFiles, botHandoff: ctx.botHandoff, knowledgeHolds: [...ctx.knowledgeHolds],
       toolGroups: ctx.getActiveToolGroups(), taskNotes: ctx.taskNotes, directory: ctx.workspace.directory };
   }
 
@@ -96,6 +100,7 @@ export function installRecovery(ctx) {
     kept = null;
     forgetTaskPermissions(ctx.activeTaskEvidence);
     ctx.replyRecords = saved.replyRecords ?? [];
+    ctx.outputFiles = saved.outputFiles ?? [];
     ctx.botHandoff = saved.botHandoff ?? null;
     ctx.knowledgeHolds = savedKnowledgeHolds(saved.knowledgeHolds, ctx.replyRecords, saved.taskEvidence);
     ctx.sourceLocations.clear();
@@ -109,7 +114,7 @@ export function installRecovery(ctx) {
     for (const name of ctx.taskWorkspace?.methods.map(method => method.name) ?? (ctx.activeTaskEvidence ? [] : (saved.activeSkills ?? []))) activeSkills.add(name);
     ctx.queuedImages = [];
     ctx.taskNotes = normalizeTaskNotes(saved.taskNotes);
-    ctx.latestTaskUpdate = saved.taskUpdate ?? null;
+    ctx.latestTaskUpdate = saved.pendingQuote ? { ...saved.taskUpdate, quote: saved.pendingQuote } : saved.taskUpdate ?? null;
     ctx.lastPostId = saved.lastPostId ?? null;
     // Loaded tool groups belong to the conversation: kept on resume, cleared on /new.
     ctx.setToolGroups(saved.toolGroups ?? []);
@@ -232,7 +237,7 @@ export function installRecovery(ctx) {
     // Reply edits and learning decisions replace their arrays. Compare by
     // identity so a late Undo is caught without serializing every receipt.
     return { id, conversationId: ctx.conversationId, count: messages.length, last: messages.at(-1), details: detailsKey(),
-      replyRecords: ctx.replyRecords, knowledgeHolds: ctx.knowledgeHolds };
+      replyRecords: ctx.replyRecords, outputFiles: ctx.outputFiles, knowledgeHolds: ctx.knowledgeHolds };
   }
   function noteConversationSaved(id, { checkpointed = false } = {}) {
     kept = id ? saveMark(id, ctx.conversation) : null;
@@ -240,7 +245,8 @@ export function installRecovery(ctx) {
   }
   const keptSave = () => (kept?.conversationId === ctx.conversationId && sessionExists(kept.id) ? kept : null);
   const unchangedSince = (save, messages) => save.count === messages.length && save.last === messages.at(-1) &&
-    save.replyRecords === ctx.replyRecords && save.knowledgeHolds === ctx.knowledgeHolds && save.details === detailsKey();
+    save.replyRecords === ctx.replyRecords && save.outputFiles === ctx.outputFiles &&
+    save.knowledgeHolds === ctx.knowledgeHolds && save.details === detailsKey();
 
   // At quit reuse a complete checkpoint if it still holds this conversation.
   function persistConversation({ unsavedOnly = false } = {}) {

@@ -36,15 +36,15 @@ Remove an open action (its number in /task, or all) from completion scope, retai
 
 ## `/save`
 
-Save the idle conversation privately in ~/.orion/sessions and pin it: Pinned conversations stay saved when Gizmo makes room for newer ones.
+Save the idle conversation privately in ~/.orion/sessions. Kept conversations are protected from automatic cleanup.
 
 ## `/sessions [delete <id> [<id> ...]]`
 
-List saved conversations (pinned ones say so) and recovery checkpoints, or delete a saved record.
+List saved conversations and recovery checkpoints, or delete a saved record. The [kept] label marks protection from automatic cleanup.
 
 ## `/resume <id> [--here]`
 
-On desktop, reopen saved work with its bot. Saved operations stay idle. Use --here to accept a different workspace. The current model and endpoint stay unchanged. Check uncertain tool outcomes before continuing. Gizmo restores the tool mode for this session. Gizmo saves progress automatically at each tool step and turn. Older conversations expire when storage fills up. Use /save to pin one.
+On desktop, reopen saved work with its bot. Saved operations stay idle. Use --here to accept a different workspace. The current model and endpoint stay unchanged. Check uncertain tool outcomes before continuing. Gizmo restores the tool mode for this session. Gizmo saves progress automatically at each tool step and turn. Older conversations can expire when storage fills up. Use /save to keep one.
 
 ## `/settings`
 

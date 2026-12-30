@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, symlinkSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
 import { standInBrowser } from "./helpers/browser-stand-in.js";
 
@@ -72,6 +73,171 @@ test("renamed bot folders keep their exact files when a bot switches to shared a
     assert.equal(readFileSync(join(next.workspace, "readme.txt"), "utf8"), root);
     assert.throws(() => botComputer({ ...old, computer: { ...computer, root: ".." } }), /Invalid working folder/);
   }
+});
+
+const locationView = bot => api.botsView().bots.find(item => item.id === bot.id).locations;
+const switchReview = (bot, settings) => ({
+  ...settings, taskIds: bots.tasksOf(bot.id).map(task => task.id),
+  revision: locationView(bot)?.revision, waitForDownloads: true,
+});
+
+test("a same-count task replacement during a download needs a fresh folder review before any changes", async () => {
+  const bot = make("Folder review");
+  const original = add(bot), kept = add(bot);
+  const review = switchReview(bot, { ...own, ownFolder: false });
+  const changed = /task list changed/i;
+  let replacement;
+  const effects = [];
+  const controls = {
+    async waitForDownloads() {
+      // These synchronous writes must be able to take the schedule lock.
+      schedule.removeJob(original.id);
+      replacement = add(bot);
+    },
+    computerChanged: folder => effects.push(folder),
+  };
+  await assert.rejects(api.botActionFromDesktop(bot.id, "computer", review, controls), changed);
+  assert.deepEqual(bots.findBot(bot.id), bot);
+  assert.deepEqual(bots.tasksOf(bot.id).map(task => [task.id, task.workspace]),
+    [[kept.id, bot.workspace], [replacement.id, bot.workspace]]);
+  assert.deepEqual(effects, [], "keep the old tabs and session");
+  await assert.rejects(api.botActionFromDesktop(bot.id, "computer", review, controls), changed);
+  const fresh = switchReview(bot, review);
+  fresh.taskIds.reverse();
+  await api.botActionFromDesktop(bot.id, "computer", fresh, { computerChanged: controls.computerChanged });
+  assert.deepEqual(bots.tasksOf(bot.id).map(task => task.workspace), [workspace, workspace]);
+  assert.equal(effects.length, 1);
+});
+
+test("a folder-only switch moves both task defaults and reuses sign-ins, then a profile-only switch keeps downloads", async () => {
+  const bot = make("Independent settings", shared);
+  const tasks = [add(bot), add(bot)];
+  const original = join(workspace, "still here.txt");
+  writeFileSync(original, "original");
+  const paths = locationView(bot);
+  assert.equal(paths.original, workspace);
+  assert.equal(existsSync(paths.separate), false, "preview creates no folder");
+  assert.ok(!JSON.stringify(paths).includes(bot.computer.key));
+  const profileRoot = join(root, "bindings");
+  mkdirSync(profileRoot);
+  const profiles = createBrowserProfiles({ root: profileRoot, visits: createVisitStore({ path: join(root, "shared.json") }),
+    computerForChat: () => api.computerFor(bot.id), open: path => ({ path }), claim() {} });
+  const scope = "chat:managed", fallback = join(home, "redirected downloads");
+  const session = profiles.session(scope);
+  assert.equal(profiles.downloads(scope, fallback), fallback);
+  const events = [];
+  const controls = {
+    async waitForDownloads() {
+      events.push("wait");
+      assert.equal(profiles.session(scope), session);
+      assert.equal(existsSync(paths.separate), false);
+    },
+    checkIdle: () => events.push("check"),
+    computerChanged: () => { events.push("switch"); profiles.end(scope); },
+  };
+  const folder = switchReview(bot, { ownFolder: true, ownBrowser: false });
+  await api.botActionFromDesktop(bot.id, "computer", folder, controls);
+  assert.deepEqual(events, ["wait", "check", "switch"]);
+  assert.equal(profiles.session(scope), session);
+  assert.equal(api.botFolder(bot.id), paths.separate);
+  assert.equal(readFileSync(original, "utf8"), "original");
+  for (const task of tasks) assert.equal(schedule.findJob(task.id).workspace, paths.separate);
+  const downloads = profiles.downloads(scope, fallback);
+  assert.equal(downloads, paths.downloads);
+  writeFileSync(join(downloads, "download.txt"), "downloaded");
+  await assert.rejects(api.botActionFromDesktop(bot.id, "computer", folder, controls), /profile changed/);
+
+  const profile = { ...switchReview(bot, own), waitForDownloads: false };
+  await api.botActionFromDesktop(bot.id, "computer", profile, controls);
+  assert.deepEqual(events.slice(3), ["check", "switch"]);
+  assert.notEqual(profiles.session(scope), session);
+  assert.equal(profiles.downloads(scope, fallback), downloads);
+  assert.equal(readFileSync(join(downloads, "download.txt"), "utf8"), "downloaded");
+  for (const task of tasks) assert.equal(schedule.findJob(task.id).workspace, paths.separate);
+  profiles.dispose(() => {});
+});
+
+test("a profile-only switch cannot silently recreate a folder lost during the wait", async () => {
+  const bot = make("Folder lost during transfer");
+  const review = switchReview(bot, { ...own, ownBrowser: false });
+  await assert.rejects(api.botActionFromDesktop(bot.id, "computer", review, {
+    waitForDownloads: () => removeTree(bot.workspace),
+    computerChanged: () => assert.fail("keep the old session"),
+  }), /folder or browser profile changed/);
+  assert.equal(existsSync(bot.workspace), false);
+  assert.deepEqual(api.computerFor(bot.id), botComputer(bot));
+  const fresh = switchReview(bot, own);
+  assert.notEqual(fresh.revision, review.revision);
+  await api.botActionFromDesktop(bot.id, "computer", fresh);
+  assert.equal(api.botFolder(bot.id), bot.workspace);
+  assert.equal(api.computerFor(bot.id).profile, bot.computer.key);
+});
+
+test("an older profile previews a stable separate path and rechecks active work and timed missions after waiting", async () => {
+  const bot = bots.createBot({ name: "Earlier profile", mission: "Help.", workspace });
+  const task = add(bot);
+  const paths = locationView(bot);
+  const review = switchReview(bot, own);
+  assert.deepEqual(locationView(bot), paths);
+  assert.deepEqual(bots.findBot(bot.id), bot);
+  assert.equal(existsSync(paths.separate), false);
+  const change = (fields, waitForDownloads) => api.botActionFromDesktop(bot.id, "computer", fields, { waitForDownloads });
+  await assert.rejects(change({ ...review, taskIds: [task.id, task.id] }), /Invalid/);
+  await assert.rejects(change({ ...review, taskIds: "all" }), /Invalid/);
+  await assert.rejects(change({ ...review, waitForDownloads: "yes" }), /Invalid/);
+  await assert.rejects(change(review, () => schedule.updateJobs(jobs => jobs.map(job =>
+    job.id === task.id ? { ...job, last_status: "running" } : job))), /scheduled work/);
+  schedule.updateJobs(jobs => jobs.map(job => job.id === task.id ? task : job));
+  await assert.rejects(change(review, () => bots.updateBot(bot.id, { schedule: "0 10 * * 1" })), /task list changed/);
+  assert.equal(existsSync(paths.separate), false);
+  assert.equal(schedule.findJob(task.id).workspace, workspace);
+  await change({ ...review, taskIds: [bot.id, task.id] });
+  assert.equal(api.botFolder(bot.id), paths.separate);
+  assert.equal(schedule.findJob(task.id).workspace, paths.separate);
+  assert.equal(bots.findBot(bot.id).schedule, "0 10 * * 1");
+  schedule.updateJobs(jobs => jobs.map(job => job.id === bot.id ? bot : job));
+  assert.notEqual(locationView(bot).separate, paths.separate, "restoring an older backup cannot reuse the private identity");
+  assert.equal(api.computerFor(bot.id).profile, null);
+});
+
+test("the desktop requires an actual review and only cancels the matching pending switch", async () => {
+  const { installAutomationHandlers } = await import("../src/desktop/automation-handlers.js");
+  const bot = make("Cancel change");
+  const handlers = {};
+  const waits = [], changes = [];
+  const controls = {
+    waitForDownloads(signal) {
+      const gate = Promise.withResolvers();
+      waits.push({ ...gate, signal });
+      return gate.promise;
+    },
+    checkIdle() {},
+    computerChanged: folder => changes.push(folder),
+  };
+  installAutomationHandlers({ handle: (key, handler) => { handlers[key] = handler; }, withBackground: view => view,
+    specialties: { view: view => view }, chats: { computerChange: () => controls } });
+  const issue = payload => handlers["bot-action"](bot.id, "computer", payload);
+  const cancel = request => handlers["bot-action"](bot.id, "cancel-computer", request);
+  const fields = { ...switchReview(bot, shared), request: randomUUID() };
+  for (const key of ["taskIds", "revision", "waitForDownloads", "request"]) {
+    await assert.rejects(issue({ ...fields, [key]: undefined }), /Review the folder/);
+  }
+  assert.equal(waits.length, 0);
+  const first = issue(fields);
+  await assert.rejects(issue({ ...fields, request: randomUUID() }), /already waiting/);
+  assert.equal(await cancel(randomUUID()), false);
+  assert.equal(waits[0].signal.aborted, false);
+  assert.equal(await cancel(fields.request), true);
+  waits[0].resolve(); // The completion and cancellation can cross.
+  await assert.rejects(first, /canceled/);
+  assert.deepEqual(changes, []);
+  assert.equal(api.botFolder(bot.id), bot.workspace);
+  const next = issue({ ...fields, request: randomUUID() });
+  assert.equal(await cancel(fields.request), false, "a stale cancellation must not reach the later editor");
+  waits[1].resolve();
+  await next;
+  assert.equal(changes.length, 1);
+  assert.equal(api.botFolder(bot.id), workspace);
 });
 
 test("existing bots keep their workspace and sign-ins until the user switches, and busy work blocks a change", async () => {

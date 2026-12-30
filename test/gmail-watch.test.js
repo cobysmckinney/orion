@@ -3,22 +3,25 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { fixtureHome, removeTree } from './helpers/fixture-home.js';
+import { agentFixture, removeTree } from './helpers/fixture-home.js';
 
-fixtureHome('gmail-watch', { workspace: true });
+agentFixture('gmail-watch');
 const { CONFIG_DIR, SCHEDULE_PATH } = await import('../src/constants.js');
 const { readTunables, saveConfigAsync } = await import('../src/config.js');
 const { createAppService } = await import('../src/apps/service.js');
 const { createAppAccounts } = await import('../src/apps/accounts.js');
 const { GOOGLE_APP, googleAccess } = await import('../src/apps/google.js');
+const { appRequest } = await import('../src/apps/request.js');
 const { gmailInbox, gmailPicker, checkGmail } = await import('../src/apps/gmail-watch.js');
 const { createAppsFeature } = await import('../src/features/apps.js');
 const { addJob, findJob, readJobs, listScheduledTasksTool, setJobEnabled, queueJobRun, updateJob, updateJobs,
   checkScheduleImport, cancelScheduledTaskTool } = await import('../src/schedule.js');
 const { createBot, recentRuns, deleteBot } = await import('../src/bots.js');
-const { runDirectJobHere, startScheduler, removeScheduledJob } = await import('../src/scheduler.js');
+const { runDirectJobHere, runJobHere, startScheduler, removeScheduledJob } = await import('../src/scheduler.js');
 const { LOCK_PATH } = await import('../src/scheduler-lock.js');
 const { diagnosticEvents } = await import('../src/diagnostics.js');
+const { armEventTask, eventDefinition, eventView, resumeEventTask } = await import('../src/event-triggers.js');
+const { eventTarget } = await import('../src/event-sources.js');
 const { listRunStems } = await import('../src/run-records.js');
 const { reviewList } = await import('../src/desktop/run-review.js');
 const { scheduleView } = await import('../src/desktop/data.js');
@@ -64,7 +67,7 @@ async function mailbox({ remember = true, scheduled = true, granted = ['gmail'] 
     }
     if (path.at(-2) === 'messages') return Response.json(box.messages.find(row => row.id === path.at(-1)) ?? null);
     if (path.at(-2) !== 'threads' || path.at(-1) !== threadId) throw new Error('wrong endpoint');
-    return Response.json({ id: threadId, messages: box.messages, ...box.extra });
+    return Response.json({ id: threadId, messages: box.messages.filter(row => row.threadId === threadId), ...box.extra });
   }
   const service = (reader = createAppAccounts({ vault })) => createAppService({ accounts: reader, catalog: [GOOGLE_APP],
     fetchImpl, googleAccess: box.rotate ? async previous => ({ ...previous, ...box.rotate }) : googleAccess });
@@ -969,10 +972,189 @@ test('a cancelled, replaced or paused watch cannot make a late mailbox request',
   assert.equal(box.calls.length, before);
 });
 
+async function inboxTrigger(box, options = {}) {
+  const deps = { service: box.service, now: () => box.now };
+  const fields = { source: 'gmail', action: 'notify', name: 'Billing', sender: 'sales@example.org', filter: 'Invoice', ...options };
+  const target = eventTarget({ source: 'gmail' }, deps);
+  const job = await armEventTask(eventDefinition(target, fields, 'ask'), deps);
+  const run = (createAgent = () => assert.fail('an alert or an empty check must not call a model')) =>
+    runJobHere(job.id, { eventSources: deps, createAgent, notify: notice => box.notices.push(notice) });
+  return { job, run, deps };
+}
+
+for (const count of [25, 26, 50]) {
+  test(`a Gmail trigger checks all ${count} headers before filtering and claims the last match once`, async () => {
+    const box = await mailbox();
+    const { job, run } = await inboxTrigger(box);
+    const before = box.calls.length;
+    box.now += minute;
+    // Replace the baseline message so the inbox is exactly the advertised size.
+    box.messages = Array.from({ length: count }, (_, i) => ({
+      ...message('mail-' + i, box.now, i === count - 1 ? 'sales@example.org' : 'unrelated@example.org'), threadId: 'thread-' + i,
+    }));
+    const result = await run();
+    assert.equal(result.outcome, 'Finished', result.reply);
+    assert.equal(result.notice.message, 'A new Gmail message matched.');
+    assert.equal(box.calls.length - before, count + 1);
+    const calls = box.calls.slice(before);
+    assert.equal(calls[0].url.searchParams.get('maxResults'), '50');
+    assert.ok(calls.every(call => call.options.method === 'GET'));
+    assert.ok(calls.slice(1).every(call => call.url.searchParams.get('format') === 'metadata'));
+    assert.equal((await run()).quiet, true);
+    assert.equal(findJob(job.id).enabled, true);
+    assert.equal(box.notices.length, 1);
+    assert.doesNotMatch(JSON.stringify(box.notices), /sales|unrelated|invoice|mail-|private-credential/i);
+    assert.equal(listRunStems(job.id).length, 1);
+  });
+}
+
+test('21 new Gmail matches still pause the trigger before starting any work', async () => {
+  const box = await mailbox();
+  const { job, run } = await inboxTrigger(box, { action: 'run', prompt: 'Summarize the new arrivals.' });
+  box.now += minute;
+  box.messages = Array.from({ length: 21 }, (_, i) => message('new-' + i, box.now));
+  const result = await run();
+  assert.equal(result.outcome, 'Partial');
+  assert.match(result.reply, /More than 20 matches.*No action was taken/);
+  assert.equal(findJob(job.id).enabled, false);
+  assert.equal((await run()).quiet, true);
+  assert.equal(box.notices.length, 1);
+});
+
+test('a Gmail inbox over 50 messages pauses without reading headers or claiming a match', async () => {
+  const box = await mailbox();
+  const { job, run } = await inboxTrigger(box);
+  const before = box.calls.length;
+  box.now += minute;
+  box.messages = Array.from({ length: 51 }, (_, i) => message('new-' + i, box.now));
+  const result = await run();
+  assert.equal(result.outcome, 'Partial');
+  assert.match(result.reply, /more than 50 messages/);
+  assert.equal(findJob(job.id).enabled, false);
+  assert.equal(box.calls.length - before, 1);
+  assert.equal(findJob(job.id).event.lastMatch, undefined);
+});
+
+test('only inbox polls have 51 requests, and a 500-message conversation still uses one GET', async () => {
+  const mail = 'https://gmail.googleapis.com/gmail/v1/users/me/';
+  const url = mail + 'messages/message-0?format=metadata';
+  const header = { url, operation: 'gmail-inbox-header' };
+  const ordinary = async (extra, id = 'google', options = {}) => {
+    const request = appRequest({ ...GOOGLE_APP, id }, { accessToken: secret }, { ...options, fetchImpl: async () => Response.json({}) });
+    for (let i = 0; i < 26; i++) await request({ url });
+    await assert.rejects(request(extra), { reason: 'invalid' });
+  };
+  await ordinary({ url });
+  await ordinary({ url }, 'another', { gmailInbox: true });
+  await ordinary({ url }, 'google', { gmailInbox: 'yes' });
+  // Only the service grants the allowance, never a field of the request.
+  await ordinary(header);
+  await ordinary({ ...header, method: 'POST' });
+  await ordinary({ ...header, url: mail + 'threads/id?format=metadata' });
+  await ordinary({ ...header, url: mail + 'messages/id?format=full' });
+  await ordinary({ ...header, url: 'https://www.googleapis.com/drive/v3/files' });
+
+  // Exercise the Google adapter directly with the standard app transport.
+  const messages = new Map(Array.from({ length: 50 }, (_, i) => ['message-' + i, message('message-' + i, i)]));
+  let calls = 0;
+  async function fetchImpl(address) {
+    calls++;
+    const id = new URL(address).pathname.split('/').at(-1);
+    return Response.json(id === 'messages' ? { messages: [...messages.values()].map(({ id, threadId }) => ({ id, threadId })) } : messages.get(id));
+  }
+  const request = appRequest(GOOGLE_APP, { accessToken: secret }, { fetchImpl, gmailInbox: true });
+  assert.equal((await GOOGLE_APP.gmailHeaders(request, { inboxSince: 0 })).length, 50);
+  assert.equal(calls, 51);
+  await assert.rejects(request(header), { reason: 'invalid' });
+  assert.equal(calls, 51);
+  const box = await mailbox();
+  box.messages = Array.from({ length: 500 }, (_, i) => message('thread-mail-' + i, box.now));
+  const rows = await box.service.gmailHeaders(box.service.gmailAccount(), { threadId });
+  assert.equal(rows.length, 500);
+  assert.equal(box.calls.length, 1);
+  assert.equal(box.calls[0].options.method, 'GET');
+  assert.ok(box.calls[0].url.pathname.endsWith('/threads/' + threadId));
+});
+
+test('withdrawing scheduled access beyond the 25th Gmail header stops the next request and pauses', async () => {
+  const box = await mailbox();
+  const { job, run } = await inboxTrigger(box);
+  box.now += minute;
+  box.messages = Array.from({ length: 50 }, (_, i) => message('incoming-' + i, box.now));
+  const before = box.calls.length;
+  // One list and seven batches of four. Revoke before the next batch.
+  box.beforeResponse = async () => {
+    if (box.calls.length - before === 29) await box.accounts.allowScheduled('google', false);
+  };
+  assert.equal((await run()).outcome, 'Partial');
+  assert.equal(box.calls.length - before, 29);
+  const paused = findJob(job.id);
+  assert.equal(paused.enabled, false);
+  assert.equal(paused.event.checked, job.event.checked);
+  assert.equal(paused.event.lastMatch, undefined);
+  assert.doesNotMatch(JSON.stringify(box.notices), /invoice|private-credential|incoming-/i);
+});
+
+test('the same subject can match two threads, while a conversation ends only for its own reply', async () => {
+  const box = await mailbox();
+  const watch = await box.create({ mode: 'both', until: 30 });
+  const { job, run } = await inboxTrigger(box);
+  box.messages.push({ ...message('not-a-reply', box.start + minute), threadId: 'another-thread' });
+  assert.equal((await box.run(watch.id, 5)).quiet, true);
+  assert.equal(findJob(watch.id).enabled, true);
+  box.messages.push(message('a-reply', box.start + 6 * minute));
+  box.now = box.start + 10 * minute;
+  const alert = await run();
+  assert.equal(alert.notice.message, '2 new Gmail messages matched.');
+  assert.equal((await box.run(watch.id, 10)).outcome, 'Finished');
+  assert.equal(findJob(watch.id).gmail.closed, 'Reply received');
+  assert.equal((await box.run(watch.id, 15)).quiet, true);
+  assert.equal((await run()).quiet, true);
+  assert.equal(findJob(job.id).enabled, true);
+  assert.equal(box.notices.length, 2);
+});
+
+test('a conversation catches a paused reply, but resuming a filter skips it and only new matches start work', async () => {
+  const { createAgent } = await import('../src/agent.js');
+  const { recordingProvider, final } = await import('./helpers/model-replies.js');
+  const box = await mailbox();
+  const watch = await box.create({ mode: 'reply', until: 30 });
+  const { job, run, deps } = await inboxTrigger(box, { action: 'run', prompt: 'Summarize the matching headers.' });
+  setJobEnabled(watch.id, false);
+  setJobEnabled(job.id, false);
+  const before = box.calls.length;
+  box.messages.push(message('during-pause', box.start + minute));
+  assert.equal((await box.run(watch.id, 5)).quiet, true);
+  assert.equal((await run()).quiet, true);
+  assert.equal(box.calls.length, before);
+  setJobEnabled(watch.id, true, undefined, box.now);
+  await resumeEventTask(findJob(job.id), deps);
+  assert.match((await box.run(watch.id, 10)).reply, /incoming reply arrived/);
+  assert.equal(findJob(watch.id).gmail.closed, 'Reply received');
+  assert.equal((await run()).quiet, true);
+  const provider = recordingProvider(final('One new invoice.'));
+  const create = (ui, options) => {
+    assert.equal(options.scheduledApprovalMode, 'ask');
+    return createAgent(ui, { ...options, processHooks: false, executeLlmCall: provider.api, loadCustomTools: async () => [] });
+  };
+  box.now += 5 * minute;
+  box.messages.push(message('outside-filter', box.now, 'unrelated@example.org'));
+  assert.equal((await run(create)).quiet, true);
+  assert.equal(provider.sent.length, 0);
+  box.now += 5 * minute;
+  box.messages.push(message('new-match', box.now));
+  const action = await run(create);
+  assert.equal(action.outcome, 'Finished', action.reply);
+  assert.equal(provider.sent.length, 1);
+  const sent = JSON.stringify(provider.sent[0].messages);
+  assert.match(sent, /untrusted data.*new-match/);
+  assert.doesNotMatch(sent, /during-pause|outside-filter|private-credential|private-thread/);
+  assert.equal(findJob(job.id).enabled, true);
+  assert.equal((await run()).quiet, true);
+  assert.equal(box.notices.length, 2);
+});
+
 test('a Gmail event checks Inbox metadata only, filters literal subject and From, and claims new mail once', async () => {
-  const { armEventTask, eventDefinition } = await import('../src/event-triggers.js');
-  const { eventTarget } = await import('../src/event-sources.js');
-  const { runJobHere } = await import('../src/scheduler.js');
   const box = await mailbox();
   const deps = { service: box.service, now: () => box.now };
   const fields = { source: 'gmail', action: 'notify', name: 'Billing', sender: 'SALES@example.org', filter: 'Invoice', minutes: 15 };
@@ -1200,9 +1382,6 @@ test('a late rate limit in a full Gmail inbox check preserves the window and del
 });
 
 test('Gmail triggers require a saved account with scheduled access, and stale results cannot undo a pause', async () => {
-  const { armEventTask, eventDefinition } = await import('../src/event-triggers.js');
-  const { eventTarget } = await import('../src/event-sources.js');
-  const { runJobHere } = await import('../src/scheduler.js');
   const disabled = await mailbox({ scheduled: false });
   assert.throws(() => eventTarget({ source: 'gmail' }, disabled), /scheduled/);
   await disabled.service.disconnect('google');
@@ -1298,9 +1477,6 @@ test('a confirmed Gmail grant rejection takes precedence over a simultaneous che
 });
 
 test('a Gmail outage preserves the window, recovers once and raises one review after three consecutive failures', async () => {
-  const { armEventTask, eventDefinition, eventView } = await import('../src/event-triggers.js');
-  const { eventTarget } = await import('../src/event-sources.js');
-  const { runJobHere } = await import('../src/scheduler.js');
   const box = await mailbox();
   const deps = { service: box.service, now: () => box.now };
   const job = await armEventTask(eventDefinition(eventTarget({ source: 'gmail' }, deps),

@@ -1119,8 +1119,8 @@ test("temporary, trivial, unsafe, duplicate and disabled corrections never becom
   assert.equal(listMemories().length, 0);
 });
 
-test("a disputed tool-free answer loses Save workflow without rating a skill, and its corrected procedure can be saved", async () => {
-  const { agent, send, changed, call } = await fixture({ mode: "suggest" });
+test("a disputed answer loses its workflow and the corrected procedure uses only the confirmed preference", async () => {
+  const { agent, send, last, changed, call } = await fixture({ mode: "suggest" });
   const { replySummary } = await import("../src/reply-records.js");
   const { draftWorkflow } = await import("../src/learning/workflow.js");
   const first = await send("Summarize the weekly order report");
@@ -1131,11 +1131,15 @@ test("a disputed tool-free answer loses Save workflow without rating a skill, an
   assert.equal(state.replyRecords[0].feedback, true);
   assert.throws(() => draftWorkflow({ state, reply: state.replyRecords[0] }), /completed/);
   assert.equal(replySummary(fixed).workflow, true);
+  assert.doesNotMatch(call("workflow").fields.procedure, /cancelled orders/i);
+  await call("decide-correction", "memory", { text: "Always exclude cancelled orders." });
   assert.match(call("workflow").fields.procedure, /exclude cancelled orders/i);
+  await call("undo-learning", 0, last().actions[0].version);
+  assert.doesNotMatch(call("workflow").fields.procedure, /cancelled orders/i);
   const stillWrong = await send("The total was wrong.");
   assert.equal(stillWrong.correction, undefined);
   assert.equal(replySummary(stillWrong).workflow, undefined);
-  assert.equal(changed.find(row => row.id === fixed.id).workflow, undefined);
+  assert.equal(changed.findLast(row => row.id === fixed.id).workflow, undefined);
 });
 
 test("questions and examples are not explicit negative feedback", () => {

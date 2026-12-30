@@ -1,11 +1,12 @@
 // The scheduler already keeps one ordered, retained history per job.
 // Address a run by its start time, never its current position or title.
+import { missionDeliveries } from "./automatic-work.js";
 import { botKnowledge } from "./bot-knowledge.js";
 import { hasTaskThread, isBotId, isBotJob, ownerOf } from "./bot-tasks.js";
 import { MAIN_BOT_IDENTITY } from "./bot-mentions.js";
 import { findJob } from "./schedule.js";
 import { isRunStart, listRunStems, readRunAsync, runStem } from "./run-records.js";
-import { reportPage, RUNS_KEPT_PER_JOB } from "./run-report-text.js";
+import { NOT_SHARED, reportPage, RUNS_KEPT_PER_JOB } from "./run-report-text.js";
 
 function ownedJob(id, owner) {
   const job = isBotId(id) && findJob(id);
@@ -29,15 +30,18 @@ export async function readScheduledResult({ id, previous = 0, started, page = 0 
     if (!run) return { error: "This task result could not be read." };
     // A task can be promoted to a specialist or removed during the read.
     const job = ownedJob(id, owner);
-    const part = reportPage(run.report, page);
+    // An automatic run from before the bot had a schedule keeps its limits.
+    const shared = missionDeliveries(job)(run.automatic) === "owed";
+    const part = shared ? reportPage(run.report, page) : { report: NOT_SHARED };
+    const errors = shared ? run.errors : [];
     return {
       taskId: id, owner: owner ?? MAIN_BOT_IDENTITY.id, task: isBotJob(job) ? "Run bot instructions" : job.name,
       started: run.started, outcome: run.outcome, available: names.length,
       ...(run.approval?.refused && { refused: run.approval.refused }),
       // A long list of errors can crowd the source id out of a saved
       // tool reply. Keep a sample here and every error in Activity.
-      ...(run.errors.length && { errors: run.errors.slice(0, 3) }),
-      ...(run.errors.length > 3 && { errorCount: run.errors.length }),
+      ...(errors.length && { errors: errors.slice(0, 3) }),
+      ...(errors.length > 3 && { errorCount: errors.length }),
       ...(part.truncated && { page, pages: part.pageCount }), report: part.report,
     };
   } catch (error) { return { error: error.message }; }

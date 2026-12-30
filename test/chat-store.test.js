@@ -128,6 +128,23 @@ test("staged files and returned text reach a hidden chat in either order, includ
   }
 });
 
+test("a live task pause survives replay and a simultaneous Stop restores only the user's pending words", () => {
+  const pauseId = "00000000-1111-4222-abcd-012345678901";
+  for (const text of ["", "Check the original dates"]) {
+    const events = [ev(A, "run-start", { pauseId }), ev(A, "follow-up", { status: "queued", text, pausing: true })];
+    const base = receiveEvent(createStore(), status([summary(A)]));
+    let store = hydrate(base, A, { events, seq: events.at(-1).seq, truncated: false });
+    const live = store.chats[A], id = live.currentTurn;
+    assert.equal(live.turns[id].pauseId, pauseId);
+    assert.equal(live.turns[id].pausing, true);
+    assert.deepEqual(live.followUp, text ? { text } : null);
+    store = receiveEvents(store, [ev(A, "follow-up", { status: "cancelled" }), ev(A, "finished", { outcome: "Stopped" })]);
+    assert.equal(store.chats[A].turns[id].pauseId, undefined);
+    assert.equal(pendingRestore(store.chats[A])?.text ?? "", text);
+    if (!text) assert.equal(pendingRestore(store.chats[A]), null);
+  }
+});
+
 test("a declined follow-up restore keeps one unsent copy and consumes only its own nonce (#1153)", () => {
   for (const event of [{ type: "follow-up", status: "cancelled" }, { type: "finished", outcome: "Stopped" }]) {
     let store = failedSend(twoChats(), A, { kind: "submit", text: "Earlier refusal" });
@@ -154,6 +171,28 @@ test("a declined follow-up restore keeps one unsent copy and consumes only its o
     const closed = receiveEvent(store, status([summary(B)]));
     assert.equal(inputRestored(closed, A, nonce, true), closed, "a late response cannot reopen a closed chat");
   }
+});
+
+test("a cancelled or rejected quote stays with its question even when another draft wins the box", () => {
+  const quote = { text: "/stop @Inbox report.pdf", conversationId: "original", start: 0 };
+  const text = "Why is this example here?";
+  let store = receiveEvents(twoChats(), [
+    ev(B, "run-start"), ev(B, "follow-up", { status: "queued", text, quote }),
+    ev(B, "follow-up", { status: "cancelled" }), ev(B, "finished", { outcome: "Stopped" }),
+  ]);
+  const pending = pendingRestore(store.chats[B]);
+  assert.deepEqual([pending.text, pending.quote], [text, quote]);
+  store = inputRestored(store, B, pending.nonce, true);
+  assert.deepEqual(store.chats[B].failedSends.map(item => [item.text, item.quote]), [[text, quote]]);
+  const attachments = [{ id: "same-file", name: "notes.txt" }];
+  store = failedSend(store, A, { kind: "submit", text, quote, attachments, invitees: ["abcdef01"] });
+  store = receiveEvent(store, ev(A, "reset"));
+  assert.equal(pendingRestore(store.chats[A]).quote, quote);
+  store = unsentInput(store, A, "A new draft", 514);
+  const [held] = store.chats[A].failedSends;
+  assert.deepEqual([held.text, held.quote, held.attachments, held.invitees], [text, quote, attachments, ["abcdef01"]]);
+  assert.equal(pendingRestore(store.chats[A]).text, "A new draft");
+  assert.equal(pendingRestore(store.chats[A]).quote, undefined);
 });
 
 test("a second returned follow-up cannot replace one still waiting in a hidden chat (#1153)", () => {

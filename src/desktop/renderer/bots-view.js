@@ -14,6 +14,8 @@ import { MAIN_BOT, botExpression } from './bot-appearance.js';
 import { BOT_STARTERS, DEFAULT_MISSION } from './bot-editor.js';
 import { eventLabel } from '../../event-task.js';
 
+export const FOLDER_SETTINGS = 'Folder and browser profile';
+
 // The tone of a run outcome: good, warn, bad or stopped (src/outcomes.js).
 export const runTone = outcome => outcomeTone(outcome);
 
@@ -24,6 +26,7 @@ export function botStatus(bot) {
   if (bot.ended && !['running', 'queued'].includes(phase)) return { label: 'Ended', className: PAUSED_TAG };
   if (phase === 'disabled') return { label: 'Paused by administrator', className: PAUSED_TAG };
   if (phase === 'running') return { label: 'Running', className: RUNNING_TAG };
+  if (phase === 'paused' && bot.quiet && !bot.schedule) return null;
   if (phase === 'paused') return { label: 'Paused', className: PAUSED_TAG };
   if (phase === 'waiting') return { label: NETWORK_WAIT_LABEL, className: RUNNING_TAG };
   if (phase === 'queued') return { label: 'Queued', className: toneTagClass('good') };
@@ -39,8 +42,8 @@ export function botStatus(bot) {
 // Build the sidebar, profile tabs and timetable together. A missing
 // specialist during a refresh never reassigns its tasks to Gizmo.
 export function botRoster(data, jobs) {
-  const mainBot = { ...orion, workspace: data?.workspace, tasks: [] };
-  const bots = data && (Array.isArray(data.bots) ? data.bots : []).map(bot => ({ ...bot, tasks: [] }));
+  const mainBot = { ...orion, workspace: data?.workspace, downloadsFolder: data?.downloadsFolder, tasks: [] };
+  const bots = data && (Array.isArray(data.bots) ? data.bots : []).map(bot => ({ ...bot, downloadsFolder: data.downloadsFolder, tasks: [] }));
   const profiles = [mainBot, ...(bots ?? [])];
   const members = botRosterHandles(bots);
   const byId = new Map(profiles.map((bot, i) => {
@@ -158,18 +161,9 @@ function runStatusLine(item, status, when, empty) {
 
 const isBot = (bots, id) => Array.isArray(bots) && bots.some(bot => bot.id === id);
 
-// The bot whose chat opens once the Bots page editor has saved, or null to
-// stay on the page. A save that made a bot opens its chat: "Create bot" (a
-// new bot) and "Save as a bot" (a task made a bot, as the task's "Make this
-// a bot" did); any other save stays. entry: what the editor changed ('new',
-// or { type, id }); made: what bots.create (created: the new bot's id) or
-// make-bot (bot: its id) answered, or null when the save made no bot.
+// Only a successful creation opens a chat. A task id is never a new bot id.
 export function botChatAfterSave(entry, made) {
-  if (!made) return null;
-  const id = value => (typeof value === 'string' && value ? value : null);
-  if (entry === 'new') return id(made.created);
-  if (entry?.type !== 'task') return null;
-  return id(made.bot) ?? entry.id;
+  return entry === 'new' && typeof made?.created === 'string' && made.created ? made.created : null;
 }
 
 // The open chat with a bot, or null. list: ChatSummary[].
@@ -219,12 +213,12 @@ export function otherBotWork(list, bots, primary, savedDraft) {
   for (const chat of chatsWithoutBots(list, bots)) {
     if (chat.id === primary?.id) continue;
     const draft = savedDraft?.(chat.id);
-    const unsent = draft?.failedCount || draft?.text?.trim() || hasDraftFiles(draft);
+    const unsent = draft?.failedCount || draft?.text?.trim() || draft?.quote || hasDraftFiles(draft);
     if (chat.settled && !unsent) continue;
     const { status, label } = chatStatusView(chat);
     const rank = ['awaiting_approval', 'error', 'working', 'done'].indexOf(status);
     if (rank < 0 && !unsent && !chat.kept) continue;
-    items.push({ id: chat.id, title: chatTitle(chat), label: label || (draft?.failedCount ? 'Unsent' : unsent ? 'Draft' : 'Pinned'),
+    items.push({ id: chat.id, title: chatTitle(chat), label: label || (draft?.failedCount ? 'Unsent' : unsent ? 'Draft' : 'Kept'),
       rank: rank < 0 ? 4 : rank, at: chat.lastActivity || chat.createdAt || 0 });
   }
   return items.sort((a, b) => a.rank - b.rank || b.at - a.at);
@@ -243,7 +237,7 @@ export function welcomeWork(list, profiles, selected, waiting, savedDraft) {
   for (const chat of list) {
     if (chat.id === selected || work.has(chat.id)) continue;
     const draft = savedDraft(chat.id);
-    const text = draft?.text?.trim().slice(0, 100) || (hasDraftFiles(draft) ? 'Attachment' : '');
+    const text = draft?.text?.trim().slice(0, 100) || (draft?.quote ? 'Quoted reply' : hasDraftFiles(draft) ? 'Attachment' : '');
     const status = chatStatusView(chat);
     if (!text && (chat.settled || !['working', 'error'].includes(status.tone))) continue;
     const name = chat.botId && byName.get(chat.botId);
@@ -313,7 +307,7 @@ export function botPresence(bot, chat, when, draft) {
   if (tone === 'idle' && draft?.failedCount) {
     return { tone, state, sub: draft.failedCount === 1 ? 'Unsent message' : `${draft.failedCount} unsent messages`, draft: true };
   }
-  if (tone === 'idle' && (draft?.text?.trim() || hasDraftFiles(draft))) {
+  if (tone === 'idle' && (draft?.text?.trim() || draft?.quote || hasDraftFiles(draft))) {
     return { tone, state, sub: draft.text?.trim().slice(0, 100) || 'Attachment', draft: true };
   }
   if (tone !== 'idle') return { tone, state, sub };
@@ -326,7 +320,7 @@ export function botPresence(bot, chat, when, draft) {
 export function botRowLabel(bot, chat, presence, age, pinned) {
   const { draft, sub, tone } = presence;
   return [bot.qualifiedName ?? bot.name, bot.id === MAIN_BOT && 'Main bot', pinned && 'Pinned bot', age, draft && 'Draft', sub,
-    tone === 'working' && sub !== 'Working' && sub !== 'Running' && 'Working', chat?.kept && 'Pinned conversation'].filter(Boolean).join(', ');
+    tone === 'working' && sub !== 'Working' && sub !== 'Running' && 'Working', chat?.kept && 'Conversation kept in History'].filter(Boolean).join(', ');
 }
 
 // Follow the saved instructions so renaming a bot keeps its suggestions,
@@ -343,10 +337,11 @@ export function botChatStarters(bot) {
 }
 
 // The chat intro can show an explicit on-demand mission. Scheduled
-// reports live only in the corresponding task's history.
+// reports live only in the corresponding task's history. A report the
+// chat may not have (notInChat) stays out of its intro as well.
 export function latestReport(bot) {
   if (bot?.schedule || bot?.runStarts) return null;
-  return (Array.isArray(bot?.recentRuns) ? bot.recentRuns : []).find(run => run && !run.taskId && typeof run.report === 'string' && run.report.trim()) ?? null;
+  return (Array.isArray(bot?.recentRuns) ? bot.recentRuns : []).find(run => run && !run.taskId && !run.notInChat && typeof run.report === 'string' && run.report.trim()) ?? null;
 }
 
 // Total unread across this bot's tasks and any pending on-demand mission.

@@ -3,20 +3,25 @@
 import { basename } from "node:path";
 import { isKnowledgeWrite } from "../task-evidence.js";
 import { safeDirection } from "../learning/corrections.js";
-import { draftWorkflow, prepareWorkflow } from "../learning/workflow.js";
+import { draftWorkflow, prepareWorkflow, workflowSource } from "../learning/workflow.js";
+import { repeatDraft } from "./repeat-draft.js";
+import { attachmentName } from "../agent/history-view.js";
 import { readBundledSkills } from "../extensions.js";
 import { availableMemoryUndos } from "../learning/memory-undo.js";
 import { readSkillFile, skillMatches, saveSkillTextAsync } from "../learning/skill-store.js";
 import { readLearningConfig } from "../learning/state.js";
 import { correctionActions, correctionView } from "./corrections.js";
+import { openWorkActions } from "./open-work.js";
 import { savedAttachmentPath } from "../attachment-path.js";
 import { requireArtifactFile } from "./artifact-files.js";
 import { forBot } from "./data.js";
 import { listMemories, memoryRevision } from "../memory.js";
 
-export function activeReply(chats, chatId, id) {
+// shown: false is for work that already started there and can go on while
+// the user looks at another conversation.
+export function activeReply(chats, chatId, id, { shown = true } = {}) {
   const chat = chats.get(chatId);
-  if (chats.activeChatId !== chatId || !chat.agent?.ready || chat.closing) throw new Error("Reopen this conversation to see its details.");
+  if ((shown && chats.activeChatId !== chatId) || !chat.agent?.ready || chat.closing) throw new Error("Reopen this conversation to see its details.");
   const state = chat.agent.sessionSnapshot();
   const reply = state.replyRecords?.find(item => item.id === id);
   if (!reply) throw new Error("Details for this reply are no longer available.");
@@ -100,14 +105,22 @@ function details(current) {
 }
 
 export function installReplyHandlers({ handle, chats, reveal }) {
+  const work = openWorkActions(chats, activeReply);
+  handle('chats:open-work', work.list);
+  handle('chats:work-suggestions', work.suggestions);
+  handle('chats:add-work', work.add);
+  handle('chats:change-work', work.change);
   const corrections = correctionActions((chatId, id) => activeReply(chats, chatId, id));
   handle('chats:correction', (chatId, id) => correctionView(activeReply(chats, chatId, id)));
   handle('chats:decide-correction', corrections.decide);
   handle('chats:undo-learning', corrections.undo);
   handle('chats:workflow', (chatId, id) => {
     const current = activeReply(chats, chatId, id);
-    return forBot(() => ({ fields: draftWorkflow(current, listMemories(), currentSkillPreference), owner: current.owner,
-      canLearn: readLearningConfig().mode !== "off" }))(current.owner);
+    const source = workflowSource(current);
+    const files = source.message?.attachments ?? [];
+    const original = repeatDraft({ text: source.message?.content, attachmentNames: files.map(attachmentName), attached: files.length > 0 });
+    return forBot(() => ({ fields: draftWorkflow(current, listMemories(), currentSkillPreference, source), owner: current.owner,
+      original, canLearn: readLearningConfig().mode !== "off" }))(current.owner);
   });
   handle('chats:prepare-workflow', async (chatId, id, destination, fields) => {
     const current = activeReply(chats, chatId, id);
@@ -121,7 +134,9 @@ export function installReplyHandlers({ handle, chats, reveal }) {
           latest.reply.feedback || latest.reply.outcome !== current.reply.outcome) throw new Error("This conversation changed. Reopen the workflow.");
       if (creating && readLearningConfig().mode === "off") throw new Error("Learning is off. The skill was not saved.");
     };
-    draftWorkflow(current); // Recheck the selected reply even on a direct IPC call.
+    // Recheck eligibility even for direct IPC calls. Never regenerate the
+    // reviewed instructions from a later snapshot or another bot's library.
+    workflowSource(current);
     check();
     if (!creating) return { ...draft, owner, saved: false };
     const saved = await forBot(() => saveSkillTextAsync({ name: draft.slug, description: draft.description,

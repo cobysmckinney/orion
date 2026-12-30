@@ -135,6 +135,17 @@ function plainWords(tool, request, detail, { turn, location }) {
   return { effect, ...(reason ? { reason } : {}) };
 }
 
+// Use the winning decision, before the call leaves dispatch. The same
+// operation could ask for a different reason after a rule or mode changes.
+function approvalReasonFor(source, { review, elevated, managed }) {
+  if (review) return "review";
+  if (elevated) return "administrator";
+  if (source === "always" && managed) return "managed";
+  if (source === "default") return "restricted";
+  if (source === "rule" || source === "risk") return source;
+  return "required";
+}
+
 // Tools that ask on every call (alwaysConfirm, e.g. run_shell_elevated)
 // cannot run without a person to approve them.
 function headlessAlwaysConfirmDenial(tool, elevated) {
@@ -383,6 +394,7 @@ export function installToolDispatch(ctx) {
     checkTurn(turn);
     if (assessment?.blocked) {
       recordDiagnostic("approval", { tool: tool.name, decision: "refused", source: "policy" });
+      if (isHeadless() && assessment.blocked.approval_status === "skipped") ctx.ui.skippedApproval?.(tool, "required");
       return assessment.invalid ? assessment.blocked : { approval_status: "blocked", ...assessment.blocked };
     }
     // Recheck for a follow-up without spending another subagent tool call.
@@ -426,14 +438,16 @@ export function installToolDispatch(ctx) {
           return runAction();
         }
       }
-      if (source === "always" && isHeadless()) return headlessAlwaysConfirmDenial(tool, elevated);
-      if (risk && isHeadless()) return headlessRiskDenial(risk);
+      const approvalReason = approvalReasonFor(source, {
+        review: current.review || retry, elevated, managed: managed.requireApproval.includes(tool.name),
+      });
       // A scheduled run's own mode is its task's (src/scheduler.js sets it).
       if (isHeadless()) {
-        if (!turn.agent && !reviewRequired && !elevated && !tool.args.batch_link &&
-            (source === "default" || source === "rule")) {
-          ctx.ui.skippedApproval?.(tool, { actionId: context.actionId, workspace: context.workspace });
-        }
+        const eligible = !turn.agent && !reviewRequired && !elevated && !risk &&
+          !tool.args.batch_link && (source === "default" || source === "rule");
+        ctx.ui.skippedApproval?.(tool, approvalReason, eligible ? { actionId: context.actionId, workspace: context.workspace } : null);
+        if (source === "always") return headlessAlwaysConfirmDenial(tool, elevated);
+        if (risk) return headlessRiskDenial(risk);
         return headlessApprovalDenial(tool, source);
       }
       if (typeof ctx.ui.confirmTool !== "function") throw new Error("Tool approval UI is unavailable; nothing executed.");
@@ -465,7 +479,8 @@ export function installToolDispatch(ctx) {
       const always = offer?.rule ? { allowAlways: true, alwaysScope: offer.scope }
         : { allowAlways: false, ...(offer?.unavailable ? { alwaysUnavailable: offer.unavailable } : {}) };
       if (scoped?.offer) Object.assign(always, { allowTask: scoped.task, allowBot: true, approvalOwner: scoped.name });
-      const approved = await confirmCall(turn, request, { ...context, ...always, ...(request.risk ? { risk: request.risk } : {}),
+      const approved = await confirmCall(turn, request, { ...context, ...always, approvalReason,
+        ...(current.review?.skippedReason && { skippedReason: current.review.skippedReason }), ...(request.risk ? { risk: request.risk } : {}),
         ...(elevated ? { elevated: true } : {}), ...(targets ? { targets } : {}), ...(turn.agent ? { agent: turn.agent.label } : {}) },
       () => deniedBefore() || proposalRefusal(), recordDecision);
       if (approved === "always" && offer?.rule || approved === "task" && always.allowTask || approved === "bot" && always.allowBot) {
@@ -715,8 +730,10 @@ export function installToolDispatch(ctx) {
         }
         if (actionIds.get(tool)?.startsWith('running:')) {
           if (turn.taskEvidence.stillReturning?.(actionIds.get(tool).slice('running:'.length))) {
+            // A stopped call is also an unknown effect. A sibling that
+            // claims success for this retry must still report the gap.
             return { error: 'Not executed: the same change was stopped earlier and has not returned yet, so it may still be taking effect. '
-              + 'Look at its target once it has finished instead of repeating it.', not_executed: true, blocked_by_running: true };
+              + 'Look at its target once it has finished instead of repeating it.', not_executed: true, blocked_by_running: true, blocked_by_unknown: true };
           }
           return { error: 'Not executed: the same change is running now in another subagent. Check its result once it finishes instead of repeating it.',
             not_executed: true, blocked_by_running: true };

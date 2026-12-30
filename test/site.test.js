@@ -1361,7 +1361,12 @@ test("clearing the demo chat resets its messages and leaves the other bot alone"
   await api.chats.submit(id, "A separate task");
   await assert.rejects(api.chats.submit(id, "/new"), /working/);
   for (let i = 0; i < 20_000 && backend.isWorking(); i++) await new Promise(resolve => setImmediate(resolve));
-  await api.chats.submit(id, "/new");
+  const before = await api.chats.snapshot(id);
+  await api.chats.submit(id, "/task new");
+  const next = await api.chats.snapshot(id);
+  assert.deepEqual(next.events.slice(0, before.events.length), before.events);
+  assert.match(next.events.at(-1).entry.text, /next message starts a new task/);
+  assert.deepEqual(await api.chats.submit(id, "/new"), { cleared: true });
   const view = await api.chats.list();
   assert.equal(view.activeChatId, id);
   const cleared = view.chats.find(item => item.id === id);

@@ -134,7 +134,24 @@ test("main checks every call with the same table before its handler runs", () =>
   const check = (channel, ...args) => () => contract.checkArguments(methodForChannel(channel), args);
   assert.throws(check("chats:settle", "chat-0123456789ab", "yes"), /^Error: Invalid settle request\.$/);
   assert.throws(check("chats:settle", "chat-x", "yes"), /^Error: Invalid settle request\.$/, "the chat is checked last");
+  assert.throws(check("chats:settle", "chat-0123456789ab", true, 0), /Invalid settle request/);
+  assert.throws(check("chats:set-draft", "chat-0123456789ab", "draft text"), /Invalid draft state/);
+  assert.throws(check("chats:set-draft", "other", true), /Invalid chat/);
+  assert.throws(check("chats:close-idle", "chat-0123456789ab", false), /Invalid conversation/);
+  assert.throws(check("chats:close-idle", "wrong", ""), /Invalid chat/);
   assert.throws(check("chats:settle", "chat-x"), /^Error: Invalid chat\.$/);
+  const chatId = "chat-0123456789ab", id = "01234567-abcd-4000-aaaa-000000000000";
+  assert.throws(check("chats:open-work", "../other"), /Invalid chat/);
+  assert.throws(check("chats:work-suggestions", chatId, "../other"), /Invalid reply/);
+  assert.throws(check("chats:add-work", chatId, "a".repeat(141)), /Invalid Open work item/);
+  assert.throws(check("chats:add-work", chatId, "title", id, { owner: "other" }), /Invalid Open work item/);
+  assert.throws(check("chats:change-work", chatId, id, id, "schedule"), /Invalid Open work change/);
+  assert.throws(check("chats:change-work", chatId, id, "other", "complete"), /Invalid Open work change/);
+  const revision = "b".repeat(43);
+  assert.throws(check("preferences:automatic-folder", "../other", revision, "names"), /Invalid folder choice/);
+  assert.throws(check("preferences:automatic-folder", "bb1122aa", "unknown", "documents"), /Invalid folder choice/);
+  assert.throws(check("preferences:automatic-folder", "bb1122aa", revision, "files"), /Invalid folder choice/);
+  assert.doesNotThrow(check("preferences:automatic-folder", "bb1122aa", revision, "off"));
   assert.throws(check("browser:navigate", "t1", 5), /Invalid address\./);
   assert.throws(check("artifacts:show", "chat-x", "x1"), /Invalid artifact\./);
   assert.throws(check("learning-suggestion", null, "s1", "reject", "edited"), /Invalid suggestion\./);
@@ -144,6 +161,36 @@ test("main checks every call with the same table before its handler runs", () =>
   for (const channel of ["memories", "skills", "learning", "memory-save", "memory-recall", "memory-delete", "memory-undo", "learning-edit", "learning-source"]) {
     assert.throws(check(channel), /Invalid bot\./);
     assert.throws(check(channel, "../other"), /Invalid bot\./);
+  }
+});
+
+test("both IPC boundaries reject malformed kept side questions and follow-ups", async () => {
+  const { chats } = exposedBridge();
+  const id = "chat-0123456789ab";
+  for (const [method, channel, args] of [
+    ["listSides", "list", ["../other"]],
+    ["openSide", "open", [id, "../another-conversation"]],
+    ["keepSide", "keep", [id, { id: 1, answer: "forged" }]],
+    ["continueSide", "continue", [id, 0, "question"]],
+    ["continueSide", "continue", [id, 1, "   "]],
+    ["continueSide", "continue", [id, 1, "x".repeat(4001)]],
+    ["forgetSide", "forget", [id, "1"]],
+  ]) {
+    await assert.rejects(chats[method](...args), /Invalid/);
+    assert.throws(() => contract.checkArguments(methodForChannel("chats:side-" + channel), args), /Invalid/);
+  }
+});
+
+test("stopping a helper requires a chat, positive request id and unique child id at both ends", async () => {
+  const method = methodForChannel("chats:stop-helper");
+  const stop = exposedBridge().chats.stopHelper;
+  const chat = "chat-0123456789ab", helper = "01234567-abcd-4321-aaaa-000000000000";
+  const args = [chat, 1, helper];
+  assert.deepEqual(contract.checkArguments(method, args), args);
+  await stop(...args);
+  for (const invalid of [["chat-x", 1, helper], [chat, 0, helper], [chat, "1", helper], [chat, 1, "worker"], [chat, 1]]) {
+    assert.throws(() => contract.checkArguments(method, invalid), /Invalid/);
+    await assert.rejects(stop(...invalid), /Invalid/);
   }
 });
 

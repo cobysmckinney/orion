@@ -29,7 +29,7 @@ const { describeProtection, namesDataStream, workspaceAgentsPath, agentsPathChai
 const { boundedSearchFilesTool, boundedFindFilesTool } = await import("../src/search-worker.js");
 const { runInWorkspace } = await import("../src/workspace.js");
 const { TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
-const { storeAttachmentFromPath, storeAttachmentFromBytes, describeAttachments } = await import("../src/attachments.js");
+const { storeAttachmentFromPath, storeAttachmentFromBytes, stageSavedAttachment, describeAttachments } = await import("../src/attachments.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
 writeFileSync(CONFIG_PATH, baseConfig);
 
@@ -502,12 +502,17 @@ test("a second name for the guidance file is refused as well", (t) => {
 test("a collision cannot replace an earlier attachment with a different file", (t) => {
   const file = join(folder("collision"), "evidence.txt");
   writeFileSync(file, "later");
+  const saved = storeAttachmentFromBytes("evidence.txt", Buffer.from("earlier"));
   const mock = t.mock.method(crypto, "randomUUID", () => "f00d1234-0000-4000-8000-000000000000");
   syncBuiltinESMExports();
   try {
     const first = storeAttachmentFromBytes("evidence.txt", Buffer.from("existing"));
     assert.throws(() => storeAttachmentFromPath(file), { code: "EEXIST" });
     assert.throws(() => storeAttachmentFromBytes("evidence.txt", Buffer.from("later")), { code: "EEXIST" });
+    const draft = new Map();
+    assert.throws(() => stageSavedAttachment(draft, saved), { code: "EEXIST" });
+    assert.equal(draft.size, 0);
+    assert.equal(readFileSync(saved.path, "utf8"), "earlier");
     assert.equal(readFileSync(first.path, "utf8"), "existing");
     assert.equal(readFileSync(file, "utf8"), "later");
   } finally { mock.mock.restore(); syncBuiltinESMExports(); }
@@ -517,6 +522,7 @@ test("a failed attachment removes only the new, incomplete copy", (t) => {
   const file = join(folder("unfinished"), "unfinished.txt");
   writeFileSync(file, "original");
   const existing = storeAttachmentFromBytes("kept.txt", Buffer.from("kept"));
+  const before = readdirSync(constants.ATTACHMENTS_DIR, { recursive: true }).sort();
   const copies = () => readdirSync(constants.ATTACHMENTS_DIR, { recursive: true }).filter(name => name.endsWith("-unfinished.txt"));
   const write = fs.writeFileSync;
   const restoreWrite = mockFs(t, "writeFileSync", (dest, data, options) => {
@@ -528,14 +534,18 @@ test("a failed attachment removes only the new, incomplete copy", (t) => {
   assert.deepEqual(copies(), []);
   const stat = fs.statSync;
   const restoreStat = mockFs(t, "statSync", (path, ...args) => {
-    if (String(path).endsWith("-unfinished.txt")) throw new Error("cannot inspect copy");
+    if (String(path).endsWith("-unfinished.txt") || (String(path).endsWith("-kept.txt") && path !== existing.path)) throw new Error("cannot inspect copy");
     return stat(path, ...args);
   });
-  try { assert.throws(() => storeAttachmentFromPath(file), /cannot inspect copy/); }
+  try {
+    assert.throws(() => storeAttachmentFromPath(file), /cannot inspect copy/);
+    assert.throws(() => stageSavedAttachment(new Map(), existing), /cannot inspect copy/);
+  }
   finally { restoreStat(); }
   assert.deepEqual(copies(), []);
   assert.equal(readFileSync(file, "utf8"), "original");
   assert.equal(readFileSync(existing.path, "utf8"), "kept");
+  assert.deepEqual(readdirSync(constants.ATTACHMENTS_DIR, { recursive: true }).sort(), before);
 });
 
 test("a large text attachment is described without reading it all, even for a CSV", t => {

@@ -25,6 +25,7 @@
 // holder window: a view outside any window (or in a minimized one) stops
 // rendering and answering input, a view in a hidden window does not.
 import { app, BrowserWindow, WebContentsView, dialog, session, shell } from "electron";
+import { once } from "node:events";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { canGoBack, createPageDriver, PageRefusal } from "./browser-driver.js";
@@ -117,7 +118,7 @@ const scopeKey = ({ run = null, chat = null } = {}) => (run ? `run:${run}` : typ
 // then the user's message in that chat (src/desktop/chats.js handBackNote).
 export function createBrowserManager({ profilePath, send = () => {}, screenshots = createScreenshotStore(), onHandoff = () => {}, handoffLimitMs = HANDOFF_LIMIT_MS,
   bookmarks = createBookmarkStore(), chatWorking = () => false, maxChatTabs = MAX_CHAT_TABS, maxLoadedTabs = MAX_LOADED_TABS, restoreTimeoutMs, visits = createVisitStore(),
-  onHandBackNote = () => {}, computerForChat = () => null } = {}) {
+  onHandBackNote = () => {}, computerForChat = () => null, onTabsChanged = () => {} } = {}) {
   const tabs = new Map();
   const downloads = [];
   let nextFinishOrder = 1;
@@ -685,6 +686,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       takenOver: null };
     connect(tab, viewInstance, { fromPage });
     tabs.set(tab.id, tab);
+    if (!run) queueMicrotask(onTabsChanged);
     // A run's tab never becomes the panel's: nobody asked to watch it.
     if (activate || (!activeIn(scope) && !run)) activeTabs.set(scope, tab.id);
     placeAll();
@@ -871,6 +873,24 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   const atTabLimit = (scope) => `Gizmo has ${maxChatTabs} tabs open ${scope.startsWith("run:") ? "in this run" : "for this bot"}, the most allowed.`;
   const LOADED_LIMIT = `All ${maxLoadedTabs} browser pages are in use. Close a tab first.`;
 
+  // A settings change must not depend on the currently visible chat.
+  // Wait on this chat's items only, including new ones started while
+  // waiting. Cancelling a switch leaves the actual download alone.
+  function activeDownload(chat) {
+    const scope = scopeKey({ chat });
+    const entry = downloads.find(item => item.scope === scope && item.state === "progressing");
+    return entry && downloadItems.get(entry.id);
+  }
+
+  async function waitForDownloads(chat, signal) {
+    while (!disposed && !windowless) {
+      const item = activeDownload(chat);
+      if (!item) return;
+      await once(item, "done", { signal });
+    }
+    throw new Error("The window closed. Review the folder and browser profile again.");
+  }
+
   function stopDownloads(scope) {
     downloadResults.delete(scope);
     for (let index = downloads.length - 1; index >= 0; index--) {
@@ -968,6 +988,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // A tab is gone: closed here, or by its own page (a sign-in popup).
   function forget(tab) {
     if (!tabs.delete(tab.id)) return;
+    if (!disposed && !tab.run) queueMicrotask(onTabsChanged);
     tab.reloading?.loaded.resolve();
     detachView(tab);
     tab.handoff?.answer?.("closed");
@@ -1815,6 +1836,12 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
 
   return {
     user, run, describe, pageSite, view, waitingChats, pausedChats, showChat, attachWindow,
+    // Include background and unloaded tabs. A tab needn't be waiting for
+    // input to belong to a conversation the user wants to return to.
+    hasTabs: chat => tabsIn(scopeKey({ chat })).length > 0,
+    downloadingChats: () => downloads.filter(entry => entry.scope.startsWith("chat:") && entry.state === "progressing")
+      .map(entry => entry.scope.slice(5)),
+    waitForDownloads, downloading: chat => Boolean(activeDownload(chat)),
     clearBotProfile: profiles.clearBot,
     // A run ended (src/browser/run-channel.js): the tabs it opened close.
     endRun(run) {

@@ -30,7 +30,7 @@ export function PanelHead({ head, scope, profile, working, expanded, onProfile }
         <Icon name="globe" size={16} /><span>Browser</span>
       </button>
       <button type="button" id="panel-files" aria-pressed={kind === 'files'} onClick={() => onKind('files')} title="Files"
-        aria-label={files ? `Files (${files})` : 'Files'}><Icon name="doc" size={16} /><span>Files</span>{files > 0 && <span className="panel-count" aria-hidden="true">{files}</span>}</button>
+        aria-label={files ? `Files, ${files}` : 'Files'}><Icon name="doc" size={16} /><span>Files</span>{files > 0 && <> <span className="panel-count" aria-hidden="true">{files}</span></>}</button>
     </div>
     {!solo && <span className="panel-head-actions hstack">
       {canSplit && <IconButton id="panel-wide" icon="expand" label="Use the whole window" onClick={onWide} aria-pressed={wide} />}

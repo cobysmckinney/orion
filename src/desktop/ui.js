@@ -1,6 +1,7 @@
 import { recordDiagnostic } from '../diagnostics.js';
 import { formatToolApproval } from '../ui-helpers.js';
 import { effectView, reasonView } from '../approval-wording.js';
+import { approvalReasonText } from '../run-review-facts.js';
 import { compactLine, describeTool } from '../repl-style.js';
 import { DESKTOP_COMMAND_DETAILS } from '../agent/command-catalog.js';
 import { isToolFailure } from '../tool-results.js';
@@ -9,6 +10,7 @@ import { createProgressThrottle, cleanProgressText } from './step-progress.js';
 import { MAX_SIDE_QUESTION_CHARS } from '../agent/side-question.js';
 import { MAX_QUESTION_CHARS, MAX_ASK_OPTIONS } from '../agent/ask-user.js';
 import { activityFields } from './activity-event.js';
+import { MAX_INPUT_FILES } from '../file-lists.js';
 import { createFileRecord } from './turn-files.js';
 import { isArtifactType } from '../artifacts/kinds.js';
 import { ARTIFACT_ID } from '../artifacts/store.js';
@@ -17,6 +19,7 @@ import { botKnowledge } from '../bot-knowledge.js';
 import { isBotId } from '../bot-tasks.js';
 import { taskSource } from '../task-sources.js';
 import { messageChars } from './chats/replay-buffer.js';
+import { attachmentName } from '../agent/history-view.js';
 
 // Never pass the stored attachment records (including private paths) to
 // the renderer. An explicit empty list means all of the text was typed.
@@ -117,12 +120,14 @@ export function artifactNotice(view) {
   const text = (value, limit) => (typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, limit) : '');
   const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
   return { id: view.id, kind: view.kind, title: text(view.title, 120), name: text(view.name, 200), bytes: count(view.bytes),
-    version: Math.max(1, count(view.version)), updatedAt: count(view.updatedAt) };
+    version: Math.max(1, count(view.version)), updatedAt: count(view.updatedAt), ...(view.shown === true && { shown: true }),
+    ...(view.kind === 'html' && view.comparison === true && { comparison: true }) };
 }
 
 export const APPEND_FLUSH_MS = 16;
 const FOLLOW_UP_STATES = new Set(['queued', 'applied', 'cancelled']);
-const SIDE_PHASES = new Set(['start', 'delta', 'done', 'error']);
+const SIDE_PHASES = new Set(['start', 'delta', 'done', 'error', 'open']);
+const sideTurns = turns => turns.map(({ question, answer }) => ({ question, answer }));
 
 // The agent's UI contract, independent of Electron so lifecycle and approval
 // behavior can be exercised without a window or a live model.
@@ -138,6 +143,7 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
   let sideBuffer = null;
   // Files the replies of this chat wrote (src/desktop/turn-files.js).
   const files = createFileRecord();
+  let restoredFiles = new Map();
   const flushAppends = () => {
     clearTimeout(appendTimer); appendTimer = null;
     const batch = appendBuffer, side = sideBuffer;
@@ -211,7 +217,7 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
     // meta.model is this chat's own model when it has one.
     setMeta(value) { meta = value; emit('meta', { meta, model: value?.model || process.env.MODEL || '' }); },
     setState(value, running = false) { phase = value; emit('state', { phase, busy: running }); },
-    beginRun() { files.startRun(); emit('run-start'); },
+    beginRun({ pauseId } = {}) { files.startRun(); emit('run-start', pauseId ? { pauseId } : {}); },
     processingProvider(provider) { emit('processing-provider', { provider }); },
     setUsage(usage) { emit('usage', { text: usage.text || '', sessionText: usage.sessionText || '' }); },
     setPlan(plan, control) {
@@ -238,18 +244,29 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
       // The files this reply wrote, shown under it with "Show in folder".
       const written = files.finishRun();
       if (written.files.length) emit('turn-files', written);
+      if (written.more) emit('conversation-files', { files: files.recorded() });
       emit('finished', { outcome, ...(receipt && { receipt }), ...(done === true && { done: true }), ...(hasActions === true && { hasActions: true }) });
     },
-    // The path behind a file id of a 'turn-files' event, or null.
+    // Resolve a live or restored file id in this conversation only.
     recordedFile: (id) => files.pathOf(id),
+    recordedFiles: () => files.recorded(),
+    incomingFiles(names) {
+      const files = names.slice(-MAX_INPUT_FILES).map(name => attachmentName({ name })).filter(Boolean);
+      if (files.length) emit('incoming-files', { files });
+    },
+    restoreOutputs(outputs, artifacts) {
+      restoredFiles = files.restore(outputs, artifacts);
+      if (restoredFiles.size) emit('conversation-files', { files: files.recorded() });
+    },
     // Preserve row ids and order, but keep a long resume to a few IPC
     // messages. A single large entry travels whole, as it does in message().
     restoreMessages(history) {
       let entries = [], chars = 0;
       for (const row of history) {
         const { role, text, sources, receipt, artifactId } = row;
+        const written = restoredFiles.get(receipt?.id);
         const entry = { id: ++serial, role: String(role), text: String(text), ...(sources?.length && { sources }),
-          ...(receipt && { receipt }), ...(artifactId && { artifactId }), ...attachmentFields(row) };
+          ...(receipt && { receipt }), ...(artifactId && { artifactId }), ...(written && { files: written }), ...attachmentFields(row) };
         const size = messageChars(entry);
         if (entries.length && (entries.length >= 1024 || chars + size > 256_000)) {
           emit('history', { entries });
@@ -260,6 +277,7 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
         chars += size;
       }
       if (entries.length) emit('history', { entries });
+      restoredFiles.clear();
     },
     // options.retry: a failed chat turn that "Try again" can repeat (/continue).
     message(role, text, options = {}) {
@@ -292,13 +310,13 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
     // ('applied'), or 'cancelled' when the task stops first. next: a note
     // the user handed back with a browser tab while the chat was idle, sent
     // with their next message (src/desktop/chats.js handBackNote).
-    followUp({ status, text, next = false } = {}) {
+    followUp({ status, text, next = false, quote, pausing = false } = {}) {
       if (!FOLLOW_UP_STATES.has(status)) return;
-      emit('follow-up', { status, text: String(text ?? ''), ...(next === true ? { next: true } : {}) });
+      emit('follow-up', { status, text: String(text ?? ''), ...(quote && { quote }), ...(next === true && { next: true }), ...(pausing === true && { pausing: true }) });
     },
     // The answer to a side question (/btw), shown beside the conversation:
-    // { id, type: 'start' (question) | 'delta' (text) | 'done' | 'error' (text) }.
-    sideAnswer({ id, type, question, text } = {}) {
+    // Open and continue expose only the visible exchange, never its context.
+    sideAnswer({ id, type, question, text, canKeep, turns, previous } = {}) {
       if (closed || !Number.isSafeInteger(id) || !SIDE_PHASES.has(type)) return;
       if (type === 'delta') {
         if (typeof text !== 'string' || !text) return;
@@ -308,9 +326,12 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
         return;
       }
       emit('side', { id, phase: type, ...(type === 'start' ? { question: String(question ?? '').slice(0, MAX_SIDE_QUESTION_CHARS) } : {}),
+        ...(type === 'start' && previous && { previous: sideTurns(previous) }),
+        ...(type === 'open' && { turns: sideTurns(turns) }),
+        ...(type === 'done' && canKeep === true && { canKeep: true }),
         ...(type === 'error' ? { text: String(text ?? '').slice(0, 1000) } : {}) });
     },
-    reset() { ui.cancelModal(); viewMode = 'splash'; collapsed = true; files.clear(); clearSteps(); emit('reset'); },
+    reset() { ui.cancelModal(); viewMode = 'splash'; collapsed = true; files.clear(); restoredFiles.clear(); clearSteps(); emit('reset'); },
     notice(title, text) { ui.message(title, text); return Promise.resolve(false); },
     // /help and /docs [topic]: the desktop shows its Help page instead of
     // posting the manual into the conversation. topic: a name from the
@@ -386,7 +407,7 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
     // alwaysScope: what "Always allow" saves, shown with it; alwaysUnavailable:
     // why it is not offered for this call.
     async confirmTool(tool, { signal, allowAlways = false, alwaysScope, alwaysUnavailable, allowTask, allowBot, approvalOwner,
-      risk, elevated = false, targets, agent } = {}) {
+      risk, elevated = false, targets, agent, approvalReason, skippedReason } = {}) {
       if (signal?.aborted) return false;
       const findings = riskFindings(risk ?? tool?.risk);
       const admin = elevated === true || tool?.elevated === true;
@@ -401,6 +422,8 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
       const answer = await request('confirm', { title: admin ? 'Run as Administrator?' : 'Allow this action?', label: formatToolApproval(tool), allowAlways,
         tool: String(tool?.name ?? ''), description: describeApproval(tool), ...(findings.length ? { risk: { findings } } : {}),
         ...(effect ? { effect } : {}), ...(reason ? { reason } : {}),
+        ...(approvalReasonText(approvalReason) && { approvalReason }),
+        ...(approvalReason === 'review' && approvalReasonText(skippedReason) && { skippedReason }),
         ...(tool?.reviewRequired === true ? { reviewRequired: true } : {}),
         ...(admin ? { elevated: true } : {}), ...(hosts ? { targets: hosts } : {}),
         ...(allowAlways && typeof alwaysScope === 'string' && alwaysScope ? { alwaysScope: alwaysScope.slice(0, 2_000) } : {}),
@@ -419,12 +442,18 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
       startStep(tool, nested);
       if (!nested) ui.setState(stepLabel(tool).label, true);
     },
+    // Bind the live child only after delegation has actually started.
+    helperStarted(tool, requestId, helperId) {
+      const step = steps.get(tool);
+      if (step && tool.name === 'delegate_task') emit('step-helper', { id: step.id, requestId, helperId });
+    },
     toolFinished(tool, result, nested) {
       const failed = isToolFailure(result, tool);
+      const stopped = tool?.name === 'delegate_task' && result?.action === 'agent_report' && result.status === 'stopped';
       // Only a successful, matching deletion receipt can retire a membership.
       if (!failed && !nested && tool?.name === 'bot_delete' && result?.action === 'bot_deleted' &&
           !result.not_executed && isBotId(result.id) && result.id === tool.args?.id) onBotDeleted(result.id);
-      files.add(result);
+      if (!nested?.agent?.startsWith('@')) files.add(result, tool?.name ?? '');
       if (STEPLESS_TOOLS.has(tool?.name)) {
         for (const warning of result?.warnings || []) ui.activity(warning, 'warning');
         return;
@@ -433,7 +462,7 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
       steps.delete(tool);
       progress.drop(step.id);
       const source = !nested && !failed && taskSource(tool.name, result);
-      emit('step-finish', { id: step.id, ok: !failed, summary: toolStepSummary(tool, result, failed),
+      emit('step-finish', { id: step.id, ok: !failed && !stopped, ...(stopped && { stopped }), summary: toolStepSummary(tool, result, failed),
         detail: toolStepDetail(tool, result), duration_ms: Date.now() - step.startedAt, ...(source && { source }) });
       for (const warning of result?.warnings || []) ui.activity(warning, 'warning');
     },
@@ -446,10 +475,11 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
     },
     // A document this chat created or showed (create_artifact, show_artifact).
     // show: bring it into view; card: add its card to the reply in progress.
-    artifact(view = {}, { show = true, card = true } = {}) {
+    artifact(view = {}, { show = true, card = true, previewOnly = false } = {}, path) {
       const artifact = artifactNotice(view);
       if (!artifact || closed) return false;
-      emit('artifact', { artifact, show: show === true, card: card === true });
+      emit('artifact', { artifact: files.preview(path, artifact), show: show === true, card: card === true,
+        ...(previewOnly === true && { previewOnly: true }) });
       return true;
     },
     // A notice from the background learning loop: plain, bounded fields only.

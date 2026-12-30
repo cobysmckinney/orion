@@ -1,17 +1,21 @@
 // The task editor's preview of a schedule before it is saved: the next
 // times on this computer's clock and what each run will be like. It runs
-// nothing and calls no model (schedule-preview-view.js); Run now stays in
+// nothing and calls no model (schedule-preview-view.js); Run once stays in
 // the task's row.
 import React, { useMemo, useState } from 'react';
 import { Button, FormError, Select, useLoader } from './ui.jsx';
+import { MAIL_AND_CALENDAR } from '../../daily-brief.js';
 import { MAIN_BOT } from './bot-appearance.js';
 import { AccountDialog } from './ConnectionsSettings.jsx';
 import { previewFacts, previewStateText } from './schedule-preview-view.js';
-import { BRIEF_SOURCES, SOURCE_CHOICES, readSourceStatus, sourceApp, sourceChecks, sourceName, sourceStatus, suggestedSources } from './schedule-sources.js';
+import { SOURCE_CHOICES, briefSourceIds, readSourceStatus, sourceApp, sourceChecks, sourceName, sourceStatus, suggestedSources } from './schedule-sources.js';
 
 const api = window.orion;
 
-function SourceReadout({ ids, owner, item, host, convert }) {
+// Saved state only, as the readout below shows it.
+export const readTaskSources = (ids, botId, taskId) => readSourceStatus(api, sourceChecks(ids), botId, taskId);
+
+function SourceReadout({ ids, owner, item, host }) {
   const [account, setAccount] = useState(null);
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
@@ -25,14 +29,13 @@ function SourceReadout({ ids, owner, item, host, convert }) {
     setError('');
     api.bots.openFolder(botId, taskId).catch(error => { setError(error.message); recheck(); });
   };
-  const actual = convert ? { id: item.id, name: 'The new bot' } : owner;
   return <div className="task-sources">
     <dl className="schedule-preview-facts" aria-live="polite">
       {ids.map(id => {
         const app = sourceApp(id);
         const name = sourceName(id);
         const { status, detail } = data || problem
-          ? sourceStatus(id, { owner: actual, scheduler: host?.scheduler, status: data })
+          ? sourceStatus(id, { owner, scheduler: host?.scheduler, status: data })
           : { status: 'Checking settings…' };
         return <div key={id} data-source={id} className={status === 'Needs setup' ? 'is-warning' : undefined}>
           <dt>{app ? <button type="button" className="settings-link" aria-label={'Review ' + name + ' in Accounts'}
@@ -89,26 +92,39 @@ function TaskSources({ instructions, ...props }) {
   </section>;
 }
 
-export function BriefSources({ source = 'microsoft', onChange, ...props }) {
-  const ids = Object.hasOwn(BRIEF_SOURCES, source) && BRIEF_SOURCES[source];
+// Read only the same sign-in metadata as Settings. Decide on a default
+// after both replies arrive, so their order can never switch a draft.
+export function useBriefAccounts(enabled) {
+  const { data, error } = useLoader(async () => {
+    if (!enabled) return null;
+    const [microsoft, apps] = await Promise.allSettled([api.connections?.status(), api.connections?.apps?.status()]);
+    const google = apps.value?.apps?.find(app => app.id === 'google' && !app.problem);
+    return { microsoft: microsoft.value?.microsoft ?? null, google: google?.connection ?? null };
+  }, null, enabled);
+  return data ?? (error ? { microsoft: null, google: null } : {});
+}
+
+export function BriefSources({ source = 'microsoft', requiredSources = MAIL_AND_CALENDAR, onChange, ...props }) {
+  const ids = briefSourceIds(source, requiredSources);
+  const calendar = requiredSources.includes('calendar') && ' and Calendar';
   return <section className="brief-sources" aria-label="Required sources">
     <label>Required sources
       <Select aria-label="Briefing account" value={source} disabled={!onChange} onChange={event => onChange(event.target.value)}>
         {!ids && <option value={source} disabled>Unsupported source</option>}
-        <option value="microsoft">Microsoft 365 · Outlook and Calendar</option>
-        <option value="google">Google Workspace · Gmail and Calendar</option>
+        <option value="microsoft">Microsoft 365 · Outlook{calendar}</option>
+        <option value="google">Google Workspace · Gmail{calendar}</option>
       </Select>
     </label>
     {ids ? <SourceReadout ids={ids} {...props} /> : <p className="page-warning">Check your saved account.</p>}
-    <small>Missing sources make the brief partial.</small>
+    <small>Missing checks make the report partial.</small>
   </section>;
 }
 
 // spec: the schedule the form says now; item: the task being edited, or
 // null; owner: its bot; host: the Bots page's view ({ scheduler, background }).
-export function SchedulePreview({ spec, times, item = null, owner = null, approvalMode = 'auto', direct = false, host = null, instructions = '', convert = false, brief = false, followUp = false, compact = false }) {
-  const facts = useMemo(() => previewFacts({ approvalMode, scheduler: host?.scheduler, background: host?.background, direct, lastDay: times.lastDay }),
-    [approvalMode, host, direct, times.lastDay]);
+export function SchedulePreview({ spec, times, item = null, owner = null, approvalMode = 'auto', direct = false, host = null, instructions = '', brief = false, mailOnly = false, followUp = false, compact = false }) {
+  const facts = useMemo(() => previewFacts({ item, approvalMode, scheduler: host?.scheduler, background: host?.background, direct, lastDay: times.lastDay }),
+    [item, approvalMode, host, direct, times.lastDay]);
   if (times.error) return <p className="page-warning" role="status">{times.error}</p>;
   const state = previewStateText({ item, scheduler: host?.scheduler, spec, times });
   const cutoff = times.review && <p className="subtext" role="status">
@@ -118,13 +134,15 @@ export function SchedulePreview({ spec, times, item = null, owner = null, approv
   </p>;
   if (!times.runs.length) return times.ended ? <section className="schedule-preview"><h3>{state}</h3>{cutoff}</section> : null;
   const [first] = times.runs;
-  if (brief || followUp) return <section className="schedule-preview brief-preview" aria-label={followUp ? 'Follow-up details' : 'Daily brief details'}>
+  if (brief || followUp) return <section className="schedule-preview brief-preview" aria-label={followUp ? 'Follow-up details' : mailOnly ? 'Inbox check details' : 'Daily brief details'}>
     <h3 aria-live="polite">Next local run · <time dateTime={first.iso}>{first.text}</time></h3>
     {first.note && <span className="schedule-preview-clock">{first.note}</span>}
     {cutoff}
     {state && <p className="schedule-preview-state">{state}</p>}
     {followUp && <TaskSources instructions={instructions} owner={owner} host={host} item={item} />}
-    <p className="subtext">Read only. Gizmo saves a report and leaves mail, events and files unchanged.</p>
+    <p className="subtext">{followUp ? 'Read only. Gizmo saves a report and leaves mail, events and files unchanged.'
+      : mailOnly ? 'Read only. The report verifies mail only, including when no messages match.'
+      : 'Read only. The daily brief verifies mail and calendar separately on the same account.'}</p>
     {!compact && <details>
       <summary>More times and scheduling details</summary>
       {times.runs.length > 1 && <ol className="schedule-preview-times">
@@ -149,7 +167,7 @@ export function SchedulePreview({ spec, times, item = null, owner = null, approv
       </li>)}
     </ol>
     {cutoff}
-    {!direct && <TaskSources instructions={instructions} owner={owner} host={host} item={item} convert={convert} />}
+    {!direct && <TaskSources instructions={instructions} owner={owner} host={host} item={item} />}
     <details open={facts.some(fact => fact.tone === 'warning')}>
       <summary>Approvals and timing</summary>
       <dl className="schedule-preview-facts">

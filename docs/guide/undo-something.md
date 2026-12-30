@@ -20,7 +20,7 @@ Gizmo keeps plain local copies of previous file contents for up to seven days, w
 
 ## What you can undo
 
-- Choose **Undo** on the notice after selecting **⋯ → Mark done**. To revisit an older task, open **History** in the bot’s header or press Ctrl+K.
+- Choose **Undo** on the notice after selecting **⋯ → Finish**. Closed browser tabs stay closed. To revisit an older task, open **History** in the bot’s header or press Ctrl+K.
 - For something Gizmo learned, choose **Undo** on the notice in chat. You can also right-click the bot and open **Memory**. To restore the previous version of a skill, type `/skills undo <name>` in that bot’s chat.
 - Right-click a specialist and open **Notebook**. Choose **Undo last change** or open **Versions** to restore any of its last 30 versions.
 - For a document, ask the bot to reverse its edits. To preserve a particular version, save a copy from the Files panel before asking for changes.
@@ -32,4 +32,4 @@ Gizmo keeps plain local copies of previous file contents for up to seven days, w
 - Changes made on websites: what a site did after a click is up to the site.
 - A command that already ran on this computer. Some effects require a separate repair or a backup.
 
-When you are unsure what a step did, ask Gizmo to check or open **⋯ → Activity and diagnostics** in the chat header.
+When you are unsure what a step did, ask Gizmo to check or open **⋯ → Run details** in the chat header.

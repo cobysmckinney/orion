@@ -9,12 +9,15 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { agentFixture } from "./helpers/fixture-home.js";
 import { approvingUi } from "./helpers/agent-ui.js";
+import { askBefore } from "./helpers/approval-rules.js";
 
 agentFixture("subagents-together");
 // Every action of the task: its own and its subagents' records.
 const allActions = (evidence) => [...evidence.actions, ...(evidence.subrecords ?? []).flatMap((record) => record.actions)];
 const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
+const { createAgentContext } = await import("../src/agent/agent-state.js");
+const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { finishReply } = await import("../src/api.js");
 const { final } = await import("./helpers/model-replies.js");
 const sessions = await import("../src/sessions.js");
@@ -120,8 +123,196 @@ const untilAborted = (signal) => new Promise((_, reject) => {
   else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
 });
 
+// The real desktop prompt queue and the opaque handles sent to step rows.
+function desktop() {
+  const events = [];
+  const ui = createDesktopUI(event => events.push(event));
+  const of = type => events.filter(event => event.type === type);
+  const helper = task => {
+    const step = of("step-start").findLast(item => item.label === "Subagent worker · " + task);
+    return of("step-helper").find(item => item.id === step?.id);
+  };
+  return { ui, events, of, helper };
+}
+
+test("cancelling a queued approval releases its deadline hold without advancing past the visible prompt", async () => {
+  const events = [];
+  const ui = createDesktopUI(event => events.push(event));
+  const ctx = createAgentContext(ui);
+  let holds = 0;
+  ctx.operation = { deadline: { hold() { holds++; return () => { holds--; }; } } };
+  const beta = new AbortController();
+  const ask = (name, signal) => ctx.confirmSerially({ name, args: {} }, { signal });
+  const first = ask("alpha");
+  const second = ask("beta", beta.signal);
+  const last = ask("gamma");
+  await settle();
+  const prompts = () => events.filter(event => event.type === "prompt");
+  const original = prompts()[0].id;
+  assert.equal(holds, 3);
+  beta.abort();
+  await assert.rejects(second, { name: "AbortError" });
+  await settle();
+  assert.equal(holds, 2);
+  assert.deepEqual(prompts().map(prompt => prompt.tool), ["alpha"]);
+  assert.equal(ui.answer(original, "approve"), true);
+  assert.equal(await first, true);
+  await settle();
+  assert.deepEqual(prompts().map(prompt => prompt.tool), ["alpha", "gamma"]);
+  assert.equal(ui.answer(prompts()[1].id, "approve"), true);
+  assert.equal(await last, true);
+  assert.equal(holds, 0);
+});
+
 for (const toolMode of ["native", "bridge"]) {
   // ------------------------------------------------------------- stopping --
+
+  test(`${toolMode}: stopping the middle of three queued worker approvals preserves the others and delivers ordered reports once`, async t => {
+    configure(toolMode);
+    await askBefore("post_entry");
+    const { ui, of, helper } = desktop();
+    const prepared = [], posted = [];
+    const post = fixtureTool("post_entry", "mutating", ({ entry }) => { posted.push(entry); return { ok: true }; });
+    post.definition.approvalDetail = ({ entry }) => {
+      prepared.push(entry);
+      return { approval_text: "Post " + entry };
+    };
+    const tasks = ["Alpha", "Beta", "Gamma"];
+    const gates = new Map(tasks.map(task => [task, Promise.withResolvers()]));
+    const { api, rootRequests, childRequests } = router({
+      root: messages => hasResults(messages) ? final("Alpha and Gamma finished. Beta’s supplier was left out.") : calls(...delegations(...tasks)),
+      child: sub => sub.rounds ? report({ summary: sub.task + " checked." }) : gates.get(sub.task).promise,
+    });
+    const { agent } = await agentWith(api, { ui, tools: [post] });
+    t.after(() => agent.quit());
+    const run = agent.submit("Check all three suppliers");
+    await until(() => childRequests().length === 3);
+    // Queue the prompts in a known order, regardless of checkpoint timing.
+    for (const entry of tasks) {
+      gates.get(entry).resolve(calls(["post_entry", { entry }]));
+      await until(() => prepared.includes(entry));
+      await settle();
+    }
+    assert.equal(of("prompt").length, 1);
+    const alpha = of("prompt")[0];
+    assert.match(alpha.label, /Alpha/);
+    assert.equal(alpha.agent, "worker");
+    const beta = helper("Beta");
+    assert.equal(new Set(of("step-helper").map(item => item.helperId)).size, 3);
+    assert.equal(agent.stopHelper(beta.requestId + 1, beta.helperId), false);
+    assert.equal(agent.stopHelper(beta.requestId, "worker"), false);
+    assert.equal(agent.stopHelper(beta.requestId, beta.helperId), true);
+    assert.equal(agent.stopHelper(beta.requestId, beta.helperId), false);
+    await until(() => of("step-finish").some(event => event.id === beta.id));
+    assert.deepEqual(of("dismiss-prompt"), [], "Alpha's original prompt is untouched");
+    assert.equal(ui.answer(alpha.id, "approve"), true);
+    await until(() => of("prompt").length === 2);
+    const gamma = of("prompt")[1];
+    assert.match(gamma.label, /Gamma/);
+    assert.equal(ui.answer(gamma.id, "approve"), true);
+    await run;
+    assert.deepEqual(posted, ["Alpha", "Gamma"]);
+    assert.equal(of("prompt").length, 2);
+    assert.equal(childRequests("Beta").length, 1);
+    const results = delegationResults(agent.conversation);
+    assert.deepEqual(results.map(result => result.status), ["complete", "stopped", "complete"]);
+    assert.deepEqual(results.map(result => result.summary), ["Alpha checked.", "", "Gamma checked."]);
+    assert.match(results[1].gaps[0], /incomplete.*Beta/);
+    assert.deepEqual(results[1].changes.map(change => change.state), ["not_executed"]);
+    assert.deepEqual(of("step-finish").filter(event => event.stopped).map(event => event.id), [beta.id]);
+    assert.equal(of("finished").at(-1).outcome, "Partial");
+    assert.equal(agent.stopHelper(beta.requestId, beta.helperId), false);
+    const lead = rootRequests();
+    assert.equal(lead.length, 2);
+    for (const text of ["Alpha checked.", results[1].gaps[0], "Gamma checked."]) assert.equal(lead[1].text.split(text).length - 1, 1, text);
+    assert.match(agent.conversation.at(-1).content, /Beta’s supplier was left out/);
+    const saved = agent.sessionSnapshot();
+    assert.doesNotMatch(JSON.stringify(saved), new RegExp(beta.helperId), "live controls are never saved");
+    assert.deepEqual(saved.replyRecords.at(-1).actions.filter(item => item.tool === "delegate_task").map(item => item.state),
+      ["completed", "partial", "completed"]);
+  });
+
+  test(`${toolMode}: stopping the helper with the open approval dismisses only that prompt and ignores its late answer`, async t => {
+    configure(toolMode);
+    await askBefore("post_entry");
+    const { ui, of, helper } = desktop();
+    const posted = [];
+    const post = fixtureTool("post_entry", "mutating", ({ entry }) => { posted.push(entry); return { ok: true }; });
+    const { api } = router({
+      root: messages => hasResults(messages) ? final("One part remains.") : calls(...delegations("Alpha", "Beta")),
+      child: sub => sub.rounds ? report({}) : calls(["post_entry", { entry: sub.task }]),
+    });
+    const { agent } = await agentWith(api, { ui, tools: [post] });
+    t.after(() => agent.quit());
+    const run = agent.submit("Check two suppliers");
+    await until(() => of("prompt").length === 1);
+    const [original] = of("prompt");
+    const task = original.label.includes("Alpha") ? "Alpha" : "Beta";
+    const { requestId, helperId } = helper(task);
+    assert.equal(agent.stopHelper(requestId, helperId), true);
+    await until(() => of("prompt").length === 2);
+    assert.equal(ui.answer(original.id, "approve"), false);
+    assert.equal(ui.answer(of("prompt")[1].id, "approve"), true);
+    await run;
+    assert.deepEqual(posted, [task === "Alpha" ? "Beta" : "Alpha"]);
+    assert.equal(agent.sessionSnapshot().taskEvidence.denials, undefined, "a stop is not a saved refusal");
+    assert.deepEqual(of("dismiss-prompt").map(event => event.id), of("prompt").map(event => event.id));
+  });
+
+  test(`${toolMode}: a late model reply and a stale click cannot replace a stopped result or affect a new helper of the same name`, async t => {
+    configure(toolMode);
+    const { ui, of, helper } = desktop();
+    const first = Promise.withResolvers(), replacement = Promise.withResolvers();
+    let betaCalls = 0, rootRound = 0;
+    const { api, childRequests } = router({
+      root: () => ++rootRound === 1 ? calls(...delegations("Alpha", "Beta", "Gamma"))
+        : rootRound === 2 ? calls(...delegations("Beta")) : final("Finished the replacement."),
+      child: sub => sub.task !== "Beta" ? report({ summary: sub.task }) : ++betaCalls === 1 ? first.promise : replacement.promise,
+    });
+    const { agent } = await agentWith(api, { ui });
+    t.after(() => agent.quit());
+    const run = agent.submit("Run the searches");
+    await until(() => childRequests("Beta").length === 1);
+    const old = helper("Beta");
+    assert.equal(agent.stopHelper(old.requestId, old.helperId), true);
+    await until(() => childRequests("Beta").length === 2);
+    const next = helper("Beta");
+    assert.equal(next.requestId, old.requestId);
+    assert.notEqual(next.helperId, old.helperId);
+    assert.equal(agent.stopHelper(old.requestId, old.helperId), false);
+    first.resolve(report({ summary: "Too late" }));
+    await settle();
+    assert.equal(of("step-finish").filter(event => event.id === old.id).length, 1);
+    replacement.resolve(report({ summary: "New report" }));
+    await run;
+    assert.deepEqual(delegationResults(agent.conversation).map(item => item.summary || item.status),
+      ["Alpha", "stopped", "Gamma", "New report"]);
+    assert.doesNotMatch(JSON.stringify(agent.conversation), /Too late/);
+  });
+
+  test(`${toolMode}: a simultaneous chat stop wins over stopping one helper`, async t => {
+    configure(toolMode);
+    const { ui, of, helper } = desktop();
+    const { api, childRequests, rootRequests } = router({
+      root: () => calls(...delegations("Alpha", "Beta", "Gamma")),
+      child: (_sub, _messages, signal) => untilAborted(signal),
+    });
+    const { agent } = await agentWith(api, { ui });
+    t.after(() => agent.quit());
+    const run = agent.submit("Check the suppliers");
+    await until(() => childRequests().length === 3);
+    const { requestId, helperId } = helper("Beta");
+    assert.equal(agent.stopHelper(requestId, helperId), true);
+    agent.cancel();
+    assert.equal(agent.stopHelper(requestId, helper("Alpha").helperId), false);
+    await run;
+    assert.equal(rootRequests().length, 1);
+    assert.deepEqual(of("finished").map(item => item.outcome), ["Stopped"]);
+    assert.equal(of("step-finish").filter(event => event.stopped).length, 0);
+    const results = delegationResults(agent.conversation);
+    assert.equal(results.length, 3);
+    for (const item of results) assert.match(item.error, /Cancel/);
+  });
 
   test(`${toolMode}: stopping the parent stops every subagent at once; none takes another step`, async () => {
     configure(toolMode);
@@ -340,6 +531,70 @@ for (const toolMode of ["native", "bridge"]) {
 }
 
 for (const toolMode of ["native", "bridge"]) {
+  test(`${toolMode}: a stopped helper keeps prior and uncertain changes and a matching sibling retry stays blocked after reopening`, async t => {
+    configure(toolMode);
+    const { ui, helper, of } = desktop();
+    const returned = Promise.withResolvers(), alpha = Promise.withResolvers(), gamma = Promise.withResolvers();
+    const dispatched = [];
+    const post = fixtureTool("post_entry", "mutating", ({ entry }) => {
+      dispatched.push(entry);
+      return entry === "in flight" ? returned.promise : { ok: true };
+    });
+    const repeat = () => calls(["post_entry", { entry: "in flight" }]);
+    const { api, childRequests } = router({
+      root: messages => hasResults(messages) ? final("One outcome is unknown.") : calls(...delegations("Alpha", "Beta", "Gamma")),
+      child: sub => {
+        if (sub.task === "Beta") return sub.rounds ? repeat() : calls(["post_entry", { entry: "earlier" }]);
+        return sub.rounds ? report({ summary: "Claimed success" }) : sub.task === "Alpha" ? alpha.promise : gamma.promise;
+      },
+    });
+    const { agent } = await agentWith(api, { ui, tools: [post] });
+    t.after(() => agent.quit());
+    const run = agent.submit("Post the items");
+    await until(() => dispatched.length === 2);
+    const beta = helper("Beta");
+    assert.equal(agent.stopHelper(beta.requestId, beta.helperId), true);
+    await until(() => of("step-finish").some(item => item.id === beta.id));
+    gamma.resolve(repeat());
+    await until(() => childRequests("Gamma").length === 2);
+    assert.match(childRequests("Gamma")[1].text, /stopped earlier and has not returned yet/);
+    returned.resolve({ ok: true }); // Too late to confirm the operation.
+    await settle();
+    alpha.resolve(repeat());
+    await run;
+    assert.match(childRequests("Alpha")[1].text, /earlier matching action has an unknown effect/);
+    const results = delegationResults(agent.conversation);
+    assert.deepEqual(results.map(item => item.status), ["partial", "stopped", "partial"]);
+    assert.match(results[1].gaps[0], /not undone/);
+    assert.deepEqual(results[1].changes.map(change => [change.tool, change.state]),
+      [["post_entry", "submitted"], ["post_entry", "outcome_unknown"]]);
+    const finish = of("step-finish").find(item => item.id === beta.id);
+    assert.equal(finish.summary, "stopped · 1 outcome unknown · 1 ran, unverified");
+    assert.match(finish.detail, /outcome unknown · post_entry/);
+    assert.match(finish.detail, /Earlier changes were not undone/);
+    assert.deepEqual(dispatched, ["earlier", "in flight"]);
+    assert.equal(of("finished").at(-1).outcome, "Unknown");
+    const saved = agent.sessionSnapshot();
+    const { id } = sessions.saveSession({ ...saved, workspace: process.cwd() });
+    await agent.quit();
+
+    let round = 0;
+    const again = router({
+      root: () => round++ ? final("The prior change still needs checking.") : calls(...delegations("New worker")),
+      child: sub => sub.rounds ? report({}) : repeat(),
+    });
+    const { agent: reopened } = await agentWith(again.api, { tools: [post] });
+    t.after(() => reopened.quit());
+    await reopened.submit(`/resume ${id}`);
+    assert.deepEqual(delegationResults(reopened.conversation), results);
+    assert.equal(reopened.stopHelper(beta.requestId, beta.helperId), false);
+    await reopened.submit(`/continue ${saved.taskEvidence.taskId} Check the uncertain entry`);
+    assert.equal(delegationResults(reopened.conversation).at(-1).status, "partial");
+    assert.match(again.childRequests("New worker").at(-1).text, /earlier matching action has an unknown effect/);
+    assert.deepEqual(dispatched, ["earlier", "in flight"]);
+    assert.deepEqual(allActions(reopened.sessionSnapshot().taskEvidence).map(item => item.state), ["submitted", "outcome_unknown"]);
+  });
+
   // #481: the same change from a parallel subagent while the first one runs.
   test(`${toolMode}: a change still running in one subagent is refused to another as running, not as an unknown effect`, async () => {
     configure(toolMode);

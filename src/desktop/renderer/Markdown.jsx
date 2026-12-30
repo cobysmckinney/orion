@@ -1,9 +1,12 @@
-import React, { createContext, useContext, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createMarkdownView, safeLinkUrl } from '../markdown.js';
 import { botMentions } from '../../bot-mentions.js';
 import { sentMessageParts } from './composer-input.js';
 import { chipRanges, qualifyPaths, referenceRanges, replyFileId } from './references.js';
 import { copyText } from './clipboard.js';
+import { addTableControls } from './reply-table.js';
+import { isCompleted } from '../../outcomes.js';
+import { moveInReply, registerReply } from './reply-quote.js';
 
 const api = window.orion;
 export const ChatReferences = createContext(null);
@@ -17,7 +20,6 @@ function referenceRenderer(peers, reply, submitted) {
   // a new invitation. Streaming replies only parse their unfinished lines.
   const { prompt, attachments } = submitted ? sentMessageParts(submitted.text, submitted.attachmentNames, submitted.prompt) : { prompt: null };
   const invitations = prompt === null ? null : botMentions(prompt, peers).invited;
-  const sentPaths = new Map();
   function append(parent, reference, raw) {
     const { kind, label, value } = reference;
     const button = document.createElement('button');
@@ -25,6 +27,7 @@ function referenceRenderer(peers, reply, submitted) {
     button.className = 'reference-chip';
     button.dataset.kind = kind;
     button.dataset.raw = raw;
+    button.dataset.quoteText = raw.startsWith('[') ? label : raw;
     const name = document.createElement('span');
     name.className = 'truncate';
     name.textContent = label;
@@ -42,22 +45,17 @@ function referenceRenderer(peers, reply, submitted) {
     }
     button.setAttribute('aria-label', value.includes(label) ? button.title : label + ' · ' + button.title);
     parent.append(button);
-    return name;
   }
   return {
     prompt,
     finishMessage(parent) {
-      // Lines, emphasis and cells split one submitted message into runs.
-      // Qualify across those runs without retaining any streamed reply DOM.
-      if (sentPaths.size > 1) {
-        qualifyPaths([...sentPaths.keys()]);
-        for (const [path, name] of sentPaths) if (name.textContent !== path.label) name.textContent = path.label;
-      }
-      sentPaths.clear();
       // Even an unfinished code block must leave attachments outside the
       // user's Markdown and its copy action.
       if (!attachments?.length) return;
       const list = document.createElement('p');
+      list.className = 'incoming-attachments';
+      list.setAttribute('role', 'group');
+      list.setAttribute('aria-label', 'Incoming attachments');
       for (const name of attachments) {
         if (list.childNodes.length) list.append('\n');
         append(list, { kind: 'attachment', value: name, label: name }, '📎 ' + name);
@@ -67,20 +65,27 @@ function referenceRenderer(peers, reply, submitted) {
     localLink(parent, label, url) {
       if (safeLinkUrl(url)) return false;
       const [file] = referenceRanges(url);
-      if (!file || file.start || file.end !== url.length) return false;
+      if (!file || file.start || file.end !== url.length || !replyFileId(file, reply?.files)) return false;
       append(parent, label === url ? file : { ...file, label }, '[' + label + '](' + url + ')');
       return true;
     },
     inline(source, offset) {
       const invited = invitations ?? botMentions(source, peers).invited;
       return (parent, text, from, appendText) => {
-        const ranges = chipRanges(text, invited, reply?.files, invitations ? offset + from : from);
+        const ranges = chipRanges(text, invited, reply?.files, invitations ? offset + from : from, { includePaths: true });
         if (!ranges.length) return false;
         let start = 0;
         for (const range of ranges) {
           if (start < range.start) appendText(text.slice(start, range.start));
-          const name = append(parent, range, text.slice(range.start, range.end));
-          if (invitations && range.kind !== 'mention') sentPaths.set(range, name);
+          const raw = text.slice(range.start, range.end);
+          if (range.kind === 'mention' || replyFileId(range, reply?.files)) append(parent, range, raw);
+          else {
+            // An ordinary text span has no file action, even when quoted.
+            const path = document.createElement('span');
+            path.dataset.pathText = range.value;
+            path.textContent = raw;
+            parent.append(path);
+          }
           start = range.end;
         }
         if (start < text.length) appendText(text.slice(start));
@@ -96,7 +101,7 @@ function referenceRenderer(peers, reply, submitted) {
 function selectedText(range) {
   const ancestor = range.commonAncestorContainer;
   const element = ancestor.nodeType === Node.TEXT_NODE ? ancestor.parentElement : ancestor;
-  const selector = 'button.reference-chip[data-raw]';
+  const selector = 'button.reference-chip[data-raw], .compact-path[data-raw]';
   const single = element.closest(selector);
   if (single) return single.dataset.raw;
   if (!element.querySelector(selector)) return;
@@ -104,7 +109,7 @@ function selectedText(range) {
   const chips = fragment.querySelectorAll(selector);
   if (!chips.length) return;
   for (const chip of chips) chip.replaceWith(chip.textContent ? chip.dataset.raw : '');
-  for (const control of fragment.querySelectorAll('.copy-code, .message-actions')) control.remove();
+  for (const control of fragment.querySelectorAll('.copy-code, .message-actions, [data-reply-control]')) control.remove();
   const plain = document.createElement('div');
   plain.className = 'message-content';
   plain.inert = true;
@@ -158,9 +163,43 @@ function handleClick(event) {
   if (url) api.openExternal?.(url).catch(() => {});
 }
 
+// A view preference belongs to this one message. Qualify labels across
+// separate paragraphs and emphasis runs. Changing it never reparses the
+// answer or replaces sorted rows, links, recorded files or Copy handlers.
+function usePathDisplay(target, enabled, text, references) {
+  const [available, setAvailable] = useState(false);
+  const [compact, setCompact] = useState(false);
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    const paths = Array.from(target.current.querySelectorAll('[data-path-text]'), node =>
+      ({ node, value: node.dataset.pathText, raw: node.textContent }));
+    setAvailable(paths.length > 0);
+    if (!compact || !paths.length) return;
+    qualifyPaths(paths);
+    for (const { node, label, value, raw } of paths) {
+      node.className = 'compact-path';
+      node.dataset.raw = raw;
+      node.title = value;
+      node.setAttribute('role', 'img');
+      node.setAttribute('aria-label', value);
+      node.textContent = label;
+    }
+    return () => {
+      for (const { node, raw } of paths) {
+        for (const name of ['class', 'data-raw', 'title', 'role', 'aria-label']) node.removeAttribute(name);
+        node.textContent = raw;
+      }
+    };
+  }, [enabled, compact, text, references]);
+  return enabled && available && <button type="button" className="message-paths small-button text-button"
+    data-reply-control="" aria-expanded={!compact} onClick={() => setCompact(value => !value)}>
+    {compact ? 'Expand paths' : 'Collapse paths'}
+  </button>;
+}
+
 // One streaming view per message: finished blocks render once, and each
 // update only rebuilds the unfinished tail. Model text never becomes HTML.
-export function Markdown({ text, className = '', submitted = null }) {
+export function Markdown({ text, className = '', submitted = null, receipt, completed = false }) {
   const target = useRef(null);
   const view = useRef(null);
   const peers = useContext(ChatReferences);
@@ -175,5 +214,15 @@ export function Markdown({ text, className = '', submitted = null }) {
     references?.finishMessage(target.current);
     addCopyButtons(target.current);
   }, [text, references]);
-  return <div className={`message-content ${className}`} ref={target} onClick={handleClick} />;
+  const replyId = isCompleted(receipt?.outcome) ? receipt.id : undefined;
+  useLayoutEffect(() => {
+    if (replyId) return registerReply(target.current, text);
+  }, [replyId, text, references]);
+  useLayoutEffect(() => {
+    if (completed) return addTableControls(target.current);
+  }, [completed, text, references]);
+  const pathToggle = usePathDisplay(target, completed || Boolean(submitted), text, references);
+  return <><div className={`message-content ${className}`} ref={target} onClick={handleClick}
+    data-reply-id={replyId} tabIndex={replyId ? 0 : undefined} onKeyDown={replyId ? moveInReply : undefined}
+    aria-description={replyId ? 'Select text with Shift and the arrow keys. Press Tab to quote it.' : undefined} />{pathToggle}</>;
 }

@@ -1,0 +1,1 @@
+Choose Keep and continue under a side answer to save it on this computer and ask follow-up questions without steering the main task. Reopen it from Kept side questions in the original chat, or choose Forget to remove it.

@@ -17,33 +17,19 @@
 .creation-dialog .bot-fields { gap: 12px; }
 .creation-dialog .bot-editor > fieldset > .page-note { margin: 8px 0; }
 .creation-dialog .bot-fields > * { min-width: 0; }
-.creation-dialog .field, .creation-dialog .avatar-options { gap: 6px; }
-.creation-dialog .field > span, .creation-dialog .avatar-options strong {
+.creation-dialog .field { gap: 6px; }
+.creation-dialog .field > span, .creation-dialog .profile-templates > span {
   font-size: var(--t-small); color: var(--muted); padding-inline: 8px;
 }
-.creation-dialog .field :is(input, textarea) { padding: 9px 13px; font-size: var(--t-ui); background: var(--panel); border-radius: 12px; }
+.creation-dialog .field :is(input, textarea, select) { padding: 9px 13px; font-size: var(--t-ui); background: var(--panel); border-radius: 12px; }
 .creation-dialog .field :is(input, textarea):focus-visible { outline-width: 1px; }
-.creation-dialog .add-instructions { justify-self: start; }
-.creation-dialog .avatar-picker.compact { gap: 12px; grid-template-columns: minmax(0,1fr); }
-.compact .avatar-preview { padding: 0; background: transparent; }
-.compact .avatar-shapes, .compact .avatar-colors { background: var(--panel); border: 1px solid var(--line); padding: 10px 14px; }
-.compact .avatar-shapes {
-  margin: 0 0 -6px; gap: 4px; grid-template-columns: repeat(6, minmax(0,1fr)); border-radius: 14px 14px 0 0;
-}
-.compact .avatar-shapes button { padding: 4px; background: transparent; border-color: transparent; border-radius: 50%; aspect-ratio: 1; justify-self: center; max-width: 100%; }
-.compact .avatar-shapes button:hover { background: var(--hover); }
-.compact .avatar-shapes button[aria-pressed=true] { background: var(--ground); border-color: var(--muted); }
-.compact .avatar-shapes svg { max-width: 100%; }
-.compact .avatar-colors { padding-block: 15px; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 8px; border-radius: 0 0 14px 14px; }
-.compact .avatar-colors button { max-width: 24px; }
+.creation-dialog .bot-starters button { padding-inline: 7px; gap: 3px; }
+.creation-dialog .setup-face { gap: 14px; flex-wrap: wrap; }
+.setup-face [role=img] { display: flex; }
 .creation-dialog .bot-editor .editor-actions { margin-top: 20px; padding: 0; border-top: 0; }
 .creation-dialog .editor-actions button { flex: 1 1 0; justify-content: center; min-height: 35px; height: auto; padding: 7px 12px; border-radius: 20px; white-space: normal; }
 .creation-dialog .editor-actions .text-button { background: var(--panel); color: var(--ink); }
 .creation-dialog .editor-actions .text-button:hover { background: var(--hover); }
-@container (max-width: 370px) {
-  .compact .avatar-colors { grid-template-columns: repeat(6,minmax(0,1fr)); gap: 11px 6px; }
-  .compact .avatar-shapes, .compact .avatar-colors { padding-inline: 8px; }
-}
 @media (max-width: 570px) {
   .place-dialog .page { padding-inline: 14px; }
   .directory-dialog .place-nav { padding-left: 16px; }

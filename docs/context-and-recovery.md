@@ -2,7 +2,7 @@
 
 ## The request budget
 
-Each request has a budget that covers the runtime instructions, guidance, skills, tool definitions and the conversation. It follows the model's context window, or `MAX_CONTEXT_CHARS` and `CONTEXT_TOKENS` when you set them (see [Configuration](configuration.md#requests-and-context)). `/context` shows the window and where it comes from, how much of the budget the conversation uses (instructions and tools, conversation, tool results), and how often older turns were compacted; the desktop shows the same in Activity.
+Each request has a budget that covers the runtime instructions, guidance, skills, tool definitions and the conversation. It follows the model's context window, or `MAX_CONTEXT_CHARS` and `CONTEXT_TOKENS` when you set them (see [Configuration](configuration.md#requests-and-context)). `/context` shows the window and where it comes from, how much of the budget the conversation uses (instructions and tools, conversation, tool results), and how often older turns were compacted; the desktop shows the same in **Run details**.
 
 Completed older turns may be compacted at whole user-turn boundaries, keeping paired native calls and results, earlier summaries, your requirements and the assistant's task state. `COMPACTION` chooses a model-written summary or only a factual record. The current task is never silently dropped. If the fixed context, the active turn or the kept summary cannot fit, Gizmo says so; raise the budget or use `/new` with a short task. Image attachments count as a fixed allowance.
 
@@ -28,7 +28,9 @@ If the active checkpoint changes elsewhere or disappears, Gizmo saves the open c
 
 Gizmo keeps up to 1,000 conversations and 1 GB of session files. Check your current totals in **Settings → Data and transfer → Storage**. At either limit Gizmo removes the oldest eligible conversations first, one whole conversation at a time.
 
-The latest conversation with each specialist is protected, as are messages needed to reopen a desktop chat and records held by a running or unknown process. To protect another conversation, choose **Pin** from the chat’s **⋯** menu where available, or use `/save` in the terminal. Saves made before pinning was available also stay.
+The latest conversation with each specialist is protected, as are messages needed to reopen a desktop chat and records held by a running or unknown process. To protect another conversation, choose **Keep in History** from the chat’s **⋯** menu where available, or use `/save` in the terminal. Earlier manual saves stay protected too. Find the conversations you keep under **History → Kept**.
+
+**Stop keeping in History** lets automatic cleanup remove the conversation when History reaches either limit. Unpinning a bot only changes its place in the sidebar.
 
 To find earlier work, open the bot you worked with and ask it to recall the topic. Including a date, file name or phrase can help narrow the search.
 

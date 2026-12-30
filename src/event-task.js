@@ -8,6 +8,8 @@ export const EVENT_SOURCES = Object.freeze({
   task: "Another task finishes",
 });
 export const EVENT_INTERVALS = [5, 15, 30, 60];
+export const MAX_INBOX_MESSAGES = 50;
+export const MAX_BATCH = 20;
 export const isEventTask = job => job?.kind === "event";
 export const mailSource = source => source === "outlook" || source === "gmail";
 export const timedSource = source => mailSource(source) || source === "linear";

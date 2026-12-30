@@ -9,9 +9,10 @@ import { dirname, join } from "node:path";
 import { fixtureHome } from "./helpers/fixture-home.js";
 
 fixtureHome("result-store");
-const { CONFIG_DIR, SENT_RESULT_CHARS, TOOL_RESULTS_DIR } = await import("../src/constants.js");
+const { CONFIG_DIR, SENT_RESULT_CHARS, TOOL_RESULTS_DIR, SIDE_QUESTIONS_DIR } = await import("../src/constants.js");
 const { referenceLargeResult, prepareResultViews, sweepToolResults, removeConversationResults, textOutline, UNSAVED_KEEP_MS } = await import("../src/result-store.js");
 const sessions = await import("../src/sessions.js");
+const sides = await import("../src/side-questions.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
 
 const conversationId = sessions.makeSessionId();
@@ -300,16 +301,47 @@ test("the outline lists headings and links within its bound", () => {
   assert.equal(textOutline("plain output\nwith no headings"), "");
 });
 
-test("deleting a conversation deletes its saved results; another record of it keeps them", () => {
+test("a named save keeps results and side questions after recovery deletion, until its own deletion", async () => {
   const conversation = sessions.makeSessionId();
-  const first = sessions.saveSession({ messages: [{ role: "user", content: "read the page" }], model: "m", toolMode: "native", conversationId: conversation });
+  const first = sessions.saveRecovery({ messages: [{ role: "user", content: "read the page" }], model: "m", toolMode: "native", conversationId: conversation },
+    "recovery-" + sessions.makeSessionId(), "owner");
   const second = sessions.saveSession({ messages: [{ role: "user", content: "read the page" }, { role: "assistant", content: "done" }], model: "m", toolMode: "native", conversationId: conversation });
   const sent = referenceLargeResult({ content: longPage() }, { conversationId: conversation, tool: "web_fetch" });
+  const scope = { conversationId: conversation, botId: null };
+  const thread = await sides.saveSideTurn(scope, { context: "read the page", question: "How long?", answer: "Forty sections." }, () => {});
   assert.ok(existsSync(sent.full_output_path));
-  sessions.deleteSession(first.id);
+  sessions.deleteSession(first.id, "owner");
   assert.ok(existsSync(sent.full_output_path), "a record of the conversation is left");
+  const named = { conversationId: sessions.loadSession(second.id).conversationId, botId: null };
+  assert.deepEqual(sides.readSideQuestion(named, thread.id), thread);
+  assert.doesNotMatch(JSON.stringify(sessions.loadSession(second.id)), /How long|Forty sections/);
   sessions.deleteSession(second.id);
   assert.equal(existsSync(join(TOOL_RESULTS_DIR, conversation)), false, "the conversation's folder went with its last record");
+  assert.deepEqual(sides.listSideQuestions(scope), []);
+  assert.deepEqual(readdirSync(SIDE_QUESTIONS_DIR), [], "the private file also went with its last record");
+});
+
+test("pruning a conversation removes its private side history and a late answer cannot recreate it", async () => {
+  const scope = { conversationId: sessions.makeSessionId(), botId: null };
+  const saved = sessions.saveSession({ messages: [{ role: "user", content: "Check the report" }], model: "m", toolMode: "native", conversationId: scope.conversationId },
+    { automatic: true });
+  const thread = await sides.saveSideTurn(scope, {
+    context: "REPORT-EXCERPT", question: "password=test-value-1", answer: "PRIVATE-SIDE-ANSWER token=test-value-2",
+  }, () => {});
+  const file = join(SIDE_QUESTIONS_DIR, readdirSync(SIDE_QUESTIONS_DIR)[0]);
+  assert.doesNotMatch(readFileSync(file, "utf8"), /test-value/);
+  const { readFileTool } = await import("../src/tools.js");
+  assert.match(readFileTool({ path: file }).error, /private configuration/);
+  const { buildDebugPack } = await import("../src/debug.js");
+  assert.doesNotMatch(JSON.stringify(buildDebugPack()), /REPORT-EXCERPT|PRIVATE-SIDE-ANSWER/);
+  const limits = { conversations: 0, bytes: 0 };
+  sessions.pruneRecoverySessions({ openChats: new Set([saved.id]), limits });
+  assert.deepEqual(sides.readSideQuestion(scope, thread.id), thread, "the open chat is protected");
+  sessions.pruneRecoverySessions({ openChats: new Set(), limits });
+  assert.equal(sessions.sessionExists(saved.id), false);
+  assert.equal(existsSync(file), false);
+  await assert.rejects(sides.saveSideTurn(scope, { thread, question: "Late?", answer: "Yes." }, () => {}), /Reopen/);
+  assert.deepEqual(sides.listSideQuestions(scope), []);
 });
 
 test("housekeeping removes the results of conversations never saved once idle, and keeps saved ones", () => {

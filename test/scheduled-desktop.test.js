@@ -731,9 +731,10 @@ test("global pause refuses Run now for tasks and bots without queuing a later su
   const { markup } = await import("./fixtures/renderer-components.js");
   const { RunControls } = await import("../src/desktop/renderer/ScheduleParts.jsx");
   const withBackground = runInNewContext(between("async function withBackground(", "\n}") + "\n}\nwithBackground",
-    { backgroundStatus: async () => ({}), SCHEDULING_PAUSED });
+    { backgroundStatus: async () => ({}), SCHEDULING_PAUSED, app: { getPath: name => "fixture " + name } });
   for (const view of [scheduleView(), botsView()]) {
-    const { jobs, bots } = await withBackground(view);
+    const { jobs, bots, downloadsFolder } = await withBackground(view);
+    assert.equal(downloadsFolder, bots && "fixture downloads");
     const item = (jobs ?? bots)[0];
     const html = markup(RunControls, { item });
     assert.match(html, /<button[^>]*disabled=""[^>]*title="Scheduled tasks are turned off/);

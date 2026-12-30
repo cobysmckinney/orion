@@ -29,7 +29,7 @@ Only `version` is required. Omitted switches are off and omitted lists are empty
 | `disabledTools` | Hides the named tools and blocks their use in chat, delegated and unattended calls. A block wins over an approval requirement. |
 | `requireApproval` | Asks every time, including in Auto and with a saved allow rule. Unattended runs refuse these calls. User rules can still deny them. |
 | `disableCustomTools` | Prevents Gizmo from importing user JavaScript tools. A disabled tool name alone does not prevent a module from loading. |
-| `disableScheduledRuns` | Pauses scheduled tasks, bots, direct jobs and Run now. Existing schedules stay on disk. Review overdue jobs before lifting the restriction. |
+| `disableScheduledRuns` | Pauses scheduled tasks, bots and direct jobs. Disables **Run once in background**. Existing schedules stay on disk. Review overdue jobs before lifting the restriction. |
 
 Use the exact case-sensitive tool names from the deployed build, up to 256 per list. Names accept ASCII letters, digits and underscores, start with a letter or underscore, and are at most 64 characters. There are no wildcards. A valid name that matches no tool has no effect. The file limit is 32 KiB. A missing file leaves the normal settings in force. An unreadable file, invalid field, unknown setting or unsupported version pauses agent tools, scheduled runs and custom JavaScript. The desktop displays an alert. Fix the file and restart Gizmo.
 

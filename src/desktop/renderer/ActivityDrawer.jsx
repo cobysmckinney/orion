@@ -184,10 +184,10 @@ export const ActivityDrawer = memo(function ActivityDrawer({ open, chatId, onClo
   const drawer = useRef(null);
   const closeButton = useRef(null);
   useDrawerKeys(open, drawer, closeButton, onClose);
-  return <aside ref={drawer} id="activity" className="drawer vstack" hidden={!open} tabIndex={-1} aria-label="Activity" onKeyDown={event => trapOverlayTab(event, drawer.current)}>
+  return <aside ref={drawer} id="activity" className="drawer vstack" hidden={!open} tabIndex={-1} aria-label="Run details" onKeyDown={event => trapOverlayTab(event, drawer.current)}>
     <div className="drawer-head spread">
-      <h2>Activity</h2>
-      <CloseButton ref={closeButton} label="Close activity" onClick={onClose} />
+      <h2>Run details</h2>
+      <CloseButton ref={closeButton} label="Close run details" onClick={onClose} />
     </div>
     {open && <>
       <div className="drawer-body">

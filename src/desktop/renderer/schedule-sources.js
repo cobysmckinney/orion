@@ -2,13 +2,21 @@
 // call again at run time. Guess only named sources, never a provider from
 // generic words such as “inbox” or from whichever account is signed in.
 import { APP_INFO, GOOGLE_SCOPES } from '../../apps/directory.js';
+import { MAIL_ONLY, requiredBriefSources } from '../../daily-brief.js';
 import { MAIN_BOT } from './bot-appearance.js';
-import { briefingAccount, googleBriefingAccount } from './bot-editor.js';
+import { briefingAccount, briefingSetup, googleBriefingAccount } from '../briefing-setup.js';
 
 export const BRIEF_SOURCES = {
   google: ['gmail', 'calendar'],
   microsoft: ['outlook', 'outlook-calendar'],
 };
+
+// Mail comes first for both providers. Null: a source saved by a newer version.
+export function briefSourceIds(source, requiredSources) {
+  if (!Object.hasOwn(BRIEF_SOURCES, source)) return null;
+  const ids = BRIEF_SOURCES[source];
+  return requiredBriefSources({ requiredSources }) === MAIL_ONLY ? ids.slice(0, 1) : ids;
+}
 
 const google = GOOGLE_SCOPES.map(({ id, name }) => ({
   id, name: id === 'gmail' ? name : 'Google ' + name, app: 'google', scope: id,
@@ -128,6 +136,17 @@ export function sourceStatus(id, { owner, scheduler, status }) {
     if (scheduler?.runsDisabled || scheduler?.enabled === false || scheduler?.blocked) return now('Scheduled runs are disabled or blocked.');
   }
   return result;
+}
+
+// Turning on a briefing needs every source ready for this bot's scheduled
+// run. Setup in Tasks and the host's final check both decide it here.
+export function briefingReview(source, context) {
+  const { directory, microsoft } = context.status;
+  const connection = source === 'google' ? directory?.apps?.find(app => app.id === 'google')?.connection ?? null : microsoft;
+  const account = briefingSetup(source, connection);
+  if (account.warning) return account;
+  const missing = BRIEF_SOURCES[source].map(id => sourceStatus(id, context)).find(({ status }) => status !== 'Available on schedule');
+  return missing ? { name: account.name, warning: missing.detail } : account;
 }
 
 export const sourceApp = id => byId.get(id)?.app;

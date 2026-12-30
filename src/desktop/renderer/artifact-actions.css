@@ -16,3 +16,13 @@
 .file-actions .form-error { margin-top: 4px; overflow-wrap: anywhere; }
 .file-section { display: grid; gap: 5px; padding: 8px 2px 4px; font-size: var(--t-small); }
 .file-section textarea { display: block; margin-top: 4px; max-height: 140px; }
+.file-review { font-size: var(--t-small); padding: 6px 2px; }
+.file-review ol { list-style: none; margin: 0; padding: 0; }
+.file-review li { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.file-review li strong, .file-review li p { white-space: pre-wrap; }
+.file-review li input[type=checkbox] { margin-right: 6px; vertical-align: middle; }
+.file-review li p { margin: 4px 0 0; }
+.file-review .file-actions-row { gap: 6px; }
+.workbook-actions { margin: 5px 0; padding: 4px 0; border-top: 1px solid var(--line); }
+.workbook-actions .file-actions-row { gap: 6px; margin-top: 6px; }
+.workbook-notice { margin: 8px 0; font-size: var(--t-small); line-height: 1.5; }

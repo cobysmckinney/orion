@@ -42,7 +42,7 @@ Without them the title is the skill's first `# heading`, else its id, and the su
 
 Name a workflow in your message or use `/skills run` to select it. The model can also select a workflow from the bot’s catalog with `use_skill`. Each request carries up to 6,000 characters of selected instructions. A longer personal skill can be read from its file as needed. Other skills appear as short catalog entries.
 
-The eight Gizmo names are reserved. If you already have a personal file with one of those names, Gizmo leaves it in place and lists it under **Skipped files**. Rename it to use it again. If two names differ only by punctuation, use the exact spelling, such as `create-bot` or `create_bot`. Activity and `/skills` also explain when a file exceeds 32,000 characters or has a malformed `edith-skill-metadata` block.
+The eight Gizmo names are reserved. If you already have a personal file with one of those names, Gizmo leaves it in place and lists it under **Skipped files**. Rename it to use it again. If two names differ only by punctuation, use the exact spelling, such as `create-bot` or `create_bot`. **Run details** and `/skills` also explain when a file exceeds 32,000 characters or has a malformed `edith-skill-metadata` block.
 
 ## Optional skills
 
@@ -133,6 +133,8 @@ Built-in subagents:
 - The **worker** can make changes with available tools for files, shell commands and Gizmo's browser. Your usual approvals apply. Each approval names the subagent that asked.
 
 A subagent finishes with `submit_report`: status (complete, partial or blocked), a summary, findings with sources, and gaps. Gizmo checks the report before the conversation sees it: cited sources must be ones this subagent read, conflicting findings are flagged, and the list of changes comes from Gizmo's own task evidence, never from the model. A report that ends without `submit_report`, past its budget (its replies, its tool calls or the request's time budget), or after a failure is marked partial, stopped or failed; one with a change Gizmo refused because a matching earlier change has an unknown effect is partial. A task with a report that is not complete ends Partial at best, the same in the terminal, the desktop chat and a scheduled run's report.
+
+In the desktop chat, choose **Stop this helper** beside the assignment you want to leave out. The other helpers and their approvals continue. Expand the stopped row to check earlier changes. Stopping a helper does not undo its work. An action already in progress may still take effect. Check its destination before trying again.
 
 What Gizmo enforces for every subagent:
 

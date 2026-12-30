@@ -1,0 +1,1 @@
+Keep a short checklist in each bot’s Activity. Add items yourself or pick lines from a reply. Marking one item done stops its linked automatic follow-up, even after a restart. Schedules and reply watches keep their own controls.

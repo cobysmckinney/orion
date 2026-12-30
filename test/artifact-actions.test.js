@@ -190,3 +190,79 @@ test('a late copy is removed from its own chat if the user types, closes the pan
     assert.deepEqual(r.composed, []);
   }
 });
+
+test('only selected open notes draft, and typing during review staging takes precedence', async () => {
+  const note = { id: 'first', version: 3, section: 'Slide 2\n@peer', comment: 'Heading\r\n@peer' };
+  const review = { key: 'current', notes: [note] };
+  const r = renderer();
+  const request = { action: 'review', review };
+  for (const notes of [[], [{ ...note, stale: true }], [{ ...note, resolved: true }], [{ ...note, version: 2 }]]) {
+    await assert.rejects(r.run({ ...request, review: { ...review, notes } }), /open notes/);
+  }
+  r.saved.text = 'Unfinished';
+  await assert.rejects(r.run(request), /draft/);
+  assert.equal(r.saved.text, 'Unfinished');
+  assert.deepEqual(r.calls, []);
+  delete r.saved.text;
+  await r.run(request);
+  assert.deepEqual(r.calls, [[...args, false, { key: 'current', ids: ['first'] }]]);
+  assert.equal(botMentions(r.composed[0][0], [{ handle: 'peer', id: 'peer' }]).invited.length, 0);
+  const late = renderer(async () => { late.field.value = 'New typing'; return [{ id: 'staged' }]; });
+  await assert.rejects(late.run(request), /current message/);
+  assert.equal(late.field.value, 'New typing');
+  assert.deepEqual(late.composed, []);
+  assert.deepEqual(late.removed, [[chatId, 'staged']]);
+});
+
+test('the review bridge rejects paths, oversized or blank edits, and missing or duplicated note IDs', () => {
+  const key = '12345678-1234-1234-1234-123456789abc';
+  const add = { key, action: 'add', section: 'Page 1', comment: 'Revise' };
+  for (const change of [{ path: second }, { identity: 'my-stamp' }, { key: second }, { action: 'edit' }, { action: 'delete' },
+    { id: key }, { comment: ' ' }, { section: 'a'.repeat(501) }, { comment: 'b'.repeat(1501) }]) {
+    assert.throws(() => checkArguments(methodForChannel('artifacts:review'), [...args, { ...add, ...change }]), /Invalid file review/);
+  }
+  for (const ids of [[], [key, key], [key, second], [key, 1], new Array(1)]) {
+    assert.throws(() => checkArguments(methodForChannel('artifacts:stage'), [...args, false, { key, ids }]), /Invalid file reference/);
+  }
+});
+
+test('a review requires the bytes actually previewed even if the source stamp still matches', async t => {
+  const { call, record, source, chat } = await host(t);
+  const key = '12345678-1234-1234-1234-123456789abc';
+  const id = '00000000-1111-2222-3333-000000000000';
+  source.reviewKey = key;
+  source.revision = '0'.repeat(64);
+  record.notes = [{ id, botId: chat.botId, conversationId, version: record.version, updatedAt: record.updatedAt,
+    section: 'Report', comment: 'Update', resolved: false, identity: source.identity, revision: source.revision }];
+  await assert.rejects(call(...args, false, { key, ids: [id] }), /review the notes/);
+  assert.equal(chat.staged.size, 0);
+  assert.deepEqual(stagedFiles(), []);
+});
+
+test('workbook drafts distinguish advice from a values-only export, including selected review notes', async () => {
+  const book = { ...artifact, name: 'Budget.xlsx', kind: 'xlsx' };
+  const r = renderer();
+  r.chat.artifacts = [book];
+  const run = (action, review) => r.run({ action, artifact: book, review });
+  const review = { key: 'review-id', notes: [{ section: 'Budget!A2', comment: 'Check ID', version: book.version, id: 'a' }] };
+  await assert.rejects(run('revise'), /values-only/);
+  await assert.rejects(run('review', review), /review action/);
+  await assert.rejects(r.run({ action: 'revise' }), /changed/);
+  assert.equal(r.calls.length, 0);
+  for (const notes of [undefined, review]) {
+    await run('suggest', notes);
+    const [advice] = r.composed.at(-1);
+    assert.match(advice, /Inspect formulas.*Do not change the workbook or create a file/);
+    await run('export', notes);
+    const [request, { attachments }] = r.composed.at(-1);
+    assert.match(request, /values-only.*cached formula results.*numeric zero.*leading zeros as text/);
+    assert.match(request, /missing formula results blank.*list those cells.*Do not guess or recalculate/);
+    assert.match(request, /Omit formulas, charts.*new, unused name.*all existing files unchanged/);
+    assert.doesNotMatch(request, /same format/);
+    for (const text of [request, advice]) assert.equal(text.includes('Budget!A2 — Check ID'), !!notes);
+    assert.deepEqual(r.calls.at(-1), [...args, false, ...(notes ? [{ key: review.key, ids: ['a'] }] : [])]);
+    assert.equal(attachments.length, 1);
+  }
+  assert.throws(() => filePrompt('export', '', 'html'), /Choose/);
+  assert.match(filePrompt('revise', '', 'pptx'), /revised version/);
+});

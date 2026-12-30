@@ -6,25 +6,49 @@ import { cloudNamed } from "./graph/clouds.js";
 import { graphPageFilter } from "./graph/briefing-links.js";
 import { ownerOf } from "./bot-tasks.js";
 import { MAIN_BOT_IDENTITY } from "./bot-mentions.js";
+import { lacksPermission, requiredPermission } from "./graph/permissions.js";
 import { appService } from "./apps/index.js";
 import { googleRetryReason } from "./apps/google-oauth.js";
+import { RUN_ONCE_LABEL } from "./approval-wording.js";
 import { batchRequests, isGraphBatch, normalizeMethod, parseGraphPath } from "./graph/policy.js";
+import { MAIL_ONLY, requiredBriefSources } from "./daily-brief.js";
+import { fingerprint } from "./task-observations.js";
 
 const sources = { mail: "Mail", calendar: "Calendar" };
 const success = status => Number.isInteger(status) && status >= 200 && status < 300;
 
-// Match the signed-in user's collections, including folder-specific searches
-// and dated views. Teams messages, another mailbox, folder metadata and a
-// single old message or event do not establish a daily check.
-function collection(segments, username) {
+// Only the signed-in user's mailbox can count toward the selected checks.
+function ownPath(segments, username) {
   const [owner, user] = segments;
   const root = owner.toLowerCase();
   const me = root === "me" ? 1 : root === "users" && username && user?.toLowerCase() === username.toLowerCase() ? 2 : 0;
-  if (!me) return null;
-  const path = segments.slice(me).join("/");
+  return me ? segments.slice(me).join("/") : "";
+}
+
+// Folder metadata and a single old message or event are not collections.
+function collection(segments, username) {
+  const path = ownPath(segments, username);
   if (/^(?:mailFolders\/[^/]+\/(?:childFolders\/[^/]+\/)*)?messages(?:\/delta)?$/i.test(path)) return "mail";
   if (/^(?:calendar\/|(?:calendarGroups\/[^/]+\/)?calendars\/[^/]+\/)?(?:events|calendarView)(?:\/delta)?$/i.test(path)) return "calendar";
   return null;
+}
+
+// For a mail-only check, keep both direct requests and every member of a
+// batch in the selected mailbox. A detail read can inform the summary but
+// only a collection counts toward coverage. Don't expand related events.
+function mailRequest(args, username) {
+  function mail(path, query) {
+    const keys = [...new URLSearchParams(path.search).keys(), ...Object.keys(query ?? {})];
+    return !keys.some(key => /^\$?expand$/i.test(key)) &&
+      /^(?:mailFolders\/[^/]+\/(?:childFolders\/[^/]+\/)*)?messages(?:\/[^/]+)?$/i.test(ownPath(path.segments, username));
+  }
+  try {
+    const path = parseGraphPath(args.path, { version: args.version });
+    const method = normalizeMethod(args.method);
+    if (!isGraphBatch(path.segments)) return method === "GET" && mail(path, args.query);
+    return method === "POST" && batchRequests(args.body).every(request => normalizeMethod(request.method) === "GET" &&
+      mail(parseGraphPath(request.url, { relativeOnly: true, version: path.version })));
+  } catch { return false; }
 }
 
 // Graph accepts the query in the URL, in a separate object or both. Keep
@@ -104,7 +128,7 @@ const localTime = iso => new Date(iso).toLocaleString(undefined, {
   month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 });
 
-const inAccounts = action => `${action} in Settings → Accounts, then choose Run now.`;
+const inAccounts = action => `${action} in Settings → Accounts, then choose ${RUN_ONCE_LABEL}.`;
 
 function recoveryFor(checks) {
   if (checks.some(check => check.reason === "sign-in")) return "Sign in to Microsoft 365 again";
@@ -123,12 +147,10 @@ function coverageReport(checks, provider) {
   return { checks, partial, text: `${provider.name} · ${summary}.${recovery}` };
 }
 
-function microsoftSource(connection) {
+function microsoftSource(connection, mailOnly) {
   let status;
   try { status = connection(); }
   catch { status = { problem: true }; }
-  const missing = status?.problem ? { status: "unavailable", reason: "sign-in" }
-    : status?.signedIn === false ? { status: "unconfigured" } : { status: "not checked" };
   const account = status?.account;
   // Only an exact link can extend a search. Remember advertised cursors
   // without the page size too, so a resized copy cannot become a second
@@ -137,6 +159,13 @@ function microsoftSource(connection) {
   const cursors = new Set();
   const chainFor = key => [...chains.values()].find(chain => chain.keys.includes(key));
   const waitingFor = key => [...chains.values()].find(chain => chain.next === key);
+  function missing(source) {
+    if (status?.problem) return { status: "unavailable", reason: "sign-in" };
+    if (status?.signedIn === false) return { status: "unconfigured" };
+    const segments = ["me", source === "mail" ? "messages" : "calendarView"];
+    return lacksPermission(account?.permissions, requiredPermission({ segments, effect: "read" }))
+      ? { status: "unavailable", reason: "permission" } : { status: "not checked" };
+  }
   const pages = graphPageFilter();
   function nextPage(response, path, source) {
     if (response.next_link == null) return;
@@ -201,8 +230,12 @@ function microsoftSource(connection) {
   }
   return {
     name: "Microsoft 365", missing, recover: checks => inAccounts(recoveryFor(checks)), reportText: pages.reportText,
-    instruction: "Load the graph tools. Check recent mail (including sent replies) with GET /me/messages " +
-      "and today's meetings with GET /me/calendarView for the local day. Follow next_link until done or report missing pages.",
+    accountKey: status?.signedIn && account?.username
+      ? fingerprint(["microsoft", account.cloud, account.tenant, account.username]) : null,
+    allows: args => !mailOnly || mailRequest(args, account?.username),
+    instruction: "Load the graph tools. Check recent mail (including sent replies) with GET /me/messages" +
+      (mailOnly ? "" : " and today's meetings with GET /me/calendarView for the local day") +
+      ". Follow next_link until done or report missing pages.",
     observe(tool, result, record) {
       if (tool?.name !== "graph_request") return;
       pages.observe(result);
@@ -217,17 +250,19 @@ function googleRecovery(checks) {
   if (checks.some(check => check.reason === "disabled")) return inAccounts("Allow scheduled reads for Google Workspace");
   if (checks.some(check => check.reason === "invalid_client")) return inAccounts("Check the Desktop app client and reconnect Google Workspace");
   if (checks.some(check => check.reason === "sign-in")) return inAccounts("Reconnect Google Workspace");
-  if (checks.some(check => check.reason === "permission")) return inAccounts("Grant Google Workspace access to Gmail and Calendar");
+  const missing = checks.filter(check => check.reason === "permission").map(check => check.source === "mail" ? "Gmail" : "Calendar");
+  if (missing.length) return inAccounts(`Grant Google Workspace access to ${missing.join(" and ")}`);
   const retry = checks.map(check => googleRetryReason(check.reason)).find(Boolean);
-  return retry ? `${retry} Wait a little, then choose Run now to try again.` : inAccounts("Check Google Workspace access");
+  return retry ? `${retry} Wait a little, then choose ${RUN_ONCE_LABEL} to try again.` : inAccounts("Check Google Workspace access");
 }
 
-function googleSource(connection, owner) {
+function googleSource(connection, owner, mailOnly) {
   let account;
   try { account = connection(); }
   catch { account = { problem: true }; }
+  const available = account && !account.removing && (!account.botIds || account.botIds.includes(owner));
   function missing(source) {
-    if (!account || account.removing || (account.botIds && !account.botIds.includes(owner))) return { status: "unconfigured" };
+    if (!available) return { status: "unconfigured" };
     if (account.problem) return { status: "unavailable", reason: "sign-in" };
     if (!account.scheduled || account.session) return { status: "unavailable", reason: "disabled" };
     return account.granted?.includes(googleChecks[source])
@@ -245,9 +280,11 @@ function googleSource(connection, owner) {
   }
   return {
     name: "Google Workspace", missing, recover: googleRecovery,
+    accountKey: available && account.account ? fingerprint(["google", account.account]) : null,
     instruction: "Load the apps tools. Use apps_list with app google, then app_read with app google. " +
-      "Use gmail_search with a recent date filter that includes sent replies and calendar_events for today's local day " +
-      "(ISO start/end with time zone offsets). Use limit 25. Report any remaining pages.",
+      "Use gmail_search with a recent date filter that includes sent replies" +
+      (mailOnly ? "" : " and calendar_events for today's local day (ISO start/end with time zone offsets)") +
+      ". Use limit 25. Report any remaining pages.",
     observe(tool, result, record) {
       if (tool?.name !== "app_read" || tool.args?.app !== "google") return;
       const { action, parent, query } = tool.args;
@@ -268,10 +305,13 @@ export function createBriefingRun(job, { now = () => new Date(), onItems,
   connection = () => sharedGraphConnection().session.status(),
   google = () => appService.directory().apps.find(app => app.id === "google")?.connection } = {}) {
   const { briefSource = "microsoft" } = job;
-  const provider = briefSource === "microsoft" ? microsoftSource(connection)
-    : briefSource === "google" ? googleSource(google, ownerOf(job) ?? MAIN_BOT_IDENTITY.id) : unavailable;
+  const required = requiredBriefSources(job);
+  const mailOnly = required === MAIL_ONLY;
+  const provider = briefSource === "microsoft" ? microsoftSource(connection, mailOnly)
+    : briefSource === "google" ? googleSource(google, ownerOf(job) ?? MAIN_BOT_IDENTITY.id, mailOnly) : unavailable;
   const checks = new Map();
   function record(source, key, check, items, parent) {
+    if (!required.includes(source)) return;
     const existed = checks.delete(key);
     if (check === null) {
       if (existed) onItems?.(source, key, null);
@@ -288,24 +328,27 @@ export function createBriefingRun(job, { now = () => new Date(), onItems,
   }
   function report() {
     const completed = [...checks.values()];
-    return coverageReport(Object.keys(sources).map(source => {
+    return coverageReport(required.map(source => {
       const attempts = completed.filter(check => check.source === source);
       const missing = typeof provider.missing === "function" ? provider.missing(source) : provider.missing;
       return attempts.find(check => check.status === "unavailable" || check.status === "unconfigured")
         ?? attempts.find(check => check.status !== "checked") ?? attempts.at(-1) ?? { source, ...missing, at: null };
     }), provider);
   }
-  const instruction = `This is a read-only daily brief. ${provider.instruction} Report any source you cannot check. Never change data, files, or settings.`;
+  const purpose = mailOnly ? "mail-only inbox check" : "daily brief";
+  const instruction = `This is a read-only ${purpose}. ${provider.instruction} Report any source you cannot check. Never change data, files, or settings.`;
   // Bind the account choice across all frames. Other read-only tools
   // (such as reading the user's pre-read) can still support the briefing.
   function admit({ name, args }) {
     if (name === "graph_request" || name === "graph_status") {
-      if (briefSource === "microsoft") return null;
+      if (briefSource === "microsoft" && (name === "graph_status" || provider.allows(args))) return null;
     } else if (name === "apps_list" || name === "app_read") {
       if (briefSource === "google" && args?.app === "google" &&
-          (name === "apps_list" || ["gmail_search", "gmail_read", "calendar_events"].includes(args.action))) return null;
+          (name === "apps_list" || ["gmail_search", "gmail_read"].includes(args.action) ||
+           (!mailOnly && args.action === "calendar_events"))) return null;
     } else return null;
-    return { error: "This daily brief can only use the selected mail and calendar connection.", not_executed: true };
+    return { error: mailOnly ? "This inbox check can only read mail from the selected account."
+      : "This daily brief can only use the selected mail and calendar connection.", not_executed: true };
   }
-  return { observe, report, instruction, admit, reportText: provider.reportText };
+  return { observe, report, instruction, admit, reportText: provider.reportText, accountKey: provider.accountKey ?? null };
 }

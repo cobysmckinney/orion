@@ -98,11 +98,11 @@ test("scheduled, direct and command-line jobs stay paused without claiming their
   assert.equal(tray[1].enabled, false);
   assert.equal(tray[1].click, undefined);
   const menu = markup(ConversationActions, { bot: { ...item, mission: before.prompt }, chat: { groups: [] }, act: fn => fn });
-  assert.doesNotMatch(menu, /Run instructions now|Next /);
+  assert.doesNotMatch(menu, /Run once in background|Next /);
   const { RunControls, SchedulerLine } = await import("../src/desktop/renderer/ScheduleParts.jsx");
   assert.match(markup(SchedulerLine, { scheduler: schedulerView(restricted) }), /paused by your administrator/i);
-  assert.doesNotMatch(markup(RunControls, { item }), /Run now/);
-  assert.match(markup(RunControls, { item: { ...item, ...jobTimingView(before), runsDisabled: false } }), /Run now/);
+  assert.doesNotMatch(markup(RunControls, { item }), /Run once in background/);
+  assert.match(markup(RunControls, { item: { ...item, ...jobTimingView(before), runsDisabled: false } }), /Run once in background/);
   assert.deepEqual(findJob(id), before);
 });
 
@@ -111,7 +111,7 @@ async function attemptTool(name, { headless = false, policy = restricted } = {})
   const approvals = [];
   let loads = 0;
   const ui = headless ? createHeadlessUI() : createDesktopUI(() => {});
-  ui.confirmTool = async (tool, options) => { approvals.push([tool.name, options.allowAlways]); return false; };
+  ui.confirmTool = async (tool, options) => { approvals.push([tool.name, options.allowAlways, options.approvalReason]); return false; };
   const replies = [finishReply({ role: "assistant", content: null, tool_calls: [
     { id: "test", type: "function", function: { name, arguments: "{}" } },
   ] }, "tool_calls")];
@@ -129,7 +129,7 @@ async function attemptTool(name, { headless = false, policy = restricted } = {})
   await agent.submit("Try the fixture tool.");
   const result = agent.conversation.find(entry => entry.tool_call_id === "test");
   await agent.quit();
-  return { approvals, calls, loads, result: result && JSON.parse(result.content) };
+  return { approvals, calls, loads, review: ui.review, result: result && JSON.parse(result.content) };
 }
 
 test("machine restrictions override Auto and saved allows, including unattended runs", async () => {
@@ -137,12 +137,14 @@ test("machine restrictions override Auto and saved allows, including unattended 
   writeFileSync(APPROVALS_PATH, rules);
   const policy = parseMachinePolicy({ ...profile, disableCustomTools: false });
   const interactive = await attemptTool("fixture_ask", { policy });
-  assert.deepEqual(interactive.approvals, [["fixture_ask", false]]);
+  assert.deepEqual(interactive.approvals, [["fixture_ask", false, "managed"]]);
   assert.deepEqual(interactive.calls, []);
   const unattended = await attemptTool("fixture_ask", { headless: true, policy });
   assert.deepEqual(unattended.approvals, []);
   assert.deepEqual(unattended.calls, []);
   assert.equal(unattended.result.denied, true);
+  assert.deepEqual(unattended.review.lastSkipped, { kind: "other", reason: "managed" });
+  assert.doesNotMatch(JSON.stringify(unattended.review), /fixture_ask/);
   const denied = await attemptTool("fixture_block", { policy });
   assert.deepEqual(denied.calls, []);
   assert.deepEqual(denied.approvals, []);

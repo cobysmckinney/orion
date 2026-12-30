@@ -88,6 +88,10 @@ test("unloading a tab before its first document is ready keeps its address for t
     const other = browser.user.open("https://other.example/");
     await settle(2);
     assert.equal(page.isDestroyed(), true);
+    assert.deepEqual(browser.waitingChats(), [], "neither tab has to be waiting");
+    assert.equal(browser.hasTabs("chat-aaaaaaaaaaaa"), true, "an unloaded tab still belongs to its chat");
+    assert.equal(browser.hasTabs("chat-bbbbbbbbbbbb"), true);
+    assert.equal(browser.hasTabs("chat-cccccccccccc"), false);
     assert.equal(downloadFrom(page, "late.csv").prevented, true);
     browser.showChat("chat-aaaaaaaaaaaa");
     browser.user.activate(first);
@@ -97,6 +101,8 @@ test("unloading a tab before its first document is ready keeps its address for t
     browser.showChat("chat-bbbbbbbbbbbb");
     await settle(2);
     browser.endChat("chat-aaaaaaaaaaaa");
+    assert.equal(browser.hasTabs("chat-aaaaaaaaaaaa"), false);
+    assert.equal(browser.hasTabs("chat-bbbbbbbbbbbb"), true);
     assert.equal(browser.view().activeTabId, other);
     assert.equal(browser.view().tabs[0].url, "https://other.example/");
   } finally { browser.dispose(); }
@@ -322,6 +328,41 @@ test("an abort succeeds only with a confirmed redirect or this tab's download", 
     });
     const redirected = await navigate();
     assert.deepEqual([redirected.ok, redirected.url], [true, "https://export.example/redirect"]);
+  } finally { browser.dispose(); }
+});
+
+test("a folder switch waits only for downloads in the chosen chat and can abandon the wait", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "switch-folders") });
+  try {
+    browser.showChat("one");
+    browser.user.open("https://one.example/");
+    browser.showChat("two");
+    browser.user.open("https://two.example/");
+    await settle(2);
+    const one = contentsOf("https://one.example/");
+    const first = downloadFrom(one, "first.txt");
+    const other = downloadFrom(contentsOf("https://two.example/"), "other.txt");
+    assert.equal(browser.downloading("one"), true);
+    const cancel = new AbortController();
+    const abandoned = browser.waitForDownloads("one", cancel.signal);
+    cancel.abort();
+    await assert.rejects(abandoned, { name: "AbortError" });
+    assert.equal(first.cancels, 0);
+    assert.equal(first.listenerCount("done"), 1, "only the download's own completion handler remains");
+
+    let finished = false;
+    const waiting = browser.waitForDownloads("one").then(() => { finished = true; });
+    const second = downloadFrom(one, "second.txt");
+    first.emit("done", {}, "completed");
+    await settle(2);
+    assert.equal(finished, false, "include a later download in the same chat");
+    second.emit("done", {}, "completed");
+    await waiting;
+    assert.equal(browser.downloading("one"), false);
+    assert.equal(browser.downloading("two"), true);
+    browser.endChat("one");
+    assert.equal(other.cancels, 0);
+    other.emit("done", {}, "completed");
   } finally { browser.dispose(); }
 });
 
@@ -883,6 +924,7 @@ test("closing a chat or ending a run stops only its unfinished downloads, includ
     const first = await start("first", { chat: "a" });
     const second = await start("second", { chat: "b" });
     const run = await start("run", { run: "work" });
+    assert.deepEqual(browser.downloadingChats().sort(), ["a", "b"]);
     const source = contentsOf("https://run.example/file");
     browser.endRun("work");
     assert.deepEqual([first.cancels, second.cancels, run.cancels], [0, 0, 1]);
@@ -892,6 +934,7 @@ test("closing a chat or ending a run stops only its unfinished downloads, includ
     browser.endChat("a", { closed: false });
     assert.equal(first.cancels, 0, "Done chats can reopen");
     browser.endChat("a");
+    assert.deepEqual(browser.downloadingChats(), ["b"]);
     assert.deepEqual([first.cancels, second.cancels, finished.cancels], [1, 0, 0]);
     assert.deepEqual((await browser.run("downloads", {}, { chat: "a" })).downloads, [], "a new profile starts with an empty list");
     assert.equal(downloadFrom(undefined, "unowned.pdf").prevented, true);

@@ -4,7 +4,8 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { serveJobs } from '../worker-queue.js';
 import { lstatSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { historyFileViews } from './turn-files.js';
 import { isBotId, isBotJob, ownerOf } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
 import { SCHEDULE_RUNS_DIR } from '../constants.js';
@@ -19,12 +20,13 @@ import { listArtifacts } from '../artifacts/store.js';
 import { listRunStems, readRunAsync, runStartedOf, RUNS_KEPT_PER_JOB } from '../run-records.js';
 import { reportPage, REPORT_PAGE_CHARS } from '../run-report-text.js';
 import { libraryCandidates, libraryRecord } from './history-library.js';
+import { artifactStamp } from './artifact-actions.js';
 
 const MAX_RECORDS = 120;
 const MAX_BYTES_PER_BATCH = 32_000_000;
 const PAGE_SIZE = 32;
-// A record produces at most one chat, 100 files and 100 attachments
-// each from the open chat and its save. Keep the within-record position
+// A record produces at most one chat, 50 previews, 500 written files
+// and 100 attachments each from the open chat and its save. Keep the within-record position
 // in the cursor so even a single file-heavy chat can span pages.
 const CURSOR_STRIDE = 1000;
 const SNIPPET = 180;
@@ -73,25 +75,33 @@ function savedSession(id, owner, jobs) {
 }
 
 const attachmentId = (session, file) => 'h' + fileRevision(session.id + '\n' + file.path);
+const outputId = (session, file) => 'o' + fileRevision(session.id + '\n' + file.path);
+
+function savedFiles(session) {
+  const items = session?.artifacts ?? [];
+  return historyFileViews(
+    listArtifacts({ items }).map((view, index) => ({ path: items[index].path, view })),
+    (session?.outputFiles ?? []).toReversed().map(file => ({ path: file.path,
+      view: { name: basename(file.path), updatedAt: file.updatedAt, outputId: outputId(session, file) } })),
+  );
+}
 
 function* attachments(session) {
   let left = 100;
   for (let index = session.messages.length - 1; index >= 0 && left > 0; index--) {
     const message = session.messages[index];
     if (message.role !== 'user') continue;
-    for (const file of message.attachments ?? []) {
+    for (const [slot, file] of (message.attachments ?? []).entries()) {
       if (--left < 0) return;
-      yield { ...file, at: dateOf(message.sent_at) };
+      yield { ...file, at: dateOf(message.sent_at), position: message.attachments.length > 1 ? slot + 1 : null };
     }
   }
 }
 
-function savedFile(session, id) {
-  const document = session.artifacts?.find(item => item.id === id);
-  if (document) return document.path;
+function savedAttachment(session, id) {
   for (const file of attachments(session)) {
     if (attachmentId(session, file) !== id) continue;
-    if (savedAttachmentPath(file)) return file.path;
+    if (savedAttachmentPath(file)) return { path: file.path, name: file.name, size: file.size };
   }
   throw new Error('File unavailable.');
 }
@@ -116,7 +126,8 @@ function excerpt(body, at) {
 }
 
 function match(item, words, body = '', preview = body) {
-  const fields = folded([item.title, item.name, dateWords(item.at), item.status, item.pinned && 'pinned', item.done && 'done'].filter(Boolean).join('\n'));
+  // Keep the former label searchable for people used to typing it.
+  const fields = folded([item.title, item.name, item.location, dateWords(item.at), item.status, item.pinned && 'kept pinned', item.done && 'done'].filter(Boolean).join('\n'));
   const missing = words.filter(word => !fields.includes(word));
   const text = missing.length ? folded(body) : '';
   if (!missing.every(word => text.includes(word))) return null;
@@ -182,13 +193,15 @@ function chatMatches({ saved, chat, at }, owner, jobs, request, words) {
     items.push(found || (source !== session && session && conversationMatch({ ...row, previewMatch: true }, words, session, name)));
   }
   if (['all', 'files', 'documents'].includes(filter)) {
-    const files = chat?.messages.length ? chat.files : listArtifacts({ items: session?.artifacts ?? [] });
+    const files = chat?.messages.length ? chat.files : savedFiles(session);
     for (const file of files) {
       const name = plain(file.name).slice(0, 255);
       const updated = dateOf(file.updatedAt) || at;
       if (!inRange(updated, request)) continue;
+      const target = file.fileId ? { fileId: file.fileId } : file.outputId ? { outputId: file.outputId }
+        : { artifactId: file.id, version: file.version, ...(file.shown && { status: 'Previewed' }) };
       items.push(match({ ...ref, type: 'file', title: plain(file.title) || name, name, at: updated,
-        ...(file.fileId ? { fileId: file.fileId } : { artifactId: file.id, version: file.version }) }, words, title));
+        ...(file.location && { location: plain(file.location) }), ...target }, words, title));
     }
   }
   if (['all', 'files', 'attachments'].includes(filter)) {
@@ -204,8 +217,10 @@ function chatMatches({ saved, chat, at }, owner, jobs, request, words) {
         if (!name || (id ? copies.has(id) : seen.has(key)) || !inRange(file.at || at, request)) continue;
         if (id) copies.add(id);
         seen.add(key);
-        items.push(match({ ...ref, type: 'file', status: 'Attachment', title: name, name, at: file.at || at,
-          ...(id ? { attachmentId: id } : { inChat: true }) }, words, title));
+        const hit = match({ ...ref, type: 'file', status: 'Attachment', title: name, name, at: file.at || at,
+          ...(id ? { attachmentId: id, position: file.position, size: file.size } : { inChat: true }) }, words, title);
+        if (hit && id && owner === request.owner) hit.copy = file;
+        items.push(hit);
       }
     }
   }
@@ -300,7 +315,14 @@ async function search(request, selected, check) {
       }
       const end = skip + PAGE_SIZE - items.length;
       const bot = jobs.get(owner)?.name || MAIN_BOT_IDENTITY.name;
-      for (const hit of hits.slice(skip, end)) if (hit) items.push({ ...hit, owner: owner ?? MAIN_BOT_IDENTITY.id, bot });
+      for (const hit of hits.slice(skip, end)) {
+        if (!hit) continue;
+        // Inspect only the displayed copies of the active bot. The stamp
+        // stays in main and the path never leaves this search worker.
+        const { copy, ...item } = hit;
+        if (copy) item.identity = savedAttachmentPath(copy) ? await artifactStamp(copy.path) : null;
+        items.push({ ...item, owner: owner ?? MAIN_BOT_IDENTITY.id, bot });
+      }
       if (hits.length > end) { skip = end; break; }
     } catch { unavailable = true; }
   }
@@ -327,9 +349,11 @@ async function history(request, check) {
     if (!detail.truncated && entries.length <= MAX_RECORDS) detail.entries = entries;
     return detail;
   }
-  // Only main receives the path. It checks the file and shows it in its
-  // folder without launching it or navigating to it.
-  return { path: savedFile(session, id) };
+  // Only main receives a path. Reuse never resolves a document id.
+  if (request.kind === 'attachment') return savedAttachment(session, id);
+  const document = session.artifacts?.find(item => item.id === id);
+  const written = !document && session.outputFiles?.find(file => outputId(session, file) === id);
+  return { path: (document || written || savedAttachment(session, id)).path };
 }
 
 if (parentPort && workerData === undefined) serveJobs(history);

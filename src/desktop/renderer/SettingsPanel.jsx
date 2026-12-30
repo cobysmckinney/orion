@@ -14,6 +14,7 @@ import { CustomToolsSettings } from './CustomToolsSettings.jsx';
 import { ScopedPermissions } from './ScopedPermissions.jsx';
 import { DataTransferSettings } from './DataTransferSettings.jsx';
 import { LEARNING_MODE_LABELS } from './learning-view.js';
+import { AutomaticWorkSettings } from './AutomaticWork.jsx';
 import { TeamworkSettings } from './TeamworkSettings.jsx';
 import { SETTINGS_TABS, settingsTab, tabAfterKey, findSettings } from './settings-tabs.js';
 import { byteLabel } from './text-format.js';
@@ -119,29 +120,28 @@ function TextSetting({ value, onCommit, secret = false, ...input }) {
     onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur(); } }} />;
 }
 
+const IDLE_CHOICES = [[0, 'Never'], [1, 'After 1 day'], [3, 'After 3 days'], [7, 'After 7 days'], [14, 'After 14 days'], [30, 'After 30 days']];
+
 function BehaviorSettings({ values, commit, preferences, onPreferences }) {
-  const follows = !values.runsDisabled && values.schedulerEnabled && preferences?.automaticFollowUps !== false;
   return <>
     <SettingsGroup id="settings-scheduling" title="All bots">
-      {preferences && onPreferences && <Toggle id="automatic-follow-ups" label="Let bots message me first"
-        description={values.runsDisabled ? 'Paused by your administrator.' : !values.schedulerEnabled ? 'Paused while scheduled tasks are off.' :
-          'Bots can follow up on chats, assignments, notes, new files or unresolved tasks. Up to 16 model checks and four follow-ups a day across all bots. Mute a bot in Activity.'}
-        disabled={values.runsDisabled || !values.schedulerEnabled}
-        checked={follows}
-        onChange={automaticFollowUps => onPreferences({ automaticFollowUps })} />}
-      {preferences && onPreferences && <Toggle id="automatic-actions" label="Let bots take action on their own"
-        description={follows ? 'Bots can save drafts in Files. Specialists choose whether to work on new documents in their own folder using their saved instructions. Their file triggers take priority. Up to two actions a day across all bots. Work can use additional model requests.'
-          : 'Requires automatic follow-ups and scheduled tasks to be on.'}
-        disabled={!follows} checked={follows && preferences.automaticActions !== false}
-        onChange={automaticActions => onPreferences({ automaticActions })} />}
       <Toggle setting="SCHEDULER_ENABLED" label="Run scheduled tasks" disabled={values.runsDisabled}
         description={values.runsDisabled ? 'Paused by your administrator. Your schedule is saved.'
-          : 'You can still message your bots. Running tasks can finish. Resume from now skips missed runs and events by default. Review missed items to include them. Reply watches keep their deadlines. Automatic folder checks start fresh.'}
+          : 'Turn off to pause schedules, triggers and idle work. You can still message your bots. Running tasks can finish. Resume from now skips missed runs and events by default. Review missed items to include them. Reply watches keep their deadlines. Automatic folder checks start fresh.'}
         checked={!values.runsDisabled && values.schedulerEnabled} onChange={value => commit({ schedulerEnabled: value })} />
       {values.maxWorkingChats !== undefined && <SettingSelect setting="MAX_WORKING_CHATS" label="Concurrent tasks"
         description="How many requests your bots can work on at once."
         value={values.maxWorkingChats} onChange={count => commit({ maxWorkingChats: Number(count) })} choices={MAX_WORKING_CHOICES} />}
     </SettingsGroup>
+    {preferences && onPreferences && <AutomaticWorkSettings values={values} preferences={preferences} onPreferences={onPreferences} />}
+    {preferences && onPreferences && <SettingsGroup title="Conversations">
+      <Toggle id="suggest-finish-setting" label="Suggest Finish after a reply"
+        description="Gizmo can offer to finish a conversation. You decide whether to close it."
+        checked={preferences.modelDone} onChange={modelDone => onPreferences({ modelDone })} />
+      <SettingSelect id="idle-cleanup" label="Move idle conversations to Done"
+        description="Closes their tabs. Skips the current chat, drafts, kept conversations, specialists and work that needs you."
+        value={preferences.autoDoneDays} onChange={days => onPreferences({ autoDoneDays: Number(days) })} choices={IDLE_CHOICES} />
+    </SettingsGroup>}
     <SettingsGroup title="Replies">
       {preferences && onPreferences &&
         <Toggle id="show-usage" label="Show usage and cost" description="Show totals under replies and in the conversation menu."
@@ -149,7 +149,8 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
       }
     </SettingsGroup>
     <LearningSettings values={values} commit={commit} />
-    <TeamworkSettings api={api} learningMode={values.learningMode} />
+    <TeamworkSettings api={api} learningMode={values.learningMode}
+      privateWork={!values.runsDisabled && values.schedulerEnabled && preferences?.automaticFollowUps && preferences?.automaticActions} />
   </>;
 }
 
@@ -227,7 +228,7 @@ function ContextSettings({ values, commit }) {
           onCommit={value => commit({ contextTokens: value })} placeholder="200000" aria-label="Context window" />
       </SettingRow>
     </SettingsGroup>
-    <SettingsGroup id="settings-prices" title="Usage and cost" description="Only used for the totals and estimates in Activity and Usage.">
+    <SettingsGroup id="settings-prices" title="Usage and cost" description="Only used for the totals and estimates in Run details and Usage.">
       <Toggle setting="STREAM_USAGE" label="Ask for token counts" description="Needed for usage totals on most providers. Turn off if your gateway rejects stream_options."
         checked={values.streamUsage} onChange={value => commit({ streamUsage: value })} />
       <SettingRow setting="PRICE_INPUT_PER_MTOK PRICE_CACHED_INPUT_PER_MTOK PRICE_OUTPUT_PER_MTOK" label="Prices" description="Dollars per million tokens: input, cached input, output.">
@@ -384,8 +385,8 @@ function HistoryBudget() {
   const { conversations, kept, bytes, limits } = data;
   const notice = unreadableSessionsText(data.unreadable);
   return <p id="history-budget" className="settings-empty">
-    Saved conversations use {byteLabel(bytes)} of {byteLabel(limits.bytes)} and {conversations.toLocaleString()} of {limits.conversations.toLocaleString()} entries ({kept.toLocaleString()} pinned).
-    {' '}At either limit, Gizmo clears the oldest eligible entries first. Active bot messages and pinned conversations stay.
+    Saved conversations use {byteLabel(bytes)} of {byteLabel(limits.bytes)} and {conversations.toLocaleString()} of {limits.conversations.toLocaleString()} entries ({kept.toLocaleString()} kept).
+    {' '}At either limit, Gizmo clears the oldest eligible entries first. Kept conversations and active bot messages stay.
     {notice && <><br />{notice}.</>}
   </p>;
 }

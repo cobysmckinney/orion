@@ -46,9 +46,11 @@ You can also request different edits to the same file. Say what to keep and what
 
 ## Review a scheduled run
 
-A scheduled task cannot wait for your answer. In **Needs review**, open the report to inspect results and see what was skipped because nobody was available, what a policy blocked and what you declined. If an outcome is uncertain, check the destination first. A change might already have happened.
+In chat, you can answer an approval request. **Run once in background** follows the same approval rules as the timer, even while you’re watching. It skips any step that needs an answer and records it in the report. Running a paused task once leaves it paused. **Allow for this task** applies only to the open chat task.
 
-**Review and edit in chat** opens an editable follow-up with the owning bot. You decide what to send. **Mark reviewed** dismisses a report without running anything. Undo restores the issue. It cannot repeat a decision.
+The task editor shows the most recent skip in the saved reports. The report explains which bot needed your input, the last step it skipped and why. Older reports may have only a count. Changing a rule leaves past reports alone. In **Needs review**, you can also see what a policy blocked or what you declined. If an outcome is uncertain, check the destination first. A change might already have happened.
+
+**Review and edit in chat** opens a draft for that exact run with the bot that ran it. For example, if the bot saved a note and skipped creating a folder, the draft asks about the folder and leaves the note alone. You decide what to send. **Mark reviewed** dismisses a report without running anything. Undo restores the issue. It cannot repeat a decision.
 
 For a single proposed folder or short plain-text note inside the task’s workspace, **Review proposal** shows the destination, content if applicable, and expiry. **Edit** changes the name in the same folder or the proposed note. **Approve and continue** opens a fresh approval in chat. Check the final details before choosing **Allow once**. **Dismiss** leaves the destination alone.
 

@@ -57,7 +57,7 @@ function liveOrphanChild(jobs) {
   return jobs.find(jobChildAlive) ?? null;
 }
 
-export const withoutChild = ({ child_pid, child_started, child_identity, event_check, ...job }) => job;
+export const withoutChild = ({ child_pid, child_started, child_identity, event_check, automatic_run, ...job }) => job;
 
 // Only this specific check is known to be side-effect free. An old or
 // missing marker is never sufficient to replay an interrupted action.

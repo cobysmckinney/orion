@@ -114,6 +114,7 @@ test("a risky command prompts with risk details even when CONFIRM_TOOLS is off, 
   assert.equal(tool.name, "run_shell");
   assert.ok(tool.risk.findings.some((finding) => finding.category === "destructive"));
   assert.deepEqual(options.risk, tool.risk);
+  assert.equal(options.approvalReason, "risk");
   assert.equal(options.allowAlways, true);
   assert.match(formatToolApproval(tool), /⚠ Risky command: /);
   assert.equal(result.denied, true);
@@ -147,6 +148,7 @@ test("headless runs refuse risky commands with an explanation and record only ca
   const { result } = await runShell(RISKY, ui, { headless: true });
   assert.equal(asked, 0);
   assert.equal(result.denied, true);
+  assert.deepEqual(ui.review.lastSkipped, { kind: "run_shell", reason: "risk" });
   assert.match(result.error, /flagged as risky \(Deletes files recursively/);
   assert.match(result.error, /interactive Gizmo session/);
   assert.match(result.error, /choose Always allow there/);

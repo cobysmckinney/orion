@@ -3,10 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { markup } from './fixtures/renderer-components.js';
 import { briefFollowUp, briefParts } from '../src/desktop/renderer/briefing.js';
+import { inboxDraft } from '../src/desktop/renderer/bot-editor.js';
 import { localWatchTime, watchDeadline } from '../src/outlook-watch.js';
 
 const { Briefing } = await import('../src/desktop/renderer/Briefing.jsx');
 const { ReplyWatch, WatchDetails } = await import('../src/desktop/renderer/OutlookWatch.jsx');
+const { MailWatchChooser, MailWatchPreview } = await import('../src/desktop/renderer/MailWatch.jsx');
+const { EventTrigger } = await import('../src/desktop/renderer/EventTrigger.jsx');
 const { TaskEditor } = await import('../src/desktop/renderer/BotEditor.jsx');
 const { EventDetails } = await import('../src/desktop/renderer/EventTrigger.jsx');
 const { SettingsPanel } = await import('../src/desktop/renderer/SettingsPanel.jsx');
@@ -71,16 +74,19 @@ test('a saved report or check cannot be presented as a job that never ran', () =
 
 test('only actionable brief items offer local actions and read-only task drafts', () => {
   const rendered = markup(Briefing, { text });
-  for (const label of ['Draft a reply', 'Watch for a reply', 'Dismiss', 'Resolve', 'Later today', 'Tomorrow', 'Choose snooze date', 'Follow up…']) {
+  for (const label of ['Draft a reply', 'Watch for a reply', 'Hide until changed', 'Later today', 'Tomorrow', 'Choose snooze date', 'Check again later']) {
     assert.ok(rendered.includes(label), label);
   }
+  assert.doesNotMatch(rendered, />Dismiss<|>Resolve<|>Follow up/);
+  assert.match(rendered, /mail and calendar stay unchanged/);
+  assert.match(rendered, /read-only task draft/);
   assert.equal(rendered.match(/class="brief-item"/g).length, 1);
   assert.doesNotMatch(markup(Briefing, { text, active: true }), /class="brief-item"/);
   const editor = markup(TaskEditor, { initial: briefFollowUp(item), owner, host });
   assert.match(editor, /Read-only follow-up/);
   assert.match(editor, /<option value="once" selected="">Once/);
   assert.match(editor, /type="datetime-local"/);
-  assert.doesNotMatch(editor, /Make this task a bot|Briefing account|Notifications/);
+  assert.doesNotMatch(editor, /Create a specialist|Make this task a bot|Briefing account|Notifications/);
 });
 
 test('a recurring task editor offers all four notification choices and a separately expandable history', () => {
@@ -91,10 +97,13 @@ test('a recurring task editor offers all four notification choices and a separat
   assert.match(editor, /first run of a new local day/);
   assert.doesNotMatch(editor, /first run after 24 hours/);
   assert.match(editor, /type="date"[^>]*aria-label="Last day"/);
+  assert.match(editor, /<button [^>]*type="button"[^>]*>Create a specialist from these instructions<\/button>/);
+  assert.match(editor, /<button type="submit"[^>]*>Save changes<\/button>/);
+  assert.doesNotMatch(editor, /Make this task a bot|Save as a bot|bot-learns/);
   assert.match(markup(ScheduleHistory, { job }), /<summary>Task history<\/summary>/);
 });
 
-test('an ended task offers its history, Edit and one Run now instead of a Resume switch', () => {
+test('an ended task offers its history, Edit and one background run instead of a Resume switch', () => {
   const job = { id: 'abc12345', name: 'Delivery', prompt: 'Check.', enabled: false,
     schedule: '0 9 * * 1-5', lastDay: '2027-03-12', ended: true, nextRunAt: null };
   const entry = { type: 'job', item: job };
@@ -104,11 +113,69 @@ test('an ended task offers its history, Edit and one Run now instead of a Resume
   assert.doesNotMatch(editor, /Next [123] times|Make this task a bot/);
   const row = markup(ScheduleRow, { entry, onEdit() {} });
   assert.match(row, />Ended</);
-  assert.match(row, /aria-label="Run now · Delivery"/);
+  assert.match(row, /aria-label="Run once in background · Delivery"/);
   assert.match(row, /aria-label="Edit Delivery"/);
   assert.doesNotMatch(row, /Resume schedule|Schedule for Delivery|Resume sets the next run/);
   const once = { ...entry, item: { ...job, schedule: 'at 2027-03-12 09:00', lastDay: undefined, ended: false } };
   assert.doesNotMatch(markup(TaskEditor, { entry: once, owner, host }), /aria-label="Last day"/);
+});
+
+test('a new task, a specialist’s mission or task, and a scoped or direct check never offer a copy', () => {
+  const task = { name: 'Check', prompt: 'Read prices.', schedule: 'every 2h' };
+  for (const entry of [null, { type: 'bot', item: { ...task, mission: task.prompt } },
+    ...[{ botId: 'fab12345' }, { kind: 'health' }, { scope: 'daily-brief-read-only' },
+      { scope: 'brief-follow-up-read-only' }, { lastStatus: 'running' }].map(extra => ({ type: 'task', item: { ...task, ...extra } }))]) {
+    assert.doesNotMatch(markup(TaskEditor, { entry, owner, host }), /Create a specialist|Make this task a bot/);
+  }
+});
+
+test('inbox starters preview the selected sources, saved coverage and editable instructions separately', () => {
+  const mail = inboxDraft();
+  const once = markup(TaskEditor, { initial: mail, owner, host });
+  assert.match(once, /Check my inbox.*Include calendar.*Mail only.*Run once or repeat/s);
+  assert.match(once, /<option value="once" selected="">Once/);
+  assert.match(once, /Inbox check details.*Read only.*verifies mail only/s);
+  assert.doesNotMatch(once, /and Calendar|Meeting prep|Notifications/);
+  const daily = markup(TaskEditor, { initial: inboxDraft(true), owner, host });
+  assert.match(daily, /Daily brief.*Outlook and Calendar.*Gmail and Calendar.*Run once or repeat/s);
+  assert.match(daily, /<option value="daily" selected="">Every day/);
+  assert.match(daily, /Daily brief details.*mail and calendar separately.*Meeting prep.*Notifications/s);
+  const job = { id: 'abc12345', schedule: 'every 2h', scope: 'daily-brief-read-only', name: 'Custom',
+    briefSource: 'google', requiredSources: ['mail'], prompt: 'Custom inbox procedure' };
+  const saved = markup(TaskEditor, { entry: { type: 'task', item: job }, owner, host });
+  assert.match(saved, /Mail only.*<option value="google" selected="">.*Custom inbox procedure/s);
+  const report = text.replace('## Meeting prep\n- None\n', '');
+  assert.match(markup(Briefing, { text: report, entry: job }), /Watch for a reply/);
+  assert.equal(briefParts(report), null, 'unmarked reports keep the original section requirements');
+});
+
+test('Watch mail asks which kind first and keeps folder and task triggers in their own editor', () => {
+  const chooser = markup(MailWatchChooser, { owner });
+  assert.match(chooser, /aria-label="Watch mail".*This conversation.*New messages matching a filter/s);
+  assert.doesNotMatch(chooser, /watch-mailbox|watch-fields|<form|<select|type="submit"/);
+  const events = mailOnly => markup(EventTrigger, { owner: { ...owner, tasks: [] }, mailOnly, api: {} });
+  const mail = events(true);
+  assert.match(mail, /New messages matching a filter.*value="outlook".*value="gmail"/s);
+  assert.doesNotMatch(mail, /value="file"|value="task"|Choose folder/);
+  assert.match(mail, /<button type="submit"[^>]*disabled=""/);
+  const other = events(false);
+  assert.match(other, /New event trigger.*value="file".*value="task".*Choose folder/s);
+  assert.doesNotMatch(other, /value="outlook"|value="gmail"/);
+});
+
+test('previews distinguish a bounded conversation from repeated alerts or tasks on new matches', () => {
+  const preview = props => markup(MailWatchPreview, { account: 'team@example.org', minutes: 60, ...props });
+  for (const [mode, notice] of [['reply', 'Alert on a reply'], ['deadline', 'Alert if still waiting'], ['both', 'Alert once']]) {
+    const reply = preview({ mode, deadline: 'Friday at noon' });
+    assert.match(reply, /team@example.org.*Every hour.*first reply or Friday at noon.*No model runs.*deadline stays fixed.*during the pause/s);
+    assert.ok(reply.includes(notice), notice);
+    assert.doesNotMatch(reply, /after each match|paused are skipped/);
+  }
+  const alert = preview({ minutes: 5 });
+  assert.match(alert, /Every 5 minutes.*after each match.*No model runs.*paused are skipped.*between checks.*50 messages before filtering.*20 new matches/s);
+  const task = preview({ run: true });
+  assert.match(task, /Only new matches start a model task.*matching headers and message IDs/s);
+  assert.doesNotMatch(task, /No model runs|deadline stays fixed/);
 });
 
 test('the brief chooses the Gmail tab but cannot start a watch before a validated choice arrives', () => {

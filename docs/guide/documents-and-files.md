@@ -1,6 +1,6 @@
 # Make documents and files
 
-Gizmo makes documents as real files: web pages, PDFs, PowerPoint presentations, Excel workbooks and Word documents. All but Word documents open beside the messages in the **Files** panel; open a Word document from its folder.
+Gizmo saves real files on your computer. Look under **Files** in the reply to see what it made.
 
 ## Ask
 
@@ -12,12 +12,14 @@ Make a one-page PDF summary of your findings, with a table of the prices.
 Turn the attached notes into a five-slide presentation.
 ```
 
-The reply shows a card for the document, and the Files panel opens on it. **Files** in the bot's header (it appears once the bot has documents, with how many) opens the panel again.
+The number beside **Files** in the header counts outputs in this conversation. A workbook counts once, even when it opens automatically. Your attachments and files opened only for preview appear separately.
 
 ## In the Files panel
 
-- A page is shown live, a PDF in the PDF viewer, and slides and spreadsheets as a preview.
-- **Open** shows the file in its own app: PowerPoint, Excel, your PDF reader or your browser.
+- **Preview** shows a page, PDF, presentation or workbook in Gizmo’s offline viewer.
+- **Show in folder** selects a Word document, CSV or other file in its folder. If the file has moved, Gizmo lets you know.
+- **All files from this bot** opens History filtered to this bot’s files. Choose **Attachments** to find files you sent.
+- **Open** shows a presentation, workbook or PDF in its own app. HTML pages stay in Gizmo’s offline viewer.
 - You can save a copy where you choose, or show the file in its folder.
 - Ask Gizmo to change a document ("make the title shorter") and the panel shows the new version.
 

@@ -1,6 +1,7 @@
 // One schedule store and runner for Gizmo and each bot's independent tasks.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { botRoster } from "../src/desktop/renderer/bots-view.js";
 import { taskForBot, threadRuns } from "../src/desktop/renderer/task-thread.js";
 import { applyChatEvent, createChat } from "../src/desktop/renderer/chat-store.js";
@@ -18,7 +19,9 @@ const { scheduledEntries, storedProfiles } = await import("../src/bot-tasks.js")
 const schedule = await import("../src/schedule.js");
 const bots = await import("../src/bots.js");
 const { default: feature } = await import("../src/features/bots.js");
-const { runJobHere } = await import("../src/scheduler.js");
+const { runJobHere, startScheduler } = await import("../src/scheduler.js");
+const { readSkillFile, saveSkillText } = await import("../src/learning/skill-store.js");
+const { BRIEF_SCOPE } = await import("../src/daily-brief.js");
 const { writeRunRecord, listRunStems, runStem } = await import("../src/run-records.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
@@ -33,15 +36,16 @@ const { toolResultMessage } = await import("../src/protocol.js");
 const { reviewDetail } = await import("../src/desktop/run-review.js");
 const { markResultsSeen, runNotificationEvent } = await import("../src/desktop/run-summaries.js");
 const { REPORT_PAGE_CHARS } = await import("../src/run-report-text.js");
+const { saveTaskRun, taskHistory } = await import("../src/task-continuity.js");
 
 beforeEach(() => removeTree(CONFIG_DIR));
 const make = (name, extra) => bots.createBot({ name, mission: "Prefer sources with dates.", ...extra });
 const fields = (name, botId) => ({ name, botId, schedule: "every 2h", prompt: "Summarize the daily news.", approvalMode: "ask" });
 const task = (bot, name = "Digest") => schedule.addJob(fields(name, bot.id));
 const readResult = feature.handlers.read_scheduled_result;
-function savedRun(job, minute, reply = String(minute)) {
+function savedRun(job, minute, reply = String(minute), outcome = "Finished") {
   const started = new Date(Date.UTC(2026, 2, 12, 9, minute)).toISOString();
-  writeRunRecord(job, { started, finished: started, outcome: "Finished", reply });
+  writeRunRecord(job, { started, finished: started, outcome, reply });
   return started;
 }
 
@@ -126,12 +130,129 @@ test("a starter bot and its first independent task are saved together in the bot
   assert.deepEqual(bots.tasksOf(created), []);
 });
 
+const morning = (time = "37 6 * * 1-5", source = "google") => ({
+  name: "Daybreak", mission: "Put client meetings first.", schedule: null, starter: "morning-briefing",
+  enabled: false, computer: { ownBrowser: true, ownFolder: true },
+  firstTask: { name: "Morning briefing", schedule: time, prompt: "Use the morning-briefing skill.",
+    enabled: false, scope: BRIEF_SCOPE, briefSource: source },
+});
+
+test("the first schedule write is quiet even if saving the Morning briefing skill fails, then retry only finishes the skill", async t => {
+  const rename = fs.renameSync;
+  const { spy, restore } = spyOnFs(t, "renameSync");
+  let firstWrite;
+  spy.mock.mockImplementation((from, to) => {
+    if (to.endsWith("morning-briefing.md")) {
+      firstWrite = schedule.readJobs();
+      throw new Error("Out of space");
+    }
+    return rename(from, to);
+  });
+  const create = () => profiles.createBotFromDesktop(morning(), workspace);
+  let view;
+  try { view = await create(); } finally { restore(); }
+  const [bot, brief] = schedule.readJobs();
+  assert.deepEqual(firstWrite, [bot, brief]);
+  assert.equal(view.created, bot.id);
+  assert.equal(view.bots[0].briefingSkill, false);
+  assert.equal(brief.ownerBotId, bot.id);
+  assert.equal(brief.workspace, bot.workspace);
+  assert.equal(brief.briefSource, "google");
+  assert.equal(brief.scope, BRIEF_SCOPE);
+  for (const job of [bot, brief]) {
+    assert.equal(job.enabled, false);
+    assert.equal(job.next_run_at, null);
+    assert.equal(schedule.jobRunMode(job), "ask");
+  }
+  const ran = [];
+  const loop = startScheduler({ now: () => Date.now() + 7 * 86400000, intervalMs: 60000,
+    runJob: async job => { ran.push(job.id); return { outcome: "Finished" }; } });
+  try { await loop.tick(); } finally { loop.stop(); await loop.idle(); }
+  assert.deepEqual(ran, []);
+  await desktop.jobActionFromDesktop(brief.id, "edit", { ...morning().firstTask, prompt: "My own changes.", schedule: "12 9 * * 1-5" });
+  await bots.updateBotAsync(bot.id, { name: "Renamed", mission: "Start with overdue promises." });
+  const edited = schedule.readJobs();
+  assert.equal(profiles.botsView().bots[0].briefingSkill, false);
+  // A new desktop process sees only the two stores. Nothing about the
+  // failed confirmation, including its IDs, is passed to it.
+  const restarted = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { botsView, createBotFromDesktop } from ${JSON.stringify(new URL("../src/desktop/bots-data.js", import.meta.url).href)};
+    if (botsView().bots[0].briefingSkill) throw new Error("Unexpected skill before retry.");
+    const create = () => createBotFromDesktop(${JSON.stringify(morning())}, process.cwd());
+    console.log(JSON.stringify(await Promise.all([create(), create()])));`],
+  { encoding: "utf8", windowsHide: true, timeout: 30000 });
+  assert.equal(restarted.status, 0, restarted.stderr || String(restarted.error));
+  const retried = JSON.parse(restarted.stdout);
+  for (const result of retried) {
+    assert.equal(result.created, bot.id);
+    assert.equal(result.reopened, true);
+    assert.equal(result.bots[0].briefingSkill, true);
+  }
+  assert.deepEqual(schedule.readJobs(), edited);
+  assert.equal(readSkillFile("morning-briefing"), null);
+  withBotKnowledge(bot.id, () => {
+    assert.equal(readSkillFile("morning-briefing").meta.version, 1);
+    saveSkillText({ name: "morning-briefing", mode: "update", description: "Mine", body: "Do this my way." });
+  });
+  await create();
+  assert.deepEqual(schedule.readJobs(), edited);
+  assert.equal(withBotKnowledge(bot.id, () => readSkillFile("morning-briefing")).body.trim(), "Do this my way.");
+  assert.equal(desktop.scheduleView().jobs[0].schedule, "12 9 * * 1-5");
+  await desktop.jobActionFromDesktop(brief.id, "remove");
+  await create();
+  assert.deepEqual(bots.tasksOf(bot.id), [], "reopening never restores a removed schedule");
+});
+
+test("Morning briefing requires an explicit, read-only, paused task and coalesces two confirmations", async () => {
+  const draft = morning();
+  const save = fields => profiles.createBotFromDesktop(fields, workspace);
+  for (const change of [{ enabled: true }, { enabled: "false" }, { scope: undefined }, { briefSource: undefined }, { briefSource: "unsupported" },
+    { schedule: "every 15m" }, { botId: "12345678" }]) {
+    await assert.rejects(save({ ...draft, firstTask: { ...draft.firstTask, ...change } }));
+  }
+  await assert.rejects(save({ ...draft, firstTask: null }));
+  await assert.rejects(save({ ...draft, starter: "unsupported" }));
+  assert.deepEqual(schedule.readJobs(), []);
+  const [a, b] = await Promise.all([save(draft), save(draft)]);
+  assert.equal(a.created, b.created);
+  assert.equal([a, b].filter(result => result.reopened).length, 1);
+  const [bot, brief] = schedule.readJobs();
+  assert.equal(schedule.readJobs().length, 2);
+  assert.equal(bot.id, a.created);
+  assert.deepEqual([brief.enabled, brief.next_run_at, brief.schedule], [false, null, draft.firstTask.schedule]);
+  assert.equal(profiles.botsView().bots[0].starter, draft.starter);
+  assert.equal(desktop.scheduleView().jobs[0].starter, draft.starter);
+  await assert.rejects(desktop.jobActionFromDesktop(brief.id, "resume"), /review|setup/i);
+  await assert.rejects(desktop.jobActionFromDesktop(brief.id, "run"), /review|setup/i);
+  await assert.rejects(profiles.botActionFromDesktop(bot.id, "resume"), /review|setup/i);
+  await assert.rejects(profiles.botActionFromDesktop(bot.id, "run"), /review|setup/i);
+  assert.throws(() => bots.updateBot(bot.id, { schedule: "every 30m", enabled: true }), /review|setup/i);
+  assert.throws(() => schedule.setJobEnabled(brief.id, true), /review|setup/i);
+  assert.deepEqual(schedule.readJobs(), [bot, brief]);
+});
+
 test("simultaneous profile saves cannot exceed the bot limit", async () => {
   for (let i = 1; i < 40; i++) make("Scout " + i);
   const saves = await Promise.allSettled(["One", "Two"].map(name => bots.createBotAsync({ name, mission: "Review." })));
   assert.equal(saves.filter(save => save.status === "fulfilled").length, 1);
   assert.match(saves.find(save => save.status === "rejected").reason.message, /At most 40 bots/);
   assert.equal(bots.listBots().length, 40);
+});
+
+test("a copied specialist cannot pick up timing or enable a newly added schedule without review", async () => {
+  const create = extra => profiles.createBotFromDesktop({ name: "Prices", mission: "Check prices.", schedule: null, firstTask: null,
+    workMode: "manual", ...extra }, workspace);
+  await assert.rejects(create({ workMode: "yes" }), /preference/);
+  await assert.rejects(create({ schedule: "every 2h" }), /without a schedule or starter task/);
+  await assert.rejects(create({ firstTask: fields("Another check") }), /without a schedule or starter task/);
+  assert.deepEqual(schedule.readJobs(), []);
+  const { created } = await create();
+  await profiles.botActionFromDesktop(created, "timing", "every 2h");
+  const before = bots.findBot(created);
+  assert.equal(before.enabled, false);
+  assert.equal(before.next_run_at, null);
+  await assert.rejects(profiles.botActionFromDesktop(created, "resume-on-demand"), /now has a schedule/);
+  assert.deepEqual(bots.findBot(created), before);
 });
 
 test("ownership cannot be a task id, unknown id, nested bot or direct job", async () => {
@@ -270,6 +391,20 @@ test("a mission and two tasks keep separate histories and read positions across 
   assert.equal((await withBotKnowledge(bot.id, () => readResult({ id: bot.id }))).report, "3");
 });
 
+test("only the on-demand mission's own skip appears in its chat report", () => {
+  const bot = make("Dispatch"), job = task(bot);
+  const started = new Date(Date.UTC(2026, 2, 12, 9)).toISOString();
+  const record = (item, kind, reason) => writeRunRecord(item, { started, finished: started, outcome: "Blocked",
+    approval: { mode: "auto", refused: 1 }, review: { skipped: 1, lastSkipped: { kind, reason } } });
+  record(bot, "make_directory", "rule");
+  record(job, "edit_file", "managed");
+  const { runs } = profiles.botChatDirectory.reports(bot.id);
+  assert.equal(runs.length, 1);
+  const { text } = profiles.botChatDirectory.post(runs[0]);
+  assert.match(text, /Dispatch skipped “Create a folder”\. A shared Ask rule requires your approval\. Background runs can’t wait for an answer\./);
+  assert.doesNotMatch(text, /Edit a file|computer’s policy/);
+});
+
 test("an old task notification addresses just its saved result without moving the first read position", async () => {
   const bot = make("Scout"), job = task(bot);
   const first = savedRun(job, 1, "First report");
@@ -315,6 +450,69 @@ test("task read positions preserve old timestamps, serialize concurrent visits a
   await markResultsSeen(job.id, next);
   assert.equal(readFileSync(marker, "utf8"), next + "\n");
   assert.ok(fs.readdirSync(dir).some(name => name.startsWith(".seen.unreadable-")));
+});
+
+test("only displaying the latest saved report clears New, without acknowledging a failure", async () => {
+  const { reviewList } = await import("../src/desktop/run-review.js");
+  const bot = make("Research"), job = task(bot);
+  const first = savedRun(job, 1, "First");
+  for (let i = 2; i < 4; i++) savedRun(job, i);
+  const checked = new Date(Date.UTC(2026, 2, 12, 9, 4)).toISOString();
+  await saveTaskRun(job, { started: checked, finished: checked, outcome: "Finished", reply: "Checked." },
+    { checks: [{ key: "file", hash: "one", label: "File" }] }, [], writeRunRecord);
+  const before = taskHistory(job.id);
+  assert.equal(before.verified.at, checked);
+  const latest = savedRun(job, 5, "Unresolved", "Failed");
+  const id = started => [bot.id, job.id, runStem(started)].join("/");
+  const marker = join(SCHEDULE_RUNS_DIR, job.id, ".seen");
+  const unread = () => {
+    assert.equal(desktop.newResultCount(job.id), 1);
+    assert.equal(fs.existsSync(marker), false);
+  };
+  const displayed = async (started, owner = bot.id) => {
+    const view = await desktop.jobActionFromDesktop(job.id, "seen", { owner, started });
+    return view.jobs.find(row => row.id === job.id).newResults;
+  };
+  const outstanding = async () => assert.deepEqual((await reviewList()).items.map(row => row.id), [id(latest)]);
+  unread();
+  await outstanding();
+  assert.equal((await reviewDetail(id(first))).report, "First");
+  assert.equal(await displayed(first), 1);
+  unread();
+  await assert.rejects(reviewDetail(id(latest), 1), /Invalid report page/);
+  unread();
+  assert.equal((await reviewDetail(id(latest))).report, "Unresolved");
+  unread(); // Loading a record alone is not a display.
+  assert.equal(await displayed(latest, "main"), 1);
+  unread();
+  assert.equal(await displayed(latest), 0);
+  assert.equal(readFileSync(marker, "utf8"), latest + "\n");
+  await outstanding();
+  assert.deepEqual(taskHistory(job.id), before);
+  assert.equal(fs.existsSync(join(CONFIG_DIR, "reviewed-runs.json")), false);
+});
+
+test("a stale display cannot mark another owner's result, an on-demand mission or a newer run seen", async () => {
+  const bot = make("Research"), job = task(bot), main = schedule.addJob(fields("Digest"));
+  const manual = savedRun(bot, 1);
+  await profiles.botActionFromDesktop(bot.id, "seen", { owner: bot.id, started: manual });
+  assert.equal(fs.existsSync(join(SCHEDULE_RUNS_DIR, bot.id, ".seen")), false);
+  const started = savedRun(job, 1);
+  const also = savedRun(main, 1);
+  assert.equal(started, also);
+  await reviewDetail([bot.id, job.id, runStem(started)].join("/"));
+  savedRun(job, 2);
+  await desktop.jobActionFromDesktop(job.id, "seen", { owner: bot.id, started });
+  await desktop.jobActionFromDesktop(main.id, "seen", { owner: bot.id, started });
+  for (const id of [job.id, main.id]) assert.equal(fs.existsSync(join(SCHEDULE_RUNS_DIR, id, ".seen")), false);
+  await desktop.jobActionFromDesktop(main.id, "seen", { owner: "main", started });
+  assert.equal(desktop.newResultCount(main.id), 0);
+  assert.equal(desktop.newResultCount(job.id), 1);
+  bots.updateBot(bot.id, { schedule: "every 1h" });
+  const mission = savedRun(bot, 3);
+  await profiles.botActionFromDesktop(bot.id, "seen", { owner: bot.id, started: mission });
+  assert.equal(desktop.newResultCount(bot.id), 0);
+  assert.equal(desktop.newResultCount(job.id), 1);
 });
 
 test("only an on-demand mission reports in chat, including when a named task ran more recently", () => {

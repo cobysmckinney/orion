@@ -10,8 +10,9 @@ import { eventLabel } from '../../event-task.js';
 import { EventDetails } from './EventTrigger.jsx';
 import { ScheduleHistory } from './ScheduleHistory.jsx';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
+import { isDailyBrief, MAIL_ONLY, requiredBriefSources } from '../../daily-brief.js';
 
-// Opening one task never marks the rest of the bot's results seen.
+// Expanding the task or editing its schedule never opens a report.
 export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession }) {
   const { type, item } = entry;
   const bot = type === 'bot' ? item : null;
@@ -22,8 +23,7 @@ export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession })
   const failure = bot ? status?.error : jobErrorText(job);
   const health = isHealthJob(job);
   const changes = healthChangeLines(job);
-  const opened = () => { if (item.newResults > 0 && item.runStarts?.length) onAction(item.id, 'seen', item.runStarts[0]); };
-  return <ExpandableRow onOpen={opened} focused={focused} data-task-id={item.id} meta={meta}
+  return <ExpandableRow focused={focused} data-task-id={item.id} meta={meta}
     controls={<div className="row-controls">
       {!job?.watch?.closed && <RunControls item={item} onAction={onAction} onEdit={job?.watch || job?.event ? null : onEdit} />}
     </div>}
@@ -36,6 +36,7 @@ export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession })
       {job?.lastDay && ` · Last day ${job.lastDay}`}
       {!item.enabled && job?.event && ' · Skips missed items by default'}
       {!item.enabled && job?.watch && !job.watch.closed && ' · Keeps replies and deadline'}
+      {isDailyBrief(item) && (requiredBriefSources(item) === MAIL_ONLY ? ' · Mail only' : ' · Mail and calendar')}
       {job?.notificationMode && ` · Alerts · ${NOTIFICATION_MODES[job.notificationMode]}`}
       {health && healthSummaryText(job) && ` · Last: ${healthSummaryText(job)}`}
     </div>{job?.recoveredPaused && <div className="row-error" role="status">Paused after an older version changed your schedule. Review before resuming.</div>}

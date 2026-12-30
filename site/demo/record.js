@@ -48,6 +48,9 @@ const INVOICES = { 'scan_0412.pdf': 'Northwind Traders|2026-10-03|1840.00', 'sca
   'download.pdf': 'Litware|2026-10-22|4270.00' };
 for (const [name, fields] of Object.entries(INVOICES)) writeFileSync(join(invoices, name), `%PDF-1.4\n% ${fields}\n`);
 mkdirSync(join(home, 'Downloads'), { recursive: true });
+// Bot settings show the system Downloads path. Keep it under the same
+// sample home as the other paths that sanitize() rewrites for the replay.
+app.setPath('downloads', join(home, 'Downloads'));
 writeFileSync(join(home, 'Downloads', 'crm-quotes.csv'), 'vendor,seat_price_usd,min_seats,term_months,notes\n' +
   'Northwind CRM,42,10,12,EU hosting adds $6 per seat\nFabrikam Cloud,38,25,36,US data centers only\nContoso Relate,45,5,1,Monthly billing with Frankfurt hosting included\n');
 // The build folders the cleanup scenario deletes, made again before each
@@ -279,7 +282,8 @@ try {
         actions,
         effects: { memories: added(before.memories, after.memories, 'name'), jobs: added(before.schedule.jobs, after.schedule.jobs, 'id') },
         events: recorded.map(({ at, event }) => {
-          const { chatId: _chat, seq: _seq, ...rest } = event;
+          // A recording has no live task or helper for the viewer to pause.
+          const { chatId: _chat, seq: _seq, pauseId: _pause, helperId: _helper, ...rest } = event;
           return { at, event: displayActivity(rest, scenario.rounds, home, SHOWN_HOME, toolLocation) };
         }) });
     }

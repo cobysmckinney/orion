@@ -15,13 +15,13 @@ import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { defineStore, formatJson } from "./core/store.js";
 import { MAX_BOTS, isBotJob, isBotId, ownerOf, scheduledEntries, storedProfiles } from "./bot-tasks.js";
 import { checkSpecialty } from "./bot-profile.js";
-import { BRIEF_SCOPE, briefFields, isBriefFollowUp, withBriefScope } from "./daily-brief.js";
+import { BRIEF_SCOPE, MAIL_AND_CALENDAR, MORNING_BRIEFING, briefFields, isBriefFollowUp, requiredBriefSources, withBriefScope } from "./daily-brief.js";
 import { WATCH_KINDS, isReplyWatch } from "./outlook-watch.js";
 import { isEventTask, eventLabel, checkEventOptions } from "./event-task.js";
 import { checkNotificationMode, recurringTask } from "./task-notifications.js";
 export { isBotJob } from "./bot-tasks.js";
 import { oneLine } from "./plain-text.js";
-import { JOB_APPROVAL_MODES, UNATTENDED_MODE_NOTES, modeName } from "./approval-wording.js";
+import { JOB_APPROVAL_MODES, RUN_ONCE_LABEL, UNATTENDED_MODE_NOTES, modeName } from "./approval-wording.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
 import { MAX_PROMPT_CHARS, MAX_NAME_CHARS, ONE_TIME, parseSchedule, nextRunAfter, sameSchedule, scheduleSlot,
   cronWallTime, localScheduleSlot, checkLastDay, eligibleStart } from "./schedule-spec.js";
@@ -466,8 +466,9 @@ function createJob(fields, now = Date.now()) {
   const options = isDirectKind(kind) || isEventTask(fields) ? fields[kind] : undefined;
   if (isDirectKind(kind) && (!options || typeof options !== "object" || Array.isArray(options))) throw new Error(`Jobs of kind ${kind} need their options.`);
   if (isDirectKind(kind) && approvalMode !== undefined) throw new Error(`Jobs of kind ${kind} run without a model and have no approval mode.`);
-  const scoped = fields.scope !== undefined || fields.briefSource !== undefined;
-  const followUp = isBriefFollowUp(fields) && fields.briefSource === undefined && kind === undefined;
+  const hasSources = fields.briefSource !== undefined || fields.requiredSources !== undefined;
+  const scoped = fields.scope !== undefined || hasSources;
+  const followUp = isBriefFollowUp(fields) && !hasSources && kind === undefined;
   if (scoped && !followUp && (fields.scope !== BRIEF_SCOPE || isDirectKind(kind) || isEventTask(fields))) throw new Error("Invalid scheduled task scope.");
   if (isEventTask(fields)) {
     const event = checkEventOptions(options);
@@ -475,7 +476,7 @@ function createJob(fields, now = Date.now()) {
       throw new Error("Invalid event trigger.");
     }
   }
-  const brief = scoped && !followUp ? briefFields(fields.briefSource) : null;
+  const brief = scoped && !followUp ? briefFields(fields.briefSource, fields.requiredSources) : null;
   const mode = approvalMode === undefined ? undefined : checkJobApprovalMode(approvalMode);
   const parsed = kind === "bot" && isOnDemand(schedule) ? null : parseSchedule(schedule);
   if (fields.lastDay !== undefined) {
@@ -487,18 +488,20 @@ function createJob(fields, now = Date.now()) {
   }
   const next = parsed ? nextRunAfter(parsed, now) : null;
   if (parsed && !next) throw new Error("That schedule never runs in the future.");
+  const enabled = fields.enabled !== false;
   return withBriefScope({
     id: randomUUID().slice(0, 8), name: title, ...(kind ? { kind } : {}), ...(options ? { [kind]: options } : {}),
     ...(isEventTask(fields) && { watch_revision: randomUUID() }),
     ...(specialty && { specialty }),
-    ...(brief && { scope: brief.scope, briefSource: brief.briefSource }),
+    ...(brief && { scope: brief.scope, briefSource: brief.briefSource, requiredSources: brief.requiredSources }),
     ...(followUp && { scope: fields.scope }),
     ...(fields.notificationMode !== undefined && { notification_mode: checkNotificationMode(fields.notificationMode) }),
     schedule: parsed ? parsed.spec : null, ...(fields.lastDay && { last_day: fields.lastDay }),
     prompt: instruction, workspace, ...(mode ? { approval_mode: mode } : {}),
     // Desktop control is gone (27.1); the field stays false so 6.4 reads the job as it wrote them.
-    allow_computer: false, enabled: true, created_at: new Date(now).toISOString(),
-    next_run_at: next ? new Date(isReplyWatch(fields) ? Math.min(next, options.deadline) : next).toISOString() : null,
+    allow_computer: false, enabled, created_at: new Date(now).toISOString(),
+    ...(!enabled && kind !== "bot" && { disabled_reason: "paused" }),
+    next_run_at: enabled && next ? new Date(isReplyWatch(fields) ? Math.min(next, options.deadline) : next).toISOString() : null,
     last_run_at: null, last_status: null, runs: 0,
   });
 }
@@ -535,8 +538,20 @@ function addJobPlan(fields, check) {
   // in one change so a failed schedule never leaves a half-created bot.
   const first = isBotJob(job) && fields.firstTask;
   const task = first ? createJob({ name: first.name, schedule: first.schedule, prompt: first.prompt,
-    approvalMode: first.approvalMode, scope: first.scope, briefSource: first.briefSource, notificationMode: first.notificationMode,
-    lastDay: first.lastDay, workspace: job.workspace }) : null;
+    approvalMode: first.approvalMode, scope: first.scope, briefSource: first.briefSource, requiredSources: first.requiredSources,
+    notificationMode: first.notificationMode, lastDay: first.lastDay, workspace: job.workspace, enabled: first.enabled }) : null;
+  let existing;
+  // An absent field keeps legacy behavior. Null withholds outreach even
+  // while a manual run or a separately requested schedule enables the bot.
+  if (fields.workMode === "manual" || fields.workMode === "messages") {
+    const messages = fields.workMode === "messages";
+    if (!isBotJob(job) || job.enabled !== messages || job.approval_mode !== "ask" || job.schedule || task) throw new Error("Invalid on-demand bot.");
+    job.outreach_since = messages ? job.created_at : null;
+  }
+  if (fields.starter === MORNING_BRIEFING) {
+    if (job.enabled || job.schedule || task?.enabled !== false || task.scope !== BRIEF_SCOPE) throw new Error("Invalid paused briefing.");
+    job.starter = task.starter = MORNING_BRIEFING;
+  }
   return {
     change: (jobs) => {
       const limited = task ?? job;
@@ -545,6 +560,12 @@ function addJobPlan(fields, check) {
         limited.next_run_at = new Date(plan.first).toISOString();
       }
       check?.(jobs);
+      // Reopening or retrying a starter must never replace the user's
+      // edits, even if two windows confirmed before either saw the bot.
+      if (job.starter) {
+        existing = jobs.find(item => isBotJob(item) && item.starter === job.starter);
+        if (existing) return jobs;
+      }
       checkJobLimit(jobs, task ? 2 : 1);
       if (job.id === task?.id || jobs.some(item => item.id === job.id || item.id === task?.id)) throw new Error("Could not assign a unique task id. Try again.");
       if (isBotJob(job)) {
@@ -560,7 +581,7 @@ function addJobPlan(fields, check) {
       }
       return [...jobs, job];
     },
-    result: () => job,
+    result: () => existing ? { ...existing, reopened: true } : job,
   };
 }
 
@@ -665,8 +686,14 @@ function updateJobPlan(id, changes, at) {
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name);
     if (changes.prompt !== undefined && !isDirectKind(job.kind)) next.prompt = checkJobPrompt(changes.prompt);
-    if (changes.briefSource !== undefined && job.scope === BRIEF_SCOPE) {
-      next.briefSource = briefFields(changes.briefSource).briefSource;
+    if (job.scope === BRIEF_SCOPE && (changes.briefSource !== undefined || changes.requiredSources !== undefined)) {
+      const brief = briefFields(changes.briefSource === undefined ? job.briefSource : changes.briefSource,
+        changes.requiredSources === undefined ? job.requiredSources : changes.requiredSources);
+      if (job.starter === MORNING_BRIEFING && brief.requiredSources !== MAIL_AND_CALENDAR) {
+        throw new Error("Morning briefing checks both mail and calendar.");
+      }
+      next.briefSource = brief.briefSource;
+      next.requiredSources = brief.requiredSources;
     }
     if (changes.approvalMode !== undefined && !isDirectKind(job.kind)) next.approval_mode = checkJobApprovalMode(changes.approvalMode);
     if (changes.schedule !== undefined || changes.lastDay !== undefined) {
@@ -702,6 +729,15 @@ function updateJobPlan(id, changes, at) {
       if (!recurringTask(next)) throw new Error("Notification choices apply to recurring tasks.");
       next.notification_mode = checkNotificationMode(changes.notificationMode);
     }
+    // A different source needs its own setup review. Editing an expired
+    // one-off must not reactivate a paused starter behind that review.
+    if (job.starter === MORNING_BRIEFING && (job.briefSource !== next.briefSource || !job.enabled)) {
+      next.enabled = false;
+      next.next_run_at = null;
+      next.disabled_reason = "paused";
+      delete next.run_now_at;
+      delete next.pause_after_run;
+    }
     if (!recurringTask(next)) delete next.notification_mode;
     if (job.notification_mode !== next.notification_mode && next.continuity?.digest) {
       const { digest, ...history } = next.continuity;
@@ -709,7 +745,8 @@ function updateJobPlan(id, changes, at) {
     }
     // A renamed task keeps its observations. Never reuse checkpoints after
     // an instruction, account source or task type changes, even if reverted.
-    if (job.prompt !== next.prompt || job.briefSource !== next.briefSource || recurringTask(next) !== recurringTask(job)) {
+    if (job.prompt !== next.prompt || job.briefSource !== next.briefSource ||
+        requiredBriefSources(job) !== requiredBriefSources(next) || recurringTask(next) !== recurringTask(job)) {
       delete next.continuity;
       next.history_generation = randomUUID();
     }
@@ -766,7 +803,7 @@ export function resumeSlot(job, now = Date.now()) {
   if (!job.schedule) return null;
   const schedule = parseSchedule(job.schedule);
   if (schedule.kind === "once" && schedule.at <= now) {
-    throw new Error("That time has passed. Choose a new time or use Run now.");
+    throw new Error(`That time has passed. Choose a new time or use ${RUN_ONCE_LABEL}.`);
   }
   return scheduleSlot(schedule, now, job.last_run_at, true);
 }
@@ -783,7 +820,13 @@ export async function setJobEnabledAsync(id, enabled, path = SCHEDULE_PATH, now 
   return writeJobsAsync(enabledPlan(id, enabled, now), path);
 }
 
-function enabledPlan(id, enabled, now) {
+// Only the desktop's reviewed setup can start a paused briefing. Recheck
+// the actual saved source and time after any wait for the schedule lock.
+export function enableMorningBriefing(id, check) {
+  return writeJobsAsync(enabledPlan(id, true, Date.now(), check), SCHEDULE_PATH);
+}
+
+function enabledPlan(id, enabled, now, check) {
   const found = { job: null };
   const change = (jobs) => jobs.map((job) => {
     if (job.id !== id) return job;
@@ -792,6 +835,8 @@ function enabledPlan(id, enabled, now) {
       found.job = endIfPast({ ...job, enabled: false }, now);
       return found.job;
     }
+    if (check) check(job, jobs);
+    else if (enabled && job.starter === MORNING_BRIEFING && !job.enabled) throw new Error("Review Morning briefing setup in Tasks first.");
     const { pause_after_run: _queuedRun, disabled_reason: _reason, recovered_paused: _recovered, ...rest } = job;
     // Cancelling a completed task's extra Run now leaves it completed.
     const completed = oneOffRan(job, now);
@@ -816,7 +861,9 @@ function enabledPlan(id, enabled, now) {
   return { change, result: foundJob(found, id) };
 }
 
-export const SCHEDULING_PAUSED = "Scheduled tasks are turned off. Enable “Run scheduled tasks” in Settings → Behavior, then choose Run now.";
+// next: the control that repeats what scheduling being off just stopped.
+export const schedulingPaused = next => `Scheduled tasks are turned off. Enable “Run scheduled tasks” in Settings → Behavior, then choose ${next}.`;
+export const SCHEDULING_PAUSED = schedulingPaused(RUN_ONCE_LABEL);
 
 function checkRunNow() {
   if (machinePolicy().disableScheduledRuns) throw new Error(SCHEDULE_BLOCKED);
@@ -847,6 +894,7 @@ function queueRunPlan(id, now) {
     // waited for the schedule lock. Neither should leave a run queued.
     checkRunNow();
     if (job.last_status === "running") throw new Error(`${job.name} is already running.`);
+    if (job.starter === MORNING_BRIEFING && !job.enabled) throw new Error("Review Morning briefing setup in Tasks first.");
     if (isReplyWatch(job)) throw new Error("Reply watches check automatically until their deadline.");
     if (isEventTask(job)) throw new Error("This task runs only when its event occurs.");
     const slot = new Date(now).toISOString();
@@ -915,7 +963,7 @@ function reviewTaskTiming(args, context, editing) {
       : plan.schedule.kind === "once" ? "Remove Last day and run once." : "Remove Last day. Automatic runs will have no end date.",
     plan.restarting ? "This turns the ended schedule back on." : plan.ended ? "This schedule stays ended."
       : plan.paused ? "Stays paused. Times assume you resume now." : "Next runs:",
-    ...plan.runs.map(({ at }, index) => (plan.manual && !index ? "Run now queued · " : at < Date.now() ? "Due since " : "") + new Date(at).toLocaleString())];
+    ...plan.runs.map(({ at }, index) => (plan.manual && !index ? "Background run queued · " : at < Date.now() ? "Due since " : "") + new Date(at).toLocaleString())];
   scheduleReviews.set(args, { owner, editing, mode, job, input: JSON.stringify(args), lastDay, timingReview: plan.review });
   return newJobApproval({ name: args.name ?? job?.name, schedule, timing, mode, instruction: args.prompt ?? job?.prompt }, context);
 }

@@ -51,9 +51,9 @@ function Palette({ part, look, onChange, onCustomize }) {
 
 // Shared by the editor and the full-size preview. Only Play all needs a
 // clock. The bot doing real work gets its expression from its live status.
-export function AvatarPicker({ look, onChange, name, onExpand, compact, children }) {
+export function AvatarPicker({ look, onChange, name, onExpand }) {
   const [motion] = useState(createBotMotion);
-  const [pose, setPose] = useState(compact ? 0 : 2);
+  const [pose, setPose] = useState(2);
   const [replay, setReplay] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [customizing, setCustomizing] = useState(false);
@@ -74,15 +74,14 @@ export function AvatarPicker({ look, onChange, name, onExpand, compact, children
     return () => clearTimeout(timer);
   }, [playing, pose]);
   const large = !onExpand;
-  const avatar = <BotAvatar key={replay} preview={motion} look={look} size={large ? 180 : compact ? 90 : 102} state={state} />;
-  return <div className={large ? 'avatar-picker expanded' : compact ? 'avatar-picker compact' : 'avatar-picker'}>
+  const avatar = <BotAvatar key={replay} preview={motion} look={look} size={large ? 180 : 102} state={state} />;
+  return <div className={large ? 'avatar-picker expanded' : 'avatar-picker'}>
     <div className="avatar-preview vstack">
       {large ? avatar : <>
-        <button type="button" className="preview-button" autoFocus={!compact} onClick={onExpand} title="Preview expressions" aria-label="Preview expressions">{avatar}</button>
-        {!compact && <PreviewActivity pose={pose} onChange={preview} />}
+        <button type="button" className="preview-button" autoFocus onClick={onExpand} title="Preview expressions" aria-label="Preview expressions">{avatar}</button>
+        <PreviewActivity pose={pose} onChange={preview} />
       </>}
     </div>
-    {children}
     <div className="avatar-options">
       {large && <div className="bot-section-head">
         <h2>{name || 'Your bot'}</h2>
@@ -90,10 +89,10 @@ export function AvatarPicker({ look, onChange, name, onExpand, compact, children
           <Icon name={playing ? 'stop' : 'play'} size={15} />{playing ? 'Stop preview' : 'Play all'}
         </Button>
       </div>}
-      <div className="bot-section-head"><strong>{compact ? 'Avatar' : 'Shape'}</strong>
+      <div className="bot-section-head"><strong>Shape</strong>
         <IconButton icon="dice" label="Pick a random look" onClick={() => onChange(randomLook(look))} /></div>
       <Palette part="shape" look={look} onChange={onChange} onCustomize={customize} />
-      {!compact && <strong>Color</strong>}
+      <strong>Color</strong>
       <Palette part="color" look={look} onChange={onChange} />
     </div>
     {customizing && <AvatarCustomizer look={look} initialPose={pose} onCancel={close} onUse={next => { onChange(next); close(); }} />}

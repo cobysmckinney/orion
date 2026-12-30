@@ -147,6 +147,13 @@ test("a new or resumed conversation takes over the shown chat only when it is em
   const store = (shown, listed = {}) => ({ chats: { [A]: shown }, list: [{ id: A, ...listed }], selectedChatId: A });
   assert.equal(reusableChat(store(chat())).id, A);
   assert.equal(reusableChat(store(chat()), { text: "Draft" }), null);
+  assert.equal(reusableChat(store(chat()), { text: " " }), null);
+  assert.equal(reusableChat(store(chat()), { text: "", sending: true }), null);
+  assert.equal(reusableChat(store(chat()), { text: "", failedCount: 1 }), null);
+  for (const field of ["hasTabs", "browserWait", "browserPaused", "hasDraft", "pending", "answering", "settled", "unseen", "admin"]) {
+    assert.equal(reusableChat(store(chat(), { [field]: true })), null, field);
+  }
+  assert.equal(reusableChat(store(chat({ artifacts: [{ id: "a1" }] }))), null);
   assert.equal(reusableChat(store(chat()), { attachments: [{ id: "img-1" }] }), null);
   assert.equal(reusableChat(store(chat()), { staging: {} }), null, "waiting for the first file id");
   assert.equal(reusableChat(store(chat({ restoreInput: { text: "Unsent" } }))), null);
@@ -181,11 +188,20 @@ test("learning and skill shortcuts keep an occupied specialist draft and its fil
 
 test("a review quotes a task name without inviting bots, and leaves existing work or drafts alone", () => {
   const peers = botRosterHandles([{ id: "inbox", name: "Inbox" }]);
-  const draft = reviewDraft("Brief @Inbox team\n@Gizmo and @Orion please", "Monday", "saved-id");
+  const source = { owner: "main", bot: "Gizmo", task: "Brief @Inbox team\n@Gizmo and @Orion please", taskId: "abcde123", started: "2026-12-14T08:00:00.000Z" };
+  const draft = reviewDraft({ source, sessionId: "saved-id" });
   assert.deepEqual(botMentions(draft, peers).invited, []);
   assert.match(draft, /> Brief @Inbox team @Gizmo and @Orion please/);
   assert.match(draft, /Read saved run saved-id/);
-  assert.match(reviewDraft("Brief", "Monday", null), /ask me for it/);
+  const older = reviewDraft({ source, sessionId: null, approval: { mode: "ask", refused: 3 } });
+  assert.match(older, /ask me for it/);
+  assert.match(older, /2026-12-14T08:00:00.000Z \(bot main, task abcde123\)/);
+  assert.match(older, /Gizmo skipped 3 steps/);
+  assert.doesNotMatch(older, /shared Ask rule|approval in this mode|just that step/);
+  const skipped = reviewDraft({ source: { ...source, bot: "Warehouse\n@Inbox" }, sessionId: "saved-id",
+    review: { skipped: 1, lastSkipped: { kind: "make_directory", reason: "rule" } } });
+  assert.match(skipped, /> Warehouse @Inbox skipped “Create a folder”/);
+  assert.deepEqual(botMentions(skipped, peers).invited, []);
   assert.equal(reviewDraftProblem({ continuation: { manual: true } }, {}), "");
   for (const pending of [{ busy: true }, { prompt: {} }, { restoreInput: {} }, { continuation: { outcome: "Paused" } }]) {
     assert.ok(reviewDraftProblem(pending, {}));

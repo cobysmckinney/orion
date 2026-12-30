@@ -1,17 +1,24 @@
 // Storage information and the current chat's history actions.
 import { Worker } from 'node:worker_threads';
 import { randomBytes } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
 import { isBotId } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
 import { MAX_SESSION_BYTES, MAX_SESSION_MESSAGES } from '../constants.js';
 import { updateSavedConversation, historyStorage, sessionExists, SESSION_ID_PATTERN } from '../sessions.js';
 import { workerStop } from '../worker-stop.js';
 import { createWorkerQueue } from '../worker-queue.js';
-import { requireArtifactFile } from './artifact-files.js';
+import { requireArtifactFile, requireOutputFile } from './artifact-files.js';
+import { historyFileViews } from './turn-files.js';
+import { createHistoryStager } from './history-attachments.js';
 import { HISTORY_FILE_ID } from './ipc/contract.js';
 import { fileRevision } from '../file-writes.js';
 import { actionRows } from './action-rows.js';
 import { listFileChanges, undoFileChange, clearFileChanges } from '../file-undo.js';
+
+// Finish the current bounded worker batch, then let the user decide
+// whether to spend more time looking through older records.
+const SEARCH_BUDGET_MS = 2_000;
 
 // Search normally needs only an excerpt of each live chat. With recovery
 // off, a request for earlier messages in the active chat needs the same
@@ -44,23 +51,16 @@ function liveWork(chat, includeFiles, searchActive) {
 }
 
 function liveFiles(chat) {
-  const files = chat.agent.featureAction('artifacts') ?? [];
-  // A workbook can have both a card and a turn receipt. Distinct files
-  // with the same basename must still get their own results.
-  const paths = new Set(files.map(file => chat.agent.featureAction('artifactRecord', file.id)?.path));
-  for (const event of chat.replay.view().events.reverse()) {
-    if (files.length >= 100) break;
-    if (event.type !== 'turn-files') continue;
-    for (const { id, name } of event.files) {
-      if (files.length >= 100) break;
-      const path = chat.ui.recordedFile(id);
-      if (path && !paths.has(path)) {
-        paths.add(path);
-        files.push({ name, fileId: id });
-      }
-    }
-  }
-  return files;
+  const artifacts = chat.agent.featureAction('artifacts') ?? [];
+  // The chat's own record survives replay trimming and is repopulated
+  // on resume. Older live UIs may only have the per-turn events.
+  const outputs = chat.ui.recordedFiles?.().toReversed() ?? chat.replay.view().events.toReversed()
+    .flatMap(event => event.type === 'turn-files' ? event.files : []);
+  return historyFileViews(
+    artifacts.map(view => ({ path: chat.agent.featureAction('artifactRecord', view.id)?.path, view })),
+    outputs.map(({ id, name, updatedAt }) => ({ path: chat.ui.recordedFile(id), view: { name, fileId: id, updatedAt } }))
+      .filter(file => file.path),
+  );
 }
 
 function historyOwner(chats, chatId) {
@@ -94,19 +94,37 @@ function searchRange(scope = 'current', from = '', through = '') {
 // the window for detail or reveal. A new query retires the previous page.
 function historyReferences() {
   const issued = new Map();
-  function grant(chatId, active, items) {
-    // While refreshing this page a detail read can still be using its
-    // reference. Keep only exact matches that survived the refresh.
+  function grant(chatId, active, items, conversationId) {
+    // While refreshing this page a detail read or a copy into the draft
+    // can still be using its reference. Keep only exact matches that
+    // survived the refresh.
+    const held = new Map(issued);
     const previous = new Map(Array.from(issued, ([token, match]) => [JSON.stringify(match), token]));
     issued.clear();
     for (const item of items) {
       const owner = item.owner === MAIN_BOT_IDENTITY.id ? null : item.owner;
-      const id = item.attachmentId ?? item.artifactId;
+      const id = item.attachmentId ?? item.outputId ?? item.artifactId;
+      if (active === owner && item.attachmentId) {
+        // The path-based id survives a replacement. Bind it to the file
+        // seen in this search and the destination, even in a blank chat.
+        const match = { chatId, active, conversationId, sessionId: item.sessionId, identity: item.identity, name: item.name };
+        const kept = held.get(id);
+        issued.set(id, JSON.stringify(kept) === JSON.stringify(match) ? kept : match);
+        item.retained = Boolean(item.identity);
+        delete item.identity;
+      }
       if (active === owner || !item.sessionId || (item.type !== 'chat' && !id)) continue;
       const match = { chatId, active, owner, sessionId: item.sessionId, id };
       item.reference = previous.get(JSON.stringify(match)) ?? randomBytes(16).toString('hex');
       issued.set(item.reference, match);
     }
+  }
+  function attachment(chatId, active, sessionId, id) {
+    const item = issued.get(id);
+    if (!item || item.chatId !== chatId || item.active !== active || item.sessionId !== sessionId) {
+      throw new Error('This attachment is no longer available. Refresh history.');
+    }
+    return item;
   }
   function resolve(chatId, active, { sessionId, id, reference }) {
     if (reference === undefined) return active;
@@ -119,17 +137,21 @@ function historyReferences() {
   function clear(chatId) {
     for (const [token, item] of issued) if (!chatId || item.chatId === chatId) issued.delete(token);
   }
-  return { grant, resolve, clear };
+  return { grant, resolve, attachment, clear };
 }
 
 // Only one search and one detail can be visible. A new query cancels the
 // previous walk, even if the storage device is slow. Never forward a path
 // or a storage exception in an IPC error.
-function historyReader(chats) {
+function historyReader(chats, now = () => performance.now()) {
   const running = new Map();
   const search = createWorkerQueue(new URL('./history-worker.js', import.meta.url),
     { label: 'History', timeoutMs: 10_000, idleMs: 30_000, cooperative: true });
   const references = historyReferences();
+  // A page change cancels the old visit and retires its grants. Only a
+  // partial-coverage warning may follow the exact cursor into the next page,
+  // where it stays while background work refreshes the same results.
+  let partialCursor;
   let page = null;
   function cancelAll(chatId) {
     if (!chatId || page?.chatId === chatId) page = null;
@@ -145,20 +167,28 @@ function historyReader(chats) {
     const owner = references.resolve(chatId, active, request);
     const { kind, sessionId } = request;
     if (kind !== 'search' && (typeof sessionId !== 'string' || !SESSION_ID_PATTERN.test(sessionId))) throw new Error('Invalid conversation.');
+    const cursor = offset => fileRevision(JSON.stringify([chatId, active, { ...request, offset }]));
     if (kind === 'search') {
       // The same query, filters and offset refresh the rows still on
       // screen. Only a new page should interrupt its open reader.
       const key = JSON.stringify([active, request]);
-      if (page?.chatId !== chatId || page.key !== key) cancelAll();
-      page = { chatId, key };
+      if (page?.chatId !== chatId || page.key !== key) {
+        cancelAll();
+        page = { chatId, key, partial: request.offset > 0 && partialCursor === cursor(request.offset) };
+      }
     }
     running.get(kind)?.cancel(true);
     const unavailable = kind === 'search' ? 'History could not be read. Try again.' : 'This saved item is no longer available. Refresh history.';
     if (kind === 'search') {
       const controller = new AbortController();
+      const conversationId = chats.get(chatId).agent?.conversationId;
+      const { partial: warned } = page;
       const cancel = () => controller.abort();
       running.set(kind, { chatId, cancel });
       async function find() {
+        const deadline = now() + SEARCH_BUDGET_MS;
+        let offset = request.offset;
+        let incomplete = warned;
         const live = [];
         if (['all', 'chats', 'pinned', 'files', 'documents', 'attachments'].includes(request.filter)) {
           // Let the worker validate the roster before copying live work.
@@ -171,12 +201,26 @@ function historyReader(chats) {
           const text = request.query.trim() && ['all', 'chats', 'pinned'].includes(request.filter);
           for (const id of owners) for (const chat of chats.historyChats(id)) live.push(liveWork(chat, files, text && chat.id === chatId));
         }
-        return search({ ...request, owner, live }, controller.signal);
+        // Stay in this search. Re-entering read() would cancel a newer
+        // query and invalidate its references. The worker's cursor also
+        // includes the position within a conversation with many files.
+        for (;;) {
+          const { items, next, incomplete: partial } = await search({ ...request, offset, owner, live }, controller.signal);
+          incomplete ||= partial;
+          if (next !== null && (!Number.isSafeInteger(next) || next <= offset)) throw new Error(unavailable);
+          if (items.length || next === null) return { items, next, incomplete };
+          await setImmediate();
+          controller.signal.throwIfAborted();
+          if (historyOwner(chats, chatId) !== active) throw new Error(unavailable);
+          if (now() >= deadline) return { items, next, incomplete };
+          offset = next;
+        }
       }
       return find().then(value => {
         if (controller.signal.aborted) return { items: [], next: null, incomplete: true };
         if (historyOwner(chats, chatId) !== active) throw new Error(unavailable);
-        references.grant(chatId, active, value.items);
+        partialCursor = value.incomplete && value.next !== null ? cursor(value.next) : null;
+        references.grant(chatId, active, value.items, conversationId);
         return value;
       }, () => {
         if (controller.signal.aborted) return { items: [], next: null, incomplete: true };
@@ -213,7 +257,7 @@ function historyReader(chats) {
       worker.once('exit', () => finish(null));
     });
   }
-  return { read, check, cancelAll };
+  return { read, check, cancelAll, attachment: references.attachment };
 }
 
 function changeScope(chats, chatId) {
@@ -233,11 +277,12 @@ function reviewed(chats, scope, expected) {
   };
 }
 
-export function installHistoryHandlers({ handle, chats, sessionList, reveal }) {
-  const { read, check, cancelAll } = historyReader(chats);
+export function installHistoryHandlers({ handle, chats, sessionList, reveal, choose, now }) {
+  const { read, check, cancelAll, attachment } = historyReader(chats, now);
   handle('history:search', (chatId, query, filter, offset, scope, from, through) =>
     read(chatId, { kind: 'search', query, filter, offset, ...searchRange(scope, from, through) }));
   handle('history:cancel', chatId => cancelAll(chatId));
+  handle('history:stage-attachment', createHistoryStager({ chats, read, attachment, choose }));
   handle('history:detail', (chatId, sessionId, page, reference) => read(chatId, { kind: 'detail', sessionId, page, reference }));
   handle('history:open-chat', (chatId, sessionId, reference) => {
     const expectedBot = check(chatId, { sessionId, reference });
@@ -249,7 +294,8 @@ export function installHistoryHandlers({ handle, chats, sessionList, reveal }) {
     const owner = check(chatId, request);
     if (typeof id !== 'string' || !HISTORY_FILE_ID.test(id)) throw new Error('Invalid file.');
     const file = await read(chatId, request);
-    await requireArtifactFile(file.path);
+    if (id.startsWith('o')) await requireOutputFile(file.path);
+    else await requireArtifactFile(file.path);
     if (check(chatId, request) !== owner) throw new Error('This bot changed.');
     reveal(file.path);
     return true;
@@ -270,8 +316,8 @@ export function installHistoryHandlers({ handle, chats, sessionList, reveal }) {
     return clearFileChanges(scope, reviewed(chats, scope, expected));
   });
 
-  // The Pin button of a chat: the chat saves its conversation as kept, and
-  // letting go also clears the older records of it (a save made earlier).
+  // Keep in History applies to the whole conversation. Stopping also
+  // clears the kept flag on earlier saves of the same conversation.
   handle('chats:keep', (chatId, kept) => {
     const summary = chats.keep(chatId, kept);
     if (!kept) {

@@ -25,6 +25,8 @@ export const ANSWER_PLACEHOLDER = "Answer the request above";
 // review must never be answered from a silently cut-off recipient list.
 export const MAX_APPROVAL_LABEL = 100_000;
 
+export const RUN_ONCE_LABEL = "Run once in background";
+
 // Read both values so previously restricted jobs stay restricted.
 export const JOB_APPROVAL_MODES = Object.freeze(["auto", "ask"]);
 export const UNATTENDED_MODE_NOTES = Object.freeze({

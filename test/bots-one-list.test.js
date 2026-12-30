@@ -100,10 +100,9 @@ test("scheduling status is scoped to tasks, including legacy bot schedules", () 
   assert.match(schedulerNotice({ enabled: true, running: false }, tray).text, /^Scheduled tasks run while Gizmo is open\./);
 });
 
-test("Create bot and Save as a bot open the new bot's chat; every other save stays on the Bots page", () => {
-  // A task made a bot: its chat, by the id make-bot answered (the task's own).
-  assert.equal(botChatAfterSave({ type: "task", id: "t1" }, { jobs: [], bot: "t1" }), "t1");
-  assert.equal(botChatAfterSave({ type: "task", id: "t1" }, { jobs: [] }), "t1", "an answer without the bot's id falls back to the task's");
+test("only Create bot opens a chat, never a task save or a missing bot id", () => {
+  assert.equal(botChatAfterSave({ type: "task", id: "t1" }, { jobs: [], bot: "t1" }), null);
+  assert.equal(botChatAfterSave({ type: "task", id: "t1" }, { jobs: [] }), null);
   // A task saved as a task, a bot edited, a new task: stay.
   assert.equal(botChatAfterSave({ type: "task", id: "t1" }, null), null);
   assert.equal(botChatAfterSave({ type: "bot", id: "b1" }, null), null);

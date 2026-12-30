@@ -178,8 +178,11 @@ function* introductions(pairs, bots) {
   }
 }
 
-function choosePair({ pairs, introductionCursor = 0 }, recorded, bots, attempts) {
-  const available = pair => !pair.suggested && !attempts.includes(attempt(pair.ids));
+function choosePair({ pairs, introductionCursor = 0 }, recorded, bots, attempts, participants) {
+  // Skip bots that may not chat while idle, without shifting the others'
+  // positions in the introduction queue.
+  const available = pair => !pair.suggested && !attempts.includes(attempt(pair.ids)) &&
+    (!participants || pair.ids.every(id => participants.has(id)));
   // A shared task still prefers the partners who have waited longest
   // for a discussion. It cannot advance the solo introduction queue.
   if (recorded) {
@@ -200,7 +203,7 @@ function choosePair({ pairs, introductionCursor = 0 }, recorded, bots, attempts)
 
 // Claim the pair before either model request. Two windows or processes
 // cannot start the same conversation or each spend the whole daily cap.
-export async function claimTeamChat(recorded, now, eligible, generation = teamState().generation) {
+export async function claimTeamChat(recorded, now, eligible, { generation = teamState().generation, participants } = {}) {
   let claim = null;
   await store.updateAsync(data => {
     if (!currentGeneration(data, generation) || data.scope === "off" || (!recorded && data.scope !== "all") || !eligible()) return;
@@ -208,7 +211,7 @@ export async function claimTeamChat(recorded, now, eligible, generation = teamSt
     const attempts = data.day === day && Array.isArray(data.attempts) ? data.attempts : [];
     if (attempts.length >= CHATS_PER_DAY) return;
     const bots = speakers();
-    const { pair, introductionCursor } = choosePair(data, recorded, bots, attempts) ?? {};
+    const { pair, introductionCursor } = choosePair(data, recorded, bots, attempts, participants) ?? {};
     if (!pair) return;
     const { conversations, tasks, followUps, partial, agreed } = pair;
     const i = conversations % 2;

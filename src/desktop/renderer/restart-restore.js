@@ -14,11 +14,12 @@ export const RESTART_RESTORE_KEY = 'orion.restartRestore';
 // A restore older than this is left alone: the restart did not happen.
 export const RESTORE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
-// Keep the chosen destination, including a pending copy's queue choice.
+// Keep the chosen destination. A pending copy into an empty box during a
+// task was going to the queue.
 // A particular turn or bot handoff may no longer exist after restarting.
 export function saveRestartRestore(draft, storage, now = Date.now()) {
   const { chatId, text, addressed, choice } = draft;
-  const mode = draft.staging?.mode ?? draft.mode;
+  const mode = draft.mode ?? (draft.staging?.queueEmptyDraft && !text?.trim() ? 'queue' : 'update');
   const review = hasDraftFiles(draft) ? 'files'
     : choice || (addressed && addressed !== 'new') ? 'destination' : draft.review;
   const restore = restartRestoreOf({ chatId, text: boundedText(text, MAX_RESTORE_TEXT),

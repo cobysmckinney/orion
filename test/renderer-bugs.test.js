@@ -293,12 +293,12 @@ test("pastes read at most two files through host acceptance, releasing slots on 
 
 test("overlapping attachment batches keep the original destination and wait through failed reads (#1097)", async () => {
   const first = Promise.withResolvers(), last = Promise.withResolvers();
-  const original = { chatId: "a", mode: "queue", conversationId: "first" };
+  const original = { chatId: "a", addressed: "turn-3", queueEmptyDraft: false, conversationId: "first" };
   const errors = [];
   const report = error => errors.push(error.message);
   const started = stageDraftFiles(null, original, () => first.promise, report);
-  const failed = stageDraftFiles(started, { mode: "update" }, () => { throw new Error("Could not read file"); }, report);
-  const all = stageDraftFiles(failed, { mode: "side" }, () => last.promise, report);
+  const failed = stageDraftFiles(started, { addressed: "turn-4" }, () => { throw new Error("Could not read file"); }, report);
+  const all = stageDraftFiles(failed, { addressed: "turn-4", queueEmptyDraft: true }, () => last.promise, report);
   const { ready, count, ...destination } = all;
   assert.equal(count, 0, "pickers without a known count leave the limit to the host");
   assert.deepEqual(destination, original);
@@ -311,7 +311,7 @@ test("overlapping attachment batches keep the original destination and wait thro
   assert.equal(finished, false, "the first read still owns the draft");
   first.resolve([{ id: "a" }, { id: "b" }]);
   assert.deepEqual(await ready, [{ id: "a" }, { id: "b" }], "each successful id in selection order, once");
-  const cancelled = stageDraftFiles(null, { mode: "update" }, async () => [], report);
+  const cancelled = stageDraftFiles(null, original, async () => [], report);
   assert.deepEqual(await cancelled.ready, []);
   assert.deepEqual(errors, ["Could not read file"]);
 });
@@ -735,7 +735,7 @@ test("a failed send keeps newer typing and goes back to its own chat, and its er
   for (const call of ["cancel(chatId)", "answer(chatId, requestId, value)", "answerCredential(chatId, requestId, value)"]) {
     assert.ok(chatActions.includes(`api.chats.${call}.catch(error => report(error, chatId))`), call);
   }
-  assert.match(chatActions, /api\.chats\.settle\(chatId, settled\)\n\s+\.then\([^]*?\.catch\(error => report\(error, chatId\)\);/, "Done names its chat");
+  assert.match(chatActions, /api\.chats\.settle\(chatId, settled, suggestion\)\n\s+\.then\([^]*?\.catch\(error => report\(error, chatId\)\);/, "Done names its chat");
   assert.match(chatActions, /api\.chats\.delete\(chatId\)\.catch\(error => report\(error, chatId\)\);/, "Delete names its chat");
   assert.ok(chatActions.includes("api.chats.keep(chatId, kept).catch(error => report(error, chatId))"), "Pin names its chat");
   assert.match(chatActions, /restoreUnsent = useCallback\(\(\{ chatId, text, mode, review \}\) => \{/);
