@@ -1,8 +1,48 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
+import { diagnosticEvents, errorFingerprint } from "../src/diagnostics.js";
+import { createReplUI } from "../src/repl.js";
+import { createTuiController } from "../src/tui/controller.js";
 import {
-  busyCommand, optionAnswer, runDetails, approvalText, toolFinishedOutput, continuationText, credentialPrompt, isWarningActivity, terminalPrompts,
+  busyCommand, optionAnswer, runDetails, approvalText, toolFinishedOutput, continuationText, credentialPrompt, isWarningActivity, terminalPrompts, RETRY_HINT,
 } from "../src/terminal-ui-shared.js";
+
+for (const [name, create] of [
+  ["readline", () => createReplUI({ stdin: new PassThrough(), stdout: new PassThrough() })],
+  ["Ink", () => createTuiController().ui],
+]) {
+  test(`${name} retains the last 300 messages by identity and records the displayed error once`, (t) => {
+    const ui = create();
+    t.after(() => ui.close());
+    const start = diagnosticEvents().length;
+    const errors = () => diagnosticEvents().slice(start).filter(({ event }) => event === "ui_error");
+    const first = ui.message("THINKING", "same");
+    const second = ui.message("THINKING", "same");
+    for (let i = 2; i < 300; i++) ui.message("THINKING", i);
+    assert.notEqual(first, second);
+    for (const entry of [first, second]) {
+      ui.append(entry, " text");
+      assert.equal(entry.text, "same text");
+    }
+
+    const error = ui.message("ERROR", "fixture", { retry: true });
+    assert.equal(error.text, `fixture\n${RETRY_HINT}`);
+    assert.equal(errors().length, 1);
+    assert.equal(errors()[0].error_fingerprint, errorFingerprint(error.text));
+    assert.doesNotMatch(JSON.stringify(errors()), /fixture|\/continue/);
+    ui.append(first, " evicted");
+    ui.append(second, " retained");
+    assert.equal(first.text, "same text");
+    assert.equal(second.text, "same text retained");
+
+    ui.reset();
+    ui.append(second, " after reset");
+    assert.equal(second.text, "same text retained");
+    ui.message("SYSTEM", "ERROR in the text");
+    assert.equal(errors().length, 1, "only the role marks an error");
+  });
+}
 
 test("commands typed while a task runs are recognised the same way by both terminal interfaces", () => {
   assert.equal(busyCommand(" /stop "), "stop");
