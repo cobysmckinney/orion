@@ -6,6 +6,35 @@ import { recordDiagnostic } from "../diagnostics.js";
 
 export const BLANK = "about:blank";
 
+// One per connected view. Waking a tab or clearing its profile can reload
+// several pages at once. Only the navigation we start in this view (including
+// its redirects) should leave the visit list and the chat's timeline alone.
+export function createPageRestoration(contents, onVisit) {
+  let pending = null;
+  return {
+    restorePage(url) {
+      pending = { url: url ?? contents.getURL(), started: false };
+      return url ? contents.loadURL(url) : contents.reload();
+    },
+    started(url) {
+      if (!pending || url === BLANK) return;
+      // A second start, even to the same address, interrupts the reload.
+      if (pending.started || url !== pending.url) pending = null;
+      else pending.started = true;
+    },
+    failed(url) {
+      if (pending?.url === url) pending = null;
+    },
+    navigated(url) {
+      if (url === BLANK) return;
+      // Without a start event only the original address is a match.
+      const restored = pending?.started || pending?.url === url;
+      pending = null;
+      if (!restored) onVisit(url);
+    },
+  };
+}
+
 // Takes a tab's view out of the window that holds it.
 export function detachView(tab) {
   const host = tab.host;

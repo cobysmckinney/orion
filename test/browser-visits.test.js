@@ -182,19 +182,57 @@ test("waking an unloaded tab keeps the original visit and who made it", { skip }
   } finally { browser.dispose(); }
 });
 
-test("an interrupted background reload cannot hide a later visit", { skip }, async () => {
+test("interrupting one background reload leaves the other tab's redirect out of history", { skip }, async () => {
   const { browser } = manager("interrupt");
   try {
-    const url = "https://idle.example/";
-    await browser.run("open", { url }, { chat: "chat-a" });
-    await stand.settle();
+    const first = "https://idle.example/", second = "https://other.example/account";
+    const { tab: a } = await browser.run("open", { url: first }, { chat: "chat-a" });
+    const b = browser.user.open(second);
+    await stand.settle(2);
+    const pageA = stand.contentsOf(first), pageB = stand.contentsOf(second);
+    const started = [];
+    for (const page of [pageA, pageB]) page.reload = () => {
+      started.push(page.getURL());
+      page.emit("did-start-navigation", { url: page.getURL(), isMainFrame: true });
+    };
+    await browser.user.clearData();
+    assert.deepEqual(started, [first, second]);
+    // A new main-frame navigation interrupts A. B's original reload
+    // finishes on a different page after the profile was signed out.
+    const next = "https://idle.example/other";
+    pageA.emit("did-start-navigation", { url: next, isMainFrame: true });
+    browser.user.navigate(a, next);
+    await stand.settle(2);
+    pageB.emit("did-navigate", {}, "https://other.example/signed-out", 200);
+    assert.deepEqual(browser.user.history({}).map(entry => entry.url), [next]);
+    assert.deepEqual(browser.user.timeline().map(entry => entry.tab), [a]);
+
+    const later = "https://other.example/help";
+    browser.user.navigate(b, later);
+    await stand.settle(2);
+    assert.deepEqual(browser.user.history({}).map(entry => entry.url), [later, next]);
+    assert.deepEqual(browser.user.timeline().map(entry => entry.tab), [b, a], "the next visit in B is counted once");
+  } finally { browser.dispose(); }
+});
+
+test("only a matching main-frame failure ends a pending restoration", { skip }, async () => {
+  const { browser } = manager("failed-restore");
+  try {
+    const url = "https://retry.example/";
+    browser.user.open(url);
+    await stand.settle(2);
     const page = stand.contentsOf(url);
     page.reload = () => page.emit("did-start-navigation", { url, isMainFrame: true });
     await browser.user.clearData();
-    const next = "https://idle.example/other";
-    page.emit("did-start-navigation", { url: next, isMainFrame: true });
-    page.emit("did-navigate", {}, next, 200);
-    assert.deepEqual(browser.user.history({}).map(entry => entry.url), [next]);
+    page.emit("did-fail-load", {}, -3, "ERR_ABORTED", url, false);
+    page.emit("did-fail-load", {}, -3, "ERR_ABORTED", "https://retry.example/previous", true);
+    page.emit("did-navigate", {}, "https://retry.example/redirect", 200);
+    assert.deepEqual(browser.user.history({}), []);
+
+    await browser.user.clearData();
+    page.emit("did-fail-load", {}, -3, "ERR_ABORTED", url, true);
+    page.emit("did-navigate", {}, url, 200);
+    assert.deepEqual(browser.user.history({}).map(entry => entry.url), [url]);
   } finally { browser.dispose(); }
 });
 
