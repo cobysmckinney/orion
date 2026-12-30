@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useLayoutEffect, useState } from 'react';
 import { BotAvatar } from './BotAvatar.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
+import { FOLDER_SETTINGS } from './bots-view.js';
 import { useChatActions } from './chat-actions.js';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { CloseButton, Icon, IconButton } from './Icons.jsx';
@@ -96,11 +97,11 @@ function BotActivity({ bot, onManage, onRead, onSchedule, onOpenPanel, all, setA
         onClick={() => actions.taskDraft(bot.id, { event: true })} />}
     </div>
     <FormError>{error}</FormError>
-    <h3>Computer</h3>
+    <h3>Files and websites</h3>
     <div className="bot-panel-group">
-      <Destination icon="monitor" label="This computer" detail={bot.computer?.ownFolder ? 'Separate working folder' : 'Shared workspace'}
+      <Destination icon="folder" label={FOLDER_SETTINGS} detail={bot.computer?.ownFolder ? 'Separate working folder' : 'Shared workspace'}
         onClick={() => onManage('computer')} />
-      <Destination icon="globe" label="Browser" detail={bot.computer?.ownBrowser ? 'Separate profile' : 'Shared profile'}
+      <Destination icon="globe" label="Open browser" detail={bot.computer?.ownBrowser ? 'Separate profile' : 'Shared profile'}
         onClick={() => onOpenPanel('browser')} />
     </div>
     <h3>History</h3>

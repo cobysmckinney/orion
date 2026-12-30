@@ -6,7 +6,8 @@ import { MorningSetup } from './MorningBriefing.jsx';
 import { Button, Empty } from './ui.jsx';
 import { BotAvatar, BotBadge, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor } from './AvatarPicker.jsx';
-import { BotEditor, Computer, DeleteBotDialog, TaskEditor } from './BotEditor.jsx';
+import { BotEditor, DeleteBotDialog, TaskEditor } from './BotEditor.jsx';
+import { FolderSettings } from './FolderSettings.jsx';
 import { MemoryPage } from './MemoryPage.jsx';
 import { SkillsPage } from './SkillsPage.jsx';
 import { EditorDialog } from './EditorForm.jsx';
@@ -15,7 +16,7 @@ import { ScheduleRow } from './ScheduleRow.jsx';
 import { ReplyWatch } from './OutlookWatch.jsx';
 import { EventTrigger } from './EventTrigger.jsx';
 import { DEFAULT_WHEN, isHealthJob } from './schedule-view.js';
-import { orion, botChatAfterSave, libraryOwnerProps } from './bots-view.js';
+import { orion, botChatAfterSave, FOLDER_SETTINGS, libraryOwnerProps } from './bots-view.js';
 
 const api = window.orion;
 
@@ -23,7 +24,8 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
   const [tab, setTab] = useState(section);
   const [visited, setVisited] = useState([section]);
   const primary = bot.id === orion.id;
-  const sections = ['Profile', 'Tasks', ...(primary ? [] : ['Notebook']), 'Skills', 'Memory', 'Computer'];
+  const sections = { profile: 'Profile', tasks: 'Tasks', ...(!primary && { notebook: 'Notebook' }),
+    skills: 'Skills', memory: 'Memory', computer: FOLDER_SETTINGS };
   function select(next) {
     setTab(next);
     if (!visited.includes(next)) setVisited([...visited, next]);
@@ -36,8 +38,8 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
         : null}
     </div>
     <div className="segmented bot-sections" role="group" aria-label="Manage bot">
-      {sections.map(label => <button key={label} type="button" aria-pressed={tab === label.toLowerCase()}
-        onClick={() => select(label.toLowerCase())}>{label}</button>)}
+      {Object.entries(sections).map(([id, label]) => <button key={id} type="button" aria-pressed={tab === id}
+        onClick={() => select(id)}>{label}</button>)}
     </div>
     {/* Keep each editor and any pending save with this bot across tabs. */}
     <div hidden={tab !== 'profile'}>{profile}</div>
@@ -45,7 +47,7 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
     {/* Fetch each library only on its first visit, then keep its drafts and pending saves. */}
     {visited.includes('skills') && <div hidden={tab !== 'skills'}>{skills}</div>}
     {visited.includes('memory') && <div hidden={tab !== 'memory'}>{memory}</div>}
-    <div hidden={tab !== 'computer'}><Computer bot={bot} onSave={onComputer} /></div>
+    <div hidden={tab !== 'computer'}><FolderSettings api={api} bot={bot} active={tab === 'computer'} onSave={onComputer} /></div>
     {tab === 'tasks' && <>
       {children}
       {!primary && !bot.schedule && !bot.starter && <Button variant="text" className="schedule-instructions" icon="clock" iconSize={15}
@@ -166,7 +168,8 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
       bots.setData(await api.bots.action(id, action, payload));
       if (action === 'computer') await tasks.reload();
     } catch (problem) {
-      if (action.includes('notebook')) bots.reload();
+      if (action === 'computer') await Promise.all([bots.reload(), tasks.reload()]);
+      else if (action.includes('notebook')) bots.reload();
       else onError(problem);
       throw problem;
     }

@@ -1,0 +1,1 @@
+**Folder and browser profile** shows where a bot and its tasks work, where downloads go and who shares website sign-ins. Compare both choices before saving. Gizmo waits for downloads by default and asks you to review again if the task list changes. **Open browser** opens the bot’s tabs.

@@ -202,7 +202,7 @@ async function withBackground(view) {
   if (view.scheduler?.enabled === false && !view.scheduler.runsDisabled) {
     for (const item of view.jobs ?? view.bots ?? []) item.runNowDisabled = SCHEDULING_PAUSED;
   }
-  return { ...view, background: await backgroundStatus() };
+  return { ...view, ...(view.bots && { downloadsFolder: app.getPath('downloads') }), background: await backgroundStatus() };
 }
 
 // A run's notification, raised here while this window runs the scheduler, so
@@ -459,6 +459,8 @@ function createChats() {
     // A chat made Done (settled) or closed: its browser tabs close (#810).
     onChatEnd: (chatId, options) => browser?.endChat(chatId, options),
     resetBrowser: chatId => browser?.endChat(chatId),
+    waitForDownloads: (id, signal) => browser?.waitForDownloads(id, signal),
+    downloading: id => browser?.downloading(id),
     // Done by Gizmo (./chats/model-done.js): the setting, whether the
     // window is on screen (visible, not minimized, and focused), and the
     // chats whose browser waits on the user:

@@ -1201,9 +1201,81 @@ try {
       return { tab, url, session: tabContents(url).session };
     };
     const computer = async () => {
-      await botOptions(id, 'Computer');
+      await botOptions(id, 'Folder and browser profile');
       await until("!!document.querySelector('#bot-computer')?.offsetWidth");
+      assert.equal(await js("document.querySelector('#bot-computer-title').textContent"), 'Folder and browser profile');
     };
+    const afterSave = async () => {
+      await until("!!document.querySelector('#bot-computer [role=status]') && !document.querySelector('#bot-computer .primary-button')");
+      await clickBot('#place-back');
+      await until("document.getElementById('input')?.value === 'Keep this draft with this bot'");
+      assert.deepEqual((await browserState()).tabs, []);
+    };
+    const locations = which => js(`[...document.querySelectorAll('.${which}-location dd')].map(item => item.textContent)`);
+    const saveSwitch = () => clickBot('#bot-computer .primary-button');
+    const waiting = "document.querySelector('#bot-computer .row-actions .text-button')?.textContent === 'Cancel switch'";
+    async function switchSeparately(session) {
+      const { tasksOf } = await import('../src/bots.js');
+      const { addJob, removeJob } = await import('../src/schedule.js');
+      const folders = () => tasksOf(id).map(task => task.workspace);
+      const old = [bot.workspace, bot.workspace];
+      assert.deepEqual(folders(), old);
+      const invoices = await visit('switch', '/site/invoices?bot=');
+      const slow = async () => {
+        await tabContents(invoices.url).executeJavaScript("document.querySelector('a[href$=\"slow.bin\"]').click()", true);
+        await until("window.orion.browser.state().then(view => view.downloads[0]?.state === 'progressing')");
+      };
+      await slow();
+      await computer();
+      await shot('bot-computer');
+      await clickBot('#bot-own-folder');
+      const current = await locations('current'), next = await locations('next');
+      assert.deepEqual(current, [bot.workspace, join(bot.workspace, 'Downloads'), 'Only this bot and its tasks']);
+      assert.deepEqual(next, [bot.locations.original, app.getPath('downloads'), current[2]]);
+      await shot('folder-only');
+      await saveSwitch();
+      await until(waiting);
+      await clickBot('#bot-computer .row-actions .text-button');
+      await until("document.querySelector('#bot-computer [role=alert]')?.textContent.includes('canceled')");
+      assert.equal((await browserState()).downloads[0].state, 'progressing');
+      assert.deepEqual(folders(), old);
+      await saveSwitch();
+      await until(waiting);
+      // Replace one of two tasks while the real browser transfer is held.
+      // These calls take the schedule lock, which the wait must leave free.
+      removeJob(tasksOf(id).find(task => task.name === 'Weekly check').id);
+      addJob({ botId: id, name: 'Replacement check', schedule: '0 11 * * 1', enabled: false,
+        prompt: 'Use the fixture.', workspace: fixture, approvalMode: 'ask' });
+      finishSlowDownload();
+      await until("document.querySelector('#bot-computer [role=alert]')?.textContent.includes('task list changed') && document.querySelector('.folder-tasks')?.textContent.includes('Replacement check')");
+      assert.deepEqual(folders(), old);
+      assert.equal(tabContents(invoices.url).session, session);
+      assert.equal(readFileSync(join(current[1], 'slow.bin'), 'utf8'), 'first part last part');
+      assert.ok(!await js("!!document.querySelector('#bot-computer .primary-button')"));
+      await clickBot('#bot-computer .row-actions .outline-button');
+      await clickBot('#bot-wait-downloads');
+      assert.match(await js("document.querySelector('#bot-computer').textContent"), /stops this bot’s unfinished downloads/);
+      await clickBot('#bot-wait-downloads');
+      await slow();
+      await saveSwitch();
+      await until(waiting);
+      assert.deepEqual(folders(), old);
+      finishSlowDownload();
+      await afterSave();
+      assert.equal(readFileSync(join(current[1], 'slow (1).bin'), 'utf8'), 'first part last part');
+      assert.deepEqual(folders(), [next[0], next[0]]);
+      assert.equal((await visit('same-profile')).session, session, 'changing the folder keeps website sign-ins');
+      await computer();
+      assert.deepEqual(await locations('current'), next);
+      await clickBot('#bot-own-browser');
+      const shared = await locations('next');
+      assert.deepEqual(shared.slice(0, 2), next.slice(0, 2));
+      assert.match(shared[2], /Shared with Gizmo/);
+      await shot('profile-only');
+      await saveSwitch();
+      await afterSave();
+      assert.deepEqual(folders(), [next[0], next[0]]);
+    }
     const switchBoth = async () => {
       const choice = "document.getElementById('bot-own-browser').checked";
       const previous = await js(choice);
@@ -1215,11 +1287,12 @@ try {
       assert.equal(await js(choice), !previous, 'visiting Tasks keeps the pending computer change');
       assert.equal((await js(saved)).computer.ownBrowser, previous, 'switching tabs does not apply it');
       await clickBot('#bot-own-folder');
-      await clickBot('#bot-computer .primary-button');
-      await until("!!document.querySelector('#bot-computer [role=status]') && !document.querySelector('#bot-computer .primary-button')");
-      await clickBot('#place-back');
-      await until("document.getElementById('input')?.value === 'Keep this draft with this bot'");
-      assert.deepEqual((await browserState()).tabs, []);
+      assert.ok(await js("document.getElementById('bot-wait-downloads').checked"));
+      assert.match(await js("document.querySelector('#bot-computer').textContent"), /closes this bot’s tabs/);
+      assert.match(await js("document.querySelector('.folder-tasks').textContent"), /Run bot instructions/);
+      await shot('folder-settings-preview');
+      await saveSwitch();
+      await afterSave();
     };
 
     assert.deepEqual(bot.computer, { ownFolder: true, ownBrowser: true });
@@ -1254,9 +1327,7 @@ try {
     await until("document.getElementById('input')?.value === 'Keep this draft with this bot'");
     assert.equal((await browserState()).activeTabId, separate.tab);
     assert.equal((await js(history)).includes(main.url), false);
-    await computer();
-    await shot('bot-computer');
-    await switchBoth();
+    await switchSeparately(separate.session);
     assert.equal(await js(directory), null);
     assert.equal((await js(saved)).computer.ownBrowser, false);
     assert.ok((await js(history)).includes(main.url));

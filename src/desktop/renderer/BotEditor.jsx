@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useMemo, useState } from 'react';
-import { Button, Select, FormError, Field, Toggle, SettingRow, SettingsGroup, useMinute } from './ui.jsx';
-import { EditorDialog, EditorForm, useFields, useSubmission } from './EditorForm.jsx';
-import { BOT_PALETTE, colorHex, MAIN_BOT, SHAPES } from './bot-appearance.js';
+import { Button, Select, Field, Toggle, useMinute } from './ui.jsx';
+import { EditorDialog, EditorForm, useFields } from './EditorForm.jsx';
+import { BOT_PALETTE, colorHex, SHAPES } from './bot-appearance.js';
 import { taskCountText } from './bots-view.js';
 import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor, AvatarPicker } from './AvatarPicker.jsx';
@@ -190,55 +190,6 @@ export function DeleteBotDialog({ bot, onDelete, onCancel }) {
       </details>}
     </EditorForm>
   </EditorDialog>;
-}
-
-function ComputerOptions({ settings, onChange, disabled }) {
-  return <>
-    <Toggle id="bot-own-folder" label="Separate working folder" disabled={disabled} checked={settings.ownFolder}
-      onChange={ownFolder => onChange({ ...settings, ownFolder })}
-      description={settings.ownFolder ? 'Start work here and keep this bot’s downloads together.' : 'Use the original workspace and your usual Downloads folder.'} />
-    <Toggle id="bot-own-browser" label="Separate browser profile" disabled={disabled} checked={settings.ownBrowser}
-      onChange={ownBrowser => onChange({ ...settings, ownBrowser })}
-      description={settings.ownBrowser ? 'Keep website sign-ins and browsing history separate. Sign in yourself in Browser.'
-        : 'This bot and its tasks can use Gizmo’s shared website sign-ins and history.'} />
-  </>;
-}
-
-export function Computer({ bot, onSave }) {
-  const primary = bot.id === MAIN_BOT;
-  const current = bot.computer ?? { ownFolder: false, ownBrowser: false };
-  const [draft, setDraft] = useState(null);
-  const settings = draft ?? current;
-  const [saved, setSaved] = useState(false);
-  const changed = current.ownFolder !== settings.ownFolder || current.ownBrowser !== settings.ownBrowser;
-  const { submit: apply, saving, error, setError } = useSubmission(async () => {
-    await onSave(bot.id, 'computer', settings);
-    setDraft(null);
-    setSaved(true);
-  });
-  const open = () => window.orion.bots.openFolder(primary ? null : bot.id).catch(problem => setError(problem.message));
-  return <SettingsGroup id="bot-computer" title="On this computer"
-    description="Runs locally with your user account’s permissions. A separate folder organizes files and does not restrict which files the bot can access.">
-    <SettingRow label="Working folder" description={bot.workspace}>
-      {!bot.folderUnavailable && <Button small icon="folder" iconSize={15} onClick={open}> Open folder</Button>}
-    </SettingRow>
-    {primary
-      ? <SettingRow label="Gizmo’s browser" description="Specialists with a shared browser profile also use these sign-ins and browsing history." />
-      : <ComputerOptions settings={settings} onChange={next => { setDraft(next); setSaved(false); setError(''); }} disabled={saving} />}
-    <p className="page-note">Scheduled tasks use the same computer as their bot. Bookmarks are shared across bots.</p>
-    {bot.folderUnavailable && <p className="page-warning" role="status">
-      This folder is unavailable. Put it back or create an empty folder for this bot. Gizmo won’t move your files or replace a link.
-    </p>}
-    {(changed || bot.folderUnavailable) && <div>
-      <p className="page-note">Saving closes this bot’s tabs and stops its downloads. Existing files stay where they are.</p>
-      <div className="row-actions">
-        {changed && <Button variant="text" disabled={saving} onClick={() => { setDraft(null); setError(''); }}>Cancel</Button>}
-        <Button variant="primary" disabled={saving} onClick={apply}>{changed ? 'Save computer settings' : 'Create folder'}</Button>
-      </div>
-    </div>}
-    {saved && !changed && <p role="status" className="page-note">Computer settings saved.</p>}
-    <FormError>{error}</FormError>
-  </SettingsGroup>;
 }
 
 // An existing bot's original mission can still run on a schedule. Only

@@ -41,7 +41,7 @@ For messages only, turn off **Activity → Automatic actions** for one bot or **
 1. Choose **New bot** (Ctrl+N) and enter a name. Describe the job or start with **Inbox**, **Writing**, **Research** or **Briefing**. Each template keeps its own edits in the draft. **Custom** returns to your own instructions.
 2. Under **When can this bot work?**, leave **Only when I ask** selected for a quiet specialist. You can also allow follow-up messages or both follow-ups and automatic actions. None of these choices adds a schedule.
 3. Enter an optional **Specialty** for other bots to see. Gizmo suggests a face that stands out from the others. **Change appearance** opens shapes, colors, custom controls and expression previews. Switching templates keeps your chosen face.
-4. Select **Create bot** to start messaging. The bot gets a separate working folder and browser profile. To change either, open **Bot settings → Computer**. To edit its instructions or identity later, use **Bot settings → Profile** and select **Save changes**. This leaves schedules and permissions alone.
+4. Select **Create bot** to start messaging. The bot gets a separate working folder and browser profile. To change either, open **Bot settings → Folder and browser profile**. To edit its instructions or identity later, use **Bot settings → Profile** and select **Save changes**. This leaves schedules and permissions alone.
 
 Closing the creation dialog with **×** or Escape keeps the draft in this window. If a bot needs your approval, choose **View request** to check it without losing your draft. Reopen **New bot** to resume. **Start over** clears the draft. **Cancel** clears it and closes the dialog.
 
@@ -57,7 +57,7 @@ In **Tasks**, choose **Check saved access**. The selected account needs saved re
 
 Try a suggestion under the message box to get started. For example, **Compare sources** helps you ask Research a question. Choose another suggestion to replace it. Gizmo keeps what you typed and waits for you to send the message.
 
-Pick a bot in the sidebar to open its chat. Right-click its name or point to it and select **⋯**. Choose **Bot settings**, **Scheduled tasks**, **Skills**, **Memory** or **Computer** to make changes for that bot.
+Pick a bot in the sidebar to open its chat. Right-click its name or point to it and select **⋯**. Choose **Bot settings**, **Scheduled tasks**, **Skills**, **Memory** or **Folder and browser profile** to make changes for that bot.
 
 In **Bot settings**, you can switch between **Profile**, **Skills**, **Memory** and the other tabs without losing unfinished edits. Save your changes before leaving the settings page or switching bots.
 
@@ -158,15 +158,15 @@ Select the avatar beside the bot’s name above its messages. This works for Giz
 
 For still faces, turn off **Animate bot avatars** in Settings, General, Appearance. Gizmo also follows your computer’s reduced motion preference.
 
-## Local computers
+## Folder and browser profile
 
-New specialists start with a separate working folder and browser profile. Older bots keep their previous settings. Right-click the bot in the sidebar and choose **Computer** to change either setting. The bot and its scheduled tasks use the same computer.
+Right-click a bot and choose **Folder and browser profile**. Both settings apply to this device and its user account. New specialists start with a separate folder and profile. Existing bots keep their settings until you change them.
 
-- **Working folder** is where the bot starts work. **Open folder** shows its files. Browser downloads go in a Downloads subfolder. If you pick a different folder for your current session, that choice takes precedence for messages. Clear it to use the bot's folder again. Scheduled tasks keep their usual working folder. If a separate folder goes missing, restore it or use **Computer** → **Create folder** to create an empty replacement. Gizmo leaves existing files and links alone.
-- **Browser profile** keeps website sign-ins and browsing history together. Open **Browser** while messaging the bot to sign in yourself. Sharing Gizmo's profile gives this bot and its tasks access to the same signed-in sites as Gizmo and any other bots using that profile. Bookmarks are shared by everyone. Each task gets fresh tabs and closes them when it finishes.
-- **Permissions** come from the user account running Gizmo. These settings organize files and website sessions. All bots still run on your device and can access files allowed by your account and Gizmo's tools. They share system resources and connections. Each bot keeps its own personal skills and memories.
+- **Working folder** sets the starting folder for the bot and its tasks. **Open current folder** shows its files. A separate folder has its own Downloads subfolder. Switching back to the original workspace restores your usual Downloads location. A folder you choose for a chat takes precedence for that chat alone. If the separate folder goes missing, restore it or choose **Create folder** for an empty replacement. Gizmo leaves existing files and links alone.
+- **Browser profile** controls website sign-ins and browsing history. Choose **Open browser** in bot details to sign in yourself. A separate profile belongs to this bot and its tasks. Sharing gives the bot and its tasks access to sites signed into Gizmo’s profile. Clearing shared data signs everyone using that profile out. Each task uses fresh tabs and closes them when it finishes.
+- **Bookmarks** are shared across profiles. **Connected accounts** and their permissions stay as configured in **Settings → Accounts**. Choosing a separate working folder still allows access to other files permitted by your account and Gizmo’s tools.
 
-Finish any work in progress before switching. Saving closes the bot's tabs and stops its active browser downloads. Switching back restores its previous folder and browser profile. Renaming or deleting the bot leaves its files in place. Clearing data in a shared profile signs out everyone using it.
+Review the current and proposed folders, download locations, website sign-ins and affected tasks. Finish any running work. **Save changes** waits for this bot’s downloads, then closes its tabs. **Cancel switch** leaves downloads running. Turn off **Wait for downloads to finish** only if you want to stop unfinished downloads when saving. If the task list changes while you wait, review the updated list before saving again. Switching, renaming or deleting a bot leaves existing files in place.
 
 To remove a specialist, right-click it in the sidebar and choose **Delete**. You can also choose **Delete bot** in **Bot settings**. Expand **Review tasks** to check what will be removed, then choose **Delete bot** to confirm. If the task list changes during review, Gizmo stops the deletion and refreshes the list.
 

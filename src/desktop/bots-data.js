@@ -15,7 +15,7 @@ import { MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invi
 import { matchSpecialists } from '../bot-specialists.js';
 import { groupRoster } from '../bot-groups.js';
 import { createPreferences } from './preferences.js';
-import { botComputer, botFolderUnavailable, checkBotFolder, computerSettings, checkProfileKey } from '../bot-computer.js';
+import { botComputer, botFolderUnavailable, checkBotFolder, computerLocations, computerSettings, checkProfileKey } from '../bot-computer.js';
 import { savedSpecialty } from '../bot-profile.js';
 import { inferredSpecialty } from '../bot-specialty.js';
 import { hasBotProfile } from './browser-profiles.js';
@@ -87,7 +87,7 @@ function boardMember({ id, name, handle, specialty }, bots) {
   const profile = bots.find(bot => bot.id === id);
   let directory;
   try { directory = defaultFolder(profile) ?? profile.workspace; }
-  catch { throw new Error('A mentioned bot’s folder is unavailable. Right-click the bot and choose Computer.'); }
+  catch { throw new Error('A mentioned bot’s folder is unavailable. Right-click the bot and choose Folder and browser profile.'); }
   return { id, name, handle, specialty, directory, mission: profile.prompt, notebook: readNotebook(id) };
 }
 
@@ -169,7 +169,7 @@ export const botChatDirectory = Object.freeze({
     const bot = findBot(id);
     if (!bot) throw new Error('This bot is unavailable. Choose another bot in the sidebar.');
     try { return defaultFolder(bot); }
-    catch { throw new Error('This bot’s folder is unavailable. Open Manage, then Computer to check it.'); }
+    catch { throw new Error('This bot’s folder is unavailable. Right-click the bot and choose Folder and browser profile.'); }
   },
   session: botChatSession,
   // Only an explicit, on-demand mission can post in the conversation.
@@ -219,13 +219,17 @@ function botView(bot, jobs, history) {
   const unreadReports = jobs.reduce((n, job) => n + (job.ownerBotId === bot.id ? history.get(job.id).newResults : 0), mission.newResults);
   const specialty = savedSpecialty(bot.specialty);
   const suggestion = inferredSpecialty(bot);
+  const folderUnavailable = botFolderUnavailable(bot);
+  let locations;
+  try { locations = computerLocations(bot, folderUnavailable); }
+  catch { /* A bad folder must not hide the rest of the directory. */ }
   return {
     id: bot.id, name: bot.name, mission: bot.prompt, schedule: bot.schedule ?? null, workspace: bot.workspace,
     ...(bot.starter === MORNING_BRIEFING && { briefingSkill: hasBriefingSkill(bot.id) }),
     ...(bot.outreach_since !== undefined && { quiet: bot.outreach_since === null }),
     ...(specialty && { specialty }),
     ...(suggestion !== undefined && { inferredSpecialty: suggestion }),
-    ...jobTimingView(bot), computer: computerSettings(bot), ...(botFolderUnavailable(bot) && { folderUnavailable: true }),
+    ...jobTimingView(bot), computer: computerSettings(bot), locations, ...(folderUnavailable && { folderUnavailable }),
     lastStatus: bot.last_status, lastError: typeof bot.last_error === 'string' ? bot.last_error : null,
     lastSession: history.get(bot.id).lastSession, runs: bot.runs ?? 0, createdAt: bot.created_at ?? null, ...jobModeView(bot),
     ...(hasBotProfile(bot.computer?.key) ? { hasPrivateBrowser: true } : {}),
@@ -323,7 +327,7 @@ function notebookRevision(payload) {
   return payload.revision;
 }
 
-export async function botActionFromDesktop(id, action, payload, { checkIdle, computerChanged, closeBot, clearBotProfile } = {}) {
+export async function botActionFromDesktop(id, action, payload, { checkIdle, waitForDownloads, computerChanged, closeBot, clearBotProfile } = {}) {
   const bot = validBotId(id) && findBot(id);
   if (!bot) throw new Error('That bot no longer exists.');
   if (action === 'run') await queueBotRunAsync(id);
@@ -335,7 +339,7 @@ export async function botActionFromDesktop(id, action, payload, { checkIdle, com
   else if (action === 'remove') {
     await removeBot(bot, payload, closeBot, clearBotProfile);
   } else if (action === 'computer') {
-    const updated = await changeBotComputer(id, payload, checkIdle);
+    const updated = await changeBotComputer(id, payload, checkIdle, waitForDownloads);
     computerChanged?.(defaultFolder(updated));
   } else if (action === 'timing') {
     if (payload !== null && !shortText(payload, 200)) throw new Error('Invalid schedule.');

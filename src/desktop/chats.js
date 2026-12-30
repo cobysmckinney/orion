@@ -99,6 +99,8 @@ async function waitUntil(condition, ms, interval = 25) {
 //   onChatEnd(chatId, { closed })  a chat was made Done (settled) or closed: what it
 //                                  kept open for itself (its browser tabs) closes
 //   resetBrowser(chatId)           a bot changed browser settings or its download folder
+//   waitForDownloads(id, signal)   wait for this chat's downloads without blocking work
+//   downloading(chatId)            recheck for new downloads before a switch
 //   modelDone()                    whether Gizmo may mark finished chats Done
 //                                  (Settings, Behavior; ./chats/model-done.js)
 //   onScreen()                     whether the window is in front of the user
@@ -120,6 +122,7 @@ export function createChatManager(options) {
     onStatus = () => {}, onRun = () => {}, replayLimits = REPLAY_LIMITS, now = Date.now, defaultSelection = () => null,
     background = null, backgroundPollMs = 1500, bots = null, loadSession = loadSavedSession, conversations = { history: () => [] },
     onChatEnd = () => {}, resetBrowser = () => {}, modelDone = () => true, onScreen = () => true, browserWaiting = () => [],
+    waitForDownloads = () => {}, downloading = () => false,
   } = options;
   const routeSession = loadSession === loadSavedSession ? prepareResume : loadSession;
   const { teamChats } = agentDependencies;
@@ -1627,12 +1630,20 @@ export function createChatManager(options) {
   // A computer change leaves the conversation, unsent draft and notebook
   // in place. End the old tabs before the next request can use a new profile.
   function computerChange(botId) {
+    function checkIdle(wait) {
+      const chat = botChat(botId);
+      if (quitting) throw new Error("Gizmo is closing.");
+      if (chat && hasQueue(chat)) throw new Error("Finish or remove this bot’s queued tasks before changing its folder or browser profile.");
+      if (chat && busy(chat.id)) throw new Error("Finish or stop this bot's current work first.");
+      if (chat && wait && downloading(chat.id)) throw new Error("Another download started. Review the change and try again.");
+      return chat;
+    }
     return {
-      checkIdle() {
-        const chat = botChat(botId);
-        if (chat && hasQueue(chat)) throw new Error("Finish or remove this bot’s queued tasks before changing its computer.");
-        if (chat && busy(chat.id)) throw new Error("Finish or stop this bot's current work first.");
+      waitForDownloads(signal) {
+        const chat = checkIdle(false);
+        if (chat) return waitForDownloads(chat.id, signal);
       },
+      checkIdle,
       computerChanged(folder) {
         const chat = botChat(botId);
         if (!chat) return;

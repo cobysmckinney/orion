@@ -25,6 +25,7 @@
 // holder window: a view outside any window (or in a minimized one) stops
 // rendering and answering input, a view in a hidden window does not.
 import { app, BrowserWindow, WebContentsView, dialog, session, shell } from "electron";
+import { once } from "node:events";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { canGoBack, createPageDriver, PageRefusal } from "./browser-driver.js";
@@ -790,6 +791,24 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   const agentOpened = (scope) => tabsIn(scope).filter((tab) => tab.owner === "agent").length;
   const atTabLimit = (scope) => `Gizmo has ${maxChatTabs} tabs open ${scope.startsWith("run:") ? "in this run" : "for this bot"}, the most allowed.`;
   const LOADED_LIMIT = `All ${maxLoadedTabs} browser pages are in use. Close a tab first.`;
+
+  // A settings change must not depend on the currently visible chat.
+  // Wait on this chat's items only, including new ones started while
+  // waiting. Cancelling a switch leaves the actual download alone.
+  function activeDownload(chat) {
+    const scope = scopeKey({ chat });
+    const entry = downloads.find(item => item.scope === scope && item.state === "progressing");
+    return entry && downloadItems.get(entry.id);
+  }
+
+  async function waitForDownloads(chat, signal) {
+    while (!disposed && !windowless) {
+      const item = activeDownload(chat);
+      if (!item) return;
+      await once(item, "done", { signal });
+    }
+    throw new Error("The window closed. Review the folder and browser profile again.");
+  }
 
   function stopDownloads(scope) {
     for (let index = downloads.length - 1; index >= 0; index--) {
@@ -1710,6 +1729,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
 
   return {
     user, run, describe, pageSite, view, waitingChats, pausedChats, showChat, attachWindow,
+    waitForDownloads, downloading: chat => Boolean(activeDownload(chat)),
     clearBotProfile: profiles.clearBot,
     // A run ended (src/browser/run-channel.js): the tabs it opened close.
     endRun(run) {

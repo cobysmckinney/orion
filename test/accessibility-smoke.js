@@ -287,7 +287,7 @@ async function checkBotMenuKeys() {
   await press('F10', 121, 8); // Shift+F10, the keyboard equivalent of right-click.
   await until(`document.activeElement === ${items}[0]`, 'Shift+F10 opens bot options');
   const actions = await js(`[...${items}].map(item => item.textContent.trim())`);
-  if (actions.join() !== 'Bot settings,Scheduled tasks,Skills,Memory,Computer,Pin bot') failures.push(`Unexpected Gizmo menu: ${actions.join()}`);
+  if (actions.join() !== 'Bot settings,Scheduled tasks,Skills,Memory,Folder and browser profile,Pin bot') failures.push(`Unexpected Gizmo menu: ${actions.join()}`);
   await check('bot menu at 200%', { keys: false });
   for (const [key, code, index] of [['ArrowDown', 40, 1], ['End', 35, actions.length - 1], ['Home', 36, 0]]) {
     await press(key, code);
@@ -505,7 +505,7 @@ async function checkBotPanel() {
   for (const kind of ['browser', 'files']) {
     await open();
     if (kind === 'files') await click('.bot-panel-tabs button:last-child');
-    const button = `[...document.querySelectorAll('.bot-panel .bot-destination')].find(item => item.textContent.toLowerCase().startsWith('${kind}'))`;
+    const button = `[...document.querySelectorAll('.bot-panel .bot-destination')].find(item => item.textContent.toLowerCase().startsWith('${kind === 'browser' ? 'open browser' : kind}'))`;
     await until(`!!${button}`, `the ${kind} shortcut`);
     await js(`${button}.focus()`);
     await press(' ', 32);
@@ -513,6 +513,17 @@ async function checkBotPanel() {
   }
   await click('#panel-close');
   await until(`${closed} && ${width} === ${before}`, 'closing the panel leaves bot details closed');
+  await open();
+  const settings = "[...document.querySelectorAll('.bot-panel .bot-destination')].find(button => button.textContent.startsWith('Folder and browser profile'))";
+  await until(`!!${settings}`, 'the folder and browser profile shortcut');
+  await js(`${settings}.focus()`);
+  await press(' ', 32);
+  await until("!document.querySelector('.bot-panel, #browser-panel') && !!document.getElementById('bot-computer')?.offsetWidth",
+    'folder settings open separately from the browser');
+  assert.equal(await js("!!document.getElementById('bot-own-folder')"), false, 'Gizmo keeps the shared locations');
+  await check('Gizmo folder and browser profile', { from: 'place-back', required: ['#bot-computer .settings-group-head button'] });
+  await click('#place-back');
+  await until(`${closed} && !!${toggle}?.offsetWidth`, 'return to bot details after checking shared locations');
   await open();
   await click('.bot-panel [aria-label="Close bot details"]');
   await until(`${closed} && document.activeElement === ${toggle}`, 'closing details focuses the bot name');
@@ -2784,13 +2795,24 @@ async function checkBotProfiles() {
   window.setContentSize(520, 800);
   try { await reflow('compact bot settings'); } finally { window.setContentSize(...profileSize); }
   await until("innerWidth > 760", 'restore the bot settings window');
-  for (const section of ['Profile', 'Tasks', 'Notebook', 'Computer']) {
+  const folderTab = 'Folder and browser profile';
+  for (const section of ['Profile', 'Tasks', 'Notebook', folderTab]) {
     await selectBotTab(section);
     const required = { Profile: ['.bot-appearance .preview-button', '.bot-appearance .avatar-shapes button',
       '.bot-appearance .avatar-colors button', '.bot-editor input', 'input[name=specialty]', '.bot-starters button', '.bot-editor textarea'],
       Tasks: ['#new-task'], Notebook: ['.bot-notebook .page-header [aria-expanded]', '.bot-notebook .page-header .primary-button'],
-      Computer: ['#bot-own-folder', '#bot-own-browser'] };
+      [folderTab]: ['#bot-own-folder', '#bot-own-browser'] };
     await check('bot ' + section, { from: 'place-back', required: required[section] });
+    if (section === folderTab) {
+      await js("document.getElementById('bot-own-folder').focus()");
+      await press(' ', 32);
+      await until("document.getElementById('bot-wait-downloads')?.checked && !!document.querySelector('.next-location')",
+        'the folder review waits for downloads by default');
+      await check('folder switch review', { from: 'place-back',
+        required: ['#bot-own-folder', '#bot-own-browser', '#bot-wait-downloads', '#bot-computer .text-button'] });
+      await click('#bot-computer .text-button');
+      await until("!document.querySelector('.next-location')", 'cancel the folder switch');
+    }
     if (section === 'Profile') {
       await js("document.querySelector('.delete-profile').focus()");
       await press(' ', 32);

@@ -8,7 +8,49 @@ import { eventPicker } from './event-picker.js';
 import { resetTaskHistory, taskHistory } from '../task-continuity.js';
 import { createBriefDecisions } from '../brief-decisions.js';
 
+// One pending switch per bot. The editor can abandon its own wait without
+// cancelling the download or a newer editor's request. Check cancellation
+// again after acquiring the schedule lock.
+function folderChanges(chats) {
+  const pending = new Map();
+  return {
+    cancel(id, request) {
+      const change = pending.get(id);
+      if (!change || change.committing || request !== change.request) return false;
+      change.controller.abort();
+      return true;
+    },
+    async save(id, fields) {
+      if (!bots.validBotId(id) || !Array.isArray(fields?.taskIds) || typeof fields.revision !== 'string' ||
+          typeof fields.waitForDownloads !== 'boolean' || typeof fields.request !== 'string' || !/^[a-f0-9-]{36}$/.test(fields.request)) {
+        throw new Error('Review the folder, browser profile and affected tasks before saving.');
+      }
+      if (pending.has(id)) throw new Error('This bot is already waiting to switch. Finish or cancel the change first.');
+      const controls = chats.computerChange(id);
+      const controller = new AbortController();
+      const { signal } = controller;
+      const change = { request: fields.request, controller, committing: false };
+      pending.set(id, change);
+      try {
+        return await bots.botActionFromDesktop(id, 'computer', fields, {
+          ...controls,
+          waitForDownloads: () => controls.waitForDownloads(signal),
+          checkIdle(wait) {
+            signal.throwIfAborted();
+            controls.checkIdle(wait);
+            change.committing = true;
+          },
+        });
+      } catch (error) {
+        if (signal.aborted) throw new Error('Change canceled. Downloads can continue.');
+        throw error;
+      } finally { pending.delete(id); }
+    },
+  };
+}
+
 export function installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile, openWorkingFolder, chooseEventFolder, reviewMissed, withBackground }) {
+  const changes = folderChanges(chats);
   const outlook = outlookPicker();
   const gmail = gmailPicker();
   const events = eventPicker({ chooseFolder: chooseEventFolder });
@@ -59,9 +101,9 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
   handle('task-sources', bots.taskSources);
   handle('bot-folder', (id, taskId) => openWorkingFolder(bots.botFolder(id, taskId)));
   handle('bot-action', async (id, action, payload) => {
-    const controls = action === 'remove' ? { closeBot: chats.closeBot, clearBotProfile }
-      : action === 'computer' ? chats.computerChange(id) : undefined;
-    const view = await bots.botActionFromDesktop(id, action, payload, controls);
+    if (action === 'cancel-computer') return changes.cancel(id, payload);
+    const controls = action === 'remove' ? { closeBot: chats.closeBot, clearBotProfile } : undefined;
+    const view = action === 'computer' ? await changes.save(id, payload) : await bots.botActionFromDesktop(id, action, payload, controls);
     if (action === 'remove') {
       specialties.cancel(id);
       await onBotDeleted(id);

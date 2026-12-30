@@ -340,7 +340,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .header-menu, .tool-menu { position: absolute; z-index: 12; display: flex; flex-direction: column; gap: 1px; width: 290px; max-width: calc(100vw - 24px); padding: 5px; border: 1px solid var(--line-strong); border-radius: 16px; background: var(--picker-surface); box-shadow: var(--picker-shadow); text-align: left; overflow: auto; }
 .header-menu { top: calc(100% + 6px); right: 0; max-height: calc(100vh - 64px); }
 .tool-menu { bottom: calc(100% + 8px); left: 0; }
-.header-menu.bot-options { position: fixed; width: 208px; right: auto; top: 0; max-height: calc(100vh - 16px); }
+.header-menu.bot-options { position: fixed; width: 254px; right: auto; top: 0; max-height: calc(100vh - 16px); }
 .header-menu-item { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 10px; color: var(--ink); font-size: var(--t-ui); text-align: left; }
 .header-menu-item svg { flex: none; margin-top: 1px; color: var(--muted); }
 .header-menu-item:hover:not(:disabled,[aria-disabled=true]), .header-menu-item:focus-visible { background: var(--hover); }
@@ -1103,6 +1103,20 @@ dialog .toast { max-height: 20dvh; }
 .bots-page h2:not(.section-title), .avatar-editor h2 { font-size: var(--t-title); overflow-wrap: anywhere; }
 .bot-sections { flex-wrap: wrap; margin: 18px 0 20px; }
 .bot-sections button { height: 32px; font-size: var(--t-ui); padding-inline: 16px; }
+.folder-review { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(232px, 100%), 1fr)); column-gap: 20px; }
+.folder-review > div, .folder-review dl { display: grid; grid-template-rows: subgrid; grid-row: span 7; min-width: 0; }
+.folder-review dl { grid-row: span 6; }
+.folder-review .next-location h4 { color: var(--accent-ink); }
+@container (max-width: 484px) { .folder-review .next-location { margin-top: 16px; } }
+.folder-review, .folder-tasks { font-size: var(--t-ui); overflow-wrap: anywhere; line-height: 1.45; }
+.folder-review h4, .folder-tasks h4 { font-size: var(--t-ui); font-weight: 600; margin: 0; }
+.folder-review dl, .folder-review dd { margin: 0; }
+.folder-review dt, .folder-tasks li span { font-size: var(--t-small); color: var(--muted); }
+.folder-review dt { margin-top: 8px; }
+.folder-tasks ul { margin: 6px 0 0; padding-left: 18px; }
+.folder-tasks .page-note { margin: 4px 0 0; }
+#bot-computer .settings-card > * { padding-block: 10px; }
+#bot-computer .settings-group-head > div { flex: 1 1 340px; min-width: 0; }
 .editor.bot-editor, .editor.avatar-editor, .editor.delete-bot { background: transparent; padding: 0; margin: 0; }
 .avatar-editor h2 { margin-bottom: 0; }
 .profile-templates { gap: 6px; }

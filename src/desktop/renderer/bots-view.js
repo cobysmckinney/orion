@@ -14,6 +14,8 @@ import { MAIN_BOT, botExpression } from './bot-appearance.js';
 import { BOT_STARTERS, DEFAULT_MISSION } from './bot-editor.js';
 import { eventLabel } from '../../event-task.js';
 
+export const FOLDER_SETTINGS = 'Folder and browser profile';
+
 // The tone of a run outcome: good, warn, bad or stopped (src/outcomes.js).
 export const runTone = outcome => outcomeTone(outcome);
 
@@ -40,8 +42,8 @@ export function botStatus(bot) {
 // Build the sidebar, profile tabs and timetable together. A missing
 // specialist during a refresh never reassigns its tasks to Gizmo.
 export function botRoster(data, jobs) {
-  const mainBot = { ...orion, workspace: data?.workspace, tasks: [] };
-  const bots = data && (Array.isArray(data.bots) ? data.bots : []).map(bot => ({ ...bot, tasks: [] }));
+  const mainBot = { ...orion, workspace: data?.workspace, downloadsFolder: data?.downloadsFolder, tasks: [] };
+  const bots = data && (Array.isArray(data.bots) ? data.bots : []).map(bot => ({ ...bot, downloadsFolder: data.downloadsFolder, tasks: [] }));
   const profiles = [mainBot, ...(bots ?? [])];
   const members = botRosterHandles(bots);
   const byId = new Map(profiles.map((bot, i) => {

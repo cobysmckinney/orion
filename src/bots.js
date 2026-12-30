@@ -25,7 +25,7 @@ import { createHash } from "node:crypto";
 import { workspaceDirectory } from "./workspace.js";
 import { scheduleSlot } from "./schedule-spec.js";
 import { isBriefFollowUp, isDailyBrief, MORNING_BRIEFING, withBriefScope } from "./daily-brief.js";
-import { withComputer } from "./bot-computer.js";
+import { applyComputerChoice, checkComputerSettings, computerLocations } from "./bot-computer.js";
 import { processAlive } from "./process-owner.js";
 import { BOTS_DIR } from "./constants.js";
 import { readJobs, updateJobs, updateJobsAsync, addJob, addJobAsync, findJob, queueJobRun, queueJobRunAsync, parseSchedule, isOnDemand, isBotJob, isRunNow, nextRunAfter, resumeSlot, sameSchedule, convertJobToBot, convertJobToBotAsync, checkJobName, checkJobPrompt, checkJobApprovalMode } from "./schedule.js";
@@ -259,19 +259,48 @@ function botEdit(id, changes, now) {
   return { change, updated: savedBot };
 }
 
-// Computer settings belong to the host, never to bot_update. Change the
-// working folder of every owned task under the same lock as its profile.
-export async function changeBotComputer(id, settings, checkIdle) {
+function reviewedTaskIds(bot, jobs) {
+  const ids = tasksOf(bot.id, jobs).map(task => task.id);
+  if (bot.schedule) ids.push(bot.id);
+  return ids;
+}
+
+// A download can take much longer than a schedule write. Capture the
+// review before waiting, then repeat the checks inside the lock. Older
+// internal callers without a preview are bound to the initial snapshot.
+export async function changeBotComputer(id, settings, checkIdle, waitForDownloads) {
   checkId(id);
-  let profile;
-  await updateJobsAsync(jobs => {
+  const choice = checkComputerSettings(settings);
+  const wait = settings.waitForDownloads ?? true;
+  const ids = settings.taskIds;
+  if (typeof wait !== "boolean" || (ids !== undefined && (!Array.isArray(ids) || !ids.every(isBotId) || new Set(ids).size !== ids.length))) {
+    throw new Error("Invalid folder and browser profile review.");
+  }
+  let expected = ids && new Set(ids);
+  let revision = settings.revision;
+  function check(jobs) {
     const bot = jobs.find(item => item.id === id && isBotJob(item));
     if (!bot) throw new Error("This bot is no longer available.");
+    const current = reviewedTaskIds(bot, jobs);
+    expected ??= new Set(current);
+    if (expected.size !== current.length || current.some(task => !expected.has(task))) {
+      throw new Error("The task list changed. Review the updated tasks before saving.");
+    }
+    const locations = computerLocations(bot);
+    if (revision === undefined) revision = locations.revision;
+    if (revision !== locations.revision) throw new Error("The folder or browser profile changed. Review the new settings before saving.");
     if ([bot, ...tasksOf(id, jobs)].some(job => job.last_status === "running" || processAlive(job.child_pid, job.child_started))) {
       throw new Error("Wait for this bot's scheduled work to finish first.");
     }
-    checkIdle?.();
-    profile = withComputer(bot, settings);
+    return bot;
+  }
+  check(readJobs());
+  if (wait) await waitForDownloads?.();
+  let profile;
+  await updateJobsAsync(jobs => {
+    const bot = check(jobs);
+    checkIdle?.(wait);
+    profile = applyComputerChoice(bot, choice);
     return jobs.map(job => job === bot ? profile : job.ownerBotId === id ? { ...job, workspace: profile.workspace } : job);
   });
   return profile;
@@ -300,8 +329,7 @@ export function botRemovalCheck(bot, review, profile) {
     if (!current || (removed && current !== removed)) throw new Error("That bot no longer exists.");
     if (current.name !== bot.name) throw new Error("The bot was renamed. Review it before deleting.");
     checkBotQueues(bot.id);
-    const ids = tasksOf(bot.id, jobs).map(task => task.id);
-    if (current.schedule) ids.push(bot.id);
+    const ids = reviewedTaskIds(current, jobs);
     expected ??= new Set(review?.taskIds ?? ids);
     if ((review && ids.length !== review.tasks) || ids.length !== expected.size || ids.some(id => !expected.has(id))) {
       throw new Error("The task list changed. Review this bot’s tasks before deleting it.");
