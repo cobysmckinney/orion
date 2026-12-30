@@ -9,6 +9,7 @@ export const MAX_REPLY_ITEMS = 80;
 const MAX_DETAILS = 192_000;
 const ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const validId = id => typeof id === "string" && ID.test(id);
+export { validId as isReplyId };
 const date = value => typeof value === "string" && value.length === 24 &&
   Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 const kind = new Set(["web", "document", "app", "memory", "skill", "history", "attachment", "search"]);

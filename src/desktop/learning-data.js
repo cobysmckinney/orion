@@ -7,6 +7,7 @@ import { approveSuggestion, rejectSuggestion } from '../learning/apply.js';
 import { renderSkillBody } from '../learning/skill-file.js';
 import { skillSource, editSkill, suggestionProposal, approveEditedSuggestion } from '../learning/skill-edit.js';
 import { recordDiagnostic } from '../diagnostics.js';
+import { findBot } from '../bots.js';
 
 const checkName = name => {
   if (typeof name !== 'string' || !SKILL_FILE_NAME.test(name)) throw new Error('Invalid skill name.');
@@ -36,6 +37,8 @@ function proposalFields(item) {
 
 function suggestionView(item) {
   const base = { id: item.id, kind: item.kind, createdAt: item.createdAt, reason: String(item.reason ?? '').slice(0, 300) };
+  if (item.kind === 'notebook') return { ...base, name: findBot(item.botId)?.name ?? 'Notebook',
+    title: 'Replace this bot’s notebook with the proposed notes.', preview: item.notebook };
   if (item.kind === 'memory') return { ...base, name: item.memory?.name ?? '', title: item.memory?.description ?? '', preview: item.memory?.content ?? '' };
   if (item.kind === 'archive') return { ...base, name: item.name, title: `Archive ${item.name}`, preview: '' };
   if (item.kind === 'merge') return { ...base, name: item.into, title: `Merge ${item.from.join(', ')} into ${item.into}`, preview: renderSkillBody({ ...item.skill, name: item.into }), ...proposalFields(item) };

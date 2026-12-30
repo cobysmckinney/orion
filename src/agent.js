@@ -190,6 +190,7 @@ export function createAgent(ui, dependencies = {}) {
     // ({ label, note, text, id? }, src/agent/host-posts.js). false while busy.
     postMessage: (post) => ctx.postMessage(post),
     get lastPostId() { return ctx.lastPostId; },
+    hasReply: id => ctx.replyRecords.some(reply => reply.id === id),
     // Only the desktop host can initiate this optional, tool-free check.
     get canConsiderOutreach() { return canConsiderOutreach(ctx); },
     considerOutreach: (prompt, signal, allowDraft) => ctx.inWorkspace(() => considerOutreach(ctx, prompt, signal, allowDraft)),

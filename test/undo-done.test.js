@@ -53,7 +53,7 @@ globalThis.window = {
 const { useChatHandlers } = canStandIn ? await import("../src/desktop/renderer/chat-actions.js") : {};
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function windowWithChats() {
+function windowWithChats(showBots = () => {}) {
   globalThis.__orionStandInReact.reset();
   const { start: beginVisit } = latestOnly();
   const store = { current: { list: [{ id: "chat-a", title: "Report" }, { id: "chat-new", title: "" }], selectedChatId: "chat-a", chats: {} } };
@@ -68,7 +68,7 @@ function windowWithChats() {
   const props = {
     store: store.current, storeRef: store, dispatch: () => {}, report: (error) => errors.push(error), setToast: text => toasts.push(text),
     layout: { beginVisit, showChat, currentMain: () => store.current.list[0].id, openPage: () => {}, closeSidebarIfNarrow: () => {} },
-    pages: { navigate: () => {}, compose: () => {}, showBots: () => {}, showMemory: () => {} },
+    pages: { navigate: () => {}, compose: () => {}, showBots, showMemory: () => {} },
     reloadBots: () => {}, setProviders: () => {},
   };
   const render = () => { globalThis.__orionStandInReact.begin(); return useChatHandlers(props); };
@@ -103,6 +103,16 @@ test("End session checks the specialist's latest draft, restored input, attachme
   await flush();
   assert.deepEqual(calls, [["close", id]]);
   assert.deepEqual(errors, []);
+});
+
+test("View on a notebook suggestion opens the bot's Skills page until a change is applied", { skip }, async () => {
+  const pages = [];
+  const { render } = windowWithChats((...args) => pages.push(args));
+  const { learnedAction } = render().chatActions;
+  for (const status of ["queued", "applied"]) {
+    await learnedAction("chat-a", { learned: { kind: "notebook", status, name: "b0b0b0b0" } }, "view");
+  }
+  assert.deepEqual(pages, [["b0b0b0b0", "skills"], ["b0b0b0b0", "notebook"]]);
 });
 
 test("Undo after the user's own Done shows the chat and tells main, which had moved to a new chat", { skip }, async () => {
