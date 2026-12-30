@@ -8,7 +8,7 @@ import { readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { isRecord } from "../is-record.js";
 import { resolveAbsPath } from "../paths.js";
-import { isOrionPrivateFile } from "../shareable-files.js";
+import { isGizmoPrivateFile } from "../shareable-files.js";
 import { MAX_DOCUMENT_BYTES } from "../constants.js";
 import { batchRequests, classifyGraphRequest, expectedBody, HEADER_NAMES, isGraphBatch, normalizeMethod, parseGraphPath, repeatsPropertyNames, segmentName,
   SENDING_ACTIONS } from "./policy.js";
@@ -37,7 +37,7 @@ export function requestHeaders(headers = {}) {
 function readUploadFile(path, limit) {
   if (typeof path !== "string" || !path.trim()) throw new Error("The file path is empty.");
   const full = resolveAbsPath(path.trim());
-  if (isOrionPrivateFile(full)) throw new Error("Gizmo's own configuration and session files are never uploaded.");
+  if (isGizmoPrivateFile(full)) throw new Error("Gizmo's own configuration and session files are never uploaded.");
   let stats;
   try { stats = statSync(full); } catch { throw new Error(`No file at ${full}.`); }
   if (!stats.isFile()) throw new Error(`${full} is not a file.`);

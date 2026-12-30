@@ -9,7 +9,7 @@ import { fixtureHome } from "./helpers/fixture-home.js";
 const { home: fixture } = fixtureHome("shareable");
 
 const { CONFIG_DIR } = await import("../src/constants.js");
-const { isOrionPrivateFile } = await import("../src/shareable-files.js");
+const { isGizmoPrivateFile } = await import("../src/shareable-files.js");
 const { checkLocalFiles } = await import("../src/operation-catalog.js");
 const { validateBrowserCall } = await import("../src/browser/operations.js");
 
@@ -20,10 +20,10 @@ test("an upload never takes Gizmo's own configuration, but outputs and other fil
   const config = write(join(CONFIG_DIR, "config"));
   const output = write(join(CONFIG_DIR, "outputs", "2026-11-30", "report.txt"));
   const own = write(join(fixture, "Documents", "resume.pdf"));
-  assert.equal(isOrionPrivateFile(providers), true);
-  assert.equal(isOrionPrivateFile(config), true);
-  assert.equal(isOrionPrivateFile(output), false);
-  assert.equal(isOrionPrivateFile(own), false);
+  assert.equal(isGizmoPrivateFile(providers), true);
+  assert.equal(isGizmoPrivateFile(config), true);
+  assert.equal(isGizmoPrivateFile(output), false);
+  assert.equal(isGizmoPrivateFile(own), false);
 
   assert.throws(() => checkLocalFiles([own, providers], "upload"),
     { message: "upload: file 2 is one of Gizmo's own configuration or session files, which are never uploaded." });
