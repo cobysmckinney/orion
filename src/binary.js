@@ -2,6 +2,7 @@ import { extname } from "node:path";
 import { openSync, readSync, closeSync, readFileSync, fstatSync, constants } from "node:fs";
 import { TextDecoder } from "node:util";
 import { MAX_BINARY_SAMPLE_BYTES } from "./constants.js";
+import { nextLineBreak } from "./core/text-lines.js";
 
 // Binary detection is shared by read_file, edit_file, and the search tools so a
 // single definition decides what "not a text file" means. Text decoding lives
@@ -20,18 +21,20 @@ const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 export const LEGACY_TEXT_ENCODING = "windows-1252";
 export const MAX_TEXT_FILE_BYTES = 32_000_000;
 
-// File metadata and edit counts include an empty line after a final LF.
+// File metadata and edit counts include an empty line after a final break.
 // Counting a prefix gives the one-based line containing its next character.
 export function lineCount(text, end = text.length) {
   let lines = 1;
-  for (let i = 0; i < end; i++) if (text.charCodeAt(i) === 10) lines++;
+  for (let at = 0; (at = nextLineBreak(text, at, end)) !== -1;) lines++;
   return lines;
 }
 
 export function lineEndingStyle(content) {
   const crlf = content.includes("\r\n");
   const lf = /(?<!\r)\n/.test(content);
-  return crlf && lf ? "mixed" : crlf ? "CRLF" : lf ? "LF" : "none";
+  const cr = /\r(?!\n)/.test(content);
+  if ((crlf && (lf || cr)) || (lf && cr)) return "mixed";
+  return crlf ? "CRLF" : lf ? "LF" : cr ? "CR" : "none";
 }
 
 // The byte order mark, if any: UTF-16 files written by Windows PowerShell 5.1
