@@ -56,7 +56,7 @@ function FollowUpSetting({ bot, scheduler, onPreferences }) {
     <Toggle id="bot-automatic-actions" label="Automatic actions"
       description={!follows ? 'Requires automatic follow-ups.' : automaticActions === false ? 'Off for all bots in Settings → Behavior.'
         : bot.approvalMode === 'ask' ? 'This bot’s permissions only allow messages.'
-        : bot.computer?.ownFolder && !bot.schedule ? 'Save drafts and work on new documents in this bot’s folder.'
+        : bot.computer?.ownFolder && !bot.schedule ? 'Save drafts and let this bot decide whether to work on new documents. File triggers take priority. For repeatable work, choose New event trigger.'
         : 'Save private drafts and checklists in Files.'}
       disabled={!canAct} checked={canAct && !mutedActions.includes(bot.id)}
       onChange={enabled => onPreferences({ mutedActions: enabled ? mutedActions.filter(id => id !== bot.id) : [...mutedActions, bot.id] })} />

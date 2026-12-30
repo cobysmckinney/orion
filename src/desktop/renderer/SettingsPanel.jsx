@@ -130,7 +130,7 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
         checked={follows}
         onChange={automaticFollowUps => onPreferences({ automaticFollowUps })} />}
       {preferences && onPreferences && <Toggle id="automatic-actions" label="Let bots take action on their own"
-        description={follows ? 'Bots can save drafts in Files. Specialists can also work on documents in their own folder using their saved instructions. Up to two actions a day across all bots. Work can use additional model requests.'
+        description={follows ? 'Bots can save drafts in Files. Specialists choose whether to work on new documents in their own folder using their saved instructions. Their file triggers take priority. Up to two actions a day across all bots. Work can use additional model requests.'
           : 'Requires automatic follow-ups and scheduled tasks to be on.'}
         disabled={!follows} checked={follows && preferences.automaticActions !== false}
         onChange={automaticActions => onPreferences({ automaticActions })} />}

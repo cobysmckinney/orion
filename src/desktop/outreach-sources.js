@@ -4,7 +4,8 @@ import { describeArrival, documentNames } from "../automatic-work.js";
 import { botComputer, checkBotFolder } from "../bot-computer.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotJob, ownerOf } from "../bot-tasks.js";
 import { notebookUpdatedAt, readNotebook } from "../bots.js";
-import { checkEventRead, checkFolder, eventFolder, folderSnapshot } from "../event-files.js";
+import { checkEventRead, checkFolder, coveredByFileRule, eventFolder, folderSnapshot } from "../event-files.js";
+import { stableInput } from "../document-readiness.js";
 import { isEventTask } from "../event-task.js";
 import { isReplyWatch } from "../outlook-watch.js";
 import { messageStamp } from "../reply-watch.js";
@@ -60,10 +61,7 @@ async function folderFiles(bot, jobs, binding, policy) {
   const scan = await folderSnapshot({ binding, filter: "" }, policy, { limit: 200, describe: describeArrival });
   if (!scan) return null;
   const { rows, version } = scan;
-  const manual = jobs.filter(job => isEventTask(job) && job.ownerBotId === bot.id &&
-    job.event?.source === "file" && job.event.binding?.key === binding.key);
-  const uncovered = rows.filter(row =>
-    !manual.some(job => row.item.name.toLowerCase().endsWith(job.event.filter.toLowerCase())));
+  const uncovered = rows.filter(row => !coveredByFileRule(jobs, bot.id, binding, row.item.name));
   return { version, seen: rows.map(row => row.stamp), uncovered };
 }
 
@@ -117,7 +115,7 @@ function newBatches(rows, prior, snapshot, add) {
   const ready = [];
   for (const row of documents.length ? documents : rows) {
     const { revision } = row.details;
-    if (revision && previous.has(revision)) ready.push(row);
+    if (stableInput(revision, previous)) ready.push(row);
     else {
       copying.add(row.stamp);
       snapshot.copies ??= [];

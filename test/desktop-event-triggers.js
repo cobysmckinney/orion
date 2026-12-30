@@ -33,6 +33,11 @@ export async function checkAutomaticWork({ window, js, fill, click, until, shot,
       for (let i = 0; i < 100 && !folder; i++) await new Promise(resolve => setTimeout(resolve, 25));
       assert.equal(folder, bot.workspace);
     } finally { shell.openPath = open; }
+    await click('#bot-panel-toggle');
+    await until("!!document.querySelector('#bot-automatic-actions')");
+    assert.match(await js("document.querySelector('#bot-automatic-actions').closest('label').textContent"),
+      /Automatic actions.*decide whether to work on new documents.*File triggers take priority.*New event trigger/);
+    await click('.bot-panel [aria-label="Close bot details"]');
   } else {
     assert.equal(bot.runs, 0);
     await until("!!document.querySelector('#messages .task-source[data-artifact-id=a1]')");
@@ -128,9 +133,14 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
     await until(`${text('.event-folder')}?.includes('Incoming invoices')`);
     await fill('.event-fields input[placeholder="e.g. .pdf"]', '.pdf');
     await fill('.event-fields input[maxlength="80"]', name);
+    const description = () => js(`document.getElementById(document.querySelector('.event-response [aria-pressed=true]').getAttribute('aria-describedby'))?.textContent`);
+    assert.equal(await js(text('.event-response [aria-pressed=true]')), 'Ping me · Name only');
+    assert.match(await description(), /Name-only alert.*first check.*empty file.*automatic checks skip matching files/);
     await shotAcross('trigger-file', null, fits);
     await click('.event-response button:last-child');
     await until(present('.event-fields textarea'));
+    assert.equal(await js(text('.event-response [aria-pressed=true]')), 'Run a task');
+    assert.match(await description(), /nonempty file.*two checks.*working folder.*automatic checks skip matching files/);
     assert.equal(await js("document.querySelector('.task-dialog [type=submit]').disabled"), true);
     await fill('.event-fields textarea', 'Extract the invoice totals into my existing spreadsheet.');
     assert.equal(await js("document.querySelector('.event-fields [type=checkbox]').checked"), false);
@@ -150,6 +160,7 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
     assert.doesNotMatch(await js(text(entry)), /Run now|Every 5 minutes/);
     await click(entry + ' .row-head');
     await until(`${text(entry)}?.includes('Last checked')`);
+    assert.match(await js(text(entry)), /Name-only alert.*empty file.*even while this rule is paused/);
     const toggle = entry + ' [title="Pause trigger"] input';
     assert.equal(await js(`document.querySelector('${toggle}').getAttribute('aria-label')`), 'Trigger for ' + name);
     assert.match(await js(`document.querySelector('${toggle}').getAttribute('aria-description')`), /Resume from now skips waiting files/);

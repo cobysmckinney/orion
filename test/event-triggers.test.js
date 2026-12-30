@@ -2,7 +2,7 @@
 // temporary folders, the normal run process and a scripted agent backend.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
@@ -606,7 +606,7 @@ test("a stable file waits for its bot's workspace without being claimed, while a
       const waiting = findJob(action.id);
       assert.equal(waiting.enabled, true);
       assert.equal(waiting.watch_revision, pending.watch_revision);
-      assert.deepEqual(waiting.event, pending.event, "keep pendingFiles, seen, checked and lastMatch intact");
+      assert.deepEqual(waiting.event, { ...pending.event, failures: 1 }, "keep pendingFiles, seen, checked and lastMatch intact");
       assert.equal(waiting.event_check, undefined);
       assert.equal(waiting.runs, 0);
       assert.equal(waiting.last_run_at, null);
@@ -635,6 +635,27 @@ test("a stable file waits for its bot's workspace without being claimed, while a
   } finally { await stop(scheduler); }
 });
 
+test("a file arriving while another match waits for the workspace keeps its first observation", async () => {
+  const owner = createBot({ name: "Returns", mission: "Check deliveries.", computer: { ownFolder: true, ownBrowser: false } });
+  const job = await trigger({ action: "run", prompt: "List receipts." }, { botId: owner.id });
+  write("first.pdf");
+  assert.equal((await checkEventTask(job)).quiet, true);
+  const waiting = findJob(job.id);
+  const moved = owner.workspace + "-offline";
+  renameSync(owner.workspace, moved);
+  try {
+    write("second.pdf");
+    assert.equal((await checkEventTask(waiting)).quiet, true);
+    const pending = findJob(job.id).event;
+    assert.equal(pending.pendingFiles.length, 2);
+    assert.equal(pending.checked, waiting.event.checked);
+    assert.deepEqual(pending.seen, waiting.event.seen);
+  } finally { renameSync(moved, owner.workspace); }
+  const ready = await checkEventTask(findJob(job.id));
+  assert.deepEqual(ready.context.match(/\w+\.pdf/g).sort(), ["first.pdf", "second.pdf"]);
+  assert.equal(ready.beforeSubmit(), true);
+});
+
 test("a task result also waits for a disconnected shared workspace without advancing its version", async () => {
   const path = join(workspace, "shared");
   mkdirSync(path);
@@ -657,7 +678,7 @@ test("a task result also waits for a disconnected shared workspace without advan
   assert.equal(findJob(job.id).event.version, started);
 });
 
-for (const phase of ["claim", "agent startup"]) test(`a workspace lost during ${phase} leaves the match in the private report without submission`, async t => {
+for (const phase of ["claim", "agent startup"]) test(`a workspace lost during ${phase} keeps the match pending for one private report on return`, async t => {
   const owner = createBot({ name: "Shipping", mission: "Check deliveries.", computer: { ownFolder: true, ownBrowser: false } });
   const job = await trigger({ action: "run", prompt: "Log the new file." }, { botId: owner.id });
   write("claimed-before-disconnect.pdf");
@@ -682,19 +703,51 @@ for (const phase of ["claim", "agent startup"]) test(`a workspace lost during ${
       submit() { submitted = true; },
     }) });
     assert.equal(submitted, false);
-    assert.match(result.error, /folder/);
-    assert.match(lastRun(job.id).report, /claimed-before-disconnect\.pdf/);
-    assert.equal(notices.length, 1);
-    assert.doesNotMatch(JSON.stringify(notices), /claimed-before-disconnect/);
+    assert.equal(result.quiet, true);
+    assert.deepEqual(listRuns(job.id), []);
+    assert.deepEqual(notices, []);
+    const waiting = findJob(job.id);
+    assert.deepEqual(waiting.event.seen, job.event.seen);
+    assert.equal(waiting.event.pendingFiles.length, 1);
+    assert.equal(waiting.event.lastMatch, undefined);
   } finally {
     restore?.();
     if (existsSync(moved)) renameSync(moved, owner.workspace);
   }
+  const provider = recordingProvider(final("Logged."));
+  const result = await runJobHere(job.id, { notify: notice => notices.push(notice),
+    createAgent: (ui, options) => createAgent(ui, { ...options, processHooks: false,
+      executeLlmCall: provider.api, loadCustomTools: async () => [] }) });
+  assert.equal(result.outcome, "Finished");
+  assert.equal(provider.sent.length, 1);
+  assert.match(lastRun(job.id).report, /claimed-before-disconnect\.pdf/);
+  assert.equal(notices.length, 1);
+  assert.doesNotMatch(JSON.stringify(notices), /claimed-before-disconnect/);
   const claimed = findJob(job.id);
   assert.equal((await checkEventTask(claimed, { now: () => claimed.event.lastMatch + 300_001 })).quiet, true);
+  assert.equal(listRuns(job.id).length, 1);
 });
 
-test("a link cannot substitute for a managed workspace and an unavailable source still pauses the trigger", async () => {
+test("a non-file match still gets a private report when its workspace disconnects during startup", async () => {
+  const owner = createBot({ name: "Intake", mission: "Check deliveries.", computer: { ownFolder: true, ownBrowser: false } });
+  const box = linearFixture();
+  box.issue.state = box.states[0];
+  const job = await linearWatch(box, owner.id, { action: "run", prompt: "Check delivery." });
+  box.issue.state = box.states[1];
+  const moved = owner.workspace + "-offline", notices = [];
+  try {
+    const result = await runJobHere(job.id, { eventSources: box, notify: notice => notices.push(notice),
+      createAgent: () => ({ setDirectory() {}, start() { renameSync(owner.workspace, moved); }, quit() {}, submit: never }) });
+    assert.match(result.error, /folder/);
+    assert.match(lastRun(job.id).report, /ENG-42/);
+    assert.equal(notices.length, 1);
+    assert.doesNotMatch(JSON.stringify(notices), /ENG-42/);
+  } finally { if (existsSync(moved)) renameSync(moved, owner.workspace); }
+  const claimed = findJob(job.id);
+  assert.equal((await checkEventTask(claimed, { ...box, now: () => claimed.event.lastMatch + 300_001 })).quiet, true);
+});
+
+test("a managed workspace link cannot claim a file and a replaced source still pauses the trigger", async () => {
   const owner = createBot({ name: "Intake", mission: "Check deliveries.", computer: { ownFolder: true, ownBrowser: false } });
   const job = await trigger({ action: "run", prompt: "Log the delivery." }, { botId: owner.id });
   write("incoming.pdf");
@@ -705,8 +758,11 @@ test("a link cannot substitute for a managed workspace and an unavailable source
   try {
     symlinkSync(workspace, owner.workspace, "junction");
     assert.equal((await runJobHere(job.id, { createAgent: never })).quiet, true);
-    assert.deepEqual(findJob(job.id).event, pending.event);
-    removeTree(folder);
+    assert.deepEqual(findJob(job.id).event, { ...pending.event, failures: 1 });
+    renameSync(folder, folder + "-offline");
+    assert.equal((await runJobHere(job.id, { createAgent: never })).quiet, true);
+    assert.deepEqual(findJob(job.id).event, { ...pending.event, failures: 1 });
+    mkdirSync(folder);
     const gap = await runJobHere(job.id, { createAgent: never });
     assert.equal(gap.outcome, "Partial");
     assert.equal(findJob(job.id).enabled, false);
@@ -1086,6 +1142,154 @@ test("a pause during agent startup prevents the first model request", async () =
   assert.equal(submitted, false);
   assert.equal(findJob(job.id).enabled, false);
   assert.match(result.error, /changed/);
+});
+
+for (const change of ["truncate", "rename", "replace", "source offline", "workspace offline"]) {
+  test("a file changing during agent startup stays pending until ready and runs once · " + change, async () => {
+    const owner = createBot({ name: "Intake", mission: "Record deliveries.", workspace,
+      computer: { ownFolder: true, ownBrowser: false } });
+    const job = await trigger({ action: "run", prompt: "Record the completed delivery." }, { botId: owner.id }, "auto");
+    const original = join(folder, "shipment.pdf");
+    const detached = join(workspace, "offline-" + job.id);
+    const source = change === "workspace offline" ? owner.workspace : folder;
+    write("shipment.pdf");
+    assert.equal((await checkEventTask(job)).quiet, true);
+    const first = findJob(job.id);
+    const notices = [];
+    let starts = 0, submitted = 0, quits = 0, result;
+    const scheduler = startScheduler({ intervalMs: 3600000, runJob: async current => {
+      result = await runJobHere(current.id, { notify: notice => notices.push(notice), createAgent: () => ({
+        setDirectory() {},
+        async start() {
+          starts++;
+          if (change === "truncate") writeFileSync(original, "");
+          if (change === "rename") renameSync(original, join(folder, "renamed.pdf"));
+          if (change === "replace") {
+            renameSync(original, original + ".part");
+            write("shipment.pdf");
+          }
+          if (change.endsWith("offline")) renameSync(source, detached);
+        },
+        async submit() { submitted++; },
+        async quit() { quits++; },
+      }) });
+      return result;
+    } });
+    try { await scheduler.tick(); } finally { await stop(scheduler); }
+    assert.equal(starts, 1);
+    assert.equal(submitted, 0);
+    assert.equal(quits, 1);
+    assert.equal(result.quiet, true);
+    assert.deepEqual(notices, []);
+    assert.deepEqual(listRuns(job.id), []);
+    const restored = findJob(job.id);
+    assert.equal(restored.enabled, true);
+    assert.equal(restored.runs, first.runs);
+    assert.equal(restored.event.lastMatch, first.event.lastMatch);
+    assert.equal(restored.event.pendingFiles.length, 1);
+    assert.deepEqual(restored.event.seen, first.event.seen);
+    assert.equal(restored.watch_revision, first.watch_revision);
+    if (change.endsWith("offline")) {
+      assert.equal((await runJobHere(job.id, { createAgent: never })).quiet, true);
+      assert.equal(findJob(job.id).enabled, true);
+      assert.equal(scheduleView().jobs.find(row => row.id === job.id).event.retrying, true);
+      renameSync(detached, source);
+      writeFileSync(original, "New complete file");
+    }
+    if (change === "truncate") {
+      assert.equal((await runJobHere(job.id, { createAgent: never })).quiet, true);
+      writeFileSync(original, "Complete after refill");
+    }
+    const provider = recordingProvider(final("Complete."));
+    assert.equal((await runJobHere(job.id, { createAgent: never })).quiet, true, "the replacement needs its own first check");
+    await pollTwice(job, provider, false);
+    await pollTwice(job, provider);
+    assert.equal(provider.sent.length, 1);
+    const sent = provider.sent[0].messages.find(message => message.role === "user").content;
+    assert.deepEqual(sent.match(/[\w-]+\.pdf/g), [change === "rename" ? "renamed.pdf" : "shipment.pdf"]);
+    assert.equal(findJob(job.id).runs, 1);
+    assert.equal(findJob(job.id).event.pendingFiles, undefined);
+    assert.equal(listRuns(job.id).length, 1);
+    assert.doesNotMatch(readFileSync(SCHEDULE_PATH, "utf8"), /shipment\.pdf|renamed\.pdf/);
+  });
+}
+
+test("the existing rule and automatic revision formats still recognize old pending copies", async () => {
+  const { describeArrival } = await import("../src/automatic-work.js");
+  const { messageStamp } = await import("../src/reply-watch.js");
+  const job = await fileAction();
+  const name = "pending.pdf";
+  write(name);
+  const file = lstatSync(join(folder, name), { bigint: true });
+  const fields = [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].map(String);
+  const revision = messageStamp([messageStamp(name), ...fields].join(":"));
+  assert.equal(describeArrival(name, file).revision, messageStamp(JSON.stringify([name, ...fields])));
+  edit(job, { event: { ...job.event, pendingFiles: [revision] } });
+  const match = await checkEventTask(findJob(job.id));
+  assert.match(match.context, /pending\.pdf/);
+  assert.doesNotMatch(match.context, /revision|stamp/);
+  assert.equal(match.beforeSubmit(), true);
+  assert.equal(findJob(job.id).watch_revision, job.watch_revision);
+});
+
+test("an unsubmitted batch keeps other observations and recovers as a read-only check", async () => {
+  const { checkingEvent, recoverInterruptedJobs } = await import("../src/scheduler-lock.js");
+  const job = await fileAction();
+  write("first.pdf");
+  write("second.pdf");
+  assert.equal((await checkEventTask(job)).quiet, true);
+  write("third.pdf");
+  const started = new Date().toISOString();
+  edit(job, { last_run_at: started, last_status: "running", event_check: { started, last: null, status: null } });
+  const result = await runJobHere(job.id, { createAgent: () => ({
+    setDirectory() {}, async start() { writeFileSync(join(folder, "first.pdf"), ""); }, async quit() {}, submit: never,
+  }) });
+  assert.equal(result.quiet, true);
+  const waiting = findJob(job.id);
+  assert.equal(checkingEvent(waiting), true);
+  assert.equal(waiting.event.pendingFiles.length, 3);
+  assert.equal(waiting.event.lastMatch, undefined);
+  recoverInterruptedJobs(readJobs());
+  const recovered = findJob(job.id);
+  assert.equal(recovered.enabled, true);
+  assert.equal(recovered.last_status, null);
+  assert.equal(recovered.event_check, undefined);
+  const ready = await checkEventTask(recovered);
+  assert.deepEqual(ready.context.match(/\w+\.pdf/g).sort(), ["second.pdf", "third.pdf"]);
+  assert.equal(findJob(job.id).event.pendingFiles.length, 1);
+  assert.equal(listRuns(job.id).length, 0);
+});
+
+test("returning a stale unsubmitted batch cannot undo a new resume decision", async () => {
+  const job = await fileAction();
+  write("delivery.pdf");
+  await checkEventTask(job);
+  const unstarted = await checkEventTask(findJob(job.id));
+  writeFileSync(join(folder, "delivery.pdf"), "");
+  assert.equal(unstarted.beforeSubmit(), false);
+  setJobEnabled(job.id, false);
+  const resumed = await resumeEventTask(findJob(job.id));
+  await unstarted.deferFiles();
+  assert.deepEqual(findJob(job.id), resumed);
+  assert.equal(resumed.event.pendingFiles, undefined);
+});
+
+test("a file changed after submission is never put back in the queue", async () => {
+  const job = await fileAction();
+  write("executed.pdf");
+  assert.equal((await checkEventTask(job)).quiet, true);
+  const provider = recordingProvider(final("Recorded."));
+  await runJobHere(job.id, { createAgent: (ui, options) => createAgent(ui, { ...options, processHooks: false,
+    loadCustomTools: async () => [], executeLlmCall: (...args) => {
+      writeFileSync(join(folder, "executed.pdf"), "");
+      return provider.api(...args);
+    } }) });
+  assert.equal(provider.sent.length, 1);
+  write("executed.pdf");
+  const after = findJob(job.id);
+  const now = () => after.event.lastMatch + 300000;
+  for (let check = 0; check < 2; check++) assert.equal((await checkEventTask(findJob(job.id), { now })).quiet, true);
+  assert.equal(listRuns(job.id).length, 1);
 });
 
 test("a missing or replaced folder, a large burst or revoked reads pause once and require a fresh baseline", async () => {

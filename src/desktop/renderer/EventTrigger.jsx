@@ -1,5 +1,5 @@
 import React from 'react';
-import { EVENT_INTERVALS, EVENT_SOURCES, eventLabel, eventTiming, linearIssueKey, mailSource, timedSource } from '../../event-task.js';
+import { EVENT_INTERVALS, EVENT_SOURCES, eventLabel, eventTiming, fileRuleNote, linearIssueKey, mailSource, timedSource } from '../../event-task.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
 import { MAIN_BOT } from './bot-appearance.js';
 import { EditorDialog, EditorForm, useFields, useSubmission } from './EditorForm.jsx';
@@ -18,11 +18,16 @@ function defaultName({ source, condition, suffix }, label) {
 
 function ResponseFields({ values, change, input, target }) {
   const run = values.action === 'run';
+  const files = values.source === 'file';
+  const note = React.useId();
   return <>
     <div className="segmented event-response" role="group" aria-label="How to respond">
-      <button type="button" aria-pressed={!run} onClick={() => change('action', 'notify')}>Ping me</button>
-      <button type="button" aria-pressed={run} onClick={() => change('action', 'run')}>Run a task</button>
+      <button type="button" aria-pressed={!run} aria-describedby={files && !run ? note : undefined}
+        onClick={() => change('action', 'notify')}>Ping me{files && ' · Name only'}</button>
+      <button type="button" aria-pressed={run} aria-describedby={files && run ? note : undefined}
+        onClick={() => change('action', 'run')}>Run a task</button>
     </div>
+    {files && <p className="page-note" id={note}>{fileRuleNote(values.action)}</p>}
     {run ? <>
       <Field label="Task instructions" hint={target && 'Working folder · ' + target.workspace}>
         <textarea required rows={3} maxLength={MAX_PROMPT_CHARS} placeholder="What should the bot do with each new match?" {...input('prompt')} />
@@ -186,7 +191,10 @@ export function EventDetails({ job }) {
       </>}
     </dl>
     {event.action === 'run' && <p className="row-text">{job.prompt}</p>}
-    {event.retrying && <p className="page-warning">The inbox was unavailable. Gizmo will try again at the next check.</p>}
+    {event.source === 'file' && <p className="page-note">{fileRuleNote(event.action)}</p>}
+    {event.retrying && <p className="page-warning">{event.source === 'file'
+      ? 'The watched folder or working folder is unavailable. Gizmo will check again without dropping waiting files.'
+      : 'The inbox was unavailable. Gizmo will try again at the next check.'}</p>}
     {event.gap && <p className="page-warning">{event.gap}</p>}
     <p className="page-note">Pause stops new checks. {resumeHint(job)}</p>
   </>;

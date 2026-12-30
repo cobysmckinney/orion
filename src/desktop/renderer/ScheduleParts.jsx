@@ -126,7 +126,7 @@ function RunNotebookChange({ bot, version }) {
 export function useRunTime(item, empty = '') {
   const now = useMinute();
   if (item.event && item.enabled) {
-    if (item.event.retrying) return 'Inbox unavailable';
+    if (item.event.retrying) return item.event.source === 'file' ? 'Waiting for folder' : 'Inbox unavailable';
     return item.event.checked ? `Checked ${whenLabel(new Date(item.event.checked).toJSON(), now)}` : '';
   }
   if (item.enabled && item.nextRunAt) return `Next ${whenLabel(item.nextRunAt, now)}`;

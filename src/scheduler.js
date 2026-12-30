@@ -1017,7 +1017,10 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   if (event?.quiet) return event;
   if (event && !event.context) return runDirectJobHere(job, { notify, policy,
     kind: { label: "Event trigger", evidence: "event check (no model)", run: () => event } });
-  if (jobWorkspaceMissing(job)) return failMissingWorkspace(job, { notify, eventReport: event?.report });
+  if (jobWorkspaceMissing(job)) {
+    if (event?.deferFiles) return event.deferFiles();
+    return failMissingWorkspace(job, { notify, eventReport: event?.report });
+  }
   const { createHeadlessUI } = await import("./headless-ui.js");
   const started = new Date(startedAt).toISOString();
   const observations = recurringTask(job) ? observeTask(startedAt, isDailyBrief(job)) : null;
@@ -1069,7 +1072,8 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
       stoppedAtLimit = true;
       throw new Error("The run reached its time limit before the task could start. Nothing was run.");
     }
-    event?.beforeSubmit();
+    // No await between a successful revision check and submission.
+    if (event?.beforeSubmit() === false) return await event.deferFiles();
     work?.verify();
     submitted = true;
     stoppedAtLimit = await submitWithinLimit(agent, prompt, remaining, stopWaitMs);
@@ -1081,6 +1085,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     try { sessionId = await saveRunSession(agent, job); }
     catch (error) { errors.push(`Session not saved: ${error.message}`); }
   } catch (error) {
+    if (!submitted && event?.deferFiles && jobWorkspaceMissing(job)) return await event.deferFiles();
     errors.push(error.message);
   } finally {
     if (submitted && !sessionId) {

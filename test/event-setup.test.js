@@ -244,6 +244,8 @@ test("chat requires a fresh explicit review even with an allow rule, and stores 
   for (const detail of [owner.name, folder, args.name, args.filter, args.prompt, "five minutes"]) {
     assert.ok(tool.approval_text.includes(detail), detail);
   }
+  assert.match(tool.approval_text, /nonempty file.*two checks.*working folder.*automatic checks skip matching files/);
+  assert.doesNotMatch(JSON.stringify(provider.sent.at(-1).messages), /automatic checks skip matching files/);
   const [saved] = tasksOf(owner.id);
   assert.ok(saved, provider.sent.at(-1).messages.findLast(message => message.role === "tool")?.content);
   assert.equal(saved.prompt, args.prompt);
@@ -263,6 +265,7 @@ test("an approval cannot follow a replaced folder, be replayed, or be granted by
     return true;
   });
   assert.equal(approvals.length, 1);
+  assert.match(approvals[0].tool.approval_text, /Name-only alert.*first check.*empty file/);
   assert.deepEqual(tasksOf(owner.id), []);
   const entry = feature.definitions.find(row => row.function.name === "watch_event");
   assert.equal(entry.subagents, false);

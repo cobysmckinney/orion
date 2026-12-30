@@ -27,6 +27,11 @@ test('the scheduler and trigger explain waiting files before and after pausing',
     assert.match(settings, /Reply watches keep their deadlines.*Automatic folder checks start fresh/);
     const details = (action, source = 'file', gap) => markup(EventDetails, { job: { enabled, event: { source, action, waiting: 1, gap } } });
     assert.match(details('run'), /Waiting at last check<\/dt><dd>1 file/);
+    assert.match(details('run'), /nonempty file.*two checks.*working folder.*automatic checks skip matching files/);
+    assert.match(details('notify'), /Name-only alert.*first check.*empty file/);
+    const waiting = markup(EventDetails, { job: { event: { source: 'file', action: 'run', retrying: true } } });
+    assert.match(waiting, /working folder is unavailable.*waiting files/);
+    assert.doesNotMatch(waiting, /inbox was unavailable/i);
     assert.match(details('run'), /skips waiting files.*Review missed items to include up to 20 files/);
     assert.match(details('notify'), /skips waiting files.*Review missed items/);
     for (const source of ['gmail', 'outlook', 'task', 'linear']) {

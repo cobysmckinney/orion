@@ -6,7 +6,7 @@ import { jobModeFromChat } from "./schedule.js";
 import { modeName, UNATTENDED_MODE_NOTES } from "./approval-wording.js";
 import { readTunables } from "./config.js";
 import { eventTarget } from "./event-sources.js";
-import { eventLabel, eventTiming, EVENT_INTERVALS, EVENT_SOURCES } from "./event-task.js";
+import { eventLabel, eventTiming, fileRuleNote, EVENT_INTERVALS, EVENT_SOURCES } from "./event-task.js";
 import { armEventTask, eventDefinition } from "./event-triggers.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
 
@@ -48,6 +48,7 @@ function reviewTrigger(args, context) {
     event.sender && "From " + event.sender,
     event.filter && (event.source === "file" ? "Filename ends with " : "Subject contains ") + event.filter,
     "Only new matches count. This stays on until you pause or delete it in Tasks.",
+    event.source === "file" && fileRuleNote(event.action),
     ...(event.action === "run" ? [
       `Run a task in ${definition.workspace} and notify you. At most once every five minutes.`,
       target.browser ? "Website steps use this bot’s own browser profile." : "Website steps use Gizmo’s shared browser profile.",

@@ -20,19 +20,21 @@ Automatic actions are on by default. You don’t need to write a rule or message
 - **Drafts and checklists** use information the bot already has. For example, after you discuss a launch, Gizmo can put together a meeting agenda. Choose **Open in Files** in its chat to read it. A draft stays private until you share it.
 - **Specialists** can start an on-demand assignment when you save new instructions or a relevant document arrives in their separate working folder. For example, a bot responsible for meeting notes can read newly arrived notes, create minutes in Word and keep a copy of the original. Choose **Open bot folder** under the report, then open **Work** to find the files. A scheduled mission keeps its own timing.
 
-A specialist waits for each new file to contain data and keep the same size and file times across two checks, even for a message about its name alone. A long pause in a download can look like a finished file.
+A specialist decides whether a new document needs work. For a task you want done every time, [set up a file trigger](#set-up-an-event-trigger) and choose **Run a task**. The bot’s automatic checks skip matching files, even when its rule is paused or set to **Ping me**. For example, a rule for `.pdf` handles incoming invoices while the bot can still consider a new spreadsheet on its own.
+
+Both routes wait for a nonempty file with the same identity, size and file times across two checks. The specialist waits if its **Work** folder is blocked. Even an automatic message about a filename waits for a stable file. A long pause in a download can look like a finished file.
 
 When you resume follow-ups, turn automatic actions back on or restore settings, bots or permission rules from a backup, the specialist skips files already present at its first folder check. This keeps a file that arrived during a pause from starting work later. You can still ask the bot to handle that file in chat.
 
 A bot can check back later on one group of documents while it handles other arrivals. If its folder has more than 200 files at the top level, automatic file checks pause until the count falls back to 200 or fewer. The bot keeps pending checks for up to 14 days.
 
-The bot can read up to 20 new text, Markdown, CSV, TSV, Word, Excel, PowerPoint or PDF files per run, each up to 16 MiB. It skips other file types and files already covered by one of its file triggers. If a filename looks like it contains private information, Gizmo gives the model a label such as **Document 1.xlsx**. The name on your computer stays the same.
+The bot can read up to 20 new text, Markdown, CSV, TSV, Word, Excel, PowerPoint or PDF files per run, each up to 16 MiB. It skips other file types. If a filename looks like it contains private information, Gizmo gives the model a label such as **Document 1.xlsx**. The name on your computer stays the same.
 
 The bot can create and check up to five new files in **Work**. It can save text, Word, Excel and PowerPoint files or copy an incoming document. It cannot replace or delete existing files, run commands, use a browser or connected accounts, or send anything to someone else. Your approval rules still apply. Restricted bots can only send follow-ups.
 
 All bots together can start up to two automatic actions in 24 hours, at most one per bot. A specialist run can use additional model requests and send the relevant document text to your configured model. If you start chatting just as a draft is saved, Gizmo can show you the file when the chat is idle again. If Gizmo can’t confirm how an action ended, it won’t repeat that action automatically.
 
-For messages only, turn off **Activity → Automatic actions** for one bot or **Settings → Behavior → Let bots take action on their own** for all bots. Turning follow-ups off also pauses automatic actions. For a specific rule you want followed every time, you can still [set up an event trigger](#set-up-an-event-trigger).
+For messages only, turn off **Activity → Automatic actions** for one bot or **Settings → Behavior → Let bots take action on their own** for all bots. Turning follow-ups off also pauses automatic actions.
 
 ## Create a specialist
 
@@ -236,9 +238,11 @@ Choose **Start watching**. Gizmo first records what’s already there. Only new 
 
 For Linear, saving or choosing **Resume from now** records the current status silently. If ENG-42 is already Done, a title edit won’t trigger a ping. Once a check sees another status, the next check that sees Done triggers one ping. Changes between checks can be missed. Gizmo saves the selected account, issue and target, plus a fingerprint of the last verified state. An incomplete read pauses the watch and leaves that fingerprint intact. Check the issue before resuming. A different sign-in needs a new trigger.
 
-For a file trigger, **Ping me** can alert you on the first check, even for an empty file. **Run a task** waits until the file contains data and has the same size and file times across two checks, usually about 30 seconds apart. Other ready files can run while an empty file waits. For long transfers, use a temporary filename ending in `.part` and rename it when the transfer finishes.
+For a file trigger, **Ping me · Name only** can alert you on the first check, even for an empty file. Filling in that file won’t send a second alert. **Run a task** waits for two stable, nonempty checks, usually about 30 seconds apart, and an available working folder. Gizmo checks again just before sending the task to the model. If the PDF empties while the task is starting, Gizmo waits for two stable checks of the refill. Other ready files can run while it waits. For long transfers, use a temporary filename ending in `.part` and rename it when the transfer finishes.
 
-If the watched source is available but the bot’s working folder is disconnected, **Ping me** still works. **Run a task** checks again after the folder returns. Leave the trigger active and the file in place. If the folder disappears after Gizmo has accepted a match, check the report in Activity before running the task yourself.
+If the watched folder is temporarily disconnected, **Tasks** shows **Waiting for folder** and Gizmo keeps the pending files. It can continue when the same folder returns. A different folder at the old path requires a new trigger.
+
+If the watched source is available but the bot’s working folder is disconnected, **Ping me** still works. **Run a task** checks again after the folder returns. Leave the trigger active and the file in place. If the working folder disconnects while a file task is starting, the files stay pending until it returns. If the task already reached the model, check Activity before running it yourself.
 
 Save output in a separate folder. Gizmo ignores files that its built-in file tools reported creating or copying during that trigger’s run. A script or another program could still create a match and start another run.
 

@@ -8,8 +8,8 @@ import { accessRevision } from "./automatic-access.js";
 import { botComputer, checkBotFolder } from "./bot-computer.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotId, isBotJob } from "./bot-tasks.js";
 import { readTunables } from "./config.js";
-import { eventFolder, folderSnapshot } from "./event-files.js";
-import { isEventTask } from "./event-task.js";
+import { coveredByFileRule, eventFolder, folderSnapshot } from "./event-files.js";
+import { destinationIdentity, observeFile } from "./document-readiness.js";
 import { containsSecret } from "./learning/redact.js";
 import { toolDisabled } from "./machine-policy.js";
 import { resolveAbsPath } from "./paths.js";
@@ -56,32 +56,34 @@ function safeName(name) {
 }
 
 const documentName = name => safeName(name) && /\.(?:csv|tsv|txt|md|docx|xlsx|pptx|pdf)$/i.test(name);
-const fileVersion = (name, file) => digest(name, ...[file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].map(String));
 
 // A name alone can prompt a message, even when a file is too big or
 // cannot be read by the bot. Such files must also finish arriving first.
 export function describeArrival(name, file) {
-  return { document: documentName(name) && file.size <= MAX_SOURCE_BYTES,
-    revision: file.size > 0n ? fileVersion(name, file) : null };
+  return { document: documentName(name) && file.size <= MAX_SOURCE_BYTES, revision: observeFile(name, file)?.input ?? null };
 }
 
-function documentRevision(folder, name, input = false) {
+function documentRevision(folder, name, { output = false } = {}) {
   if (!documentName(name)) return null;
   const file = regular(join(folder, name));
-  if (!file?.isFile() || file.nlink !== 1n || file.size > MAX_SOURCE_BYTES) return null;
-  // A downloader can reserve its final name long before writing any
-  // bytes. Keep looking for this input, but never authorize the empty file.
-  if (input && file.size === 0n) return false;
-  return fileVersion(name, file);
+  if (!file || file.size > MAX_SOURCE_BYTES) return null;
+  const observed = observeFile(name, file);
+  return (output ? observed?.revision : observed?.input) ?? null;
+}
+
+export function waitingForWorkFolder(bot, policy) {
+  return canRunAssignment(bot, policy) && !destinationIdentity(join(bot.workspace, "Work"), { canCreate: true });
 }
 
 // A stray image, sidecar or oversized file must not veto the documents
 // beside it. Keep names on the host and bind only the accepted revisions.
-function automaticDocuments(folder, names) {
+function automaticDocuments(bot, binding, names) {
   const documents = new Map();
+  const jobs = intactJobs();
+  if (!jobs) return documents;
   for (const name of names) {
-    const revision = documentRevision(folder, name, true);
-    if (revision !== null) documents.set(name, revision);
+    const revision = documentRevision(binding.path, name);
+    if (revision && !coveredByFileRule(jobs, bot.id, binding, name)) documents.set(name, revision);
   }
   return documents;
 }
@@ -139,7 +141,8 @@ export function automaticMission(bot, source, documents, policy) {
   if (!["new assignment", "new filenames"].includes(source) || bot.last_status === "running") return null;
   const task = assignment(bot, policy);
   if (!task) return null;
-  const files = source === "new filenames" ? [...automaticDocuments(task.binding.path, documents).values()].filter(Boolean) : [];
+  if (waitingForWorkFolder(bot, policy)) return null;
+  const files = source === "new filenames" ? [...automaticDocuments(bot, task.binding, documents).values()] : [];
   if (source === "new filenames" && (!files.length || files.length > 20)) return null;
   return { key: task.key, files: files.sort() };
 }
@@ -208,26 +211,21 @@ export async function prepareAutomaticWork(job, mission, policy, preferences) {
   if (mission.files.length) {
     const { rows } = await folderSnapshot({ binding, filter: "" }, policy);
     for (const { item: { name } } of rows) {
-      const revision = documentRevision(folder, name, true);
+      const revision = documentRevision(folder, name);
       if (revision && mission.files.includes(revision)) inputs.set(name, revision);
     }
     if (inputs.size !== mission.files.length) changed();
   }
   let workIdentity;
   function checkWorkFolder() {
-    const directory = regular(work);
-    if (!directory && !workIdentity) return;
-    if (!directory?.isDirectory() || directory.isSymbolicLink()) changed();
-    const identity = `${directory.dev}:${directory.ino}`;
-    if (workIdentity && workIdentity !== identity) changed();
-    workIdentity = identity;
+    const identity = destinationIdentity(work, { canCreate: !workIdentity });
+    if (!identity || (workIdentity && workIdentity !== identity)) changed();
+    if (identity !== "new") workIdentity = identity;
   }
   function verify() {
     const { jobs } = check();
     for (const [name, revision] of inputs) {
-      if (documentRevision(folder, name) !== revision || jobs.some(other => isEventTask(other) &&
-          other.ownerBotId === job.id && other.event?.source === "file" && other.event.binding?.key === binding.key &&
-          name.toLowerCase().endsWith(other.event.filter.toLowerCase()))) changed();
+      if (documentRevision(folder, name) !== revision || coveredByFileRule(jobs, job.id, binding, name)) changed();
     }
     checkWorkFolder();
   }
@@ -246,7 +244,7 @@ export async function prepareAutomaticWork(job, mission, policy, preferences) {
       if (name === "file_info" && path === work) return true;
       const leaf = basename(path);
       const source = inputs.has(leaf) && path === join(folder, leaf);
-      if (READERS.includes(name)) return source || (outputs.has(path) && outputs.get(path) === documentRevision(work, leaf));
+      if (READERS.includes(name)) return source || (outputs.has(path) && outputs.get(path) === documentRevision(work, leaf, { output: true }));
       if (!source) return false;
     }
     const path = resolveAbsPath(name === "copy_path" ? args.destination : args.path);
@@ -273,7 +271,7 @@ export async function prepareAutomaticWork(job, mission, policy, preferences) {
     if (!destinations.has(path) || !["copied", "file_created", "document_created", "artifact_created"].includes(result.action)) return;
     try {
       checkWorkFolder();
-      const revision = documentRevision(work, basename(path));
+      const revision = documentRevision(work, basename(path), { output: true });
       if (revision) outputs.set(path, revision);
     } catch { /* Only a confirmed file belongs on the receipt. */ }
   }
@@ -289,7 +287,7 @@ export async function prepareAutomaticWork(job, mission, policy, preferences) {
         checkBotFolder(folder);
         checkWorkFolder();
         for (const [path, version] of outputs) {
-          if (documentRevision(work, basename(path)) === version) saved.push("- `Work" + sep + basename(path) + "`");
+          if (documentRevision(work, basename(path), { output: true }) === version) saved.push("- `Work" + sep + basename(path) + "`");
         }
       } catch { /* Don't claim a file that can no longer be checked. */ }
       return reason + "\n\n" + (saved.length ? AUTOMATIC_FILES + "\n" + saved.join("\n") : "No new files were confirmed.");

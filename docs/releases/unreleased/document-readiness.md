@@ -1,0 +1,1 @@
+File tasks now check again just before starting. If a download changes or its folder disconnects, Gizmo keeps the file pending. File triggers take priority over a specialist’s automatic checks. Choose Ping me for a name-only alert, even on an empty file.

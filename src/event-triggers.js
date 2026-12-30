@@ -9,7 +9,8 @@ import { AppProblem } from "./apps/request.js";
 import { checkEventOptions, eventLabel, isEventTask, mailSource } from "./event-task.js";
 import { BotComputerChanged, eventSnapshot, verifyTarget } from "./event-sources.js";
 import { LinearWatchProblem } from "./apps/linear-watch.js";
-import { MAX_FILES, outputStamp } from "./event-files.js";
+import { MAX_FILES, outputStamp, sameFileInputs } from "./event-files.js";
+import { destinationIdentity } from "./document-readiness.js";
 import { schedulingGuard, schedulingState } from "./config.js";
 import { checkingEvent, INTERRUPTED_STATUS } from "./scheduler-lock.js";
 import { isSuccess } from "./outcomes.js";
@@ -258,6 +259,26 @@ export function eventReady(job, jobs, signals, now) {
   return !task || (task.last_status !== "running" && (task.last_run_at ?? null) !== event.version);
 }
 
+// A detached folder can come back. Keep the cursor and its pending
+// copies intact. A different folder at the same path still fails binding.
+const missingFolder = (event, error) => event.source === "file" && error?.code === "ENOENT";
+const waitForFolder = event => ({ items: [], next: { ...event, failures: 1 } });
+
+function pendingRevisions({ files, next }) {
+  return [...(next.pendingFiles ?? []), ...files.map(row => row.revision)];
+}
+
+// Undo only the claim. Keep observations of other copies from this scan
+// and the previous cooldown. Changed files must settle again.
+function unclaimedFiles(event, batch) {
+  const { files, next } = batch;
+  const names = new Set(files.map(row => row.stamp));
+  const { lastMatch, ...scan } = next;
+  return { ...scan, seen: next.seen.filter(stamp => !names.has(stamp)),
+    pendingFiles: pendingRevisions(batch),
+    ...(event.lastMatch !== undefined && { lastMatch: event.lastMatch }) };
+}
+
 async function detect(job, at, deps, stillScheduled) {
   const { event, ownerBotId = null } = job;
   try {
@@ -268,16 +289,19 @@ async function detect(job, at, deps, stillScheduled) {
     verifyTarget(event, ownerBotId, readJobs(), deps);
     const { rows, version, pendingFiles = [] } = await eventSnapshot(event, ownerBotId, at, { ...deps, guard });
     const previous = new Set(event.seen);
-    const items = rows.filter(row => row.item && !previous.has(row.stamp)).map(row => row.item);
+    const matches = rows.filter(row => row.item && !previous.has(row.stamp));
+    const items = matches.map(row => row.item);
     if (items.length + pendingFiles.length > MAX_BATCH) return { gap: "More than 20 matches arrived together. Review the source before resuming." };
     const stamps = rows.map(row => row.stamp);
     // A message moved away and back can still be in the overlap window.
     const seen = mailSource(event.source) ? [...new Set([...event.seen, ...stamps])].slice(-MAIL_MEMORY) : stamps;
     const { failures, pendingFiles: previousFiles, ...ready } = event;
-    return { items, next: { ...ready, seen, ...(version !== undefined && { version }), checked: at, gap: null,
+    const files = event.source === "file" && event.action === "run" && items.length ? matches : null;
+    return { items, files, next: { ...ready, seen, ...(version !== undefined && { version }), checked: at, gap: null,
       ...(pendingFiles.length && { pendingFiles }),
       ...(items.length && { lastMatch: at }) } };
   } catch (error) {
+    if (missingFolder(event, error)) return waitForFolder(event);
     // Sleep and short network outages shouldn't disarm a standing trigger.
     // Keep the original window. The next scheduled check must cover it all.
     if (mailSource(event.source) && (error instanceof InboxUnavailable || error?.name === "TimeoutError")) {
@@ -329,16 +353,25 @@ export async function checkEventTask(job, deps = {}) {
   const at = clock(deps);
   const stillScheduled = schedulingGuard();
   if (!job.enabled || !stillScheduled() || !sameTrigger(findJob(job.id), job) || tooSoon(job.event, at)) return QUIET;
-  const batch = await detect(job, at, deps, stillScheduled);
-  let committed;
+  let batch = await detect(job, at, deps, stillScheduled);
+  let committed, destination;
   await updateJobsAsync(jobs => jobs.map(entry => {
     if (!sameTrigger(entry, job) || !stillScheduled()) return entry;
     try { verifyTarget(job.event, job.ownerBotId ?? null, jobs, deps); }
-    catch (error) { batch.gap = problemFor(job.event.source, error); }
+    catch (error) {
+      if (missingFolder(job.event, error)) batch = waitForFolder(job.event);
+      else batch.gap = problemFor(job.event.source, error);
+    }
     // The source can be available while the task's working folder is not.
     // Leave the cursor and read-only marker intact so a later check can
     // claim the same matches. A pause would discard them on resume.
-    if (!batch.gap && batch.items.length && job.event.action === "run" && jobWorkspaceMissing(entry, jobs)) return entry;
+    if (!batch.gap && batch.items.length && job.event.action === "run") {
+      const missing = jobWorkspaceMissing(entry, jobs);
+      if (batch.files) {
+        destination = !missing && destinationIdentity(job.workspace);
+        if (!destination) batch = waitForFolder({ ...job.event, pendingFiles: pendingRevisions(batch) });
+      } else if (missing) return entry;
+    }
     // Drop the read-only marker in the same write that claims the batch.
     // A crash after this point can leave an action or notification pending.
     const { event_check, ...claimed } = entry;
@@ -360,10 +393,25 @@ export async function checkEventTask(job, deps = {}) {
     if (!stillScheduled() || !sameTrigger(jobs.find(entry => entry.id === job.id), committed)) throw new Error("Trigger changed. No action was taken.");
     try { verifyTarget(committed.event, committed.ownerBotId ?? null, jobs, deps); }
     catch (error) {
+      if (batch.files && missingFolder(job.event, error)) return false;
       accessGap = problemFor(committed.event.source, error);
       throw new Error(accessGap + " No action was taken.");
     }
-    if (jobWorkspaceMissing(committed, jobs)) throw new Error("The task’s working folder is unavailable. No action was taken.");
+    if (jobWorkspaceMissing(committed, jobs)) {
+      if (batch.files) return false;
+      throw new Error("The task’s working folder is unavailable. No action was taken.");
+    }
+    return !batch.files || (destinationIdentity(job.workspace) === destination && sameFileInputs(job.event.binding, batch.files));
+  }
+  // Only the scheduler, before submit, can return an unstarted batch.
+  // Restore the read-only marker with the pending files. Never undo a
+  // newer claim or a pause.
+  async function deferFiles() {
+    await updateJobsAsync(jobs => jobs.map(entry => {
+      if (!sameTrigger(entry, committed) || entry.last_run_at !== committed.last_run_at || !stillScheduled()) return entry;
+      return { ...entry, event: unclaimedFiles(job.event, batch), ...(checkingEvent(job) && { event_check: job.event_check }) };
+    }));
+    return QUIET;
   }
   const outputs = new Set();
   function observe(tool, result) {
@@ -381,6 +429,6 @@ export async function checkEventTask(job, deps = {}) {
       return { ...entry, event: { ...entry.event, seen } };
     }));
   }
-  return { context: eventContext(job.event, batch.items), report, beforeSubmit, observe, rememberOutputs,
+  return { context: eventContext(job.event, batch.items), report, beforeSubmit, ...(batch.files && { deferFiles }), observe, rememberOutputs,
     notice: outcome => isSuccess(outcome) ? message + " Task complete." : message + " " + outcome + ". Check the report." };
 }

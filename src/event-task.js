@@ -23,6 +23,13 @@ export function eventLabel(event) {
   return EVENT_SOURCES[event?.source] ?? "Event trigger";
 }
 
+// The editor, saved rule and chat approval describe the same two choices.
+export function fileRuleNote(action) {
+  const timing = action === "notify" ? "Name-only alert. Gizmo can notify you on the first check, even for an empty file."
+    : "Gizmo waits for a nonempty file to stay unchanged across two checks and for the working folder to be available.";
+  return timing + " This bot’s automatic checks skip matching files, even while this rule is paused.";
+}
+
 export function eventTiming(event) {
   return timedSource(event.source) ? `Check every ${event.minutes === 60 ? "hour" : event.minutes + " minutes"}`
     : "On change";
