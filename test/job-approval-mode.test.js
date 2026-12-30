@@ -136,16 +136,16 @@ test("a job without a mode keeps working on its own, whatever CONFIRM_TOOLS says
 });
 
 // A chat whose model calls one tool, with the approvals it showed.
-async function chatCalls(prompt, name, args) {
+async function chatCalls(prompt, name, args, answer = true) {
   if (prompt) await askBefore(name);
-  else await askBefore();
+  else if (prompt === false) await askBefore();
   const shown = [];
   const ui = { viewMode: "splash", events: [] };
   for (const method of ["setState", "focusInput", "activity", "follow", "append", "cancelModal", "notice", "close", "showSplash", "beginRun", "endRun", "setMeta"]) ui[method] = () => {};
   ui.message = () => ({});
   ui.enterConversation = () => { ui.viewMode = "conversation"; };
   ui.reset = () => { ui.viewMode = "splash"; };
-  ui.confirmTool = async (tool) => { shown.push(tool); return true; };
+  ui.confirmTool = async (tool) => { shown.push(tool); return answer; };
   let results = [];
   const agent = createAgent(ui, { processHooks: false, loadCustomTools: async () => [],
     executeLlmCall: async (messages) => {
@@ -178,6 +178,23 @@ test("approval rules still protect the creation of unattended tasks", async () =
   assert.equal(schedule.findJob(working.results[0].id).approval_mode, "auto");
 });
 
+for (const mode of ["suggest", "off"]) {
+  test(`Always allow also approves the notebook change it was asked about, with learning ${mode} (#1545)`, async () => {
+    writeFileSync(CONFIG_PATH, `${baseConfig}CONFIRM_TOOLS=0\nLEARNING=${mode}\n`);
+    const target = bots.createBot({ name: `Always ${mode}`, mission: "Check it.", approvalMode: "auto" });
+    const notebook = "- Changed after Always allow.";
+    const asking = await chatCalls(true, "bot_notebook", { id: target.id, notebook }, "always");
+    assert.equal(asking.shown.length, 1);
+    assert.equal(asking.results[0].action, "notebook_saved", JSON.stringify(asking.results[0]));
+    assert.equal(bots.readNotebook(target.id), notebook);
+    // The saved rule skips the prompt. It approves no draft nobody has seen.
+    const later = await chatCalls(null, "bot_notebook", { id: target.id, notebook: "- Changed on its own." });
+    assert.equal(later.shown.length, 0, "the rule was saved");
+    assert.notEqual(later.results[0].action, "notebook_saved");
+    assert.equal(bots.readNotebook(target.id), notebook);
+  });
+}
+
 test("writing a bot's notebook follows approval rules; only the bot's own run saves it without asking (#993)", async () => {
   confirmTools(false);
   const target = bots.createBot({ name: "Notebook target", mission: "Check it.", approvalMode: "auto" });
@@ -188,7 +205,8 @@ test("writing a bot's notebook follows approval rules; only the bot's own run sa
   assert.equal(asking.results[0].action, "notebook_saved", "approved, it saves");
   const working = await chatCalls(false, "bot_notebook", { id: target.id, notebook: "- Changed on its own." });
   assert.equal(working.shown.length, 0, "Works on its own does not ask");
-  assert.equal(bots.readNotebook(target.id), "- Changed on its own.");
+  assert.equal(working.results[0].action, "notebook_suggested", "nobody asked for it, so it waits for review (#1545)");
+  assert.equal(bots.readNotebook(target.id), "- Changed from a chat.");
 
   // The bot's own restricted task: its notebook saves without asking,
   // another bot's is refused at once (nobody is there to wait for).
@@ -204,7 +222,7 @@ test("writing a bot's notebook follows approval rules; only the bot's own run sa
   assert.equal(seen[0].action, "notebook_saved", JSON.stringify(seen[0]));
   assert.equal(bots.readNotebook(own.id), "- Learned on the run.");
   assert.match(seen[1].error, /its own notebook/);
-  assert.equal(bots.readNotebook(target.id), "- Changed on its own.");
+  assert.equal(bots.readNotebook(target.id), "- Changed from a chat.");
   assert.equal(lastRun(own.id).approval.refused, 0, "the own notebook was not a refused step");
 
   // The definition: "never" only for the running bot's own id.
