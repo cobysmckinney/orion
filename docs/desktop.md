@@ -26,7 +26,7 @@ Start by messaging **Gizmo**. You can use this one bot for everything. If you wa
 Use **Find a setting** in **Settings**. Try “notifications”, “schedule”, “backup” or a key such as `MAX_WORKING_CHATS`. Press Enter for the first match, use the arrow keys to pick another or press Escape to clear your search. Search jumps directly to common controls and includes Advanced settings. The search uses a built-in list of names and terms. Saved values stay out of the search.
 
 - **General** changes the theme, avatar motion, text size, notifications, dictation and what happens when you close the window.
-- **Data and transfer** shows storage totals and includes **Move to another computer**. Use **Export…** to save your setup, then **Import…** on the destination computer to review what will change.
+- **Data and transfer** shows storage totals and includes **Move to another computer**. Use **Export…** to save your setup, then **Import…** on the destination computer to review what will change. Both computers run the scheduled tasks that are on, so turn off scheduling on the old one after the move or import with scheduling off.
 - **Rules** controls which actions require your approval and which to block.
 - **AI model** manages providers, the default model, Claude Code and context windows Gizmo cannot detect.
 - **Accounts** lets you [connect apps](connected-apps.md), see what Gizmo can read, choose which accounts scheduled work may use and disconnect them. [GitHub CLI accounts](guide/getting-started.md#connect-github) are shared with your terminal.
