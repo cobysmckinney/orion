@@ -89,21 +89,26 @@ export function curatorPrompt(records) {
   ].join("\n");
 }
 
-// The groups of a first reply: [{ into, from, reason }], every name a known
-// learned skill and in one group only.
+const validSkillName = value => typeof value === "string" && SKILL_FILE_NAME.test(value);
+function validMergeGroup(group) {
+  return validSkillName(group?.into) && Array.isArray(group.from) && group.from.length > 0 &&
+    group.from.every(validSkillName) && (group.reason === undefined || typeof group.reason === "string");
+}
+
+// A malformed group invalidates the comparison before any merge or archive.
+// Keep ignoring well-formed groups with unknown or previously used names.
 export function parseCuratorReply(text, names, onInvalid = () => []) {
   const parsed = extractJson(text);
-  if (!parsed || !Array.isArray(parsed.merges)) return onInvalid();
+  if (!Array.isArray(parsed?.merges) || !parsed.merges.every(validMergeGroup)) return onInvalid();
   const known = new Set(names);
   const used = new Set();
   const groups = [];
   for (const merge of parsed.merges.slice(0, MAX_MERGES)) {
-    if (!merge || typeof merge.into !== "string" || !Array.isArray(merge.from) || !merge.from.length) continue;
     const group = [merge.into, ...merge.from];
-    if (group.some((name) => typeof name !== "string" || !LEARNED_NAME.test(name) || !known.has(name) || used.has(name)) ||
+    if (group.some((name) => !LEARNED_NAME.test(name) || !known.has(name) || used.has(name)) ||
         new Set(group).size !== group.length) continue;
     group.forEach((name) => used.add(name));
-    groups.push({ into: merge.into, from: merge.from, reason: typeof merge.reason === "string" ? redactText(merge.reason).slice(0, 300) : "" });
+    groups.push({ into: merge.into, from: merge.from, reason: redactText(merge.reason ?? "").slice(0, 300) });
   }
   return groups;
 }
@@ -201,7 +206,7 @@ export async function runCurator(options) {
     return await curate(options, results);
   } catch (error) {
     if (!results.merged.length && !results.archived.length && !results.suggested) throw error;
-    results.text = `The skill review stopped early. ${changeSummary(results)}`;
+    results.text = changeSummary(results, "The skill review stopped early.");
     // Live callers can show both the saved changes and the original error.
     // Preserve provider failures and the caller's cancellation unchanged.
     if (options.onPartial) {
@@ -299,26 +304,28 @@ async function curate({ skills, callModel, signal, mode = "auto", readMode = () 
 }
 
 function curatorSummary(results, total, mode) {
-  const parts = [`Reviewed ${total} learned ${total === 1 ? "skill" : "skills"}.`];
+  let intro = `Reviewed ${total} learned ${total === 1 ? "skill" : "skills"}.`;
   if (results.compared) {
-    parts.push(`Compared ${results.compared} of ${total} for duplicates.`);
-    if (mode !== "off") parts.push("The next pass continues with another group.");
+    intro += ` Compared ${results.compared} of ${total} for duplicates.`;
+    if (mode !== "off") intro += " The next pass continues with another group.";
   }
-  parts.push(changeSummary(results));
+  const parts = [changeSummary(results, intro)];
   if (mode === "off") parts.push("Learning is off.");
   else if (!results.merged.length && !results.archived.length && !results.suggested) parts.push(results.unused.length ? `Unused: ${results.unused.join(", ")}.` : "Nothing to change.");
   return parts.join(" ");
 }
 
-function changeSummary(results) {
-  const parts = [results.requests
+function changeSummary(results, intro) {
+  const parts = [intro, results.requests
     ? `Used 1 review for ${results.requests} model ${results.requests === 1 ? "request" : "requests"} (up to ${1 + MAX_MERGES} per review).`
     : "No model requests needed."];
+  // The desktop shows only the first 300 characters. Keep pending decisions
+  // visible even when the lists of completed changes are long.
+  if (results.suggested) parts.unshift(`${results.suggested} ${results.suggested === 1 ? "change" : "changes"} queued for review on the Skills page.`);
   if (results.deferred) parts.push(`Skipped ${results.deferred} suggestions already pending or beyond the queue limit.`);
   if (results.merged.length) parts.push(`Merged: ${results.merged.join("; ")}.`);
   if (results.warnings) parts.push(...results.warnings);
   if (results.archived.length) parts.push(`Archived (unused ${UNUSED_DAYS} days): ${results.archived.join(", ")}.`);
-  if (results.suggested) parts.push(`${results.suggested} ${results.suggested === 1 ? "change" : "changes"} queued for review on the Skills page.`);
   if (results.rejected) parts.push(`${results.rejected} proposed ${results.rejected === 1 ? "merge was" : "merges were"} rejected by the safety checks.`);
   return parts.join(" ");
 }
