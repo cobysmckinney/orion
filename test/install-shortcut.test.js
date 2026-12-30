@@ -37,12 +37,14 @@ function run(args, dirs, extra = {}) {
 }
 
 function readWindowsShortcut(path) {
+  // A redirected Windows PowerShell console may use a legacy code page.
   const result = spawnPowerShellSync(powerShellHost(), ['-NoProfile', '-NonInteractive', '-Command',
     '$l=(New-Object -ComObject WScript.Shell).CreateShortcut($env:EDITH_LNK); ' +
-    '[Console]::Out.Write((@{target=$l.TargetPath;args=$l.Arguments;cwd=$l.WorkingDirectory;style=$l.WindowStyle;icon=$l.IconLocation} | ConvertTo-Json -Compress))'],
+    '$json = @{target=$l.TargetPath;args=$l.Arguments;cwd=$l.WorkingDirectory;style=$l.WindowStyle;icon=$l.IconLocation} | ConvertTo-Json -Compress; ' +
+    '[Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)))'],
   { encoding: 'utf8', env: { ...testEnvironment, EDITH_LNK: path } });
   assert.equal(result.status, 0, result.stderr);
-  return JSON.parse(result.stdout);
+  return JSON.parse(Buffer.from(result.stdout, 'base64').toString('utf8'));
 }
 
 test('installer creates a Node.js shortcut for the desktop app and removes it again', { skip: !supported }, (t) => {
@@ -296,6 +298,34 @@ test(`setup only retires shortcuts for this installation and preserves unrelated
   assert.equal(readFileSync(foreign, 'utf8'), 'another program');
 });
 
+test(`setup keeps the working shortcut when its command fallback cannot represent the install path (${host.image})`, windowsOnly, (t) => {
+  const root = fakeInstalledCopy(t, 'José installed ');
+  const folder = join(root, 'desktop'), bin = join(root, 'bin');
+  const link = join(folder, 'Gizmo.lnk'), previous = join(folder, 'Orion.lnk');
+  const setup = () => spawnPowerShellSync(host, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', join(root, 'scripts', 'install-orion.ps1'), '-Runtime', process.execPath, '-PerUser', '-SkipRuntimeCheck', '-ShortcutDirectories', folder],
+  { encoding: 'utf8', cwd: root, env: { ...testEnvironment, GIZMO_SETUP_NESTED: '1', GIZMO_BIN_DIR: bin } });
+
+  // A normal shortcut can carry the full Unicode path. A terminal command cannot.
+  const created = setup();
+  assert.equal(created.status, 0, created.stdout + created.stderr);
+  assert.equal(readWindowsShortcut(link).args, `"${join(root, 'src', 'main.js')}" desktop`);
+  assert.match(created.stdout, /gizmo command {2}not created: a \.cmd file cannot hold/);
+  assert.equal(existsSync(join(bin, 'gizmo.cmd')), false);
+  renameSync(link, previous);
+  const original = readFileSync(previous);
+  writeFileSync(link, 'another shortcut');
+
+  const failed = setup();
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stdout, /Could not create a Gizmo shortcut/);
+  assert.match(failed.stdout, /A \.cmd file cannot hold/);
+  assert.doesNotMatch(failed.stdout, /\+ Shortcut/);
+  assert.equal(existsSync(join(folder, 'Gizmo.cmd')), false);
+  assert.deepEqual(readFileSync(previous), original);
+  assert.equal(readFileSync(link, 'utf8'), 'another shortcut');
+});
+
 test(`the Windows installer says why the desktop runtime did not start, and still creates the shortcuts (${host.image})`, windowsOnly, (t) => {
   const root = temporaryFolder('edith ps1 runtime ', t);
   const temp = temporaryFolder('orion setup logs ', t);
@@ -422,8 +452,8 @@ test(`an all-users install refuses a folder that other users can change (${host.
 
 // A stand-in installed copy (release.json, no .git) holding the real scripts,
 // their forwarders, and a src/main.js that records how it was started.
-function fakeInstalledCopy(t) {
-  const root = temporaryFolder('edith installed ', t);
+function fakeInstalledCopy(t, prefix = 'edith installed ') {
+  const root = temporaryFolder(prefix, t);
   mkdirSync(join(root, 'scripts')); mkdirSync(join(root, 'src'));
   for (const name of [...INSTALLERS, ...FORWARDERS]) copyFileSync(join(scriptsFolder, name), join(root, 'scripts', name));
   writeFileSync(join(root, 'release.json'), '{}\n');
