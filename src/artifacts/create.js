@@ -104,27 +104,32 @@ function existingFile(path, type) {
   return replaceableFile(path, { protectionOf, isKind: (writePath) => artifactKindOf(writePath) === type, extension: ARTIFACT_KINDS[type].extension, refuse });
 }
 
+// Select the name separately from checking permission to write it. Task
+// evidence needs the intended file even when replacing it is refused.
+export function artifactDestination(request) {
+  const extension = ARTIFACT_KINDS[request.type].extension;
+  const path = request.path?.trim() ? resolveAbsPath(request.path.trim()) : null;
+  if (!path || statOrNull(path)?.isDirectory()) {
+    const folder = path ?? (hasChosenDirectory() ? workspaceDirectory() : ARTIFACTS_DIR);
+    const named = { folder, name: fileNameFor(cleanTitle(request.title), extension) };
+    return { path: uniqueIn(folder, named.name), named };
+  }
+  return { path: extname(path) ? path : path + extension };
+}
+
 // { path, replaces, writePath, previous } for a request, or throws
 // ArtifactRefusal. A chat that works in a chosen folder gets its files
 // there; otherwise they go to ~/.edith/artifacts. A given path is used as
 // it is; its folder must exist.
 export function resolveTarget(request) {
-  const extension = ARTIFACT_KINDS[request.type].extension;
+  const { path, named } = artifactDestination(request);
   if (!request.path) {
-    const folder = hasChosenDirectory() ? workspaceDirectory() : ARTIFACTS_DIR;
-    const named = { folder, name: fileNameFor(request.title, extension) };
-    const path = uniqueIn(named.folder, named.name);
     const protection = protectionOf(path);
     if (protection) refuse(`${protection} Pass a path outside Gizmo's own folders.`);
     return { path, replaces: false, writePath: path, previous: null, named };
   }
-  let path = resolveAbsPath(request.path);
-  let named = null;
-  if (statOrNull(path)?.isDirectory()) {
-    named = { folder: path, name: fileNameFor(request.title, extension) };
-    path = uniqueIn(named.folder, named.name);
-  } else if (!extname(path)) path += extension;
-  else if (artifactKindOf(path) !== request.type) refuse(`A ${request.type} artifact is saved as ${extension}; the path ends in ${extname(path)}.`);
+  const extension = ARTIFACT_KINDS[request.type].extension;
+  if (artifactKindOf(path) !== request.type) refuse(`A ${request.type} artifact is saved as ${extension}; the path ends in ${extname(path)}.`);
   const protection = protectionOf(path);
   if (protection) refuse(protection);
   if (!linkStatOrNull(path)) {
