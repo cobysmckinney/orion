@@ -1109,7 +1109,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
       throw new Error("The run reached its time limit before the task could start. Nothing was run.");
     }
     // No await between a successful revision check and submission.
-    if (event?.beforeSubmit() === false) return await event.deferFiles();
+    if (event?.beforeSubmit() === false) return await event.returnBatch();
     work?.verify();
     submitted = true;
     stoppedAtLimit = await submitWithinLimit(agent, prompt, remaining, stopWaitMs);

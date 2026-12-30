@@ -1,1 +1,1 @@
-A file that stays empty no longer makes a file trigger check the folder every 30 seconds. When you resume, you can now include a file that is still being copied.
+A file that stays empty no longer makes a file trigger check the folder every 30 seconds. When you resume, you can now include a file that is still being copied. A file overwritten in place counts as the same file. One that got smaller or was replaced needs another review.

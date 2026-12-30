@@ -114,13 +114,15 @@ function waitingItems(job, rows) {
 const describeFile = (_, { dev, ino, birthtimeNs, size, mtimeNs, ctimeNs }) =>
   ({ file: [dev, ino, birthtimeNs].join(":"), size, times: [mtimeNs, ctimeNs] });
 
-// A file that only grew is the reviewed one, still being copied. It has to
-// stay unchanged for two checks after the resume like any other arrival.
+// A reviewed file can still be copying. Windows sets the full size first and
+// then changes only the times, so any change to the same file is accepted
+// unless it got smaller. A file overwritten in place counts as the same one.
+// It still has to stay unchanged for two checks after the resume.
 function sameWaiting(reviewed, current) {
   return reviewed.length === current.length && reviewed.every((row, index) => {
     const now = current[index];
     return isDeepStrictEqual(row, now) || Boolean(row.details && row.stamp === now.stamp &&
-      row.details.file === now.details?.file && now.details.size > row.details.size);
+      row.details.file === now.details?.file && now.details.size >= row.details.size);
   });
 }
 
@@ -454,11 +456,12 @@ export async function checkEventTask(job, deps = {}) {
   // A pause, a deletion or a new sign-in during agent startup still
   // prevents the first model request and every tool action it could cause.
   let accessGap;
+  const returnable = Boolean(batch.files) || job.event.source === "linear";
   function beforeSubmit() {
     const jobs = readJobs();
     const unchanged = sameTrigger(jobs.find(entry => entry.id === job.id), committed);
-    // Resuming all scheduling asks what to do with the files.
-    if (unchanged && batch.files && pausedSince()) return false;
+    // Resuming all scheduling asks what to do with the files or the issue.
+    if (unchanged && returnable && pausedSince()) return false;
     if (!unchanged || !stillScheduled()) throw new Error("Trigger changed. No action was taken.");
     try { verifyTarget(committed.event, committed.ownerBotId ?? null, jobs, deps); }
     catch (error) {
@@ -472,13 +475,14 @@ export async function checkEventTask(job, deps = {}) {
     }
     return !batch.files || (workspaceIdentity(job.workspace) === destination && sameFileInputs(job.event.binding, batch.files));
   }
-  // Only the scheduler, before submit, can return an unstarted batch.
+  // Only the scheduler, before submit, can return an unstarted batch. A
+  // Linear match goes back by restoring the status saved before the check.
   // Restore the read-only marker with the pending files. Never undo a
   // newer claim, an edit or pause of the rule, or a resume.
-  async function deferFiles() {
+  async function returnBatch() {
     await updateJobsAsync(jobs => jobs.map(entry => {
       if (!sameTrigger(entry, committed) || entry.last_run_at !== committed.last_run_at || !(stillScheduled() || pausedSince())) return entry;
-      return { ...entry, event: unclaimedFiles(job.event, batch), ...(checkingEvent(job) && { event_check: job.event_check }) };
+      return { ...entry, event: batch.files ? unclaimedFiles(job.event, batch) : keptCursor(job.event), ...(checkingEvent(job) && { event_check: job.event_check }) };
     }));
     return QUIET;
   }
@@ -498,6 +502,6 @@ export async function checkEventTask(job, deps = {}) {
       return { ...entry, event: { ...entry.event, seen } };
     }));
   }
-  return { context: eventContext(job.event, batch.items), report, beforeSubmit, ...(batch.files && { deferFiles }), observe, rememberOutputs,
+  return { context: eventContext(job.event, batch.items), report, beforeSubmit, returnBatch, ...(batch.files && { deferFiles: returnBatch }), observe, rememberOutputs,
     notice: outcome => isSuccess(outcome) ? message + " Task complete." : message + " " + outcome + ". Check the report." };
 }

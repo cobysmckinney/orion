@@ -2,7 +2,8 @@
 // temporary folders, the normal run process and a scripted agent backend.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { agentFixture, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
@@ -21,6 +22,7 @@ const { startScheduler, runJobHere } = await import("../src/scheduler.js");
 const { writeRunRecord, listRuns, lastRun, runStem } = await import("../src/run-records.js");
 const { addApprovalRule } = await import("../src/approvals.js");
 const { createAgent } = await import("../src/agent.js");
+const { windowsSystemTool } = await import("../src/windows-system.js");
 const { recordingProvider, callsWith, final } = await import("./helpers/model-replies.js");
 const { reviewList } = await import("../src/desktop/run-review.js");
 const { scheduleView, jobActionFromDesktop } = await import("../src/desktop/data.js");
@@ -608,6 +610,38 @@ test("revoking Linear during agent startup prevents submission and leaves a visi
   assert.match(findJob(job.id).event.gap, /scheduled reads/);
   assert.equal(findJob(job.id).enabled, false);
 });
+
+for (const choice of ["include", "now"]) {
+  test(`pausing all scheduling while a Linear task starts offers the match again on resume · ${choice} (#1552)`, async () => {
+    const box = linearFixture();
+    box.issue.state = box.states[0];
+    const job = await linearWatch(box, null, { action: "run", prompt: "Prepare an update." });
+    box.issue.state = box.states[1];
+    const provider = recordingProvider(final("Update ready."));
+    const tick = async createAgentFor => {
+      nudge(job);
+      const scheduler = startScheduler({ intervalMs: 3600000, notify: never, networkReady: () => true,
+        runJob: current => runJobHere(current.id, { eventSources: box, createAgent: createAgentFor }) });
+      try { await scheduler.tick(); } finally { await stop(scheduler); }
+    };
+    await tick(() => ({ setDirectory() {}, start: pauseAll, quit: async () => {}, submit: never }));
+    const returned = findJob(job.id);
+    assert.deepEqual(returned.event, job.event);
+    assert.equal(returned.enabled, true);
+    assert.equal(returned.runs, 0);
+    assert.deepEqual(listRuns(job.id), []);
+    const offers = [];
+    box.restart();
+    await saveConfigAsync({ SCHEDULER_ENABLED: "1" }, { eventSources: box, reviewMissed: offer => { offers.push(offer.items); return choice; } });
+    assert.deepEqual(offers, [["ENG-42 · Done"]]);
+    const real = (ui, options) => createAgent(ui, { ...options, processHooks: false, executeLlmCall: provider.api, loadCustomTools: async () => [] });
+    await tick(real);
+    await tick(real);
+    const runs = Number(choice === "include");
+    assert.equal(provider.sent.length, runs);
+    assert.equal(listRuns(job.id).length, runs);
+  });
+}
 
 test("a restart after claiming a Linear action records one interruption for review and never replays", async () => {
   const box = linearFixture();
@@ -1534,42 +1568,48 @@ test("another arrival is still checked quickly beside an empty file that is wait
   assert.equal(ready(false), true);
 });
 
-for (const scope of ["trigger", "scheduler"]) for (const change of ["grows", "replaced", "recreated", "shrinks", "rewritten"]) {
-  test(`including a file · ${change} during the review · ${scope} (#1568)`, async () => {
-    const job = await fileAction();
-    const path = join(folder, "scan.pdf");
-    if (scope === "trigger") setJobEnabled(job.id, false);
-    else await pauseAll();
-    writeFileSync(path, "first part");
-    const paused = findJob(job.id);
-    const reviewMissed = async ({ items }) => {
-      assert.deepEqual(items, ["scan.pdf"]);
-      // File times can be some milliseconds coarse.
-      await new Promise(resolve => setTimeout(resolve, 20));
-      if (change === "grows") writeFileSync(path, ", second part", { flag: "a" });
-      if (change === "shrinks") writeFileSync(path, "first");
-      if (change === "rewritten") writeFileSync(path, "other text");
-      if (change === "replaced") {
-        writeFileSync(path + ".part", "a different and longer document");
-        renameSync(path + ".part", path);
-      }
-      if (change === "recreated") {
-        // The file system can give the new file the old one's number.
-        unlinkSync(path);
-        writeFileSync(path, "a different and longer document");
-      }
-      return "include";
-    };
-    const resume = () => scope === "trigger" ? resumeEventTask(findJob(job.id), { reviewMissed }) : resumeAll(reviewMissed);
-    if (change !== "grows") {
-      await assert.rejects(resume(), /changed/);
-      assert.deepEqual(findJob(job.id), paused);
-      return;
-    }
+// What can happen to a reviewed file before the choice is confirmed. A copy
+// can set the full size first (Windows does), so only the times change then.
+const samePath = join(folder, "scan.pdf");
+const longer = "a different and longer document";
+const swap = () => { writeFileSync(samePath + ".part", longer); renameSync(samePath + ".part", samePath); };
+const sameFile = {
+  "grows": () => writeFileSync(samePath, ", second part", { flag: "a" }),
+  "gets new times only": () => utimesSync(samePath, 1_600_000_000, 1_600_000_000),
+  "is overwritten in place with as much": () => writeFileSync(samePath, "other text"),
+  "is overwritten in place with more": () => writeFileSync(samePath, longer),
+};
+const otherFile = {
+  "shrinks": () => truncateSync(samePath, 5),
+  "is overwritten in place with less": () => writeFileSync(samePath, "short"),
+  "is replaced": swap,
+  // The file system can give the new file the old one's number.
+  "is deleted and created again": () => { unlinkSync(samePath); writeFileSync(samePath, longer); },
+  "is removed": () => unlinkSync(samePath),
+};
+async function includeAfter(scope, change) {
+  const job = await fileAction();
+  if (scope === "trigger") setJobEnabled(job.id, false);
+  else await pauseAll();
+  writeFileSync(samePath, "first part");
+  const paused = findJob(job.id);
+  const reviewMissed = async ({ items }) => {
+    assert.deepEqual(items, ["scan.pdf"]);
+    // File times can be some milliseconds coarse.
+    await new Promise(resolve => setTimeout(resolve, 20));
+    change();
+    return "include";
+  };
+  return { job, paused, resume: () => scope === "trigger" ? resumeEventTask(findJob(job.id), { reviewMissed }) : resumeAll(reviewMissed) };
+}
+
+for (const scope of ["trigger", "scheduler"]) {
+  for (const [change, act] of Object.entries(sameFile)) test(`Include accepts a reviewed file that ${change} · ${scope} (#1568)`, async () => {
+    const { job, resume } = await includeAfter(scope, act);
     await resume();
     const poll = () => checkEventTask(findJob(job.id));
     assert.equal((await poll()).quiet, true);
-    writeFileSync(path, ", last part", { flag: "a" });
+    writeFileSync(samePath, ", last part", { flag: "a" });
     assert.equal((await poll()).quiet, true, "the copy was still running");
     const batch = await poll();
     assert.match(batch.context, /scan\.pdf/);
@@ -1577,7 +1617,44 @@ for (const scope of ["trigger", "scheduler"]) for (const change of ["grows", "re
     const done = findJob(job.id);
     assert.equal((await checkEventTask(done, { now: () => done.event.lastMatch + 300000 })).quiet, true);
   });
+  for (const [change, act] of Object.entries(otherFile)) test(`Include refuses a reviewed file that ${change} · ${scope} (#1568)`, async () => {
+    const { job, paused, resume } = await includeAfter(scope, act);
+    await assert.rejects(resume(), /changed/);
+    assert.deepEqual(findJob(job.id), paused);
+  });
 }
+
+test("Include accepts a file Windows is still copying, and the bot starts once (#1568)", { skip: process.platform !== "win32" }, async () => {
+  const source = join(workspace, "copy-source");
+  mkdirSync(source);
+  writeFileSync(join(source, "scan.pdf"), Buffer.alloc(16 * 1024 * 1024, 7));
+  const job = await fileAction();
+  setJobEnabled(job.id, false);
+  // The gap between packets keeps the copy going for some seconds.
+  const copy = spawn(windowsSystemTool("robocopy.exe"), [source, folder, "scan.pdf", "/IPG:10", "/R:0", "/W:0"], { stdio: "ignore", windowsHide: true });
+  const ended = new Promise((resolve, reject) => { copy.once("error", reject); copy.once("exit", resolve); });
+  try {
+    while (copy.exitCode === null && !existsSync(samePath)) await new Promise(resolve => setTimeout(resolve, 10));
+    let running, before;
+    await resumeEventTask(findJob(job.id), { reviewMissed: async ({ items }) => {
+      assert.deepEqual(items, ["scan.pdf"]);
+      running = copy.exitCode === null;
+      before = lstatSync(samePath, { bigint: true });
+      assert.equal(await ended, 1, "robocopy reports one copied file");
+      return "include";
+    } });
+    assert.equal(running, true, "the copy had to be in progress during the review");
+    const after = lstatSync(samePath, { bigint: true });
+    assert.equal(after.ino, before.ino);
+    assert.ok(after.size >= before.size);
+    assert.notDeepEqual([after.mtimeNs, after.ctimeNs], [before.mtimeNs, before.ctimeNs]);
+  } finally { copy.kill(); await ended.catch(() => {}); }
+  const provider = recordingProvider(final("Logged."));
+  await pollTwice(job, provider);
+  await pollTwice(job, provider);
+  assert.equal(provider.sent.length, 1);
+  assert.equal(listRuns(job.id).length, 1);
+});
 
 test("a file task runs in a working folder that is a link, and stops if the link moves during startup", async () => {
   const [target, other] = ["real-desk", "other-desk"].map(name => join(workspace, name));
