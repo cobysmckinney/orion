@@ -3,14 +3,15 @@
 // for a qualifying task, runs ONE background reflection model call whose
 // validated proposal is applied, queued or dropped. Reflections of one agent
 // never overlap, are bounded per day, and are cancelled when the agent quits.
+import { setImmediate as yieldToHost } from "node:timers/promises";
 import { recordDiagnostic } from "../diagnostics.js";
 import { readLearningConfig, takeReflectionSlot, lastCurated, markCurated } from "./state.js";
-import { qualifyTurn, buildDigest, resolvedFailures, workCalls } from "./digest.js";
+import { qualifyTurn, buildDigest, resolvedFailures, workCalls, MAX_REVIEW_MEMORIES } from "./digest.js";
 import { reflectionPrompt, parseReflection } from "./reflect.js";
 import { applyProposal } from "./apply.js";
 import { recordSkillUse } from "./skill-store.js";
 import { runCurator } from "./curator.js";
-import { listMemories } from "../memory.js";
+import { memoryView, prepareMemorySearch } from "../memory.js";
 import { isCompleted, isFailure } from "../outcomes.js";
 
 export const REFLECTION_MAX_TOKENS = 2_000;
@@ -47,8 +48,10 @@ function recordUsage(info) {
 }
 
 function activeMemories() {
-  try { return listMemories().filter((memory) => memory.status === "active" && memory.auto_recall !== "off"); }
-  catch (error) { recordDiagnostic("learning_memories_failed", { error }); return []; }
+  try {
+    const { memories, generation } = memoryView(); // excludes notes with automatic recall off
+    return { memories: memories.filter(memory => memory.status === "active"), generation };
+  } catch (error) { recordDiagnostic("learning_memories_failed", { error }); return { memories: [] }; }
 }
 
 function focusLines(info, reason) {
@@ -73,7 +76,24 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     try {
       const usedSkillContents = (event.skills ?? []).filter((skill) => info.usedSkills?.includes(skill.name));
       const reviewedMemories = new Map();
-      const digest = buildDigest(info, { skills: event.skills ?? [], usedSkillContents, memories: activeMemories(), reviewedMemories });
+      let view = activeMemories();
+      // An edit can cut a cold pass short. Prepare the new list once more,
+      // without waiting indefinitely on a changing or unreadable file.
+      for (let pass = 0; pass < 2 && view.memories.length > MAX_REVIEW_MEMORIES; pass++) {
+        const { memories, generation } = view;
+        await yieldToHost(undefined, { signal: controller.signal });
+        await prepareMemorySearch(info.userText, controller.signal, { candidates: memories });
+        controller.signal.throwIfAborted();
+        if (event.canLearn?.() === false) return { status: "skipped", reasons: ["user_review"] };
+        const mode = readConfig().mode;
+        if (mode === "off") return { status: "skipped", reasons: ["off"] };
+        if (mode === "suggest") initialMode = "suggest";
+        // Edits, Forget and recall preferences can change during a slice.
+        view = activeMemories();
+        if (view.generation === generation) break;
+      }
+      const digest = buildDigest(info, { skills: event.skills ?? [], usedSkillContents, memories: view.memories, reviewedMemories });
+      controller.signal.throwIfAborted();
       const reply = await event.callModel(reflectionPrompt(digest, { focus: focusLines(info, reason) }), controller.signal, { maxTokens: REFLECTION_MAX_TOKENS });
       controller.signal.throwIfAborted();
       if (event.canLearn?.() === false) return { status: "skipped", reasons: ["user_review"] };
@@ -96,8 +116,9 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       }
       return result;
     } catch (error) {
+      if (controller.signal.aborted) return { status: "cancelled" };
       recordDiagnostic("learning_reflection_failed", { kind: reason, error });
-      if (!controller.signal.aborted) event.activity?.("Learning: the background review failed; nothing was changed.");
+      event.activity?.("Learning: the background review failed; nothing was changed.");
       return { status: "failed" };
     } finally {
       if (state.controller === controller) state.controller = null;
@@ -155,8 +176,8 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     const unwatch = event.watchReview?.();
     const run = (async () => {
       try {
-        await reflect(event, info, reason, config.mode);
-        if (!state.closed && event.canLearn?.() !== false) await maybeCurate(event, readConfig());
+        const result = await reflect(event, info, reason, config.mode);
+        if (result.status !== "cancelled" && !state.closed && event.canLearn?.() !== false) await maybeCurate(event, readConfig());
       } finally {
         state.running = null;
         unwatch?.();

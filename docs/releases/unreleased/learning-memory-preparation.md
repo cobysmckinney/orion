@@ -1,0 +1,1 @@
+With more than 120 memories, Gizmo now prepares background learning reviews in small batches so you can keep working or stop the review. It checks for edits and changes to automatic recall before the review starts.
