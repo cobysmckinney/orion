@@ -1343,14 +1343,19 @@ try {
     await returnToLead();
   }
 
+  // Open Reuse this task on the latest reply and pick one of its destinations.
+  async function reuseTask(destination) {
+    await js("[...document.querySelectorAll('.reply-reuse')].at(-1).click()");
+    const choice = `[...document.querySelectorAll('.workflow-editor .workflow-destination button')].find(button => button.textContent === '${destination}')`;
+    await until('!!' + choice);
+    await js(choice + '.click()');
+    await until(choice + ".getAttribute('aria-pressed') === 'true'");
+  }
+
   async function checkGroupWorkflow() {
     const lead = await js("document.querySelector('#bots-list .selected').dataset.botId");
     async function save(name) {
-      await js(`[...document.querySelectorAll('[aria-label="Reply actions"]')].at(-1).click()`);
-      await until("[...document.querySelectorAll('.reply-menu button')].some(b => b.textContent.trim() === 'Save workflow')");
-      await js("[...document.querySelectorAll('.reply-menu button')].find(b => b.textContent.trim() === 'Save workflow').click()");
-      await until("!!document.querySelector('.workflow-form select option[value=procedure]')");
-      await fill('.workflow-form select', 'procedure');
+      await reuseTask('Group workflow');
       await until("!!document.querySelector('.procedure-editor input[name=trigger]')");
       assert.ok(await js("document.querySelector('.independent-checks input').checked"));
       assert.ok(await js("[...document.querySelectorAll('.procedure-editor input, .procedure-editor textarea')].every(input => input.labels.length)"));
@@ -1456,11 +1461,9 @@ try {
     await clickBot('#send');
     await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The orders total $12.') && " + idle);
     assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
-    await js(`[...document.querySelectorAll('[aria-label="Reply actions"]')].at(-1).click()`);
-    await until("[...document.querySelectorAll('.reply-menu button')].some(b => b.textContent.trim() === 'Save workflow')");
-    await js("[...document.querySelectorAll('.reply-menu button')].find(b => b.textContent.trim() === 'Save workflow').click()");
+    await reuseTask('Group duties');
     await until("document.querySelector('.workflow-duties')?.textContent.includes('Check unit prices')");
-    await fill('.workflow-form input', 'Repeat order check');
+    await fill('.workflow-duties input', 'Repeat order check');
     await clickBot('.workflow-form [type=submit]');
     await until("document.querySelector('.workflow-editor [role=status]')?.textContent.includes('Repeat order check')");
     await clickBot('.workflow-editor .editor-actions button');
