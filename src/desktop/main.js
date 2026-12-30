@@ -941,7 +941,7 @@ function installDictationHandlers() {
 // tool's host (the agent's side). Its pages never reach these handlers: only
 // the main window's own page passes `handle`.
 function installBrowserHandlers() {
-  browser = createBrowserManager({ profilePath: BROWSER_PROFILE_DIR, send: sendEvent,
+  browser = createBrowserManager({ profilePath: BROWSER_PROFILE_DIR, send: sendEvent, chats,
     computerForChat: chatId => bots.computerFor(chats.get(chatId).botId),
     onHandoff: ({ chatId, kind }) => attention.browser({ chatId, kind, title: chats.get(chatId).title }),
     // A chat at work keeps its tabs loaded (#810).
@@ -969,6 +969,12 @@ function installBrowserHandlers() {
   handle('browser:dialog', (id, dialogId, accept, text) => user.answerDialog(id, dialogId, accept, text ?? undefined));
   handle('browser:certificate', user.chooseCertificate);
   handle('browser:take-over', user.takeOver);
+  handle('browser:start-teaching', user.startTeaching);
+  handle('browser:confirm-teaching-step', user.confirmTeachingStep);
+  handle('browser:teaching-action', user.teachingAction);
+  handle('browser:preview-teaching', user.previewTeaching);
+  handle('browser:save-teaching', user.saveTeaching);
+  handle('browser:try-teaching', user.tryTeaching);
   handle('browser:hand-back', user.handBack);
   handle('browser:history', (query, limit, chatId) => user.history({ query, limit, chatId }));
   handle('browser:history-clear', user.clearHistory);

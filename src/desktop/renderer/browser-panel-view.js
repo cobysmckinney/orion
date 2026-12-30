@@ -2,6 +2,7 @@
 // bounds, and whether the panel fits beside the bot.
 import { editDistance } from '../../core/edit-distance.js';
 import { filterBookmarks } from '../../browser/bookmark-search.js';
+import { ID_PATTERNS, TEACHING_LIMITS } from '../ipc/contract.js';
 import { plural } from './text-format.js';
 import { BRAND } from './brand.js';
 
@@ -130,20 +131,26 @@ function activityOf(activity) {
   };
 }
 
-// The user took the tab over: { since, waiting } (waiting: an operation of
-// Gizmo's waits for it to be handed back), or null.
+// Only the status is sent with the tab. Review fetches the actual steps.
 function takenOverOf(takenOver) {
   if (!takenOver || !timeOf(takenOver.since)) return null;
-  return { since: takenOver.since, waiting: takenOver.waiting === true };
+  const status = { since: takenOver.since, waiting: takenOver.waiting === true };
+  if (typeof takenOver.id !== 'string' || !ID_PATTERNS.REPLY_ID.test(takenOver.id)) return status;
+  status.id = takenOver.id;
+  const { id, phase, count, name } = takenOver.teaching ?? {};
+  if (typeof id === 'string' && ID_PATTERNS.REPLY_ID.test(id) && ['teaching', 'signin', 'review', 'saved'].includes(phase) &&
+      Number.isSafeInteger(count) && count >= 0 && count <= TEACHING_LIMITS.steps) {
+    status.teaching = { id, phase, count, ...(phase === 'saved' && { name: text(name, TEACHING_LIMITS.name) }) };
+  }
+  return status;
 }
 
 // The longest note a hand-back carries (src/desktop/browser-view.js).
 export const MAX_HAND_BACK_NOTE_CHARS = 500;
 
-// Whether the user can take the tab over now: Gizmo works there, and the
-// tab is not theirs already (taken over, or handed to them by Gizmo).
+// An idle page can be taken over to teach a skill, too.
 export function canTakeOver(tab) {
-  return Boolean(tab) && tab.agent && !tab.takenOver && !tab.handoff?.waiting && !tab.unloaded;
+  return Boolean(tab) && (tab.agent || (canBookmark(tab) && !tab.failed)) && !tab.takenOver && !tab.handoff?.waiting && !tab.unloaded;
 }
 
 // The last operation Gizmo ran in a tab and when: { operation, at }, or null.
@@ -237,7 +244,8 @@ export function statusOf(tab, downloads = []) {
   const site = hostOf(tab.url);
   // Taken over: the line stays the user's, with Hand back; the link under
   // their pointer is shown in it.
-  if (tab.takenOver) return { kind: 'yours', ...tab.takenOver, link: tab.link && !tab.link.agent ? { url: tab.link.url, ...addressParts(tab.link.url) } : null };
+  if (tab.takenOver) return { kind: 'yours', since: tab.takenOver.since, waiting: tab.takenOver.waiting,
+    link: tab.link && !tab.link.agent ? { url: tab.link.url, ...addressParts(tab.link.url) } : null };
   if (tab.link) {
     const parts = addressParts(tab.link.url);
     if (tab.link.agent) return { kind: 'agent-link', url: tab.link.url, ...parts };

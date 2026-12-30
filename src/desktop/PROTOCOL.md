@@ -466,6 +466,12 @@ a different bot's browser.
 | `chooseCertificate(tabId, requestId, index = null)` | boolean | Answers a site's request for a client certificate (a smart card's, or one installed on this computer): `index` is the chosen one's place in the request's `choices`, `null` continues without a certificate. `false` when that request is no longer waiting. Only the user answers; the browser tool cannot. |
 | `handoff(tabId, done)` | boolean | Hands back a tab Gizmo handed to the user (`tab.handoff`): `done` `true` is "Done, continue", `false` is "I can't do this". `false` when no hand-off is waiting there. |
 | `takeOver(tabId)` | boolean | Take over (#848): Gizmo pauses in the tab; its next operations there (and `close_tab`, `show`) wait until `handBack`, the hand-off limit (10 minutes, then they report that nothing was done), the tab closing or Stop. Its other tabs go on. `false` when the tab is already the user's or a hand-off waits there. |
+| `startTeaching(tabId, takeoverId)` | session id | Begin an empty local draft for the bot in view. Requires the selected tab and the exact current takeover. No page or input events are recorded. |
+| `confirmTeachingStep(tabId, sessionId, count, step)` | step count | Append one confirmed step at the expected count. Input steps name a placeholder. A sign-in step pauses teaching until the user resumes. |
+| `teachingAction(tabId, sessionId, action)` | draft or `true` | Resume after sign-in, stop and review the draft, discard it or dismiss the saved result. None hands back the tab or sends a note. |
+| `previewTeaching(tabId, sessionId, draft)` | instructions and preview id | Validate the edited steps and return the exact skill for review. No files are written and no task starts. |
+| `saveTeaching(tabId, sessionId, previewId)` | skill name and version | Create only the latest preview in this bot’s skill library. Main rechecks control, ownership and learning settings under the write lock. No task starts. |
+| `tryTeaching(tabId, sessionId)` | `true` | Start a separate task in the same chat for the saved skill, with normal approvals. The user keeps the tab. |
 | `handBack(tabId, note = '')` | boolean | Ends a take-over. `note` is an optional plain line of at most 500 characters. A waiting operation gets it in `taken_over` (`{ by, handed_back, paused_ms, note? }`). Otherwise `chats.handBackNote` delivers it to this tab’s chat. A running task reads it before its next step (a `follow-up` event, as `updateTask`). An idle chat queues up to five notes (`follow-up` with `next: true`) for the user’s next message. A rejected note leaves the take-over and draft open. Notes never reach diagnostics. Returns `false` when the tab is not taken over. |
 | `clearData(chatId?, ownBrowser?)` | `true` | Clears the selected browser profile's site data, cache, history and timelines, then reloads its tabs. Other profiles are unaffected. |
 | `history(query = '', limit = 50, chatId?)` | `Visit[]` | Pages visited in the active browser profile (#848, `src/browser/visits.js`, `~/.orion/browser-visits.json` for the shared profile or `visits.json` beside a bot's profile), newest first, one entry a page, with every word of `query` (at most 200 characters) in the title or address; `limit` 1 to 200. Built from navigation events in the chats' tabs (not a run's), never from the profile's stored site data; kept 90 days. For the Library and the address bar's suggestions only: the browser tool cannot read it and diagnostics never get it. |
@@ -515,8 +521,10 @@ Tab = { id, title, url, loading, canGoBack, canGoForward,
                     // pointer, while its action runs). A web address without credentials.
         zoom,       // the page's zoom in percent (100: none)
         loadStage,  // how far a load has come: 'start', 'response', 'dom', or null
-        takenOver,  // the user took the tab over (takeOver), or null: { since, waiting }
+        takenOver,  // after takeOver, { id, since, waiting, teaching } or null
                     // (waiting: an operation of Gizmo's waits for handBack)
+                    // teaching is null or { id, phase, count, name? } with no step text.
+                    // phase is 'teaching', 'signin', 'review' or 'saved' (with the skill name).
         handoff }   // Gizmo handed this tab to the user, or null: { reason, waiting, since? }
                     // (since: when Gizmo started waiting, in milliseconds).
                     // reason is model text (at most 200 characters): render it as text.
@@ -1201,6 +1209,12 @@ in main.
 | `browser.chooseCertificate(tabId, requestId, index = null)` | `browser:certificate` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `requestId`: a certificate request id (`/^c[1-9][0-9]{0,8}$/`); `index`: `null` or a safe integer, from 0 to 49 (default `null`) | Invalid certificate choice. |
 | `browser.handoff(tabId, done)` | `browser:handoff` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `done`: a boolean | Invalid hand-off answer. |
 | `browser.takeOver(tabId)` | `browser:take-over` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`) | |
+| `browser.startTeaching(tabId, takeoverId)` | `browser:start-teaching` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `takeoverId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) | Invalid takeover. |
+| `browser.confirmTeachingStep(tabId, sessionId, count, step)` | `browser:confirm-teaching-step` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `sessionId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `count`: a safe integer, from 0 to 23; `step`: `{ kind, text }` for a short step, check, named input or sign-in pause (no text) | Check the step. Use a short description or a lowercase input name such as report_week. |
+| `browser.teachingAction(tabId, sessionId, action)` | `browser:teaching-action` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `sessionId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `action`: `'resume'`, `'review'`, `'discard'` or `'done'` | Invalid teaching action. |
+| `browser.previewTeaching(tabId, sessionId, draft)` | `browser:preview-teaching` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `sessionId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `draft`: `{ name, purpose, steps }` with 1 to 24 teaching steps | Check the name, purpose and steps. Use lowercase input names such as report_week. |
+| `browser.saveTeaching(tabId, sessionId, previewId)` | `browser:save-teaching` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `sessionId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `previewId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) | Invalid teaching preview. |
+| `browser.tryTeaching(tabId, sessionId)` | `browser:try-teaching` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `sessionId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) | Invalid teaching session. |
 | `browser.handBack(tabId, note = '')` | `browser:hand-back` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `note`: text of at most 500 characters (default `''`) | Invalid note. |
 | `browser.clearData(chatId?, ownBrowser?)` | `browser:clear-data` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) (optional); `ownBrowser`: a boolean (optional) | Invalid browser profile. |
 | `browser.history(query = '', limit = 50, chatId?)` | `browser:history` | `query`: text of at most 200 characters (default `''`); `limit`: a safe integer, from 1 to 200 (default `50`); `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) (optional) | Invalid history request. |

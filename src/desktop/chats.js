@@ -869,6 +869,17 @@ export function createChatManager(options) {
     return { done: run(chat, () => chat.agent.submit(message, { draft, attachments, onMessageAccepted, plainText: independent || Boolean(notes), ...(independent && { independent }), ...(board && { board }) })) };
   }
 
+  // A user-initiated trial runs like an independent queued task. It still
+  // goes through normal submission and approvals. Leave the user's notes,
+  // staged files and any unfinished work alone.
+  function startIndependentTask(chatId, text) {
+    const chat = getForInput(chatId);
+    if (hasQueue(chat) || chat.agent.sessionSnapshot().openTask) {
+      throw new Error("Finish this bot’s open or queued tasks before trying the skill.");
+    }
+    submit(chatId, text, [], null, null, true);
+  }
+
   // --- Hand-back notes (#848) ------------------------------------------------
   // A note the user handed back with one of this chat's browser tabs while
   // no operation of Gizmo's waited there for it (src/desktop/browser-view.js
@@ -1811,7 +1822,7 @@ export function createChatManager(options) {
     // pin metadata for every chat waiting to restore, including other bots.
     historyChats: botId => [...chats.values()].filter(chat => !chat.closing && chat.botId === botId),
     outreachReady, prepareOutreach, postFollowUp,
-    pickAttachments, stageAttachments, removeAttachment, submitDraft, taskQueues, freshConversation, reviewAction,
+    pickAttachments, stageAttachments, removeAttachment, submitDraft, taskQueues, freshConversation, reviewAction, startIndependentTask,
     list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
     openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, forgetMissingBots,
     botRunFinished: reports.botRunFinished, deliverBotReports: reports.deliverBotReports, anyWorking, anyTaskRunning, assertNoneWorking, providersInUse, settingsChat, afterSettingsChange, quitAll, debugState,

@@ -149,6 +149,8 @@ export function describeCheck([check, options = {}]) {
     case 'reviewEdit': return 'a single new name (up to 100 characters) and, only for a plain text note, text up to 700 characters';
     case 'appScopes': return 'a list of 1 to 20 distinct app permission IDs';
     case 'plainObject': return 'an object';
+    case 'teachingStep': return code('{ kind, text }') + ' for a short step, check, named input or sign-in pause (no text)';
+    case 'teachingDraft': return code('{ name, purpose, steps }') + ' with 1 to 24 teaching steps';
     case 'bounds': return `${code('{ x, y, width, height }')} (whole numbers from 0 to ${MAX_BOUNDS}) or ${code('null')}`;
     case 'bookmarkFields': return `${code('{ title?, note?, folder? }')}: text of at most ${Object.values(BOOKMARK_FIELDS).join(', ')} characters`;
     case 'signIn': return `${code('{ cloud, tenant?, method?, grantedOnly? }')}: cloud ${either(SIGN_IN_CLOUDS.map(code))}; tenant text of at most 253 characters; method ${either(SIGN_IN_METHODS.map(code))}; grantedOnly a boolean`;

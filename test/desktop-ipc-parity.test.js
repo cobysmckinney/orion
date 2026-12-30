@@ -182,6 +182,23 @@ test("dictation sends a checked recording id for a decode and its cancellation, 
   }
 });
 
+test("teaching accepts only scoped confirmations, plain drafts and the latest preview's id on Save", () => {
+  const check = (name, ...args) => contract.checkArguments(methodForChannel("browser:" + name), args);
+  const id = "01234567-8901-2345-6789-abcdef012345";
+  const step = { kind: "input", text: "report_week" };
+  const draft = { name: "Weekly activity", purpose: "Export the report", steps: [step] };
+  assert.deepEqual(check("confirm-teaching-step", "t1", id, 0, step), ["t1", id, 0, step]);
+  assert.deepEqual(check("preview-teaching", "t1", id, draft), ["t1", id, draft]);
+  for (const [operation, ...args] of [
+    ["start-teaching", "t1", "old"], ["confirm-teaching-step", "t1", id, -1, step],
+    ["confirm-teaching-step", "t1", id, 0, { ...step, value: "example" }],
+    ["confirm-teaching-step", "t1", id, 0, { kind: "signin", text: "example" }],
+    ["teaching-action", "t1", id, "run"], ["preview-teaching", "t1", id, { ...draft, botId: null }],
+    ["preview-teaching", "t1", id, { ...draft, steps: [{ ...step, selector: "button" }] }],
+    ["save-teaching", "t1", id, draft], ["try-teaching", "t1", null],
+  ]) assert.throws(() => check(operation, ...args), undefined, operation);
+});
+
 test("the desktop bridge exposes no script library or recorded change methods", () => {
   for (const channel of ["script", "scripts", "script-import", "script-export", "script-delete", "script-restore", "script-import-choose", "change", "changes", "change-folder"]) {
     assert.throws(() => methodForChannel(channel), /No IPC declaration/, channel);

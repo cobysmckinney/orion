@@ -56,6 +56,7 @@ const BOUNDS_KEYS = ['x', 'y', 'width', 'height'];
 const MAX_BOUNDS = 20000;
 // The fields a bookmark's editor sets, with their longest length.
 const BOOKMARK_FIELDS = Object.freeze({ title: 200, note: 300, folder: 60 });
+const TEACHING_LIMITS = Object.freeze({ name: 64, purpose: 240, steps: 24, text: 140, input: 32 });
 const RENDERER_ERROR_KINDS = ['component', 'script', 'rejection'];
 const SIGN_IN_CLOUDS = ['Global', 'USGov', 'USGovDedicated', 'USGovDoD'];
 const SIGN_IN_METHODS = ['browser', 'device_code'];
@@ -79,8 +80,25 @@ function restartRestoreOf(value) {
 // An error report's frame names: at most 25, each at most 200 characters.
 const validFrames = list => Array.isArray(list) && list.length <= 25 && list.every(frame => typeof frame === 'string' && frame.length <= 200);
 
+// No page, value, selector, coordinates or approval fields. Sign-in has
+// exactly one meaning and no text. Inputs are names, never sample values.
+function teachingStep(step) {
+  if (!isPlainObject(step) || Object.keys(step).length !== 2 || !Object.hasOwn(step, 'kind') ||
+      !Object.hasOwn(step, 'text') || typeof step.text !== 'string') return false;
+  if (step.kind === 'signin') return step.text === '';
+  if (step.kind === 'input') return step.text.length <= TEACHING_LIMITS.input && /^[a-z][a-z0-9_]*$/.test(step.text);
+  return ['step', 'check'].includes(step.kind) && step.text.length <= TEACHING_LIMITS.text && !!step.text.trim();
+}
+
 // check name -> (value, options) => boolean
 const CHECKS = Object.freeze({
+  teachingStep,
+  teachingDraft: value => isPlainObject(value) && Object.keys(value).length === 3 &&
+    ['name', 'purpose'].every(key => Object.hasOwn(value, key) && typeof value[key] === 'string' &&
+      value[key].length <= TEACHING_LIMITS[key] && !!value[key].trim()) &&
+    Object.hasOwn(value, 'steps') && Array.isArray(value.steps) && value.steps.length > 0 &&
+    value.steps.length <= TEACHING_LIMITS.steps && Object.keys(value.steps).length === value.steps.length &&
+    Array.from(value.steps).every(teachingStep),
   reviewEdit: value => isPlainObject(value) && typeof value.name === 'string' && value.name.trim().length > 0 &&
     value.name.length <= 100 && !/[\\/:\0]/.test(value.name) && Object.keys(value).every(key => key === 'name' || key === 'text') &&
     (!Object.hasOwn(value, 'text') || typeof value.text === 'string' && value.text.length <= 700 && !!value.text.trim()),
@@ -330,6 +348,12 @@ const METHODS = [
   {"path":"browser.chooseCertificate","channel":"browser:certificate","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"requestId","check":["string",{"pattern":"CERTIFICATE_REQUEST_ID"}]},{"name":"index","check":["nullOr",["integer",{"min":0,"max":49}]],"default":null}],"invalid":"Invalid certificate choice."},
   {"path":"browser.handoff","channel":"browser:handoff","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"done","check":["boolean"]}],"invalid":"Invalid hand-off answer."},
   {"path":"browser.takeOver","channel":"browser:take-over","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true}]},
+  {"path":"browser.startTeaching","channel":"browser:start-teaching","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"takeoverId","check":["string",{"pattern":"REPLY_ID"}]}],"invalid":"Invalid takeover."},
+  {"path":"browser.confirmTeachingStep","channel":"browser:confirm-teaching-step","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"sessionId","check":["string",{"pattern":"REPLY_ID"}]},{"name":"count","check":["integer",{"min":0,"max":23}]},{"name":"step","check":["teachingStep"]}],"invalid":"Check the step. Use a short description or a lowercase input name such as report_week."},
+  {"path":"browser.teachingAction","channel":"browser:teaching-action","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"sessionId","check":["string",{"pattern":"REPLY_ID"}]},{"name":"action","check":["oneOf",["resume","review","discard","done"]]}],"invalid":"Invalid teaching action."},
+  {"path":"browser.previewTeaching","channel":"browser:preview-teaching","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"sessionId","check":["string",{"pattern":"REPLY_ID"}]},{"name":"draft","check":["teachingDraft"]}],"invalid":"Check the name, purpose and steps. Use lowercase input names such as report_week."},
+  {"path":"browser.saveTeaching","channel":"browser:save-teaching","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"sessionId","check":["string",{"pattern":"REPLY_ID"}]},{"name":"previewId","check":["string",{"pattern":"REPLY_ID"}]}],"invalid":"Invalid teaching preview."},
+  {"path":"browser.tryTeaching","channel":"browser:try-teaching","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"sessionId","check":["string",{"pattern":"REPLY_ID"}]}],"invalid":"Invalid teaching session."},
   {"path":"browser.handBack","channel":"browser:hand-back","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"note","check":["string",{"max":500}],"default":""}],"invalid":"Invalid note."},
   {"path":"browser.clearData","channel":"browser:clear-data","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true,"optional":true},{"name":"ownBrowser","check":["boolean"],"optional":true}],"invalid":"Invalid browser profile."},
   {"path":"browser.history","channel":"browser:history","params":[{"name":"query","check":["string",{"max":200}],"default":""},{"name":"limit","check":["integer",{"min":1,"max":200}],"default":50},{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true,"optional":true}],"invalid":"Invalid history request."},

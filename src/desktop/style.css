@@ -419,6 +419,18 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .workflow-preview h3, .workflow-preview h4 { margin-block: 1.1em .35em; }
 .workflow-preview :is(h3, h4) + pre { margin-top: 0; }
 .workflow-preview pre { white-space: pre-wrap; font: var(--t-ui)/1.55 var(--sans); overflow-wrap: anywhere; }
+.teaching-review h3 { margin: 18px 0 5px; font-size: var(--t-body); }
+.teaching-review p { margin: 0 0 6px; }
+.teaching-review .wrap-row, .browser-teaching .wrap-row { gap: 6px; }
+.teaching-review .editor-actions > :first-child { margin-right: auto; }
+.teaching-steps { list-style: none; margin: 8px 0; padding: 0; }
+.teaching-steps li { border-top: 1px solid var(--line); padding: 8px 0; }
+.teaching-number { width: 2ch; font-variant-numeric: tabular-nums; color: var(--muted); }
+.teaching-fields select { width: 132px; }
+.teaching-fields input, .teaching-pause { flex: 1 1 160px; min-width: 0; }
+.teaching-pause { color: var(--muted); font-size: var(--t-ui); }
+.teaching-fields .hstack { margin-left: auto; }
+.teaching-up svg { transform: rotate(180deg); }
 .message-actions:has(dialog[open]) { opacity: 1; }
 .reply-tabs, .reply-item { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; }
 .reply-tabs .small-button { color: var(--muted); padding: 0 4px; }
@@ -1839,6 +1851,18 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 /* The user took the tab over: the line turns grey, with Hand back. */
 .browser-status.yours { background: var(--raised); color: var(--ink); }
 .browser-status.yours > svg { flex: none; }
+.browser-status.yours .browser-status-host { flex-shrink: 1; }
+.browser-status #browser-start-teaching + button { margin-left: 0; }
+/* Teaching stays beside the selected page. The native page shrinks to
+   make room, so it cannot cover the controls or the persistent status. */
+.browser-teaching { flex: none; padding: 7px 12px 9px; border-top: 2px solid var(--accent); background: var(--panel); font-size: var(--t-ui); }
+.browser-teaching strong { margin-right: auto; overflow-wrap: anywhere; }
+.browser-teaching p { margin: 5px 0 0; }
+.browser-teaching > .wrap-row + .wrap-row { margin-top: 6px; }
+.browser-teaching .teaching-fields { margin: 6px 0 0; padding: 0; border: 0; min-width: 0; }
+.browser-teaching .teaching-fields :is(input, select) { font-size: var(--t-ui); min-height: 32px; padding-block: 4px; }
+.browser-teaching .teaching-fields > button { margin-left: auto; }
+.browser-hand-back > .caption { flex-basis: 100%; }
 /* Hand back with a note: a strip in the line's place, never over the page. */
 .browser-hand-back { flex: none; gap: 8px 10px; padding: 8px 10px 8px 12px; border-top: 1px solid var(--line); background: var(--raised); font-size: var(--t-ui); }
 .browser-hand-back-label { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; font-weight: 600; color: var(--ink); }

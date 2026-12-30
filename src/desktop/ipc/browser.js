@@ -2,6 +2,7 @@
 // addresses and bounds are checked here and again in main; a page in the
 // browser has no bridge at all.
 import { arg, chat, methodsFor, tab, v } from './declare.js';
+import { TEACHING_LIMITS } from './contract.js';
 
 // The panel names the bot it was drawn for when an action has no tab id.
 // An older caller can still address the current view without that check.
@@ -9,6 +10,8 @@ const inView = chat({ optional: true });
 const clearProfile = [inView, arg('ownBrowser', v.boolean(), { optional: true })];
 
 const browser = methodsFor('browser');
+const teachingId = name => arg(name, v.string({ pattern: 'REPLY_ID' }));
+const teaching = [tab(), teachingId('sessionId')];
 
 export default [
   // { tabs: [{ id, title, url, loading, canGoBack, canGoForward, agent, crashed, bookmark, dialog,
@@ -124,6 +127,37 @@ export default [
     params: [tab()],
     returns: 'boolean',
     notes: 'Take over (#848): Gizmo pauses in the tab; its next operations there (and `close_tab`, `show`) wait until `handBack`, the hand-off limit (10 minutes, then they report that nothing was done), the tab closing or Stop. Its other tabs go on. `false` when the tab is already the user\'s or a hand-off waits there.',
+  }),
+  browser('startTeaching', 'browser:start-teaching', {
+    params: [tab(), teachingId('takeoverId')], invalid: 'Invalid takeover.',
+    returns: 'session id',
+    notes: 'Begin an empty local draft for the bot in view. Requires the selected tab and the exact current takeover. No page or input events are recorded.',
+  }),
+  browser('confirmTeachingStep', 'browser:confirm-teaching-step', {
+    params: [...teaching, arg('count', v.integer({ min: 0, max: TEACHING_LIMITS.steps - 1 })), arg('step', v.teachingStep())],
+    invalid: 'Check the step. Use a short description or a lowercase input name such as report_week.',
+    returns: 'step count',
+    notes: 'Append one confirmed step at the expected count. Input steps name a placeholder. A sign-in step pauses teaching until the user resumes.',
+  }),
+  browser('teachingAction', 'browser:teaching-action', {
+    params: [...teaching, arg('action', v.oneOf('resume', 'review', 'discard', 'done'))], invalid: 'Invalid teaching action.',
+    returns: 'draft or `true`',
+    notes: 'Resume after sign-in, stop and review the draft, discard it or dismiss the saved result. None hands back the tab or sends a note.',
+  }),
+  browser('previewTeaching', 'browser:preview-teaching', {
+    params: [...teaching, arg('draft', v.teachingDraft())], invalid: 'Check the name, purpose and steps. Use lowercase input names such as report_week.',
+    returns: 'instructions and preview id',
+    notes: 'Validate the edited steps and return the exact skill for review. No files are written and no task starts.',
+  }),
+  browser('saveTeaching', 'browser:save-teaching', {
+    params: [...teaching, teachingId('previewId')], invalid: 'Invalid teaching preview.',
+    returns: 'skill name and version',
+    notes: 'Create only the latest preview in this bot’s skill library. Main rechecks control, ownership and learning settings under the write lock. No task starts.',
+  }),
+  browser('tryTeaching', 'browser:try-teaching', {
+    params: teaching, invalid: 'Invalid teaching session.',
+    returns: '`true`',
+    notes: 'Start a separate task in the same chat for the saved skill, with normal approvals. The user keeps the tab.',
   }),
   // The user hands it back, with an optional note for Gizmo (at most 500 characters).
   browser('handBack', 'browser:hand-back', {

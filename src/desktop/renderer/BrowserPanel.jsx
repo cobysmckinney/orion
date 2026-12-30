@@ -12,6 +12,7 @@ import { mayTakeFocus, usePromptFocus } from './focus-policy.js';
 import { IS_MAC } from './app-shortcuts.js';
 import { browserShortcut } from '../shortcuts.js';
 import { PanelHead } from './PanelHead.jsx';
+import { BrowserTeaching } from './BrowserTeaching.jsx';
 import { BotAvatar } from './BotAvatar.jsx';
 import { plural } from './text-format.js';
 
@@ -582,7 +583,7 @@ function Library({ section, onSection, view, bookmarks, onEdit, onClose, onError
 // over the page itself.
 // While Gizmo works in the tab it has Take over; while the user has the
 // tab, Hand back (onHandBack opens the strip for a note).
-function StatusLine({ tab, downloads, onHandBack, onAsk, onError }) {
+function StatusLine({ tab, downloads, onHandBack, onAsk, offerTeaching, onError }) {
   const { botName } = useContext(BrowserBot);
   const finished = useFinishedDownload(downloads);
   const status = statusOf(tab, downloads) ?? (finished ? { kind: 'download', download: finished } : null);
@@ -593,6 +594,9 @@ function StatusLine({ tab, downloads, onHandBack, onAsk, onError }) {
       <Icon name="pause" size={13} />
       {status.link ? <><span className="browser-status-lead">{status.link.host !== hostOf(tab.url) ? 'Other site' : 'Link'} →</span>{address(status.link.host, status.link.rest)}</>
         : <span className="browser-status-text">{status.waiting ? `${botName} is waiting for you.` : `You have control. ${botName} is paused.`}</span>}
+      {offerTeaching && tab.takenOver.id && canBookmark(tab) && !tab.failed &&
+        <Button id="browser-start-teaching" small title={`Teach ${botName} using only the steps you confirm`}
+          onClick={() => api.browser.startTeaching(tab.id, tab.takenOver.id).catch(onError)}>Start teaching</Button>}
       <Button id="browser-hand-back" variant="primary" small title={`Let ${botName} continue in this tab, with an optional note (${COMMAND}+Shift+P)`}
         onClick={onHandBack}>Hand back</Button>
     </>;
@@ -620,11 +624,11 @@ function StatusLine({ tab, downloads, onHandBack, onAsk, onError }) {
     body = <Button id="browser-ask" variant="text" small icon="chat" title={`Draft a message to ${botName} about this page`}
       onClick={() => onAsk(`In browser tab ${tab.id}, `)}>Ask about this page</Button>;
   }
-  const takeOver = canTakeOver(tab) && (status?.kind === 'working' || status?.kind === 'agent-link');
+  const takeOver = canTakeOver(tab) && (tab.agent || offerTeaching);
   return <div id="browser-status" className={`browser-status hstack${status ? ` ${status.kind}` : ''}`} data-kind={status?.kind ?? ''}>
     {body}
-    {takeOver && <Button id="browser-take-over" small title={`Pause ${botName} in this tab and take it (${COMMAND}+Shift+P)`}
-      onClick={() => api.browser.takeOver(tab.id).catch(onError)}>Take over</Button>}
+    {takeOver && <Button id="browser-take-over" small title={`Take control of this tab and pause ${botName} here (${COMMAND}+Shift+P)`}
+      onClick={() => api.browser.takeOver(tab.id).catch(onError)}>{tab.agent ? 'Take over' : 'Take over to teach'}</Button>}
   </div>;
 }
 
@@ -638,6 +642,8 @@ function HandBack({ tab, onClose, onError }) {
   useEffect(() => { field.current?.focus(); }, []);
   const { form, saving } = useBrowserForm(() => api.browser.handBack(tab.id, note.trim()), onClose, onError);
   return <form id="browser-hand-back-strip" className="browser-hand-back wrap-row" aria-label={`Hand back to ${botName}`} {...form}>
+    {tab.takenOver.teaching && tab.takenOver.teaching.phase !== 'saved' &&
+      <span className="caption">Handing back discards the draft. Only an optional note goes to {botName}.</span>}
     <label htmlFor="browser-hand-back-note" className="browser-hand-back-label">Hand back to {botName}</label>
     <input ref={field} id="browser-hand-back-note" type="text" maxLength={MAX_HAND_BACK_NOTE_CHARS} value={note} placeholder="Add a note (optional)"
       readOnly={saving} onChange={event => setNote(event.target.value)} />
@@ -751,10 +757,14 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
   const [editing, setEditing] = useState(null);
   // The tab whose hand-back strip is open (its id), or null.
   const [handingBack, setHandingBack] = useState(null);
+  const [reviewId, setReviewId] = useState(null);
   // Find in page: open or not, and how many times it was asked for (focus).
   const [finding, setFinding] = useState(false);
   const [findRequest, setFindRequest] = useState(0);
   const tab = view.tabs.find(item => item.id === view.activeTabId) ?? null;
+  const teachingTab = view.tabs.find(item => item.takenOver?.teaching);
+  const teaching = teachingTab?.takenOver.teaching;
+  const reviewing = teachingTab === tab && teaching?.phase === 'review' && reviewId === teaching.id;
   const attention = !tabRequest(tab) && view.tabs.find(tabRequest);
   const revealPage = () => { setLibrary(null); setProfileOpen(false); };
   // Needs review can be beside an open Library. Reveal the requested
@@ -803,7 +813,7 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
   // the one the panel mounts with is left over from an earlier showing.
   useChange(shortcut?.count, () => { if (shortcut) runShortcut(shortcut.action); });
   const onPanelKey = event => {
-    if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+    if (event.nativeEvent.isComposing || event.defaultPrevented || event.target.closest('dialog')) return;
     if (event.key === 'Escape' && profileOpen) {
       event.preventDefault();
       closeProfile();
@@ -829,7 +839,7 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
   const start = !tab || (!addressOf(tab) && !tab.loading && !tab.canGoBack && !tab.canGoForward &&
     !tab.agent && !tab.takenOver && !tab.failed && !tab.crashed && !tab.dialog && !tab.certificate && !tab.handoff);
   const home = start && !library;
-  const covered = useStage(stage, !home && !suggesting && !library, api.browser.setBounds);
+  const covered = useStage(stage, !home && !suggesting && !library && !reviewing, api.browser.setBounds);
   const addressField = useRef(null);
   // Closing the library removes its focused control. On a new tab the
   // address bar returns here, while an open page keeps its toolbar.
@@ -901,8 +911,11 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
         {tab.failed ? <LoadFailed tab={tab} suggestions={[...view.tabs, ...bookmarks].map(item => item.url)} onError={onError} />
           : <p className="browser-stage-note caption">{covered ? 'The page is hidden while something is open over it.' : tab.crashed ? 'This page stopped working. Reload it to continue.' : ''}</p>}
         </div>)}
+    {teaching && <BrowserTeaching key={teaching.id} tabId={teachingTab.id} session={teaching} botName={head.botName}
+      selected={teachingTab === tab && !library && !suggesting} select={selectTab} reviewing={reviewing} onReview={setReviewId} onChat={head.onChat} />}
     {!home && tab && (handingBack === tab.id && tab.takenOver
-      ? <HandBack key={tab.id} tab={tab} onClose={() => setHandingBack(id => id === tab.id ? null : id)} onError={onError} />
-      : <StatusLine tab={tab} downloads={view.downloads} onAsk={library || suggesting ? null : onAsk} onHandBack={() => setHandingBack(tab.id)} onError={onError} />)}
+      ? <HandBack key={tab.takenOver.id ?? tab.id} tab={tab} onClose={() => setHandingBack(id => id === tab.id ? null : id)} onError={onError} />
+      : <StatusLine tab={tab} downloads={view.downloads} onAsk={library || suggesting ? null : onAsk} offerTeaching={!library && !suggesting && !teaching}
+        onHandBack={() => setHandingBack(tab.id)} onError={onError} />)}
   </section></BrowserBot.Provider>;
 });

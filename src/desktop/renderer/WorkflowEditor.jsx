@@ -15,6 +15,19 @@ const destinations = [
   ['skill', 'Skill', 'Save skill'], ['schedule', 'Scheduled task', 'Choose schedule'], ['specialist', 'Specialist', 'Review new bot'],
 ];
 
+export function WorkflowPreview({ instructions }) {
+  return <section aria-label="Preview" className="workflow-preview">
+    <p role="status">Preview only. No tools ran and no accounts were accessed.</p>
+    {instructions.trim().split(/\n\n/).map((block, index) => {
+      // Render the skill's headings. Keep user-supplied links, markup
+      // and account references literal and inactive in this preview.
+      if (index === 0 && block.startsWith('# ')) return <h3 key={index}>{block.slice(2)}</h3>;
+      if (/^## (When to use|Procedure|Pitfalls|Verification)$/.test(block)) return <h4 key={index}>{block.slice(3)}</h4>;
+      return <pre key={index}>{block}</pre>;
+    })}
+  </section>;
+}
+
 function WorkflowForm({ chatId, id, data, close }) {
   const actions = useChatActions();
   const [destination, setDestination] = useState(data.canSaveSkill ? 'skill' : 'schedule');
@@ -48,16 +61,7 @@ function WorkflowForm({ chatId, id, data, close }) {
   return <form className="editor workflow-form" onSubmit={submit} aria-busy={saving}>
     <div className="workflow-scroll" ref={panel} tabIndex={preview ? 0 : undefined}
       role={preview ? 'region' : undefined} aria-label={preview ? 'Workflow instructions' : undefined}>
-      {preview ? <section aria-label="Preview" className="workflow-preview">
-        <p role="status">Preview only. No tools ran and no accounts were accessed.</p>
-        {preview.instructions.trim().split(/\n\n/).map((block, index) => {
-          // Render the skill's headings. Keep user-supplied links, markup
-          // and account references literal and inactive in this preview.
-          if (index === 0 && block.startsWith('# ')) return <h3 key={index}>{block.slice(2)}</h3>;
-          if (/^## (When to use|Procedure|Pitfalls|Verification)$/.test(block)) return <h4 key={index}>{block.slice(3)}</h4>;
-          return <pre key={index}>{block}</pre>;
-        })}
-      </section> : <fieldset disabled={saving}>
+      {preview ? <WorkflowPreview instructions={preview.instructions} /> : <fieldset disabled={saving}>
       <p className="subtext">Review the steps from this task. Fill in the details and remove anything private.</p>
       <label className="field"><span>Save as</span>
         <Select ref={first} value={destination} onChange={event => setDestination(event.target.value)}>

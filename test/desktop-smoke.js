@@ -4,6 +4,7 @@
 // --review exercises startup notices, the cross-bot list, run receipts, Undo and schedule preview.
 // --artifacts runs just the focused Files panel checks after setup.
 // --continuity covers reply details, saved preferences, workflows, plans and queues.
+// --teaching exercises confirmed browser steps, review, save and a separate trial.
 // --events checks event setup, background detection and a linked alert before the first message.
 // --trackers checks bot-owned tables, the CSV picker and one reviewed return.
 // --actions checks a private checklist. Add --mission for an isolated specialist run.
@@ -16,6 +17,7 @@
 import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, webContents } from 'electron';
 import os from 'node:os';
 import { checkContinuity, continuityResponse } from './helpers/continuity-smoke.js';
+import { checkTeaching, teachingPages, teachingResponse } from './helpers/browser-teaching-smoke.js';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { removeTreeSync } from '../src/core/remove-tree.js';
@@ -93,6 +95,8 @@ document.getElementById('pay').onclick = () => { out.textContent = 'Loading…';
 const SITE_CARD = `<!doctype html><title>Card</title><label for="c">Card number</label> <input id="c">
 <button onclick="document.getElementById('r').textContent = 'Card ends ' + document.getElementById('c').value.slice(-4)">Check card</button><p id="r"></p>`;
 const SITE_PAGES = { '/site/orders': SITE_ORDERS, '/site/card': SITE_CARD, '/site/windows': SITE_WINDOWS, '/site/first': SITE_FIRST, '/site/fill': SITE_FILL, '/site/invoices': SITE_INVOICES };
+const teachingMode = process.argv.includes('--teaching');
+if (teachingMode) Object.assign(SITE_PAGES, teachingPages);
 // Files the invoice page's links download; slow.bin ends when the test
 // calls finishSlowDownload().
 let finishSlowDownload = () => {};
@@ -261,6 +265,7 @@ function fakeProvider(request, response, body, models) {
     return;
   }
   const { model, messages = [] } = (() => { try { return JSON.parse(body) ?? {}; } catch { return {}; } })();
+  if (teachingMode && messages.length && teachingResponse(messages, response, { body, site: `http://${request.headers.host}`, say, toolCall }) !== false) return;
   if (model === 'fixture-gone') {
     response.writeHead(404, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({ error: { type: 'invalid_request_error', code: 'model_not_found', message: 'This model is no longer available.' } }));
@@ -530,7 +535,7 @@ const osFocus = process.argv.includes('--os-focus');
 const windowInFront = process.argv.includes('--window-in-front');
 if (osFocus && windowInFront) throw new Error('--os-focus and --window-in-front contradict each other.');
 const { fixture, release: releaseFixture } = desktopFixtureFolder('edith-desktop-smoke-');
-const screenshotDirectory = process.env.ORION_TEST_SCREENSHOT_DIR ||
+const screenshotDirectory = teachingMode ? null : process.env.ORION_TEST_SCREENSHOT_DIR ||
   (process.argv.includes('--screenshots') ? join(os.tmpdir(), 'edith-desktop-review') : null);
 const originalHome = os.homedir;
 os.homedir = () => fixture;
@@ -548,7 +553,7 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 mkdirSync(join(fixture, '.edith'));
 const endpoint = `http://127.0.0.1:${server.address().port}/v1`;
 if (!setupMode) {
-  const disableScheduler = ['--review', '--trackers'].some(option => process.argv.includes(option)) ? 'SCHEDULER_ENABLED=0\n' : '';
+  const disableScheduler = teachingMode || ['--review', '--trackers'].some(option => process.argv.includes(option)) ? 'SCHEDULER_ENABLED=0\n' : '';
   writeFileSync(join(fixture, '.edith/config'), `API_URL=${endpoint}\nAPI_KEY=smoke-fixture\nMODEL=fixture\nTOOL_MODE=native\nRECOVERY_ENABLED=0\n${disableScheduler}`);
 }
 // Fixture memory and schedule so the pages have something to show.
@@ -3153,6 +3158,13 @@ try {
   assert.equal(await js("!!document.querySelector('.tour-layer')"), false, 'Done closes the tour');
   assert.equal(await js("!!document.querySelector('#sidebar [role=menu]')"), false, 'the sidebar has no menu');
   assert.equal(await js("'rdp' in window.orion"), false);
+  if (teachingMode) {
+    await checkTeaching({ window, js, fill, until, waitFor, idle, click: clickBot, browserState, tabContents, askFor, endpoint });
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Browser teaching, sign-in pause, review, failed save and a separately approved trial on a changed page passed.');
+    return;
+  }
   // Artifacts: documents Gizmo creates as files, their cards in the reply
   // and the panel that shows them in a page with no network and no bridge.
   async function checkArtifacts() {
