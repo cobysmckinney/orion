@@ -1,0 +1,1 @@
+If a bot’s working folder is disconnected, Gizmo waits to act on new files in a separate watched folder. Leave the files in place and reconnect the working folder. You don’t need to copy the files again, and alerts still work while you wait.

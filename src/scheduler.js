@@ -7,15 +7,14 @@
 import { deleteEnv, childEnv, readEnv } from "./env-names.js";
 import { spawn } from "node:child_process";
 import { killProcessTree, stopChildTree } from "./process-tree.js";
-import { statSync, watchFile, unwatchFile } from "node:fs";
+import { watchFile, unwatchFile } from "node:fs";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { hasTaskThread, ownerOf } from "./bot-tasks.js";
 import { mayStartMission, missionArgument, parseMissionArgument, prepareAutomaticWork } from "./automatic-work.js";
-import { botComputer, checkBotFolder, isManagedFolder } from "./bot-computer.js";
-import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, isBotJob, isRunNow, jobRunMode } from "./schedule.js";
+import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, isBotJob, isRunNow, jobRunMode, jobWorkspaceMissing } from "./schedule.js";
 import { slotAfterStart } from "./schedule-spec.js";
 import { writeRunRecord, recordedResultSince, removeRunRecords } from "./run-records.js";
 import { reportExcerpt } from "./run-report-text.js";
@@ -108,21 +107,6 @@ function parseJobResult(stdout) {
   try { return line ? JSON.parse(line.slice(RESULT_MARKER.length)) : null; } catch { return null; }
 }
 
-// Whether the job names a folder to work in that is not there now (renamed,
-// deleted, or on a drive that is not connected).
-function workspaceMissing(job) {
-  try {
-    const owner = job.ownerBotId ? findJob(job.ownerBotId) : job;
-    if (job.ownerBotId && (!isBotJob(owner) || job.workspace !== owner.workspace)) return true;
-    const folder = isBotJob(owner) && botComputer(owner).folder;
-    if (folder || (ownerOf(job) && job.workspace && isManagedFolder(job.workspace))) {
-      checkBotFolder(folder || job.workspace);
-      return false;
-    }
-    return Boolean(job.workspace) && !statSync(job.workspace).isDirectory();
-  } catch { return true; }
-}
-
 // A timeout report need not mean the child exited. Keep its actual handle
 // until exit so a later stop never acts on a recycled timed-out PID.
 const stoppingChildren = new Map();
@@ -154,8 +138,9 @@ export function spawnJobProcess(job, { onSpawn = () => {}, timeoutMs = scheduled
   return new Promise((settle) => {
     let settled = false;
     const resolve = (result) => { if (!settled) { settled = true; settle(result); } };
-    // A run whose folder is gone starts at home only to record that and stop (runJobHere).
-    const cwd = job.workspace && !workspaceMissing(job) ? job.workspace : homedir();
+    // A missing workspace still permits a source check or failure report.
+    // runJobHere checks the folder again before starting an agent.
+    const cwd = job.workspace && !jobWorkspaceMissing(job) ? job.workspace : homedir();
     const runEnv = deleteEnv({ ...process.env, ...env }, "BROWSER_CHANNEL");
     const offers = serve ? childEnv("BROWSER_CHANNEL", "1") : {};
     const child = spawn(process.execPath, [MAIN_PATH, "run-job", automatic ? missionArgument(job.id, automatic) : job.id], {
@@ -877,12 +862,15 @@ export async function runDirectJobHere(job, { notify, kind, policy = machinePoli
 // A task whose folder is gone does not run: in another folder, relative paths
 // and the "inside the workspace" approval checks would reach files the task
 // was never meant to work on. The run is recorded and announced as failed.
-async function failMissingWorkspace(job, { notify }) {
+async function failMissingWorkspace(job, { notify, eventReport }) {
   const error = `The task's folder no longer exists: ${job.workspace}. Nothing was run. Restore or reconnect the folder, ` +
     "or set the task up again from the folder it should work in.";
   const started = new Date().toISOString();
+  // If the folder disappeared just after a claim, keep the matches in
+  // the private report. Never include them in the desktop notification.
+  const reply = eventReport ? `${error}\n\n${eventReport}` : error;
   // The record names the task's folder, not the one this process was started in.
-  const saved = await saveTaskRun(job, { started, finished: started, outcome: "Failed", reply: error, errors: [error], sessionId: null,
+  const saved = await saveTaskRun(job, { started, finished: started, outcome: "Failed", reply, errors: [error], sessionId: null,
     workspace: job.workspace, evidence: "not run" }, null, null, writeRunRecord);
   if (!saved) return removedRunResult(null);
   const { runRecord } = saved;
@@ -891,7 +879,7 @@ async function failMissingWorkspace(job, { notify }) {
   if (notify) {
     try { await notify({ title: noticeTitle(job), message }); } catch {}
   }
-  return { outcome: "Failed", sessionId: null, runRecord, reply: error.slice(0, 2_000), error, notice: { message } };
+  return { outcome: "Failed", sessionId: null, runRecord, reply: reply.slice(0, 2_000), error, notice: { message } };
 }
 
 // With LEARNING_SCHEDULED=1 a run starts a learning review as its task ends,
@@ -966,7 +954,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   if (event?.quiet) return event;
   if (event && !event.context) return runDirectJobHere(job, { notify, policy,
     kind: { label: "Event trigger", evidence: "event check (no model)", run: () => event } });
-  if (workspaceMissing(job)) return failMissingWorkspace(job, { notify });
+  if (jobWorkspaceMissing(job)) return failMissingWorkspace(job, { notify, eventReport: event?.report });
   const { createHeadlessUI } = await import("./headless-ui.js");
   const started = new Date(startedAt).toISOString();
   const observations = recurringTask(job) ? observeTask(startedAt, isDailyBrief(job)) : null;
