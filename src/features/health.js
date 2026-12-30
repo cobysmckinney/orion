@@ -1,6 +1,6 @@
 // Feature module: recurring health checks with baselines (core in ../health.js).
 import {
-  runHealthChecks, readBaseline, saveBaseline, diffResults, defineCustomCheck, healthCatalog, normalizeHealthJobOptions,
+  runHealthChecks, readBaseline, saveBaselineWithDetails, diffResults, defineCustomCheck, healthCatalog, normalizeHealthJobOptions,
   runScheduledHealth, selectChecks, DEFAULT_THRESHOLDS, NOTIFY_POLICIES, BASELINE_PATH, baselinePathFor, hostBaselineNames,
   normalizeHostEntries, LOCAL_HOST, MAX_JOB_HOST_ENTRIES, editionChangeNote,
 } from "../health.js";
@@ -196,11 +196,11 @@ function healthAction(onHosts, resultFor) {
 // not run are left out, so they keep what the baseline had.
 function savedBaselineResult(run, pathFor) {
   const path = pathFor ? pathFor() : BASELINE_PATH;
-  const usable = run.results.filter((result) => result.status !== "error");
-  if (!usable.length) return { error: "No check produced a usable result; the baseline was not changed.", results: run.results };
-  const baseline = saveBaseline({ ...run, results: usable }, path);
-  return { action: "baseline_saved", path, created_at: baseline.created_at, summary: run.summary, checks: usable.map((result) => `${result.name}: ${result.status}`),
-    ...(usable.length < run.results.length ? { not_saved: run.results.filter((result) => result.status === "error").map((result) => `${result.name}: ${result.message}`) } : {}) };
+  const { baseline, saved, notSaved } = saveBaselineWithDetails(run, path);
+  const omitted = notSaved.map(result => `${result.name}: ${result.message}`);
+  if (!baseline) return { error: "No check produced a usable result; the baseline was not changed.", results: run.results, not_saved: omitted };
+  return { action: "baseline_saved", path, created_at: baseline.created_at, summary: run.summary, checks: saved.map(result => `${result.name}: ${result.status}`),
+    ...(omitted.length ? { not_saved: omitted } : {}) };
 }
 
 // health_baseline with host: each host's baseline is its own file.
