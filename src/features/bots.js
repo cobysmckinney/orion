@@ -19,7 +19,7 @@ import {
 import { createChatReviewer } from "../bot-chat-review.js";
 import { asContext, notebookExchanges } from "../learning/corrections.js";
 import { SAVE_REQUEST, SAVE_REQUEST_FIELD, howToAsk } from "../learning/save-request.js";
-import { learningGuard, readNotebookLearning } from "../learning/state.js";
+import { learningGuard, learningMode, readNotebookLearning } from "../learning/state.js";
 import { isSuccess } from "../outcomes.js";
 import { botRosterHandles, MAIN_BOT_IDENTITY } from "../bot-mentions.js";
 import { botKnowledge } from "../bot-knowledge.js";
@@ -230,6 +230,15 @@ const notebookConflict = (id, current) => ({
   current_notebook: current || "(empty)",
 });
 
+// A change to a notebook that nobody asked for. A chat may save one to its
+// own notebook only if Auto was chosen explicitly when the turn started and
+// still is, as for the idle review. Any other bot follows its notebook
+// unattended, so there it always waits for the user (#1545).
+function unrequestedMode(id, { inference, state }) {
+  const limit = state?.botId === id ? () => learningMode(state.notebookMode ?? "suggest", readNotebookLearning().mode) : () => "suggest";
+  return () => learningMode(inference(), limit());
+}
+
 const handlers = {
   // The bot works in the mode of the chat that created it (jobModeFromChat):
   // the model has no say in it, and only the Bots page changes it.
@@ -286,7 +295,7 @@ const handlers = {
     if (context.inference) {
       if (context.state?.botId && context.state.botId !== args.id) return { error: "Only suggest lessons for the current bot.", not_executed: true };
       const revision = context.state?.botId ? context.state.notebookRevision : notebookVersion(args.id);
-      return saved(inferNotebook(args.id, args.notebook, revision, context.inference, author));
+      return saved(inferNotebook(args.id, args.notebook, revision, unrequestedMode(args.id, context), author));
     }
     if (!reviewed) return saved(writeNotebook(args.id, args.notebook, author));
     if (bot.id !== reviewed.id || bot.name !== reviewed.name) throw new Error("This bot changed. Review its notebook again.");
@@ -370,6 +379,7 @@ function botChatNotes(state) {
     try { state.turnEntry = openChatTurn(bot.id); } catch { state.turnEntry = null; }
     const { text, revision } = notebookInfo(bot.id);
     state.notebookRevision = revision;
+    state.notebookMode = readNotebookLearning().mode;
     return { "Bot chat": botChatBrief(bot, text) };
   }
   // A scheduled specialist has a knowledge owner but no interactive
