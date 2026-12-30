@@ -3,11 +3,10 @@
 // the same provider and model, and the notice path back to the chat.
 import { changeReply, learnedAction } from "./reply-record.js";
 import { releasedReplyWriter } from "../sessions.js";
-import { readTunables } from "../config.js";
 import { notifyRequestFinished } from "../features/index.js";
 import { isRoutineReply, looksLikeCorrection } from "../learning/digest.js";
 import { isCompleted } from "../outcomes.js";
-import { cappedTuning } from "./output-cap.js";
+import { sideRequest } from "./side-request.js";
 import { backgroundRoute, withBackgroundModel } from "./background-model.js";
 
 const MAX_TOOL_LOG = 200;
@@ -15,20 +14,7 @@ const MAX_TOOL_LOG = 200;
 export function installLearningHook(ctx) {
   const { ui } = ctx;
 
-  // One side request: no tools, nothing shown, output bounded where the
-  // endpoint accepts a bound (src/agent/output-cap.js). Uses the agent's own
-  // model client and runtime session (no second HTTP client).
-  async function callModel(prompt, signal, { maxTokens = 2_000 } = {}) {
-    const { tunables } = readTunables();
-    const recordUsage = ctx.usage.forRequest({ prices: tunables.prices, model: ctx.currentModel() });
-    const reply = await ctx.callApi([{ role: "user", content: prompt }], () => {}, signal, {
-      mode: "bridge", tools: [],
-      tuning: cappedTuning(tunables, maxTokens, ctx.selection),
-      timeoutMs: tunables.requestTimeoutMs, retries: tunables.requestRetries, runtimeSession: ctx.runtimeSessions,
-    });
-    if (recordUsage(reply?.usage)) ctx.publishUsage();
-    return reply;
-  }
+  const callModel = (prompt, signal, options) => sideRequest(prompt, signal, options, ctx);
 
   function notify(notice) {
     if (ctx.closed || ui.closed) return;

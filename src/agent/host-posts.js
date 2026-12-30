@@ -79,12 +79,13 @@ export function installHostPosts(ctx) {
     // The id is never part of either message sent to the model.
     // Keep the unfinished task available to /continue. Its trailing report
     // tells continuation.js to require an explicit choice, even on resume.
-    const { lastPostId } = ctx;
+    const { lastPostId, botHandoff } = ctx;
+    ctx.botHandoff = null;
     if (id != null) ctx.lastPostId = id;
     let saved;
     try { saved = ctx.persistIdle(next); }
     finally {
-      if (!saved) ctx.lastPostId = lastPostId;
+      if (!saved) Object.assign(ctx, { lastPostId, botHandoff });
     }
     if (!saved) return false;
     // A quota reset must not restart the earlier task behind the new report.

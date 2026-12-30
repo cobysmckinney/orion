@@ -23,6 +23,7 @@ export const v = Object.freeze({
   errorReport: () => ['errorReport'],
   samples: () => ['samples'],
   botInvites: max => ['botInvites', max],
+  botHandoff: max => ['botHandoff', max],
   restartRestore: () => ['restartRestore'],
 });
 

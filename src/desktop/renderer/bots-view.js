@@ -47,8 +47,10 @@ export function botRoster(data, jobs) {
   const profiles = [mainBot, ...(bots ?? [])];
   const members = botRosterHandles(bots);
   const byId = new Map(profiles.map((bot, i) => {
-    const { handle } = members[i];
+    const { handle, specialty } = members[i];
     bot.handle = handle;
+    // An inferred role must never become a saved override.
+    bot.rosterSpecialty = specialty;
     if (handle.includes('~')) bot.qualifiedName = `${bot.name} (@${handle})`;
     return [bot.id, bot];
   }));
@@ -333,7 +335,7 @@ export function findBots(main, bots, query, groups = []) {
     const group = groups.find(item => item.members.some(member => member.id === bot.id));
     return { bot, name, handle, rank, owner: handles[i], group };
   });
-  return searchByOwner(matches, text, row => [row.name, row.handle, row.bot.mission, row.group?.name, row.group?.handle])
+  return searchByOwner(matches, text, row => [row.name, row.handle, row.owner.specialty, row.bot.mission, row.group?.name, row.group?.handle])
     .sort((a, b) => a.rank - b.rank).map(row => row.bot);
 }
 
@@ -343,7 +345,7 @@ export function botPresence(bot, chat, when, draft) {
   const main = bot.id === MAIN_BOT;
   const { tone, sub } = botSidebarView(bot, when, chat);
   const state = chat?.browserPaused && tone === 'working' ? 'waiting' : botExpression(tone, chat?.phase);
-  const fallback = main ? (chat?.sessionId || chat?.customTitle ? chatTitle(chat) : '') : bot.mission;
+  const fallback = main ? (chat?.sessionId || chat?.customTitle ? chatTitle(chat) : '') : bot.rosterSpecialty || bot.mission;
   if (tone === 'idle' && draft?.failedCount) {
     return { tone, state, sub: draft.failedCount === 1 ? 'Unsent message' : `${draft.failedCount} unsent messages`, draft: true };
   }

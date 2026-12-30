@@ -181,7 +181,7 @@ test("a reply that cannot be used is reported, and nothing in it runs", async ()
     [candidate([{ text: "half" }], "MAX_TOKENS"), /output limit/],
     [candidate([], "SAFETY"), /content filter/],
     [{ promptFeedback: { blockReason: "PROHIBITED_CONTENT" } }, /blocked the request \(PROHIBITED_CONTENT\)/],
-    [candidate([], "MALFORMED_FUNCTION_CALL"), /could not accept \(MALFORMED_FUNCTION_CALL\).*bridge/],
+    [candidate([], "MALFORMED_FUNCTION_CALL"), /could not accept \(MALFORMED_FUNCTION_CALL\)/],
     [candidate([{ text: "cut" }]), /ended before the reply was complete/],
     [candidate([{ functionCall: { args: {} } }], "STOP"), /without a name/],
   ];
@@ -499,6 +499,145 @@ test("Google history recovery stops on cancellation or streamed output", async (
   assert.equal(streamed.length, 1);
 });
 
+test("a malformed Gemini call gets one fresh reply without replaying the rejected candidate", async () => {
+  const history = [{ role: "system", content: "Use the declared tools." }, ...toolHistory()];
+  const saved = structuredClone(history);
+  const retries = [], shown = [];
+  const rejected = candidate([{ text: "discard-this-text" },
+    { functionCall: { name: "write_file", args: { path: "discard-me" } } }], "MALFORMED_FUNCTION_CALL");
+  rejected.candidates[0].finishMessage = foundry.apiKey;
+  const requests = serve((_, n) => n === 1 ? sse([
+    candidate([{ functionCall: { name: "write_file", args: { path: "also-discard" } }, thoughtSignature: "bad-signature" }]),
+    rejected,
+  ]) : textReply("Both files found."));
+  const reply = await executeLlmCall(history, text => shown.push(text), null,
+    { ...proxyOptions, retries: 3, onRetry: retry => retries.push(retry) });
+  assert.deepEqual(shown, ["Both files found."]);
+  assert.equal(reply.message.tool_calls, undefined);
+  assert.equal(requests.length, 2);
+  assert.equal(retries.length, 1);
+  assert.equal(retries[0].attempt, 1);
+  assert.equal(retries[0].delay, 0);
+  assert.match(retries[0].reason, /MALFORMED_FUNCTION_CALL/);
+  const [first, retry] = requests.map(r => r.body);
+  assert.deepEqual(retry.contents, first.contents, "completed calls, signatures and results stay paired");
+  assert.deepEqual(retry.tools, first.tools);
+  assert.deepEqual(retry.toolConfig, first.toolConfig);
+  assert.match(retry.systemInstruction.parts[0].text, /^Use the declared tools\.[\s\S]*completed[\s\S]*one[\s\S]*JSON/);
+  assert.doesNotMatch(JSON.stringify([retry, retries, reply]), /discard-this-text|discard-me|also-discard|bad-signature/);
+  assert.ok(!JSON.stringify([retry, retries, reply]).includes(foundry.apiKey));
+  assert.deepEqual(history, saved);
+});
+
+test("the correction respects user-only instructions and a forced tool, even for malformed JSON response parts", async () => {
+  const history = toolHistory();
+  const requests = serve((_, n) => n === 1
+    ? json(candidate([{ functionCall: { args: "unusable" } }], "MALFORMED_FUNCTION_CALL"))
+    : json(candidate([{ functionCall: { id: "fixed", name: "list_files", args: { path: "." } } }], "STOP")));
+  const reply = await executeLlmCall(history, undefined, null, { ...options, retries: 1,
+    toolChoice: { type: "function", function: { name: "list_files" } } });
+  assert.equal(reply.message.tool_calls[0].id, "fixed");
+  const [first, retry] = requests.map(r => r.body);
+  assert.equal(retry.systemInstruction, undefined);
+  assert.match(retry.contents[0].parts.at(-1).text, /completed/);
+  assert.deepEqual(retry.contents.slice(1), first.contents.slice(1));
+  assert.deepEqual(retry.toolConfig, first.toolConfig);
+});
+
+test("cancelling a Google tool correction stops before sending another request", async () => {
+  const controller = new AbortController();
+  const stop = new DOMException("Stopped", "AbortError");
+  const requests = serve(() => sse([candidate([], "MALFORMED_FUNCTION_CALL")]));
+  await assert.rejects(ask({ retries: 2, onRetry: () => controller.abort(stop) }, controller.signal), error => error === stop);
+  assert.equal(requests.length, 1);
+});
+
+test("a Google correction shares the 422 and failover budget and stays on the rejecting provider", async () => {
+  const routes = [{ ...foundry, id: "proxy", name: "Foundry" }, { ...endpoint, model: neon, id: "public", name: "Public" }];
+  for (const retries of [1, 2, 3]) {
+    const requests = serve((_, n) => {
+      if (n === 1) return json({}, 422);
+      if (n === 2) return sse([candidate([], "MALFORMED_FUNCTION_CALL")]);
+      if (n === 3) return json({}, 403);
+      return textReply("OK");
+    });
+    const answer = executeLlmCall(toolHistory(), undefined, null, { ...proxyOptions, routes, balancer: createBalancer(), retries });
+    if (retries === 1) await assert.rejects(answer, { failureKind: "tool_call_rejected", finishReason: "MALFORMED_FUNCTION_CALL" });
+    if (retries === 2) await assert.rejects(answer, { status: 403 });
+    if (retries === 3) assert.equal((await answer).provider, "Public");
+    assert.equal(requests.length, retries + 1);
+    if (retries >= 2) {
+      assert.equal(requests[2].url.href, requests[0].url.href);
+      const parts = requests[2].body.contents.at(-1).parts;
+      assert.match(parts[0].text, /Recorded tool result/);
+      assert.match(parts.at(-1).text, /completed/);
+    }
+    if (retries === 3) assert.deepEqual(requests[3].body, requests[0].body);
+  }
+});
+
+test("a Google tool correction is bounded, omits rejected data and uses the active mode", async () => {
+  const tools = [{ type: "function", function: { name: "list_files" } }];
+  const rejected = candidate([{ functionCall: { args: "private-arguments" } }], "MALFORMED_FUNCTION_CALL");
+  rejected.candidates[0].finishMessage = "private-provider-detail";
+  for (const mode of ["native", "bridge"]) {
+    const requests = serve(() => json(rejected));
+    const retries = [];
+    const error = await ask({ endpoint, mode, tools, retries: 3, onRetry: r => retries.push(r) }).catch(e => e);
+    assert.equal(error.failureKind, "tool_call_rejected");
+    assert.equal(error.finishReason, "MALFORMED_FUNCTION_CALL");
+    assert.match(error.message, /No calls from that reply ran/);
+    assert.doesNotMatch(error.message, /\/tools bridge|\/continue|bridge is already on/);
+    assert.equal(requests.length, 2);
+    assert.equal(retries.length, 1);
+    const retry = requests[1].body;
+    const note = retry.contents.at(-1).parts.at(-1).text;
+    assert.match(note, /Do not repeat completed steps/);
+    assert.doesNotMatch(JSON.stringify([retry, retries, error.message]), /private-arguments|private-provider-detail/);
+    if (mode === "native") {
+      assert.match(note, /one declared function call/);
+      assert.deepEqual(retry.tools, requests[0].body.tools);
+    } else {
+      assert.equal(retry.tools, undefined);
+      assert.match(note, /one gizmo: NAME/);
+    }
+  }
+});
+
+test("a malformed call only gets a correction before visible output, with tools and room for the note", async () => {
+  const rejected = candidate([], "MALFORMED_FUNCTION_CALL");
+  for (const settings of [{ retries: 0 }, { tools: [] }, { toolChoice: "none" }, { mode: "bridge" }, { mode: "bridge", tools: [] },
+    { mode: "bridge", tools: [{ type: "function", function: { name: "list_files" } }], tuning: { maxContextChars: 100 } }]) {
+    const requests = serve(() => sse([rejected]));
+    await assert.rejects(ask({ retries: 2, ...settings }), { finishReason: "MALFORMED_FUNCTION_CALL" });
+    assert.equal(requests.length, 1);
+  }
+  const streamed = serve(() => sse([candidate([{ text: "partial" }]), rejected]));
+  const seen = [];
+  await assert.rejects(ask({ retries: 2 }, null, text => seen.push(text)), /MALFORMED_FUNCTION_CALL/);
+  assert.deepEqual(seen, ["partial"]);
+  assert.equal(streamed.length, 1);
+
+  const reasoning = serve(() => sse([candidate([{ text: "private-thought-721", thought: true }]), rejected]));
+  const thoughts = [];
+  await assert.rejects(ask({ retries: 2, onReasoning: text => thoughts.push(text) }), /MALFORMED_FUNCTION_CALL/);
+  assert.deepEqual(thoughts, [], "Gemini thoughts stay private");
+  assert.equal(reasoning.length, 2, "a private thought is not visible output");
+  assert.doesNotMatch(JSON.stringify(reasoning[1].body), /private-thought-721/);
+});
+
+test("other Google stops and errors quoting the finish reason never trigger a tool correction", async () => {
+  for (const response of [
+    () => sse([candidate([], "UNEXPECTED_TOOL_CALL")]), () => sse([candidate([], "TOO_MANY_TOOL_CALLS")]),
+    () => sse([candidate([], "SAFETY")]), () => sse([candidate([], "MAX_TOKENS")]),
+    () => json({ error: { message: "MALFORMED_FUNCTION_CALL" } }, 400),
+  ]) {
+    const requests = serve(response);
+    await assert.rejects(ask({ retries: 2 }));
+    assert.equal(requests.length, 1);
+  }
+});
+
 test("only Google native moves the step context, and only across the current exchange", () => {
   const exchange = [
     { role: "assistant", content: null, tool_calls: [{ id: "call", type: "function", function: { name: "list_files", arguments: "{}" } }] },
@@ -555,6 +694,17 @@ test("text generation can succeed without tool access", async () => {
   assert.equal(result.nativeTools, "fail");
   assert.equal(result.toolMode, "bridge");
   assert.equal(requests.length, 2);
+});
+
+test("a malformed call during Check connection leaves native tools unconfirmed without a retry", async () => {
+  const requests = serve((_, n) => n === 1 ? textReply("OK") : sse([candidate([], "MALFORMED_FUNCTION_CALL")]));
+  const result = await checkProviderFields(foundry);
+  assert.equal(requests.length, 2);
+  assert.equal(result.generation, "pass");
+  assert.equal(result.nativeTools, "unknown");
+  assert.equal(result.toolMode, "bridge");
+  assert.match(result.message, /MALFORMED_FUNCTION_CALL.*Text bridge/);
+  assert.doesNotMatch(result.message, /continue/i);
 });
 
 test("a stream error after visible output does not retry or disclose an echoed token", async () => {
@@ -622,27 +772,91 @@ test("failover rebuilds authentication for the next Google endpoint", async () =
   assert.equal(requests[1].headers.get("x-goog-api-key"), KEY);
 });
 
-test("the 422 workaround stays on the rejecting route and shares the failover budget", async () => {
+test("Google adjustments stay on the rejecting route and share the failover budget", async () => {
   const routes = [{ ...foundry, id: "proxy", name: "Foundry" }, { ...endpoint, model: neon, id: "public", name: "Public" }];
-  for (const retries of [1, 2]) {
-    const requests = serve((_, n) => n < 3 ? json({}, n === 1 ? 422 : 403) : textReply("OK"));
-    const answer = executeLlmCall(toolHistory(), undefined, null, { ...proxyOptions, routes, balancer: createBalancer(), retries });
-    if (retries === 1) await assert.rejects(answer, { status: 403 });
-    else assert.equal((await answer).provider, "Public");
-    assert.equal(requests.length, retries + 1);
-    assert.equal(requests[1].url.href, requests[0].url.href);
-    assert.ok(requests[1].body.contents[2].parts[0].text);
-    if (retries === 2) assert.deepEqual(requests[2].body.contents, requests[0].body.contents);
+  const historyError = () => json({}, 422);
+  for (const first of [historyError, () => sse([candidate([], "MALFORMED_FUNCTION_CALL")])]) {
+    for (const retries of [1, 2]) {
+      const requests = serve((_, n) => n === 1 ? first() : n === 2 ? json({}, 403) : textReply("OK"));
+      const answer = executeLlmCall(toolHistory(), undefined, null, { ...proxyOptions, routes, balancer: createBalancer(), retries });
+      if (retries === 1) await assert.rejects(answer, { status: 403 });
+      else assert.equal((await answer).provider, "Public");
+      assert.equal(requests.length, retries + 1);
+      assert.equal(requests[1].url.href, requests[0].url.href);
+      if (first === historyError) assert.ok(requests[1].body.contents[2].parts[0].text);
+      else assert.match(JSON.stringify(requests[1].body.contents), /one declared function call/);
+      if (retries === 2) assert.deepEqual(requests[2].body.contents, requests[0].body.contents);
+    }
   }
 });
 
-test("an Envision task keeps context and images before successive native tool exchanges and a 422 retry", async () => {
+function configureEnvisionTask(name) {
+  const saved = store.saveProvider({ ...foundry, name });
+  const config = store.providerConfigValues({ ...saved, model: neon });
+  saveConfig({ ...config, LEARNING: "off" });
+  for (const key of Object.keys(config)) delete process.env[key];
+}
+
+test("an Envision task continues a bot setup once, with approvals only for accepted calls", async t => {
+  const { createAgent } = await import("../src/agent.js");
+  const { createDesktopUI } = await import("../src/desktop/ui.js");
+  const { listBots } = await import("../src/bots.js");
+  configureEnvisionTask("Bot setup fixture");
+  const create = name => ({ name, mission: "Review drafts." });
+  const call = (id, name, args) => ({ functionCall: { id, name, args }, thoughtSignature: "sig-" + id });
+  // Each accepted creation asks for a specialty outside the chat. It must
+  // not consume a chat reply or the retry for the rejected tool call.
+  const requests = [], specialties = [];
+  serve(request => {
+    const { contents } = request.body;
+    if (contents.length === 1 && contents[0].parts[0].text?.startsWith("GIZMO BOT SPECIALTY")) {
+      specialties.push(request.body);
+      return textReply(JSON.stringify({ specific: true, specialty: "Draft editing" }));
+    }
+    const n = requests.push(request);
+    if (n === 1) return sse([candidate([call("load", "load_tools", { groups: ["bots"] })], "STOP")]);
+    if (n === 2) return sse([candidate([call("first", "bot_create", create("Editor"))], "STOP")]);
+    if (n === 3) return sse([candidate([call("rejected", "bot_create", create("Unwanted"))]), candidate([], "MALFORMED_FUNCTION_CALL")]);
+    if (n === 4) return sse([candidate([call("second", "bot_create", create("Reviewer"))], "STOP")]);
+    if (n === 5) return sse([candidate([call("check", "bot_list", {})], "STOP")]);
+    return textReply("Both bots are ready.");
+  });
+  const events = [], approvals = [];
+  const ui = createDesktopUI(event => events.push(event));
+  ui.confirmTool = async tool => { approvals.push(tool.args.name); return true; };
+  const agent = createAgent(ui, { processHooks: false, reviewChanges: true });
+  t.after(() => agent.quit());
+  await agent.start();
+  agent.setDirectory(home);
+  await agent.submit("Create Editor and Reviewer to review drafts, then check both bots.");
+  assert.deepEqual(events.filter(e => e.entry?.role === "ERROR"), []);
+  assert.deepEqual(events.filter(e => e.type === "finished").map(e => e.outcome), ["Finished"]);
+  assert.equal(agent.conversation.at(-1).content, "Both bots are ready.");
+  assert.equal(requests.length, 6);
+  assert.equal(specialties.length, 2);
+  assert.ok(specialties.every(body => !body.tools?.length));
+  assert.deepEqual(approvals, ["Editor", "Reviewer"]);
+  assert.deepEqual(listBots().map(bot => bot.name).sort(), ["Editor", "Reviewer"]);
+  const results = agent.conversation.filter(message => message.role === "tool");
+  assert.deepEqual(results.map(result => result.tool_call_id), ["load", "first", "second", "check"]);
+  const roster = JSON.parse(results.at(-1).content);
+  assert.equal(roster.count, 2);
+  assert.deepEqual(roster.bots.map(bot => bot.specialty), ["Draft editing", "Draft editing"]);
+  assert.deepEqual(requests[3].body.contents, requests[2].body.contents);
+  assert.deepEqual(requests[4].body.systemInstruction, requests[2].body.systemInstruction);
+  assert.doesNotMatch(JSON.stringify(agent.conversation), /Unwanted|one declared function call|GIZMO BOT SPECIALTY/);
+});
+
+async function envisionAgent(name, uiOptions) {
   const { createAgent } = await import("../src/agent.js");
   const { createHeadlessUI } = await import("../src/headless-ui.js");
-  const saved = store.saveProvider({ ...foundry, name: "Task fixture" });
-  const config = store.providerConfigValues({ ...saved, model: neon });
-  saveConfig(config);
-  for (const key of Object.keys(config)) delete process.env[key];
+  configureEnvisionTask(name);
+  const ui = createHeadlessUI(uiOptions);
+  return { ui, agent: createAgent(ui, { processHooks: false }) };
+}
+
+test("an Envision task keeps context and images before successive native tool exchanges and a 422 retry", async () => {
+  const { ui, agent } = await envisionAgent("Task fixture");
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   writeFileSync(join(home, "dot.png"), Buffer.from(png, "base64"));
   const requests = serve(({ body }, n) => {
@@ -654,8 +868,6 @@ test("an Envision task keeps context and images before successive native tool ex
     const [name, path] = n === 1 ? ["list_files", "."] : ["view_image", "dot.png"];
     return sse([candidate([{ functionCall: { name, args: { path }, id: String(n) }, thoughtSignature: "sig-" + n }], "STOP")]);
   });
-  const ui = createHeadlessUI();
-  const agent = createAgent(ui, { processHooks: false });
   try {
     await agent.start();
     agent.setDirectory(home);
@@ -674,6 +886,96 @@ test("an Envision task keeps context and images before successive native tool ex
     assert.ok(retry.contents.slice(1).every(c => c.parts.every(p => typeof p.text === "string")));
     assert.deepEqual(agent.conversation.filter(m => m.role === "tool").map(m => m.tool_call_id), ["1", "2"]);
     assert.equal(agent.conversation.some(m => String(m.content).includes("GIZMO TURN CONTEXT")), false);
+  } finally {
+    await agent.quit();
+  }
+});
+
+test("Envision can correct a rejected call between document reads without running or saving the rejected batch", async () => {
+  const { buildDocx } = await import("../src/documents/docx-writer.js");
+  const { buildXlsx, normalizeSheets } = await import("../src/documents/xlsx-writer.js");
+  writeFileSync(join(home, "notes.docx"), buildDocx("Project Maple").bytes);
+  writeFileSync(join(home, "counts.xlsx"), buildXlsx(normalizeSheets([{ rows: [["Units", 42]] }])));
+  const ran = [], notices = [];
+  const { ui, agent } = await envisionAgent("Document fixture", {
+    onToolFinished: tool => ran.push(tool.args.path), onActivity: text => notices.push(text),
+  });
+  const read = (path, id) => ({ functionCall: { name: "extract_document", args: { path }, id }, thoughtSignature: "sig-" + id });
+  const requests = serve((_, n) => {
+    if (n === 1) return sse([candidate([read("notes.docx", "first")], "STOP")]);
+    if (n === 2) return sse([
+      { ...candidate([read("discarded.docx", "partial")]), usageMetadata: { promptTokenCount: 100 } },
+      { ...candidate([], "MALFORMED_FUNCTION_CALL"), usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 7 } },
+    ]);
+    if (n === 3) return sse([{ ...candidate([read("counts.xlsx", "second")], "STOP"),
+      usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 11 } }]);
+    return textReply("Project Maple has 42 units.");
+  });
+  try {
+    await agent.start();
+    agent.setDirectory(home);
+    await agent.submit("Summarize notes.docx and counts.xlsx.");
+    assert.equal(ui.finalReply, "Project Maple has 42 units.", ui.errors.join("\n"));
+    assert.deepEqual(ran, ["notes.docx", "counts.xlsx"]);
+    const { requests: counted, input, output } = agent.usageSnapshot().turn;
+    assert.deepEqual([counted, input, output], [2, 250, 18], "count the rejected attempt and the correction once each");
+    assert.equal(requests.length, 4);
+    const [, original, retry, next] = requests.map(r => r.body);
+    assert.deepEqual(retry.contents.slice(1), original.contents.slice(1), "the signed exchange stays together");
+    assert.match(JSON.stringify(retry.contents.at(-1)), /Project Maple/);
+    assert.match(JSON.stringify(next.contents.at(-1)), /Units.*42/);
+    assert.deepEqual(retry.tools, original.tools);
+    assert.match(JSON.stringify(retry), /one declared function call/);
+    assert.ok(notices.some(text => /Retry 1.*MALFORMED_FUNCTION_CALL/.test(text)));
+    assert.doesNotMatch(JSON.stringify([next, agent.conversation]), /discarded\.docx|MALFORMED_FUNCTION_CALL|one declared function call/);
+    assert.deepEqual(agent.conversation.filter(m => m.role === "tool").map(m => m.tool_call_id), ["first", "second"]);
+  } finally {
+    await agent.quit();
+  }
+});
+
+test("after a persistent rejection, the standalone bridge command and /continue work in the same chat", async () => {
+  const { ui, agent } = await envisionAgent("Bridge fixture");
+  ui.headless = false;
+  const requests = serve(({ body }, n) => {
+    if (n === 1) return sse([candidate([{ functionCall: { name: "list_files", args: { path: "." }, id: "listed" } }], "STOP")]);
+    if (body.tools) return sse([candidate([], "MALFORMED_FUNCTION_CALL")]);
+    return textReply("I have the listing.");
+  });
+  try {
+    await agent.start();
+    agent.setDirectory(home);
+    await agent.submit("List this folder.");
+    assert.match(ui.errors.at(-1), /\/tools bridge by itself.*\/continue/);
+    assert.equal(agent.toolMode, "native");
+    await agent.submit("/tools bridge");
+    assert.equal(agent.toolMode, "bridge");
+    assert.equal(requests.length, 3);
+    await agent.submit("/continue");
+    assert.equal(ui.finalReply, "I have the listing.");
+    const resumed = requests.at(-1).body;
+    assert.equal(resumed.tools, undefined);
+    assert.match(JSON.stringify(resumed.contents), /Recorded host result for listed/);
+    assert.doesNotMatch(JSON.stringify(resumed.contents), /MALFORMED_FUNCTION_CALL|one declared function call/);
+    serve(() => sse([candidate([], "MALFORMED_FUNCTION_CALL")]));
+    await agent.submit("Now list the subfolders.");
+    assert.match(ui.errors.at(-1), /bridge is already on/);
+    assert.doesNotMatch(ui.errors.at(-1), /\/tools bridge/);
+  } finally {
+    await agent.quit();
+  }
+});
+
+test("unattended rejections count earlier usage chunks without suggesting chat commands", async () => {
+  const { ui, agent } = await envisionAgent("Unattended fixture");
+  const requests = serve(() => sse([{ usageMetadata: { promptTokenCount: 80 } }, candidate([], "MALFORMED_FUNCTION_CALL")]));
+  try {
+    await agent.start();
+    await agent.submit("List this folder.");
+    assert.equal(requests.length, 2);
+    assert.equal(agent.usageSnapshot().turn.input, 160);
+    assert.match(ui.errors.at(-1), /MALFORMED_FUNCTION_CALL/);
+    assert.doesNotMatch(ui.errors.at(-1), /\/tools bridge|\/continue|bridge is already on/);
   } finally {
     await agent.quit();
   }

@@ -71,7 +71,8 @@
 .invitation-bar p[data-warning] { color: var(--attention); overflow-wrap: anywhere; }
 .group-recipients {
   gap: 4px 12px; padding: 0; margin: 0; list-style: none; font-size: var(--t-small);
-  max-height: clamp(46px, 20dvh, 100px); overflow: auto;
+  /* Show two to four whole rows, including room for duplicate-name badges. */
+  max-height: calc(round(down, clamp(50px, 20dvh, 100px), 25px) - 4px); overflow: auto;
 }
-.group-recipients li { gap: 5px; max-width: 100%; }
+.group-recipients li { gap: 5px; max-width: 100%; height: 21px; }
 .group-recipients + p { flex-basis: 100%; }

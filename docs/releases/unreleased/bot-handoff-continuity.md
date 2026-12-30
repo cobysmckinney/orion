@@ -1,0 +1,1 @@
+Keep editing with the bot that drafted your email without leaving your usual chat. Try “Make it warmer” and check the name above your message. Choose a different contributor, continue from another open chat or use **×** to work with your current bot alone. A specialist can also ask a teammate for a detail and use the answer to finish its work.

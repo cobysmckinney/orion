@@ -19,6 +19,7 @@ import { readBundledSkills, readUserSkillFiles, skillLoadWarnings, loadCustomToo
 import { TOOL_REGISTRY } from "../tools.js";
 import { updateActiveProvider, findProvider, providerConfigValues, providerToolMode, sameEndpoint, keyNeededMessage, offeredEnvisionModel } from "../providers.js";
 import { CLIPBOARD_TOOL_NAMES, clipboardAvailable } from "../clipboard.js";
+import { sideRequest } from "./side-request.js";
 import { bindFeatureHandlers } from "../features/index.js";
 import { MARK_DONE_NAME, markDoneOffered } from "./mark-done.js";
 
@@ -72,6 +73,7 @@ export function installSettings(ctx) {
       .filter(({ effect }) => effect === "read-only" || typeof effect === "function")
       .map(tool => tool.readOnlyView ? tool.readOnlyView(tool) : tool) : definitions;
     ctx.combinedToolRegistry = { ...TOOL_REGISTRY, ...bindFeatureHandlers(ctx.featureStates, ctx.agentId, { ui, ...featureAccess(),
+      callModel: (prompt, signal, options) => sideRequest(prompt, signal, options, ctx),
       taskId: () => ctx.activeTaskEvidence?.taskId ?? null, prompt: (show, options) => ctx.promptSerially(show, options),
       // A call waiting on the user outside a prompt (a browser hand-off)
       // drops a Done signal given before it, as a prompt does.

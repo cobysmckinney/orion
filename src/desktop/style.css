@@ -806,6 +806,16 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .invited-bots { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; overflow: auto; max-height: 96px; padding: 2px; margin: 0; }
 .invited-bots li { flex: none; max-width: 100%; padding: 1px 1px 1px 5px; gap: 5px; border-radius: 16px; background: var(--hover); font-size: var(--t-small); }
 .invited-bots .icon-button { width: 24px; height: 24px; border-radius: 50%; }
+.follow-up-chip { min-width: 0; max-width: 100%; gap: 0; padding: 2px; border-radius: 16px; background: var(--hover); }
+.follow-up-chip .icon-button { flex: none; width: 24px; height: 24px; border-radius: 50%; }
+.follow-up-menu { min-width: 0; }
+.follow-up-choice { gap: 6px; color: var(--ink); font-size: var(--t-small); padding: 2px 6px; max-width: 100%; border-radius: 14px; }
+.follow-up-choice:hover, .follow-up-choice[aria-expanded=true] { background: var(--raised); }
+.follow-up-choice svg, .follow-up-menu .bot-avatar { flex: none; }
+.follow-up-menu .tool-menu { max-height: min(350px, 42vh); overflow-wrap: anywhere; }
+.follow-up-menu [aria-checked=true] { background: var(--hover); color: var(--accent-ink); }
+.follow-up-bar p { overflow-wrap: anywhere; }
+.follow-up-bar .tool-menu { max-width: min(100vw - 38px, 100cqi - 48px); }
 #suggestions { position: absolute; bottom: calc(100% + 8px); left: 0; right: 0; max-height: 260px; overflow: auto; padding: 5px; border: 1px solid var(--line-strong); border-radius: 16px; background: var(--picker-surface); box-shadow: var(--picker-shadow); z-index: 3; }
 #suggestions button { width: 100%; display: flex; gap: 16px; padding: 8px 10px; border-radius: 10px; text-align: left; font-size: var(--t-ui); }
 #suggestions button[aria-selected=true], #suggestions button:hover { background: var(--hover); }
@@ -1081,6 +1091,7 @@ dialog .toast { max-height: 20dvh; }
 :is(.avatar-shapes,.avatar-expressions) button[aria-pressed=true] { background: var(--selected); border-color: var(--muted); color: var(--ink); }
 .bot-form { display: flex; align-items: flex-start; gap: clamp(28px, 5cqi, 54px); }
 .bot-fields { flex: 1; min-width: 0; display: grid; gap: 16px; }
+.bot-identity-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
 .bot-fields .page-note, .bot-fields .page-warning { margin-top: -8px; }
 .bot-editor > fieldset > .page-note:first-child { margin: -10px 0 20px; }
 .bot-fields summary, .delete-bot summary { font-size: var(--t-ui); cursor: pointer; color: var(--muted); }
