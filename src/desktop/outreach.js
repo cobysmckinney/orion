@@ -5,7 +5,7 @@ import { accessRevision, readAutomaticAccess } from "../automatic-access.js";
 import { actionsEnabled, automaticMission } from "../automatic-work.js";
 import { MAIN_BOT_IDENTITY } from "../bot-mentions.js";
 import { isBotId, isBotJob, ownerOf } from "../bot-tasks.js";
-import { listBots, readNotebook } from "../bots.js";
+import { listBots, notebookInfo, notebookVersion } from "../bots.js";
 import { readTunables } from "../config.js";
 import { SCHEDULE_PATH } from "../constants.js";
 import { recordDiagnostic } from "../diagnostics.js";
@@ -150,7 +150,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     if (!schedule) return false;
     const found = isBotJob(bot) ? listBots(schedule).find(row => row.id === bot.id) : MAIN_BOT_IDENTITY;
     if (!active(found, prefs) || accessRevision(found) !== access || identity(found) !== identity(bot) ||
-        (isBotJob(bot) && readNotebook(bot.id) !== notebook)) return false;
+        (notebook && notebookVersion(bot.id) !== notebook.revision)) return false;
     if (selection) return confirmFiles(found, schedule, selection, rules);
     if (reason.taskId) {
       const issue = await unresolvedReason(found, schedule.find(job => job.id === reason.taskId), schedule, now(), rules);
@@ -161,7 +161,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     return assignmentReason(found, now(), chat)?.key === reason.key;
   }
 
-  function offered({ bot, reason, documents, selection }) {
+  function offered({ bot, reason, documents, selection }, notebook) {
     const actions = [];
     let mission;
     if (actionsEnabled(bot, preferences.read()) && actionAvailable(store.read().checks, reason.owner, now())) {
@@ -170,7 +170,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       // the bot's existing assignment can authorize work with new files.
       if (reason.source !== "new filenames" && canDraft(rules)) actions.push("draft", "checklist");
       if (runMission) {
-        try { mission = automaticMission(bot, reason.source, documents, rules); }
+        try { mission = automaticMission(bot, reason.source, documents, rules, notebook?.revision); }
         catch { /* An unavailable folder does not prevent a message. */ }
         if (mission && (!selection || fingerprint(mission.files) === selection.revision)) actions.push("mission");
       }
@@ -277,18 +277,18 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     const exchangeContext = contextOf(chat, unansweredPostsStart(chat.agent.conversation));
     if (previous && previous.context !== exchangeContext && previous.context !== context) return false;
     if (previous && reason.chatId && previous.chat !== fingerprint(chat.id)) return false;
-    const notebook = isBotJob(bot) ? readNotebook(bot.id) : "";
+    const notebook = isBotJob(bot) ? notebookInfo(bot.id) : null;
     const ready = (action = false) => idle() && chats.outreachReady(chat) && contextOf(chat) === context && permitted(choice, action);
     const valid = async () => await current(choice, chat, context, notebook) && ready();
     if (!await valid()) return false;
     const claim = await claimOpportunity(store, reason, chat.id, exchangeContext, now());
     if (!claim) return false;
-    const { actions, mission } = offered(choice);
+    const { actions, mission } = offered(choice, notebook);
     let decision;
     try {
       if (!await valid()) return true;
       const exchange = recentExchange(chat.agent.conversation);
-      const prompt = outreachPrompt({ ...reason, name: bot.name, mission: bot.prompt, notebook, actions,
+      const prompt = outreachPrompt({ ...reason, name: bot.name, mission: bot.prompt, notebook: notebook?.text ?? "", actions,
         exchange: exchange && now() - exchange.at <= REVIEW_HORIZON ? exchange : null, revisit: Boolean(previous) }, now());
       const reply = await chat.agent.considerOutreach(prompt, AbortSignal.any([signal, AbortSignal.timeout(30_000)]), actions.includes("draft"));
       // Malformed model output is a decision to stay quiet. Reserve the

@@ -1,0 +1,1 @@
+When a specialist starts an assignment on its own, it follows the saved notebook rules without changing the notebook or taking messages from the chat queue. A notebook edit stops the old assignment before its next operation.

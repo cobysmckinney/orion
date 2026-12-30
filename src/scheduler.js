@@ -963,7 +963,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
       const { createPreferences } = await import("./desktop/preferences.js");
       work = await prepareAutomaticWork(job, automatic, policy, createPreferences());
     } catch {
-      return { outcome: "Blocked", error: "Automatic work stopped because its assignment, files or permissions could not be verified." };
+      return { outcome: "Blocked", error: "Automatic work stopped because its assignment, notebook, files or permissions could not be verified." };
     }
   }
   if (isDirectJob(job)) return runDirectJobHere(job, { notify });
@@ -1066,11 +1066,20 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   // The request's own outcome, as the terminal and the desktop chat show it
   // (src/agent/request.js); a helper's partial report is already in it. Only
   // a run that never reported one is judged from its session.
-  const reported = stoppedAtLimit ? "Timed out" : ui.outcome ?? (errors.length ? "Needs attention" : coverage?.partial ? "Partial" : "Finished");
+  let reported = stoppedAtLimit ? "Timed out" : ui.outcome ?? (errors.length ? "Needs attention" : coverage?.partial ? "Partial" : "Finished");
   const sources = brief?.report();
   // Filter the complete text before an excerpt can split a page reference.
   const reportText = brief?.reportText ?? (text => text);
-  const answer = reportText(ui.finalReply ?? "");
+  let answer = reportText(ui.finalReply ?? "");
+  // A final reply has no tool dispatch to recheck the assignment. Keep
+  // the host's receipt for any files already created, but not stale advice.
+  if (work && isCompleted(reported)) {
+    try { work.verify(); }
+    catch {
+      reported = "Needs attention";
+      answer = "The assignment, notebook, files or permissions changed during automatic work. Check any files already saved before using them.";
+    }
+  }
   const report = [work?.report(), sources?.text, answer, event?.report].filter(Boolean).join("\n\n");
   const reportErrors = [...errors, ...ui.errors].map(reportText);
   // The mode the run worked in and how many steps it refused (counts only).
