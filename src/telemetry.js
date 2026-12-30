@@ -2,7 +2,7 @@
 // doing, which tools ran and how long they took. Metadata only; never
 // arguments, results or conversation text.
 import { recordDiagnostic } from "./diagnostics.js";
-import { isToolFailure } from "./tool-results.js";
+import { failedToolState, toolResultState } from "./tool-results.js";
 import { cacheWriteTokens, normalizeUsage } from "./usage.js";
 import { BROWSER_OPERATIONS } from "./browser/operations.js";
 
@@ -63,8 +63,10 @@ export function createTelemetry() {
     },
 
     toolFinished(tool, result, durationMs) {
-      const ok = !isToolFailure(result);
-      const failure = ok ? undefined : result?.error || `Exit ${result?.exit_code}: ${result?.stderr || "command failed"}`;
+      const state = toolResultState(result, tool);
+      const ok = !failedToolState(state);
+      const failure = ok ? undefined : result?.error || (result?.exit_code
+        ? `Exit ${result.exit_code}: ${result.stderr || "command failed"}` : state);
       const entry = recordDiagnostic("tool_finished", {
         request: request?.id, tool: tool.name, action: toolAction(tool), source: result?.source, ok,
         error: failure, duration_ms: durationMs, exit_code: result?.exit_code,

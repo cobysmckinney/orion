@@ -5,6 +5,7 @@ import { sharedGraphConnection } from "./graph/connection.js";
 import { cloudNamed } from "./graph/clouds.js";
 import { graphPageFilter } from "./graph/briefing-links.js";
 import { appService } from "./apps/index.js";
+import { googleRetryReason } from "./apps/google-oauth.js";
 import { batchRequests, isGraphBatch, normalizeMethod, parseGraphPath } from "./graph/policy.js";
 
 const sources = { mail: "Mail", calendar: "Calendar" };
@@ -70,6 +71,8 @@ const localTime = iso => new Date(iso).toLocaleString(undefined, {
   month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 });
 
+const inAccounts = action => `${action} in Settings → Accounts, then choose Run now.`;
+
 function recoveryFor(checks) {
   if (checks.some(check => check.reason === "sign-in")) return "Sign in to Microsoft 365 again";
   if (checks.some(check => check.status === "unconfigured")) return "Sign in to Microsoft 365";
@@ -83,7 +86,7 @@ function coverageReport(checks, provider) {
     `${sources[source]} ${status}${at ? ` · ${localTime(at)}` : ""}`).join(". ");
   const recovery = !partial ? "" : checks.filter(c => c.status !== "checked").every(c => c.reason === "limit")
     ? " More results were available. Narrow the date range and run the brief again."
-    : ` ${provider.recover(checks)} in Settings → Accounts, then choose Run now.`;
+    : ` ${provider.recover(checks)}`;
   return { checks, partial, text: `${provider.name} · ${summary}.${recovery}` };
 }
 
@@ -121,7 +124,7 @@ function microsoftSource(connection) {
     } catch { /* an invalid next link leaves this page incomplete */ }
   }
   return {
-    name: "Microsoft 365", missing, recover: recoveryFor, reportText: pages.reportText,
+    name: "Microsoft 365", missing, recover: checks => inAccounts(recoveryFor(checks)), reportText: pages.reportText,
     instruction: "Load the graph tools. Check recent mail (including sent replies) with GET /me/messages " +
       "and today's meetings with GET /me/calendarView for the local day. Follow next_link until done or report missing pages.",
     observe(tool, result, record) {
@@ -134,11 +137,13 @@ function microsoftSource(connection) {
 
 const googleChecks = { mail: "gmail", calendar: "calendar" };
 function googleRecovery(checks) {
-  if (checks.some(check => check.status === "unconfigured")) return "Connect Google Workspace";
-  if (checks.some(check => check.reason === "disabled")) return "Allow scheduled reads for Google Workspace";
-  if (checks.some(check => check.reason === "sign-in")) return "Reconnect Google Workspace";
-  if (checks.some(check => check.reason === "permission")) return "Grant Google Workspace access to Gmail and Calendar";
-  return "Check Google Workspace access";
+  if (checks.some(check => check.status === "unconfigured")) return inAccounts("Connect Google Workspace");
+  if (checks.some(check => check.reason === "disabled")) return inAccounts("Allow scheduled reads for Google Workspace");
+  if (checks.some(check => check.reason === "invalid_client")) return inAccounts("Check the Desktop app client and reconnect Google Workspace");
+  if (checks.some(check => check.reason === "sign-in")) return inAccounts("Reconnect Google Workspace");
+  if (checks.some(check => check.reason === "permission")) return inAccounts("Grant Google Workspace access to Gmail and Calendar");
+  const retry = checks.map(check => googleRetryReason(check.reason)).find(Boolean);
+  return retry ? `${retry} Wait a little, then choose Run now to try again.` : inAccounts("Check Google Workspace access");
 }
 
 function googleSource(connection) {
@@ -154,6 +159,7 @@ function googleSource(connection) {
   }
   function status(action, result) {
     if (result?.reason === "unconfigured") return { status: "unconfigured" };
+    if (result?.reason === "invalid_client" || googleRetryReason(result?.reason)) return { status: "unavailable", reason: result.reason };
     const reason = { permissions: "permission", expired: "sign-in", disabled: "disabled" }[result?.reason];
     if (reason) return { status: "unavailable", reason };
     if (result?.error || result?.app !== "google" || result.action !== action || result.truncated ||
@@ -178,7 +184,7 @@ function googleSource(connection) {
 // A newer release may have saved a source this one does not recognize.
 // Never silently substitute a different account.
 const unavailable = {
-  name: "Saved source", missing: { status: "unavailable" }, recover: () => "Check the saved account",
+  name: "Saved source", missing: { status: "unavailable" }, recover: () => inAccounts("Check the saved account"),
   instruction: "The configured source is unavailable in this version. Do not use another account.", observe() {},
 };
 

@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DATA_FOLDER_MARKER } from "../src/data-dir.js";
 import { removeLink, settleDataFolderAtStart } from "../src/data-folder-move.js";
 import { launcherCommandText, terminalCommandText } from "../src/desktop/app-identity.js";
 import { planUninstall, removePlanned, runsElevated, runUninstall, runsThisCopy, scannedEdithProcesses, sharedElectronProfile, sizeLabel } from "../src/update/uninstall.js";
@@ -120,6 +121,26 @@ test("uninstall --data deletes the data folder the resolver finds, never one WIN
   assert.equal(second.code, 0, second.output);
   assert.equal(existsSync(join(folder, "config")), true);
   assert.match(second.output, /WINGMAN_HOME[\s\S]*Delete it yourself/);
+});
+
+test("simultaneous desktop and scheduler starts leave one marked folder and its link for uninstall --data", async () => {
+  const fixture = installed();
+  const legacy = join(fixture.home, ".edith"), moved = join(fixture.home, ".orion");
+  const ready = Promise.withResolvers();
+  const start = role => settleDataFolderAtStart({ role, home: fixture.home, env: {}, platform: "win32",
+    inUse: () => ready.promise, place: () => null });
+  // Both hosts have inspected the same standalone folder before either
+  // finishes its liveness check.
+  const starts = [start("desktop"), start("scheduler")];
+  ready.resolve(null);
+  const results = await Promise.all(starts);
+  assert.equal(existsSync(join(moved, DATA_FOLDER_MARKER)), true);
+  assert.deepEqual(results.map(result => result.outcome).sort(), ["moved", "none"]);
+  assert.deepEqual(await start("desktop"), { state: "moved", outcome: "none" });
+  const plan = planUninstall({ ...fixture, withData: true, platform: "win32", folders: [], canChange: () => true });
+  assert.deepEqual(plan.remove.filter(item => item.link || item.data).map(item => [item.path, Boolean(item.link)]),
+    [[legacy, true], [moved, false]]);
+  for (const folder of [legacy, moved]) assert.equal(readFileSync(join(folder, "memory", "office.md"), "utf8"), "kept\n");
 });
 
 test("uninstall --data after the move removes the ~/.edith link itself, never through it, then ~/.orion", async () => {

@@ -1,0 +1,1 @@
+Recurring tasks now recognize a successful retry and a text file read in full across several pages. Changing a web search query starts a new comparison. Missing checks and skipped lines still need attention.

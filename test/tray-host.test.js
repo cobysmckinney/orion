@@ -10,6 +10,8 @@ import { fixtureHome } from "./helpers/fixture-home.js";
 
 const { home: fixture } = fixtureHome("tray-host");
 const tray = await import("../src/desktop/tray-host.js");
+const { relaunchCommand } = await import("../src/desktop/launch.js");
+const { signInCommand } = await import("../src/desktop/autostart.js");
 const { closePromptOptions } = await import("../src/desktop/close-prompt.js");
 const { trackQuitRequests } = await import("../src/desktop/quit-teardown.js");
 
@@ -50,9 +52,13 @@ test("closing the window: the tray while there is work, otherwise as before (D4)
 });
 
 // A fake clock and the conditions the hidden host reads.
-function hostFixture(overrides = {}) {
+function hostFixture(overrides = {}, argv) {
   let time = 0;
   const state = { hidden: true, chatsWorking: false, runInFlight: false, updateReady: true, scheduledWork: true, residentByChoice: false, ...overrides };
+  if (argv) {
+    state.hidden = tray.startsHidden(argv);
+    state.residentByChoice = tray.startsResident(argv);
+  }
   const calls = [];
   const check = tray.createHostCheck({
     hidden: () => state.hidden, chatsWorking: () => state.chatsWorking, runInFlight: () => state.runInFlight,
@@ -62,6 +68,43 @@ function hostFixture(overrides = {}) {
   const advance = (ms) => { time += ms; return check.check(); };
   return { state, calls, check, advance };
 }
+
+test("a tray update preserves whether the host should quit when idle (#1276)", () => {
+  const install = { node: "electron.exe", root: fixture, platform: "win32" };
+  for (const signIn of [false, true]) {
+    const argv = signIn ? signInCommand(install) : [install.node, "main.js", "desktop"];
+    const old = hostFixture({ runInFlight: true, scheduledWork: false }, argv);
+    assert.equal(old.state.hidden, signIn);
+    old.state.hidden = true; // The manually opened window closed while the last task was running.
+    assert.equal(old.advance(120_000), null);
+    old.state.runInFlight = false;
+    assert.equal(old.advance(0), null, "the update settles before idle quit");
+    assert.equal(old.advance(119_999), null);
+    assert.equal(old.advance(1), "restart");
+
+    const [, args] = relaunchCommand({ ...install, hidden: true, residentByChoice: old.state.residentByChoice });
+    assert.ok(args.includes("--tray-restart"), "neither restart is a fresh sign-in");
+    const updated = hostFixture({ updateReady: false, scheduledWork: false }, args);
+    assert.equal(updated.state.hidden, true);
+    assert.equal(updated.advance(0), signIn ? null : "quit");
+    assert.equal(updated.advance(120_000), null);
+    assert.deepEqual(updated.calls, signIn ? [] : ["quit"]);
+  }
+});
+
+test("temporary tray hosts still run scheduled work across repeated updates", () => {
+  let host = hostFixture();
+  for (let update = 0; update < 2; update++) {
+    host.state.updateReady = true;
+    assert.equal(host.advance(0), null);
+    assert.equal(host.advance(120_000), "restart");
+    const [, args] = relaunchCommand({ node: "node", root: fixture, hidden: true, residentByChoice: host.state.residentByChoice });
+    host = hostFixture({ updateReady: false }, args);
+    assert.equal(host.advance(0), null, "a scheduled task keeps it");
+  }
+  host.state.scheduledWork = false;
+  assert.equal(host.advance(0), "quit");
+});
 
 test("idle restart: never while the window is shown, a chat works or a run is in flight; once all are clear", () => {
   const { state, calls, advance } = hostFixture({ hidden: false });
@@ -148,6 +191,8 @@ test("the tray menu is Open, Pause scheduling and Quit; Quit counts chats and th
   assert.equal(tray.quitPromptOptions(1, true).message, "2 tasks are still in progress.");
   assert.match(tray.quitPromptOptions(0, true).message, /scheduled task/);
   assert.match(tray.quitPromptOptions(0, true).detail, /won’t retry this run automatically/);
+  assert.equal(tray.quitPromptOptions(0, 2).message, "2 tasks are still in progress.");
+  assert.match(tray.quitPromptOptions(0, 2).detail, /both scheduled tasks/);
 });
 
 test("the close question says where Gizmo waits where it has a tray, and that a waiting chat waits", () => {
@@ -161,6 +206,9 @@ test("the close question says where Gizmo waits where it has a tray, and that a 
   const mixed = closePromptOptions(tasks, { runInFlight: true });
   assert.equal(mixed.message, "3 tasks are still in progress.");
   assert.match(mixed.detail, /stops the scheduled task/);
+  const both = closePromptOptions(tasks, { runInFlight: 2 });
+  assert.equal(both.message, "4 tasks are still in progress.");
+  assert.match(both.detail, /stops both scheduled tasks/);
 });
 
 test("the first close to the tray is explained once, and the record is a file of its own", () => {
