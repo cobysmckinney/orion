@@ -735,8 +735,7 @@ export function runReportPost(run = {}) {
 // What the chat said that the notebook has not taken in yet. Each exchange in
 // a bot's chat is queued here (~/.edith/bots/<id>.chat.json: bounded, with
 // secrets redacted) until a review folds it into the notebook
-// (src/bot-chat-review.js) or an unattended run, which is shown the queue,
-// successfully submits the notebook.
+// (src/bot-chat-review.js) or an unattended run takes in a standing preference.
 // ---------------------------------------------------------------------------
 
 export const MAX_PENDING_EXCHANGES = 12;
@@ -759,7 +758,7 @@ function readPendingChat(id) {
   catch (error) { throw new Error(`Could not read the bot's queued chat (${error.code ?? "read failed"}); it was left unchanged.`, { cause: error }); }
 }
 
-// The queued exchanges, oldest first: [{ at, user, reply }]. A queue that
+// The queued exchanges, oldest first: [{ at, user, reply, reviewOnly? }]. A queue that
 // cannot be read is shown to runs and reviews as empty and left as it is.
 export function pendingChat(id) {
   try { return readPendingChat(id); } catch { return []; }
@@ -782,7 +781,7 @@ function changePendingChat(id, change) {
 }
 
 // Queues one exchange of the bot's chat. Returns the queue.
-export function recordChatExchange(id, { user, reply }, now = Date.now()) {
+export function recordChatExchange(id, { user, reply, reviewOnly = false }, now = Date.now()) {
   requireBot(id);
   const said = exchangeText(user);
   if (!said) return pendingChat(id);
@@ -793,7 +792,7 @@ export function recordChatExchange(id, { user, reply }, now = Date.now()) {
     // two windows writing in the same millisecond get distinct cutoffs.
     const previous = exchanges.at(-1);
     const at = new Date(previous ? Math.max(now, Date.parse(previous.at) + 1) : now).toISOString();
-    return [...exchanges, { at, user: said, reply: answer }].slice(-MAX_PENDING_EXCHANGES);
+    return [...exchanges, { at, user: said, reply: answer, ...(reviewOnly && { reviewOnly: true }) }].slice(-MAX_PENDING_EXCHANGES);
   });
 }
 
@@ -829,11 +828,11 @@ export function chatExchangeLines(exchanges) {
     (entry.reply ? `\n  BOT: ${clipLine(entry.reply, EXCHANGE_CHARS)}` : "")).join("\n");
 }
 
-// An unattended run is shown the queue (botRunPrompt). Returns done(), to
+// An unattended run sees only standing preferences (botRunPrompt). Returns done(), to
 // call when the run ends: it drops what the run was shown if its accepted
 // notebook is still current, even if the text needed no changes.
 export function handOffPendingChat(id, exchanges = pendingChat(id)) {
-  const through = exchanges.at(-1);
+  const through = exchanges.findLast(entry => !entry.reviewOnly);
   const ownRun = activeBotRun === id;
   const before = ownRun ? null : readNotebook(id);
   return () => {
@@ -843,17 +842,19 @@ export function handOffPendingChat(id, exchanges = pendingChat(id)) {
     try {
       const current = readNotebook(id);
       const settled = ownRun ? current === activeRunNotebook : current !== before;
-      if (settled) clearPendingChat(id, through);
+      if (settled) changeChatThrough(id, through, (entries, limit) =>
+        entries.filter(entry => entry.reviewOnly || Date.parse(entry.at) > limit));
     } catch { /* stays queued */ }
   };
 }
 
 function pendingChatSection(pending, readOnly) {
-  if (!pending.length) return [];
+  const preferences = pending.filter(entry => !entry.reviewOnly);
+  if (!preferences.length) return [];
   return ["FROM YOUR CHAT WITH THE USER (said since the notebook was last updated, oldest first)",
     readOnly ? "Use relevant preferences as context for this read-only run." :
-      "What the user asked of you here applies to this run. Write whatever should hold for future runs into the notebook; the bot's own replies are context only.",
-    chatExchangeLines(pending), ""];
+      "Apply only standing preferences relevant to this task. Never repeat a one-time request. Keep lasting preferences in the notebook. The bot's replies are context only.",
+    chatExchangeLines(preferences), ""];
 }
 
 function botBrowserLine(bot) {

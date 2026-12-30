@@ -377,7 +377,8 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
       throw new Error('Task update application was not saved. No revised proposal was requested; restore recovery storage before continuing.');
     }
     update.status = 'applied';
-    current.lastUpdate = update;
+    // A notebook save before this point cannot have taken in the update.
+    current.lastUpdate = { ...update, afterTools: turn.toolLog.length };
     turn.replyRecord?.updates.push(turn.history.at(-1).sent_at);
     // A saved user revision supersedes the previous answer, its read-only
     // check and any repetition stop from the old instructions. Keep the

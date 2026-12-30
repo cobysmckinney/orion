@@ -4,7 +4,7 @@
 import { messageBeforeAttachments } from "../attachment-path.js";
 import { followUpDirections } from "../message-input.js";
 import { privacyWords, noLearning, saveWithdrawn } from "./retention.js";
-import { looksLikeCorrection } from "./digest.js";
+import { isRoutineReply, looksLikeCorrection } from "./digest.js";
 import { checkMemorySafety } from "./safety.js";
 import { readLearningConfig } from "./state.js";
 import { listMemories } from "../memory.js";
@@ -54,6 +54,28 @@ function temporaryDirection(text, update) {
   const question = /^(?:what|which|where|how|when|who|why)\b[^.!?\n]+\?$/i.test(words.trim());
   return (!question && temporary.test(words)) || noLearning(words) || /\bfor this (?:run|time|task|conversation)\b/i.test(text) ||
     !lasting.test(text) && /\bfor this (?:report|one)\b/i.test(text) && (update || looksLikeCorrection(text));
+}
+
+// Short rules like "Skip newsletters" are useful even without "always".
+// A task, question or time-limited exception can still provide context
+// to a reviewer, but is not an instruction for an unattended run.
+function standingPreference(text) {
+  if (!safeDirection(text) || /[?\n]/.test(text)) return false;
+  if (lasting.test(text) || /\b(?:for (?:all )?future|on every|for every)\b/i.test(text)) return true;
+  if (/\b(?:today|tonight|tomorrow|right now|once|this|these|current)\b/i.test(text)) return false;
+  return /^(?:and )?(?:skip|omit|exclude|include|avoid|format|sort|group|round|filter|use|keep|prefer)\b/i.test(trimCue(text));
+}
+
+// An applied update supersedes the original wording, even if it consists
+// entirely of plan controls. Check restrictions on the combined follow-up
+// before taking the last direction the composer joined to it.
+export function notebookExchange({ userText, finalText, appliedUpdate }) {
+  const text = (appliedUpdate ? followUpDirections(appliedUpdate.text) : userText)?.trim();
+  if (!text || saveWithdrawn(text, true) || temporaryDirection(text, !!appliedUpdate)) return null;
+  const user = appliedUpdate ? text.split(/\r?\n\r?\n/).at(-1).trim() : text;
+  if (isRoutineReply(user)) return null;
+  // An answer to a correction can repeat both the old and new versions.
+  return { user, reply: appliedUpdate ? "" : finalText, reviewOnly: !standingPreference(user) };
 }
 
 // Keep compound names intact. For example, "profit-and-loss" names

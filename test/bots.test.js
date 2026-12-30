@@ -754,6 +754,37 @@ function boundChat(name = "Inbox triage") {
   return { bot, state };
 }
 
+test("an unattended run settles only the standing directions it received", () => {
+  const { bot, state } = boundChat();
+  const finish = (userText, info = {}, outcome = "Finished") => {
+    const { event } = chatTurn("NO CHANGE", { userText });
+    Object.assign(event.info, info);
+    botsFeature.onRequestFinished({ ...event, outcome }, { state });
+  };
+  for (const outcome of ["Partial", "Paused", "Stopped", "Failed", "Timed out"]) finish("Skip invoices.", {}, outcome);
+  for (const text of ["Never mind.", "Continue", "Only this time, skip invoices.", "Don't save this.\n\nAlways skip invoices."]) {
+    finish("Skip letters.", { appliedUpdate: { text } });
+  }
+  finish("Skip personal mail.", { reviewCorrection: true });
+  assert.deepEqual(bots.pendingChat(bot.id), []);
+  finish("What did the report say?");
+  finish("Use a blue cover today.");
+  const toolLog = [{ name: "bot_notebook", args: { id: bot.id }, failed: false }];
+  finish("Skip receipts.", { toolLog, appliedUpdate: { text: "Skip statements.\n\nSkip newsletters.", afterTools: 1 } }, "Verified");
+  finish("Skip calendars.", { toolLog, appliedUpdate: { text: "Skip bills.", afterTools: 0 } });
+  state.reviewer.pause();
+  const prompt = bots.botRunPrompt(bot);
+  assert.match(prompt, /Skip newsletters\./);
+  assert.doesNotMatch(prompt, /report say|blue cover|receipts|statements|calendars|bills|Understood/);
+  const done = bots.handOffPendingChat(bot.id);
+  bots.writeNotebook(bot.id, "- Skip newsletters.");
+  done();
+  const remaining = bots.pendingChat(bot.id);
+  assert.deepEqual(remaining.map(entry => entry.user), ["What did the report say?", "Use a blue cover today."]);
+  assert.doesNotMatch(bots.botRunPrompt(bot), /FROM YOUR CHAT WITH THE USER/);
+  assert.match(reviewPrompt(bot, "", remaining), /What did the report say\?[\s\S]*blue cover today/);
+});
+
 test("a quiet bot chat is reviewed into the notebook, with a notice that can be undone", async () => {
   const { bot, state } = boundChat();
   bots.writeNotebook(bot.id, "- Flag client mail.");

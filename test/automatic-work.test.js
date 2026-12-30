@@ -7,9 +7,9 @@ import { join } from "node:path";
 import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
 
 const { workspace } = agentFixture("automatic-work");
-const { CONFIG_DIR, CONFIG_PATH, APPROVALS_PATH } = await import("../src/constants.js");
+const { BOTS_DIR, CONFIG_DIR, CONFIG_PATH, APPROVALS_PATH } = await import("../src/constants.js");
 const { automaticMission, missionArgument, parseMissionArgument, prepareAutomaticWork } = await import("../src/automatic-work.js");
-const { createBot, recordChatExchange, pendingChat, updateBot, queueBotRun } = await import("../src/bots.js");
+const { createBot, recordChatExchange, pendingChat, updateBot, queueBotRun, writeNotebook, notebookInfo } = await import("../src/bots.js");
 const { findJob, readJobs, updateJobs } = await import("../src/schedule.js");
 const { machinePolicy } = await import("../src/machine-policy.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
@@ -21,6 +21,7 @@ const { DEFAULT_MISSION } = await import("../src/bot-tasks.js");
 
 const policy = machinePolicy();
 const instruction = "Summarize incoming meeting notes and keep a copy of each original.";
+const rule = "Exclude canceled rows from the minutes.";
 const make = (options = {}) => createBot({ name: "Minutes", workspace, mission: instruction,
   computer: { ownFolder: true, ownBrowser: false }, ...options });
 const missionFor = (bot, documents = []) => automaticMission(bot, documents.length ? "new filenames" : "new assignment", documents, policy);
@@ -50,6 +51,8 @@ function runner(t, provider, options = {}) {
 
 test("the normal runner works from a fresh document, keeps the original and records a verified result", async t => {
   const bot = make();
+  writeNotebook(bot.id, [rule, "Use one section for each meeting.\n".repeat(30), "Keep the original meeting date."].join("\n"));
+  const notebook = notebookInfo(bot.id);
   recordChatExchange(bot.id, { user: "Separate question for the normal run", reply: "Answer" });
   const queue = pendingChat(bot.id);
   writeFileSync(join(bot.workspace, "meeting.txt"), "Agreed to launch in May.");
@@ -64,6 +67,13 @@ test("the normal runner works from a fresh document, keeps the original and reco
   assert.equal(launches.length, 1);
   assert.equal(launches[0].timeoutMs, 240000);
   assert.equal(provider.sent.length, 6, JSON.stringify(run));
+  const first = JSON.stringify(provider.sent[0].messages);
+  assert.match(first, /notebook \(read-only\)/i);
+  assert.match(first, /Exclude canceled rows/);
+  assert.match(first, /Keep the original meeting date/);
+  assert.doesNotMatch(first, /Separate question|FROM YOUR CHAT WITH THE USER/);
+  assert.doesNotMatch(JSON.stringify(launches[0].automatic), /Exclude canceled rows|Separate question/);
+  assert.deepEqual(notebookInfo(bot.id), notebook);
   assert.equal(run.actionCounts.verified, 1);
   const sent = JSON.stringify(provider.sent.at(-1).messages);
   assert.match(sent, /AUTOMATIC BOT ASSIGNMENT/);
@@ -196,6 +206,53 @@ test("a queued manual run or profile change made after the decision supersedes t
   assert.equal(launches.length, 0);
 });
 
+test("a notebook edit in the reservation supersedes the decision before launch", async t => {
+  const bot = make();
+  writeNotebook(bot.id, rule);
+  const mission = missionFor(bot);
+  const { scheduler, launches } = runner(t, recordingProvider(final()));
+  let reserved = false;
+  await scheduler.startMission(bot, mission, () => {
+    reserved = true;
+    writeNotebook(bot.id, "Wait for the chair to confirm all rows.");
+    return true;
+  });
+  assert.equal(reserved, true);
+  assert.equal(launches.length, 0);
+  assert.equal(findJob(bot.id).runs, 0);
+  assert.notEqual(missionFor(bot).key, mission.key);
+});
+
+for (const reply of ["tool call", "final answer"]) {
+  test(`a delayed ${reply} cannot complete work after the notebook changed`, async t => {
+    const bot = make();
+    writeNotebook(bot.id, rule);
+    const started = Promise.withResolvers(), response = Promise.withResolvers();
+    const earlier = reply === "final answer" ? [makeWork(), createNote()] : [];
+    const provider = recordingProvider(...earlier, response.promise, final("I stopped."));
+    const { scheduler } = runner(t, { api: (...args) => {
+      if (provider.sent.length === earlier.length) started.resolve();
+      return provider.api(...args);
+    } });
+    const run = scheduler.startMission(bot, missionFor(bot), () => true);
+    await Promise.race([started.promise, run]);
+    writeNotebook(bot.id, "Wait for the next meeting before starting.");
+    response.resolve(reply === "tool call" ? makeWork() : final("The old rule is up to date."));
+    await run;
+    assert.ok(provider.sent.length > earlier.length);
+    assert.equal(existsSync(join(bot.workspace, "Work")), reply === "final answer");
+    assert.match(JSON.stringify(provider.sent[0].messages), /Exclude canceled rows/);
+    const result = lastRun(bot.id);
+    assert.notEqual(result.outcome, "Finished");
+    assert.doesNotMatch(result.report, /The old rule is up to date/);
+    if (reply === "final answer") {
+      assert.equal(result.outcome, "Needs attention");
+      assert.match(result.report, /notebook/i);
+      assert.match(result.report, /Work[\\/]Minutes\.md/);
+    }
+  });
+}
+
 test("only the scheduler owner can reserve an automatic action", async t => {
   const bot = make();
   const { scheduler: owner } = runner(t, recordingProvider(final()));
@@ -210,10 +267,11 @@ test("only the scheduler owner can reserve an automatic action", async t => {
 
 test("the child slot contains hashes only, and rejects stale work without falling back to regular tools", async () => {
   const bot = make();
+  writeNotebook(bot.id, rule);
   writeFileSync(join(bot.workspace, "private notes.txt"), "confidential");
   const automatic = { ...missionFor(bot, ["private notes.txt"]), started: new Date().toISOString() };
   const arg = missionArgument(bot.id, automatic);
-  assert.doesNotMatch(arg, /private notes|confidential|Minutes|Summarize/);
+  assert.doesNotMatch(arg, /private notes|confidential|Minutes|Summarize|Exclude canceled rows/);
   assert.deepEqual(parseMissionArgument(arg), { id: bot.id, mission: automatic });
   assert.equal(parseMissionArgument(bot.id), null);
   for (const bad of ["auto:", "auto:" + bot.id, arg + ":", arg + ":../../bogus", arg + ":" + automatic.files[0]]) {
@@ -307,13 +365,39 @@ test("automatic tool admission limits both inputs and outputs, even for tools ot
   assert.ok(!may("write_document", { path: join(work, "Minutes.docx"), overwrite: true }));
   assert.ok(!may("create_artifact", { path: join(work, "Deck.pptx"), type: "pptx", slides: [{ image: { path: source } }] }));
   for (const name of ["run_shell", "delegate_task", "browser", "web_fetch", "save_skill", "schedule_task", "graph_request",
-    "ask_user", "delete_path", "move_path", "list_files", "notify", "memory_save", "bot_update", "load_custom_tool"]) {
+    "ask_user", "delete_path", "move_path", "list_files", "notify", "memory_save", "bot_update", "bot_notebook", "load_custom_tool"]) {
     assert.ok(!dependencies.allowedTools.has(name), name);
     assert.ok(!may(name, {}), name);
   }
 });
 
-for (const change of ["source", "truncated input", "link", "hard link", "output folder", "replacement folder", "mute", "short mute", "disabled", "assignment", "slot"]) {
+test("a worker refuses a stale assignment rather than using a new notebook or the normal task prompt", async () => {
+  const { bot, automatic } = await running();
+  writeNotebook(bot.id, rule);
+  assert.equal((await runJobHere(bot.id, { automatic, createAgent: () => assert.fail("a stale assignment started") })).outcome, "Blocked");
+});
+
+test("queued chat neither changes nor invalidates automatic work", async () => {
+  const { bot, verify, dependencies, prompt } = await running();
+  recordChatExchange(bot.id, { user: "Leave out private comments." });
+  verify();
+  assert.doesNotMatch(prompt, /private comments/);
+  assert.equal(dependencies.admitTool({ name: "load_tools", args: {} }), null);
+  assert.equal(pendingChat(bot.id).length, 1);
+});
+
+test("a hand-edited notebook that fails validation never reaches the automatic worker's model", async () => {
+  const bot = make();
+  writeNotebook(bot.id, rule);
+  writeFileSync(join(BOTS_DIR, bot.id + ".md"), "sk-" + "test".repeat(8));
+  const automatic = { ...missionFor(bot), started: new Date().toISOString() };
+  edit(bot, { last_status: "running", last_run_at: automatic.started });
+  const result = await runJobHere(bot.id, { automatic, createAgent: () => assert.fail("an invalid notebook reached the agent") });
+  assert.equal(result.outcome, "Blocked");
+  assert.doesNotMatch(JSON.stringify(result), /sk-test/);
+});
+
+for (const change of ["source", "truncated input", "link", "hard link", "output folder", "replacement folder", "mute", "short mute", "disabled", "assignment", "notebook", "slot"]) {
   test(`the execution guard notices a changed ${change} before another operation`, async () => {
     const { bot, work, source, prefs, dependencies, verify } = await running();
     const call = { name: "edit_file", args: { path: join(work, "summary.md"), old_str: "", new_str: "New" } };
@@ -334,6 +418,7 @@ for (const change of ["source", "truncated input", "link", "hard link", "output 
     }
     if (change === "disabled") edit(bot, { enabled: false });
     if (change === "assignment") edit(bot, { prompt: "Another assignment." });
+    if (change === "notebook") writeNotebook(bot.id, rule);
     if (change === "slot") edit(bot, { last_run_at: new Date(Date.now() + 10000).toISOString() });
     assert.throws(verify, /stopped/);
     assert.equal(dependencies.admitTool(call)?.not_executed, true);

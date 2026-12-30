@@ -17,6 +17,8 @@ import {
   recentRuns, getActiveBotRun, botChatBrief, recordChatExchange, pendingChat, MAX_NOTEBOOK_CHARS, isBotId,
 } from "../bots.js";
 import { createChatReviewer } from "../bot-chat-review.js";
+import { notebookExchange } from "../learning/corrections.js";
+import { isSuccess } from "../outcomes.js";
 import { botRosterHandles } from "../bot-mentions.js";
 import { checkSpecialty, templateSpecialty, MAX_SPECIALTY_CHARS } from "../bot-profile.js";
 import { inferredSpecialty, needsSpecialty, suggestSpecialty } from "../bot-specialty.js";
@@ -319,18 +321,20 @@ function botChatNotes(state) {
   return bot ? { "Bot chat": botChatBrief(bot) } : {};
 }
 
-const savedNotebook = (info, botId) => (info.toolLog ?? []).some((call) => call.name === "bot_notebook" && !call.failed && call.args?.id === botId);
+const savedNotebook = (info, botId) => (info.toolLog ?? []).slice(info.appliedUpdate?.afterTools ?? 0)
+  .some((call) => call.name === "bot_notebook" && !call.failed && call.args?.id === botId);
 
 // A turn of a bot's chat ended: queue what was said for the notebook review
 // (src/bot-chat-review.js), which runs once the chat has gone quiet. A turn
 // in which the bot saved its notebook itself has already been taken in.
 function chatTurnFinished(event, state) {
-  if (event.kind !== "turn" || event.headless) return;
+  if (event.kind !== "turn" || event.headless || !isSuccess(event.outcome)) return;
   const bot = chatBot(state);
   const info = event.info ?? {};
-  if (!bot || info.reviewCorrection || !String(info.userText ?? "").trim()) return;
+  if (!bot || info.reviewCorrection) return;
   try {
-    if (!savedNotebook(info, bot.id)) recordChatExchange(bot.id, { user: info.userText, reply: info.finalText });
+    const exchange = notebookExchange(info);
+    if (exchange && !savedNotebook(info, bot.id)) recordChatExchange(bot.id, exchange);
     if (pendingChat(bot.id).length) state.reviewer.schedule(bot.id, { callModel: event.callModel, notify: event.notify, activity: event.activity });
   } catch { /* the review is a convenience; the turn already ended */ }
 }

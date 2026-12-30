@@ -2,12 +2,12 @@
 // connected accounts or desktop notifications are involved.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
 
 const { workspace } = agentFixture("bot-outreach");
-const { APPROVALS_PATH, ARTIFACTS_DIR, CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
+const { APPROVALS_PATH, ARTIFACTS_DIR, BOTS_DIR, CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { DAY, MINUTE, outreachDecision, recentExchange } = await import("../src/agent/outreach.js");
 const { createBot, deleteBot, updateBot, writeNotebook } = await import("../src/bots.js");
@@ -992,8 +992,37 @@ test("an action spends its slot before writing, cannot repeat, and counts agains
   assert.equal(actionAvailable(checks, fingerprint("A"), time + DAY + 1), true);
 });
 
+function earlierNotebook(bot) {
+  const rule = "Omit canceled items from forecasts.";
+  writeNotebook(bot.id, rule);
+  // The notebook itself is too old to invite a separate follow-up.
+  const earlier = new Date(Date.now() - 20 * DAY);
+  utimesSync(join(BOTS_DIR, bot.id + ".md"), earlier, earlier);
+  return rule;
+}
+
+test("restoring the same notebook text during a deferred decision invalidates the offered assignment", async t => {
+  const bot = make("Launch planner", mission, true);
+  const rule = earlierNotebook(bot);
+  const started = Promise.withResolvers(), decision = Promise.withResolvers();
+  let launches = 0;
+  const { calls, tick } = await desktop(t, async () => { started.resolve(); return decision.promise; }, {
+    async runMission(owner, task, reserve) { if (await reserve()) launches++; return true; },
+  });
+  const pending = tick(6);
+  await Promise.race([pending, started.promise]);
+  writeNotebook(bot.id, "Include canceled items.");
+  writeNotebook(bot.id, rule);
+  decision.resolve(doMission());
+  await pending;
+  assert.equal(calls[0].input.notebook, rule);
+  assert.ok(calls[0].input.actions.includes("mission"));
+  assert.equal(launches, 0);
+});
+
 test("an existing specialist independently selects work when a document arrives and never processes its own output", async t => {
   const bot = make("Launch planner", mission, true);
+  const rule = earlierNotebook(bot);
   updateJobs(jobs => jobs.map(row => ({ ...row, created_at: new Date(Date.now() - 10 * DAY).toISOString() })));
   const { startScheduler, runJobHere } = await import("../src/scheduler.js");
   const { recordingProvider, callsWith } = await import("./helpers/model-replies.js");
@@ -1030,12 +1059,14 @@ test("an existing specialist independently selects work when a document arrives 
   assert.equal(calls[0].input.evidence, "May forecast.txt");
   assert.deepEqual(calls[0].input.actions, ["mission"]);
   assert.doesNotMatch(JSON.stringify(calls[0].messages), /Private input|registered\.txt/);
+  assert.equal(calls[0].input.notebook, rule);
+  assert.ok(JSON.stringify(backend.sent[0].messages).includes(rule));
   assert.match(JSON.stringify(backend.sent.at(-1).messages), /Private input for the selected assignment/);
   assert.doesNotMatch(JSON.stringify(backend.sent.at(-1).messages), /desktop\.ini|photo\.jpg|Part of the file/);
   assert.equal(readFileSync(join(bot.workspace, "Work", "Outline.md"), "utf8"), "1. Forecast for May");
   assert.equal(lastRun(bot.id).outcome, "Finished");
   assert.equal(store.read().checks[0].action, true);
-  assert.doesNotMatch(JSON.stringify(store.read()), /forecast|Outline|Launch planner/);
+  assert.doesNotMatch(JSON.stringify(store.read()), /forecast|Outline|Launch planner|Omit canceled/);
   assert.equal(chats.activeChatId, first);
   const [chat] = chats.historyChats(bot.id);
   assert.equal(chat.unseen, true);
