@@ -405,10 +405,14 @@ test("the browser identifies as a plain browser and saves downloads under free n
   assert.equal(downloadPathTaken(join(fixture, "x.pdf"), [], (path) => path.endsWith("x.pdf")), true);
 });
 
-test("the download list keeps the downloads still in progress", () => {
-  const entries = [{ id: "d4", state: "completed" }, { id: "d3", state: "progressing" }, { id: "d2", state: "completed" }, { id: "d1", state: "progressing" }];
-  assert.deepEqual(trimDownloads(entries, 2).map((entry) => entry.id), ["d3", "d1"]);
-  const finished = [{ id: "d3", state: "completed" }, { id: "d2", state: "interrupted" }, { id: "d1", state: "cancelled" }];
+test("active downloads stay in the list without taking places from the latest finishes", () => {
+  const entries = [{ id: "d4", state: "completed", finishOrder: 1 }, { id: "d3", state: "progressing" },
+    { id: "d2", state: "completed", finishOrder: 2 }, { id: "d1", state: "progressing" }];
+  assert.deepEqual(trimDownloads(entries, 2).map((entry) => entry.id), ["d4", "d3", "d2", "d1"]);
+  assert.deepEqual(trimDownloads(entries, 1).map((entry) => entry.id), ["d3", "d2", "d1"]);
+  assert.deepEqual(trimDownloads(entries, 0).map((entry) => entry.id), ["d3", "d1"]);
+  const finished = [{ id: "d3", state: "completed", finishOrder: 3 }, { id: "d2", state: "interrupted", finishOrder: 2 },
+    { id: "d1", state: "cancelled", finishOrder: 1 }];
   assert.deepEqual(trimDownloads(finished, 2).map((entry) => entry.id), ["d3", "d2"]);
   const busy = [{ id: "d2", state: "progressing" }, { id: "d1", state: "progressing" }];
   assert.deepEqual(trimDownloads(busy, 1).map((entry) => entry.id), ["d2", "d1"], "never drops one still in progress");
@@ -674,7 +678,12 @@ test("a hand-off (show with wait) does not use up the request's time budget; oth
   const advance = (ms) => { clock += ms; mock.timers.tick(ms); };
   const deadline = createRequestDeadline(new AbortController(), 1_000, { graceMs: 500, now: () => clock });
   let handBack;
-  setBrowserHost({ run: (_operation, args) => (args.wait ? new Promise((resolve) => { handBack = resolve; }) : Promise.resolve({ ok: true })) });
+  setBrowserHost({ async run(_operation, args, { holdDeadline }) {
+    if (!args.wait) return { ok: true };
+    const release = holdDeadline();
+    try { return await new Promise(resolve => { handBack = resolve; }); }
+    finally { release(); }
+  } });
   try {
     // As dispatch runs it: the call in flight is work, and the handler gets holdDeadline (src/agent/settings.js).
     const context = { holdDeadline: () => deadline.hold() };

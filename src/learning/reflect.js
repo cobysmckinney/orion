@@ -1,6 +1,8 @@
 // The reflection prompt and the strict validation of its JSON answer.
 // Anything that is not exactly the documented shape becomes { action: "none" }.
 import { isRecord } from "../is-record.js";
+import { measureRequest } from "../context.js";
+import { readTunables } from "../config.js";
 import { redactText } from "./redact.js";
 import { MEMORY_TYPES } from "../memory.js";
 import { LEARNED_NAME } from "./safety.js";
@@ -9,6 +11,11 @@ import { SKILL_FIELD_LIMITS, REQUIRED_SKILL_FIELDS } from "./skill-file.js";
 export const ACTIONS = ["none", "create_skill", "update_skill", "save_memory"];
 const MEMORY_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const MAX_REFLECTION_REPLY_CHARS = 40_000;
+
+// Reviews use sideRequest's single user message with no tools. The agent
+// supplies its resolved model window. Standalone reviews use the setting.
+export const reviewChars = prompt => measureRequest([{ role: "user", content: prompt }]).chars;
+export const configuredReviewBudget = () => readTunables().tunables.maxContextChars;
 
 export const REFLECTION_SCHEMA = `{"action":"none"|"create_skill"|"update_skill"|"save_memory",
  "skill":{"name":"kebab-case-name","description":"one line: what it does and when to use it",
