@@ -21,7 +21,8 @@ const word = new RegExp(`\\b(${unit})\\b`, "gi");
 // beside them. A scale, brackets or punctuation may stand between.
 const code = /\b(USD|EUR|GBP|usd|eur|gbp)\b|\b([A-Z]{3})\b(?=\s*[:=([–-]*\s*\$?\s*\d)|(?<=\d\s*(?:k|m|mn|bn?|hundred|thousand|million|billion|trillion)?\s*[,;:/()[\]–-]*\s*(?:in\s+)?)([A-Z]{3})\b/gi;
 
-function currenciesIn(value) {
+// rest: the value without what names a currency.
+function readCurrencies(value) {
   const found = [];
   const take = (text, pattern, read) => text.replace(pattern, (...match) => {
     const named = read(...match);
@@ -35,26 +36,50 @@ function currenciesIn(value) {
     return (name === name.toUpperCase() || /^(?:usd|eur|gbp)$/.test(name)) && codes.has(name.toUpperCase()) ? [name.toUpperCase()] : null;
   });
   text = take(text, sign, (_all, symbol) => signs[symbol]);
-  take(text, word, (_all, name) => words[name.toLowerCase()] ?? words[name.toLowerCase().slice(0, -1)]);
+  const rest = take(text, word, (_all, name) => words[name.toLowerCase()] ?? words[name.toLowerCase().slice(0, -1)]);
   // "$95 CAD" is one currency: the code says which dollar.
   const exact = found.filter(named => named.length === 1).flat();
-  return new Set([...exact, ...found.filter(named => !named.some(item => exact.includes(item))).flat()]);
+  return { currencies: new Set([...exact, ...found.filter(named => !named.some(item => exact.includes(item))).flat()]), rest };
 }
 
 export function sameCurrency(a, b) {
-  const [left, right] = [currenciesIn(a), currenciesIn(b)];
+  const [left, right] = [readCurrencies(a).currencies, readCurrencies(b).currencies];
   return !left.size || !right.size || !left.isDisjointFrom(right);
 }
 
 // The one currency this names: its code, "$" or "¥" when it could be several,
-// or "" when it names none or more than one.
+// or "" when it names none, more than one or anything else ("USD/unit").
 export function currencyCode(text) {
   const name = text.normalize("NFKC").trim().toUpperCase();
   if (codes.has(name)) return name;
-  const found = currenciesIn(text);
-  if (found.size === 1) return [...found][0];
+  const { currencies, rest } = readCurrencies(text);
+  if (currencies.size === 1) return /^[\s().]*$/.test(rest) ? [...currencies][0] : "";
   if (name === "$" || name === "¥") return name;
-  return found.size && /^(?:dollars?|bucks?)$/i.test(name) ? "$" : /^(?:£|pounds?)$/i.test(name) ? "GBP" : "";
+  return currencies.size && /^(?:dollars?|bucks?)$/i.test(name) ? "$" : /^(?:£|pounds?)$/i.test(name) ? "GBP" : "";
+}
+
+const scales = { hundred: 1e2, k: 1e3, thousand: 1e3, m: 1e6, mn: 1e6, million: 1e6, b: 1e9, bn: 1e9, billion: 1e9, trillion: 1e12 };
+const figure = "(?<![\\p{L}\\p{N}.,])(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:[.,]\\d+)?)";
+const scaled = new RegExp(figure + "\\s*(?:(hundred|thousand|million|billion|trillion)s?|(k|mn?|bn?))(?![\\p{L}\\p{N}])", "giu");
+const single = new RegExp("^[^\\p{L}\\p{N}]*" + figure + "[^\\p{L}\\p{N}]*$", "u");
+
+// "1.2 million USD" with its number written out (full) and without its scale
+// (bare). found: whether it has a scale. A letter is one only in an amount: "Room
+// 2B" is a room. sure: this is only an amount, and "m" cannot be metres.
+export function readScale(value) {
+  const { currencies, rest } = readCurrencies(value);
+  const plain = single.test(rest.replace(scaled, "$1"));
+  let found = false, sure = plain;
+  const write = full => value.replace(scaled, (all, number, name, letter) => {
+    if (letter && !plain && !currencies.size) return all;
+    found = true;
+    if (/^[mb]$/i.test(letter) && !currencies.size) sure = false;
+    if (!full) return number + " ";
+    const decimal = number.replace(/,(?=\d{3}(?!\d))/g, "").replace(",", ".");
+    return Number((decimal * scales[(name ?? letter).toLowerCase()]).toPrecision(15)) + " ";
+  });
+  const [full, bare] = [write(true), write(false)];
+  return { full, bare, sure, found };
 }
 
 // "3 PM", "3:00 PM", "3:00" and "15:00". A plain number is no time.
@@ -65,14 +90,15 @@ const withHalves = text => text.replace(range, (_all, start, minutes = "", betwe
   start + minutes + (start % 12 < end % 12 ? half : /p/i.test(half) ? "a" : "p") + "m" + between);
 
 const offset = /^(Z\b|[+-]\d\d:\d\d(?!\d))/;
-const zoneName = /^\s*\(?((?:UTC|GMT)(?:\s?[+-]\s?\d{1,2}(?::\d\d)?)?|[ECMP][SD]?T|AK[SD]T|HST|AT|BST|IST|WES?T|CES?T|EES?T|MSK|SGT|HKT|JST|KST|A[ECW][SD]T|NZ[SD]?T)\b/i;
+// Only in capitals: "9 AM at the hall" is not Atlantic time.
+const zoneName = /^\s*\(?((?:UTC|GMT)(?:\s?[+-]\s?\d{1,2}(?::\d\d)?)?|[ECMP][SD]?T|AK[SD]T|HST|AT|BST|IST|WES?T|CES?T|EES?T|MSK|SGT|HKT|JST|KST|A[ECW][SD]T|NZ[SD]?T)\b/;
 const zoneWord = /^\s*\(?(?:(Eastern|Central|Mountain|Pacific)(?=(?: (?:Standard|Daylight))?(?: [Tt]ime\b|\s*(?:$|[,.;)])))|([A-Z][a-z]+(?: [A-Z][a-z]+)?) time\b)/;
 function zoneAfter(text, dated) {
   const [near] = dated && offset.exec(text) || /^Z\b/.exec(text) || [];
   if (near) return { zone: /^(?:Z|[+-]00:00)$/.test(near) ? "UTC" : "UTC" + near, length: near.length };
   const [all, name] = zoneName.exec(text) ?? [];
   // "EST", "EDT" and "ET" are one zone, and so are "GMT" and "UTC".
-  if (all) return { zone: name.toUpperCase().replace(/\s/g, "").replace("GMT", "UTC").replace(/^([ECMP])[SD]T$/, "$1T"), length: all.length };
+  if (all) return { zone: name.replace(/\s/g, "").replace("GMT", "UTC").replace(/^([ECMP])[SD]T$/, "$1T"), length: all.length };
   const [, american, place] = zoneWord.exec(text) ?? [];
   return { zone: american ? american[0] + "T" : place, length: 0 };
 }

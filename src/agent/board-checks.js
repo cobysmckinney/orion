@@ -9,7 +9,7 @@
 // lacks. The outcome is Partial for a gap in them, whatever the answer says.
 import { correctedQuotes, quoteTotals, totalsForLead, totalsNote } from "./board-quotes.js";
 import { datesIn, daysApart, sameDate } from "./reported-dates.js";
-import { OTHER_ZONE, sameCurrency, sameTimes, withoutTimes } from "./reported-values.js";
+import { OTHER_ZONE, readScale, sameCurrency, sameTimes, withoutTimes } from "./reported-values.js";
 
 // "Up to date" asks for no date, and "before the due date" sets a time limit.
 const otherDates = /\b(?:up|out)[- ]?(?:to|of)[- ]?date\b|\bto date\b|\b(?:by|before|until|after|ahead of|in time for|since) (?:(?:the|our|its|their|that|this|a) )?(?:\w+ )?(?:date|deadline)\b/gi;
@@ -113,8 +113,9 @@ const plainValue = value => value.normalize("NFKC").replace(/(?<![\d.,])(\d[\d,]
   .replace(/\b0(?=\d:\d\d)/g, "");
 
 // "120" and "120 seats" are one value, and so are two spellings of a date,
-// a time or a currency. Two currencies or two times never are. null: the
-// times are in different zones, so this neither agrees nor disagrees.
+// a time, a currency or an amount. Two currencies or two times never are.
+// null: times in different zones or a scale that is not clear, so this
+// neither agrees nor disagrees.
 function sameValue(a, b) {
   const times = sameTimes(a, b);
   if (times === false || !sameCurrency(a, b)) return false;
@@ -127,8 +128,13 @@ function sameValue(a, b) {
   if (times === OTHER_ZONE) return sameValue(withoutTimes(a), withoutTimes(b)) && null;
   if (times) [a, b] = [withoutTimes(a), withoutTimes(b)];
   else if ((a.search(halfDay) < 0) !== (b.search(halfDay) < 0) && plainValue(a.replace(halfDay, "$1")) === plainValue(b.replace(halfDay, "$1"))) return true;
-  const [left, right] = [factWords(plainValue(a)), factWords(plainValue(b))];
   const numbers = words => [...words].filter(word => /\d/.test(word)).sort().join(" ");
+  const [one, other] = [readScale(plainValue(a)), readScale(plainValue(b))];
+  if (one.found || other.found) {
+    const same = form => numbers(factWords(one[form])) === numbers(factWords(other[form]));
+    return same("full") || (same("bare") && !(one.sure && other.sure) ? null : false);
+  }
+  const [left, right] = [factWords(plainValue(a)), factWords(plainValue(b))];
   if (times || numbers(left) || numbers(right)) return numbers(left) === numbers(right);
   return left.isSubsetOf(right) && [...right.difference(left)].every(word => !/^(?:no|not|never)$/.test(word)) ||
     right.isSubsetOf(left) && [...left.difference(right)].every(word => !/^(?:no|not|never)$/.test(word));

@@ -77,20 +77,28 @@ test("findings agree across notations, and only then", () => {
     ["March 14, 6 PM", "March 14, 6 PM to 8 PM", true], ["9 AM", "doors 6 PM, show 8 PM", false],
     // Two zones cannot be compared, unless the day differs too.
     ["March 14, 3 PM ET", "March 14, 12 PM PT", true], ["3 PM ET", "12 PM PT", true], ["March 14, 11 PM PT", "March 15, 2 AM ET", true],
-    ["March 14, 3 PM ET", "March 20, 12 PM PT", false], ["March 14, 3 PM ET", "March 14, 4 PM EST", false], ["March 14, 3 PM ET", "March 14, 3 PM", true]]) {
+    ["March 14, 3 PM ET", "March 20, 12 PM PT", false], ["March 14, 3 PM ET", "March 14, 4 PM EST", false], ["March 14, 3 PM ET", "March 14, 3 PM", true],
+    // "at" is no time zone.
+    ["March 14, 9 AM at the main hall", "March 14, 6 PM Eastern", false], ["3 PM at HQ", "3 PM ET", true], ["3 PM AT", "3 PM ET", true],
+    // A scale is part of the amount.
+    ["1.2 million USD", "1.2 billion USD", false], ["95 thousand", "95 million", false], ["1.2 million USD", "1.2 USD", false], ["$95m", "$95", false], ["95bn EUR", "95 mn EUR", false],
+    ["1.2 million USD", "1,200,000 USD", true], ["95k USD", "95 thousand dollars", true], ["1.2M USD", "$1.2 million", true], ["1,2 million EUR", "1.2 million EUR", true],
+    ["Room 2B", "Room 2B", true], ["Room 2B", "Room 2", false]]) {
     const board = { checks: planChecks("Verify the facts independently."), evidence: new Map(), requests: new Map() };
     for (const [id, value] of [["A", a], ["B", b]]) recordReport(board, { id, handle: id }, { findings: [{ key: "Fact", value }], gaps: [] }, { status: "complete", message: "Done." });
     assert.equal(assessBoard(board).conflicts.size === 0, same, a + " | " + b);
   }
 });
 
-test("times in two zones neither disagree nor confirm each other", () => {
+test("times in two zones and an unclear scale neither disagree nor confirm each other", () => {
   const corroborated = (a, b) => {
     const board = { checks: planChecks("Verify the facts independently."), evidence: new Map(), requests: new Map() };
     for (const [id, value] of [["A", a], ["B", b]]) recordReport(board, { id, handle: id }, { findings: [{ key: "Start", value, refs: ["https://example.invalid/" + id] }], gaps: [] }, { status: "complete", message: "Done." });
-    return assessBoard(board).corroborated.length;
+    return [assessBoard(board).corroborated.length, assessBoard(board).conflicts.size];
   };
-  assert.deepEqual([corroborated("March 14, 3 PM ET", "March 14, 3 PM ET"), corroborated("March 14, 3 PM ET", "March 14, 1 PM PT")], [1, 0]);
+  for (const [a, b] of [["March 14, 3 PM ET", "March 14, 3 PM ET"], ["3 PM at HQ", "3 PM ET"], ["95 m", "95 million"], ["95k USD", "95,000 USD"]]) assert.deepEqual(corroborated(a, b), [1, 0], a + " | " + b);
+  // "95 m" may be metres, and only part of the other value is an amount.
+  for (const [a, b] of [["March 14, 3 PM ET", "March 14, 1 PM PT"], ["95 m", "95"], ["about 1.2 million USD", "1.2 billion USD"]]) assert.deepEqual(corroborated(a, b), [0, 0], a + " | " + b);
 });
 
 test("an incomplete report is named at any length, and one the host shortened says only that", () => {
@@ -185,6 +193,7 @@ test("an offer whose quote cannot be used still prevents a wrong lowest total", 
   for (const [reason, quote] of [
     ["A: no total, currency unclear", { offer: "A", currency: "store credits", amount: 80, fee: 5 }],
     ["A: no total, currency unclear", { offer: "A", amount: 80, fee: 5 }],
+    ...["USD/unit", "USD per unit", "$ each"].map(currency => ["A: no total, currency unclear", { offer: "A", currency, amount: 80, fee: 5 }]),
     ["Unnamed offer: no total, no offer name", usd("", { amount: 80, fee: 5 })],
     ["Unnamed offer: no total, no offer name", "A costs 85"],
     ["A: no total, price unusable", usd("A", { amount: -5, fee: 1 })],
