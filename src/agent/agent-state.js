@@ -82,6 +82,7 @@ function initialState() {
     // offered by a host stay in that host's own draft until accepted.
     stagedAttachments: new Map(),
     activeTaskEvidence: null,
+    taskStartMessage: null,
     latestTaskUpdate: null,
   };
 }

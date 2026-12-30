@@ -1,0 +1,1 @@
+If personal skill files share a name, even with different capitalization or file extensions, Gizmo lists the conflicting files on the Skills page. Rename the duplicates to use, edit or archive each skill separately.

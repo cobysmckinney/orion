@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateReleaseKeyPair, signRelease } from "../src/update/signing.js";
 import { currentRelease } from "../src/update/release.js";
-import { checkChannel, LAST_UPDATE_PATH, lockFingerprint, pruneVersions } from "../src/update/updater.js";
+import { checkChannel, LAST_UPDATE_PATH, lockFingerprint, pruneVersions, selectChannel } from "../src/update/updater.js";
 import { activeVersionEntry, activeVersionRoot, lockStaging, readActive, versionPath } from "../src/update/versions.js";
 import { install, installOptions, reportResult, silentReporter, DEFAULT_BASE, NOTHING_TO_DO } from "../site/public/install.mjs";
 import { installerSources, releaseFiles } from "./installer-release.js";
@@ -226,6 +226,91 @@ test("a damaged selection stays available for recovery and setup can recreate it
   assert.equal(readFileSync(path + ".saved", "utf8"), '{"channel":"beta"');
 });
 
+test("setup switches a fresh beta install directly to the earlier stable release", async t => {
+  const options = quietOptions(t);
+  const stable = release("5.0.0", ONE, "2026-11-20T10:00:00.000Z");
+  const beta = release("5.1.0-beta", TWO, "2026-11-21T10:00:00.000Z", { channel: "beta" });
+  const { site, target } = await installed(t, { ...options, channel: "beta" }, { ...stable, ...beta });
+  assert.equal(currentRelease(target).commit, TWO);
+  assert.equal(readActive(target).stable, null);
+  const switched = await install({ directory: target, channel: "stable", base: site.base, ...options });
+  assert.deepEqual([switched.status, switched.channel, switched.commit], ["updated", "stable", ONE]);
+  assert.equal(activeVersionRoot(target), versionPath(target, ONE));
+  assert.equal(currentRelease(activeVersionRoot(target)).channel, "stable");
+  assert.equal((await install({ directory: target, base: site.base, ...options })).status, "up-to-date");
+  assert.equal(activeVersionRoot(target), versionPath(target, ONE));
+});
+
+test("setup detects an older Stable installer that saved Stable but still launches Beta", async t => {
+  const options = quietOptions(t);
+  const beta = release("27.2.0-beta.20261208", TWO, "2026-12-08T10:00:00.000Z", { channel: "beta" });
+  const { site, target } = await installed(t, { ...options, channel: "beta" }, beta);
+  // The signed Stable archive uses the decision from 3506a2bf. Keep the
+  // rest of the installer, including signature checks and staging, intact.
+  const files = {
+    "src/update/shared-updater.js": BASE["src/update/updater.js"],
+    "src/update/updater.js": `
+      export * from "./shared-updater.js";
+      import { checkChannel as check, isUpdate } from "./shared-updater.js";
+      export async function checkChannel(...args) {
+        const { latest, installed, held } = await check(...args);
+        const newer = isUpdate(latest, installed);
+        return { latest, installed, available: newer && !held, held: newer ? held : null };
+      }
+    `,
+  };
+  site.publish(release("27.1.0", ONE, "2026-12-01T10:00:00.000Z", { files }));
+  const setup = (directory, channel) => install({ directory, channel, base: site.base, ...options });
+  for (const channel of ["stable", null]) {
+    await assert.rejects(setup(target, channel), /still start Beta.*GIZMO_CHANNEL=stable.*GIZMO_INSTALL_DIR.*empty folder/i);
+    assert.equal(readActive(target).channel, "stable", "the old installer did save the selection");
+    assert.equal(readActive(target).stable, null);
+    assert.equal(activeVersionRoot(target), target);
+    assert.equal(currentRelease(activeVersionRoot(target)).channel, "beta");
+    assert.deepEqual(names(join(target, "versions")), ["active.json"], "no partial release or staging lock");
+  }
+  // The same signed archive can install Stable in the suggested new folder.
+  const fresh = join(folder(t), "Stable");
+  assert.equal((await setup(fresh, "stable")).status, "installed");
+  assert.equal(currentRelease(activeVersionRoot(fresh)).channel, "stable");
+  assert.equal(currentRelease(activeVersionRoot(fresh)).commit, ONE);
+  assert.equal(currentRelease(activeVersionRoot(target)).commit, TWO);
+
+  // Even a matching signed commit does not turn the beta stamp into Stable.
+  site.publish(release("27.2.0", TWO, "2026-12-09T10:00:00.000Z", { files }));
+  await assert.rejects(setup(target, null), /still start Beta/);
+  assert.equal(currentRelease(activeVersionRoot(target)).channel, "beta");
+});
+
+test("an older release stamp without a channel can identify Stable by its signed commit", async t => {
+  const options = quietOptions(t);
+  const { site, target } = await installed(t, options);
+  const path = join(target, "release.json");
+  const stamp = JSON.parse(readFileSync(path, "utf8"));
+  delete stamp.channel;
+  writeFileSync(path, JSON.stringify(stamp));
+  selectChannel(target, "beta");
+  const result = await install({ directory: target, channel: "stable", base: site.base, ...options });
+  assert.equal(result.status, "up-to-date");
+  assert.equal(readActive(target).channel, "stable");
+  assert.equal(currentRelease(activeVersionRoot(target)).commit, ONE);
+});
+
+test("a saved Stable choice still needs the stable release when the beta commit was promoted", async t => {
+  const options = quietOptions(t);
+  const beta = release("27.1.0-beta.20261208", TWO, "2026-12-08T10:00:00.000Z", { channel: "beta" });
+  const { site, target } = await installed(t, { ...options, channel: "beta" }, beta);
+  // A desktop switch stopped after it saved the user's choice.
+  selectChannel(target, "stable");
+  site.publish(release("27.1.0", TWO, "2026-12-09T10:00:00.000Z"));
+  const retry = () => install({ directory: target, base: site.base, ...options });
+  assert.equal((await retry()).status, "updated");
+  assert.equal(activeVersionRoot(target), versionPath(target, TWO));
+  assert.equal(currentRelease(activeVersionRoot(target)).channel, "stable");
+  assert.equal(currentRelease(target).channel, "beta", "the running copy is untouched");
+  assert.equal((await retry()).status, "up-to-date");
+});
+
 test("an installed copy keeps the channel it follows unless one is asked for", async (t) => {
   const options = quietOptions(t);
   const stable = release("5.0.0", ONE, "2026-11-20T10:00:00.000Z");
@@ -247,6 +332,36 @@ test("an installed copy keeps the channel it follows unless one is asked for", a
   assert.deepEqual(readActive(target), { channel: "stable", stable: THREE, beta: THREE, previous: { stable: null, beta: null } });
   assert.equal(site.requests.some((path) => path.startsWith("objects/") || path.startsWith("modules/")), false);
   await assert.rejects(install({ directory: target, channel: "nightly", base: site.base, ...options }), /--channel must be stable or beta/);
+});
+
+test("a fresh beta copy starts a republished earlier beta and does not offer it again", async t => {
+  const options = quietOptions(t);
+  const stable = release("27.1.0", ONE, "2026-12-01T10:00:00.000Z");
+  const beta = release("27.2.0-beta.20261208", TWO, "2026-12-08T10:00:00.000Z", { channel: "beta" });
+  const { site, target } = await installed(t, { ...options, channel: "beta" }, { ...stable, ...beta });
+  assert.equal(currentRelease(target).commit, TWO);
+  assert.equal(readActive(target).stable, null);
+  const check = () => checkChannel(target, "beta", { baseUrl: site.base, publicKeys: options.publicKeys });
+  const setup = () => install({ directory: target, base: site.base, ...options });
+  site.publish(release("27.2.0-beta.20261207", THREE, "2026-12-09T10:00:00.000Z", { channel: "beta" }));
+  assert.equal((await check()).available, true);
+  const rollback = await setup();
+  assert.deepEqual([rollback.status, rollback.channel, rollback.commit], ["updated", "beta", THREE]);
+  const expected = versionPath(target, THREE);
+  assert.equal(activeVersionRoot(target), expected);
+  assert.equal(currentRelease(expected).commit, THREE);
+  assert.equal(currentRelease(target).commit, TWO, "the original beta remains in the install folder");
+
+  // Read the selection in a fresh process, using the installed launcher.
+  const restart = spawnSync(process.execPath, ["--input-type=module", "-e",
+    'import { activeVersionRoot } from "./src/update/versions.js"; process.stdout.write(activeVersionRoot(process.argv[1]));', target],
+  { cwd: target, env: launcherEnv(), encoding: "utf8", windowsHide: true, timeout: 30_000 });
+  assert.equal(restart.status, 0, restart.stderr);
+  assert.equal(restart.stdout, expected);
+  assert.equal((await check()).available, false);
+  selectChannel(target, "beta");
+  assert.equal((await setup()).status, "up-to-date");
+  assert.equal(activeVersionRoot(target), expected);
 });
 
 test("a beta release that stable has overtaken stops being beta's, as in the app's updater", async (t) => {
@@ -454,8 +569,8 @@ test("install.sh run again updates: it asks for a channel only when one was give
 
   const failed = runInstallSh(folder(t), { STUB_EXIT: "1" });
   assert.equal(failed.status, 1);
-  assert.match(failed.stderr, /Nothing was changed\./);
-  assert.doesNotMatch(failed.stdout + failed.stderr, /Nothing was installed|Gizmo is installed/);
+  assert.match(failed.stderr, /The update did not finish\./);
+  assert.doesNotMatch(failed.stdout + failed.stderr, /Nothing was changed|Nothing was installed|Gizmo is installed|Gizmo is updated/);
 });
 
 test("install.sh writes the edith command with the install folder's real path", unixOnly, (t) => {
@@ -545,8 +660,8 @@ for (const host of everyPowerShell()) {
 test(`install.ps1 run again updates: it asks for a channel only when one was given, and says what happened (${host.image})`, windowsOnly, async (t) => {
   const failed = await runInstallPs1(t, host, 1);
   assert.match(failed, /Updating Gizmo/);
-  assert.match(failed, /Nothing was changed\./);
-  assert.doesNotMatch(failed, /Nothing was installed/);
+  assert.match(failed, /The update did not finish\./);
+  assert.doesNotMatch(failed, /Nothing was changed|Nothing was installed|Gizmo is installed|Gizmo is updated/);
   // Updated, then the installed copy's own setup is looked for (this stand-in has none).
   const updated = await runInstallPs1(t, host, 0, { EDITH_CHANNEL: "beta" });
   assert.match(updated, /Gizmo is updated, but its setup did not finish/);

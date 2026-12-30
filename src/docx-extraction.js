@@ -4,9 +4,20 @@ import { zipParts, parseXml, declaresPart, createWarnings, inFormat, bad, groupe
 
 const WORD = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const MATH = 'http://schemas.openxmlformats.org/officeDocument/2006/math';
+const MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
 const MAIN = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml';
 const NO_TEXT_FORM = '�';
 const wordAttribute = (tag, name) => Object.values(tag.attributes).find(attribute => attribute.uri === WORD && attribute.local === name)?.value;
+
+// Requires lists prefixes, which the Choice or any ancestor can bind.
+// This reader understands only the base Word vocabulary.
+function supportsBranch(mc, tag, stack) {
+  if (mc !== 'Choice') return mc === 'Fallback';
+  const requires = tag.attributes.Requires?.value.trim();
+  return Boolean(requires) && requires.split(/\s+/).every(prefix =>
+    stack.findLast(frame => frame.ns[prefix] !== undefined)?.ns[prefix] === WORD);
+}
+
 // <w:sym> names one glyph of a font. A symbol font (Symbol, Wingdings) numbers
 // its glyphs in the private use area, which means nothing without that font:
 // those are shown as U+FFFD and counted in lost, so the result is reported as
@@ -49,11 +60,20 @@ function readDocx(bytes, check) {
   parseXml(zip.read('word/document.xml'), {
     open(tag) {
       const word = tag.uri === WORD ? tag.local : '';
-      stack.push(word); depth++;
+      const mc = tag.uri === MC ? tag.local : '';
+      const parent = stack.at(-1);
+      // Compatibility wrappers are transparent to characters inside a run.
+      stack.push({ word, mc, ns: tag.ns, inRun: mc ? parent?.inRun : word === 'r' }); depth++;
       if (depth === 1) { if (word !== 'document') bad(); root = true; }
       if (depth === 2 && word === 'body') { if (bodyFound) bad(); inBody = true; bodyFound = true; }
       if (!inBody) return;
       if (skippedDepth) return;
+      // Keep the first supported Choice, otherwise the Fallback. Skip other
+      // branches before they can change paragraph, table or section numbers.
+      if (parent.mc === 'AlternateContent') {
+        if (parent.selected || !supportsBranch(mc, tag, stack)) { skippedDepth = depth; return; }
+        parent.selected = mc;
+      }
       if (word === 'ins' || word === 'del' || word === 'moveFrom' || word === 'moveTo' || word === 'moveFromRangeStart' || word === 'moveToRangeStart' || word.endsWith('PrChange')) {
         warnings.add('Tracked changes omitted; review original document.', omitted);
         skippedDepth = depth; return;
@@ -74,7 +94,7 @@ function readDocx(bytes, check) {
       if ((word === 'br' || word === 'cr') && paragraph) append('\n');
       // Characters written as elements. They count only inside a run:
       // <w:tab> under <w:tabs> is a tab stop of the paragraph, not a tab.
-      if (!paragraph || stack.at(-2) !== 'r') return;
+      if (!paragraph || !parent.inRun) return;
       if (word === 'tab' || word === 'ptab') append('\t');
       // An optional hyphen (softHyphen) shows only where a line breaks, so it adds nothing.
       if (word === 'noBreakHyphen') append('‑');
@@ -84,8 +104,12 @@ function readDocx(bytes, check) {
       if (!skippedDepth && textDepth && paragraph) append(value);
     },
     close() {
-      const word = stack.pop();
+      const { word, mc, selected } = stack.pop();
       if (skippedDepth) { if (depth === skippedDepth) skippedDepth = 0; depth--; return; }
+      if (inBody && mc === 'AlternateContent' && selected !== 'Choice') {
+        warnings.add(selected === 'Fallback' ? 'Unsupported Word content omitted. The saved fallback was extracted.' :
+          'Unsupported Word content omitted. No fallback was available.', omitted);
+      }
       if (word === 't' && textDepth === depth) textDepth = 0;
       if (word === 'p') { add(); if (nextSection) { section++; nextSection = false; } }
       if (word === 'tc' && tableDepth === 1) inCell = false;
