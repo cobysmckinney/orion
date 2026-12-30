@@ -23,12 +23,12 @@
 // guard, src/update/boot-guard.js), the view says so (fallback), once as a
 // notice, and "Try again" (retryRelease) starts the active release again.
 // Restarting into that release is not offered as an update meanwhile.
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join, resolve, win32 } from "node:path";
 import { PACKAGE_ROOT } from "../constants.js";
 import { currentRelease } from "../update/release.js";
-import { activateVersion, checkChannel, installBlocker, lastUpdateResult, pruneVersions, selectChannel, stageVersion, updateBaseUrl } from "../update/updater.js";
-import { activePath, activeVersionRoot, CHANNELS, COMPLETE_MARKER, installRoot, isCompleteVersion, lockStaging, readActive, releaseCommitOf, validCommit, versionPath, versionsDir } from "../update/versions.js";
+import { activateVersion, checkChannel, installBlocker, lastUpdateResult, pruneVersions, reusableModules, selectChannel, stageVersion, updateBaseUrl } from "../update/updater.js";
+import { activePath, activeVersionRoot, CHANNELS, COMPLETE_MARKER, installRoot, isCompleteVersion, lockStaging, readActive, releaseCommitOf, validCommit, versionPath } from "../update/versions.js";
 import { queryUpdateTaskAsync, readTaskStatus, startUpdateTaskAsync } from "../update/system-task.js";
 import { envelopeChannel, inboxForDesktop, putInboxBlob, putInboxEnvelope, removeOwnInboxFiles } from "../update/update-inbox.js";
 import { clearFallback, fallbackInEffect, markFallbackNoticed } from "../update/boot-guard.js";
@@ -273,9 +273,13 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
     const commit = validCommit(latest?.commit);
     if (!commit || isCompleteVersion(versionPath(root, commit))) return [];
     const files = latest.source ? [latest.source] : [];
-    const fingerprint = latest.modules?.fingerprint;
     const build = latest.modules?.builds?.[platformKey];
-    if (build && !(typeof fingerprint === "string" && existsSync(join(versionsDir(root), "modules", fingerprint, COMPLETE_MARKER)))) files.push(build);
+    if (build) {
+      let reuse = null;
+      try { reuse = reusableModules(root, latest.modules.fingerprint); }
+      catch { /* The task may be able to read a lockfile the desktop cannot. */ }
+      if (!reuse) files.push(build);
+    }
     return files;
   }
 
