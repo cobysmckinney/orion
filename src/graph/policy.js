@@ -269,7 +269,7 @@ function invitesAttendees(body) {
 export function repeatsPropertyNames(text) {
   const scopes = [];
   let previous = "";
-  for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]:]/g)) {
+  for (const [token] of text.matchAll(/"(?:[^"\\]+|\\.)*"|[{}[\]:]/g)) {
     if (token === "{") scopes.push(new Set());
     else if (token === "[") scopes.push(null);
     else if (token === "}" || token === "]") scopes.pop();
@@ -399,6 +399,28 @@ function sharedPlaceRisk(verb, names, body) {
   return namesForeignPlace(body) ? FOREIGN_PLACE : undefined;
 }
 
+// Mail actions whose body may be an email in MIME instead of JSON.
+const MIME_ACTIONS = new Set(["reply", "replyall", "forward", "createreply", "createreplyall", "createforward"]);
+
+// How the body of a change has to be read before anyone can approve it
+// (src/graph/request-body.js):
+//   mail  an email, as JSON or MIME: a send, a reply, a forward, a draft
+//   json  JSON that can name people or places data goes to: meetings,
+//         sharing, inbox rules, automatic replies, a change to a message
+//   file  file or page content, which is sent as it is
+//   any   everything else
+export function expectedBody(method, segments) {
+  const names = withoutDriveFilePath(segments).flatMap(segmentNames);
+  const last = names.at(-1);
+  if (last === "content" || last === "$value") return "file";
+  if (method === "POST" && last === "sendmail") return "mail";
+  // The part of an account a path is in: /me/messages, /users/{id}/messages.
+  const area = names[0] === "me" ? names[1] : names[2];
+  if (method === "POST" && MAIL_AREAS.has(area) && (last === "messages" || MIME_ACTIONS.has(last))) return "mail";
+  if (OUTWARD_ACTIONS.has(last) || CALENDAR_AREAS.has(area) || names.some(sensitivePlace)) return "json";
+  return MAIL_AREAS.has(area) && names.includes("messages") ? "json" : "any";
+}
+
 // Request headers Gizmo passes on, by lower-case name. No other header is
 // sent, at the top level or inside a $batch.
 export const HEADER_NAMES = new Map([["prefer", "Prefer"], ["if-match", "If-Match"], ["if-none-match", "If-None-Match"],
@@ -426,9 +448,14 @@ function checkBatchMethod(method) {
 function checkBatchHeaders(headers) {
   if (headers === undefined) return;
   if (!isRecord(headers)) throw new Error("headers of a $batch request must be an object.");
+  const given = new Set();
   for (const [name, value] of Object.entries(headers)) {
     if (!HEADER_NAMES.has(name.toLowerCase())) throw new Error(`Header ${quoted(name)} is not supported in a $batch request. Supported: ${[...HEADER_NAMES.values()].join(", ")}.`);
     if (typeof value !== "string") throw new Error(`Header ${quoted(name)} of a $batch request needs a text value.`);
+    if (/[\u0000-\u001f\u007f]/.test(value)) throw new Error(`Header ${quoted(name)} of a $batch request needs a single-line text value.`);
+    // Which of two Content-Types Graph would read the body by is not known.
+    if (given.has(name.toLowerCase())) throw new Error(`A $batch request names the header ${quoted(name)} more than once.`);
+    given.add(name.toLowerCase());
   }
 }
 

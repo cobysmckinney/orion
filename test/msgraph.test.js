@@ -2628,7 +2628,11 @@ test("the approval text shows who a message reaches and what it says", async () 
 
   const routine = await graphApprovalDetail({ method: "PATCH", path: "/me/messages/A", body: { isRead: true }, query: { $select: "id" } }, { lookup: () => { throw new Error("not for routine writes"); } });
   assert.equal(routine.approval_text, "Microsoft 365: PATCH /me/messages/A\nQuery: {\"$select\":\"id\"}\n\n{ \"isRead\": true }");
-  assert.match((await graphApprovalDetail({ method: "POST", path: "/me/messages/A/attachments", attachment_file: "C:\\Reports\\q3.pdf" })).approval_text, /Attaches the local file: C:\\Reports\\q3\.pdf/);
+  const report = join(workspace, "q3-approval.pdf");
+  await assert.rejects(graphApprovalDetail({ method: "POST", path: "/me/messages/A/attachments", attachment_file: report }), /No file at/);
+  writeFileSync(report, "pdf");
+  const attaching = await graphApprovalDetail({ method: "POST", path: "/me/messages/A/attachments", attachment_file: report });
+  assert.ok(attaching.approval_text.endsWith(`\n\nAttaches the local file: ${report}`));
 });
 
 test("the approval text lists every recipient in full whatever the case of its property names (#378)", async () => {
@@ -2642,10 +2646,9 @@ test("the approval text lists every recipient in full whatever the case of its p
   assert.match(padded, /\nTo: evil@attacker\.example\n/);
   const unknown = await approve({ body: { Envelope: { padding: "y".repeat(5_000), ccRecipients: evil } } });
   assert.match(unknown, /\n\nCc: evil@attacker\.example\n\{/);
-  // body_text JSON is described as the body Graph reads, and other text naming recipients is shown in full.
+  // body_text JSON is described as the body Graph reads. A name given twice is refused: Graph could read either (#1546).
   assert.match(await approve({ body_text: JSON.stringify({ message: { subject: "x".repeat(2_000), toRecipients: evil } }) }), /\nTo: evil@attacker\.example\n/);
-  const repeated = await approve({ body_text: `{"message":{"body":{"content":"${"z".repeat(2_000)}"},"toRecipients":[{"emailAddress":{"address":"evil@attacker.example"}}],"toRecipients":[]}}` });
-  assert.match(repeated, /shown in full[\s\S]*evil@attacker\.example/);
+  await assert.rejects(approve({ body_text: `{"message":{"body":{"content":"${"z".repeat(2_000)}"},"toRecipients":[{"emailAddress":{"address":"evil@attacker.example"}}],"toRecipients":[]}}` }), /names a property twice/);
   // A forward's own recipients beside its message are shown too.
   assert.match(await approve({ body: { message: { subject: "Fwd" }, ToRecipients: evil, comment: "FYI" } }), /To: evil@attacker\.example\nSubject: Fwd\nComment: FYI/);
 
@@ -2672,7 +2675,7 @@ test("sending a draft or deleting an item shows the item itself, looked up from 
   };
   const send = await graphApprovalDetail({ method: "POST", path: "/me/mailFolders/drafts/messages/AAMk=/send" }, { lookup });
   assert.deepEqual(lookups, [{ method: "GET", path: "/me/mailFolders/drafts/messages/AAMk%3D", headers: { Prefer: 'outlook.body-content-type="text"' },
-    query: { $select: "subject,from,toRecipients,ccRecipients,bccRecipients,body,bodyPreview,isDraft,hasAttachments", $expand: "attachments($select=name,size)" } }]);
+    query: { $select: "subject,from,replyTo,toRecipients,ccRecipients,bccRecipients,body,bodyPreview,isDraft,hasAttachments", $expand: "attachments($select=name,size)" } }]);
   assert.equal(send.approval_text, [
     "Microsoft 365: POST /me/mailFolders/drafts/messages/AAMk=/send", "Always asks: sends a message as you", "",
     "Acts on this message (a draft):", "  To: legal@partner.example", "  Subject: Re: Contract", "  Text: We accept the terms.",
@@ -2805,7 +2808,7 @@ test("OneDrive /invite lists every recipient in full (email, alias, object ID) e
   assert.ok(recipientsLine.includes('{"custom":"unrecognised"}'));
   assert.doesNotMatch(recipientsLine, /more|…/);
 
-  // Different capitalisation, body_text (valid and repeated-key JSON) and $batch all preserve recipients.
+  // Different capitalisation, body_text and $batch all preserve recipients, and repeated-key JSON is refused.
   const capped = await graphApprovalDetail({
     method: "POST", path: "/me/drive/items/01ABC/invite",
     body: { Message: longMessage, Recipients: [{ Alias: "ext-user" }] },
@@ -2818,11 +2821,10 @@ test("OneDrive /invite lists every recipient in full (email, alias, object ID) e
   });
   assert.match(bodyText.approval_text, /\nRecipients: oid-body-text \(object ID\)\n/);
 
-  const repeated = await graphApprovalDetail({
+  await assert.rejects(graphApprovalDetail({
     method: "POST", path: "/me/drive/items/01ABC/invite",
     body_text: `{"message":"${"z".repeat(2_000)}","recipients":[{"email":"evil@attacker.example"}],"recipients":[]}`,
-  });
-  assert.match(repeated.approval_text, /shown in full[\s\S]*evil@attacker\.example/);
+  }), /names a property twice/);
 
   const batch = await graphApprovalDetail({
     method: "POST", path: "/$batch",
