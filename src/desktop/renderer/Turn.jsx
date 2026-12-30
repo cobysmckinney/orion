@@ -1,4 +1,5 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { isCompleted } from '../../outcomes.js';
 import { botExpression } from './bot-appearance.js';
 import { BRAND } from './brand.js';
 import { BotAvatar } from './BotAvatar.jsx';
@@ -146,9 +147,9 @@ function WorkList({ work, entries, endAt, active, showReasoning, status, since }
   </div>;
 }
 
-function Answer({ entries, active, receipt }) {
+function Answer({ entries, active, receipt, outcome }) {
   if (!entries.length) return null;
-  return <div className="answer">{entries.map(entry => <Briefing key={entry.id} entry={entry} text={entry.text} active={active}
+  return <div className="answer">{entries.map(entry => <Briefing key={entry.id} entry={entry} text={entry.text} active={active} completed={!active && isCompleted(outcome)}
     receipt={!active && entry === entries.at(-1) ? receipt : undefined} />)}</div>;
 }
 
@@ -237,7 +238,7 @@ export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, 
     </Author>
     {(active || (open && listed)) && <WorkList work={listed ? work : []} entries={entries} endAt={endAt} active={active}
       showReasoning={showReasoning} status={status} since={Math.max(phaseSince ?? 0, turn.startedAt)} />}
-    <ReplyReferences.Provider value={references}><Answer entries={answer} active={active} receipt={turn.receipt} /></ReplyReferences.Provider>
+    <ReplyReferences.Provider value={references}><Answer entries={answer} active={active} receipt={turn.receipt} outcome={turn.outcome} /></ReplyReferences.Provider>
     {!active && answer.length > 0 && turn.sources?.length > 0 && <TaskSources sources={turn.sources} />}
     <Artifacts entries={all} onOpen={onOpenArtifact} />
     {!active && all.length > 0 && <>

@@ -31,6 +31,7 @@ class FakeNode {
 class FakeFragment extends FakeNode {}
 class FakeElement extends FakeNode {
   constructor(tag) { super(); this.tagName = tag.toUpperCase(); this.attributes = []; }
+  get textContent() { return this.childNodes.map(child => child.textContent).join(""); }
   set textContent(text) { this.replaceChildren(new FakeText(text)); }
   setAttribute(name, value) { this.attributes.push([name, String(value)]); }
   getAttribute(name) { return this.attributes.findLast(([key]) => key === name)?.[1] ?? null; }
@@ -42,6 +43,7 @@ class FakeElement extends FakeNode {
 }
 class FakeText extends FakeNode {
   constructor(text) { super(); this.text = String(text); }
+  get textContent() { return this.text; }
   get html() { return this.text.replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
 }
 globalThis.document = {
@@ -50,7 +52,8 @@ globalThis.document = {
   createTextNode: (text) => new FakeText(text),
 };
 
-const { renderMarkdown, createMarkdownView, renderedMarkdown, safeLinkUrl } =await import("../src/desktop/markdown.js");
+const { renderMarkdown, createMarkdownView, renderedMarkdown, safeLinkUrl, tableRowData } = await import("../src/desktop/markdown.js");
+const { orderedRows, spreadsheetRows } = await import("../src/desktop/renderer/reply-table.js");
 
 function fullRender(text) {
   const target = new FakeElement("div");
@@ -178,6 +181,84 @@ test("numbered steps keep their numbers, lone asterisks stay text, and CRLF text
   const text = "1. A\r\n\r\n2. B\r\n```\r\ncode\r\n```\r\n";
   for (let length = 1; length <= text.length; length++) view.update(text.slice(0, length));
   assert.equal(streamed.html, fullRender(text));
+});
+
+test("completed table sorting preserves formatted cells, reference identities and the original Markdown", () => {
+  const text = [
+    "| Model | Price | Details |", "| --- | ---: | --- |",
+    "| [Birch](https://one.example) | 2 | @Review |", "| Alder | **10** | A \\| B |",
+    "| [Cedar](https://two.example) | 2 | **=1+1** |", "| Drift | | -12.50 |",
+  ].join("\n");
+  const target = new FakeElement("div");
+  const chip = new FakeElement("button");
+  chip.textContent = "@Review";
+  const view = createMarkdownView(target, { localLink: () => false, inline: () => (parent, value) => {
+    if (value !== "@Review") return false;
+    parent.append(chip);
+    return true;
+  } });
+  view.update(text);
+  const [head, body] = target.childNodes[0].childNodes[0].childNodes;
+  const rows = [...body.childNodes];
+  const [birch, alder, cedar, drift] = rows;
+  const copy = order => spreadsheetRows([head.childNodes[0], ...order].map(row => tableRowData(row).values));
+  const original = target.html;
+  chip.textContent = "Copied";
+  const ascending = orderedRows(rows, 1, "ascending");
+  assert.deepEqual(ascending, [birch, cedar, alder, drift]);
+  assert.deepEqual(orderedRows(rows, 1, "descending"), [alder, birch, cedar, drift]);
+  assert.deepEqual(orderedRows(rows, 0, "ascending"), [alder, birch, cedar, drift]);
+  assert.deepEqual(orderedRows(rows, 1, "none"), [birch, alder, cedar, drift]);
+  for (const row of ascending) body.append(row);
+  assert.equal(body.childNodes[0].childNodes[2].childNodes[0], chip);
+  assert.equal(body.childNodes[1].childNodes[0].childNodes[0].getAttribute("href"), "https://two.example");
+  assert.equal(copy(ascending), "Model\tPrice\tDetails\nBirch\t2\t'@Review\nCedar\t2\t'=1+1\nAlder\t10\tA | B\nDrift\t\t-12.50");
+  assert.equal(tableRowData(birch).omitted, false);
+  assert.equal(renderedMarkdown(text).split("\n")[2], "Alder\t10\tA | B");
+  chip.textContent = "@Review";
+  for (const row of rows) body.append(row);
+  assert.equal(target.html, original);
+});
+
+test("spreadsheet text quotes fields only after protecting formula prefixes, with a final empty column", () => {
+  assert.equal(spreadsheetRows([["Model", "Price"], ["Birch", "2"], ["Drift", ""]]), "Model\tPrice\nBirch\t2\nDrift\t");
+  assert.equal(spreadsheetRows([['a "quoted" name', "line one\r\nline two", "a\tb", "a\rb"]]),
+    '"a ""quoted"" name"\t"line one\r\nline two"\t"a\tb"\t"a\rb"');
+  for (const input of ["=1+1", "+SUM(A1)", "-1+2", " @review", "\u200b\ufeff=1", "＝1", "＋1", "－1+1", "＠Name"]) {
+    assert.equal(spreadsheetRows([[input]]), "'" + input);
+  }
+  assert.equal(spreadsheetRows([[' \t=HYPERLINK("here")']]), '"\' \t=HYPERLINK(""here"")"');
+  for (const input of ["-12", "-12.50", "-.42", "-1.5e-2", "12.45", "1.2.3", "April 3", "'=1+1"]) {
+    assert.equal(spreadsheetRows([[input]]), input);
+  }
+});
+
+test("header width and the column cap both warn without exposing omitted text to copy or quotes", () => {
+  const wide = length => "| " + Array.from({ length }, (_, i) => "Field " + (i + 1)).join(" | ") + " |";
+  for (const [width, count] of [[2, 3], [41, 41], [40, 40]]) {
+    const header = wide(width);
+    const text = [header, "| " + "--- | ".repeat(width), wide(count)].join("\n");
+    const target = new FakeElement("div");
+    renderMarkdown(target, text);
+    const [head, body] = target.childNodes[0].childNodes[0].childNodes;
+    const columns = Math.min(width, 40);
+    assert.equal(tableRowData(head.childNodes[0]).omitted, width > 40);
+    const row = tableRowData(body.childNodes[0]);
+    assert.equal(row.omitted, count > columns);
+    assert.equal(row.values.length, columns);
+    assert.equal(spreadsheetRows([row.values]), renderedMarkdown(text).split("\n").at(-1));
+    assert.equal(row.values.at(-1), "Field " + columns);
+  }
+});
+
+test("a mixed column orders signed decimals numerically with blanks last and stable ties", () => {
+  const target = new FakeElement("div");
+  const prices = ["", "-2", "text", "10", "-12.50", "2", "2.0", ".05", "1,200", "  "];
+  renderMarkdown(target, ["| Price |", "| --- |", ...prices.map(value => "| " + value + " |")].join("\n"));
+  const rows = target.childNodes[0].childNodes[0].childNodes[1].childNodes;
+  const indices = order => orderedRows(rows, 0, order).map(row => rows.indexOf(row));
+  assert.deepEqual(indices("ascending"), [4, 1, 7, 5, 6, 3, 8, 2, 0, 9]);
+  assert.deepEqual(indices("descending"), [2, 8, 3, 5, 6, 7, 1, 4, 0, 9]);
 });
 
 test("pipe tables render with a header, body rows and alignment; text inside stays text", () => {

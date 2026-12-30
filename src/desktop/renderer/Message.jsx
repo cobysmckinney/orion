@@ -3,6 +3,7 @@ import { WorkflowEditor } from './WorkflowEditor.jsx';
 import { ReplyDetails, ReplyChat } from './ReplyDetails.jsx';
 import { Markdown } from './Markdown.jsx';
 import { Briefing } from './Briefing.jsx';
+import { isCompleted } from '../../outcomes.js';
 import { BRAND } from './brand.js';
 import { AUTOMATIC_FILES, FOLLOW_UP, isReplyRole } from '../../ui-roles.js';
 import { BotAvatar, SpeakingBot } from './BotAvatar.jsx';
@@ -154,7 +155,8 @@ export const Message = memo(function Message({ entry, request, onLearnedAction, 
   const Container = error ? 'div' : 'article';
   return <Container className={`message ${reply ? 'message-reply' : 'message-notice'}${error ? ' message-error' : ''}`} role={error ? 'alert' : undefined}>
     <Author error={error} label={reply ? author || BRAND : ROLE_LABELS[entry.role] || entry.role} />
-    {reply || entry.role === 'RUN REPORT' ? <Briefing text={entry.text} entry={entry} receipt={reply ? entry.receipt : undefined} /> : <Markdown text={entry.text} />}
+    {reply || entry.role === 'RUN REPORT' ? <Briefing text={entry.text} entry={entry} receipt={reply ? entry.receipt : undefined}
+      completed={reply && (!entry.receipt || isCompleted(entry.receipt.outcome))} /> : <Markdown text={entry.text} />}
     {entry.role === 'RUN REPORT' && entry.text.includes('\n\n' + AUTOMATIC_FILES + '\n') && <BotFolderButton />}
     {reply && entry.sources?.length > 0 && <TaskSources sources={entry.sources} />}
     {error && <ProblemActions entry={entry} onRetry={onRetry} onHelp={onHelp} />}

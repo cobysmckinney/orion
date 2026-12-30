@@ -1,0 +1,1 @@
+Sort completed comparison tables by a column and choose **Copy rows** to paste the displayed order into a spreadsheet. Select the heading a third time to return to the original order. The saved reply and **Copy as Markdown** keep their original order throughout.

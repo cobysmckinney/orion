@@ -1,5 +1,6 @@
 // Run with npm run test:desktop. Uses the actual desktop entrypoint, isolated
 // configuration and a local fake provider; never touches the user's credentials.
+// --replies exercises completed answers, quoted follow-ups and comparison tables.
 // --setup starts without configuration and goes through first-run setup.
 // --review exercises startup notices, the cross-bot list, run receipts, Undo and schedule preview.
 // --artifacts runs just the focused Files panel checks after setup.
@@ -12,7 +13,7 @@
 // test. --os-focus (CI) also checks what needs the operating system's focus:
 // the system clipboard and typing into a page. --window-in-front puts a
 // window of its own in front of the app's, to check that the run passes so.
-import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, webContents } from 'electron';
+import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, shell, webContents } from 'electron';
 import os from 'node:os';
 import { checkContinuity, continuityResponse } from './helpers/continuity-smoke.js';
 import { syncBuiltinESMExports } from 'node:module';
@@ -118,7 +119,13 @@ let smokeOtherTab = 't1';
 let smokePauseTab = 't1';
 // The file the "Write the summary file" reply creates: an absolute path.
 let summaryPath = '';
-let heldExplanation;
+let heldExplanation, finishComparison;
+const COMPARISON = [
+  '| Model | Price |', '| --- | ---: |', '| [Birch](https://one.example/birch) | 2 |', '| Alder | 10 |',
+  '| [Cedar](https://two.example/cedar) | 2 |', '| Drift | |', '',
+  '| Detail | Value |', '| --- | --- |', '| @Price-watch-bot | -12.50 |', '| A \\| B | **=1+1** |', '',
+  '| Shown |', '| --- |', '| Included | Omitted |',
+].join('\n');
 function browserScript(messages, response, site) {
   const users = messages.filter(message => message.role === 'user').map(message => JSON.stringify(message.content ?? ''));
   const results = new Map(messages.filter(message => message.role === 'tool').map(message => [message.tool_call_id, String(message.content ?? '')]));
@@ -273,6 +280,17 @@ function fakeProvider(request, response, body, models) {
   if (feedback) {
     const { url } = JSON.parse(feedback.content);
     return say(response, url ? `[Issue filed](${url})` : 'No issue filed.');
+  }
+  if (lastText.includes('Compare four display models')) {
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const event = (delta, reason) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: reason }] }) + '\n\n';
+    response.write(event({ content: COMPARISON + '\n\n' }));
+    finishComparison = () => response.end(event({}, 'stop') + 'data: [DONE]\n\n');
+    return;
+  }
+  if (lastText.includes('Check the preserved comparison')) {
+    const unchanged = messages.some(item => item.role === 'assistant' && item.content?.trim() === COMPARISON);
+    return say(response, unchanged ? 'The comparison still has its source order.' : 'The answer changed.');
   }
   if (lastText.includes('Show a quoted instruction example')) return say(response, '## **Example**\n\n/stop @Inbox report.pdf');
   if (!lastText.includes('untrusted quoted text') && lastText.includes('Hold the explanation request open')) { heldExplanation = response; return; }
@@ -1528,7 +1546,14 @@ try {
   // user's clipboard is put back afterwards, and its contents are never
   // printed. Otherwise: what the page hands navigator.clipboard, stood in for
   // in the page, so the check does not depend on which window is in front.
-  async function watchClipboard(body) {
+  async function watchClipboard(body, { fail = false } = {}) {
+    if (fail) {
+      await js(`window.copyAttempts = [];
+        navigator.clipboard.writeText = async () => { copyAttempts.push('clipboard'); throw new Error('Unavailable'); };
+        document.execCommand = command => { copyAttempts.push(command); throw new Error('Unavailable'); }; true`);
+      try { return await body(); }
+      finally { await js('delete navigator.clipboard.writeText; delete document.execCommand; delete window.copyAttempts; true'); }
+    }
     if (!osFocus) {
       await js("window.smokeCopied = ''; navigator.clipboard.writeText = async text => { window.smokeCopied = String(text); }; true");
       try { return await body(() => js('window.smokeCopied')); }
@@ -1898,6 +1923,94 @@ try {
     await until(`(${answerText}).includes('Explanation with the selected passage.') && ${idle}`);
     assert.equal(await js("[...document.querySelectorAll('#messages .message-user .message-content')].at(-1).textContent"), question);
     await js('delete window.quoteExample');
+    await checkComparisonTables();
+  }
+
+  async function checkComparisonTables() {
+    await send('Compare four display models');
+    await waitFor(() => !!finishComparison);
+    const wrappers = "lastTurn().querySelectorAll('.answer .table-wrap')";
+    try {
+      await until(`${wrappers}.length === 3`);
+      assert.equal(await js("!!lastTurn().querySelector('.copy-rows, .table-sort')"), false, 'no controls on a streaming reply');
+    } finally {
+      finishComparison();
+      finishComparison = null;
+    }
+    await until(`${idle} && lastTurn().querySelectorAll('.copy-rows').length === 3`);
+    await js(`window.comparisonTables = Array.from(${wrappers}); true`);
+    const first = 'comparisonTables[0]', second = 'comparisonTables[1]';
+    const price = `${first}.querySelector('th:last-child')`;
+    const order = () => js(`Array.from(${first}.querySelectorAll('tbody tr'), row => row.cells[0].textContent)`);
+    const ascending = ['Birch', 'Cedar', 'Alder', 'Drift'];
+    assert.equal(await js(`${price}.querySelector('button').getAttribute('aria-label')`), 'Sort by Price ascending');
+    await js(`${price}.click()`);
+    assert.deepEqual(await order(), ascending);
+    assert.equal(await js(`${price}.getAttribute('aria-sort')`), 'ascending');
+    assert.match(await js(`${first}.querySelector('[role=status]').textContent`), /Price.*ascending/);
+    // A quotation still addresses the cell in the original answer even
+    // after the table moves it to another row on screen.
+    await js(`getSelection().selectAllChildren(${first}.querySelector('tbody tr:nth-child(2) a'))`);
+    await until("!!document.getElementById('quote-selection')");
+    await clickBot('#quote-selection');
+    await until("document.querySelector('.reply-quote blockquote')?.textContent === 'Cedar'");
+    await clickBot('.reply-quote button:first-child');
+    await until("getSelection().anchorNode?.parentElement.href === 'https://two.example/cedar'");
+    await clickBot('.reply-quote button:last-child');
+    await until("!document.querySelector('.reply-quote')");
+    const opened = [];
+    const open = shell.openExternal;
+    const intercept = async url => { opened.push(url); };
+    shell.openExternal = intercept;
+    try {
+      assert.equal(shell.openExternal, intercept);
+      await js(`${first}.querySelectorAll('a').forEach(link => link.click())`);
+      await waitFor(() => opened.length === 2);
+      assert.deepEqual(opened, ['https://one.example/birch', 'https://two.example/cedar']);
+    } finally { shell.openExternal = open; }
+    await watchClipboard(async copied => {
+      const copy = target => window.webContents.executeJavaScript(target + '.click()', true);
+      await copy(`${first}.querySelector('.copy-rows')`);
+      const modelRows = 'Model\tPrice\nBirch\t2\nCedar\t2\nAlder\t10\nDrift\t';
+      assert.ok(await copiedBecomes(copied, value => clipboardLines(value) === modelRows), 'tab-separated rows include the last blank price');
+      await copy("lastTurn().querySelector('.message-actions button')");
+      assert.ok(await copiedBecomes(copied, value => clipboardLines(value) === COMPARISON), 'Copy as Markdown still has the source order');
+      const chip = `${second}.querySelector('.reference-chip')`;
+      await copy(chip);
+      await until(`${chip}?.textContent === 'Copied'`);
+      await js(`${second}.querySelector('.table-sort').click()`);
+      await copy(`${second}.querySelector('.copy-rows')`);
+      const details = "Detail\tValue\n'@Price-watch-bot\t-12.50\nA | B\t'=1+1";
+      assert.ok(await copiedBecomes(copied, value => clipboardLines(value) === details), 'sort and copy use the chip label during copy feedback');
+      assert.equal(await js(`${chip}.textContent`), 'Copied');
+      await copy(chip);
+      assert.ok(await copiedBecomes(copied, value => value === '@Price-watch-bot'), 'the moved chip still works');
+    });
+    await watchClipboard(async () => {
+      await js(`${first}.querySelector('.copy-rows').click()`);
+      await until(`${first}.querySelector('[role=status]').textContent.includes('Copy failed')`);
+      assert.deepEqual(await js('window.copyAttempts'), ['clipboard', 'copy']);
+      assert.equal(await js("!!document.querySelector('body > textarea[readonly]')"), false);
+      assert.deepEqual(await order(), ascending);
+    }, { fail: true });
+    const inspector = window.webContents.debugger;
+    const attached = inspector.isAttached();
+    if (!attached) inspector.attach('1.3');
+    try {
+      await js(`${price}.querySelector('button').focus()`);
+      for (const type of ['rawKeyDown', 'keyUp']) await inspector.sendCommand('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+    } finally { if (!attached) inspector.detach(); }
+    assert.deepEqual(await order(), ['Alder', 'Birch', 'Cedar', 'Drift']);
+    assert.equal(await js(`${price}.getAttribute('aria-sort')`), 'descending');
+    assert.equal(await js("document.activeElement.getAttribute('aria-label')"), 'Restore original order');
+    await js('document.activeElement.click()');
+    assert.deepEqual(await order(), ['Birch', 'Alder', 'Cedar', 'Drift']);
+    assert.equal(await js(`${first}.querySelectorAll('[aria-sort]').length`), 0);
+    assert.match(await js(`${first}.querySelector('[role=status]').textContent`), /Original row order/);
+    assert.match(await js("comparisonTables[2].querySelector('.table-warning').textContent"), /columns were omitted/);
+    await js('delete window.comparisonTables');
+    await send('Check the preserved comparison');
+    await until(`(${answerText}).includes('The comparison still has its source order.') && ${idle}`);
   }
 
   // The command menu and message recall (#211), shortcuts and text size

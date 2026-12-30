@@ -146,10 +146,16 @@ function isTableSeparator(line) {
   return cells.every((cell) => SEPARATOR_CELL.test(cell.trim()));
 }
 const MAX_TABLE_COLUMNS = 40;
+// Capture once while the rendered label still belongs to the answer. A
+// reference chip can temporarily show copy feedback instead. Removed tail
+// rows are collectible without a cleanup pass through a streaming table.
+const renderedRows = new WeakMap();
+export const tableRowData = row => renderedRows.get(row);
 
 function tableCells(line, offset = 0) {
   let start = offset + line.indexOf('|') + 1;
-  return line.trim().slice(1, -1).split(/(?<!\\)\|/).slice(0, MAX_TABLE_COLUMNS).map(raw => {
+  // One extra cell tells the completed view whether any were omitted.
+  return line.trim().slice(1, -1).split(/(?<!\\)\|/, MAX_TABLE_COLUMNS + 1).map(raw => {
     const text = raw.trim();
     const cell = { text, offset: start + raw.indexOf(text) };
     start += raw.length + 1;
@@ -163,12 +169,15 @@ function tableAlignments(separator) {
 
 function tableRow(section, cells, tag, alignments, columns, references) {
   const row = document.createElement('tr');
+  const values = [];
   for (let index = 0; index < columns; index++) {
     const cell = document.createElement(tag);
     if (alignments[index]) cell.setAttribute('align', alignments[index]);
     if (cells[index]) inline(cell, cells[index].text, references, cells[index].offset);
     row.append(cell);
+    values.push(cell.textContent);
   }
+  renderedRows.set(row, { values, omitted: cells.length > columns });
   section.append(row);
   return row;
 }
@@ -181,10 +190,11 @@ function createTable(header, separator, references, offset) {
   const body = document.createElement('tbody');
   const headings = tableCells(header, offset);
   const alignments = tableAlignments(separator);
-  tableRow(head, headings, 'th', alignments, headings.length, references);
+  const columns = Math.min(headings.length, MAX_TABLE_COLUMNS);
+  tableRow(head, headings, 'th', alignments, columns, references);
   table.append(head, body);
   wrapper.append(table);
-  return { element: wrapper, addRow: (line, from) => tableRow(body, tableCells(line, from), 'td', alignments, headings.length, references) };
+  return { element: wrapper, addRow: (line, from) => tableRow(body, tableCells(line, from), 'td', alignments, columns, references) };
 }
 
 function* markdownLines(text, offset = 0) {
@@ -238,7 +248,7 @@ export function renderedMarkdown(text) {
     if (kind === 'break' || kind === 'fence') continue;
     if (kind === 'header' || kind === 'row') {
       const cells = tableCells(line);
-      if (kind === 'header') columns = cells.length;
+      if (kind === 'header') columns = Math.min(cells.length, MAX_TABLE_COLUMNS);
       lines.push(Array.from({ length: columns }, (_, i) => visible(cells[i]?.text ?? '', true)).join('\t'));
     } else lines.push(kind === 'code' ? line : visible(line));
   }

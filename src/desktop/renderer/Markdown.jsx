@@ -4,6 +4,7 @@ import { botMentions } from '../../bot-mentions.js';
 import { sentMessageParts } from './composer-input.js';
 import { chipRanges, qualifyPaths, referenceRanges, replyFileId } from './references.js';
 import { copyText } from './clipboard.js';
+import { addTableControls } from './reply-table.js';
 import { isCompleted } from '../../outcomes.js';
 import { moveInReply, registerReply } from './reply-quote.js';
 
@@ -107,7 +108,7 @@ function selectedText(range) {
   const chips = fragment.querySelectorAll(selector);
   if (!chips.length) return;
   for (const chip of chips) chip.replaceWith(chip.textContent ? chip.dataset.raw : '');
-  for (const control of fragment.querySelectorAll('.copy-code, .message-actions')) control.remove();
+  for (const control of fragment.querySelectorAll('.copy-code, .message-actions, [data-reply-control]')) control.remove();
   const plain = document.createElement('div');
   plain.className = 'message-content';
   plain.inert = true;
@@ -163,7 +164,7 @@ function handleClick(event) {
 
 // One streaming view per message: finished blocks render once, and each
 // update only rebuilds the unfinished tail. Model text never becomes HTML.
-export function Markdown({ text, className = '', submitted = null, receipt }) {
+export function Markdown({ text, className = '', submitted = null, receipt, completed = false }) {
   const target = useRef(null);
   const view = useRef(null);
   const peers = useContext(ChatReferences);
@@ -182,6 +183,9 @@ export function Markdown({ text, className = '', submitted = null, receipt }) {
   useLayoutEffect(() => {
     if (replyId) return registerReply(target.current, text);
   }, [replyId, text, references]);
+  useLayoutEffect(() => {
+    if (completed) return addTableControls(target.current);
+  }, [completed, text, references]);
   return <div className={`message-content ${className}`} ref={target} onClick={handleClick}
     data-reply-id={replyId} tabIndex={replyId ? 0 : undefined} onKeyDown={replyId ? moveInReply : undefined}
     aria-description={replyId ? 'Select text with Shift and the arrow keys. Press Tab to quote it.' : undefined} />;

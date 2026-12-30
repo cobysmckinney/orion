@@ -1717,7 +1717,8 @@ async function checkAttachments() {
 async function checkReplyQuote(select, original, other) {
   const chat = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
   const id = '53531332-0000-0000-0000-000000000001';
-  const answer = '# **Options**\n\n[Source](https://one.example)\n\n[Source](https://two.example)\n\n/stop @Inbox report.pdf';
+  const answer = '# **Options**\n\n[Source](https://one.example)\n\n[Source](https://two.example)\n\n/stop @Inbox report.pdf' +
+    '\n\n| Model | Price |\n| --- | --- |\n| Birch | 2 |\n| Alder | 10 |\n| Cedar | 2 |\n| Drift | |';
   const source = `document.querySelector('[data-reply-id="${id}"]')`;
   const text = "document.querySelector('.reply-quote blockquote')?.textContent";
   const input = "document.getElementById('input')";
@@ -1763,7 +1764,10 @@ async function checkReplyQuote(select, original, other) {
     await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
     await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
     await until(`${text} === 'Source' && ${keep}`, 'the second label is quoted without a hidden URL');
-    await check('chat: quote in reply', { keys: false });
+    await js(`${source}.querySelector('th:last-child button').focus()`);
+    await press(' ', 32);
+    await until(`${source}.querySelector('th:last-child')?.getAttribute('aria-sort') === 'ascending'`, 'sorted comparison with a quote');
+    await check('chat: quote in reply and sorted comparison', { keys: false });
     await select(other);
     assert.ok(await js("!document.querySelector('.reply-quote, #quote-selection, .attachment-chip')"));
     await select(original);

@@ -480,6 +480,16 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .message-content table { border-collapse: collapse; font-size: var(--t-ui); min-width: 50%; }
 .message-content th, .message-content td { padding: 6px 12px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
 .message-content th { background: var(--raised); font-weight: 600; }
+.table-controls { position: sticky; left: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; padding-bottom: 8px; font-size: var(--t-small); color: var(--muted); user-select: none; }
+.table-controls .table-warning { color: var(--attention); }
+.message-content th:has(.table-sort) { position: relative; padding-right: 34px; cursor: pointer; }
+.message-content th:has(.table-sort):hover { background: var(--hover); }
+.table-sort { position: absolute; inset: 0 0 0 auto; width: 30px; border: none; background: none; color: var(--muted); font: inherit; cursor: pointer; user-select: none; }
+.table-sort:focus-visible { outline-offset: -3px; }
+.table-sort::before { content: '↕'; }
+th[aria-sort] .table-sort { color: var(--accent-ink); }
+th[aria-sort=ascending] .table-sort::before { content: '↑'; }
+th[aria-sort=descending] .table-sort::before { content: '↓'; }
 .message-content th[align=right], .message-content td[align=right] { text-align: right; }
 .message-content th[align=center], .message-content td[align=center] { text-align: center; }
 

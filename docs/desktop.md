@@ -208,7 +208,9 @@ Files are saved in `~/.orion/artifacts` unless you name a place or the bot works
 
 ## How replies are shown
 
-Replies render basic Markdown as safe text: headings, emphasis, links, lists, inline code and fenced code. It is a lightweight renderer, not a full Markdown engine. Each request describes its limits so the model writes for it: short paragraphs and one-level lists, no Markdown tables, wide layouts, ASCII diagrams or emoji, headings and emphasis used sparingly, exact code and commands in code blocks, concise answers with only the detail that is needed. Unless you ask for a longer explanation, the model is asked to stay well under about 30 lines and to write long findings to a file instead.
+Replies support headings, emphasis, links, lists, compact Markdown tables, inline code and fenced code. Gizmo usually keeps answers short and writes longer findings to a file.
+
+When a comparison finishes, click a column heading or focus its sort button and press Enter. Each press cycles through ascending, descending and original order. Ties keep their original order and blank cells stay last. **Copy rows** copies the headers and displayed rows as tab-separated text for a spreadsheet. Formula-like cells paste as text. A warning appears if a row has more cells than the header or a table exceeds 40 columns. Sorting leaves the saved answer and **Copy as Markdown** unchanged.
 
 Model reasoning (streamed by providers that expose it) is shown for inspection only, hidden by default, and never treated as a tool request.
 

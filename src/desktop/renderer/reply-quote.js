@@ -50,15 +50,21 @@ async function digest(source) {
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
+// A selection crossing reordered rows could include different text in the
+// original reply. Never silently substitute those intervening cells.
+function inSourceOrder(parts, selected) {
+  return selected.length && parts.indexOf(selected.at(-1)) - parts.indexOf(selected[0]) + 1 === selected.length &&
+    selected.every((part, i) => part.value === part.node.data &&
+      (!i || selected[i - 1].node.compareDocumentPosition(part.node) & Node.DOCUMENT_POSITION_FOLLOWING));
+}
+
 export async function readPassage({ root, range }, conversationId) {
   const reply = replies.get(root);
   if (!reply || !root.isConnected) throw new Error(changed);
   const map = passageMap(reply);
   const selected = map.parts.filter(part => range.intersectsNode(part.node));
   const first = selected[0], last = selected.at(-1);
-  if (!first || selected.some((part, i) => part.value !== part.node.data ||
-      i && !(selected[i - 1].node.compareDocumentPosition(part.node) & Node.DOCUMENT_POSITION_FOLLOWING)) ||
-      map.parts.slice(map.parts.indexOf(first), map.parts.indexOf(last) + 1).length !== selected.length) {
+  if (!first || !inSourceOrder(map.parts, selected)) {
     throw new Error('Select one continuous passage in the original reply order.');
   }
   let start = first.start + (first.node === range.startContainer ? range.startOffset : 0);
@@ -85,6 +91,9 @@ export async function showPassage(quote) {
   const range = new Range();
   range.setStart(first.node, quote.start - first.start);
   range.setEnd(last.node, end - last.start);
+  if (range.collapsed || !inSourceOrder(parts, parts.filter(part => range.intersectsNode(part.node)))) {
+    throw new Error('Restore the original row order before returning to this passage.');
+  }
   root.focus({ preventScroll: true });
   showRange(range);
 }
