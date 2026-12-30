@@ -340,12 +340,41 @@ test("what the user adds while /learn works, or in its continuation, still count
   await chat.submit("/continue " + later);
   assert.deepEqual(waiting(owner), [rule, [added], [later]]);
   assert.deepEqual(pendingChat(owner.id).map(entry => entry.mode), ["auto", "auto", "auto"]);
-  // One that ended early says only that there may have been more.
-  update = null;
-  const failing = await openChat(t, owner, async () => { throw new Error("The provider refused the request."); });
-  await failing.submit("/learn how I file expense reports");
-  assert.deepEqual(waiting(owner), [rule, [added], [later], [WITHHELD]]);
 });
+
+// Ends a command early: the provider fails, or the user stops it.
+const endings = {
+  fails: () => { throw new Error("The provider refused the request."); },
+  "is stopped": async chat => { await chat.submit("/stop"); return final("Done."); },
+};
+for (const [ending, end] of Object.entries(endings)) {
+  test(`/learn that ${ending} leaves a waiting rule as it was, unless the user added something (#1561)`, async t => {
+    const rule = "Sort the mail by sender.";
+    saveConfig({ LEARNING: "auto" });
+    const owner = bot("Mail");
+    let chat, during, said = "", running = false;
+    chat = await openChat(t, owner, async () => {
+      if (!running) return final("Done.");
+      during = waiting(owner);
+      if (said) await chat.submit("/update " + said);
+      return end(chat);
+    }, { followUp: () => {} });
+    await chat.submit(rule);
+    const [queued] = pendingChat(owner.id);
+    running = true;
+    await chat.submit("/learn how I file expense reports");
+    assert.deepEqual(during, [rule, [WITHHELD]], "while the command works");
+    assert.deepEqual(pendingChat(owner.id), [queued]);
+    // Its continuation says nothing about the rules either.
+    await chat.submit("/continue");
+    assert.deepEqual(pendingChat(owner.id), [queued]);
+    // Gizmo never read these words, but the review must know of them.
+    said = "Actually, sort it by date.";
+    await chat.submit("/learn how I file expense reports");
+    assert.deepEqual(waiting(owner), [rule, [WITHHELD]]);
+    assert.equal((await reviewRule(owner, rule)).status, "queued");
+  });
+}
 
 test("the start of a turn never pushes a waiting message out of a full queue (#1561)", async t => {
   saveConfig({ LEARNING: "auto" });
@@ -365,6 +394,35 @@ test("the start of a turn never pushes a waiting message out of a full queue (#1
   const failing = await openChat(t, owner, async () => { throw new Error("The provider refused the request."); });
   await failing.submit("Check the windows.");
   assert.deepEqual(waiting(owner), [...rules.slice(1), "Always check the door.", [WITHHELD]]);
+});
+
+test("what the user adds to a command never pushes a waiting rule out of a full queue (#1561)", async t => {
+  saveConfig({ LEARNING: "auto" });
+  const owner = bot("Mail");
+  const rules = Array.from({ length: MAX_PENDING_EXCHANGES }, (_, index) => `Always check shelf ${index}.`);
+  for (const user of rules.slice(0, -1)) recordChatExchange(owner.id, { user, reply: "OK." });
+  let chat, update;
+  chat = await openChat(t, owner, async () => {
+    const text = update;
+    update = null;
+    if (text) await chat.submit("/update " + text);
+    return final("Done.");
+  });
+  const learn = async text => { update = text; await chat.submit("/learn how I file expense reports"); };
+  await learn("Leave out the invoices.");
+  assert.deepEqual(waiting(owner), [...rules.slice(0, -1), ["Leave out the invoices."]]);
+  // There is no room for its words, but the review still learns of them.
+  await learn("Actually, start at the door.");
+  assert.deepEqual(waiting(owner), [...rules.slice(0, -1), [WITHHELD], ["Actually, start at the door."]]);
+  await chat.submit(rules.at(-1));
+  assert.deepEqual(waiting(owner), [...rules.slice(0, -1), [WITHHELD], rules.at(-1)]);
+  await learn("Leave out the last shelf.");
+  assert.deepEqual(waiting(owner), [...rules.slice(0, -1), [WITHHELD], rules.at(-1), [WITHHELD]]);
+  await learn("Leave out the first shelf.");
+  assert.deepEqual(waiting(owner), [...rules.slice(0, -1), [WITHHELD], rules.at(-1), [WITHHELD]], "one note is enough");
+  // Only a newer rule takes the place of the oldest.
+  await chat.submit("Always check the door.");
+  assert.deepEqual(waiting(owner), [...rules.slice(1, -1), [WITHHELD], rules.at(-1), [WITHHELD], "Always check the door."]);
 });
 
 test("a queue that another process holds does not hold up the start of a turn (#1561)", async t => {

@@ -939,11 +939,29 @@ const validExchange = (entry) => entry && typeof entry === "object" && typeof en
 const queuedExchanges = (stored) => newestExchanges(stored.exchanges.filter(validExchange));
 
 // The newest messages the queue has room for. A WITHHELD entry holds no
-// words, so it takes no message's place (#1561).
+// words, so it takes no message's place (#1561). Context gives way before a
+// message that awaits review, which keeps a sign that the user said more.
 function newestExchanges(exchanges) {
+  let excess = exchanges.filter(entry => entry.user !== WITHHELD).length - MAX_PENDING_EXCHANGES;
+  if (excess <= 0) return exchanges;
+  const kept = [];
+  let sign = null;
+  for (const entry of exchanges) {
+    if (entry.user === WITHHELD) {
+      // One sign is enough. Keep the new one: a turn still at work may
+      // replace the other with its own words.
+      if (!sign || kept.at(-1) !== sign) kept.push(entry);
+    } else if (excess > 0 && !awaitsReview(entry)) {
+      excess--;
+      if (!kept.some(awaitsReview)) continue;
+      while (kept.at(-1).user === WITHHELD) kept.pop();
+      sign = { at: entry.at, user: WITHHELD, reply: "", context: true, mode: "suggest" };
+      kept.push(sign);
+    } else kept.push(entry);
+  }
   let room = MAX_PENDING_EXCHANGES;
-  const oldest = exchanges.findLastIndex(entry => entry.user !== WITHHELD && --room === 0);
-  return oldest > 0 ? exchanges.slice(oldest) : exchanges;
+  const oldest = kept.findLastIndex(entry => entry.user !== WITHHELD && --room === 0);
+  return oldest > 0 ? kept.slice(oldest) : kept;
 }
 function readPendingChat(id) {
   try { return queuedExchanges(pendingChatStore(id).read()); }
@@ -1004,8 +1022,9 @@ export function recordChatExchanges(id, entries, mode = readNotebookLearning().m
 // A turn is starting. Until it finishes, or if it never does (a quit, a
 // crash, /new), a waiting rule already shows that the user said more. Returns
 // when the entry was added, or null if none was needed. This runs on the
-// desktop's main thread before the model is asked, so it gives up soon when
-// another process holds the queue. The turn still queues its words at the end.
+// desktop's main thread before the model is asked, so its wait for another
+// process's lock is short (reading and writing the file come on top). The turn
+// still queues its words at the end.
 const TURN_START_WAIT_MS = 100;
 export function openChatTurn(id) {
   const before = pendingChat(id).at(-1)?.at;

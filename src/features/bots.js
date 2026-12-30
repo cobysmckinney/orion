@@ -395,7 +395,8 @@ function botChatNotes(state) {
 // here. It still goes along as context if it follows a message that waits for
 // review, which must never be read without what the user said next. A task that
 // didn't finish leaves only a sign that the user said something. A command's
-// turn (/learn) is no lesson either: only what was added to it goes along.
+// turn (/learn) is no lesson either: only what was added to it goes along, so
+// one that ended early leaves that sign only if something was added.
 function chatTurnFinished(event, state) {
   if (!["turn", "command"].includes(event.kind) || event.headless || !event.info) return;
   const bot = chatBot(state);
@@ -409,7 +410,9 @@ function chatTurnFinished(event, state) {
       ...(!settled && { eligible }) })();
     const savedThrough = (info.toolLog ?? []).findLastIndex(call =>
       call.name === "bot_notebook" && !call.failed && call.args?.id === bot.id);
-    const exchanges = finished ? notebookExchanges(info, savedThrough) : [{ withheld: true }];
+    const added = event.kind !== "command" || finished ||
+      notebookExchanges({ ...info, appliedUpdates: [...info.appliedUpdates ?? [], { text: info.unread ?? "" }] }).length;
+    const exchanges = finished ? notebookExchanges(info, savedThrough) : added ? [{ withheld: true }] : [];
     recordChatExchanges(bot.id, (settled ? exchanges.map(asContext) : exchanges).map(entry => ({ ...entry, replyId: info.replyId })), mode, undefined, { replaces: state.turnEntry });
     state.turnEntry = null;
     if (settled || !finished || mode === "off") return;

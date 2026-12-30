@@ -91,8 +91,11 @@ export function installLearningHook(ctx) {
       // (src/features/bots.js). The command itself says nothing about the
       // bot's rules, and /author-skill's text is Gizmo's. Later words may.
       const userText = request.kind === "turn" ? info.userText : "";
+      // A command that ended early may leave a follow-up that Gizmo never read.
+      const update = ctx.latestTaskUpdate;
+      const unread = update && update.status !== "applied" && update.taskId === ctx.activeTaskEvidence?.taskId ? update.text : "";
       notifyRequestFinished(ctx.featureStates, ctx.agentId, { kind: "command", outcome, headless: ctx.isHeadless(),
-        initialMode: initial?.mode, policy: ctx.dependencies.machinePolicy, info: { ...info, userText } });
+        initialMode: initial?.mode, policy: ctx.dependencies.machinePolicy, info: { ...info, userText, unread } });
       return;
     }
     const event = baseEvent();
