@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readRelationships, readContentTypes, declaresPart, unreadParts, createWarnings, zipParts, isPackagePartName,
   MAX_PACKAGE_PARTS, HYPERLINK_RELATIONSHIP, RELATIONSHIPS_NS } from '../src/ooxml-package.js';
 import { zipPackage } from '../src/documents/zip-writer.js';
+import { zipEntries } from '../src/core/zip.js';
 import { docxZip } from './fixtures/docx-package.js';
 
 const none = () => {};
@@ -22,6 +23,64 @@ test('Office ZIP entries can carry local timestamps and ownership fields without
     const parsed = zipParts(bytes, none);
     for (const [name, value] of Object.entries(parts)) assert.equal(parsed.read(name), value);
   }
+});
+
+test('ZIP folders occupy checked ranges without becoming readable Office parts (#1305)', () => {
+  for (const method of [0, 8]) for (const descriptor of [false, true]) {
+    const bytes = docxZip({ 'ppt/': '', 'ppt/a.xml': '<a/>', 'ppt/slides/': '' }, { method, descriptor });
+    const central = bytes.readUInt32LE(bytes.length - 6);
+    bytes.writeUInt32LE(0x41ed0010, central + 38); // Unix directory and DOS directory bit.
+    const zip = zipParts(bytes, none);
+    assert.deepEqual(zip.names, ['ppt/a.xml']);
+    assert.equal(zip.read('ppt/a.xml'), '<a/>');
+    assert.equal(zip.size('ppt/'), null);
+    assert.throws(() => zip.read('ppt/'), /Malformed or unsafe/);
+    assert.throws(() => zip.bytes('ppt/slides/', 100), /Malformed or unsafe/);
+  }
+  assert.equal(isPackagePartName('ppt/'), false, 'the writer still accepts only file parts');
+});
+
+test('ZIP directory names, types, headers and empty contents are validated (#1305)', () => {
+  const refuse = bytes => assert.throws(() => zipParts(bytes, none), /Malformed or unsafe/);
+  const folder = () => docxZip({ 'ppt/': '' }, { method: 0 });
+  for (const path of ['/', '/ppt/', 'ppt/../', 'ppt/./', 'ppt//', 'ppt\\slides/', 'ppt/vbaProject.bin/']) {
+    refuse(docxZip({ [path]: '' }, { method: 0 }));
+  }
+  for (const paths of [['ppt/', 'ppt/'], ['ppt', 'ppt/'], ['ppt/', 'ppt']]) {
+    refuse(zipEntries(paths.map(path => ({ path, content: '' })), { date: 0, time: 0 }));
+  }
+  for (const attributes of [0x81a40010, 0xa1ff0010]) {
+    const bytes = folder();
+    bytes.writeUInt32LE(attributes, bytes.readUInt32LE(bytes.length - 6) + 38);
+    refuse(bytes);
+  }
+  const file = docxZip({ 'ppt/a.xml': '<a/>' });
+  file.writeUInt32LE(0x10, file.readUInt32LE(file.length - 6) + 38);
+  refuse(file);
+  const renamed = folder();
+  renamed.write('abc/', 30);
+  refuse(renamed);
+  const wrongChecksum = folder();
+  wrongChecksum.writeUInt32LE(1, 14);
+  wrongChecksum.writeUInt32LE(1, wrongChecksum.readUInt32LE(wrongChecksum.length - 6) + 16);
+  refuse(wrongChecksum);
+  const descriptor = docxZip({ 'ppt/': '' }, { method: 0, descriptor: true });
+  descriptor.writeUInt32LE(1, 34 + 4);
+  refuse(descriptor);
+  for (const method of [0, 8]) {
+    const bytes = docxZip({ 'ppt/': 'data' }, { method });
+    refuse(bytes);
+    const central = bytes.readUInt32LE(bytes.length - 6);
+    // Even agreeing headers must not hide bytes behind a zero length and CRC.
+    for (const offset of [14, 22, central + 16, central + 24]) bytes.writeUInt32LE(0, offset);
+    refuse(bytes);
+    if (method === 8) {
+      bytes.writeUInt16LE(3, 34); // A valid empty deflate stream followed by unclaimed bytes.
+      refuse(bytes);
+    }
+  }
+  const many = Object.fromEntries(Array.from({ length: MAX_PACKAGE_PARTS + 1 }, (_, index) => [`p${index}/`, '']));
+  assert.throws(() => zipParts(docxZip(many, { method: 0 }), none), /extraction limit/);
 });
 
 test('Office ZIP extra fields must fit and cannot introduce ZIP64, encryption or alternative paths', () => {

@@ -190,6 +190,44 @@ async function spentOneOff(name) {
   return spent;
 }
 
+test("100 completed reminders leave room for another and keep their saved results", async () => {
+  const spent = await spentOneOff("Reminder");
+  // Older copies did not record the reason a task stopped.
+  const history = Array.from({ length: 100 }, (_, i) => ({ ...spent, id: i.toString(16).padStart(8, "0"), disabled_reason: undefined }));
+  schedule.updateJobs(() => history);
+  const started = spent.last_run_at;
+  runRecordStore.writeRunRecord(history[0], { started, finished: started, outcome: "Finished", reply: "Sent the reminder." });
+  const next = schedule.addJob({ name: "Next", schedule: atSpec(Date.now() + 3_600_000), prompt: "Remind me." });
+  assert.deepEqual(schedule.jobIdsForPruning(), new Set([...history.map(job => job.id), next.id]));
+  const saved = await botsFeature.handlers.read_scheduled_result({ id: history[0].id, started });
+  assert.equal(saved.report, "Sent the reminder.");
+});
+
+test("reactivating a completed reminder needs a free task slot, but renaming keeps its history", async () => {
+  const spent = await spentOneOff("Reminder");
+  const fields = { name: "Hourly", schedule: "every 1h", prompt: "Check." };
+  for (let i = 0; i < 99; i++) schedule.addJob(fields);
+  const limit = /At most 100 scheduled tasks/;
+  const starter = { name: "Checking", mission: "Check.", firstTask: fields };
+  await assert.rejects(bots.createBotAsync(starter), limit, "the bot and starter need two slots");
+  const last = await schedule.addJobAsync({ ...fields, schedule: atSpec(Date.now() + 3_600_000) });
+  await assert.rejects(schedule.updateJobAsync(spent.id, { schedule: last.schedule, name: "Moved" }), limit);
+  assert.throws(() => schedule.convertJobToBot(spent.id), limit);
+  assert.throws(() => schedule.setJobEnabled(spent.id, true), /time has passed/);
+  assert.deepEqual(schedule.findJob(spent.id), spent);
+  const renamed = schedule.updateJob(spent.id, { name: "Old reminder", schedule: spent.schedule });
+  assert.deepEqual(renamed, { ...spent, name: "Old reminder" });
+
+  schedule.setJobEnabled(last.id, false);
+  assert.throws(() => schedule.addJob(fields), limit, "a manual pause keeps its slot");
+  schedule.queueJobRun(spent.id);
+  assert.throws(() => schedule.setJobEnabled(spent.id, true), limit);
+  assert.ok(schedule.oneOffRan(schedule.setJobEnabled(spent.id, false)), "cancelling Run now leaves it completed");
+  schedule.removeJob(last.id);
+  assert.equal(schedule.updateJob(spent.id, { schedule: last.schedule }).enabled, true);
+  assert.throws(() => schedule.addJob(fields), limit);
+});
+
 test("a delayed cron start keeps the minimum gap until its next automatic run", async t => {
   const noon = new Date(2027, 0, 5, 12).getTime();
   t.mock.timers.enable({ apis: ["Date"], now: noon - 60_000 });
@@ -1053,6 +1091,39 @@ test("a run settles exactly the chat in its prompt, including messages received 
   assert.doesNotMatch(prompt, /New after the prompt/);
   assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), ["New after the prompt."]);
 });
+
+for (const edit of ["none", "before submission", "after submission"]) {
+  test(`a run that submits unchanged notes settles its prompt only if accepted and still current (edit: ${edit})`, async () => {
+    const bot = bots.createBot({ name: "Inbox", mission: "Sort mail." });
+    const { id } = bot;
+    const notes = "Skip newsletters.";
+    bots.writeNotebook(id, notes);
+    const history = bots.notebookHistory(id);
+    bots.recordChatExchange(id, { user: "Check March once." });
+    let prompt, submission;
+    const result = await runJobHere(id, { createAgent: () => ({
+      async start() {},
+      async submit(text) {
+        prompt = text;
+        bots.recordChatExchange(id, { user: "New after the prompt." });
+        if (edit === "before submission") bots.writeNotebook(id, "", { by: "user" });
+        submission = bots.writeRunNotebook(id, notes);
+        if (edit === "after submission") bots.writeNotebook(id, "Include newsletters.", { by: "user" });
+      },
+      sessionSnapshot: () => ({ messages: [{ role: "user", content: prompt }] }),
+      async quit() {},
+    }) });
+    assert.equal(result.outcome, "Finished");
+    assert.match(prompt, /USER: Check March once\./);
+    assert.doesNotMatch(prompt, /New after the prompt/);
+    assert.equal(submission.changed, false);
+    assert.equal(submission.conflict, edit === "before submission" ? "" : undefined);
+    if (edit === "none") assert.deepEqual(bots.notebookHistory(id), history);
+    const expected = edit === "none" ? ["New after the prompt."] : ["Check March once.", "New after the prompt."];
+    assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), expected);
+    assert.equal(bots.botRunPrompt(bot).includes("USER: Check March once."), edit !== "none");
+  });
+}
 
 test("a no-change review cannot settle a lesson against a notebook that has since changed", async () => {
   const { id } = bots.createBot({ name: "Inbox", mission: "Sort mail." });

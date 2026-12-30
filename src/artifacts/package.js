@@ -7,8 +7,8 @@ const ZIP_OPTIONS = Object.freeze({ type: "nodebuffer", compression: "DEFLATE", 
 // Pictures are already compressed; deflating them again costs time and saves nothing.
 const STORED = /\.(?:png|jpe?g|gif)$/i;
 
-// A ZIP package of the given [name, content] parts, without folder entries
-// (Office writes none, and Gizmo's own reader refuses them).
+// A ZIP package of the given [name, content] parts. Keep writing without
+// folder entries so older copies of Gizmo can read it too.
 async function packParts(JSZip, parts) {
   const zip = new JSZip();
   for (const [name, content] of parts) {

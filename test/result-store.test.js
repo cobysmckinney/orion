@@ -152,6 +152,37 @@ test("a result whose bulk is a list is saved as JSON and what is sent stays with
   assert.deepEqual(JSON.parse(readFileSync(sent.full_output_path, "utf8")).results, rows);
 });
 
+for (const length of [1_999, 2_000, 2_500, 20_000]) {
+  test(`a ${length}-character summary leaves every omitted ticket in the saved result (#1191)`, () => {
+    const results = Array.from({ length: 400 }, (_, id) => ({ id, name: `ticket ${id}`, value: "v".repeat(60) }));
+    const result = { count: results.length, summary: "# Summary\n".padEnd(length, "s"), results };
+    const id = sessions.makeSessionId();
+    const sent = referenceLargeResult(result, { conversationId: id, tool: "list_tickets" });
+    assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
+    if (length <= 2_500) assert.equal(sent.summary, result.summary);
+    assert.equal(sent.outline, undefined, "no line numbers from the summary alone");
+    assert.ok(sent.results.length > 0 && sent.results.length < results.length);
+    assert.deepEqual(sent.results, results.slice(0, sent.results.length));
+    assert.equal(dirname(sent.full_output_path), join(TOOL_RESULTS_DIR, id));
+    assert.equal(readdirSync(dirname(sent.full_output_path)).length, 1);
+    const saved = readFileSync(sent.full_output_path, "utf8");
+    assert.equal(sent.full_output_chars, saved.length);
+    assert.deepEqual(JSON.parse(saved), result);
+  });
+}
+
+test("a smaller text preview still keeps the original page and outline when every ticket fits (#1191)", () => {
+  const result = { page: { body: longPage() }, results: Array.from({ length: 90 }, (_, id) => ({ id, value: "x".repeat(55) })) };
+  const sent = referenceLargeResult(result, { conversationId, tool: "list_tickets" });
+  assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
+  assert.deepEqual(sent.results, result.results);
+  const saved = readFileSync(sent.full_output_path, "utf8");
+  assert.equal(saved, result.page.body);
+  const heading = /line (\d+): ## Section 2\b/.exec(sent.outline);
+  assert.ok(heading, sent.outline);
+  assert.equal(saved.split("\n")[Number(heading[1]) - 1], "## Section 2");
+});
+
 test("when saving fails the result is only shortened", () => {
   const sent = referenceLargeResult({ content: "z".repeat(40_000) }, { conversationId: "../escape", tool: "web_fetch" });
   assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
