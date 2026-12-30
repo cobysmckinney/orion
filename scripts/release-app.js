@@ -45,6 +45,8 @@ const ENTRY_POINTS = {
   "artifacts/preview-worker.js": [],
   "documents/xlsx-worker.js": [],
   "search-worker.js": [],
+  "list-files-worker.js": [],
+  "document-worker.js": [],
   "update/install-release.js": ["INSTALLER_CONTRACT", "installerDownloads", "installRelease"],
 };
 // The release and upgrade checks import the installed copy's own APIs.

@@ -5,6 +5,7 @@ import { extname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { resolveAbsPath, isPrivateConfigFile } from './paths.js';
 import { decodeText } from './binary.js';
+import { lineContentEnd, nextLineBreak } from './core/text-lines.js';
 import { itemSliceNote } from './tool-results.js';
 import { parseDocx } from './docx-extraction.js';
 import { parseXlsx } from './xlsx-extraction.js';
@@ -141,19 +142,18 @@ function lines(text, signal, deadline) {
   // Keep counting after the limit without allocating a string for each
   // omitted line. A file of short lines can contain millions of them.
   const items = [];
-  let start = 0, total = 0;
-  const add = end => {
-    if (++total > MAX_RECORDS) return;
-    if (end - start > MAX_ITEM_CHARS) throw new Error('Document line exceeds the extraction item limit.');
-    items.push({ line: total, text: text.slice(start, end) });
-  };
-  for (let i = 0; i < text.length; i++) {
-    if ((i & 0x3fff) === 0) check(signal, deadline);
-    if (text[i] !== '\n' && text[i] !== '\r') continue;
-    if (text[i] !== '\n' || text[i - 1] !== '\r') add(i);
-    start = i + 1;
+  let total = 0;
+  for (let start = 0; start < text.length;) {
+    if ((total & 1023) === 0) check(signal, deadline);
+    const next = nextLineBreak(text, start);
+    if (++total <= MAX_RECORDS) {
+      const end = lineContentEnd(text, next);
+      if (end - start > MAX_ITEM_CHARS) throw new Error('Document line exceeds the extraction item limit.');
+      items.push({ line: total, text: text.slice(start, end) });
+    }
+    if (next === -1) break;
+    start = next;
   }
-  if (start < text.length) add(text.length);
   return { items, omitted: total > MAX_RECORDS ? recordsOmitted('Line', total, MAX_RECORDS) : null };
 }
 function csv(text, separator, signal, deadline) {

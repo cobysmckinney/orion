@@ -72,7 +72,9 @@ export function searchQuery(value) {
 function fields(item, header) {
   if (typeof item.text === "string") return [{ text: item.text, where: {} }];
   if (Array.isArray(item.cells)) {
-    return item.cells.map((text, index) => ({ text: String(text), where: { column: header?.[index] ?? index + 1 } }));
+    return item.cells.map((text, index) => ({
+      text: String(text), where: { column: header?.[index] ?? index + 1, column_index: index + 1 },
+    }));
   }
   if (item.cells && typeof item.cells === "object") {
     return Object.entries(item.cells).flatMap(([column, value]) => {
