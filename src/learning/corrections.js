@@ -6,6 +6,7 @@ import { followUpDirections } from "../message-input.js";
 import { privacyWords, noLearning, saveWithdrawn } from "./retention.js";
 import { isRoutineReply, looksLikeCorrection } from "./digest.js";
 import { checkMemorySafety } from "./safety.js";
+import { addDirection, onlyCorrects } from "./standing-rules.js";
 import { readLearningConfig } from "./state.js";
 import { listMemories } from "../memory.js";
 import { isSuccess } from "../outcomes.js";
@@ -65,53 +66,30 @@ function safeNotebookText(text) {
     checkMemorySafety({ content: text }).ok;
 }
 
-const additive = /^(?:and(?: also)?|also|additionally|in addition|plus)\b[,\s]+/i;
-const oneTask = /\b(?:today|tonight|tomorrow|right now|once|this|these|that|those|current|attached|just sent|q[1-4]|the next|the last|the previous)\b/i;
-const ruleText = text => trimCue(text).replace(additive, "").replace(/^please\s+/i, "");
-
-// Require an explicit preference or a short standing filter or ordering
-// rule. Bare "use", "include" and "keep" also introduce ordinary tasks.
-function standingPreference(text, correctsRule) {
-  if (!safeNotebookText(text) || text.includes("?")) return false;
-  const rule = ruleText(text);
-  if (/^(?:always|never(?! mind)|whenever|i prefer|my preference|as a rule|prefer)\b/i.test(rule) ||
-      /\b(?:from now on|going forward|by default|each time|every time|in (?:the )?future|for (?:all )?future|on every|for every)\b/i.test(rule)) return true;
-  if (oneTask.test(rule)) return false;
-  if (correctsRule && /^(?:use|include|format|sort|group|filter)\s+\S/i.test(rule)) return true;
-  return /^(?:skip|omit|exclude|avoid|(?:do not|don['’]?t) (?:include|show|list|report|count)|stop (?:including|showing|listing|reporting|counting)|(?:sort|group|filter) by)\s+\S/i.test(rule);
-}
-
-// A correction can refer to a direction before the most recent addition
-// ("always use ...", "also sort ...", "use ... instead"). Prefer the
-// matching action, falling back to the most recent direction.
-const directionVerb = text => ruleText(text).replace(/^(?:always|never|i prefer to|from now on|by default)[,\s]+/i, "")
-  .split(/\s+/, 1)[0].toLowerCase();
-
-// Apply updates in order. An explicit addition retains the preceding
-// directions. The composer can join several instructions in one update,
-// and the last paragraph alone does not describe the final request.
+// Apply updates in order. Each one adds to the directions before it unless
+// it corrects one of them (standing-rules.js). The composer can join several
+// instructions in one update, and the last paragraph alone does not describe
+// the final request.
 export function notebookExchanges({ userText, finalText, appliedUpdates = [], reviewCorrection }, savedThrough = -1) {
   const messages = [{ text: userText }, ...appliedUpdates];
-  const entries = [];
+  let entries = [];
   for (const [index, message] of messages.entries()) {
     const text = (index ? followUpDirections(message.text) : message.text)?.trim();
+    // Moving or skipping a plan step says nothing about the user's rules.
+    if (index && !text && message.text?.trim()) continue;
     if (!text || saveWithdrawn(text, true) || temporaryDirection(text, !!index)) return [];
     if ((message.afterTools ?? 0) <= savedThrough) continue;
-    const parts = text.split(/\r?\n+|(?<=[.!?;])\s+/);
-    for (const [partIndex, part] of parts.entries()) {
+    let afterCorrection = false;
+    for (const part of text.split(/\r?\n+|(?<=[.!?;])\s+/)) {
       const user = part.trim();
-      const correction = looksLikeCorrection(user) || /^correction\b/i.test(user) || /\binstead[.!]?$/i.test(user);
-      let correctsRule = false;
-      if (entries.length && !additive.test(trimCue(user)) && (correction || index && !partIndex)) {
-        const verb = directionVerb(user);
-        const target = entries.findLastIndex(entry => directionVerb(entry.user) === verb);
-        const [replaced] = entries.splice(target, 1);
-        correctsRule = correction && target !== -1 && !replaced.reviewOnly;
+      if (!user) continue;
+      if (!isRoutineReply(user)) {
+        entries = addDirection(entries, user, { usable: safeNotebookText(user) && !user.includes("?"), afterCorrection });
       }
-      if (!user || isRoutineReply(user)) continue;
-      entries.push({ user, reviewOnly: !standingPreference(user, correctsRule) });
+      afterCorrection = onlyCorrects(user);
     }
   }
+  entries = entries.map(({ user, reviewOnly }) => ({ user, reviewOnly }));
   // A reply to a mixed or revised request can repeat one-off or superseded
   // wording. Don't put it alongside a standing preference in a future run.
   if (reviewCorrection) return entries.filter(entry => !entry.reviewOnly || safeDirection(entry.user));

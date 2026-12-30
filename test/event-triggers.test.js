@@ -377,6 +377,32 @@ test("both unattended prompts keep additive rules across applied updates with le
   }
 });
 
+test("rules added mid-task without \"also\" reach both unattended prompts, and requests for one document do not", async t => {
+  saveConfig({ LEARNING: "off" });
+  const owner = bot("Delivery rules");
+  const scheduled = addJob({ botId: owner.id, name: "Daily list", prompt: "List deliveries.", schedule: "every 1d", workspace });
+  const watch = await trigger({ action: "run", prompt: "Prepare the delivery log." }, { botId: owner.id });
+  const updates = ["Never include promotions.", "Omit the appendix.\n\nThen sort by date."];
+  let round = 0;
+  const chat = createAgent(recordingUi({ reviewCorrections: true }), {
+    processHooks: false, loadCustomTools: async () => [],
+    executeLlmCall: async () => {
+      const update = updates[round++];
+      if (update) await chat.submit("/update " + update);
+      return final("Checked.");
+    },
+  });
+  t.after(() => chat.quit());
+  await chat.start();
+  chat.featureAction("bindBotChat", owner.id);
+  await chat.submit("Always skip newsletters.");
+  assert.equal(round, 3);
+  for (const prompt of await unattendedPrompts(scheduled, watch)) {
+    assert.match(prompt, /Always skip newsletters[\s\S]*Never include promotions[\s\S]*Then sort by date/);
+    assert.doesNotMatch(prompt, /appendix/);
+  }
+});
+
 test("actions wait for a stable file across checks, even after a restart or a rename during a copy", async () => {
   const job = await trigger({ action: "run", prompt: "Process the completed delivery." });
   write("growing.pdf");
