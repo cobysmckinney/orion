@@ -14,7 +14,7 @@ import { messageStamp } from "../reply-watch.js";
 import { intactJobs } from "../schedule.js";
 import { unansweredPostsStart } from "../agent/host-posts.js";
 import { MINUTE, REVIEW_HORIZON, outreachDecision, outreachPrompt, recentExchange } from "../agent/outreach.js";
-import { assignmentReason, confirmFiles, conversationReason, fingerprint, inspectFiles, notebookReason, ownerKey, taskKey, unresolvedReason } from "./outreach-sources.js";
+import { assignmentReason, confirmFiles, conversationReason, fingerprint, inspectFiles, notebookReason, ownerKey, taskReport, unresolvedReason } from "./outreach-sources.js";
 import { actionAvailable, claimAction, claimOpportunity, deliverDraft, finishOpportunity, opportunity, outreachStore, saveFolders, withinLimits } from "./outreach-state.js";
 import { canDraft, draftReceiptKey, prepareDraft, recoverDraft, saveDraft } from "./outreach-drafts.js";
 
@@ -119,7 +119,8 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       }
       for (const job of schedule) {
         if (ownerOf(job) !== idOf(bot)) continue;
-        if (!opportunity(state.checks, { key: taskKey(bot, job), observed: Date.parse(job.last_run_at) }, time)) continue;
+        const report = taskReport(bot, job);
+        if (!report || !opportunity(state.checks, report, time)) continue;
         const reason = await unresolvedReason(bot, job, schedule, time, rules).catch(() => null);
         if (!isBotJob(bot) && reason) {
           // A general task has no right to interrupt an unrelated thread.
