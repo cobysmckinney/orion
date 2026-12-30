@@ -448,15 +448,18 @@ export function automaticRecallCandidates(userText, memories) {
 // A full store can contain four million characters. Prepare cold caches
 // in slices on agent calls, letting the desktop respond and Stop take
 // effect. The caller reads the current records again after any yield.
-export async function prepareMemorySearch(query, signal, { context, related = false } = {}) {
+// A learning review supplies its own candidates across all projects. It
+// needs word features even for identifiers and long, word-only queries.
+export async function prepareMemorySearch(query, signal, { context, related = false, candidates } = {}) {
   signal?.throwIfAborted();
-  if (!queryWords(query)) return;
-  const all = listMemories();
+  const semantic = queryWords(query);
+  if (!semantic && (!candidates || !recallQuery(query).terms.length)) return;
+  const all = candidates ? null : listMemories();
   const cache = parsedCache();
   if (cache.prepared) return;
   const { generation } = cache;
-  const memories = related ? all.filter(memory => memory.status === "active")
-    : context ? searchCandidates(all, context, true) : automaticRecallCandidates(query, all);
+  const memories = candidates ?? (related ? all.filter(memory => memory.status === "active")
+    : context ? searchCandidates(all, context, true) : automaticRecallCandidates(query, all));
   if (!memories.length) return;
   const current = () => generation === parsedCache().generation;
   async function prepare(encode) {
@@ -477,7 +480,7 @@ export async function prepareMemorySearch(query, signal, { context, related = fa
   if (!related) {
     await prepare(false);
     signal?.throwIfAborted();
-    if (!current()) return;
+    if (!semantic || !current()) return;
     const parsed = recallQuery(query);
     if (!parsed.terms.length || rankRecall(parsed, memoryDocuments(memories))[0]?.coverage === parsed.terms.length) return;
   }
@@ -485,7 +488,7 @@ export async function prepareMemorySearch(query, signal, { context, related = fa
   signal?.throwIfAborted();
   if (!current()) return;
   await prepare(true);
-  if (current() && memories.length === all.filter(memory => memory.status === "active").length) cache.prepared = true;
+  if (all && current() && memories.length === all.filter(memory => memory.status === "active").length) cache.prepared = true;
 }
 
 // Scope and observation date can change without an edit to the indexed text.
@@ -500,8 +503,9 @@ function memoryDocuments(memories) {
 }
 
 export function rankMemories(query, memories) {
-  const documents = memoryDocuments(memories);
   const parsed = recallQuery(query);
+  if (!parsed.terms.length) return [];
+  const documents = memoryDocuments(memories);
   return semanticMatches(query, documents, rankRecall(parsed, documents), parsed.terms);
 }
 

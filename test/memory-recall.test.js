@@ -11,15 +11,18 @@ import { spyOnFs } from "./helpers/fixture-home.js";
 const home = mkdtempSync(join(tmpdir(), "orion-recall-"));
 process.env.HOME = process.env.USERPROFILE = home;
 process.env.ORION_HOME = join(home, "data");
-const { MEMORY_DIR } = await import("../src/constants.js");
+const { MEMORY_DIR, MIN_CONTEXT_CHARS } = await import("../src/constants.js");
+const { measureRequest } = await import("../src/context.js");
 assert.equal(MEMORY_DIR, join(home, "data", "memory"));
 const { saveMemory, deleteMemory, memorySearchTool, rankMemories, listMemories, relatedMemories, memoryRevision,
-  prepareMemorySearch } = await import("../src/memory.js");
+  prepareMemorySearch, setMemoryRecall } = await import("../src/memory.js");
 const { embed, similarity, loadEmbeddings } = await import("../src/memory-embedding.js");
 const { recallTerms } = await import("../src/memory-recall.js");
 const { recalledMemoriesNote: recall } = await import("../src/learning/memory-note.js");
-const { applyProposal } = await import("../src/learning/apply.js");
+const { applyProposal, rejectSuggestion } = await import("../src/learning/apply.js");
 const { buildDigest } = await import("../src/learning/digest.js");
+const { createLearner } = await import("../src/learning/learner.js");
+const { lastCurated, listSuggestions, reflectionSlotAvailable } = await import("../src/learning/state.js");
 beforeEach(() => removeTreeSync(MEMORY_DIR));
 after(() => removeTreeSync(home, { maxRetries: 5 }));
 
@@ -40,6 +43,7 @@ test("a complete scoped word match avoids loading embeddings, while a match outs
     const found = await memorySearchTool({ query, project: "north" }, { signal });
     assert.equal(found.memories[0].name, "flowers");
     await prepareMemorySearch("team meets", signal);
+    await prepareMemorySearch(query, signal, { candidates: listMemories() });
     assert.equal(weights(asyncRead) + weights(syncRead), 0);
     await prepareMemorySearch(query, signal);
     assert.equal(weights(asyncRead), 1, "the scoped note cannot cover an unsolicited recall");
@@ -400,4 +404,233 @@ test("learning sees matches past its summary limit and avoids exact repeats acro
   }
   proposal.memory.project = "other";
   assert.equal(applyProposal(proposal, { mode: "auto" }).status, "applied");
+});
+
+// A simulated clock makes short fixture notes exercise the same time
+// slices as a full store, without depending on the speed of this machine.
+function reviewFixture(t) {
+  removeTreeSync(join(home, "data", "learning"));
+  const scope = { project: "elsewhere" };
+  const example = save("other-0", "Unrelated note.", scope);
+  const template = readFileSync(example.path, "utf8");
+  for (let i = 1; i < 120; i++) writeFileSync(join(MEMORY_DIR, `other-${i}.md`), template.replaceAll("other-0", "other-" + i));
+  const last = save("zebra", "The cafe closes early.", { ...scope, description: "Cafe hours" });
+  let clock = 0;
+  t.mock.method(performance, "now", () => ++clock);
+  const config = { minToolCalls: 1, mode: "suggest", dailyLimit: 20 };
+  const learner = createLearner({ readConfig: () => config });
+  let beats = 0, timer;
+  function heartbeat() {
+    beats++;
+    timer = setImmediate(heartbeat);
+  }
+  timer = setImmediate(heartbeat);
+  t.after(() => { clearImmediate(timer); learner.close(); });
+  const start = (callModel, userText = "cafe close", options = {}) => learner.onRequestFinished({
+    kind: "turn", outcome: "Finished", info: { userText, toolLog: [{ name: "read_file" }] }, callModel, ...options,
+  });
+  return { learner, start, last, config, beats: () => beats };
+}
+
+test("a large learning review prepares unnamed projects in slices and uses the latest 120 summaries and revisions", async t => {
+  const off = save("disabled", "The cafe closes early.");
+  await setMemoryRecall(off.name, memoryRevision(off), false);
+  const { learner, start, last, beats } = reviewFixture(t);
+  let prompt;
+  const receipt = start(async text => {
+    prompt = text;
+    return { text: JSON.stringify({ action: "save_memory", memory: record(last.name, "Open until noon.",
+      { replaces: last.name, project: last.project }) }) };
+  });
+  assert.equal(receipt.started, true);
+  assert.ok(!prompt, "request completion must not rank the whole store synchronously");
+  await new Promise(resolve => setImmediate(resolve));
+  const edited = save(last.name, last.content, { description: "Updated cafe hours", project: last.project });
+  await learner.idle();
+  assert.ok(beats() > 3, "ranking continued to yield while preparing the edited project");
+  const entries = prompt.split("EXISTING MEMORIES:\n")[1];
+  assert.match(entries, /^- zebra \(fact\) \[project=elsewhere\]: Updated cafe hours/);
+  assert.equal(entries.match(/^- /gm).length, 120);
+  assert.doesNotMatch(entries, /disabled/);
+  const [suggestion] = listSuggestions();
+  assert.equal(suggestion.expectedMemoryRevision, memoryRevision(edited));
+  assert.doesNotMatch(prompt, new RegExp(suggestion.expectedMemoryRevision));
+  rejectSuggestion(suggestion.id);
+});
+
+test("a review cannot reuse a hidden name forgotten during memory preparation", async t => {
+  const off = save("disabled", "The cafe closes early.");
+  await setMemoryRecall(off.name, memoryRevision(off), false);
+  const { learner, start, config } = reviewFixture(t);
+  config.mode = "auto";
+  let prompt, activity;
+  const review = start(async text => {
+    prompt = text;
+    return { text: JSON.stringify({ action: "save_memory", memory: record(off.name, "Open until noon.") }) };
+  }, "cafe close", { activity: text => { activity = text; } });
+  assert.equal(review.started, true);
+  assert.equal(prompt, undefined);
+  deleteMemory(off.name);
+  await learner.idle();
+  assert.doesNotMatch(prompt, /disabled/);
+  assert.match(activity, /rejected.*stale/);
+  assert.ok(!listMemories().some(memory => memory.name === off.name));
+  assert.deepEqual(listSuggestions(), []);
+});
+
+test("a sliced review fits the current serialized budget and rejects a later edit to a visible match", async t => {
+  const { learner, start, last, beats } = reviewFixture(t);
+  const skills = Array.from({ length: 70 }, (_, index) => ({
+    name: "check-" + index, description: 'Check "queue" in C:\\office and "team" folders. '.repeat(5),
+  }));
+  let limit = 100_000, prompt;
+  const activity = [];
+  const review = start(async text => {
+    prompt = text;
+    save(last.name, "The cafe closes at five.", { description: "Edited after dispatch", project: last.project });
+    return { text: JSON.stringify({ action: "save_memory", memory: record(last.name, "Open until noon.",
+      { replaces: last.name, project: last.project }) }) };
+  }, "cafe close", { skills, reviewBudget: () => limit, activity: text => activity.push(text) });
+  assert.equal(review.started, true);
+  await new Promise(resolve => setImmediate(resolve));
+  limit = MIN_CONTEXT_CHARS;
+  save(last.name, last.content, { description: "Edited during preparation", project: last.project });
+  await learner.idle();
+  assert.ok(beats() > 1);
+  assert.ok(measureRequest([{ role: "user", content: prompt }]).chars <= limit);
+  const entries = prompt.split("EXISTING MEMORIES:\n")[1].split("\n");
+  assert.ok(entries.length > 0 && entries.length < 120);
+  assert.match(entries[0], /^- zebra .*Edited during preparation$/);
+  assert.equal(listMemories().find(memory => memory.name === last.name).description, "Edited after dispatch");
+  assert.deepEqual(listSuggestions(), []);
+  assert.match(activity[0], /stale/);
+});
+
+test("learning slices word-only and semantic work, ignoring literal matches in disabled and retired notes", async t => {
+  const question = "When is the garbage collected?";
+  const off = save("disabled", question);
+  await setMemoryRecall(off.name, memoryRevision(off), false);
+  save("retired", question);
+  save("newer", "Another unrelated note.", { replaces: "retired" });
+  const { learner, start, last, beats } = reviewFixture(t);
+  save(last.name, "PRN038 uses violet toner.", { project: last.project });
+  let prompt;
+  const review = async text => { prompt = text; return { text: '{"action":"none"}' }; };
+  start(review, "Find PRN038 toner");
+  await learner.idle();
+  const wordBeats = beats();
+  assert.ok(wordBeats > 1);
+  assert.match(prompt, /EXISTING MEMORIES:\n- zebra /);
+  save(last.name, "Waste removal happens every Wednesday.", { project: last.project, description: "Trash pickup" });
+  start(review, question);
+  await learner.idle();
+  assert.ok(beats() - wordBeats > wordBeats, "an excluded match must not suppress the vector preparation pass");
+  assert.match(prompt, /EXISTING MEMORIES:\n- zebra .*Trash pickup/);
+  assert.doesNotMatch(prompt, /^- (disabled|retired) /m);
+});
+
+test("a review rechecks permission after preparing memories and before calling the model", async t => {
+  const { learner, start, config } = reviewFixture(t);
+  let calls = 0, allowed = true;
+  const review = async () => { calls++; return { text: '{"action":"none"}' }; };
+  assert.equal(start(review, "cafe close", { canLearn: () => allowed }).started, true);
+  allowed = false;
+  await learner.idle();
+  assert.equal(start(review).started, true);
+  config.mode = "off";
+  await learner.idle();
+  assert.equal(calls, 0);
+});
+
+for (const change of ["cancel", "close", "off", "withdrawal"]) {
+  test("a stopped preparation leaves the only review for the next task · " + change, async t => {
+    const { learner, start, config } = reviewFixture(t);
+    config.dailyLimit = 1;
+    let calls = 0, allowed = true;
+    const review = async () => { calls++; return { text: '{"action":"none"}' }; };
+    assert.ok(start(review, "cafe close", { canLearn: () => allowed }).started);
+    if (change === "cancel") learner.cancel();
+    if (change === "close") learner.close();
+    if (change === "off") config.mode = "off";
+    if (change === "withdrawal") allowed = false;
+    await learner.idle();
+    assert.equal(calls, 0);
+    assert.ok(reflectionSlotAvailable(1));
+    config.mode = "suggest";
+    const next = createLearner({ readConfig: () => config });
+    t.after(() => next.close());
+    assert.ok(next.onRequestFinished({ kind: "turn", outcome: "Finished",
+      info: { userText: "cafe close", toolLog: [{ name: "read_file" }] }, callModel: review }).started);
+    await next.idle();
+    assert.equal(calls, 1);
+    assert.equal(reflectionSlotAvailable(1), false);
+  });
+}
+
+test("a second invalidated preparation defers a large review without ranking a cold list", async t => {
+  const { learner, start, last, config } = reviewFixture(t);
+  config.dailyLimit = 1;
+  let changes = 0, queued = 0;
+  start(async () => ({ text: '{"action":"none"}' }), "cafe close", {
+    canLearn() {
+      save(last.name, "Changed during slice " + ++changes, { project: last.project });
+      return true;
+    },
+    withModel() { queued++; },
+  });
+  await learner.idle();
+  assert.equal(changes, 2);
+  assert.equal(queued, 0);
+  assert.ok(reflectionSlotAvailable(1));
+});
+
+for (const change of ["forget", "disable", "edit", "lower budget", "off", "unchanged"]) {
+  test("a large prepared review rechecks the queued request at dispatch · " + change, async t => {
+    const { learner, start, last, config } = reviewFixture(t);
+    config.dailyLimit = 1;
+    let calls = 0, queued = 0, limit = 28_000, available, reachedSend;
+    const skills = Array.from({ length: 72 }, (_, i) => ({ name: "queue-" + i, description: '"'.repeat(150) }));
+    const withModel = async (_signal, send) => {
+      queued++;
+      available = reflectionSlotAvailable(1);
+      if (change === "forget") deleteMemory(last.name);
+      if (change === "disable") await setMemoryRecall(last.name, memoryRevision(last), false);
+      if (change === "edit") writeFileSync(last.path, readFileSync(last.path, "utf8").replace("Cafe hours", "Updated times"));
+      if (change === "lower budget") limit = MIN_CONTEXT_CHARS;
+      if (change === "off") config.mode = "off";
+      reachedSend = true;
+      return send();
+    };
+    let sent;
+    assert.ok(start(async prompt => {
+      sent = prompt;
+      calls++;
+      return { text: '{"action":"none"}' };
+    }, "cafe close", { withModel, skills, reviewBudget: () => limit }).started);
+    await learner.idle();
+    assert.equal(queued, 1);
+    assert.equal(available, true);
+    assert.equal(reachedSend, true);
+    assert.equal(calls, change === "unchanged" ? 1 : 0);
+    assert.equal(reflectionSlotAvailable(1), change !== "unchanged");
+    if (sent) {
+      assert.ok(measureRequest([{ role: "user", content: sent }]).chars > MIN_CONTEXT_CHARS);
+      assert.match(sent, /Cafe hours/);
+    }
+  });
+}
+
+test("cancelling a learning review at its first preparation yield makes no model call", async t => {
+  const { learner, start, config } = reviewFixture(t);
+  config.curateWeekly = true;
+  let calls = 0;
+  const previous = lastCurated();
+  const stop = setImmediate(() => learner.cancel());
+  try {
+    assert.equal(start(async () => { calls++; return { text: '{"action":"none"}' }; }).started, true);
+    await learner.idle();
+    assert.equal(calls, 0);
+    assert.equal(lastCurated(), previous, "cancelling the review also stopped the follow-on curator");
+    assert.equal(learner.state.running, null);
+  } finally { clearImmediate(stop); }
 });

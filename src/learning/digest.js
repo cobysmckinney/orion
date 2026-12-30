@@ -107,6 +107,7 @@ export function summarizeArgs(name, args = {}) {
 }
 
 const MAX_STEPS = 60;
+export const MAX_REVIEW_MEMORIES = 120;
 
 // Only a skill whose whole procedure was shown can be updated automatically.
 export const reflectedSkillText = (skill) => redactText(String(skill.content ?? "")).slice(0, 6_000);
@@ -151,8 +152,8 @@ export function buildDigest(info, { skills = [], usedSkillContents = [], memorie
   }
   // When the list overflows, make sure a relevant fact near the end
   // isn't invisible to the review just because of its file name.
-  const relevant = memories.length > 120 ? rankMemories(info.userText, memories).map(entry => entry.memory) : [];
-  for (const memory of [...new Set([...relevant, ...memories])].slice(0, 120)) {
+  const relevant = memories.length > MAX_REVIEW_MEMORIES ? rankMemories(info.userText, memories).map(entry => entry.memory) : [];
+  for (const memory of [...new Set([...relevant, ...memories])].slice(0, MAX_REVIEW_MEMORIES)) {
     const scope = scopeLabel(memory);
     if (!add(memoryIndex, `- ${memory.name} (${memory.type})${scope ? ` [${scope}]` : ""}: ${flat(memory.description || "", 160)}`)) break;
     reviewedMemories?.set(memory.name, memoryRevision(memory));

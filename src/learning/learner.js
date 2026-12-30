@@ -3,15 +3,16 @@
 // for a qualifying task, runs ONE background reflection model call whose
 // validated proposal is applied, queued or dropped. Reflections of one agent
 // never overlap, are bounded per day, and are cancelled when the agent quits.
+import { setImmediate as yieldToHost } from "node:timers/promises";
 import { recordDiagnostic } from "../diagnostics.js";
 import { botKnowledge } from "../bot-knowledge.js";
 import { readLearningConfig, reflectionSlotAvailable, takeReflectionSlot, lastCurated } from "./state.js";
-import { qualifyTurn, buildDigest, resolvedFailures, workCalls } from "./digest.js";
+import { qualifyTurn, buildDigest, resolvedFailures, workCalls, MAX_REVIEW_MEMORIES } from "./digest.js";
 import { reflectionPrompt, parseReflection, reviewChars, configuredReviewBudget } from "./reflect.js";
 import { applyProposal } from "./apply.js";
 import { recordSkillUse } from "./skill-store.js";
 import { runCurator } from "./curator.js";
-import { memoryView } from "../memory.js";
+import { memoryView, prepareMemorySearch } from "../memory.js";
 import { isCompleted, isFailure } from "../outcomes.js";
 
 export const REFLECTION_MAX_TOKENS = 2_000;
@@ -90,16 +91,14 @@ function focusLines(info, reason) {
 
 // Keep the generation and the checks for applying a reply, without retaining
 // the memory bodies while the review waits for the provider.
-function prepareReflection(info, skills, reason, limit) {
+function prepareReflection(info, skills, reason, limit, { memories, generation }) {
   const usedSkillContents = skills.filter(skill => info.usedSkills?.includes(skill.name));
-  const priorMemoryNames = new Set();
   const reviewedMemories = new Map();
   const seenSkills = [];
-  const { memories, generation } = activeMemories(priorMemoryNames);
   const instructions = reflectionPrompt("", { focus: focusLines(info, reason) });
   const digest = buildDigest(info, { skills, usedSkillContents, memories,
     reviewedMemories, seenSkills, maxChars: limit - reviewChars(instructions) });
-  return { prompt: instructions + digest, generation, priorMemoryNames, reviewedMemories, seenSkills };
+  return { prompt: instructions + digest, generation, reviewedMemories, seenSkills };
 }
 
 // options.readConfig: settings source (tests).
@@ -112,10 +111,29 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     const started = Date.now();
     let dispatched = false;
     try {
+      // A concurrent Forget must not free a name for this review. Keep
+      // reserving names across slices, including those hidden from recall.
+      const priorMemoryNames = new Set();
+      let view = activeMemories(priorMemoryNames);
+      for (let pass = 0; view.memories.length > MAX_REVIEW_MEMORIES; pass++) {
+        // After two edits, defer instead of ranking an unprepared list
+        // synchronously or chasing a moving target indefinitely.
+        if (pass === 2) return null;
+        const { memories, generation } = view;
+        await yieldToHost(undefined, { signal: controller.signal });
+        await prepareMemorySearch(info.userText, controller.signal, { candidates: memories });
+        controller.signal.throwIfAborted();
+        const current = readConfig();
+        if (current.mode === "off" || (info.headless && !current.scheduled) || event.canLearn?.() === false) return null;
+        if (current.mode === "suggest") initialMode = "suggest";
+        view = activeMemories(priorMemoryNames);
+        if (view.generation === generation) break;
+      }
       const reviewBudget = event.reviewBudget ?? configuredReviewBudget;
       const limit = reviewBudget();
-      const { prompt, generation, priorMemoryNames, reviewedMemories, seenSkills } =
-        prepareReflection(info, event.skills ?? [], reason, limit);
+      const { prompt, generation, reviewedMemories, seenSkills } =
+        prepareReflection(info, event.skills ?? [], reason, limit, view);
+      view = null;
       const chars = reviewChars(prompt);
       if (!generation || chars > limit) return null;
       // The provider may have been busy in another chat. Recheck the
