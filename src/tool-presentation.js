@@ -18,7 +18,7 @@
 // Everything is plain text, never HTML: the renderer inserts it as text. A
 // presentation never sees more than the result the user's step already
 // holds, and none of this reaches diagnostics.
-import { toolResultDetail, MAX_TOOL_DETAIL_CHARS } from "./tool-results.js";
+import { isToolFailure, toolResultDetail, MAX_TOOL_DETAIL_CHARS } from "./tool-results.js";
 import { oneLine } from "./plain-text.js";
 
 const presentations = new Map();
@@ -200,7 +200,7 @@ export function toolStepSummary(tool, result, failed = false) {
 
 // The step's expanded detail, capped like toolResultDetail.
 export function toolStepDetail(tool, result, limit = MAX_TOOL_DETAIL_CHARS) {
-  if (result && typeof result === "object" && !result.error) {
+  if (result && typeof result === "object" && !isToolFailure(result)) {
     const entry = presentationOf(String(tool?.name ?? ""));
     try {
       const text = typeof entry?.detail === "function" ? String(entry.detail(result, tool?.args ?? {}) ?? "") : "";

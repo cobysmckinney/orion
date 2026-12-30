@@ -6,7 +6,7 @@ import { APPROVALS_PATH } from "./constants.js";
 import { terminalText } from "./ui-helpers.js";
 import { compactLine, describeTool, elapsedLabel } from "./repl-style.js";
 import { toolStepSummary } from "./tool-presentation.js";
-import { isToolFailure } from "./tool-results.js";
+import { commandFailureDetail, isToolFailure } from "./tool-results.js";
 import { effectLines, effectView } from "./approval-wording.js";
 // The status both terminals show while an approval or a question waits: the
 // desktop's words (src/approval-wording.js), set by the agent through setState.
@@ -73,7 +73,7 @@ export function toolFinishedOutput(tool, result, nested, { activityVisible = fal
   const indent = nested ? "      " : "  ";
   const lines = [];
   let error = null;
-  if (failed) error = `${label}\n${result.error || `Exit ${result.exit_code}: ${result.stderr || "command failed"}`}`;
+  if (failed) error = `${label}\n${commandFailureDetail(result) ?? result.error}`;
   else if (result?.action === "agent_report") lines.push({ tone: "dim", text: `${indent}${result.status === "complete" ? "✓" : "•"} ${label} · ${result.status}` });
   else if (activityVisible) lines.push({ tone: "dim", text: `${indent}✓ ${label} · ${compactLine(toolStepSummary(tool, result), 80)}` });
   for (const warning of result?.warnings || []) lines.push({ tone: "yellow", text: `  ${compactLine(warning, 200)}` });

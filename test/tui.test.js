@@ -6,6 +6,7 @@ import { stripVTControlCharacters } from "node:util";
 import { createTuiController, APPROVAL_ARM_DELAY_MS } from "../src/tui/controller.js";
 import { createTuiUI, tuiSupported } from "../src/tui/index.js";
 import * as editor from "../src/tui/editor.js";
+import { commandFailures } from "./helpers/command-failures.js";
 
 const NO_KEY = {};
 const key = (name) => ({ [name]: true });
@@ -570,6 +571,23 @@ test("steps show live, fold into the outcome, and errors stay visible", () => {
   assert(t.texts().some((text) => text.includes("Desktop fallback")));
   assert.equal(t.snapshot().run, null);
 });
+
+for (const { name, tool, result, expected } of commandFailures) {
+  test(`the TUI keeps one explanation for ${name} after the live step folds away`, () => {
+    const t = harness();
+    t.ui.beginRun();
+    t.ui.toolStarted(tool);
+    t.ui.toolProgress(tool, "working…");
+    t.ui.toolFinished(tool, result);
+    assert.equal(t.snapshot().steps[0].status, "failed");
+    t.ui.endRun();
+    const errors = t.items().filter(item => item.role === "ERROR");
+    assert.equal(errors.length, 1);
+    for (const text of expected) assert.ok(errors[0].text.includes(text), text);
+    assert.ok(errors[0].text.length < 4_200);
+    assert.match(t.items().find(item => item.kind === "outcome").details, /1 action · 1 tool error\b/);
+  });
+}
 
 test("reasoning shown while it is still collapsed and streaming keeps the rest of it", async () => {
   const t = harness();

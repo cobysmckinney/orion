@@ -36,6 +36,7 @@ const { buildRuntimeContext } = await import("../src/protocol.js");
 const { PowerShellSession } = await import("../src/ps-session.js");
 const { psQuote } = await import("../src/powershell-quote.js");
 const { writeOutputFile } = await import("../src/output-files.js");
+const { toolStepDetail } = await import("../src/tool-presentation.js");
 const { parsePowerShell, disposeScriptCheck } = await import("../src/script-check.js");
 const events = await import("../src/windows-events.js");
 const health = await import("../src/health.js");
@@ -371,6 +372,9 @@ test("run_remote builds a per-host table and saves every host's full output", as
   const full = readFileSync(result.full_output_path, "utf8");
   assert.ok(full.includes("MIDDLE") && full.includes("lin01: hostname") && full.includes("error: Access is denied."));
   assert.ok(!full.split("\n").slice(0, 3).join("\n").includes("hostname"), "the header never repeats the command");
+  const detail = toolStepDetail({ name: "run_remote" }, result);
+  assert.match(detail, /web02.*Access is denied/);
+  assert.ok(detail.includes(result.full_output_path));
 });
 
 test("run_remote keeps whole host sections within one byte budget and distinguishes host loss", async () => {

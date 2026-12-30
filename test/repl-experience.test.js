@@ -10,6 +10,7 @@ import { buildSkillsPromptContext } from "../src/extensions.js";
 import { MAX_SKILLS_CHARS } from "../src/constants.js";
 import { createMarkdownRenderer } from "../src/terminal-markdown.js";
 import { createColorizer } from "../src/ui-helpers.js";
+import { commandFailures } from "./helpers/command-failures.js";
 
 // The simulated interactive terminal supports cursor keys and line editing.
 process.env.TERM = "xterm-256color";
@@ -64,6 +65,22 @@ test("tool errors and driver warnings are visible with quiet activity", () => {
     assert.match(t.text(), /Desktop fallback/);
   } finally { t.ui.close(); }
 });
+
+for (const { name, tool, result, expected } of commandFailures) {
+  test(`the plain terminal keeps one explanation for ${name}`, () => {
+    const t = terminal();
+    try {
+      t.ui.beginRun();
+      t.ui.toolStarted(tool);
+      t.ui.toolFinished(tool, result);
+      t.ui.endRun();
+      for (const text of expected) assert.ok(t.text().includes(text), text);
+      assert.match(t.text(), /1 action · 1 tool error\b/);
+      assert.equal(t.text().match(/ERROR/g)?.length, 1);
+      assert.ok(t.text().length < 4_300);
+    } finally { t.ui.close(); }
+  });
+}
 
 test("typed stop dispatches immediately while no prompt is awaiting input", () => {
   const t = terminal();

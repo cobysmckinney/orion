@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fixtureHome } from "./helpers/fixture-home.js";
+import { commandFailures } from "./helpers/command-failures.js";
 
 fixtureHome("presentation");
 const { featureList } = await import("../src/features/index.js");
@@ -106,6 +107,7 @@ test("a feature's present hook labels its steps; a failing one falls back", () =
   assert.equal(describeTool({ name: "fixture_tool", args: { kind: "invoices", where: "Inbox" } }), "Filing invoices · Inbox");
   assert.equal(toolStepSummary({ name: "fixture_tool", args: {} }, { filed: 3 }), "3 filed");
   assert.equal(toolStepDetail({ name: "fixture_tool", args: {} }, { filed: 3 }), "a\nb");
+  assert.match(toolStepDetail({ name: "fixture_tool", args: {} }, { exit_code: 1, stdout: "failed to file" }), /failed to file/);
   assert.equal(toolStepSummary({ name: "fixture_tool", args: {} }, { error: "nope" }, true), "nope");
   assert.equal(describeTool({ name: "fixture_broken", args: {} }), "fixture_broken");
   assert.equal(toolStepSummary({ name: "fixture_broken", args: {} }, { action: "x_done" }), "x done");
@@ -117,4 +119,32 @@ test("details stay plain text within the detail cap", () => {
   const detail = toolStepDetail({ name: "web_search", args: {} }, { results });
   assert.ok(detail.length <= MAX_TOOL_DETAIL_CHARS + 60);
   assert.match(detail, /more characters\)$/);
+});
+
+for (const { name, tool, result, expected } of commandFailures) {
+  test(`step details keep the evidence for ${name}`, () => {
+    for (const limit of [MAX_TOOL_DETAIL_CHARS, 300]) {
+      const detail = toolStepDetail(tool, result, limit);
+      for (const text of expected) assert.ok(detail.includes(text), text);
+      assert.ok(detail.length <= limit);
+      assert.ok(detail.isWellFormed());
+      assert.ok(detail.split("\n").length < 50);
+      assert.doesNotMatch(detail, /A{20}|Z{20}/);
+    }
+  });
+}
+
+test("a failed host with no error text keeps its own stderr or output tail", () => {
+  const result = {
+    error: "Two hosts failed.",
+    results: [
+      { host: "app1", ok: false, exit_code: 5, stderr_tail: "Missing directory." },
+      { host: "app2", ok: false, exit_code: 9, output_head: "Checking…", output_tail: "Database offline." },
+    ],
+    full_output_error: "Disk is full.",
+  };
+  const detail = toolStepDetail({ name: "run_remote" }, result);
+  assert.match(detail, /app1.*Missing directory/);
+  assert.match(detail, /app2.*Database offline/);
+  assert.match(detail, /Disk is full/);
 });
