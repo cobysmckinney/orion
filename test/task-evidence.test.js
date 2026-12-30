@@ -80,6 +80,23 @@ test('one observation resolves only its matching action and custom success is no
   assert.equal(ledger.unresolved()[1].state, 'submitted');
 });
 
+test('a refused file action leaves the prior edit verifiable without clearing the refusal (#1098)', () => {
+  for (const [name, args] of [['copy_path', { source: 'draft', destination: 'out' }], ['write_document', { path: 'out' }]]) {
+    for (const refused of [true, false]) {
+      const ledger = createTaskEvidence('edit-then-write');
+      ledger.record('edit_file', { path: 'out' }, { revision: revisionA }, 'mutating');
+      ledger.record(name, args, refused ? { denied: true } : { outcome_unknown: true }, 'mutating');
+      const restored = createTaskEvidence(ledger.taskId, ledger.snapshot());
+      restored.record('read_file', { path: 'out' }, { revision: revisionA }, 'read-only');
+      const [edit, later] = restored.actions;
+      assert.equal(edit.state, refused ? 'verified' : 'submitted', name);
+      assert.equal(later.state, refused ? 'not_executed' : 'outcome_unknown');
+      assert.ok(openActions(restored).includes(later));
+      assert.ok(validTaskEvidence(restored.snapshot()));
+    }
+  }
+});
+
 test('one read-back does not verify two writes to the same target', () => {
   const ledger = createTaskEvidence('task-same-target');
   const first = ledger.record('edit_file', { path: '/tmp/A' }, { revision: revisionA }, 'mutating');
