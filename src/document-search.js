@@ -72,7 +72,9 @@ export function searchQuery(value) {
 function fields(item, header) {
   if (typeof item.text === "string") return [{ text: item.text, where: {} }];
   if (Array.isArray(item.cells)) {
-    return item.cells.map((text, index) => ({ text: String(text), where: { column: header?.[index] ?? index + 1 } }));
+    return item.cells.map((text, index) => ({
+      text: String(text), where: { column: header?.[index] ?? index + 1, column_index: index + 1 },
+    }));
   }
   if (item.cells && typeof item.cells === "object") {
     return Object.entries(item.cells).flatMap(([column, value]) => {
@@ -86,8 +88,10 @@ function fields(item, header) {
 }
 
 // Where an item is, without its content.
-function location(item) {
-  const { text: _text, cells: _cells, ...rest } = item;
+function location(item, column) {
+  // A hit needs only its own column's visibility, even on a very wide row.
+  const { text: _text, cells: _cells, hidden_columns, ...rest } = item;
+  if (hidden_columns?.includes(column)) rest.column_hidden = true;
   return rest;
 }
 
@@ -146,7 +150,7 @@ export function searchItems(parsed, query, { limit = DEFAULT_MATCHES, pageChars,
       if (!found) continue;
       total++;
       if (full || matches.length >= limit) continue;
-      const match = { start, location: { ...location(item), ...field.where }, occurrences: found.count, snippet: snippet(field.text, found) };
+      const match = { start, location: { ...location(item, field.where.column), ...field.where }, occurrences: found.count, snippet: snippet(field.text, found) };
       used += JSON.stringify(match).length + 1;
       if (used > pageChars) { full = true; continue; }
       matches.push(match);

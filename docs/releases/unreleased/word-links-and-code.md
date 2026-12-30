@@ -1,0 +1,1 @@
+Word documents now keep full link addresses that contain parentheses. Lines of code that start with backticks or tildes followed by text stay in the code block, and headings after the block keep their formatting.

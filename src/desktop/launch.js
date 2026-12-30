@@ -17,7 +17,7 @@ import { POWERSHELL_UTF8_OUTPUT, powerShellChildEnv, powerShellHost, standardMac
 import { asNodeEnvironment, isElectronExecutable } from '../launcher-executable.js';
 import { deleteEnv, envSource, readEnv, setEnv } from '../env-names.js';
 import { updateDownloads } from './updates.js';
-import { HIDDEN_FLAG, HIDDEN_RESTART_FLAG } from './tray-host.js';
+import { HIDDEN_FLAG, HIDDEN_RESTART_FLAG, TRAY_UNTIL_IDLE_FLAG } from './tray-host.js';
 
 const require = createRequire(import.meta.url);
 const projectDirectory = fileURLToPath(new URL('../../', import.meta.url));
@@ -709,11 +709,16 @@ function existingDirectory(read) {
 // starts. The desktop runtime (Windows) runs the launcher as Node, which
 // starts the active release's runtime, whichever release that is.
 // hidden: the new one starts in the tray with no window (the hidden host's
-// restart into an update, src/desktop/tray-host.js).
-export function relaunchCommand({ node, root, hidden = false, cwd = () => process.cwd(), env = process.env }) {
+// restart into an update, src/desktop/tray-host.js). A temporary stay in the
+// tray must remain temporary even across several updates.
+export function relaunchCommand({ node, root, hidden = false, residentByChoice = true, cwd = () => process.cwd(), env = process.env }) {
+  const args = [join(root, 'src', 'main.js'), 'desktop', DETACH_FLAG];
+  if (hidden) {
+    args.push(HIDDEN_FLAG, HIDDEN_RESTART_FLAG);
+    if (!residentByChoice) args.push(TRAY_UNTIL_IDLE_FLAG);
+  }
   const options = { detached: true, stdio: 'ignore', windowsHide: true, cwd: existingDirectory(cwd) ?? homedir() };
-  return [node, [join(root, 'src', 'main.js'), 'desktop', DETACH_FLAG, ...(hidden ? [HIDDEN_FLAG, HIDDEN_RESTART_FLAG] : [])],
-    isElectronExecutable(node) ? { ...options, env: asNodeEnvironment(node, env) } : options];
+  return [node, args, isElectronExecutable(node) ? { ...options, env: asNodeEnvironment(node, env) } : options];
 }
 
 // node src/desktop/launch.js --check [--runtime-dir <folder>] [--every-percent]

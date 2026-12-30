@@ -360,7 +360,7 @@ export function channelRoot(root, channel, active = readActive(root, { forUpdate
 }
 
 // { latest, installed, available, held } for a channel of the install at
-// root. held: why a newer release is not staged, else null (available is
+// root. held: why a requested release is not staged, else null (available is
 // then false): it needs a newer Node.js than the one that starts Gizmo
 // here (#833). options.nodeVersion: that Node.js (default
 // launcherNodeVersion; null when not known, which holds nothing).
@@ -368,10 +368,13 @@ export async function checkChannel(root, channel, options = {}) {
   const { stable, beta } = await publishedReleases(channel, options);
   const installed = currentRelease(channelRoot(root, channel));
   const latest = updateTarget(stable, beta, installed);
-  const newer = isUpdate(latest, installed);
+  // On a fresh beta install even Stable resolves to the beta at the root.
+  // Use the resolved release, not the saved channel (the desktop selects
+  // before checking, setup afterwards). Stable may have been published first.
+  const needsRelease = (channel === "stable" && installed.channel === "beta") || isUpdate(latest, installed);
   const nodeVersion = "nodeVersion" in options ? options.nodeVersion : launcherNodeVersion({ env: options.env ?? process.env });
-  const held = newer ? releaseNodeHold(latest, nodeVersion) : null;
-  return { latest, installed, available: newer && !held, held };
+  const held = needsRelease ? releaseNodeHold(latest, nodeVersion) : null;
+  return { latest, installed, available: needsRelease && !held, held };
 }
 
 // --- Staging ----------------------------------------------------------------
@@ -708,7 +711,12 @@ function withoutOvertakenBeta(root, active) {
   if (!active.beta || active.beta === active.stable) return active;
   const betaFolder = versionPath(root, active.beta);
   const beta = isCompleteVersion(betaFolder) ? currentRelease(betaFolder) : null;
-  const stable = currentRelease(channelRoot(root, "stable", active));
+  const stableFolder = channelRoot(root, "stable", active);
+  const stable = currentRelease(stableFolder);
+  // Stable can fall back to the original beta. It must never displace a
+  // rollback on that same channel. For older stamps without a channel,
+  // only a complete release explicitly selected for stable identifies it.
+  if (stable.channel === "beta" || (!stable.channel && stableFolder === resolve(root))) return active;
   if (!releasedAt(beta) || !releasedAt(stable)) return active;
   // A beta pointer to a promoted stable release follows stable's rollbacks.
   if (beta.channel === "stable" && isNewer(stable, beta)) return { ...active, beta: null };
