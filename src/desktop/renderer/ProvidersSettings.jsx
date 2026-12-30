@@ -167,16 +167,17 @@ export function ModelPicker({ id, models, value, querying, placeholder, required
 
 // The service menu, and for "Other" the API format beside it. Both "Other"
 // formats are one menu choice (src/provider-presets.js).
-//   current: the saved provider's service, listed even when no longer offered.
-export function ServiceChoice({ id, label, hint, current, service, onChoose }) {
+// Setup includes local sign-ins. Settings includes a saved service even
+// when it is no longer offered for new connections.
+export function ServiceChoice({ id, formatId, label, hint, options, service, onChoose }) {
   return <>
     <Field label={label} hint={hint}>
       <Select id={id} value={serviceMenuValue(service)} onChange={event => onChoose(event.target.value)}>
-        {serviceMenu(current).map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+        {options.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
       </Select>
     </Field>
     {isOtherService(service) && <Field label="API format">
-      <Select id={`${id}-format`} value={service === OTHER_PRESET ? 'openai' : 'google'} onChange={event => onChoose(otherService(event.target.value))}>
+      <Select id={formatId} value={service === OTHER_PRESET ? 'openai' : 'google'} onChange={event => onChoose(otherService(event.target.value))}>
         <option value="openai">OpenAI-compatible (chat completions)</option>
         <option value="google">Google-compatible (Gemini API)</option>
       </Select>
@@ -319,8 +320,9 @@ function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode 
           <option value="api">API endpoint and key</option><option value="codex">Codex — local ChatGPT sign-in</option><option value="claude">Claude Code — local sign-in</option>
         </Select>
       </Field>
-      {values.kind === 'api' && <ServiceChoice id="provider-service" label="Service" hint={preset ? preset.keyHint : 'Any OpenAI-compatible server: enter its address and key.'}
-        current={savedService} service={values.service} onChoose={chooseService} />}
+      {values.kind === 'api' && <ServiceChoice id="provider-service" formatId="provider-service-format" label="Service"
+        hint={preset ? preset.keyHint : 'Any OpenAI-compatible server: enter its address and key.'}
+        options={serviceMenu(savedService)} service={values.service} onChoose={chooseService} />}
       {values.kind === 'codex' && <p className="wide">Install Codex and run codex login on this computer. Gizmo uses that local sign-in and lists its models. Gizmo handles tool actions and permissions.</p>}
       {values.kind === 'claude' && <ClaudeCodeNote status={claudeCode} />}
       <Field label="Name" hint="How it appears in the model picker.">

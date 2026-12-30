@@ -12,7 +12,7 @@ import { SCENARIOS } from "../site/demo/scenarios.js";
 const { PromptCard } = await import("../src/desktop/renderer/ApprovalCard.jsx");
 const { Composer } = await import("../src/desktop/renderer/Composer.jsx");
 const { Turn } = await import("../src/desktop/renderer/Turn.jsx");
-const { ProvidersSettings, CheckResult } = await import("../src/desktop/renderer/ProvidersSettings.jsx");
+const { ProvidersSettings, CheckResult, ServiceChoice } = await import("../src/desktop/renderer/ProvidersSettings.jsx");
 const { ANSWER_PLACEHOLDER } = await import("../src/approval-wording.js");
 const { Sidebar } = await import("../src/desktop/renderer/Sidebar.jsx");
 const { ConversationActions } = await import("../src/desktop/renderer/ChatMenu.jsx");
@@ -66,6 +66,21 @@ test("the live and finished reply names the processing provider as text", () => 
   assert.match(show({ provider: "Primary" }), /class="turn-provider">via Primary</);
   assert.match(show({ provider: "Backup <team>", finishedAt: Date.now() }), /class="turn-provider">via Backup &lt;team&gt;</);
   assert.doesNotMatch(show({ provider: "" }), /turn-provider/);
+});
+
+test("the service picker keeps a saved Azure provider editable without offering it in setup", async () => {
+  const { FIRST_RUN_SERVICES } = await import("../src/desktop/renderer/first-run-view.js");
+  const { presetForProvider, serviceMenu } = await import("../src/provider-presets.js");
+  const service = presetForProvider({ apiUrl: "https://team.openai.azure.com/openai/v1" });
+  const edit = markup(ServiceChoice, { id: "provider-service", formatId: "provider-service-format", label: "Service",
+    options: serviceMenu(service), service, onChoose: NOOP });
+  assert.match(edit, /value="azure" selected="">Azure OpenAI/);
+  assert.doesNotMatch(edit, /value="codex"|API format/);
+  const setup = markup(ServiceChoice, { id: "first-run-service", formatId: "first-run-format", label: "AI service",
+    options: FIRST_RUN_SERVICES, service: "google-other", onChoose: NOOP });
+  assert.doesNotMatch(setup, /value="azure"/);
+  assert.match(setup, /value="other" selected="">Other[^]*value="codex"/);
+  assert.match(setup, /id="first-run-format"[^]*value="google" selected="">Google-compatible/);
 });
 
 test("provider checks show discovery as neutral and offer a recovery action for the failed step", () => {

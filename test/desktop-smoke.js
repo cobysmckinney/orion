@@ -2828,6 +2828,22 @@ try {
     await fill('#first-run-service', 'other');
     await until("document.getElementById('first-run-format')?.value === 'openai' && !!document.getElementById('first-run-url')");
     await fill('#first-run-url', endpoint);
+    await fill('#first-run-model', 'manual-fixture');
+    await fill('#first-run-key', 'other-fixture');
+    await fill('#first-run-format', 'google');
+    await until("document.getElementById('first-run-format')?.value === 'google' && document.getElementById('first-run-url')?.placeholder === 'https://example.com/v1beta'");
+    assert.equal(await js("document.getElementById('first-run-service').value"), 'other');
+    assert.equal(await js("document.getElementById('first-run-url').value"), endpoint);
+    assert.ok(await js("document.getElementById('first-run-key').value === 'other-fixture'"), 'the same server keeps its key');
+    assert.equal(await js("document.getElementById('first-run-model').value"), 'manual-fixture');
+    await fill('#first-run-service', 'palantir');
+    await until("!document.getElementById('first-run-format')");
+    assert.ok(await js("document.getElementById('first-run-key').value === ''"), 'a named service starts without the key');
+    assert.equal(await js("document.getElementById('first-run-url').value"), '');
+    assert.equal(await js("document.getElementById('first-run-model').value"), '');
+    await fill('#first-run-service', 'other');
+    await until("document.getElementById('first-run-format')?.value === 'openai'");
+    await fill('#first-run-url', endpoint);
     await fill('#first-run-key', 'smoke-fixture');
     await until("[...(document.querySelector('select#first-run-model')?.options ?? [])].some(option => option.value === 'fixture-gone')");
     // A model may be listed successfully but reject the first real call.

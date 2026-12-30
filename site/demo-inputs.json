@@ -64,7 +64,7 @@
     "src/desktop/renderer/EditorForm.jsx": "941de7c804c6084e177e9edb869f23c02fc585da78437b2347ba034dc665c270",
     "src/desktop/renderer/ErrorBoundary.jsx": "7662d60c3867e3dd0aac1b5347f42b79b33118a69fac87c36401288d4ef34490",
     "src/desktop/renderer/EventTrigger.jsx": "6ca33cc13f9dc77b16f3ef3cde4393b7abf167d01ae096bc9bd75648abd899e8",
-    "src/desktop/renderer/FirstRun.jsx": "522838d05514f932ff32efb7db6ecffbab8db4470e0011275b1f019ffcea1fee",
+    "src/desktop/renderer/FirstRun.jsx": "0f828d769c0d0f2d0f0e636201ba906a68b00ef5d8aee1b9952229087b474210",
     "src/desktop/renderer/HelpPage.jsx": "a5be7affde392dce81f53272039bd5c6834853fa10942a75b4a22231da948330",
     "src/desktop/renderer/HistoryPage.jsx": "e0145327a38c1651e38374b0b0023ea8c39b6e7075f679f9680f9a30f71844b7",
     "src/desktop/renderer/Icons.jsx": "dc4ba405f9ba81b6ddbef394e9b47f987c359726537659f7f1bb3d8088061116",
@@ -79,7 +79,7 @@
     "src/desktop/renderer/OutlookWatch.jsx": "7f94155ff63ead006c3d7ea21571b68df9463860e9607fa567d644977b7aca89",
     "src/desktop/renderer/PanelHead.jsx": "8478393899f7ea3a3cec1b1d707c7b64033c3cd5797a32ad03b144f2ce787df6",
     "src/desktop/renderer/PlanPanel.jsx": "83009b3300a18ea3143ae9c9c54f283a3bd1016e6e1baa3de6e03015dc776bc3",
-    "src/desktop/renderer/ProvidersSettings.jsx": "5316be5ed8f5fe33cfe41a3efcd42010dd508b0e7e79e29d2f39062b3e0073fc",
+    "src/desktop/renderer/ProvidersSettings.jsx": "0508cd9860cecdfd03306040469bbacf25c2e41b6c0b722f3877a2449155342e",
     "src/desktop/renderer/ReplyDetails.jsx": "0fcc93191895c6dceca199d5143eb7cc6f142cf8ba3327069d3712f99693c9d5",
     "src/desktop/renderer/ReviewPage.jsx": "0cbb8109e51be79f81b0a8f82b97d0715adf0eceebc3b7a05ea2e7c21df34495",
     "src/desktop/renderer/RunReport.jsx": "9b9c011722e1ff1250fc652175775112631e3569a3b034b67ef07179b67c555f",
@@ -224,9 +224,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
+    "assets/index-B6epLRGt.js": "3fc984a339af3b4d535c93508996bc490708039bbc48ddca8a9111600e301bf5",
     "assets/index-DeV6sHuV.css": "920acc82b287e98d0aa56b7d710bc89946f89682438bdbb314b365983f832f8c",
-    "assets/index-R44ir_oW.js": "22ef1f28a43b0e69c1a27a28637c662503441c3182723eab8f4003bd59b7c800",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "006fe0c79b585aefb8c4ff64a1c7a03ae3fff6b753795f3991e67fd3cf59c8c9"
+    "index.html": "55275fe2c5c5768bc183957e668c337ed075ebcf08b29b48ea204354725afa25"
   }
 }
