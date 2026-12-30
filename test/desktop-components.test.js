@@ -694,7 +694,6 @@ test("the header offers only useful conversation actions and keeps optional tota
   for (const hold of [{ hasDraft: true }, { pending: { count: 1 } }, { kept: true }, { browserWait: "dialog" }, { browserPaused: true }]) {
     assert.doesNotMatch(conversationMenu({ summary: { ...summary, ...hold }, groups }), /settle-chat/);
   }
-  const pinned = conversationMenu({ summary: { ...summary, kept: true, settled: true }, groups, sessionUsage, showUsage: true });
   assert.match(saved, /aria-checked="false" aria-label="Keep in History" aria-describedby="keep-conversation-hint"/);
   assert.match(saved, /Keep in History<small id="keep-conversation-hint">Protect this conversation from automatic cleanup\./);
   const kept = conversationMenu({ summary: { ...summary, kept: true, settled: true }, groups, sessionUsage, showUsage: true });
