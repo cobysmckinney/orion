@@ -729,12 +729,13 @@ export function parseDuckDuckGoResults(html) {
   for (const block of blocks) {
     const link = /<a[^>]+class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
     if (!link) continue;
-    let url = decodeEntities(link[1]);
-    try {
-      const wrapped = new URL(url, "https://duckduckgo.com");
-      url = wrapped.searchParams.get("uddg") || wrapped.href;
-    } catch {}
-    if (!/^https?:\/\//.test(url) || /duckduckgo\.com\/y\.js/.test(url)) continue;
+    const href = decodeEntities(link[1]).trim();
+    const wrapped = URL.parse(href, "https://duckduckgo.com");
+    if (!wrapped) continue;
+    // A relative redirect can supply a destination. A broken href alone
+    // must not become a result on duckduckgo.com.
+    const url = wrapped.searchParams.get("uddg") || (/^(?:https?:)?\/\//i.test(href) ? wrapped.href : "");
+    if (!/^https?:\/\//i.test(url) || /duckduckgo\.com\/y\.js/.test(url)) continue;
     const snippet = /class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div|td)>/i.exec(block)?.[1] ?? "";
     results.push({
       title: decodeEntities(link[2].replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim(),
@@ -787,8 +788,30 @@ function searchBlocked(what) {
   return Object.assign(new Error(`${what} Another search provider can be chosen in Settings, Web search.`), { blocked: true });
 }
 
+const searchText = value => typeof value === "string" || typeof value === "number" ? String(value) : "";
+
+// Count distinct web addresses in provider order. Defer each JSON
+// provider's snippet conversion until we know the row will be kept.
+function searchResults({ items, describe = item => item }, count) {
+  const results = [];
+  const seen = new Set();
+  for (const item of items ?? []) {
+    const address = typeof item?.url === "string" ? item.url.trim() : "";
+    if (!/^https?:\/\//i.test(address)) continue;
+    const url = URL.parse(address);
+    if (!url || url.username || url.password || seen.has(url.href)) continue;
+    seen.add(url.href);
+    const details = describe(item);
+    const date = searchText(details.date).slice(0, 40);
+    results.push({ title: searchText(item.title).slice(0, 300), url: url.href, snippet: searchText(details.snippet).slice(0, 500),
+      ...(date ? { date } : {}) });
+    if (results.length === count) break;
+  }
+  return results;
+}
+
 const SEARCH_BACKENDS = {
-  async duckduckgo(query, count, signal) {
+  async duckduckgo(query, _count, signal) {
     const response = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, { signal,
       headers: { "user-agent": USER_AGENT, accept: "text/html" } });
     const { bytes } = await readLimited(response, MAX_SEARCH_BYTES);
@@ -799,25 +822,25 @@ const SEARCH_BACKENDS = {
       throw searchBlocked(`DuckDuckGo answered with a bot check instead of results${status}: it is limiting automated searches from this network. Rewording the query will not get past it.`);
     }
     if (status) throw searchBlocked(`DuckDuckGo refused the search${status}.`);
-    return results.slice(0, count);
+    return { items: results };
   },
   async brave(query, count, signal, config) {
     const key = requireSearchKey("brave", config);
     const data = await getJson(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${count}`, signal,
       { "x-subscription-token": key });
-    return (data.web?.results ?? []).map((item) => ({ title: item.title, url: item.url, snippet: htmlToText(item.description ?? "").text, date: item.age }));
+    return { items: data.web?.results, describe: item => ({ snippet: htmlToText(searchText(item.description)).text, date: item.age }) };
   },
   async tavily(query, count, signal, config) {
     const key = requireSearchKey("tavily", config);
     const data = await getJson("https://api.tavily.com/search", signal, { authorization: `Bearer ${key}` },
       { query, max_results: count });
-    return (data.results ?? []).map((item) => ({ title: item.title, url: item.url, snippet: String(item.content ?? "").slice(0, 400), date: item.published_date }));
+    return { items: data.results, describe: item => ({ snippet: searchText(item.content).slice(0, 400), date: item.published_date }) };
   },
-  async searxng(query, count, signal, config) {
+  async searxng(query, _count, signal, config) {
     if (!config.SEARCH_URL) throw new Error(`SEARCH_PROVIDER=searxng needs SEARCH_URL (your SearXNG instance) in ${DATA_DIR_LABEL}/config.`);
     const base = checkUrl(config.SEARCH_URL);
     const data = await getJson(new URL(`search?q=${encodeURIComponent(query)}&format=json`, base.href.endsWith("/") ? base : `${base.href}/`), signal);
-    return (data.results ?? []).slice(0, count).map((item) => ({ title: item.title, url: item.url, snippet: item.content ?? "", date: item.publishedDate }));
+    return { items: data.results, describe: item => ({ snippet: item.content, date: item.publishedDate }) };
   },
 };
 
@@ -837,11 +860,7 @@ export async function webSearchTool(args = {}, context = {}) {
     const signal = requestSignal(context.signal, FETCH_TIMEOUT_MS);
     const found = await SEARCH_BACKENDS[provider](query, count, signal, config);
     signal.throwIfAborted();
-    const results = found
-      .filter((item) => item?.url && /^https?:\/\//.test(item.url))
-      .slice(0, count)
-      .map((item) => ({ title: String(item.title ?? "").slice(0, 300), url: item.url, snippet: String(item.snippet ?? "").slice(0, 500),
-        ...(item.date ? { date: String(item.date).slice(0, 40) } : {}) }));
+    const results = searchResults(found, count);
     return { query, provider, count: results.length, results, duration_ms: Date.now() - started,
       note: results.length ? "Snippets are leads, not verified facts. Read important sources with web_fetch." : "No results. Try different wording." };
   } catch (error) {
