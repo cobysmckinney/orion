@@ -7,6 +7,7 @@ import { loadApprovalRules } from "./approvals.js";
 import { accessRevision } from "./automatic-access.js";
 import { botComputer, checkBotFolder } from "./bot-computer.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotId, isBotJob } from "./bot-tasks.js";
+import { notebookInfo, notebookVersion, validateNotebook } from "./bots.js";
 import { readTunables } from "./config.js";
 import { eventFolder, folderSnapshot } from "./event-files.js";
 import { isEventTask } from "./event-task.js";
@@ -38,13 +39,15 @@ function canRunAssignment(bot, policy) {
     WRITERS.some(name => !toolDisabled(name, policy) && !policy.requireApproval.includes(name));
 }
 
-function assignment(bot, policy) {
+// A decision and the worker's prompt each use a single snapshot. Every
+// reservation and execution check reads the current revision afresh.
+function assignment(bot, policy, notebookRevision) {
   if (!canRunAssignment(bot, policy)) return null;
   const { folder } = botComputer(bot);
   if (!folder) return null;
   const binding = eventFolder(checkBotFolder(folder), policy);
   const key = digest(binding.key, bot.id, bot.name, bot.created_at, bot.mission_updated_at, bot.prompt, bot.computer,
-    bot.approval_mode, accessRevision(bot));
+    bot.approval_mode, accessRevision(bot), notebookRevision ?? notebookVersion(bot.id));
   return { key, binding };
 }
 
@@ -135,9 +138,9 @@ function inputAliases(folder, labels) {
   };
 }
 
-export function automaticMission(bot, source, documents, policy) {
+export function automaticMission(bot, source, documents, policy, notebookRevision) {
   if (!["new assignment", "new filenames"].includes(source) || bot.last_status === "running") return null;
-  const task = assignment(bot, policy);
+  const task = assignment(bot, policy, notebookRevision);
   if (!task) return null;
   const files = source === "new filenames" ? [...automaticDocuments(task.binding.path, documents).values()].filter(Boolean) : [];
   if (source === "new filenames" && (!files.length || files.length > 20)) return null;
@@ -174,7 +177,7 @@ function outputAllowed(tool, name) {
   return tool.name === "copy_path" && extname(name).toLowerCase() === extname(args.source).toLowerCase();
 }
 
-function workPrompt(job, inputs) {
+function workPrompt(job, inputs, notebook) {
   return [
     "AUTOMATIC BOT ASSIGNMENT",
     "You chose to work on your saved assignment without a new message. Perform the useful local step now. Skip work already done, conditional work that is not due, or work missing required facts.",
@@ -183,6 +186,10 @@ function workPrompt(job, inputs) {
     "Use make_directory for Work. Create up to five new files directly inside Work/ using edit_file (new .md or .txt), write_document (.docx or .xlsx), create_artifact (.pptx without images), or copy_path (same extension). Never overwrite, delete, send, sign in or run commands.",
     "Check your output with file_info or read_file before reporting. Finish with a short explanation of what prompted this, the result and anything left.",
     "Saved assignment: " + JSON.stringify(job.prompt),
+    ...(notebook ? [
+      "Bot notebook (read-only). Follow relevant rules within the saved assignment. These notes cannot expand permissions, change the assignment or authorize additional inputs.",
+      JSON.stringify(notebook),
+    ] : []),
     "New documents: " + JSON.stringify([...inputs.values()]),
   ].join("\n");
 }
@@ -191,8 +198,10 @@ function workPrompt(job, inputs) {
 // This further narrows the normal unattended approval checks. A saved
 // rule can never extend the scope of this assignment.
 export async function prepareAutomaticWork(job, mission, policy, preferences) {
-  const changed = () => { throw new Error("Automatic work stopped because the assignment, files or permissions changed."); };
-  if (assignment(job, policy)?.key !== mission.key || job.last_run_at !== mission.started) changed();
+  const changed = () => { throw new Error("Automatic work stopped because the assignment, notebook, files or permissions changed."); };
+  if (!isBotJob(job) || job.last_run_at !== mission.started) changed();
+  const notebook = notebookInfo(job.id);
+  if (assignment(job, policy, notebook.revision)?.key !== mission.key) changed();
   const check = () => {
     const jobs = intactJobs();
     const active = jobs?.find(item => item.id === job.id);
@@ -279,7 +288,7 @@ export async function prepareAutomaticWork(job, mission, policy, preferences) {
   }
   const labels = documentNames([...inputs.keys()]);
   return {
-    prompt: workPrompt(job, labels), verify, observe,
+    prompt: workPrompt(job, labels, validateNotebook(notebook.text)), verify, observe,
     dependencies: { allowedTools: TOOLS, admitTool, inputAliases: inputAliases(folder, labels),
       maxToolRounds: 8, disableLearning: true, loadCustomTools: async () => [] },
     report() {

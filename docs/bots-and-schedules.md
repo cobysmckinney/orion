@@ -20,6 +20,8 @@ Automatic actions are on by default. You don’t need to write a rule or message
 - **Drafts and checklists** use information the bot already has. For example, after you discuss a launch, Gizmo can put together a meeting agenda. Choose **Open in Files** in its chat to read it. A draft stays private until you share it.
 - **Specialists** can start an on-demand assignment when you save new instructions or a relevant document arrives in their separate working folder. For example, a bot responsible for meeting notes can read newly arrived notes, create minutes in Word and keep a copy of the original. Choose **Open bot folder** under the report, then open **Work** to find the files. A scheduled mission keeps its own timing.
 
+Automatic assignments use the saved notebook as read-only guidance. Queued chat messages stay separate. If you edit the notebook after the bot decides to start, Gizmo stops the old assignment before the next operation. Check any files the bot already saved in **Work**.
+
 A specialist waits for each new file to contain data and keep the same size and file times across two checks, even for a message about its name alone. A long pause in a download can look like a finished file.
 
 When you resume follow-ups, turn automatic actions back on or restore settings, bots or permission rules from a backup, the specialist skips files already present at its first folder check. This keeps a file that arrived during a pause from starting work later. You can still ask the bot to handle that file in chat.
