@@ -373,6 +373,59 @@ test("run_remote builds a per-host table and saves every host's full output", as
   assert.ok(!full.split("\n").slice(0, 3).join("\n").includes("hostname"), "the header never repeats the command");
 });
 
+test("run_remote shares the host limit across WinRM and SSH and keeps target order", async () => {
+  for (const parallel of [1, 2, 8]) {
+    const list = [winHost("web01"), sshHost("lin01"), winHost("web02")];
+    if (parallel === 8) {
+      for (let i = 3; i <= 10; i++) list.push(sshHost(`lin${i}`), winHost(`web${i}`));
+    }
+    const names = list.map(host => host.name);
+    const release = Promise.withResolvers();
+    let active = 0, peak = 0, batches = 0;
+    const hold = async count => {
+      active += count;
+      peak = Math.max(peak, active);
+      await release.promise;
+      active -= count;
+    };
+    const winrm = async request => {
+      batches++;
+      await hold(Math.min(request.hosts.length, request.parallel));
+      return request.hosts.map(host => ({ host: host.name, exit_code: 0 }));
+    };
+    const ssh = async host => {
+      await hold(1);
+      return { host: host.name, exit_code: 0 };
+    };
+    const pending = remote.runRemote({ hosts: names, command: "hostname", parallel }, { hosts: list, winrm, ssh });
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    const result = await pending;
+    assert.equal(peak, parallel, `parallel: ${parallel}`);
+    assert.equal(batches, 1);
+    assert.equal(result.summary.ok, list.length);
+    assert.deepEqual(result.results.map(row => row.host), names);
+  }
+});
+
+test("Stop while WinRM holds the only slot leaves SSH queued and unexecuted", async () => {
+  const controller = new AbortController();
+  const list = [winHost("web01"), sshHost("lin01")];
+  let sshStarted = false;
+  const winrm = async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    controller.abort();
+    return [{ host: "web01", exit_code: 0 }];
+  };
+  const ssh = async () => { sshStarted = true; return { host: "lin01", exit_code: 0 }; };
+  const result = await remote.runRemote({ hosts: ["web01", "lin01"], command: "hostname", parallel: 1 },
+    { hosts: list, winrm, ssh, signal: controller.signal });
+  assert.equal(sshStarted, false);
+  assert.equal(result.results[0].ok, true);
+  assert.equal(result.results[1].not_executed, true);
+  assert.equal(result.outcome_unknown, undefined);
+});
+
 test("run_remote limits parallel hosts and times out each host separately", async () => {
   const list = Array.from({ length: 7 }, (_, index) => sshHost(`lin${index}`));
   let running = 0;
