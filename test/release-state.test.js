@@ -9,7 +9,7 @@ import { temporaryFolder, removeTree } from "./helpers/fixture-home.js";
 import { generateReleaseKeyPair } from "../src/update/signing.js";
 import { readEnvelope, RELEASE_ASSET_URL } from "../src/update/release-envelope.js";
 import { parseChannelManifest } from "../src/update/release.js";
-import { signManifest } from "../scripts/release-manifests.js";
+import { channelReleases, chooseTarget, signManifest } from "../scripts/release-manifests.js";
 import { signReleaseFolder } from "../scripts/release-sign.js";
 import { sourceAssetName } from "../scripts/release-build.js";
 import { zipFiles } from "../scripts/zip.js";
@@ -183,6 +183,36 @@ test("publication needs the planned predecessor and a newer date, even on the fi
   assert.equal(readLive(state, "stable", "releases", { publicKeys }), null);
   publishState(state, valid.release, options);
   assert.notEqual(publicationBase(state, "stable", { publicKeys }), expectedBase);
+});
+
+test("a republished beta is a fresh rollback target even when stable shipped after the first attempt", async (t) => {
+  const state = await importedState(t);
+  const files = new Map();
+  const options = { privateKey: keys.privateKey, publicKeys, head: headFrom(files), log: quiet };
+  const history = () => stateHooks(state, "releases", { publicKeys }).history("beta");
+  const target = () => chooseTarget(channelReleases(history()), { channel: "beta" }).release.entry.raw;
+  function publish(channel, commit, version, tag, now) {
+    const previousCommit = stateManifest(state, channel, { publicKeys }).commit;
+    const { release } = workflowRelease(t, files, { channel, commit, version, tag, now, previousCommit });
+    publishState(state, release, planFor(state, channel, now));
+  }
+
+  const first = "111111111111", second = "222222222222";
+  publish("beta", first, "27.1.0-beta.20261206", "nightly-20261206", NOW - 6 * DAY);
+  publish("beta", second, "27.1.0-beta.20261207", "nightly-20261207", NOW - 5 * DAY);
+  await withdrawState(state, "pause", "beta", { ...options, now: NOW - 4 * DAY });
+  publish("stable", "bbbbbbbbbbbb", "27.1.0", "v27.1.0", NOW - 3 * DAY);
+  const tag = "nightly-20261210";
+  publish("beta", second, "27.2.0-beta.20261210", tag, NOW - 2 * DAY);
+  assert.equal(target().commit, first, "the same commit twice is still only one compatibility step");
+  publish("beta", "333333333333", "27.2.0-beta.20261211", "nightly-20261211", NOW - DAY);
+  assert.equal(target().releasedAt, new Date(NOW - 2 * DAY).toISOString());
+  assert.equal(target().assets.tag, tag);
+  const rolled = await withdrawState(state, "rollback", "beta", { ...options, now: NOW });
+  assert.equal(rolled.raw.commit, second);
+  assert.equal(rolled.raw.assets.tag, tag);
+  assert.equal(rolled.raw.releasedAt, new Date(NOW).toISOString());
+  assert.equal(history().filter(entry => entry.action === "publish" && entry.raw.commit === second).length, 2);
 });
 
 test("renew re-signs every live manifest of both formats that expires soon, and nothing else", async (t) => {
