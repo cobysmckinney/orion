@@ -163,6 +163,24 @@ test("a Microsoft brief stays partial until it sees each next page from the same
   assert.equal(brief.report().partial, false);
 });
 
+test("a Microsoft brief must follow the exact next link even if it already read that page", () => {
+  const brief = createBriefingRun(briefFields(), { connection: connected });
+  const read = (path, result, query) => brief.observe({ name: "graph_request", args: { path, query } },
+    { status: 200, items: [], ...result });
+  const next = "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=Second&$top=1";
+  read("/me/calendarView");
+  read(next);
+  read("/me/messages", { next_link: next });
+  assert.equal(brief.report().checks[0].status, "partial");
+  read("/me/messages", {}, { $top: 2, $skiptoken: "Second" });
+  read("/beta/me/messages?$skiptoken=Second&$top=1");
+  assert.equal(brief.report().checks[0].status, "partial");
+  read(next, { status: 429, error: "rate limited" });
+  assert.equal(brief.report().checks[0].status, "unavailable");
+  read("/me/messages", {}, { $top: 1, $skiptoken: "Second" });
+  assert.equal(brief.report().partial, false);
+});
+
 test("Graph batch next links and standalone pages share coverage, including retries and malformed links", () => {
   const brief = createBriefingRun(briefFields(), { connection: connected });
   const batch = (url, next) => brief.observe({ name: "graph_request", args: { path: "/$batch", method: "POST",

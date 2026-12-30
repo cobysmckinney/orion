@@ -26,9 +26,12 @@ function collection(segments, username) {
 
 // Graph accepts the query in the URL, in a separate object or both. Keep
 // opaque cursors in memory only and distinguish versions, filters and folders.
-function pageKey({ version, segments, search }, query) {
+function pageKey({ version, segments, search }, query, root = false) {
   const params = new URLSearchParams(search);
   for (const [name, value] of Object.entries(query ?? {})) params.append(name, value);
+  // Changing page size restarts the same search. A continuation must
+  // still match every parameter of the link Graph actually returned.
+  if (root) params.delete("$top");
   params.sort();
   return JSON.stringify([version, segments, params.toString()]);
 }
@@ -122,32 +125,47 @@ function microsoftSource(connection) {
   const missing = status?.problem ? { status: "unavailable", reason: "sign-in" }
     : status?.signedIn === false ? { status: "unconfigured" } : { status: "not checked" };
   const account = status?.account;
-  const pending = new Map();
+  // A pending link can name a page already read on its own. Keep it
+  // separate from the pages actually read as part of this search.
+  const chains = new Map();
+  const chainFor = key => [...chains.values()].find(chain => chain.keys.includes(key));
+  const waitingFor = key => [...chains.values()].find(chain => chain.next === key);
   const pages = graphPageFilter();
   function observePage(path, query, response, record) {
     const source = collection(path.segments, account?.username);
     if (!source) return;
     const key = pageKey(path, query);
     const check = graphStatus(response);
-    pending.delete(key);
+    const root = pageKey(path, query, true);
+    const pending = waitingFor(key);
+    const previous = chainFor(key) ?? (pending ? null : chains.get(root));
+    if (previous) {
+      // Only a fresh read of the exact link supersedes its earlier
+      // standalone search. A retry also replaces all its descendants.
+      if (pending) chains.delete(root);
+      const index = previous.keys.indexOf(key);
+      for (const old of previous.keys.splice(Math.max(0, index))) record(source, old, null);
+    }
+    const chain = pending ?? previous ?? { keys: [] };
+    if (!chain.keys.length) chains.set(root, chain);
+    const parent = chain.keys.at(-1) ?? null;
+    chain.next = null;
+    chain.keys.push(key);
     if (check.status !== "checked") {
       record(source, key, check);
       return true;
     }
-    // Only a successful read of the exact next page completes its parent.
-    // The new page can itself have a continuation or need a later retry.
-    for (const [parent, expected] of pending) {
-      if (expected === key) {
-        pending.delete(parent);
-        record(source, parent, check);
-      }
-    }
-    if (response.next_link == null) return record(source, key, check, response.items);
-    record(source, key, { status: "partial", reason: "limit" }, response.items);
+    if (parent) record(source, parent, check);
+    if (response.next_link == null) return record(source, key, check, response.items, parent);
+    record(source, key, { status: "partial", reason: "limit" }, response.items, parent);
     try {
       const next = parseGraphPath(response.next_link, { origin: cloudNamed(account?.cloud).graph, version: path.version });
-      if (next.version === path.version && collection(next.segments, account?.username) === source) {
-        pending.set(key, pageKey(next));
+      const expected = pageKey(next);
+      const earlier = chainFor(expected);
+      // Never accept a cycle or take a continuation from another search.
+      if (next.version === path.version && collection(next.segments, account?.username) === source &&
+          !waitingFor(expected) && (!earlier || (earlier !== chain && earlier.keys[0] === expected))) {
+        chain.next = expected;
       }
     } catch { /* an invalid next link leaves this page incomplete */ }
   }
@@ -219,10 +237,14 @@ export function createBriefingRun({ briefSource = "microsoft" }, { now = () => n
   const provider = briefSource === "microsoft" ? microsoftSource(connection)
     : briefSource === "google" ? googleSource(google) : unavailable;
   const checks = new Map();
-  function record(source, key, check, items) {
-    checks.delete(key);
+  function record(source, key, check, items, parent) {
+    const existed = checks.delete(key);
+    if (check === null) {
+      if (existed) onItems?.(source, key, null);
+      return;
+    }
     checks.set(key, { source, ...check, at: now().toISOString() });
-    if (Array.isArray(items)) onItems?.(source, key, items);
+    if (Array.isArray(items)) onItems?.(source, key, items, parent);
   }
   function observe(tool, result) {
     // A malformed tool request still goes through the normal tool error
