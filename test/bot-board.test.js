@@ -1520,6 +1520,40 @@ for (const mode of ["native", "bridge"]) {
     }
   });
 
+  test("four handles, a saved All group and a deliberate broadcast share the 48,000-character preflight in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const limit = 48_000;
+    const bots = ["Inbox", "Research", "Calendar", "Writing"].map(make);
+    contextLimit(limit);
+    const ids = bots.map(bot => bot.id);
+    await createPreferences().set({ botGroups: [{ id: "group-12345678", name: "All", botIds: ids }] });
+    const { agent, requests, events } = await setup(t, ({ bot }) =>
+      answer(bot ? ("Report from " + bot + ".").padEnd(5_600, "x") : "Combined."));
+    const decisions = [];
+    for (const address of [bots.map(bot => "@" + bot.name).join(" "), "@All", "@All~everyone"]) {
+      const text = address + " check the plan.";
+      const board = invitedBots(text, null, ids);
+      assert.deepEqual(board.members.map(bot => bot.id), ids);
+      assert.equal(board.inviteAll, address === "@All~everyone");
+      requests.length = events.length = 0;
+      await agent.submit(text, { board });
+      if (requests.length) {
+        assert.deepEqual(requests.map(item => item.bot), [...bots.map(bot => bot.name), null], address);
+        assert.ok(requests.every(request => request.chars <= limit), address);
+        for (const bot of bots) assert.ok(requests.at(-1).text.includes("Report from " + bot.name + "."), address);
+        assert.equal(agent.conversation.at(-1).content, "Combined.");
+        decisions.push("answered");
+      } else {
+        assert.equal(events.some(event => event.type === "step-start"), false, address);
+        assert.ok(events.some(event => event.entry?.text.includes("No invitations were sent.")), address);
+        decisions.push("warned");
+      }
+      await agent.submit("/new");
+    }
+    assert.equal(new Set(decisions).size, 1, decisions.join(", "));
+    t.diagnostic(mode + " at 48,000 characters: " + decisions[0] + " on all three routes");
+  });
+
   test("@All measures the lead's actual " + mode + " request and makes room for everyone before sending", async t => {
     process.env.TOOL_MODE = mode;
     const bots = Array.from({ length: MAX_BOTS }, (_, i) => make("Bot" + i));
@@ -1727,11 +1761,33 @@ test("a guest's oversized private brief stops the whole board before anyone rece
   process.env.TOOL_MODE = "bridge";
   const first = make("Inbox"), last = make("Research");
   writeNotebook(last.id, '"'.repeat(8_000));
-  const text = "@All review this.".padEnd(14_000, "x");
+  const ids = [first.id, last.id];
+  await createPreferences().set({ botGroups: [{ id: "group-12345678", name: "All", botIds: ids }] });
   const { agent, requests, events } = await setup(t, () => answer("Unexpected."));
-  await agent.submit(text, { board: invitedBots(text, null, [first.id, last.id]) });
-  assert.equal(requests.length, 0);
-  assert.ok(events.some(event => event.entry?.text.includes("No invitations were sent.")));
+  for (const address of ["@Inbox @Research", "@All", "@All~everyone"]) {
+    const text = (address + " review this.").padEnd(14_000, "x");
+    events.length = 0;
+    await agent.submit(text, { board: invitedBots(text, null, ids) });
+    assert.equal(requests.length, 0, address);
+    assert.equal(events.some(event => event.type === "step-start"), false, address);
+    assert.ok(events.some(event => event.entry?.text.includes("No invitations were sent.")), address);
+    await agent.submit("/new");
+  }
+});
+
+test("the same two people still follow up as peers only on named and saved-group assignments", async t => {
+  const ids = ["Writer", "Calendar"].map(make).map(bot => bot.id);
+  await createPreferences().set({ botGroups: [{ id: "group-12345678", name: "All", botIds: ids }] });
+  const { agent, requests } = await setup(t, ({ bot }, index) => answer(!bot ? "Ready."
+    : bot === "Calendar" ? "Friday." : index === 1 ? "@Calendar, what day is free?" : "Let's meet Friday."));
+  for (const address of ["@Writer @Calendar", "@All", "@All~everyone"]) {
+    const text = address + " draft an invitation.";
+    requests.length = 0;
+    await agent.submit(text, { board: invitedBots(text, null, ids) });
+    const expected = address === "@All~everyone" ? ["Writer", "Calendar", null] : ["Writer", "Calendar", "Writer", null];
+    assert.deepEqual(requests.map(request => request.bot), expected, address);
+    await agent.submit("/new");
+  }
 });
 
 test("an oversized guest invited later leaves the earlier posts available to the lead", async t => {

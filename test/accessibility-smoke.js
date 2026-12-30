@@ -870,6 +870,68 @@ async function checkWelcomeCounts() {
   await until("!document.querySelector('.managed-notice') && !document.querySelector('#welcome')?.textContent.includes('Eligible task')", 'the original brief returns');
 }
 
+// The limit offers replacements. There is no implicit fifth guest or
+// broadcast, even when the user presses a completion key a second time.
+async function checkBroadcastKeys() {
+  const draft = '@Bot0 @Bot1 @Bot2 @Bot3 @';
+  const field = "document.getElementById('input')";
+  await js(`(async () => {
+    const saved = orion.bots.view, view = await saved();
+    const bots = Array.from({ length: 8 }, (_, i) => ({ ...view.bots[0], id: String(i).padStart(8, '0'), name: 'Bot' + i, specialty: 'Review' }));
+    orion.bots.view = async () => ({ ...view, bots });
+    const controller = new AbortController();
+    a11yDemo.submits = 0;
+    document.getElementById('composer').addEventListener('submit', () => a11yDemo.submits++, { signal: controller.signal });
+    a11yDemo.restoreBots = () => { controller.abort(); orion.bots.view = saved; a11yDemo.deliver({ type: 'schedule-changed' }); };
+    a11yDemo.deliver({ type: 'schedule-changed' });
+  })()`);
+  try {
+    await until('!!document.querySelector(\'[data-bot-id="00000007"]\')', 'all eight specialists load');
+    await window.webContents.insertText(draft);
+    await until("document.querySelectorAll('.invited-bots li').length === 4 && document.getElementById('invite-scope')?.textContent.includes('replace')",
+      'four names offer a replacement');
+    for (const [key, code] of [['Enter', 13], ['Tab', 9]]) {
+      await press(key, code);
+      assert.equal(await js(field + '.value'), draft, key + ' leaves the draft alone');
+      assert.equal(await js("document.querySelectorAll('.invited-bots li').length"), 4);
+      assert.ok(await js(`!document.getElementById('suggestions') && !${field}.hasAttribute('aria-activedescendant')`));
+      assert.equal(await js("a11yDemo.submits"), 0);
+    }
+    await until("document.activeElement.id === 'invite-bot'", 'Tab reaches the recipient menu');
+    await press(' ', 32);
+    await until("document.activeElement.matches('.replace-invitee') && document.querySelectorAll('.replace-invitee').length === 4", 'the menu starts on a replacement');
+    const command = "document.getElementById('invite-everyone')";
+    assert.match(await js(command + '.textContent'), /Invite everyone \(8\).*Bot0, Bot1, Bot2, Bot3, Bot4, Bot5, Bot6, Bot7/);
+    await check('recipient limit at 200%', { keys: false });
+    await press(' ', 32);
+    await until("document.querySelectorAll('.invited-bots li').length === 3 && !!document.querySelector('#suggestions.bot-options')", 'replace one name');
+    assert.ok(await js("!document.getElementById('suggestions').textContent.includes('@All')"));
+    await press('Escape', 27);
+    await until(`${field}.value === '${draft}' && document.querySelectorAll('.invited-bots li').length === 4`, 'Escape restores the original four names and text');
+    await click('#invite-bot');
+    await click('.replace-invitee');
+    await until("document.activeElement.id === 'input' && !!document.querySelector('#suggestions.bot-options')", 'the replacement picker reopens');
+    await press('ArrowDown', 40);
+    await press('Tab');
+    await until(`${field}.value.trim() === '@Bot4 @Bot1 @Bot2 @Bot3' && document.querySelectorAll('.invited-bots li').length === 4`, 'the replacement occupies just one slot');
+    await compose('@al');
+    await press('Enter', 13);
+    assert.equal(await js(field + '.value'), '@al', 'a prefix alone cannot select everyone');
+    await compose(draft);
+    await press('Tab');
+    await press(' ', 32);
+    for (let i = 0; i < 4; i++) await press('ArrowDown', 40);
+    await until("document.activeElement.id === 'invite-everyone'", 'reach the separate broadcast command by keyboard');
+    await press(' ', 32);
+    await until("document.querySelectorAll('.group-recipients li').length === 8 && document.getElementById('invite-scope').textContent.includes('8 bots')",
+      'the deliberate command previews all eight, once each');
+    assert.equal(await js(field + '.value.trim()'), '@Bot0 @Bot1 @Bot2 @Bot3 @All');
+    assert.equal(await js("a11yDemo.submits"), 0);
+    await compose('');
+  } finally { await js("a11yDemo.restoreBots()"); }
+  await until('!document.querySelector(\'[data-bot-id="00000007"]\') && !document.querySelector(".invited-bots")', 'the original roster returns');
+}
+
 // A centered composer has much less space below it at large text sizes.
 // Its menus must fit in the chat, even when the toolbar wraps.
 async function checkNewChat() {
@@ -1033,9 +1095,9 @@ async function checkNewChat() {
     await js("document.getElementById('input').select()");
     await press('Backspace', 8);
     await until("!document.querySelector('.invited-bots') && !document.getElementById('input').value", 'clearing a draft removes its invitation');
-    await window.webContents.insertText('@al');
-    await until("document.querySelector('#suggestions strong')?.textContent === 'All'", 'All appears without a saved group');
-    await press('Tab');
+    await checkBroadcastKeys();
+    await click('#invite-bot');
+    await click('#invite-everyone');
     const count = await js("orion.bots.view().then(view => view.bots.length)");
     await until(`document.querySelectorAll('.group-recipients li').length === ${count}`, 'All previews every specialist');
     await press('Tab', 9, 8);

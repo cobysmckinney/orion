@@ -15,7 +15,7 @@ A skill is a set of instructions a bot can follow for a recurring task. Every bo
 | `manage_memory` | “Remember that I want dates written as day, month and year for this project.” |
 | `connect_apps` | “Can this bot read Google Calendar in a scheduled task? Show me what’s missing.” |
 
-To ask another bot, select **Use skill** under **Ask another bot** or type `@` in a regular desktop message. Pick up to four other bots or choose **All** to invite everyone. Include the question in that message. The invited bots see the question and the board for this exchange. The lead bot can ask each guest for one follow-up if it still has a reply available. Slash commands cannot send invitations. See [Invite bots to a message](bots-and-schedules.md#invite-bots-to-a-message).
+To ask another bot, select **Use skill** under **Ask another bot** or type `@` in a regular desktop message. Pick up to four other bots or open the **@** menu and choose **Invite everyone**. Include the question in that message. The invited bots see the question and the board for this exchange. The lead bot can ask each guest for one follow-up if it still has a reply available. Slash commands cannot send invitations. See [Invite bots to a message](bots-and-schedules.md#invite-bots-to-a-message).
 
 Right-click a bot in the sidebar to open **Skills** or **Memory**. Its chat and scheduled tasks share its personal skills, memories and suggestions. Ask the bot a question such as “What did we decide about the May digest?” to recall its past conversations and scheduled work.
 

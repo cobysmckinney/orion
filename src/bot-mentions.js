@@ -5,7 +5,7 @@ import { templateSpecialty, savedSpecialty } from "./bot-profile.js";
 
 export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true, specialty: "General help and coordination" });
 export const MAX_INVITES = 4;
-const ALL_GROUP_ID = "group-all";
+export const ALL_GROUP_ID = "group-all";
 export const invitationLimit = inviteAll => inviteAll ? MAX_BOTS : MAX_INVITES;
 
 // Strip the same conversational opening when recognizing an edit in
@@ -90,8 +90,8 @@ export function invitationPeers(profiles = [], groups = [], leadId) {
     }
     peers.push(peer);
   }
-  // All exists only in the composer. Keep existing handles and their
-  // priority in autocomplete, including when the lead is named All.
+  // The broadcast has a separate command. Keep existing typed handles,
+  // including when the lead or a saved group is named All.
   if (profiles?.length) {
     const taken = reserved.has("all") || groups.some(group => keyOf(group.handle) === "all");
     const handle = taken ? "All~everyone" : "All";
@@ -162,19 +162,23 @@ export function invitationProblem({ invited, recipients, inviteAll }) {
   }
   const incomplete = invited.find(target => target.members && target.unavailable);
   if (incomplete) return `Some bots in @${incomplete.handle} are unavailable. Wait for them to return or edit the group.`;
+  const missing = recipients.find(bot => bot.folderUnavailable);
+  if (missing) return `The folder for @${missing.handle} is unavailable. Restore it or change the recipients.`;
   const empty = invited.find(target => target.members?.length === 0);
   if (empty?.id === ALL_GROUP_ID) return "There are no other bots to invite. Remove the mention to send this message.";
   if (empty) return `@${empty.handle} has no other bots to invite. Edit the group or remove the mention.`;
   if (recipients.length > invitationLimit(inviteAll)) return inviteAll ? "Too many bots to invite everyone."
-    : `Choose up to ${MAX_INVITES} other bots or pick All to invite everyone.`;
+    : `Choose up to ${MAX_INVITES} other bots. Remove a name or choose Invite everyone in the @ menu.`;
   return "";
 }
 
-// Even if every bot was named separately, allow All to resolve an
-// over-limit draft without having to remove those mentions first.
 export function canInviteMore({ recipients, inviteAll }, available) {
-  return !inviteAll && (recipients.length < available || recipients.length > MAX_INVITES);
+  return !inviteAll && recipients.length < Math.min(MAX_INVITES, available);
 }
+
+// A broadcast is never a completion, even for a full handle or an
+// unavailable saved group called All. It stays in the parser above.
+const suggestible = bot => bot.id !== ALL_GROUP_ID && !bot.unavailable && bot.members?.length !== 0;
 
 export function matchingBots(peers, mentions) {
   const { active, invited, recipients } = mentions;
@@ -184,28 +188,26 @@ export function matchingBots(peers, mentions) {
   if (exact) {
     // Keep @Admin first while also offering @Admin-Team. Choosing the
     // longer handle replaces the token under the cursor.
-    const longer = peers.filter(bot => bot.id !== exact.id && (bot.members?.length || (!bot.members && exact.id === ALL_GROUP_ID)) &&
+    if (exact.unavailable) return [];
+    const longer = peers.filter(bot => suggestible(bot) && bot.id !== exact.id && (bot.members || exact.id === ALL_GROUP_ID) &&
       keyOf(bot.handle).startsWith(query));
-    return exact.members?.length === 0 ? longer : [exact, ...longer];
+    return suggestible(exact) ? [exact, ...longer] : longer;
   }
+  if (recipients.length >= MAX_INVITES || mentions.inviteAll) return [];
   const chosen = new Set(recipients.map(bot => bot.id));
-  const eligible = bot => bot.id === ALL_GROUP_ID ? canInviteMore(mentions, bot.members.length)
-    : recipients.length < MAX_INVITES && (bot.members ?? [bot]).some(member => !chosen.has(member.id));
   // A specialty can suggest a bot, but only its exact handle invites it.
   // Keep handle and name matches ahead of specialty matches.
   const matches = [[], [], []];
   for (const bot of peers) {
-    if (!eligible(bot)) continue;
+    if (!suggestible(bot)) continue;
+    const added = (bot.members ?? [bot]).filter(member => !chosen.has(member.id)).length;
+    if (!added || recipients.length + added > MAX_INVITES) continue;
     const handle = keyOf(bot.handle);
     if (handle.startsWith(query)) matches[0].push(bot);
     else if (handle.includes(query) || keyOf(bot.name).includes(query)) matches[1].push(bot);
     else if (query.length >= 2 && keyOf(bot.rosterSpecialty ?? bot.specialty ?? "").includes(query)) matches[2].push(bot);
   }
-  // Empty queries put every match in the first bucket. Make All
-  // visible without making a broadcast the default on Tab.
-  const ranked = matches.flat();
-  if (!query && ranked.length > 2 && ranked.at(-1).id === ALL_GROUP_ID) ranked.splice(1, 0, ranked.pop());
-  return ranked;
+  return matches.flat();
 }
 
 // Complete the whole token at the cursor. Keep the rest of the draft in
@@ -244,4 +246,23 @@ export function removeMention(text, { tokens }, from = 0, to = from) {
   }
   parts.push(text.slice(offset));
   return { text: parts.join(""), start: left, end: right };
+}
+
+// The recipient menu can reopen a single slot, switch to a saved group,
+// or add an explicit broadcast without erasing individual assignments.
+// Work on the parsed spans only, including a pending @ at the caret.
+export function menuInvitation(text, peers, caret, replacing, group) {
+  const { active, invited } = botMentions(text, peers, caret);
+  const cut = replacing.flatMap(bot => bot.tokens);
+  if (active && !invited.some(bot => bot.tokens.includes(active)) &&
+      (!active.word || (group && keyOf(group.handle).startsWith(keyOf(active.word))))) cut.push(active);
+  const at = replacing[0]?.tokens[0].start ?? active?.end ?? caret;
+  const draft = removeMention(text, { tokens: cut.sort((a, b) => a.start - b.start) }, at);
+  const marker = insertMention(draft.text, { start: draft.start, end: draft.start });
+  if (!group) return marker;
+  const next = insertMention(marker.text, { start: marker.caret - 1, end: marker.caret }, group.handle);
+  // A following word could form a longer saved name, e.g. @All Hands.
+  // Put the chosen handle on its own line if it would be reinterpreted.
+  const chosen = botMentions(next.text, peers).invited.find(bot => bot.id === group.id);
+  return chosen && !chosen.ambiguous ? next : { text: "@" + group.handle + "\n" + draft.text, caret: group.handle.length + 2 };
 }

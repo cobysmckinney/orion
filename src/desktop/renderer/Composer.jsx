@@ -3,7 +3,7 @@ import { Icon, CloseButton, IconButton } from './Icons.jsx';
 import { BRAND } from './brand.js';
 import { BotAvatar, BotBadge, BotOwner } from './BotAvatar.jsx';
 import { followUpChoices, followUpTarget, mentionedFollowUp } from './bot-follow-up.js';
-import { MAIN_BOT_IDENTITY, botMentions, canInviteMore, insertMention, matchingBots, removeMention, invitationPeers, invitationProblem } from '../../bot-mentions.js';
+import { ALL_GROUP_ID, MAIN_BOT_IDENTITY, MAX_INVITES, botMentions, canInviteMore, insertMention, matchingBots, menuInvitation, removeMention, invitationPeers, invitationProblem } from '../../bot-mentions.js';
 import { DictationButton } from './Dictation.jsx';
 import { Button, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
 import { mayTakeFocus } from './focus-policy.js';
@@ -86,7 +86,7 @@ function FailedSends({ items, occupied, busy, waiting, turn, conversation, onSen
 
 // Each chip removes its own handle. A group and a direct mention can
 // overlap, so also show the actual recipients, once each.
-function Invitations({ invited, recipients, lead, problem, attachments, returning, onRemove }) {
+function Invitations({ invited, recipients, lead, problem, attachments, returning, onRemove, limitHelp }) {
   if (!invited.length) return null;
   const grouped = invited.some(target => target.members);
   const audience = grouped ? (recipients.length === 1 ? '1 bot sees' : `${recipients.length} bots see`) : 'Invited bots see';
@@ -108,16 +108,29 @@ function Invitations({ invited, recipients, lead, problem, attachments, returnin
       {!problem && <span className="sr-only">Sharing with {recipients.map(bot => bot.qualifiedName ?? bot.name).join(', ')}. </span>}
       {problem || audience + ' this message and board posts.' + (returning ? ' Using previous work from ' + returning + '.' : '') +
         (attachments ? ' They won’t receive attachments.' : '')}
+      {!problem && limitHelp}
     </p>
   </div>;
 }
 
-function RecipientMenu({ choices, target, recipient, onChoose, onInvite, compact, mentioned }) {
+function GroupCommand({ group, onClick, disabled }) {
+  const everyone = group.id === ALL_GROUP_ID;
+  const names = group.members.map(bot => bot.qualifiedName ?? bot.name).join(', ');
+  return <MenuItem id={everyone ? 'invite-everyone' : undefined} disabled={disabled} onClick={onClick}>
+    <Icon name="agents" size={19} />
+    <span>{everyone ? 'Invite everyone' : 'Use @' + group.handle + ' instead'} ({group.members.length})
+      <small>{names}</small>
+    </span>
+  </MenuItem>;
+}
+
+function RecipientMenu({ choices, target, recipient, onChoose, onInvite, compact, mentioned, groups }) {
   const { open, setOpen, root, trigger, act } = useMenu();
   const { selected, stale, handoff } = target;
+  const { replacements, onReplace, savedGroups, everyone, onGroup, blockAll } = groups;
   const label = compact ? 'Choose recipients' : selected ? 'With ' + selected.label : stale ? 'Choose again'
     : handoff === 'solo' ? recipient + ' only' : 'Choose a contributor';
-  const inviteFirst = compact && !!onInvite;
+  const inviteFirst = compact && (!!onInvite || replacements.length > 0);
   return <div className="tool-menu-root follow-up-menu" ref={root}>
     <button ref={trigger} type="button" id={compact ? 'invite-bot' : 'continue-with'} className={compact ? 'icon-button' : 'inline-row follow-up-choice'}
       title={compact ? 'Choose recipients or type @ to invite' : label} aria-label={label}
@@ -129,9 +142,17 @@ function RecipientMenu({ choices, target, recipient, onChoose, onInvite, compact
       </>}
     </button>
     {open && <div className="tool-menu" role="menu" aria-label="Choose recipients" onKeyDown={onMenuKeys}>
-      <MenuItem id="invite-someone" autoFocus={inviteFirst} disabled={!onInvite} onClick={act(onInvite)}>
+      {!replacements.length && <MenuItem id="invite-someone" autoFocus={inviteFirst} disabled={!onInvite} onClick={act(onInvite)}>
         <Icon name="agents" size={19} /><span>Invite someone<small>Type @ to name a bot or group</small></span>
-      </MenuItem>
+      </MenuItem>}
+      {replacements.map((bot, index) => <MenuItem key={bot.id} className="header-menu-item replace-invitee"
+        autoFocus={index === 0} onClick={act(() => onReplace(bot))}>
+        {bot.members ? <Icon name="agents" size={19} /> : <BotAvatar id={bot.id} size={19} />}
+        <span>Replace @{bot.handle}…</span>
+      </MenuItem>)}
+      {savedGroups.map(group => <GroupCommand key={group.id} group={group} onClick={act(() => onGroup(group))} />)}
+      {everyone && <GroupCommand group={everyone} disabled={blockAll} onClick={act(() => onGroup(everyone))} />}
+      <div className="header-menu-sep" role="separator" />
       {choices.map((option, index) => <MenuItem key={option.key} autoFocus={!inviteFirst && index === 0} role="menuitemradio"
         aria-checked={selected === option} onClick={act(() => onChoose(option.key))}>
         {option.bots.length === 1 ? <BotAvatar id={option.bots[0].id} size={21} /> : <Icon name="agents" size={20} />}
@@ -482,6 +503,12 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   // Queue accepts messages and files only, even after the current task finishes.
   const suggestions = useMemo(() => dictating || queueing ? [] : active ? matchingBots(peers, mentions) : commandSuggestions(text, commands, busy),
     [busy, queueing, commands, text, dictating, active, peers, mentions]);
+  const exact = active && invited.find(bot => bot.tokens.includes(active));
+  const incomplete = active && !exact && !suggestions.length;
+  const atLimit = !mentions.inviteAll && recipients.length >= MAX_INVITES;
+  const savedGroups = atLimit ? peers.filter(bot => bot.id !== ALL_GROUP_ID && bot.members?.length &&
+    !bot.unavailable && !bot.members.some(member => member.folderUnavailable)) : [];
+  const everyone = !mentions.inviteAll && peers.find(bot => bot.id === ALL_GROUP_ID && bot.members.length);
   // Set the caret only after React has written the replacement. Never
   // steal focus when a later render restores a different draft.
   useLayoutEffect(() => {
@@ -489,20 +516,21 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     input.current?.setSelectionRange(...pendingCaret.current);
     pendingCaret.current = null;
   }, [text, cursor]);
-  const insertBot = (bot, source = text, at = input.current.selectionStart) => {
+  const applyInvitation = (replacement, complete, source = text, at = input.current.selectionStart) => {
     const field = input.current;
-    const replacement = insertMention(source, (bot && active) || { start: at, end: at }, bot?.handle);
     if (replacement.text.length > field.maxLength) { onError(new Error('Shorten your message to add this invitation.')); return; }
-    if (bot) editDraft(replacement.text, marker.current?.before, marker.current?.selection);
+    if (complete) editDraft(replacement.text, marker.current?.before, marker.current?.selection);
     else setText(replacement.text);
     field.focus();
-    marker.current = bot ? null : { before: source, text: replacement.text, scrollTop: field.scrollTop,
+    marker.current = complete ? null : { before: source, text: replacement.text, scrollTop: field.scrollTop,
       selection: source === text ? [at, field.selectionEnd, field.selectionDirection] : [at, at] };
     pendingCaret.current = [replacement.caret, replacement.caret];
-    setCursor(bot ? -1 : replacement.caret);
+    setCursor(complete ? -1 : replacement.caret);
     setSelected(0);
     recalled.current = null;
   };
+  const insertBot = (bot, source = text, at = input.current.selectionStart) =>
+    applyInvitation(insertMention(source, (bot && active) || { start: at, end: at }, bot?.handle), !!bot, source, at);
   const removeBot = bot => {
     const field = input.current;
     const edit = removeMention(text, bot, field.selectionStart, field.selectionEnd);
@@ -516,6 +544,15 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const recipientMenu = {
     choices, target, recipient, mentioned: !!invited.length,
     onInvite: canAddInvite ? () => insertBot() : null,
+    groups: {
+      replacements: atLimit && recipients.length === MAX_INVITES ? invited : [],
+      onReplace: bot => applyInvitation(menuInvitation(text, peers, input.current.selectionStart, [bot]), false),
+      savedGroups, everyone,
+      blockAll: invited.some(bot => bot.unavailable || bot.ambiguous || bot.members?.length === 0) ||
+        (everyone && everyone.members.some(member => member.folderUnavailable)),
+      onGroup: group => applyInvitation(menuInvitation(text, peers, input.current.selectionStart,
+        group.id === ALL_GROUP_ID ? [] : invited, group), true),
+    },
     onChoose(value) {
       // Switching to a different audience is one reversible edit.
       if (invited.length) removeBot({ tokens: invited.flatMap(bot => bot.tokens).sort((a, b) => a.start - b.start) });
@@ -663,15 +700,24 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const keyDown = event => {
     if (event.nativeEvent.isComposing || dictating) return;
     if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && recall(event)) return;
+    // An unfinished handle must never submit the draft. Tab can move on
+    // to the recipient menu, where broadcasts require a separate action.
+    if (incomplete && !event.shiftKey && event.key === 'Tab' && profiles.length > 1) {
+      event.preventDefault();
+      document.getElementById('invite-bot')?.focus();
+      return;
+    }
     if (suggestions.length && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && ['ArrowDown', 'ArrowUp', 'Tab'].includes(event.key)) {
       event.preventDefault();
       if (event.key === 'Tab') choose(highlighted);
       else setSelected((highlighted + (event.key === 'ArrowDown' ? 1 : -1) + suggestions.length) % suggestions.length);
     } else if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
+      if (incomplete) return;
+      if (exact?.id === ALL_GROUP_ID && !suggestions.length) { insertBot(exact); return; }
       if (suggestions.length && !sendsAsTyped(text, suggestions[highlighted])) choose(highlighted);
       else event.currentTarget.form?.requestSubmit();
-    } else if (event.key === 'Escape' && suggestions.length) {
+    } else if (event.key === 'Escape' && (suggestions.length || active)) {
       event.preventDefault(); event.stopPropagation();
       if (active) dismissBots();
       else resetDraft();
@@ -728,7 +774,8 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       onSend={(item, action) => onResolve(item.id, action, () => deliver(item))}
       onRestore={restore}
       onDiscard={item => onResolve(item.id, 'discard', () => Promise.all(item.attachments.map(file => api.chats.removeAttachment(chatId, file.id))))} />
-    <Invitations invited={invited} recipients={recipients} lead={recipient} problem={problem} attachments={attachments.length} returning={target.returning} onRemove={removeBot} />
+    <Invitations invited={invited} recipients={recipients} lead={recipient} problem={problem} attachments={attachments.length} returning={target.returning} onRemove={removeBot}
+      limitHelp={atLimit && (savedGroups.length ? ' Use @ to replace a name or switch to a saved group.' : ' Use @ to replace a name.')} />
     {showTarget && <FollowUpBar menu={recipientMenu} attached={!!attachments.length} />}
     <AttachmentChips attachments={attachments} note={queue ? 'These files go only with this queued task.' : busy || aside ? STAGED_ATTACHMENTS_NOTE : ''} onRemove={removeAttachment} />
     {recoveringFiles && <p className="attachment-note caption" role="status">Gizmo is finishing an earlier attachment request.</p>}
@@ -754,7 +801,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
         aria-label={inputLabel} aria-controls={suggestions.length ? 'suggestions' : undefined} aria-autocomplete="list"
         aria-activedescendant={suggestions.length ? `suggestion-${highlighted}` : undefined} aria-placeholder={placeholder} />
       <AttachMenu folder={folder} locked={waiting || busy || hasQueue} preview={workspaceMismatch} busy={busy} filesLocked={filesLocked} onAttach={() => addAttachments(() => api.chats.attachDialog(chatId))} />
-      {!showTarget && canInvite && profiles?.length > 1 && (active ?
+      {!showTarget && canInvite && profiles?.length > 1 && (active && suggestions.length ?
         <IconButton id="invite-bot" label="Close invitation suggestions" aria-haspopup="listbox" aria-expanded={!!suggestions.length}
           onMouseDown={event => event.preventDefault()} onClick={dismissBots}>@</IconButton> :
         <RecipientMenu {...recipientMenu} compact />)}

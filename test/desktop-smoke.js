@@ -1113,9 +1113,36 @@ try {
   // Add a fifth guest while the draft is open. The preview and the
   // actual board must both follow the roster past the saved-group limit.
   async function checkAllInvitation(input) {
-    await fill('#input', 'Check in with @al');
-    await until("document.querySelector('#suggestions strong')?.textContent === 'All'");
-    await key({ key: 'Tab' }, input);
+    const { botRosterHandles } = await import('../src/bot-mentions.js');
+    const lead = await js("document.querySelector('#bots-list .selected').dataset.botId");
+    const peers = botRosterHandles(await js("window.orion.bots.view().then(view => view.bots)")).filter(bot => bot.id !== lead);
+    const handles = peers.map(bot => '@' + bot.handle).join(' ');
+    const draft = handles + ' check the dates. @';
+    await fill('#input', draft);
+    await until("document.querySelectorAll('.invited-bots li').length === 4 && !document.getElementById('suggestions')");
+    await key({ key: 'Enter' }, input);
+    assert.equal(await js(input + '.value'), draft);
+    await clickBot('#invite-bot');
+    const group = "[...document.querySelectorAll('.follow-up-menu [role=menuitem]')].find(item => item.textContent.includes('Use @Admin-Team instead'))";
+    await until(`!!${group} && document.querySelectorAll('.replace-invitee').length === 4`);
+    await shot('recipient-limit');
+    await js(group + '.click()');
+    await until(`${input}.value.trim() === '@Admin-Team check the dates.' && document.querySelectorAll('.group-recipients li').length === 2`);
+    await fill('#input', 'Check in with');
+    await clickBot('#invite-bot');
+    const option = "document.getElementById('invite-everyone')";
+    await until(option + "?.textContent.includes('Invite everyone (4)')");
+    const label = await js(option + '.textContent');
+    for (const bot of peers) assert.ok(label.includes(bot.name));
+    assert.ok(await js(`${option}.getBoundingClientRect().bottom <= ${option}.closest('[role=menu]').getBoundingClientRect().bottom`),
+      'the four-person broadcast preview is visible without scrolling');
+    await shot('invite-everyone');
+    await key({ key: 'End' }, 'document.activeElement');
+    await until(`document.activeElement.textContent.includes('Current bot only') &&
+      document.activeElement.getBoundingClientRect().bottom <= document.activeElement.closest('[role=menu]').getBoundingClientRect().bottom`);
+    await key({ key: 'Home' }, 'document.activeElement');
+    await until("document.activeElement.id === 'invite-someone'");
+    await clickBot('#invite-everyone');
     await until(`${input}.value === 'Check in with @All ' && document.querySelectorAll('.group-recipients li').length === 4`);
     const id = await js("window.orion.bots.create({ name: 'Calendar', mission: 'Check dates.', schedule: null }).then(view => view.created)");
     window.webContents.send('orion:event', { type: 'schedule-changed' });

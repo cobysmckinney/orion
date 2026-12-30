@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { botGroups, editGroup, groupRoster, MAX_GROUPS, moveToGroup } from "../src/bot-groups.js";
-import { botMentions, botRosterHandles, insertMention, invitationPeers, invitationProblem, matchingBots, removeMention } from "../src/bot-mentions.js";
+import { ALL_GROUP_ID, botMentions, botRosterHandles, canInviteMore, insertMention, invitationPeers, invitationProblem, matchingBots, menuInvitation, removeMention } from "../src/bot-mentions.js";
 import { botForShortcut, findBots, groupedRoster } from "../src/desktop/renderer/bots-view.js";
 
 const roster = botRosterHandles(["Inbox", "Research", "Sales", "Calendar", "Projects"]
@@ -124,20 +124,21 @@ test("autocomplete, recipient preview and chip removal treat a group as one ment
   assert.equal(removed.text, "Ask @Research and @Operations with again");
   assert.deepEqual(ids(botMentions(removed.text, peers).recipients), [research.id, sales.id]);
   const next = "@Admin-Team @";
-  assert.deepEqual(ids(matchingBots(peers, botMentions(next, peers, next.length))), [sales.id, "group-all", calendar.id, projects.id, ops.id]);
+  assert.deepEqual(ids(matchingBots(peers, botMentions(next, peers, next.length))), [sales.id, calendar.id, projects.id, ops.id]);
 });
 
 test("All is a single removable invitation to every other bot, independent of sidebar assignments", () => {
   const peers = invitationPeers(roster);
   const choices = text => matchingBots(peers, botMentions(text, peers, text.length));
-  const [first, all] = choices("@");
+  const [first] = choices("@");
+  const all = peers.find(bot => bot.id === "group-all");
   assert.equal(first.id, inbox.id, "Tab still defaults to one bot");
   assert.equal(all.name, "All");
   assert.equal(all.handle, "All");
   assert.deepEqual(ids(all.members), ids(roster.slice(1)));
-  assert.equal(choices("@al")[0], all);
-  assert.deepEqual(choices("@Inbox @Research @Sales @Calendar @"), [all]);
-  assert.deepEqual(choices("@Inbox @Research @Sales @Calendar @Projects @"), [all]);
+  for (const draft of ["@", "@a", "@al", "@All", "@ＡＬＬ"]) assert.ok(!choices(draft).includes(all), draft);
+  assert.deepEqual(choices("@Inbox @Research @Sales @Calendar @"), []);
+  assert.deepEqual(choices("@Inbox @Research @Sales @Calendar @Projects @"), []);
   assert.deepEqual(choices("@All @"), []);
   const text = "Ask @Research @ALL and @Admin-Team @all please.";
   const grouped = invitationPeers(roster, resolved([admin, ops]), inbox.id);
@@ -165,8 +166,11 @@ test("All cannot widen an existing bot or group mention, including a lead or a d
     const original = botMentions("@All", peers);
     assert.deepEqual(ids(original.recipients), expected);
     assert.equal(original.inviteAll, false);
-    const all = matchingBots(peers, botMentions("@All", peers, 4)).find(bot => bot.handle === "All~everyone");
+    const all = peers.find(bot => bot.handle === "All~everyone");
     assert.equal(all.name, "All");
+    for (const draft of ["@", "@al", "@All", "@All~ev", "@All~everyone"]) {
+      assert.ok(!matchingBots(peers, botMentions(draft, peers, draft.length)).includes(all), draft);
+    }
     assert.deepEqual(ids(botMentions("@All~everyone", peers).recipients), ids(people).filter(id => id !== lead));
   }
   const saved = invitationPeers(roster, resolved([{ ...admin, name: "All" }]));
@@ -181,7 +185,7 @@ test("typing a bot's name starting with All cannot silently invite everyone", ()
   for (const lead of [main.id, sales.id]) {
     const peers = invitationPeers(people, [], lead);
     const options = matchingBots(peers, botMentions("@All", peers, 4));
-    assert.deepEqual(options.map(option => option.handle), lead === sales.id ? ["All"] : ["All", "All-Stars"]);
+    assert.deepEqual(options.map(option => option.handle), lead === sales.id ? [] : ["All-Stars"]);
     assert.match(invitationProblem(botMentions("Check with @all stars.", peers)), /comma/);
     assert.deepEqual(ids(botMentions("@All-Stars please", peers).recipients), lead === sales.id ? [] : [sales.id]);
     for (const message of ["@All", "@All, stars please.", "@All start here"]) {
@@ -189,6 +193,66 @@ test("typing a bot's name starting with All cannot silently invite everyone", ()
       assert.equal(invitationProblem(parsed), "");
       assert.deepEqual(ids(parsed.recipients), ids(people).filter(id => id !== lead));
     }
+  }
+});
+
+test("a missing All group and a bare @ after four names never offer a broadcast to eight people", () => {
+  const people = botRosterHandles(Array.from({ length: 8 }, (_, index) => ({
+    id: String(index).padStart(8, "0"), name: "Bot" + index,
+  })));
+  for (const botIds of [["deadbeef"], ["deadbeef", people[1].id]]) {
+    const groups = groupRoster([{ ...admin, name: "All", botIds }], people);
+    const peers = invitationPeers(people, groups);
+    for (const draft of ["@All", "@Bot0 @Bot1 @Bot2 @Bot3 @", "@Bot0 @Bot1 @Bot2 @Bot3 @al"]) {
+      const mentions = botMentions(draft, peers, draft.length);
+      assert.deepEqual(matchingBots(peers, mentions), [], draft);
+      assert.equal(mentions.inviteAll, false);
+      if (draft === "@All") assert.match(invitationProblem(mentions), /unavailable/);
+      else assert.equal(mentions.recipients.length, 4);
+    }
+    const broadcast = botMentions("@All~everyone", peers);
+    assert.deepEqual(ids(broadcast.recipients), ids(people.slice(1)));
+    assert.equal(broadcast.inviteAll, true);
+    assert.match(invitationProblem(botMentions("@All @All~everyone", peers)), /unavailable/);
+  }
+});
+
+test("the limit menu replaces one repeated name or the full set with a saved group without editing examples", () => {
+  const peers = invitationPeers(roster, resolved([admin]));
+  const draft = "@Inbox ask @Research and @Sales. @Inbox call @Calendar. Keep `@Inbox`. @";
+  const mentions = botMentions(draft, peers, draft.length);
+  assert.equal(canInviteMore(mentions, roster.length - 1), false);
+  const marker = menuInvitation(draft, peers, draft.length, [mentions.invited[0]]);
+  const remaining = botMentions(marker.text, peers, marker.caret);
+  assert.deepEqual(ids(remaining.recipients), [research.id, sales.id, calendar.id]);
+  assert.equal(remaining.active.word, "");
+  const replaced = insertMention(marker.text, remaining.active, projects.handle);
+  assert.deepEqual(ids(botMentions(replaced.text, peers).recipients), [projects.id, research.id, sales.id, calendar.id]);
+  assert.equal(replaced.text, "@Projects ask @Research and @Sales. call @Calendar. Keep `@Inbox`. ");
+  const group = peers.find(bot => bot.id === admin.id);
+  const switched = menuInvitation(draft, peers, draft.length, mentions.invited, group);
+  assert.deepEqual(ids(botMentions(switched.text, peers).recipients), admin.botIds);
+  assert.ok(switched.text.includes("Keep `@Inbox`."));
+  assert.equal(botMentions(switched.text, peers).inviteAll, false);
+});
+
+test("the explicit broadcast command keeps named assignments and wins over a following group name", () => {
+  for (const name of ["All", "All Hands"]) {
+    const peers = invitationPeers(roster, resolved([{ ...admin, name }]));
+    const all = peers.find(bot => bot.id === ALL_GROUP_ID);
+    const pending = "@Inbox draft. @Sales check. @";
+    for (const [draft, at] of [[pending, pending.length], ["Hands up.", 0], ["> @Inbox is an example", 5]]) {
+      const next = menuInvitation(draft, peers, at, [], all);
+      const parsed = botMentions(next.text, peers);
+      assert.equal(parsed.inviteAll, true, next.text);
+      assert.equal(invitationProblem(parsed), "");
+      assert.equal(parsed.recipients.length, roster.length - 1);
+      assert.ok(next.text.includes(draft.replace(/@$/, "")));
+      assert.ok(!parsed.invited.some(bot => bot.id === admin.id));
+    }
+    const inside = menuInvitation("@Inbox draft. @Sales check.", peers, 3, [], all);
+    assert.deepEqual(ids(botMentions(inside.text, peers).invited), [inbox.id, ALL_GROUP_ID, sales.id],
+      "the command never splits an existing handle at the caret");
   }
 });
 

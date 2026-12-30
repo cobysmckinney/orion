@@ -807,7 +807,7 @@ export async function startBotBoard(ctx, turn, offered) {
     };
   }
 
-  // A selected team already includes these replies in the lead's bounded
+  // A measured board already includes these replies in the lead's bounded
   // board. A batch of long answers need not fit a second time as tools.
   function resultPreviewMessage(tool, result) {
     if (!budget || tool.name !== ASK || !result) return;
