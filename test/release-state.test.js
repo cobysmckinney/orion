@@ -13,7 +13,7 @@ import { signManifest } from "../scripts/release-manifests.js";
 import { signReleaseFolder } from "../scripts/release-sign.js";
 import { sourceAssetName } from "../scripts/release-build.js";
 import { zipFiles } from "../scripts/zip.js";
-import { bridgeReleases, bridgeTarget, importState, publishState, readBridge, readLive, renewState, sourceUrl, stateHooks, withdrawState } from "../scripts/release-state.js";
+import { bridgeReleases, bridgeTarget, checkPublication, importState, publicationBase, publishState, readBridge, readLive, renewState, sourceUrl, stateHooks, withdrawState } from "../scripts/release-state.js";
 import { assembleSite, cachedFile, pruneCache } from "../scripts/release-pages.js";
 import { stateManifest } from "../scripts/release-build.js";
 import { planRelease } from "../scripts/release-plan.js";
@@ -66,18 +66,23 @@ function oldHost({ signedAt = NOW - 10 * DAY } = {}) {
 
 // A release signed as the workflow signs it, in its own folder, with its
 // assets served by `files` (url -> bytes).
-function workflowRelease(t, files, { channel = "stable", commit, version, tag, now = NOW }) {
+function workflowRelease(t, files, { channel = "stable", commit, version, tag, now = NOW,
+  previousCommit = channel === "stable" ? "ebf3893fa462" : "aaaaaaaaaaaa" }) {
   const release = temporaryFolder("orion-signed-", t);
   const built = releaseFiles(commit, version, channel);
   const sourceAsset = sourceAssetName(built.manifest.source.sha256);
   const modulesAsset = `deps-ffffffffffff-r3/modules-win32-x64-${built.manifest.modules.builds["win32-x64"].sha256.slice(0, 16)}.zip`;
   writeFileSync(join(release, sourceAsset), built.source);
-  writeFileSync(join(release, "unsigned.json"), JSON.stringify({ tag, channel, previousCommit: null, manifest: built.manifest,
+  writeFileSync(join(release, "unsigned.json"), JSON.stringify({ tag, channel, previousCommit, manifest: built.manifest,
     assets: { [built.manifest.source.file]: sourceAsset, [built.manifest.modules.builds["win32-x64"].file]: modulesAsset } }));
   signReleaseFolder(release, keys.privateKey, { now, publicKeys });
   files.set(`${RELEASE_ASSET_URL}${tag}/${sourceAsset}`, built.source);
   files.set(`${RELEASE_ASSET_URL}${modulesAsset}`, built.modules);
   return { release, built };
+}
+
+function planFor(state, channel, now) {
+  return { expectedBase: publicationBase(state, channel, { publicKeys }), publicKeys, now, log: quiet };
 }
 
 // HEAD answers from the files a test serves.
@@ -118,7 +123,7 @@ test("publish makes the envelope live and records its assets; /content/ stays as
   const files = new Map();
   const before = readFileSync(join(state, "live", "stable.json"));
   const { release, built } = workflowRelease(t, files, { commit: "bbbbbbbbbbbb", version: "27.1.0", tag: "v27.1.0" });
-  publishState(state, release, { publicKeys, now: NOW, log: quiet });
+  publishState(state, release, planFor(state, "stable", NOW));
   assert.deepEqual(readFileSync(join(state, "live", "stable.release.json")), readFileSync(join(release, "stable.release.json")));
   assert.equal(readEnvelope(readFileSync(join(state, "live", "stable.release.json")), "stable", { publicKeys }).version, "27.1.0");
   assert.deepEqual(readFileSync(join(state, "live", "stable.json")), before, "the bridge moves only with bridge-target");
@@ -134,9 +139,14 @@ test("pause on the envelopes goes back to the release before the newest, its fil
   const state = await importedState(t);
   const files = new Map();
   const first = workflowRelease(t, files, { channel: "beta", commit: "111111111111", version: "27.1.0-beta.20261210", tag: "nightly-20261210", now: NOW - 2 * DAY });
-  const second = workflowRelease(t, files, { channel: "beta", commit: "222222222222", version: "27.1.0-beta.20261211", tag: "nightly-20261211", now: NOW - DAY });
-  publishState(state, first.release, { publicKeys, now: NOW - 2 * DAY, log: quiet });
-  publishState(state, second.release, { publicKeys, now: NOW - DAY, log: quiet });
+  const second = workflowRelease(t, files, { channel: "beta", commit: "222222222222", version: "27.1.0-beta.20261211", tag: "nightly-20261211", now: NOW - DAY, previousCommit: "111111111111" });
+  publishState(state, first.release, planFor(state, "beta", NOW - 2 * DAY));
+  const secondPlan = planFor(state, "beta", NOW - DAY);
+  assert.equal(checkPublication(state, second.release, secondPlan).alreadyLive, false);
+  publishState(state, second.release, secondPlan);
+  assert.equal(checkPublication(state, second.release, secondPlan).alreadyLive, true);
+  publishState(state, second.release, { ...secondPlan, now: NOW });
+  assert.equal(stateHooks(state, "releases", { publicKeys }).history("beta").length, 2, "an identical retry adds nothing");
   await assert.rejects(withdrawState(state, "pause", "beta", { privateKey: keys.privateKey, publicKeys, head: headFrom(new Map()), now: NOW, log: quiet }),
     /is not published whole .*Nothing was changed/);
   await withdrawState(state, "pause", "beta", { privateKey: keys.privateKey, publicKeys, head: headFrom(files), now: NOW, log: quiet });
@@ -145,6 +155,10 @@ test("pause on the envelopes goes back to the release before the newest, its fil
   assert.equal(live.raw.releasedAt, new Date(NOW - 2 * DAY).toISOString(), "a pause keeps the release's own date");
   assert.equal(live.raw.assets.tag, "nightly-20261210");
   const betaHistory = stateHooks(state, "releases", { publicKeys }).history("beta");
+  assert.throws(() => checkPublication(state, second.release, secondPlan), /changed since planning/);
+  assert.throws(() => publishState(state, second.release, secondPlan), /changed since planning/);
+  assert.deepEqual(readLive(state, "beta", "releases", { publicKeys }), live);
+  assert.deepEqual(stateHooks(state, "releases", { publicKeys }).history("beta"), betaHistory);
   const plan = planRelease({ event: "schedule", commit: "2".repeat(40), today: "20261212",
     manifests: { stable: null, beta: live.raw }, betaHistory });
   assert.equal(plan.publish, false);
@@ -152,12 +166,31 @@ test("pause on the envelopes goes back to the release before the newest, its fil
   assert.equal(readLive(state, "beta", "content", { publicKeys }).raw.commit, "aaaaaaaaaaaa", "the bridge's beta stays frozen (decision H)");
 });
 
+test("publication needs the planned predecessor and a newer date, even on the first envelope", async (t) => {
+  const state = await importedState(t);
+  const files = new Map();
+  const expectedBase = publicationBase(state, "stable", { publicKeys });
+  const options = { publicKeys, expectedBase, log: quiet };
+  const candidate = { commit: "bbbbbbbbbbbb", version: "27.1.0", tag: "v27.1.0" };
+  const stale = workflowRelease(t, files, { ...candidate, now: NOW - 10 * DAY });
+  assert.throws(() => publishState(state, stale.release, options), /not newer/);
+  const wrong = workflowRelease(t, files, { ...candidate, previousCommit: "cccccccccccc" });
+  assert.throws(() => checkPublication(state, wrong.release, options), /changed since planning/);
+  const valid = workflowRelease(t, files, candidate);
+  assert.throws(() => publishState(state, valid.release, { publicKeys }), /base from release planning/);
+  await renewState(state, ["stable"], { publicKeys, privateKey: keys.privateKey, within: null, now: NOW, log: quiet });
+  assert.equal(publicationBase(state, "stable", { publicKeys }), expectedBase, "renewing expiry leaves the plan valid");
+  assert.equal(readLive(state, "stable", "releases", { publicKeys }), null);
+  publishState(state, valid.release, options);
+  assert.notEqual(publicationBase(state, "stable", { publicKeys }), expectedBase);
+});
+
 test("renew re-signs every live manifest of both formats that expires soon, and nothing else", async (t) => {
   const host = oldHost({ signedAt: NOW - 170 * DAY });
   const state = await importedState(t, host);
   const files = new Map();
   const { release } = workflowRelease(t, files, { commit: "bbbbbbbbbbbb", version: "27.1.0", tag: "v27.1.0", now: NOW - DAY });
-  publishState(state, release, { publicKeys, now: NOW - DAY, log: quiet });
+  publishState(state, release, planFor(state, "stable", NOW - DAY));
   const renewed = await renewState(state, ["stable", "beta"], { within: 45, privateKey: keys.privateKey, publicKeys, now: NOW, log: quiet });
   assert.deepEqual(renewed, ["content/stable", "content/beta"], "the new release has 179 days left");
   const stable = readLive(state, "stable", "content", { publicKeys });
@@ -173,7 +206,7 @@ test("bridge-target moves /content/ to a published stable, released now, and kee
   const bytes = readFileSync(join(release, "stable.json")), signature = readFileSync(join(release, "stable.json.sig"), "utf8");
   const options = { privateKey: keys.privateKey, publicKeys, head: headFrom(files), now: NOW, log: quiet };
   await assert.rejects(bridgeTarget(state, bytes, signature, options), /not published through the release workflow/);
-  publishState(state, release, { publicKeys, now: NOW - DAY, log: quiet });
+  publishState(state, release, planFor(state, "stable", NOW - DAY));
   await bridgeTarget(state, bytes, signature, options);
   const live = readLive(state, "stable", "content", { publicKeys });
   assert.equal(live.raw.commit, "bbbbbbbbbbbb");
@@ -213,7 +246,7 @@ test("the Pages site serves the envelopes, the bridge and every bridge release's
   const state = await importedState(t, host);
   const files = new Map(host.served);
   const { release } = workflowRelease(t, files, { commit: "bbbbbbbbbbbb", version: "27.1.0", tag: "v27.1.0", now: NOW - DAY });
-  publishState(state, release, { publicKeys, now: NOW - DAY, log: quiet });
+  publishState(state, release, planFor(state, "stable", NOW - DAY));
   await bridgeTarget(state, readFileSync(join(release, "stable.json")), readFileSync(join(release, "stable.json.sig"), "utf8"),
     { privateKey: keys.privateKey, publicKeys, head: headFrom(files), now: NOW, log: quiet });
   const runtimeBytes = Buffer.from("signed electron");

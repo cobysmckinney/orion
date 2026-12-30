@@ -1,0 +1,1 @@
+When a Word file includes different versions of the same passage for compatibility, Gizmo reads just one and keeps paragraph numbers consistent. It tells you when it had to use a fallback or skip a passage.

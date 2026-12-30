@@ -3,14 +3,14 @@ import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { TOOLS_DIR, MAX_SKILLS_CHARS, TOOL_NAME_PATTERN } from "./constants.js";
-import { botCache, botKnowledge, knowledgeDirectory, skillFolderLabel } from "./bot-knowledge.js";
+import { botCache, skillFolderLabel } from "./bot-knowledge.js";
 import { ensureExtensionDirs } from "./config.js";
 import { readBuiltInSkills } from "./built-in-skills.js";
 import { enabledOptionalSkills } from "./optional-skills/library.js";
 import { activeWorkflows } from "./optional-skills/workflows.js";
 import { parseSkillMetadata } from "./skill-metadata.js";
 import { parseLearnedSkill, skillDisplayFields } from "./learning/skill-file.js";
-import { readSkillText } from "./learning/skill-store.js";
+import { readSkillText, skillFileEntries } from "./learning/skill-store.js";
 import { machinePolicy } from "./machine-policy.js";
 
 // Skills that ship with Gizmo. Always active; no install step.
@@ -22,7 +22,7 @@ export { readBuiltInSkills };
 export function readBundledSkills(personal) {
   const enabled = enabledOptionalSkills();
   const fixed = readBuiltInSkills();
-  return enabled.length ? [...fixed, ...activeWorkflows(enabled, personal ?? readUserSkills())] : fixed;
+  return enabled.length ? [...fixed, ...activeWorkflows(enabled, personal ?? readUserSkillFiles().owned)] : fixed;
 }
 
 // computer-use was built in until 27.1, when desktop control was removed: a
@@ -82,37 +82,38 @@ function cachedSkillFile(cache, name, filename, fullPath) {
   return entry;
 }
 
-// Every skill file in ~/.edith/skills: { skills, failures }. A file that
+// Every skill file in ~/.edith/skills: { skills, failures, owned }. A file that
 // cannot be read or parsed is left out of skills and listed in failures
-// with the reason, never with any of its text.
+// with the reason, never with any of its text. Conflicting personal files
+// still own their name so an optional workflow cannot take their place.
 export function readUserSkillFiles() {
   ensureExtensionDirs();
-  const folder = botKnowledge().skills;
   const cache = skillFileCache();
   const skills = [];
   const failures = [];
+  const conflicts = [];
   const seen = new Set();
   try {
-    const files = readdirSync(knowledgeDirectory(folder), { withFileTypes: true })
-      .sort((a, b) => a.name.localeCompare(b.name));
-    for (const file of files) {
-      if (!file.isFile()) continue;
-      if (!/\.(md|txt)$/i.test(file.name)) continue;
-      const fullPath = join(folder, file.name);
+    const files = skillFileEntries().sort((a, b) => a.filename.localeCompare(b.filename));
+    for (const { name, filename, path, conflict } of files) {
       // A file named like a built-in skill (or the retired computer-use one)
       // is skipped instead of injected twice.
-      const name = file.name.replace(/\.(md|txt)$/i, "");
       if (name.toLowerCase() === "computer-use") continue;
       if (BUILT_IN_SKILL_NAMES.has(name.toLowerCase())) {
         // A new built-in can collide with an older hand-written file. Leave
         // the file alone and tell the user how to keep using it.
-        failures.push({ filename: file.name, path: fullPath,
+        failures.push({ filename, path,
           error: "A built-in skill uses this name. Rename the file to use your personal workflow." });
         continue;
       }
-      seen.add(fullPath);
+      if (conflict) {
+        failures.push({ filename, path, error: conflict });
+        conflicts.push({ name });
+        continue;
+      }
+      seen.add(path);
       try {
-        const entry = cachedSkillFile(cache, name, file.name, fullPath);
+        const entry = cachedSkillFile(cache, name, filename, path);
         if (entry.skill) skills.push(entry.skill);
         else failures.push(entry.failure);
       } catch {} // Removed since the folder was listed.
@@ -121,7 +122,7 @@ export function readUserSkillFiles() {
   for (const cachedPath of cache.keys()) {
     if (!seen.has(cachedPath)) cache.delete(cachedPath);
   }
-  return { skills, failures };
+  return { skills, failures, owned: [...skills, ...conflicts] };
 }
 
 export function readUserSkills() {

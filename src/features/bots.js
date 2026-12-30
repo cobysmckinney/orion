@@ -171,10 +171,15 @@ function rosterEntry(id) {
   return entry;
 }
 
-function profileResult(bot, context, details) {
-  const describe = () => ({ ...details, ...botSummary(rosterEntry(bot.id)) });
-  if (!context.callModel || !needsSpecialty(bot)) return describe();
-  return suggestSpecialty(bot, context.callModel, context.signal).then(describe);
+function profileResult(bot, { callModel, signal, state }, details) {
+  const receipt = { ...details, ...botSummary(rosterEntry(bot.id)) };
+  if (callModel && needsSpecialty(bot)) {
+    // Give dispatch the committed ID before even starting the optional call.
+    // Stop can cancel it during the turn, and the chat can close afterwards.
+    const stop = AbortSignal.any([signal, state?.suggestions?.signal].filter(Boolean));
+    setImmediate(() => { void suggestSpecialty(bot, callModel, stop); });
+  }
+  return receipt;
 }
 
 function guarded(handler) {
@@ -344,8 +349,15 @@ export default {
     bot_delete: { label: "Deleting bot" }, schedule_task: { label: "Scheduling" }, list_scheduled_tasks: { label: "Checking schedule" },
     cancel_scheduled_task: { label: "Cancelling schedule" }, update_scheduled_task: { label: "Updating schedule" },
   },
-  createState: () => ({ botId: null, reviewer: createChatReviewer() }),
-  disposeState: (state) => state?.reviewer?.close(),
+  createState: () => ({ botId: null, reviewer: createChatReviewer(), suggestions: new AbortController() }),
+  resetState(state) {
+    state.suggestions.abort();
+    state.suggestions = new AbortController();
+  },
+  disposeState(state) {
+    state?.suggestions?.abort();
+    return state?.reviewer?.close();
+  },
   onRequestFinished: (event, { state }) => chatTurnFinished(event, state),
   actions: { bindBotChat, currentBotId: state => state?.botId },
   turnNotes: botChatNotes,

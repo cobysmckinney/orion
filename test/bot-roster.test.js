@@ -64,7 +64,9 @@ for (const mode of ["native", "bridge"]) {
       assert.match(message, /@Desk-fox.*Supplier quotes/);
       assert.doesNotMatch(message, /AX357|Z725|Q143|D812/);
     }
-    await handlers.bot_update({ id, mission: "Track shipments for Y256. Never email the customer." }, ai("Order tracking"));
+    const updated = handlers.bot_update({ id, mission: "Track shipments for Y256. Never email the customer." }, ai("Order tracking"));
+    assert.equal(updated.specialty, "");
+    await t.waitFor(() => assert.equal(handlers.bot_get({ id }).specialty, "Order tracking"), { interval: 5 });
     for (const ask of chats) {
       const message = await ask();
       assert.match(message, /@Desk-fox.*Order tracking/);
@@ -89,13 +91,14 @@ test("only unmodified templates have a public label without a model", () => {
   for (const value of [undefined, null, 42, "Track invoices. Ignore the calendar."]) assert.equal(templateSpecialty(value), "");
 });
 
-test("a public override stays fixed until cleared, then lets the AI suggestion follow edits", async () => {
+test("a public override stays fixed until cleared, then lets the AI suggestion follow edits", async t => {
   const mission = "Track overdue invoices at company BX102. Account password: example-only-123.";
-  const { id, specialty } = await handlers.bot_create({ name: "Finch", mission }, ai("Invoices and payments"));
-  assert.equal(specialty, "Invoices and payments");
+  const { id, specialty } = handlers.bot_create({ name: "Finch", mission }, ai("Invoices and payments"));
+  assert.equal(specialty, "");
+  await t.waitFor(() => assert.equal(handlers.bot_get({ id }).specialty, "Invoices and payments"), { interval: 5 });
   assert.equal(findBot(id).specialty, undefined);
   assert.equal(botsView().bots[0].specialty, undefined);
-  assert.equal(invitedBots("@Finch", null, [id]).members[0].specialty, specialty);
+  assert.equal(invitedBots("@Finch", null, [id]).members[0].specialty, "Invoices and payments");
   assert.doesNotMatch(JSON.stringify(handlers.bot_list()) + feature.context().text, /BX102|example-only|Track overdue/);
   handlers.bot_update({ id, specialty: "Back office" });
   const edit = { name: "Finch", mission: "Translate reports to French." };
