@@ -236,13 +236,17 @@ export function toolOperationKey(tool) {
   return `${tool.name}:${canonicalJson(tool.args)}`;
 }
 
-export function toolResultFingerprint(result) {
-  const volatile = new Set(["duration_ms", "started_at", "finished_at", "observed_at", "elapsed_ms"]);
-  const stable = (value) => Array.isArray(value) ? value.map(stable)
-    : value && typeof value === "object"
-      ? Object.fromEntries(Object.entries(value).filter(([key]) => !volatile.has(key)).map(([key, entry]) => [key, stable(entry)]))
-      : typeof value === "string" ? value.replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\b/g, "<time>") : value;
-  return JSON.stringify(stable(result));
+// Ignore only the call's own timing. Dates in text and fields inside
+// returned records (such as a deployment's finished_at) are evidence of
+// progress, even when they are the only values that changed.
+export function toolResultFingerprint(result, toolName) {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return JSON.stringify(result);
+  const stable = { ...result };
+  if (Number.isFinite(stable.duration_ms)) delete stable.duration_ms;
+  if (Number.isFinite(stable.elapsed_ms)) delete stable.elapsed_ms;
+  if (toolName === "app_read") delete stable.checked_at;
+  if (toolName === "web_fetch") delete stable.fetched_at;
+  return JSON.stringify(stable);
 }
 
 // Extension code may ignore cancellation. Detach its eventual result without
