@@ -1011,6 +1011,104 @@ for (const first of ["trigger", "scheduler"]) for (const choice of ["now", "incl
   });
 }
 
+test("pausing all scheduling while a file rule starts returns the file, and Include runs it once (#1552)", async () => {
+  const job = await fileAction();
+  write("delivery.pdf");
+  assert.equal((await checkEventTask(job)).quiet, true);
+  const waiting = findJob(job.id);
+  nudge(job);
+  const notices = [];
+  const before = startScheduler({ intervalMs: 3600000, runJob: current => runJobHere(current.id, {
+    notify: notice => notices.push(notice),
+    createAgent: () => ({ setDirectory() {}, start: pauseAll, quit: async () => {}, submit: never }),
+  }) });
+  try { await before.tick(); } finally { await stop(before); }
+  const returned = findJob(job.id);
+  assert.equal(returned.enabled, true);
+  assert.equal(returned.last_status, null);
+  assert.equal(returned.runs, 0);
+  assert.deepEqual(returned.event.seen, []);
+  assert.deepEqual(returned.event.pendingFiles, waiting.event.pendingFiles);
+  assert.equal(returned.event.lastMatch, undefined);
+  assert.deepEqual([notices, listRuns(job.id)], [[], []]);
+  const offers = [];
+  await resumeAll(offer => { offers.push(offer.items); return "include"; });
+  assert.deepEqual(offers, [["delivery.pdf"]]);
+  const provider = recordingProvider(final("Logged."));
+  await pollTwice(job, provider);
+  await pollTwice(job, provider);
+  assert.equal(provider.sent.length, 1);
+  assert.match(JSON.stringify(provider.sent[0].messages), /delivery\.pdf/);
+  assert.equal(listRuns(job.id).length, 1);
+  const saved = findJob(job.id);
+  assert.equal((await checkEventTask(saved, { now: () => saved.event.lastMatch + 300000 })).quiet, true);
+});
+
+test("a check interrupted after returning its files to a paused rule leaves them for the review (#1552)", async () => {
+  const { checkingEvent } = await import("../src/scheduler-lock.js");
+  const job = await fileAction();
+  write("delivery.pdf");
+  await checkEventTask(job);
+  const started = new Date().toISOString();
+  edit(job, { last_run_at: started, last_status: "running", event_check: { started, last: null, status: null } });
+  const batch = await checkEventTask(findJob(job.id));
+  assert.equal(checkingEvent(findJob(job.id)), false);
+  await pauseAll();
+  assert.equal(batch.beforeSubmit(), false);
+  assert.equal((await batch.deferFiles()).quiet, true);
+  // The process ends here. The next owner finds a read-only check.
+  assert.equal(checkingEvent(findJob(job.id)), true);
+  let offered = 0;
+  await resumeAll(() => { offered++; return "include"; });
+  const scheduler = startScheduler({ intervalMs: 3600000, notify: never, runJob: async () => ({ outcome: "Finished", quiet: true }) });
+  try { await scheduler.tick(); } finally { await stop(scheduler); }
+  assert.equal(offered, 1);
+  assert.equal(findJob(job.id).enabled, true);
+  assert.equal(listRuns(job.id).length, 0);
+  assert.equal((await checkEventTask(findJob(job.id))).quiet, true);
+  assert.match((await checkEventTask(findJob(job.id))).context, /delivery\.pdf/);
+});
+
+test("files are not returned over a newer claim, an edited rule or a resume from now (#1552)", async () => {
+  const claimed = async () => {
+    for (const job of readJobs()) removeJob(job.id);
+    removeTree(join(folder, "delivery.pdf"));
+    const job = await fileAction();
+    write("delivery.pdf");
+    await checkEventTask(job);
+    return { job, batch: await checkEventTask(findJob(job.id)) };
+  };
+  // Paused and resumed again while the agent was starting.
+  const first = await claimed();
+  await pauseAll();
+  await resumeAll(() => "now");
+  assert.throws(first.batch.beforeSubmit, /changed/);
+  let saved = findJob(first.job.id);
+  await first.batch.deferFiles();
+  assert.deepEqual(findJob(first.job.id), saved);
+  // An earlier release can resume without a new revision on the rule.
+  const second = await claimed();
+  saveConfig({ SCHEDULER_ENABLED: "0" });
+  assert.equal(second.batch.beforeSubmit(), false);
+  saveConfig({ SCHEDULER_ENABLED: "1" });
+  saveConfig({ SCHEDULER_ENABLED: "0" });
+  saved = findJob(second.job.id);
+  await second.batch.deferFiles();
+  assert.deepEqual(findJob(second.job.id), saved);
+  saveConfig({ SCHEDULER_ENABLED: "1" });
+  // The rule itself was paused or claimed again as well.
+  for (const change of [job => setJobEnabled(job.id, false), job => edit(job, { last_run_at: new Date().toISOString() })]) {
+    const { job, batch } = await claimed();
+    await pauseAll();
+    change(job);
+    saved = findJob(job.id);
+    if (!saved.enabled) assert.throws(batch.beforeSubmit, /changed/);
+    await batch.deferFiles();
+    assert.deepEqual(findJob(job.id), saved);
+    await resumeAll(() => "now");
+  }
+});
+
 test("global resume leaves a claimed action free to suppress its own outputs", async () => {
   const job = await fileAction();
   write("intake.pdf");

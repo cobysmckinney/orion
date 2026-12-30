@@ -11,7 +11,7 @@ import { BotComputerChanged, eventSnapshot, verifyTarget } from "./event-sources
 import { LinearWatchProblem } from "./apps/linear-watch.js";
 import { MAX_FILES, outputStamp, sameFileInputs } from "./event-files.js";
 import { workspaceIdentity } from "./document-readiness.js";
-import { schedulingGuard, schedulingState } from "./config.js";
+import { schedulingGuard, schedulingRevision, schedulingState } from "./config.js";
 import { checkingEvent, INTERRUPTED_STATUS } from "./scheduler-lock.js";
 import { isSuccess } from "./outcomes.js";
 import { MIN_INTERVAL_MINUTES } from "./schedule-spec.js";
@@ -360,7 +360,10 @@ function pausedTrigger(entry, gap) {
 
 export async function checkEventTask(job, deps = {}) {
   const at = clock(deps);
-  const stillScheduled = schedulingGuard();
+  const revision = schedulingRevision();
+  const stillScheduled = schedulingGuard({ enabled: true, revision });
+  // Paused since this check began, and not resumed in between.
+  const pausedSince = schedulingGuard({ enabled: false, revision });
   if (!job.enabled || !stillScheduled() || !sameTrigger(findJob(job.id), job) || tooSoon(job.event, at)) return QUIET;
   let batch = await detect(job, at, deps, stillScheduled);
   let committed, destination;
@@ -402,7 +405,10 @@ export async function checkEventTask(job, deps = {}) {
   let accessGap;
   function beforeSubmit() {
     const jobs = readJobs();
-    if (!stillScheduled() || !sameTrigger(jobs.find(entry => entry.id === job.id), committed)) throw new Error("Trigger changed. No action was taken.");
+    const unchanged = sameTrigger(jobs.find(entry => entry.id === job.id), committed);
+    // Resuming all scheduling asks what to do with the files.
+    if (unchanged && batch.files && pausedSince()) return false;
+    if (!unchanged || !stillScheduled()) throw new Error("Trigger changed. No action was taken.");
     try { verifyTarget(committed.event, committed.ownerBotId ?? null, jobs, deps); }
     catch (error) {
       if (batch.files && missingFolder(job.event, error)) return false;
@@ -417,10 +423,10 @@ export async function checkEventTask(job, deps = {}) {
   }
   // Only the scheduler, before submit, can return an unstarted batch.
   // Restore the read-only marker with the pending files. Never undo a
-  // newer claim or a pause.
+  // newer claim, an edit or pause of the rule, or a resume.
   async function deferFiles() {
     await updateJobsAsync(jobs => jobs.map(entry => {
-      if (!sameTrigger(entry, committed) || entry.last_run_at !== committed.last_run_at || !stillScheduled()) return entry;
+      if (!sameTrigger(entry, committed) || entry.last_run_at !== committed.last_run_at || !(stillScheduled() || pausedSince())) return entry;
       return { ...entry, event: unclaimedFiles(job.event, batch), ...(checkingEvent(job) && { event_check: job.event_check }) };
     }));
     return QUIET;
