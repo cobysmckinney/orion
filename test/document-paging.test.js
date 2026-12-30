@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TOOL_REGISTRY } from '../src/tools.js';
+import { columnLetters } from '../src/cell-reference.js';
 import { boundToolResult } from '../src/tool-results.js';
 import { referenceLargeResult } from '../src/result-store.js';
 import { MAX_TOOL_RESULT_CHARS, SENT_RESULT_CHARS } from '../src/constants.js';
@@ -136,15 +137,38 @@ test('XLSX: rows of every sheet arrive once and in order, with formulas, sparse 
     A: `${sheet} name ${index + 1}`, B: String(index * 1.5), D: { formula: `B${index + 1}*2`, cached_value: String(index * 3) },
     E: (index + 1) % 2 === 1, G: note } }));
   const wide = 'ABCDEFGH'.split('');
-  const wideRow = `<row r="900">${wide.map((column) => textCell(`${column}900`, column.toLowerCase().repeat(7_000))).join('')}</row>`;
+  const wideRow = `<row r="900" hidden="1">${wide.map((column) => textCell(`${column}900`, column.toLowerCase().repeat(7_000))).join('')}</row>`;
   const path = source('rows.xlsx', xlsxZip([sheetBody('First') + wideRow, sheetBody('Second')]));
   const expected = [...sheetRows('First'),
-    { sheet: 'First', row: 900, cells: Object.fromEntries(wide.map((column) => [column, column.toLowerCase().repeat(7_000)])) },
+    { sheet: 'First', row: 900, hidden: true, cells: Object.fromEntries(wide.map((column) => [column, column.toLowerCase().repeat(7_000)])) },
     ...sheetRows('Second')];
   const { items, pages } = await readByFollowingPages(path);
+  assert.equal(items[399].hidden, undefined);
+  assert.equal(items[400].hidden, true);
   assert.deepEqual(items, expected);
-  assert.ok(pages.some((page) => page.item_json !== undefined), 'the wide row came in slices');
+  const slices = pages.filter(page => page.start === 401 && page.item_json !== undefined);
+  assert.ok(slices.length > 1, 'the hidden row came in slices');
+  assert.equal(slices.map(page => page.item_json).join(''), JSON.stringify(expected[400]));
   assert.ok(pages[0].warnings.some((warning) => /cached/i.test(warning)));
+  assert.ok(pages[0].warnings.some((warning) => /hidden rows/i.test(warning)));
+});
+
+test('XLSX: even a hidden column list wider than a page survives slicing and stays out of individual hits', async () => {
+  const columns = Array.from({ length: 9_000 }, (_, i) => columnLetters(i + 1));
+  const cells = columns.map(column => `<c r="${column}1"><v>12345</v></c>`).join('');
+  const sheet = '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    '<cols><col min="2" max="4294967295" hidden="1"/></cols>' +
+    `<sheetData><row r="1">${cells}</row></sheetData></worksheet>`;
+  const path = source('hidden-columns.xlsx', xlsxZip([''], { 'xl/worksheets/sheet1.xml': sheet }));
+  const { items, pages } = await readByFollowingPages(path, { bound: sentPage });
+  const row = { sheet: 'First', row: 1, hidden_columns: columns.slice(1), cells: Object.fromEntries(columns.map(column => [column, '12345'])) };
+  assert.deepEqual(items, [row]);
+  assert.equal(pages.map(page => page.item_json).join(''), JSON.stringify(row));
+  const found = TOOL_REGISTRY.extract_document({ path, query: '12345', max_items: 2 });
+  assert.equal(found.total_matches, columns.length);
+  assert.deepEqual(found.matches.map(hit => hit.location), [
+    { sheet: 'First', row: 1, column: 'A' }, { sheet: 'First', row: 1, column: 'B', column_hidden: true },
+  ]);
 });
 
 test('XLSX: slices of shared text, formulas and empty results match the exact JSON of a wide row', async () => {
