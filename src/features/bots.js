@@ -145,13 +145,23 @@ const UNATTENDED_REFUSED = [...MANAGING_TOOLS, "schedule_task", "watch_event", "
 
 // Resolve handles against the whole set, including Gizmo and duplicates,
 // from the same snapshot as the task counts. No notebooks in the prefix.
-function roster(jobs) {
+function rosterProfiles(jobs) {
   const profiles = listBots(jobs).filter(bot => isBotId(bot.id) && typeof bot.name === "string" && bot.name.trim());
   const [main, ...members] = botRosterHandles(profiles, inferredSpecialty);
-  const specialists = profiles.map((bot, index) => ({
-    bot, tasks: tasksOf(bot.id, jobs), handle: "@" + members[index].handle,
-    specialty: members[index].specialty, available: !botFolderUnavailable(bot),
-  }));
+  return { main, profiles, members };
+}
+
+function specialist(bot, member, jobs, folders) {
+  return {
+    bot, tasks: tasksOf(bot.id, jobs), handle: "@" + member.handle,
+    specialty: member.specialty, available: !botFolderUnavailable(bot, folders),
+  };
+}
+
+function roster(jobs) {
+  const { main, profiles, members } = rosterProfiles(jobs);
+  const folders = new Map();
+  const specialists = profiles.map((bot, index) => specialist(bot, members[index], jobs, folders));
   return { main: { name: main.name, handle: "@" + main.handle, specialty: main.specialty, available: true }, specialists };
 }
 
@@ -166,9 +176,11 @@ function botSummary({ bot, tasks, handle, specialty, available }) {
 }
 
 function rosterEntry(id) {
-  const entry = roster(readJobs()).specialists.find(item => item.bot.id === id);
-  if (!entry) throw new Error(`No bot with id ${id}. Use bot_list.`);
-  return entry;
+  const jobs = readJobs();
+  const { profiles, members } = rosterProfiles(jobs);
+  const index = profiles.findIndex(bot => bot.id === id);
+  if (index < 0) throw new Error(`No bot with id ${id}. Use bot_list.`);
+  return specialist(profiles[index], members[index], jobs);
 }
 
 function profileResult(bot, { callModel, signal, state }, details) {
