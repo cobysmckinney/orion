@@ -231,6 +231,7 @@ export async function runCurator({ skills, callModel, signal, mode = "auto", rea
     results.unused.push(name);
     if (permission === "suggest") {
       suggest({ kind: "archive", name, expected: skillSnapshot(before), lastUsed: before.meta.last_used ?? "",
+        lastActivity: lastActivity(before.meta, before.path),
         reason: `Not used for ${UNUSED_DAYS} days.` });
       continue;
     }
