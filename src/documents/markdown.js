@@ -220,17 +220,22 @@ function startsBlock(line, next) {
     startsTable(line, next);
 }
 
-// Consecutive list items share a list (and its numbering) until another
-// kind of block. Nesting follows indentation: deeper than the item above is
-// one level further in.
+// Keep each parent's list while visiting its children. Returning to the
+// parent ends the child list. Switching between bullets and numbers ends
+// only the list at that indentation.
 class ListContext {
   constructor() { this.reset(); this.count = 0; }
-  reset() { this.indents = []; this.list = null; this.start = null; }
+  reset() { this.levels = []; }
   item(indent, ordered, number) {
-    if (this.list === null) { this.list = ++this.count; this.start = ordered ? number : 1; }
-    while (this.indents.length && indent < this.indents.at(-1)) this.indents.pop();
-    if (!this.indents.length || indent > this.indents.at(-1)) this.indents.push(indent);
-    return { list: this.list, start: this.start, level: Math.min(this.indents.length - 1, MAX_LIST_LEVEL) };
+    while (this.levels.at(-1)?.indent > indent) this.levels.pop();
+    if (this.levels.at(-1)?.indent !== indent) this.levels.push({ indent });
+    const current = this.levels.at(-1);
+    if (current.ordered !== ordered) {
+      current.ordered = ordered;
+      current.list = ++this.count;
+      current.start = number;
+    }
+    return { list: current.list, start: current.start, level: Math.min(this.levels.length - 1, MAX_LIST_LEVEL) };
   }
 }
 
@@ -302,8 +307,6 @@ export function parseMarkdown(markdown) {
   for (let at = 0; at < lines.length;) {
     const line = lines[at];
     if (!line.trim()) { at++; continue; }
-    const item = ITEM.exec(line);
-    if (!item || RULE.test(line)) lists.reset();
     if (FENCE.test(line)) { const { block, next } = readFence(lines, at); blocks.push(block); at = next; continue; }
     const heading = HEADING.exec(line);
     if (heading) {
@@ -316,7 +319,9 @@ export function parseMarkdown(markdown) {
       const { block, next } = readTable(lines, at, tableBudget);
       blocks.push(block); at = next; continue;
     }
+    const item = ITEM.exec(line);
     if (item) {
+      if (blocks.at(-1)?.type !== "item") lists.reset();
       const ordered = /\d/.test(item[2]);
       const place = lists.item(indentWidth(item[1]), ordered, ordered ? Number.parseInt(item[2], 10) : 1);
       const { taken, next } = continuation(lines, at + 1, { indented: true });

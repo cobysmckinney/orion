@@ -185,6 +185,37 @@ test("a subagent that redoes its own failed change reports complete, and the req
   agent.quit();
 });
 
+for (const tool of ["move_path", "copy_path"]) {
+  for (const changed of ["source", "destination", null]) {
+    test(`a worker's ${tool} ${changed ? "with a different " + changed : "retry of the same pair"} (#1098)`, async t => {
+      writeFileSync(CONFIG_PATH, `${baseConfig}CONFIRM_TOOLS=0\n`);
+      const base = `${tool}-${changed ?? "retry"}`;
+      const original = { source: base, destination: base + ".out" };
+      const second = changed ? { ...original, [changed]: base + "-other" } : { ...original, source: "./" + base };
+      const { api } = router({
+        root: delegating(["delegate_task", { agent: "worker", task: "Transfer the files" }]),
+        child: sub => {
+          if (sub.rounds === 0) return callsWith([tool, original]);
+          if (sub.rounds === 1) {
+            writeFileSync(join(workspace, second.source), "ready");
+            return callsWith([tool, second]);
+          }
+          return report();
+        },
+      });
+      const { agent, ui } = await agentWith(api, outcomeUi());
+      t.after(() => agent.quit());
+      await agent.submit("Have a worker transfer the files");
+      const [result] = reports(agent);
+      assert.ok(existsSync(join(workspace, second.destination)));
+      assert.deepEqual(result.changes.map(change => change.state), ["failed", "submitted"]);
+      assert.equal(result.changes[0].retried ?? false, !changed);
+      assert.equal(result.status, changed ? "partial" : "complete");
+      assert.deepEqual(endRuns(ui), [changed ? "Blocked" : "Finished"]);
+    });
+  }
+}
+
 test("Gizmo's failed edit is settled by a subagent's later edit of the same file, and the other way round (#643)", async () => {
   writeFileSync(CONFIG_PATH, `${baseConfig}CONFIRM_TOOLS=0\n`);
   const miss = (path) => ["edit_file", { path, old_str: "absent", new_str: "new" }];

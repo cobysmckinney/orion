@@ -11,7 +11,7 @@ import { approvingUi } from "./helpers/agent-ui.js";
 const { workspace } = agentFixture("quota");
 const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
-const { saveRecovery } = await import("../src/sessions.js");
+const { loadSession, saveRecovery, saveSession } = await import("../src/sessions.js");
 const { finishReply } = await import("../src/api.js");
 const { final } = await import("./helpers/model-replies.js");
 const { RESUME_TEXT } = await import("../src/agent/quota-pause.js");
@@ -54,20 +54,71 @@ test("a task that runs out of quota pauses, then continues by itself as the same
   agent.quit();
 });
 
-test("anything the user does cancels the automatic continuation", async () => {
-  let count = 0;
-  const api = async () => { if (++count === 1) throw exhausted(); return final("ok"); };
-  const ui = mockUi();
-  const agent = createAgent(ui, { executeLlmCall: api, loadCustomTools: async () => [] });
+async function pausedAgent(t) {
+  const sent = [];
+  const ui = mockUi({ also: ["beginRun", "endRun", "showStatus"] });
+  const agent = createAgent(ui, {
+    loadCustomTools: async () => [],
+    executeLlmCall: async (messages) => {
+      sent.push(messages);
+      if (sent.length === 1) throw exhausted();
+      return final("Finished the review.");
+    },
+  });
+  t.after(() => agent.quit());
   await agent.start();
-  await agent.submit("Long task");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await agent.submit("Review the checklists");
   assert.deepEqual(outcomes(ui), ["Paused"]);
+  return { agent, ui, sent, taskId: agent.sessionSnapshot().taskEvidence.taskId };
+}
+
+test("/stop cancels the automatic continuation", async t => {
+  const { agent, ui, sent } = await pausedAgent(t);
   await agent.submit("/stop");
   assert.match(messages(ui, "SYSTEM").join("\n"), /will not continue automatically/);
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
-  assert.equal(count, 1, "nothing ran after /stop");
-  agent.quit();
+  t.mock.timers.tick(1_500);
+  assert.equal(agent.busy, false);
+  assert.equal(sent.length, 1, "nothing ran after /stop");
 });
+
+for (const commands of [
+  ["/status"],
+  ["/staus"],
+  ["/task", "/usage", "/context", "/context window", "/config MAX_CONTEXT_CHARS", "/model", "/tools status", "/help"],
+  ["/task typo", "/new extra", "/learn", "/scope-drop missing", "/attach missing.txt", "/resume", "/continue 11111111-1111-1111-1111-111111111111"],
+]) {
+  test(`a quota retry survives ${commands.join(", ")} (#1282)`, async t => {
+    const { agent, ui, sent, taskId } = await pausedAgent(t);
+    for (const command of commands) await agent.submit(command);
+    if (commands.includes("/status")) assert.ok(ui.events.some(([name]) => name === "showStatus"));
+    if (commands.includes("/staus")) assert.match(messages(ui, "ERROR").at(-1), /Unknown command: \/staus/);
+    assert.equal(sent.length, 1);
+    t.mock.timers.tick(1_500);
+    t.mock.timers.reset();
+    assert.match(messages(ui, "SYSTEM").join("\n"), /Continuing the paused task/);
+    await until(() => outcomes(ui).length === 2);
+    assert.deepEqual(outcomes(ui), ["Paused", "Finished"]);
+    assert.equal(sent.length, 2);
+    assert.equal(agent.sessionSnapshot().taskEvidence.taskId, taskId);
+    assert.ok(!ui.events.some(([name, text]) => name === "activity" && text === "Automatic continuation cancelled."));
+  });
+}
+
+for (const [input, expectedCalls] of [["Check the appendix now", 2], ["/continue", 2], ["/task new", 1],
+  ["/new", 1], ["/config MAX_CONTEXT_CHARS 100000", 1], ["/attach next.txt", 1]]) {
+  test(`${input} replaces a pending quota retry (#1282)`, async t => {
+    const { agent, ui, sent } = await pausedAgent(t);
+    if (input.startsWith("/attach")) writeFileSync(join(workspace, "next.txt"), "For the next message only");
+    await agent.submit(input);
+    assert.equal(sent.length, expectedCalls);
+    t.mock.timers.tick(1_500);
+    t.mock.timers.reset();
+    assert.equal(agent.busy, false);
+    assert.equal(sent.length, expectedCalls);
+    assert.doesNotMatch(messages(ui, "SYSTEM").join("\n"), /Continuing the paused task/);
+  });
+}
 
 for (const saved of [true, false]) {
   test(`a ${saved ? "saved report requires explicit resume" : "failed report leaves automatic resume in place"} after a quota pause`, async t => {
@@ -97,6 +148,8 @@ for (const saved of [true, false]) {
       assert.equal(notices.includes("Continuing the paused task"), !saved);
       assert.equal(notices.includes("will not continue automatically"), saved);
       if (saved) {
+        const checkpoint = loadSession(agent.recoveryId);
+        assert.equal(checkpoint.messages.at(-checkpoint.taskStart.fromEnd).content, "Review the checklist");
         assert.equal(agent.busy, false);
         await agent.submit("/continue");
       } else await until(() => outcomes(ui).length === 2);
@@ -121,29 +174,52 @@ test("unattended runs and limits without a known reset are not paused", async ()
   other.quit();
 });
 
-test("earlier tasks' tool results are sent shortened; the current task's and the saved history stay whole", async () => {
+test("a finished task keeps its full results on immediate continuation and after reopening twice", async t => {
   // Within what a request carries of one result (#793).
-  writeFileSync(join(workspace, "big.txt"), `START ${"x".repeat(11_000)} END`);
+  const marker = "MIDDLE OF BIG FILE";
+  const file = `START ${"x".repeat(5_500)}${marker}${"x".repeat(5_500)} END`;
+  writeFileSync(join(workspace, "big.txt"), file);
   const sent = [];
-  let round = 0;
   const api = async (messages) => {
-    sent.push(JSON.stringify(messages));
-    round++;
-    if (round === 1) return calls("read_file", { path: "big.txt" });
+    sent.push(messages.find(message => message.role === "tool")?.content);
+    if (sent.length === 1) return calls("read_file", { path: "big.txt" });
     return final("Read it.");
   };
-  const agent = createAgent(mockUi(), { executeLlmCall: api, loadCustomTools: async () => [] });
-  await agent.start();
+  const start = async () => {
+    const agent = createAgent(mockUi(), { executeLlmCall: api, loadCustomTools: async () => [] });
+    t.after(() => agent.quit());
+    await agent.start();
+    return agent;
+  };
+  const agent = await start();
   await agent.submit("Read big.txt");
+  assert.ok(sent[1].includes(marker));
   assert.doesNotMatch(sent[1], /omitted to save tokens/, "the current task sees its own result whole");
   const taskId = agent.sessionSnapshot().taskEvidence.taskId;
   await agent.submit(`/continue ${taskId} and summarize it`);
-  assert.doesNotMatch(sent[2], /omitted to save tokens/, "a continued task keeps its own results whole");
-  await agent.submit("Something new");
-  assert.match(sent[3], /omitted to save tokens/);
-  assert.ok(sent[3].length < sent[2].length - 7_000);
-  assert.match(JSON.stringify(agent.conversation), /x{11000}/, "the saved history is unchanged");
-  agent.quit();
+  assert.equal(sent[2], sent[1]);
+  const snapshot = agent.sessionSnapshot();
+  assert.equal(snapshot.openTask, null, "the task finished successfully");
+  // Reply records are bounded and can lose the first turn of a long task.
+  // Only the persistent boundary can identify that turn here.
+  const saved = saveSession({ ...snapshot, replyRecords: snapshot.replyRecords.slice(-1) });
+  await agent.quit();
+
+  const reopened = await start();
+  await reopened.submit(`/resume ${saved.id}`);
+  const checkpoint = reopened.recoveryId;
+  assert.deepEqual(loadSession(checkpoint).taskStart, snapshot.taskStart);
+  await reopened.submit(`/resume ${checkpoint}`);
+  assert.notEqual(reopened.recoveryId, checkpoint);
+  assert.equal(sent.length, 3, "neither resume sends a request");
+  await reopened.submit(`/continue ${taskId} and summarize it`);
+  assert.ok(sent[3].includes(marker), "reopening kept the middle of the task's read");
+  assert.equal(sent[3], sent[2]);
+  await reopened.submit("Something new");
+  assert.match(sent[4], /omitted to save tokens/);
+  assert.ok(!sent[4].includes(marker) && sent[4].length < sent[3].length - 7_000);
+  const history = loadSession(reopened.recoveryId).messages;
+  assert.ok(history.find(message => message.role === "tool").content.includes(file), "saved history stays whole");
 });
 
 test("shortening keeps both ends of a result and leaves other messages alone", () => {

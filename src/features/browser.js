@@ -126,18 +126,11 @@ export async function browserTool(args = {}, context = {}) {
   catch (error) { return notExecuted(error.message); }
   const host = browserHost();
   if (!host) return notExecuted(UNAVAILABLE);
-  // A hand-off waits on the user: like a prompt, it does not use up the
-  // request's time budget (src/agent/request.js).
-  const handoff = call.operation === "show" && call.args.wait === true;
-  const release = handoff ? context.holdDeadline?.() : null;
   // The chat asking is the one the host created this agent for (chatId),
-  // never anything in the call: each chat has its own tabs.
-  try {
-    return await host.run(call.operation, call.args, { signal: context.signal, chat: context.chatId ?? null,
-      ...(call.operation === "dialog" ? { dialogId: dialogApprovals.get(args) } : {}),
-      unattended: context.headless?.() === true, holdDeadline: handoff ? undefined : context.holdDeadline });
-  }
-  finally { release?.(); }
+  // never anything in the call. Only the host knows when a prompt is ready.
+  return host.run(call.operation, call.args, { signal: context.signal, chat: context.chatId ?? null,
+    ...(call.operation === "dialog" ? { dialogId: dialogApprovals.get(args) } : {}),
+    unattended: context.headless?.() === true, holdDeadline: context.holdDeadline });
 }
 
 // What an approval prompt shows: the control and page behind the ids, and

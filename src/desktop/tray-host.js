@@ -33,6 +33,11 @@ export const HIDDEN_FLAG = "--hidden";
 export const HIDDEN_RESTART_FLAG = "--tray-restart";
 export const startsHidden = (argv = process.argv) => Array.isArray(argv) && argv.includes(HIDDEN_FLAG);
 
+// Both kinds of tray restart stay hidden and skip the Windows sign-in
+// check. Only a host that was already resident should stay after work ends.
+export const TRAY_UNTIL_IDLE_FLAG = "--tray-until-idle";
+export const startsResident = (argv = process.argv) => startsHidden(argv) && !argv.includes(TRAY_UNTIL_IDLE_FLAG);
+
 // Where the icon is, as people read it.
 export const trayPlace = (platform = process.platform) => (platform === "darwin" ? "the menu bar" : "the notification area");
 

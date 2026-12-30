@@ -229,7 +229,7 @@ test("a deck is written as a clean package, and its preview reads back what was 
   assert.deepEqual(imageInfo(image), { type: "png", mime: "image/png", width: 160, height: 90 });
   const written = await writeDeck(deck, { title: "Quarterly review", images: new Map([["shot.png", { bytes: image, ...imageInfo(image) }]]) });
   assert.deepEqual([written.slides, written.charts, written.tables, written.images], [8, 2, 1, 1]);
-  // No folder entries: Office writes none, and the strict ZIP reader refuses a package it cannot account for.
+  // Keep the saved package compatible with older readers that refuse folder entries.
   const zip = zipParts(written.bytes, () => {});
   assert.equal(zip.names.some((name) => name.endsWith("/")), false);
   assert.equal(Object.values((await JSZip.loadAsync(written.bytes)).files).some((entry) => entry.dir), false);
@@ -288,6 +288,8 @@ test("a deck description is checked before anything is written", () => {
   refused([{ title: "a", chart: { categories: ["a"], series: [{ values: ["1"] }] } }], /values\[1\] must be a number/);
   refused([{ title: "a", table: { rows: Array.from({ length: 41 }, () => ["x"]) } }], /at most 40 rows fit a slide/);
   refused([{ title: "a", bullets: Array.from({ length: 41 }, () => "x") }], /at most 40 bullets/);
+  refused([{ title: "a", bullets: Array(40).fill("x") }], /Slide 1.*do not fit.*Split/i);
+  refused([{ ...DECK.slides[3], bullets: Array(8).fill("x") }], /Slide 1.*do not fit.*Split/i);
   refused([{ title: "x".repeat(301) }], /title is at most 300 characters/);
   refused([{ title: "a" }], /theme\.accent must be a color/, { accent: "teal" });
   refused([{ title: "a" }], /theme\.font is a font name/, { font: "Arial\"; x" });
@@ -296,6 +298,56 @@ test("a deck description is checked before anything is written", () => {
   assert.equal(validateDeckSpec({ slides: [{ title: "a" }], theme: { accent: "#FDE047" } }).theme.onAccent, "111827");
   assert.equal(validateDeckSpec({ slides: [{ title: "a" }], theme: { dark: true } }).theme.background, "0F172A");
   assert.equal(imageInfo(Buffer.from("not an image at all, just some text bytes")), null);
+});
+
+test("bullet capacity follows the actual slide and column layout before writing (#1219)", async () => {
+  const pipeline = DECK.slides[3];
+  const bullets = Array.from({ length: 8 }, (_unused, index) => `Account ${index + 1}`);
+  const seven = { ...pipeline, bullets: bullets.slice(0, 7) };
+  const full = { title: pipeline.title, bullets };
+  const slides = [seven, full, { title: "More", bullets: Array(17).fill("One line") }];
+  const deck = parsePresentation((await writeDeck(validateDeckSpec({ slides }))).bytes);
+  assert.equal(deck.slides.length, 3);
+  deck.slides.forEach((slide, index) => {
+    const body = slide.elements.find(element => element.paragraphs?.[0]?.bullet);
+    assert.deepEqual(body.paragraphs.map(p => p.runs[0].text), slides[index].bullets);
+    const height = body.paragraphs.reduce((total, p) => total + p.runs[0].size * Number((1.2 * p.lineSpacing).toFixed(2)) + p.spaceAfter, 0);
+    assert.ok(height - body.paragraphs.at(-1).spaceAfter <= body.h / 12_700, "the last line fits in the written box");
+    if (!index) {
+      assert.equal(body.paragraphs[0].runs[0].size, 12);
+      assert.ok(body.y + body.h < slide.elements.find(element => element.type === "table").y);
+    }
+  });
+  const refused = slide => assert.throws(() => validateDeckSpec({ slides: [full, slide] }), /Slide 2.*do not fit.*Split/i);
+  refused({ ...seven, subtitle: "This quarter" });
+  refused({ ...seven, text: "One more paragraph" });
+  refused({ ...full, bullets: Array(18).fill("One line") });
+  refused({ ...full, bullets: [Array(20).fill("x").join("\n")] });
+  const wrapped = { title: "Overview", bullets: Array(7).fill("A".repeat(130)) };
+  const wrappedDeck = parsePresentation((await writeDeck(validateDeckSpec({ slides: [wrapped] }))).bytes);
+  const html = renderPresentationHtml(wrappedDeck);
+  assert.equal((html.match(/class="bu" style="position:absolute;transform:translateX\(-100%\)/g) ?? []).length, 7,
+    "a hanging bullet cannot take a line away from a long first word");
+  refused({ ...wrapped, bullets: Array(7).fill("W".repeat(160)) });
+  refused({ ...wrapped, bullets: Array(7).fill("😀".repeat(130)) });
+  refused({ ...wrapped, chart: DECK.slides[2].chart });
+  refused({ ...wrapped, image: DECK.slides[4].image });
+  const columns = [{ heading: "A" }, { bullets: Array(16).fill("One line") }];
+  assert.doesNotThrow(() => validateDeckSpec({ slides: [{ title: "Options", columns }] }));
+  assert.throws(() => validateDeckSpec({ slides: [{ title: "Options", columns: [columns[0], { ...columns[1], heading: "B" }] }] }),
+    /Slide 1 column 2.*do not fit.*Split/i);
+});
+
+test("a slide that cannot fit is refused before approval or replacement (#1219)", async () => {
+  const path = join(fixture, "overfull.pptx");
+  writeFileSync(path, "keep this file");
+  const args = { type: "pptx", title: "Pipeline", slides: [{ ...DECK.slides[3], bullets: Array(8).fill("x") }], path, overwrite: true };
+  const preflight = feature.preflight.create_artifact(args);
+  assert.equal(preflight?.blocked, true);
+  assert.match(preflight.message, /Slide 1.*do not fit.*Nothing was created/i);
+  const result = await createArtifactTool(args, { state: feature.createState({ ui: {} }) });
+  assert.equal(result.not_executed, true);
+  assert.equal(readFileSync(path, "utf8"), "keep this file");
 });
 
 test("a deck refuses characters a presentation cannot hold, and its title drops them (#387)", async () => {

@@ -674,7 +674,12 @@ test("a hand-off (show with wait) does not use up the request's time budget; oth
   const advance = (ms) => { clock += ms; mock.timers.tick(ms); };
   const deadline = createRequestDeadline(new AbortController(), 1_000, { graceMs: 500, now: () => clock });
   let handBack;
-  setBrowserHost({ run: (_operation, args) => (args.wait ? new Promise((resolve) => { handBack = resolve; }) : Promise.resolve({ ok: true })) });
+  setBrowserHost({ async run(_operation, args, { holdDeadline }) {
+    if (!args.wait) return { ok: true };
+    const release = holdDeadline();
+    try { return await new Promise(resolve => { handBack = resolve; }); }
+    finally { release(); }
+  } });
   try {
     // As dispatch runs it: the call in flight is work, and the handler gets holdDeadline (src/agent/settings.js).
     const context = { holdDeadline: () => deadline.hold() };

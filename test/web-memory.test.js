@@ -38,6 +38,20 @@ test("htmlToText keeps headings, lists and absolute links and drops scripts and 
   assert.doesNotMatch(page.text, /steal|Copyright|Home|\.x\{\}/);
 });
 
+test("htmlToText keeps links in headings and only the label of a local anchor", () => {
+  const html = '<h2><em>Permit</em> <a href="/fees"><strong>fees</strong></a> and <a href="#local">details</a></h2>';
+  assert.equal(htmlToText(html, "https://example.test/guide#top").text, "## Permit [fees](https://example.test/fees) and details");
+});
+
+test("blocks and breaks inside a heading keep its marker, text and links on one line", () => {
+  const html = '<h2><div>Block heading</div></h2><p>First paragraph.</p>' +
+    '<h3>Permit<br><div><a href="/fees">fees<br/>and rates</a></div><a href="#local">details</a></h3><p>Second paragraph.</p>';
+  const { text } = htmlToText(html, "https://example.test/guide");
+  const heading = "Permit [fees and rates](https://example.test/fees) details";
+  assert.equal(text, `## Block heading\n\nFirst paragraph.\n\n### ${heading}\n\nSecond paragraph.`);
+  assert.deepEqual(pagePassages(text).map(passage => passage.heading), ["Block heading", heading]);
+});
+
 test("an end tag with white space before its \">\" still ends the element", () => {
   const between = htmlToText("<script>var a = 1;</script ><p>Important content.</p><script>var b = 2;</script><p>After.</p>");
   assert.equal(between.text, "Important content.\n\nAfter.");
@@ -127,6 +141,37 @@ test("web_fetch with a query returns the page's matching passages and where each
     assert.match(none.query_note, /No passage matches/);
     assert.ok(none.content.startsWith("# Handbook"));
     assert.equal((await webFetchTool({ url: "https://example.test/handbook", query: 7 }, { lookup: publicLookup })).not_executed, true);
+  });
+});
+
+test("web_fetch includes a late match and reports exactly the characters shown, even after trimming", async () => {
+  const text = "Intro\r\n\r\n" + "plain ".repeat(200) + "permit  \r\n\r\nEnd";
+  const url = "https://example.test/permits";
+  await withFetch(async () => new Response(text), async () => {
+    for (const max_chars of [500, 10_000]) {
+      const found = await webFetchTool({ url, query: "permits", max_chars }, { lookup: publicLookup });
+      assert.equal(found.passages_shown, 1);
+      assert.ok(found.content.length <= max_chars);
+      const [, from, to, body] = /^\[characters (\d+)-(\d+)\]\n([\s\S]*)$/.exec(found.content);
+      assert.match(body, /permit$/);
+      assert.equal(body, text.slice(Number(from), Number(to)));
+      if (max_chars === 10_000) assert.equal(Number(from), text.indexOf("plain"));
+    }
+  });
+});
+
+test("a short web_fetch excerpt centers a matching prefix in the original text and budgets for its heading", async () => {
+  const heading = "Application information";
+  // The initial substring is not a word match. Each ligature expands during normalization.
+  const text = `## ${heading}\r\n\r\nprerestart ` + "ﬁle ".repeat(200) + "📌".repeat(150) + "RESTARTING" + "📌".repeat(150);
+  await withFetch(async () => new Response(text), async () => {
+    const found = await webFetchTool({ url: "https://example.test/restart", query: "restart", max_chars: 500 }, { lookup: publicLookup });
+    assert.ok(found.content.length <= 500);
+    const [, from, to, label, body] = /^\[characters (\d+)-(\d+), under "([^"]+)"\]\n([\s\S]*)$/.exec(found.content);
+    assert.equal(label, heading);
+    assert.equal(body, text.slice(Number(from), Number(to)));
+    assert.ok(body.isWellFormed(), "neither edge splits a surrogate pair");
+    assert.ok(body.indexOf("RESTARTING") > 150 && body.indexOf("RESTARTING") < body.length - 150);
   });
 });
 
@@ -622,16 +667,132 @@ test("reusing a deleted memory's name does not let its old successor retire the 
   memoryDeleteTool({ name: earlier.name });
 });
 
-test("a memory's saved status follows a successor only in the same scope", () => {
+test("neither end of a replacement can change project or application and hide a reused name", async t => {
+  const { readMemory, saveMemory, deleteMemory } = await import("../src/memory.js");
+  const first = { name: "hours-first", description: "Hours", content: "Nine to five", project: "alpha", application: "portal" };
+  const next = { ...first, name: "hours-next", content: "Eight to four" };
+  t.after(() => { for (const { name } of [next, first]) if (readMemory(name)) deleteMemory(name); });
+  for (const field of ["project", "application"]) {
+    for (const endpoint of [first, next]) {
+      saveMemory(first);
+      saveMemory({ ...next, replaces: first.name });
+      const before = [readMemory(first.name), readMemory(next.name)];
+      // An ordinary edit omits replaces and inherits the link.
+      assert.match(memorySaveTool({ ...endpoint, [field]: "beta" }).error, /same scope/);
+      assert.deepEqual([readMemory(first.name), readMemory(next.name)], before);
+      deleteMemory(first.name);
+      assert.equal(readMemory(next.name).replaces, undefined);
+      saveMemory({ ...first, content: "Unrelated delivery schedule" });
+      assert.equal(readMemory(first.name).status, "active");
+      assert.ok(memorySearchTool({ query: "delivery schedule", project: "alpha", application: "portal" })
+        .memories.some(item => item.name === first.name));
+      // After detaching, the unlinked records can move freely.
+      saveMemory({ ...endpoint, [field]: "beta" });
+      assert.equal(readMemory(endpoint.name)[field], "beta");
+      deleteMemory(next.name);
+      deleteMemory(first.name);
+    }
+  }
+});
+
+test("a legacy successor stays editable on the Memory page even after its out-of-scope predecessor is deleted", async () => {
+  const { memoriesView, saveMemoryFromDesktop } = await import("../src/desktop/data.js");
   const previous = { name: "scope-previous", description: "Hours", content: "Open at nine" };
   const next = { name: "scope-next", description: "Summer hours", content: "Open at eight" };
   assert.equal(memorySaveTool(previous).action, "memory_created");
   assert.equal(memorySaveTool({ ...next, replaces: previous.name }).action, "memory_created");
   assert.equal(memorySaveTool({ ...previous, content: "Open at nine daily" }).action, "memory_updated");
-  assert.equal(memorySaveTool({ ...next, project: "another" }).action, "memory_updated");
+  // An older installation or a hand edit could leave a mismatched link.
+  const path = listMemories().find(memory => memory.name === next.name).path;
+  writeFileSync(path, readFileSync(path, "utf8").replace("replaces:", "project: another\nreplaces:"));
   assert.equal(memorySearchTool({ name: previous.name }).memories[0].status, "active");
-  memoryDeleteTool({ name: next.name });
-  memoryDeleteTool({ name: previous.name });
+  assert.match(memorySaveTool({ ...previous, project: "another" }).error, /same scope/);
+  assert.match(memorySaveTool({ ...next, replaces: previous.name }).error, /same scope/);
+  assert.equal(memorySaveTool(next).action, "memory_updated");
+  const current = () => memoriesView([]).find(memory => memory.name === next.name);
+  const edit = content => saveMemoryFromDesktop({ ...next, type: "fact", revision: current().revision, content }, []);
+  await edit("Open at seven");
+  assert.equal(current().content, "Open at seven");
+  assert.equal(current().project, "another");
+  assert.equal(memorySearchTool({ name: next.name }).memories[0].replaces, undefined);
+  assert.equal(memorySearchTool({ name: previous.name }).memories[0].status, "active");
+  assert.equal(memoryDeleteTool({ name: previous.name }).action, "memory_deleted");
+  await edit("Open at six");
+  assert.equal(current().content, "Open at six");
+  assert.match(readFileSync(path, "utf8"), /^replaces: scope-previous$/m);
+  // An old dangling link must not silently hide a newly created memory.
+  assert.match(memorySaveTool({ ...previous, project: "another" }).error, /still linked/);
+  assert.equal(memorySearchTool({ name: previous.name }).count, 0);
+  assert.equal(memoryDeleteTool({ name: next.name }).action, "memory_deleted");
+});
+
+function legacyScopePair(t, field) {
+  const previous = { name: "legacy-source-" + field, description: "Hours", content: "Morning shift", project: "alpha", application: "portal" };
+  const next = { ...previous, name: "legacy-next-" + field, content: "Evening shift" };
+  t.after(() => { for (const { name } of [next, previous]) memoryDeleteTool({ name }); });
+  assert.equal(memorySaveTool(previous).action, "memory_created");
+  assert.equal(memorySaveTool({ ...next, replaces: previous.name }).action, "memory_created");
+  // Older versions let an implicit edit move just the successor.
+  const { path } = listMemories().find(memory => memory.name === next.name);
+  const text = readFileSync(path, "utf8").replace(`${field}: ${next[field]}`, `${field}: beta`);
+  writeFileSync(path, text);
+  return { previous, next };
+}
+
+test("a legacy successor can return only to its predecessor's scope without disclosing the other record", async t => {
+  const { readMemory, saveMemory, memoryRevision } = await import("../src/memory.js");
+  for (const field of ["project", "application"]) {
+    const { previous, next } = legacyScopePair(t, field);
+    const moved = readMemory(next.name);
+    assert.equal(moved[field], "beta");
+    const edit = { name: next.name, description: next.description, content: "Evening shift revised" };
+    saveMemory(edit, { reviewedRevision: memoryRevision(moved) });
+    assert.equal(readMemory(previous.name).status, "active");
+    assert.equal(readMemory(next.name).replaces, previous.name);
+    const results = memorySearchTool({ project: moved.project, application: moved.application, query: "shift" });
+    assert.ok(results.memories.some(memory => memory.name === next.name));
+    assert.doesNotMatch(JSON.stringify(results), /legacy-source|Morning shift/);
+    assert.match(memorySaveTool({ ...edit, [field]: "third" }).error, /same scope/);
+    assert.match(memorySaveTool({ ...edit, replaces: previous.name }).error, /same scope/);
+    const restore = { ...edit, [field]: previous[field] };
+    if (field === "application") restore.replaces = previous.name;
+    assert.equal(memorySaveTool(restore).action, "memory_updated");
+    assert.equal(readMemory(previous.name).replaced_by, next.name);
+    assert.equal(memorySearchTool({ name: next.name }).memories[0].replaces, previous.name);
+    assert.equal(memoryDeleteTool({ name: previous.name }).action, "memory_deleted");
+    assert.equal(readMemory(next.name).replaces, undefined);
+    assert.equal(memorySaveTool({ ...previous, content: "Unrelated fact" }).action, "memory_created");
+    assert.equal(readMemory(previous.name).status, "active");
+  }
+});
+
+test("restoring a legacy link rechecks the predecessor under lock and respects explicit edits", async t => {
+  const { readMemory, saveMemory, saveMemoryAsync } = await import("../src/memory.js");
+  const { previous, next } = legacyScopePair(t, "project");
+  saveMemory({ ...next, project: "beta", observed_at: "2026-03-01T00:00:00.000Z" });
+  saveMemory({ ...previous, observed_at: "2026-04-01T00:00:00.000Z" });
+  assert.throws(() => saveMemory(next), /older/i);
+  const fresh = { ...next, observed_at: "2026-05-01T00:00:00.000Z" };
+  const pending = saveMemoryAsync(fresh);
+  saveMemory({ ...previous, content: "Revised morning shift", provenance: "user-explicit" });
+  await assert.rejects(pending, { code: "ESTALE" });
+  assert.throws(() => saveMemory(fresh), /explicit/);
+  assert.equal(readMemory(next.name).project, "beta");
+  assert.equal(readMemory(previous.name).status, "active");
+});
+
+test("a queued scope change cannot separate a replacement added before it took the lock", async t => {
+  const { saveMemory, saveMemoryAsync, readMemory, deleteMemory } = await import("../src/memory.js");
+  const first = { name: "scope-race", description: "Meeting day", content: "Monday" };
+  const next = { ...first, name: "scope-race-next", replaces: first.name, content: "Tuesday" };
+  t.after(() => { for (const { name } of [next, first]) if (readMemory(name)) deleteMemory(name); });
+  saveMemory(first);
+  const move = saveMemoryAsync({ ...first, project: "beta" });
+  saveMemory(next);
+  await assert.rejects(move, { code: "ESTALE" });
+  assert.equal(readMemory(first.name).project, undefined);
+  assert.equal(readMemory(first.name).replaced_by, next.name);
+  assert.equal(readMemory(next.name).replaces, first.name);
 });
 
 test("a memory save cannot overwrite an explicit edit made before the writer took the lock", (t) => {
