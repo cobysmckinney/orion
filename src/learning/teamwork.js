@@ -47,6 +47,7 @@ function validPair(pair) {
 function parse(text) {
   const data = JSON.parse(text);
   if (!SCOPES.includes(data?.scope) || (data.generation !== undefined && !revision(data.generation)) ||
+      (data.introductionCursor !== undefined && (!count(data.introductionCursor) || data.introductionCursor > MAX_PAIRS)) ||
       !Array.isArray(data.pairs) || data.pairs.length > MAX_PAIRS ||
       (data.attempts !== undefined && (!Array.isArray(data.attempts) || data.attempts.length > CHATS_PER_DAY ||
         !data.attempts.every(item => typeof item === "string" && /^[a-f0-9]{64}$/.test(item)))) ||
@@ -145,21 +146,39 @@ export function recordTeamTask({ ids, followUps, partial, generation = teamState
   });
 }
 
-function choosePair(pairs, ids, bots, attempts) {
-  const tried = pair => attempts.includes(attempt(pair.ids));
-  const eligible = pairs.filter(pair => !pair.suggested && pair.ids.every(id => bots.has(id)) &&
-    (ids ? pair.ids.every(id => ids.includes(id)) : !pair.conversations) && !tried(pair));
-  // Start with partners who have worked together. Prefer whoever has
-  // gone longest without a discussion, then the most shared tasks.
-  if (eligible.length) return eligible.sort((a, b) =>
-    a.lastChat - b.lastChat || b.tasks - a.tasks || b.followUps - a.followUps)[0];
-  // A solo task can introduce a new pair, never churn existing roles.
-  // Stop at the first match instead of materializing a whole roster squared.
-  if (ids || pairs.length >= MAX_PAIRS) return;
-  const known = new Set(pairs.map(pair => key(pair.ids)));
+// Start with partners who have worked together, then walk the rest of
+// the roster. Keep each position stable when an introduction succeeds:
+// accepting a split moves a record to the front of the file, and a new
+// record with no shared tasks still belongs in roster order.
+function* introductions(pairs, bots) {
+  const known = new Map(pairs.map(pair => [key(pair.ids), pair]));
+  yield* pairs.filter(pair => pair.tasks && pair.ids.every(id => bots.has(id))).sort((a, b) =>
+    b.tasks - a.tasks || b.followUps - a.followUps || key(a.ids).localeCompare(key(b.ids)));
   for (const combo of combinations(bots.keys())) {
-    if (!known.has(key(combo)) && !attempts.includes(attempt(combo))) return initial(combo);
+    const pair = known.get(key(combo));
+    if (!pair && pairs.length < MAX_PAIRS) yield initial(combo);
+    else if (pair?.tasks === 0) yield pair;
   }
+}
+
+function choosePair({ pairs, introductionCursor = 0 }, ids, bots, attempts) {
+  const available = pair => !pair.suggested && !attempts.includes(attempt(pair.ids));
+  // A shared task still prefers the partners who have waited longest
+  // for a discussion. It cannot advance the solo introduction queue.
+  if (ids) {
+    const eligible = pairs.filter(pair => pair.ids.every(id => bots.has(id) && ids.includes(id)) && available(pair));
+    const pair = eligible.sort((a, b) => a.lastChat - b.lastChat || b.tasks - a.tasks || b.followUps - a.followUps)[0];
+    return { pair };
+  }
+  let position = 0, first;
+  for (const pair of introductions(pairs, bots)) {
+    position++;
+    if (pair.conversations || !available(pair)) continue;
+    const choice = { pair, introductionCursor: position };
+    if (position > introductionCursor) return choice;
+    first ??= choice;
+  }
+  return first;
 }
 
 // Claim the pair before either model request. Two windows or processes
@@ -172,25 +191,32 @@ export async function claimTeamChat(ids, now, eligible, generation = teamState()
     const attempts = data.day === day && Array.isArray(data.attempts) ? data.attempts : [];
     if (attempts.length >= CHATS_PER_DAY) return;
     const bots = speakers();
-    const pair = choosePair(data.pairs, ids, bots, attempts);
+    const { pair, introductionCursor } = choosePair(data, ids, bots, attempts) ?? {};
     if (!pair) return;
     const { conversations, tasks, followUps, partial, agreed } = pair;
     const i = conversations % 2;
     claim = { pair, day, scope: data.scope, generation, first: bots.get(pair.ids[i]), second: bots.get(pair.ids[1 - i]),
+      ...(introductionCursor && { introductionCursor, previousCursor: data.introductionCursor }),
       history: { conversations, tasks, followUps, partial, recent: sinceAgreement(pair),
         last: agreed ? { first: agreed[i], second: agreed[1 - i] } : null } };
-    return { ...data, day, attempts: [...attempts, attempt(pair.ids)] };
+    // Advance on reservation, even for a decline or malformed opening.
+    // Only the position persists. No pair is created by an attempt.
+    return { ...data, day, attempts: [...attempts, attempt(pair.ids)], ...(introductionCursor && { introductionCursor }) };
   });
   return claim;
 }
 
 // The shared learning budget has its own lock. While we waited for it
 // another window may have claimed a different pair or started a new day.
-export function releaseTeamChat({ day, pair }) {
+export function releaseTeamChat({ day, pair, introductionCursor, previousCursor }) {
   const hash = attempt(pair.ids);
   return store.updateAsync(data => {
     if (data.day !== day || !data.attempts?.includes(hash)) return;
-    return { ...data, attempts: data.attempts.filter(item => item !== hash) };
+    // A refused budget can otherwise skip every second pair forever.
+    // Never rewind a later introduction reserved by another window.
+    const rewind = introductionCursor && data.introductionCursor === introductionCursor;
+    return { ...data, attempts: data.attempts.filter(item => item !== hash),
+      ...(rewind && { introductionCursor: previousCursor }) };
   });
 }
 

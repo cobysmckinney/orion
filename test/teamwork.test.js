@@ -252,6 +252,89 @@ test("a budget store error releases the attempt, but a decline after starting st
   assert.equal(JSON.parse(stored()).attempts.length, 1);
 });
 
+test("releasing a failed introduction leaves a newer window's position and attempt intact", async () => {
+  make("Planner");
+  await setTeamScope("all");
+  const first = await claimTeamChat(null, epoch, () => true);
+  const second = await claimTeamChat(null, epoch, () => true);
+  const { introductionCursor, attempts } = JSON.parse(stored());
+  assert.equal(introductionCursor, 2);
+  await releaseTeamChat(first);
+  assert.equal(JSON.parse(stored()).introductionCursor, introductionCursor);
+  assert.deepEqual(JSON.parse(stored()).attempts, [attempts[1]]);
+  const third = await claimTeamChat(null, epoch, () => true);
+  assert.notDeepEqual(third.pair.ids, first.pair.ids);
+  assert.notDeepEqual(third.pair.ids, second.pair.ids);
+  assert.equal(JSON.parse(stored()).introductionCursor, 3);
+  assert.equal(await claimTeamChat(null, epoch, () => true), null);
+});
+
+test("a second introduction denied by the daily learning limit gets a turn on another day", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: epoch });
+  const c = make("Planner").id;
+  await setTeamScope("all");
+  await recordTeamTask(board([a, b]), () => true);
+  await recordTeamTask(board([c, "main"]), () => true);
+  saveConfig({ LEARNING_DAILY_LIMIT: "2" });
+  const first = fixture(t), second = fixture(t);
+  for (let offset = 0; offset < 6; offset++) {
+    first.offer({ board: null }, () => null);
+    assert.equal(await first.flush(), "unchanged");
+    second.offer({ board: null }, () => null);
+    assert.equal(await second.flush(), "skipped");
+    assert.equal(JSON.parse(stored()).attempts.length, 1);
+    first.tomorrow();
+    second.tomorrow();
+    t.mock.timers.tick(day);
+  }
+  const pairs = first.calls.map(({ prompt }) => /^You are @(\w+), speaking to @(\w+)/.exec(prompt).slice(1).sort().join("/"));
+  assert.equal(second.calls.length, 0);
+  assert.equal(new Set(pairs).size, 6, "a refused reservation must not skip every second pair");
+});
+
+for (const opening of ["declined", "malformed", "accepted", "mixed"]) {
+  test(`All bots rotates through stored and new pairs after ${opening} introductions`, async t => {
+    const c = make("Planner").id;
+    await setTeamScope("all");
+    await recordTeamTask(board([a, b]), () => true);
+    await recordTeamTask(board([c, "main"]), () => true);
+    const original = teamworkView().pairs;
+    const attempts = [];
+    for (let offset = 0; offset < 4; offset++) {
+      // Reopen two windows each day. Neither window can carry an
+      // in-memory cursor into the next day or own both reservations.
+      const windows = [0, 1].map(() => fixture(t, { now: () => epoch + offset * day }));
+      const offer = window => window.offer({ board: null, withModel: (_signal, run) => run(async prompt => {
+        if (prompt.includes("Proposal from @")) return { text: JSON.stringify(replies[1]) };
+        const [, first, second] = /^You are @(\w+), speaking to @(\w+)/.exec(prompt);
+        const pair = [first, second].sort().join("/");
+        attempts.push(pair);
+        if (opening === "declined" || (opening === "mixed" && pair === "Analyst/Writer")) return { text: "null" };
+        if (opening === "malformed") return { text: "{" };
+        return { text: JSON.stringify(replies[0]) };
+      }) });
+      const start = attempts.length;
+      windows.forEach(offer);
+      await Promise.all(windows.map(window => window.flush()));
+      const today = attempts.slice(start);
+      const expected = offset < 3 || ["declined", "malformed"].includes(opening) ? 2 : opening === "mixed" ? 1 : 0;
+      assert.equal(today.length, expected);
+      assert.equal(new Set(today).size, expected);
+      if (!offset) assert.deepEqual(today.sort(), ["Analyst/Writer", "Gizmo/Planner"]);
+      offer(windows[0]);
+      assert.equal(await windows[0].flush(), "skipped");
+      assert.equal(attempts.length, start + expected);
+    }
+    assert.equal(new Set(attempts.slice(0, 6)).size, 6, "all six pairs should get a turn before a repeat");
+    if (opening === "accepted") assert.equal(teamworkView().pairs.length, 6);
+    if (opening === "declined" || opening === "malformed") {
+      assert.deepEqual(teamworkView().pairs, original, "attempts cannot create agreements or change history");
+      assert.deepEqual(attempts.slice(6).sort(), attempts.slice(0, 2).sort());
+    }
+    assert.doesNotMatch(stored(), /Analyst|Planner|Writer|Gizmo|draft the text/);
+  });
+}
+
 test("the real idle callback waits for quiet and cannot run while another chat is working", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const recorded = Promise.withResolvers(), saved = Promise.withResolvers();
