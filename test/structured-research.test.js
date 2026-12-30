@@ -289,7 +289,7 @@ test("the report compares both claims to the last complete run across a timeout,
 
   const old = r.record();
   await r.submit("Show the same file.", callsWith("show_artifact", { path: r.path }), final("Shown."));
-  assert.equal(r.record().version, old.version + 1);
+  assert.equal(r.record().version, old.version, "showing it is not a new version (#1555)");
   assert.deepEqual(r.ledger(), partial);
   await r.reopen();
   assert.deepEqual(r.ledger(), partial);

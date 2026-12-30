@@ -344,19 +344,22 @@ async function build(request, { signal }) {
 }
 
 // A receipt can attest to the bytes written, never to how a page renders.
+// Returns { same, revision }: whether the file holds these bytes, when that
+// could be checked, and their SHA-256 when it does.
 // Bound the synchronous comparison and use the same no-follow descriptor
 // and identity checks as other file writes. A busy file stays unverified.
 function matchingBytes(path, bytes) {
-  if (bytes.length > 8 * 1024 * 1024) return undefined;
+  if (bytes.length > 8 * 1024 * 1024) return {};
   try {
     const file = lstatSync(path);
-    if (!file.isFile() || file.size !== bytes.length) return false;
-    return fileRevisionOnDisk(path, file) === fileRevision(bytes);
-  } catch { return undefined; }
+    if (!file.isFile() || file.size !== bytes.length) return { same: false };
+    const revision = fileRevision(bytes);
+    return fileRevisionOnDisk(path, file) === revision ? { same: true, revision } : { same: false };
+  } catch { return {}; }
 }
 
-// Builds and writes the file. Resolves { path, bytes, replaced, facts,
-// external }; throws ArtifactRefusal when the request cannot be carried out
+// Builds and writes the file. Resolves { path, bytes, revision, replaced,
+// facts, external }; throws ArtifactRefusal when the request cannot be carried out
 // (nothing was written).
 export async function createArtifactFile(request, { signal, reviewArgs } = {}) {
   let target = resolveTarget(request);
@@ -365,8 +368,8 @@ export async function createArtifactFile(request, { signal, reviewArgs } = {}) {
   const built = await build(request, { signal });
   signal?.throwIfAborted();
   target = await writeNewFile(target, built.bytes, signal);
-  const same = signal?.aborted ? undefined : matchingBytes(target.writePath, built.bytes);
-  return { path: target.path, bytes: built.bytes.length, replaced: target.replaces,
+  const { same, revision } = signal?.aborted ? {} : matchingBytes(target.writePath, built.bytes);
+  return { path: target.path, bytes: built.bytes.length, revision, replaced: target.replaces,
     facts: { ...built.facts, ...(same !== undefined && { same_bytes: same }) }, external: built.external };
 }
 

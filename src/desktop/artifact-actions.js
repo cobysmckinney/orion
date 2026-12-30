@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { discardStagedAttachments, MAX_ATTACHMENT_BYTES, queueAttachment } from '../attachments.js';
-import { artifactIdentity as identity } from '../artifacts/file-identity.js';
+import { artifactIdentity as identity, contentRevision } from '../artifacts/file-identity.js';
 import { stageDesktopAttachments } from './attachment-staging.js';
 import { REVIEW_LIMITS } from '../artifacts/review.js';
 import { namesDataStream, sameFile } from '../paths.js';
@@ -17,6 +17,15 @@ const inspect = path => lstat(path, { bigint: true }).catch(() => null);
 
 export async function artifactStamp(path) {
   return identity(await inspect(path));
+}
+
+// Saving the same bytes again, or touching the file, changes its dates and
+// not what the user reviewed. Follow the file while its content is the same.
+async function followSameContent(source) {
+  const { path } = source.record;
+  const stamp = await artifactStamp(path);
+  if (!stamp || !source.identity || !source.revision || stamp === source.identity) return;
+  if (await contentRevision(path) === source.revision && await artifactStamp(path) === stamp) source.identity = stamp;
 }
 
 async function checkFiles(source, paths) {
@@ -65,12 +74,15 @@ export function previewContext({ chats, displayed, lookup }, chatId, conversatio
 }
 
 const reviewChanged = () => new Error('The file or notes changed. Reload the file and review the notes again.');
+// A note belongs to the bytes it was written about: it is out of date once
+// they differ, whatever the version or the file's dates say (#1555). The
+// panel takes a usable note as one about the version it shows.
 function visibleNotes(record, source) {
   return (record.notes ?? []).filter(note => note.botId === record.botId && note.conversationId === record.conversationId)
-    .map(({ id, section, comment, resolved, version, updatedAt, identity, revision }) => ({
-      id, section, comment, resolved, version,
-      stale: version !== record.version || updatedAt !== record.updatedAt || identity !== source.identity || revision !== source.revision,
-    }));
+    .map(({ id, section, comment, resolved, version, revision }) => {
+      const stale = revision !== source.revision;
+      return { id, section, comment, resolved, version: stale ? version : record.version, stale };
+    });
 }
 
 function changeNotes(record, source, change) {
@@ -94,6 +106,7 @@ export function createArtifactReview(host) {
     const { chat, source, check } = previewContext(host, chatId, conversationId, id, version, updatedAt);
     let record = check({ writing: !!change });
     if (change) {
+      await followSameContent(source);
       if (await artifactStamp(record.path) !== source.identity) throw reviewChanged();
       record = check();
       const notes = changeNotes(record, source, change);
@@ -133,6 +146,8 @@ export function createArtifactStager(host) {
     const copies = new Map();
     try {
       const paths = [source.record.path];
+      await followSameContent(source);
+      check();
       if (compare) {
         await checkFiles(source, paths);
         check();

@@ -8,7 +8,7 @@ import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
 import { pdfFixture } from "./fixtures/pdf-package.js";
 import { xlsxZip } from "./fixtures/xlsx-package.js";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -1289,7 +1289,7 @@ test("create_artifact writes the file, lists it and tells the interface; a refus
   const revised = await createArtifactTool({ type: "html", title: "Page", path: page.path, overwrite: true, html: "<p>again</p>" }, context);
   assert.deepEqual([revised.action, revised.id, revised.not_loaded], ["artifact_updated", "a1", undefined], revised.error);
   assert.equal(readFileSync(page.path, "utf8"), "<p>again</p>");
-  assert.deepEqual(shown, [["a1", "html", 1, true, true], ["a2", "xlsx", 1, true, true], ["a3", "pptx", 1, true, true], ["a3", "pptx", 2, true, true], ["a1", "html", 2, true, true]]);
+  assert.deepEqual(shown, [["a1", "html", 1, true, true], ["a2", "xlsx", 1, true, true], ["a3", "pptx", 1, true, true], ["a3", "pptx", 1, true, true], ["a1", "html", 2, true, true]]);
   // Replacing the workbook is a new version of the same artifact.
   const replaced = await documents.handlers.write_document({ path: book.path, overwrite: true, sheets: [{ name: "Data", rows: [["B", 4]] }] }, { featureStates: { artifacts: state }, ui });
   assert.deepEqual([replaced.action, shown.at(-1)], ["document_replaced", ["a2", "xlsx", 2, true, true]], replaced.error);
@@ -1320,6 +1320,41 @@ test("create_artifact writes the file, lists it and tells the interface; a refus
   feature.resetState(state);
   assert.deepEqual(feature.actions.artifacts(state), []);
   assert.equal(feature.session.save(state), null);
+});
+
+test("showing a file again keeps its version unless its bytes changed (#1555)", async () => {
+  const state = feature.createState({ ui: {} });
+  const path = join(fixture, "shown-again.html");
+  writeFileSync(path, "<p>Total 42</p>");
+  const show = async () => { await showArtifactTool({ path }, { state }); return { ...store.findArtifact(state, "a1") }; };
+  const first = await show();
+  utimesSync(path, new Date(1_000), new Date(1_000));
+  assert.deepEqual(await show(), first, "new dates alone are not a new version");
+  // The same holds after the conversation was saved and opened again.
+  store.restoreArtifacts(state, store.validateSavedArtifacts(JSON.parse(JSON.stringify(store.saveArtifacts(state)))));
+  assert.deepEqual(await show(), first);
+  writeFileSync(path, "<p>Total 43</p>");
+  const changed = await show();
+  assert.equal(changed.bytes, first.bytes);
+  assert.equal(changed.version, first.version + 1);
+  // Writing it is a new version even with the same content, as before.
+  const written = await createArtifactTool({ type: "html", title: "Page", path, overwrite: true, html: "<p>Total 43</p>" }, { state });
+  assert.equal(written.ok, true, written.error);
+  assert.equal(store.findArtifact(state, "a1").version, changed.version + 1);
+  assert.equal((await show()).version, changed.version + 1, "showing what was just written changes nothing");
+  // A saved revision that is not one is dropped, and the file still loads.
+  const [record] = store.saveArtifacts(state);
+  assert.equal(store.validateSavedArtifacts([{ ...record, revision: "old" }])[0].revision, undefined);
+  // Without a known revision (a file that cannot be read whole), nothing says it is the same.
+  assert.equal(store.registerArtifact(state, { kind: "html", path, shown: true }).version, changed.version + 2);
+});
+
+test("a stopped show lists nothing", async () => {
+  const state = feature.createState({ ui: {} });
+  const path = join(fixture, "stopped.html");
+  writeFileSync(path, "<p>x</p>");
+  await assert.rejects(showArtifactTool({ path }, { state, signal: AbortSignal.abort() }), { name: "AbortError" });
+  assert.deepEqual(store.listArtifacts(state), []);
 });
 
 test("a failed preview never turns a saved document into a failed write or a successful display", async () => {

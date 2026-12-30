@@ -52,6 +52,8 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
   // close, superseding selection, or late callback can confirm another file.
   function confirmPreview(chatId, record, signal) {
     if (disposed || !usable() || signal?.aborted) return "requested";
+    // Showing a file again that is already on view loads nothing new.
+    if (onView(chatId, record)) return record.kind === "pdf" ? "requested" : "shown";
     return new Promise(resolve => {
       const entry = { chatId, record, finish };
       const stop = () => finish("requested");
@@ -65,6 +67,12 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
       waiting.add(entry);
       signal?.addEventListener("abort", stop, { once: true });
     });
+  }
+
+  // The panel shows this file, with the content the record names.
+  function onView(chatId, record) {
+    const source = shown?.chatId === chatId && !shown.problem && attached ? shown.source : null;
+    return Boolean(source && record.revision && source.revision === record.revision && sameFile(source.record, record));
   }
 
   function report(chatId, record, status) {
