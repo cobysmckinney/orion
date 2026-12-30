@@ -547,9 +547,11 @@ test('a plain stop() leaves the run in progress alone and releases the lock when
   loop.stop();
   assert.equal(await loop.idle({ timeoutMs: 20 }), false, 'still running');
   assert.equal(loop.runInFlight, true);
+  assert.equal(loop.activeTaskName, 'Job keep-run');
   endRun();
   await ticking;
   assert.equal(loop.runInFlight, false);
+  assert.equal(loop.activeTaskName, '');
   assert.deepEqual(killed, []);
   assert.equal(schedule.findJob('keep-run').last_status, 'Finished');
   assert.equal(scheduler.schedulerStatus().running, false);

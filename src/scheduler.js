@@ -480,8 +480,10 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
   // A window may restart during an idle check, but not between claiming
   // a due slot and finishing its report.
   let runInFlight = false;
+  let activeTaskName = "";
   function setRunInFlight(active) {
     runInFlight = active;
+    if (!active) activeTaskName = "";
     try { onRunStateChange?.(active); }
     catch (error) { recordDiagnostic("scheduled_run_listener_failed", { phase: "scheduler", error }); }
   }
@@ -489,7 +491,10 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
   // prevent the remaining interruption reports from being delivered.
   function announce(event) {
     // A poll with no match is invisible in the activity feed and terminal.
-    if (isEventTask(event.job) && event.type === "started") return;
+    if (event.type === "started") {
+      if (isEventTask(event.job)) return;
+      activeTaskName = event.job.name;
+    }
     try {
       if (isEventTask(event.job) && event.result?.quiet) onCheck?.();
       else onEvent(event);
@@ -736,6 +741,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     },
     get running() { return running; },
     get runInFlight() { return runInFlight; },
+    get activeTaskName() { return activeTaskName; },
   };
 }
 

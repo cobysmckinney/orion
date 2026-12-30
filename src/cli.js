@@ -2,6 +2,7 @@
 // scheduler daemon, one scheduled job, the desktop app, and the commands for
 // troubleshooting (check, debug, --version, --help; src/cli-usage.js).
 import { settlesWithin } from "./core/wait.js";
+import { clipLine } from "./plain-text.js";
 import { recordDiagnostic } from "./diagnostics.js";
 import { installCrashReporting, reportIncident } from "./incidents.js";
 import { trustSystemCertificates } from "./system-ca.js";
@@ -49,11 +50,22 @@ export async function runTerminalSession({ ui, agent, stdin, scheduler, stopBack
   // that call to return. The normal end of input uses the same deadline.
   let deadline, quitting;
   function quit() {
-    deadline ??= setTimeout(() => {
+    if (quitting) return quitting;
+    deadline = setTimeout(() => {
       console.error(`Gizmo: shutdown did not finish within ${QUIT_DEADLINE_MS / 1000}s; exiting.`);
       host.exit(host.exitCode ?? 0);
     }, QUIT_DEADLINE_MS);
-    return quitting ??= agent.quit();
+    scheduler.stop();
+    stopBackground();
+    quitting = agent.quit();
+    // quit() closes the UI. A scheduled child can outlive it and keeps
+    // its own time limit, separate from the agent's shutdown deadline.
+    if (scheduler.runInFlight) {
+      const name = clipLine(scheduler.activeTaskName, 80);
+      const task = name ? `scheduled task “${name}”` : "a scheduled task";
+      console.error(`Gizmo is waiting for ${task} to finish before exiting. No new tasks will start in this terminal.`);
+    }
+    return quitting;
   }
   const terminate = () => quit().catch((error) => {
     recordDiagnostic("shutdown_failure", { error });
@@ -85,8 +97,6 @@ export async function runTerminalSession({ ui, agent, stdin, scheduler, stopBack
       await agent.submit(line);
     }
   } finally {
-    scheduler.stop();
-    stopBackground();
     try { await quit(); }
     finally {
       clearTimeout(deadline);
