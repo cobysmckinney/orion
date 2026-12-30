@@ -77,3 +77,23 @@ test('receipt indexes are rebuilt on restore and remain one-to-one across retrie
   assert.throws(() => reconcileBatchEvidence(updated, [{ ...receipt(2, 'submitted'), name: 'run_shell' }]), /mismatch/);
   assert.equal(updated.rows[1].effect.state, 'applied');
 });
+
+test('only the matching unchanged edit can release a previously applied row', () => {
+  const proposed = interpretBatch(start(), ['a'], { results: [{ id: 'a', decision: 'propose', label: 'write' }] });
+  const edit = { id: 'task-1:1', name: 'edit_file', state: 'submitted' };
+  const unchanged = { ...edit, unchanged: true };
+  const applied = reconcileBatchEffect(proposed, 'a', edit);
+  for (const receipt of [{ ...unchanged, name: 'browser' }, { ...unchanged, expectedRevision: 'a'.repeat(64) }]) {
+    assert.equal(reconcileBatchEffect(applied, 'a', receipt), applied);
+  }
+  assert.throws(() => reconcileBatchEffect(applied, 'a', { ...unchanged, id: 'task-1:2' }), /mismatch/);
+  assert.throws(() => reconcileBatchEffect(applied, 'a', { ...edit, state: 'not_executed' }), /cannot regress/);
+  const verified = reconcileBatchEffect(applied, 'a', { ...edit, state: 'verified' });
+  assert.throws(() => reconcileBatchEffect(verified, 'a', unchanged), /cannot regress/);
+  const corrected = reconcileBatchEffect(applied, 'a', unchanged);
+  assert.deepEqual(corrected.rows[0].effect, { actionId: edit.id, state: 'not_executed' });
+  assert.equal(reconcileBatchEvidence(corrected, [unchanged]), corrected);
+  const unknown = reconcileBatchEffect(corrected, 'a', { ...unchanged, id: 'task-1:2', state: 'outcome_unknown' });
+  assert.equal(unknown.rows[0].effect.state, 'unknown');
+  assert.throws(() => reconcileBatchEffect(unknown, 'a', { ...edit, id: 'task-1:3' }), /mismatch/);
+});
