@@ -4056,10 +4056,10 @@ async function run() {
     }
   }
 
-  await click('#place-back');
-  await editors();
   await checkReleaseGuide();
   await checkSettingsSearch();
+  await click('#place-back');
+  await editors();
 
   // First-run setup: its screens, as a new install shows them.
   await window.webContents.executeJavaScript("window.a11yDemo.deliver({ type: 'setup-required' }); true");

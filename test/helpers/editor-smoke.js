@@ -370,8 +370,9 @@ export async function checkEditors({ window, js, until: wait, press, click, next
       await deliver({ type: 'message', entry: { id: 'a11y-reply', role: 'GIZMO', text: 'The totals match.' } });
       await deliver({ type: 'finished', outcome: 'Finished', receipt: { id: '00000004-0000-4000-8000-000000000000', workflow: true, outcome: 'Finished', actions: 0, sources: 0 } });
       const dialog = '.workflow-editor';
-      await until("!!document.querySelector('.reply-reuse')", 'the reply can be reused');
-      await js("[...document.querySelectorAll('.reply-reuse')].at(-1).click()");
+      const reuse = "[...document.querySelectorAll('.turn')].find(turn => turn.textContent.includes('The totals match.'))?.querySelector('.reply-reuse')";
+      await until(`!!${reuse}`, 'the reply can be reused');
+      await js(`${reuse}.click()`);
       await until(`!!document.querySelector('${dialog} .procedure-editor')`, 'the group workflow');
       await js(`[...document.querySelectorAll('${dialog} .procedure-editor .field')].find(node => node.textContent.includes('@orders')).querySelector('input').id = 'a11y-duty'`);
       await rewrite('#a11y-duty', 'Check totals twice');
