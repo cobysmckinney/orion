@@ -97,7 +97,7 @@ The connector has no commands to deploy patches, restart computers, run custom q
 
 When connecting Google Workspace or a token-based app, choose **All bots** to include Gizmo and any bots you create later, or **Selected bots** to name the bots that can use the account. In a connected account, choose **Change bot access**. Review the bots and tasks affected, then choose **Save bot access**. The list distinguishes tasks with a known source from tasks that might use the account.
 
-The choice applies to connected-app tools in chat, helpers, scheduled tasks, Gmail watches and Linear status triggers. Renaming a bot keeps its access. Deleting it and creating a bot with the same name does not transfer access. A restricted connection is unavailable to older versions of Gizmo. Reconnecting a saved app starts with its previous bot selection. Microsoft 365, GitHub CLI and website sign-ins in the browser are separate.
+The choice applies to connected-app tools in chat, helpers, scheduled tasks, Gmail watches and Linear status triggers. Renaming a bot keeps its access. Deleting it and creating a bot with the same name does not transfer access. A restricted connection is unavailable to older versions of Gizmo. Reconnecting a saved app starts with its previous bot selection. If a check is refused or you cancel it, the form keeps your bots and other choices for the next try. Enter the token and host again. Microsoft 365, GitHub CLI and website sign-ins in the browser are separate.
 
 ## Storage and scheduled access
 

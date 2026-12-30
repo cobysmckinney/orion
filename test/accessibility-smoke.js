@@ -23,6 +23,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runDemo } from './helpers/demo-window.js';
+import { checkAccountRetry } from './helpers/account-retry-smoke.js';
 
 const AXE = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8');
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
@@ -4043,7 +4044,10 @@ async function run() {
       }
       if (tab === 'behavior') await checkSaving();
       if (tab === 'models') await checkProviderEdit();
-      if (tab === 'connections') await checkSignedInAccounts();
+      if (tab === 'connections') {
+        await checkSignedInAccounts();
+        await checkAccountRetry({ js, until, click });
+      }
       if (tab === 'system') await checkTransfer();
       if (tab === 'model-details') await checkTextEdits();
       if (tab === 'updates') await checkForcedColors('.channel-option input');

@@ -5540,12 +5540,18 @@ try {
     await until(`!!document.querySelector('${tanium} form')`);
   } finally { TANIUM_APP.credential = originalCredential; }
   await fill(tanium + ' select', 'server');
+  const botChoice = text => `[...document.querySelectorAll('${tanium} .account-bots label')].find(label => label.textContent.startsWith('${text}')).querySelector('input')`;
+  assert.equal(await js(botChoice('All bots') + '.checked'), true, 'the account that was disconnected leaves no choices behind');
+  await js(botChoice('Selected bots') + '.click()');
+  await until(`!!document.querySelector('${tanium} .account-choices')`);
+  await js(botChoice('Gizmo') + '.click()');
   // Invalid before any network call. Neither value should remain after submission.
   await fill(tanium + ' input[type=text]', 'http://tanium.example.invalid');
   await fill(tanium + ' input[type=password]', 'fixture-token');
   await js(`document.querySelector('${tanium} form').requestSubmit()`);
   await until(`document.querySelector('${tanium}')?.textContent.includes('approved Tanium API hostname')`);
   assert.equal(await js(`document.querySelector('${tanium} select').value`), 'server');
+  assert.deepEqual([await js(botChoice('All bots') + '.checked'), await js(botChoice('Gizmo') + '.checked')], [false, true], 'a refusal keeps the chosen bot (#1547)');
   assert.deepEqual(await js(`[...document.querySelectorAll('${tanium} .app-secret input')].map(field => field.value)`), ['', '']);
   assert.doesNotMatch(await js(`document.querySelector('${tanium}').textContent`), /fixture-token|tanium\.example\.invalid/);
   // The chosen API passes through the real preload and main checks. Only
@@ -5563,6 +5569,7 @@ try {
     await js(`document.querySelector('${tanium} form').requestSubmit()`);
     await until(`document.querySelector('${tanium} .app-connected')?.textContent === 'Connected'`);
     assert.deepEqual(checks, [['https://tanium.example.invalid/api/v2/session/current', 'GET', true]]);
+    assert.deepEqual(await js("window.orion.connections.apps.status().then(view => view.apps.find(app => app.id === 'tanium').connection.botIds)"), ['main']);
     assert.doesNotMatch(await js(`document.querySelector('${tanium}').textContent`), /fixture-token|tanium\.example\.invalid|Gateway/);
     await js("window.orion.connections.apps.disconnect('tanium')");
   } finally { globalThis.fetch = beforeTanium; }
