@@ -58,6 +58,25 @@ export function runDetails(run, elapsedMs, usageText = "") {
   return details.join(" · ");
 }
 
+// The agent can publish just one field. A missing directory keeps the
+// conversation's folder, while null explicitly returns to the default.
+export function terminalMeta(onChange) {
+  let directory = null;
+  const meta = {
+    toolMode: "bridge",
+    skillCount: 0,
+    get model() { return process.env.MODEL || ""; },
+    get workspace() { return directory || process.cwd(); },
+  };
+  function setMeta(value = {}) {
+    if (value.toolMode) meta.toolMode = value.toolMode;
+    if (Number.isInteger(value.skillCount)) meta.skillCount = value.skillCount;
+    if (value.directory === null || typeof value.directory === "string") directory = value.directory;
+    onChange?.();
+  }
+  return { meta, setMeta };
+}
+
 // The two lines /status shows.
 export function statusText({ phase, run, elapsedMs, toolMode }) {
   const progress = run ? ` · ${elapsedLabel(elapsedMs)} · ${run.steps} actions` : "";

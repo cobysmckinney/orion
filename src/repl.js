@@ -9,7 +9,7 @@ import { completeCommand, compactLine, describeTool, elapsedLabel, welcomeLines 
 import { outcomeTone } from "./outcomes.js";
 import { isReplyRole } from "./ui-roles.js";
 import {
-  APPROVAL_ARM_DELAY_MS, TOO_SOON_TEXT, isWarningActivity, busyCommand, runViewCommand, runDetails, statusText,
+  APPROVAL_ARM_DELAY_MS, TOO_SOON_TEXT, isWarningActivity, busyCommand, runViewCommand, runDetails, statusText, terminalMeta,
   toolFinishedOutput, showToolOutput, approvalText, optionAnswer, learnedText, continuationText, terminalLines, terminalPrompts, problemText,
 } from "./terminal-ui-shared.js";
 
@@ -72,7 +72,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
   let activityVisible = false;
   let viewMode = "splash";
   let phase = "Ready";
-  let toolMode = "bridge";
+  const { meta, setMeta } = terminalMeta();
   let statusLineActive = false;
   let streaming = false;
   let busy = false;
@@ -81,7 +81,6 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
   let statusTimer = null;
   let frame = 0;
   const activityEntries = [];
-  let skillCount = 0;
   let lastInput = "";
   if (interactive) commandPicker = createCommandPicker({
     rl, stdout, color, screen, onInput: refreshInput,
@@ -334,10 +333,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     // even after the input stream ends, so piped sessions run every command.
     pendingInput() { return lineBuffer.length; },
 
-    setMeta(meta = {}) {
-      if (meta.toolMode) toolMode = meta.toolMode;
-      if (Number.isInteger(meta.skillCount)) skillCount = meta.skillCount;
-    },
+    setMeta,
 
     setState(value, isBusy = false) {
       phase = value;
@@ -395,7 +391,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     },
 
     showStatus() {
-      out(statusText({ phase, run, elapsedMs: run ? Date.now() - run.started : 0, toolMode }));
+      out(statusText({ phase, run, elapsedMs: run ? Date.now() - run.started : 0, toolMode: meta.toolMode }));
     },
 
     enterConversation() {
@@ -403,7 +399,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     },
 
     showSplash() {
-      const lines = welcomeLines({ model: process.env.MODEL, workspace: process.cwd(), toolMode, skillCount }, (stdout.columns || 80) - 4);
+      const lines = welcomeLines(meta, (stdout.columns || 80) - 4);
       out("");
       lines.forEach((line, index) => out(`  ${index === 0 ? color.cyan(color.bold(line)) : index === 6 ? line : color.dim(line)}`));
       out("");
