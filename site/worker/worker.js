@@ -49,7 +49,14 @@ export default {
     if (!['GET', 'HEAD'].includes(request.method)) {
       return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
     }
-    const { origin, pathname } = new URL(request.url);
+    const url = new URL(request.url);
+    const { origin, pathname } = url;
+    // Keep the old HTTPS upgrade for installers even before the zone's
+    // redirect rule is active. Leave local development on its own origin.
+    if (url.protocol === 'http:') {
+      url.protocol = 'https:';
+      if (url.origin === PRIMARY_SITE || url.origin === LEGACY_SITE) return Response.redirect(url.href, 301);
+    }
     if (pathname === '/') return home(request, env.ASSETS, origin);
     if (pathname.startsWith('/media/') && pathname.endsWith('.mp4')) return serveFilm(request, env.ASSETS);
     if (INSTALLERS.has(pathname) || pathname.startsWith('/releases/') || pathname.startsWith('/content/')) {

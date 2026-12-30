@@ -33,6 +33,21 @@ test("one Worker serves two custom domains independently of the Pages origin", (
   assert.equal(root.href, new URL("../site/public/", import.meta.url).href);
 });
 
+test("HTTP requests upgrade to HTTPS on the same official host before contacting Pages", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected origin request"));
+  for (const origin of [primary, legacy]) {
+    for (const path of ["/", ...installers, "/releases/stable.json", "/content/channels/beta.json"]) {
+      for (const method of ["GET", "HEAD"]) {
+        const url = origin + path + "?ref=test";
+        const response = await serve(url.replace("https:", "http:"), { method });
+        assert.equal(response.status, 301);
+        assert.equal(response.headers.get("location"), url);
+      }
+    }
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test("both homepages keep sharing, the release link and install commands on the chosen site", async () => {
   for (const origin of [primary, legacy, "https://letgizmo.work.example.org", "http://localhost:8787"]) {
     const site = origin === primary ? primary : legacy;

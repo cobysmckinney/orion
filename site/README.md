@@ -103,7 +103,11 @@ briefly lose access to installs and updates.
 2. Remove the old Pages CNAME for `agent.ascii.computer` and
    [remove that custom domain from GitHub Pages](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site#removing-a-custom-domain).
    Leave Pages and its Actions workflow enabled. Clear conflicting records
-   before attaching the Worker. Keep HTTPS enabled on both public hosts.
+   before attaching the Worker. Set up an [HTTP to HTTPS redirect](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/always-use-https/)
+   for each hostname, preserving the host, path and query. Scope the rule to
+   `agent.ascii.computer` in its zone so other subdomains are unaffected.
+   The Worker also upgrades HTTP requests that reach its script. Static
+   assets can be served before the script runs.
 3. Check that the Pages files below return 200 directly. A 301 back to
    `agent.ascii.computer` means the switch is unfinished. The Worker would
    return 502 for these paths.
@@ -118,15 +122,23 @@ done
 
 **Every deployment.** Run `npx wrangler@4 deploy --config site/worker/wrangler.jsonc`
 when the page, demo, film or Worker changes. Check both homepages, film, demo
-and copied commands. Each pair below should have matching hashes and no
-redirect.
+and copied commands. Check that command-line clients get files without a
+browser challenge. HTTP should upgrade to HTTPS on the same host. HTTPS
+should return the same bytes as Pages without a redirect.
 
 ```bash
 set -eo pipefail
+base=https://cobysmckinney.github.io/orion
+for host in letgizmo.work agent.ascii.computer; do
+  target=$(curl -q -sSI -o /dev/null -w '%{http_code} %{redirect_url}' "http://$host/install.sh")
+  test "$target" = "301 https://$host/install.sh"
+done
 for path in install.ps1 install.sh install.mjs releases/stable.json releases/beta.json content/channels/stable.json content/channels/stable.json.sig; do
+  expected=$(curl -q -fsSL --max-redirs 0 "$base/$path" | shasum -a 256)
   for host in letgizmo.work agent.ascii.computer; do
-    printf '%s/%s  ' "$host" "$path"
-    curl -q -fsSL --max-redirs 0 "https://$host/$path" | shasum -a 256
+    echo "Checking $host/$path"
+    actual=$(curl -q -fsSL --max-redirs 0 "https://$host/$path" | shasum -a 256)
+    test "$actual" = "$expected"
   done
 done
 ```

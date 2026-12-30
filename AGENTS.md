@@ -155,8 +155,10 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   has the `windows-full` label), and the desktop smoke test
   (`npm run test:desktop`). The nightly (.github/workflows/nightly.yml) runs
   them all on `next` and gates the scheduled beta (docs/maintaining.md).
-- The website (https://agent.ascii.computer) is `site/`; `site/public` is what
-  gets deployed (see site/README.md). Its live demo bundles the renderer
+- The website is `site/`. One Cloudflare Worker (`site/worker/`) serves
+  https://letgizmo.work and https://agent.ascii.computer from `site/public/`.
+  Keep both hosts usable directly. Installers and signed update files come
+  from GitHub Pages (see site/README.md). The live demo bundles the renderer
   unchanged with a stand-in `window.orion` (site/demo/backend.js) that replays
   runs recorded from the real app. After renderer changes run
   `npm run build:site`; after protocol or tool-output changes run
@@ -229,8 +231,8 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   (a nightly beta from `next`, built only after that night's nightly test
   run passed; stable from `master` by hand, after the owner
   approves), `release-manage.yml` (renew, pause, rollback, the bridge target)
-  and `pages.yml` (deploys the website, which runs from `next` and takes
-  site/public from `master`). What the website serves is recorded on the
+  and `pages.yml` (runs from `next`, publishes site/public from `master` and
+  the update files to Pages). The published releases are recorded on the
   `release-state` branch, which only the workflows push to. Copies from 27.1
   read https://agent.ascii.computer/releases/<channel>.json and download from
   GitHub Releases; /content/ there is a format-2 bridge for copies up to 6.4,
