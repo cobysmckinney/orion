@@ -33,6 +33,7 @@ function reasonText(reason, labels) {
   }
   const texts = {
     in_use: "a file in it is in use by another program. Close it and try again.",
+    changed: "the folder changed while Gizmo was checking it. Try again.",
     cloud_folder: "OneDrive syncs that folder, and a rename there would upload everything again.",
     other_volume: "it is on another drive than your home folder, and Gizmo never copies your data to move it.",
     taken: `${labels.moved} already exists and is not Gizmo's.`,

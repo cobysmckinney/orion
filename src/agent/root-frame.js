@@ -404,6 +404,7 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     turn.finishBoard = null;
     if (turn.boardNote) {
       turn.resultPreviews = null;
+      turn.replyReserve = 0;
       turn.boardNote = () => "The bot board closed when the user updated the request. No new invitations were sent.";
       turn.toolset = ctx.rootToolset();
     }

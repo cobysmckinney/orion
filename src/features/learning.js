@@ -69,10 +69,11 @@ const definitions = [toolDefinition("session_search",
     session_id: { type: "string" },
     query: param.string("Start near the first match."),
     offset: param.integer("Message index; next_offset pages on.", { minimum: 0 }),
+    char_offset: param.integer("Continue a message with its next_char_offset and its index as offset.", { minimum: 0 }),
   }, ["session_id"])];
 
 function sessionRead(args = {}) {
-  try { return readSessionExcerpt(args.session_id, { query: args.query, offset: args.offset }); }
+  try { return readSessionExcerpt(args.session_id, args); }
   catch (error) { return { error: error.message }; }
 }
 
