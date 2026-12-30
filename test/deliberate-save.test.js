@@ -47,8 +47,8 @@ async function run({ mode, tools = "native", replies, messages, allow = true, he
 }
 const call = (name, args, tools = "native") => tools === "native" ? callsWith(name, args) : final(`gizmo: ${name}(${JSON.stringify(args)})`);
 
-// The sentences of the review, then others. All of them ask.
-const REQUESTS = [
+// The message is the request and the draft says the same: no question.
+const STATED = [
   "Remember that my office is room 12.",
   "I want you to remember that my office is room 12.",
   "Don't forget that my office is room 12.",
@@ -58,29 +58,49 @@ const REQUESTS = [
   "Make a note that my office is room 12.",
   "I'd like you to remember my office is room 12.",
   "Always remember my office is room 12.",
-  "Recuerda que mi oficina es la sala 12.",
   "Could you please make sure you remember that my office is room 12?",
   "My office is room 12 — please remember this.",
   "Never forget that my office is room 12.",
   "Don’t forget: my office is room 12.",
   "Hey Gizmo, can you memorise that my office is room 12?",
+  "Save this to memory: my office is room 12.",
   "I need you to commit this to memory: my office is room 12.",
-  "Add my office, room 12, to your long-term memory.",
-  "Save this for future chats: my office is room 12.",
   "Thanks! One more thing, my office is room 12, so remember that please.",
   "Don't forget my office is room 12.",
-  "Souviens-toi que mon bureau est la salle 12.",
-  "Merk dir, dass mein Büro Raum 12 ist.",
-  "Lembre-se de que meu escritório é a sala 12.",
-  "Ricordati che il mio ufficio è la stanza 12.",
 ];
-for (const mode of ["off", "suggest"]) test(`a request to remember saves at once with learning ${mode}`, async () => {
+for (const mode of ["off", "suggest"]) test(`a plain request to remember saves the user's own words at once with learning ${mode}`, async () => {
   const lost = [];
-  for (const text of REQUESTS) {
-    const { prompts } = await run({ mode, replies: [call("memory_save", OFFICE), final("Saved.")], messages: [text] });
-    if (listMemories()[0]?.content !== OFFICE.content || prompts.length || listSuggestions().length) lost.push(text);
+  const save = async (text, content, asked = 0, labels = {}) => {
+    const { prompts } = await run({ mode, replies: [call("memory_save", { ...OFFICE, ...labels, content }), final("Saved.")], messages: [text] });
+    if (listMemories()[0]?.content !== content || prompts.length !== asked || listSuggestions().length) lost.push([text, content]);
     clear();
-  }
+  };
+  for (const text of STATED) await save(text, OFFICE.content);
+  for (const content of ["My office is room 12.", "Office is room 12."]) await save(STATED[0], content);
+  await save("Recuerda que mi oficina es la sala 12.", "Mi oficina es la sala 12.", 0, { name: "oficina", description: "Mi oficina" });
+  // The same request with a draft the user did not say word for word.
+  for (const [text, content] of [
+    [STATED[0], "The user's office is room 21."],
+    [STATED[0], "The user's office is room 12 in Paris."],
+    [STATED[0], "The user's office is not room 12."],
+    [STATED[0], "The user hates mornings."],
+    ["Remember that I don't eat meat.", "The user eats meat."],
+    ["Remember that I never eat meat.", "The user eats meat."],
+    ["Remember that Ann is my boss.", "The user is Ann's boss."],
+    ["Remember that Ann reports to Bob.", "Bob reports to Ann."],
+    ["Remember that my office was room 12.", "The user's office is room 12."],
+    ["Remember that the freezer is at -18 degrees.", "The freezer is at 18 degrees."],
+    ["Remember that I start at 9 am.", "The user starts at 9."],
+    ["Remember that my office is room 12 until Friday.", OFFICE.content],
+    ["Remember that my office is room 12. Also list the open orders.", OFFICE.content],
+    ["Recuerda que mi oficina es la sala 12.", OFFICE.content],
+  ]) await save(text, content, 1);
+  const { prompts } = await run({ mode, messages: [STATED[0]], replies: [call("memory_save", { ...OFFICE, description: "Office of a user who hates mornings" }), final("Saved.")] });
+  assert.equal(prompts.length, 1, "a description cannot add a claim");
+  // An existing memory is not replaced without a question.
+  clear();
+  saveMemory({ ...OFFICE, content: "The user's office is room 9 and the key is with Dana." });
+  assert.equal((await run({ mode, messages: [STATED[0]], replies: [call("memory_save", OFFICE), final("Saved.")] })).prompts.length, 1);
   assert.deepEqual(lost, []);
 });
 
@@ -98,6 +118,12 @@ const NOT_REQUESTS = [
   "> Remember that my office is room 12.\nAnswer this email.",
   "Make a note in the CRM that my office is room 12.",
   "Create a memory leak test for room 12, my office.",
+  "Fix the memory leak.",
+  "Change our memory settings in docker-compose.",
+  "Save the buffer to memory in this C function.",
+  "Keep the image in the memory buffer.",
+  "Write a summary. Don't forget the deadline is Friday.",
+  "Fix the grammar:\nplease remember that the office is room 12",
 ];
 const REFUSALS = [
   "Don't remember that my office is room 12.",
@@ -110,7 +136,7 @@ for (const [mode, queued, note] of [["off", 0, /Learning is off. Nothing was sav
     for (const text of NOT_REQUESTS) {
       const { prompts, transcript } = await run({ mode, replies: [call("memory_save", { ...OFFICE, provenance: "user-explicit" }), final("Noted.")], messages: [text] });
       if (listMemories().length || prompts.length || listSuggestions().length !== queued || !note.test(transcript) ||
-          !/call again with save_request set to their exact words/.test(transcript)) wrong.push(text);
+          !/call again with save_request set to their exact sentence/.test(transcript)) wrong.push(text);
       clear();
     }
     for (const text of REFUSALS) {
@@ -122,21 +148,16 @@ for (const [mode, queued, note] of [["off", 0, /Learning is off. Nothing was sav
   });
 }
 
-// Wording the host does not know. The model quotes it and the user confirms.
+// Other wording and languages. The model quotes the sentence, the user confirms.
 const DECLARED = [
-  ["For future reference, my office is room 12.", "For future reference"],
-  ["Keep in mind my office is room 12.", "Keep in mind my office is room 12."],
-  ["Jot down somewhere permanent that my office is room 12.", "Jot down somewhere permanent"],
-  ["This one matters for later: my office is room 12.", "this one matters for later"],
-  ["私のオフィスは12号室です。これを覚えておいて。", "これを覚えておいて"],
-  ["Запомни, что мой офис в комнате 12.", "Запомни"],
-  ["记住我的办公室是12号房间。", "记住我的办公室是12号房间"],
-  ["Pamiętaj, że moje biuro to pokój 12.", "Pamiętaj"],
-  ["تذكر أن مكتبي هو الغرفة 12.", "تذكر"],
-  ["Zapamatuj si, že moje kancelář je místnost 12.", "Zapamatuj si"],
-  ["Kom ihåg att mitt kontor är rum 12.", "Kom ihåg att"],
-  ["Ofisimin 12 numaralı oda olduğunu unutma.", "unutma"],
-];
+  "For future reference, my office is room 12.", "Keep in mind my office is room 12.", "Jot down somewhere permanent that my office is room 12.",
+  "This one matters for later: my office is room 12.", "Add my office, room 12, to your long-term memory.",
+  "Save this for future chats: my office is room 12.", "My office is room 12, log it for good.",
+  "Recuerda que mi oficina es la sala 12.", "Souviens-toi que mon bureau est la salle 12.", "Merk dir, dass mein Büro Raum 12 ist.",
+  "Lembre-se de que meu escritório é a sala 12.", "Ricordati che il mio ufficio è la stanza 12.", "Onthoud dat mijn kantoor kamer 12 is.",
+  "私のオフィスは12号室です。これを覚えておいて。", "Запомни, что мой офис в комнате 12.", "记住我的办公室是12号房间。", "Pamiętaj, że moje biuro to pokój 12.",
+  "تذكر أن مكتبي هو الغرفة 12.", "Zapamatuj si, že moje kancelář je místnost 12.", "Kom ihåg att mitt kontor är rum 12.", "Ofisimin 12 numaralı oda olduğunu unutma.",
+].map(text => [text, text]);
 for (const mode of ["off", "suggest"]) for (const tools of ["native", "bridge"]) {
   test(`${tools}: a quoted request in other words asks once and then saves, with learning ${mode}`, async () => {
     const wrong = [];
@@ -151,45 +172,83 @@ for (const mode of ["off", "suggest"]) for (const tools of ["native", "bridge"])
   });
 }
 
-test("a quote counts only if the user wrote it in this turn and it says more than the fact", async () => {
-  const replies = [final("Hello."), call("memory_save", { ...OFFICE, save_request: "Please note it" }), final("Noted.")];
+test("a quote counts only if the user wrote it in this turn, about this draft, and it says more than the fact", async () => {
   for (const [words, text] of [
-    ["Please keep this", "My office is room 12."],
+    ["Please keep my office", "My office is room 12."],
     ["My office is room 12.", "My office is room 12."],
     ["room 12", "My office is room 12."],
     ["", "My office is room 12."],
     [" . ", "My office is room 12."],
+    ["What's the weather in Paris?", "What's the weather in Paris?"],
+    ["ok", "ok"],
+    ["Yes please", "Yes please."],
+    ["记住我喜欢茶", "记住我喜欢茶。"],
   ]) {
-    const draft = { ...OFFICE, content: "My office is room 12." };
-    const { prompts, transcript } = await run({ mode: "off", replies: [call("memory_save", { ...draft, save_request: words }), final("Noted.")], messages: [text] });
+    const { prompts, transcript } = await run({ mode: "off", replies: [call("memory_save", { ...OFFICE, save_request: words }), final("Noted.")], messages: [text] });
     assert.deepEqual([prompts.length, listMemories().length], [0, 0], String(words));
-    assert.ok(transcript.includes("Nothing was saved"), String(words));
+    assert.match(transcript, /Nothing was saved. If the user asked for this, call again with save_request.*If they only agreed to an offer, ask them to write what to remember/);
+  }
+  // Without a shared number, the user's own language is what the two share.
+  for (const [text, content] of [["记住我喜欢茶。", "用户喜欢茶。"], ["Запомни, что я люблю зелёный чай.", "Пользователь: люблю зелёный чай."]]) {
+    const { prompts } = await run({ mode: "off", replies: [call("memory_save", { ...OFFICE, content, save_request: text }), final("Saved.")], messages: [text] });
+    assert.deepEqual([prompts.length, listMemories()[0]?.content], [1, content]);
+    clear();
   }
   // Words from an earlier turn ask for nothing now.
-  const { prompts } = await run({ mode: "off", replies, messages: ["Please note it: the shop opens at nine.", "My office is room 12."] });
+  const { prompts } = await run({ mode: "off", messages: ["Keep in mind my office is room 12.", "What time is it?"],
+    replies: [final("Hello."), call("memory_save", { ...OFFICE, save_request: "Keep in mind my office is room 12." }), final("Noted.")] });
   assert.deepEqual([prompts.length, listMemories().length], [0, 0]);
 });
 
-test("a short yes to an offer, an earlier message of the turn and an existing memory all count", async () => {
-  await run({ mode: "off", messages: ["My office is room 12.", "Yes please."],
-    replies: [final("Shall I keep that?"), call("memory_save", { ...OFFICE, save_request: "Yes please" }), final("Saved.")] });
-  assert.equal(listMemories()[0]?.content, OFFICE.content);
-  clear();
+// The request comes first and this message arrives while the model works.
+async function followedBy(update, { mode = "off", request = STATED[0], args = {} } = {}) {
   let sent = false;
-  await run({ mode: "off", messages: ["Remember that my office is room 12."],
-    onRequest: agent => { if (!sent) { sent = true; return agent.submit("/update Also list the open orders."); } },
-    replies: [call("memory_save", OFFICE), call("memory_save", OFFICE), final("Saved.")] });
-  assert.equal(listMemories()[0]?.content, OFFICE.content, "a follow-up about something else withdraws nothing");
+  const result = await run({ mode, messages: [request],
+    onRequest: agent => { if (!sent) { sent = true; return agent.submit("/update " + update); } },
+    replies: [call("memory_save", OFFICE), call("memory_save", { ...OFFICE, ...args }), final("Done.")] });
+  const saved = listMemories().length, queued = listSuggestions().length;
   clear();
-  // Automatic learning adds a new fact on its own, but a declared change to
-  // an existing one is confirmed instead of waiting in the review list.
-  const old = { ...OFFICE, content: "The user's office is room 9." };
-  for (const [exists, asked] of [[false, 0], [true, 1]]) {
-    if (exists) saveMemory(old);
-    const { prompts } = await run({ mode: "auto", messages: ["Запомни, что мой офис в комнате 12."],
-      replies: [call("memory_save", { ...OFFICE, save_request: "Запомни" }), final("Saved.")] });
-    assert.equal(prompts.length, asked);
-    assert.deepEqual(listMemories().map(item => item.content), [OFFICE.content]);
+  return { prompts: result.prompts.length, saved, queued, transcript: result.transcript };
+}
+test("a later message in the turn means a question or no save, never a silent one", async () => {
+  const wrong = [];
+  for (const mode of ["off", "suggest"]) {
+    for (const update of ["Scrap that.", "On second thought, no.", "Undo that.", "Leave my office out of it.", "Forget it.", "Never mind.", "Olvídalo.", "Vergiss das."]) {
+      for (const args of [{}, { save_request: STATED[0] }]) {
+        const { prompts, saved, queued } = await followedBy(update, { mode, args });
+        if (prompts || saved || queued) wrong.push([mode, update, prompts, saved, queued]);
+      }
+    }
+    for (const update of ["Also list the open orders.", "Hmm, that room may be wrong.", "Lieber doch erst morgen."]) {
+      const { prompts, saved, queued } = await followedBy(update, { mode });
+      if (prompts !== 1 || saved !== 1 || queued) wrong.push([mode, update, prompts, saved, queued]);
+    }
+    for (const text of ["Recuerda que mi oficina es la sala 12, pero olvídalo después.", "Remember that my office is room 12. Scrap that.", "Merk dir das mit Raum 12 nicht."]) {
+      const { prompts } = await run({ mode, messages: [text], replies: [call("memory_save", { ...OFFICE, save_request: text }), final("OK.")] });
+      if (listMemories().length || prompts.length) wrong.push([mode, text]);
+      clear();
+    }
+  }
+  assert.deepEqual(wrong, []);
+  assert.match((await followedBy("Scrap that.")).transcript, /took back their request/);
+  // The last message starts over.
+  const again = await followedBy("No, remember that my office is room 12.", { request: "Remember that my office is room 21." });
+  assert.equal(again.saved, 1);
+});
+
+test("Automatic learning adds what it infers as before and asks before a requested change to a memory", async () => {
+  for (const [text, exists, asked, provenance] of [
+    ["My office is room 12.", false, 0, "inferred"],
+    ["Запомни, что мой офис в комнате 12.", false, 0, "inferred"],
+    ["Запомни, что мой офис в комнате 12.", true, 1, "user-explicit"],
+    [STATED[0], false, 0, "user-explicit"],
+    ["Remember that I work in the office next to the lift.", false, 0, "inferred"],
+  ]) {
+    if (exists) saveMemory({ ...OFFICE, content: "The user's office is room 9." });
+    const { prompts } = await run({ mode: "auto", messages: [text],
+      replies: [call("memory_save", { ...OFFICE, provenance: "user-explicit", save_request: text }), final("Saved.")] });
+    assert.equal(prompts.length, asked, text);
+    assert.deepEqual(listMemories().map(item => [item.content, item.provenance]), [[OFFICE.content, provenance]], text);
     clear();
   }
 });
@@ -232,8 +291,8 @@ for (const mode of ["off", "suggest"]) test(`a request about the notebook reads 
   }
   assert.deepEqual(wrong, []);
   const { prompts } = await run({ mode, messages: ["Añade a tu cuaderno: omite los boletines."],
-    replies: [call("bot_notebook", { id: bot.id, notebook, save_request: "Añade a tu cuaderno" }), final("Hecho.")] });
-  assert.deepEqual([prompts.length, readNotebook(bot.id)], [1, notebook]);
+    replies: [call("bot_notebook", { id: bot.id, notebook: KEPT + "\n- Omite los boletines.", save_request: "Añade a tu cuaderno: omite los boletines." }), final("Hecho.")] });
+  assert.deepEqual([prompts.length, readNotebook(bot.id)], [1, KEPT + "\n- Omite los boletines."]);
 });
 
 test("a skill change asked for in other words is confirmed, and one nobody asked for is not", async () => {
@@ -242,11 +301,11 @@ test("a skill change asked for in other words is confirmed, and one nobody asked
   const content = body.replace("Check all totals.", "Check all totals, including refunds.");
   const edit = words => [call("update_skill", { name: "weekly-orders" }),
     call("update_skill", { name: "weekly-orders", content, version: 1, ...(words && { save_request: words }) }), final("Done.")];
-  const text = "Die Wochenauswertung soll künftig auch Rückerstattungen prüfen.";
+  const text = "Der Skill weekly-orders soll künftig auch Rückerstattungen prüfen.";
   const unasked = await run({ mode: "off", replies: edit(""), messages: [text] });
   assert.equal(readSkillFile("weekly-orders").body, body);
   assert.match(unasked.transcript, /Learning is off. Nothing was saved. If the user asked for this/);
-  const { prompts } = await run({ mode: "off", replies: edit("soll künftig auch"), messages: [text] });
+  const { prompts } = await run({ mode: "off", replies: edit(text), messages: [text] });
   assert.equal(prompts.length, 1);
   assert.equal(readSkillFile("weekly-orders").body, content);
 });

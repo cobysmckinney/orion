@@ -110,10 +110,6 @@ export function sameDate(a, b) {
   return results.includes(true) ? true : results.includes(null) ? null : false;
 }
 
-export function today(now = new Date()) {
-  return { options: [{ y: now.getFullYear(), m: now.getMonth(), d: now.getDate() }], raw: "today" };
-}
-
 // One entry per date, keeping the most complete wording.
 export function distinctDates(dates) {
   const detail = date => Math.max(...date.options.map(option => Object.keys(option).length)) + (date.options.length === 1);

@@ -10,8 +10,9 @@
 // final reply's warnings.
 import { randomUUID } from "node:crypto";
 import { isReadOnlyTool } from "../tool-definitions.js";
-import { noteDirection, userRequestedToolSave } from "../learning/corrections.js";
-import { quotesRequest, takeSaveRequest } from "../learning/save-request.js";
+import { noteDirection, userRequestedToolSave, userStatedDraft } from "../learning/corrections.js";
+import { readNotebook } from "../bots.js";
+import { mayMean, quotesRequest, takesBack, takeSaveRequest } from "../learning/save-request.js";
 import { learningGuard, readLearningConfig } from "../learning/state.js";
 import { followUpDirections } from "../message-input.js";
 import { readMemory } from "../memory.js";
@@ -263,19 +264,31 @@ export function installRootFrame(ctx) {
     ctx.checkCurrent(turn.current);
   }
 
-  // Everything the user typed for this turn. A follow-up about something else
-  // does not withdraw an earlier request; one that does is held by its own
-  // direction (admitProposal).
-  const typedMessages = turn => [turn.userText, ...(turn.appliedUpdates ?? []).map(update => followUpDirections(update.text))];
-  const requested = (turn, tool) => !ctx.isHeadless() && (turn.reviewedDirection?.requestedTool === tool.name ||
-    typedMessages(turn).some(message => userRequestedToolSave(tool.name, message)));
+  // Everything the user typed for this turn, oldest first.
+  const typedMessages = turn => [turn.userText, ...(turn.appliedUpdates ?? []).map(update => followUpDirections(update.text))].filter(text => text?.trim());
+  const draftText = ({ args }) => [args?.name, args?.description, args?.content, args?.notebook].join(" ");
+  const notebookOf = id => { try { return readNotebook(id); } catch { return undefined; } };
 
-  // A request in words the host does not know, which the model quoted from
-  // this turn. It never saves by itself: the user confirms the exact draft.
-  const declared = (turn, tool) => turn.saveRequests?.has(tool) && !turn.reviewedSaves?.has(tool) && !requested(turn, tool);
+  // What the user's messages say about this draft (learning/save-request.js):
+  //   stated     the last one asks for exactly this, so it is saved;
+  //   asked      they asked for something like it, so they confirm the draft;
+  //   quoted     so does this: the model quoted a request in other words;
+  //   withdrawn  they asked and took it back;
+  //   ""         the model's own idea.
+  function standing(turn, tool) {
+    if (ctx.isHeadless()) return "";
+    const messages = typedMessages(turn), last = messages.at(-1) ?? "";
+    if (userStatedDraft(tool, last, tool.name === "bot_notebook" ? notebookOf(tool.args?.id) : undefined) &&
+        !(tool.name === "memory_save" && readMemory(tool.args.name))) return "stated";
+    const known = messages.filter(message => userRequestedToolSave(tool.name, message));
+    if (takesBack(last, clause => userRequestedToolSave(tool.name, clause))) return known.length ? "withdrawn" : "";
+    if (turn.reviewedDirection?.requestedTool === tool.name ||
+        known.some(message => tool.name === "update_skill" || mayMean(message, draftText(tool)))) return "asked";
+    return turn.saveRequests?.has(tool) ? "quoted" : "";
+  }
 
   function proposalInference(turn, tool) {
-    if (tool.name === "save_skill" || turn.reviewedSaves?.has(tool) || requested(turn, tool)) return;
+    if (tool.name === "save_skill" || turn.reviewedSaves?.has(tool) || standing(turn, tool) === "stated") return;
     // The same proposal crosses preflight, asynchronous approval rules
     // and dispatch. Keep every restriction observed along the way.
     const guards = turn.inferences ??= new WeakMap();
@@ -298,8 +311,7 @@ export function installRootFrame(ctx) {
     prepareCalls(turn, tools) {
       for (const tool of tools) {
         const words = takeSaveRequest(tool);
-        const { name, description, content, notebook } = tool.args ?? {};
-        if (words && !ctx.isHeadless() && quotesRequest(words, typedMessages(turn), [name, description, content, notebook].join(" "))) {
+        if (words && !ctx.isHeadless() && quotesRequest(words, typedMessages(turn), draftText(tool))) {
           (turn.saveRequests ??= new WeakSet()).add(tool);
         }
       }
@@ -334,6 +346,9 @@ export function installRootFrame(ctx) {
       if (!knowledgeChange(turn, tool)) return null;
       proposalInference(turn, tool)?.();
       const direction = turn.reviewedDirection;
+      if (standing(turn, tool) === "withdrawn") {
+        return { error: "The user took back their request to save this. Leave it unsaved and say so.", not_executed: true, blocked_by_update: true };
+      }
       if (!direction && !ctx.knowledgeHolds.length) return null;
       // An explicit authoring command can request a new skill. It cannot
       // authorize a memory or notebook save, or retry a rejected draft.
@@ -356,7 +371,7 @@ export function installRootFrame(ctx) {
       // A hold from an earlier turn does not cover a new request. One for
       // this turn does: private or one-off wording, or an offered correction.
       const heldNow = [temporaryKey, uneditableKey].some(key => ctx.knowledgeHolds.includes(key(turn.replyRecord.id)));
-      if (declared(turn, tool) && !heldNow && !direction?.private && !direction?.direction && !direction?.requestedTool) return null;
+      if (standing(turn, tool) === "quoted" && !heldNow && !direction?.private && !direction?.direction && !direction?.requestedTool) return null;
       return { error: "This knowledge change wasn’t requested. Leave it unsaved and say so. The user can ask for a specific save or skill update.", not_executed: true, blocked_by_update: true };
     },
     confirmProposal(turn, tool) {
@@ -365,7 +380,7 @@ export function installRootFrame(ctx) {
       const direction = turn.reviewedDirection;
       // Automatic learning may add a memory anyway. It asks before a change
       // to one that exists, as it does for a notebook or a skill.
-      const asks = () => declared(turn, tool) && !(tool.name === "memory_save" && !tool.args.replaces &&
+      const asks = () => !turn.reviewedSaves?.has(tool) && ["asked", "quoted"].includes(standing(turn, tool)) && !(tool.name === "memory_save" && !tool.args.replaces &&
         proposalInference(turn, tool)() === "auto" && !readMemory(tool.args.name));
       return knowledgeChange(turn, tool) && (ctx.knowledgeHolds.length > 0 || asks() ||
         Boolean(direction?.confirm && tool.name === direction.requestedTool));

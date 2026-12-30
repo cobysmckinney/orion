@@ -6,7 +6,7 @@ import { followUpDirections } from "../message-input.js";
 import { privacyWords, noLearning, saveWithdrawn } from "./retention.js";
 import { isRoutineReply, looksLikeCorrection } from "./digest.js";
 import { checkMemorySafety } from "./safety.js";
-import { asksToRemember, plainNotebookAdditions } from "./save-request.js";
+import { asksToRemember, plainNotebookAdditions, statesDraft } from "./save-request.js";
 import { readLearningConfig } from "./state.js";
 import { listMemories } from "../memory.js";
 import { isSuccess } from "../outcomes.js";
@@ -117,7 +117,7 @@ function requestsMemory(text) {
   text = reminder(text);
   const memoryClauses = withoutFileRestrictions(privacyWords(text));
   if (noLearning(memoryClauses) || /\b(?:do not|don['’]?t|never|without|avoid)\s+(?:ever\s+)?keep\b/i.test(memoryClauses)) return false;
-  return memoryRequest.test(text) || asksToRemember(text);
+  return memoryRequest.test(text) || /^(?:please )?(?:update|edit) (?:my|your|the) memor(?:y|ies)\b/i.test(text.trim()) || asksToRemember(text);
 }
 
 // Recognizing an explicit request only makes a proposal eligible for
@@ -195,6 +195,14 @@ function notebookInstruction(text) {
 
 // Only the user's own direction can make a save explicit. A model choosing
 // user-explicit provenance, or a scheduled prompt quoting a user, cannot.
+// The whole message must be the request, and the draft what it says.
+// notebook: the bot's saved notebook.
+export function userStatedDraft(tool, message, notebook) {
+  const text = String(message ?? "");
+  return userRequestedToolSave(tool.name, text) && statesDraft(tool, reminder(text), notebook);
+}
+
+// A request in known words. It allows a question about the draft, not a save.
 export function userRequestedToolSave(name, message) {
   const text = String(message ?? "");
   if (name === "memory_save") return requestsMemory(text);

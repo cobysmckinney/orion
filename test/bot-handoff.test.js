@@ -1562,14 +1562,14 @@ test("a checked named group without preassigned duties can draft a procedure, wi
 
 test("a repeat suggestion needs checked answers from distinct jobs. Dismiss, suppress and Undo persist", async t => {
   let wrong = false;
-  const fixture = await groupTask(t, bot => !bot && wrong ? "A wins. A $113, B $106." : checkedQuotes(bot));
+  const fixture = await groupTask(t, bot => !bot && wrong ? "A wins." : checkedQuotes(bot));
   const { share, review, plan, decide, reply, requests, agent } = fixture;
   wrong = true;
   await share(plan, quotes);
   assert.equal(reply().checkedHandoff, undefined);
   wrong = false;
   await share(plan, quotes);
-  assert.equal(review().procedure.earlier, undefined, "the fabricated choice counted for nothing");
+  assert.equal(review().procedure.earlier, undefined, "an answer without the totals counted for nothing");
   const first = reply().sentAt;
   await share(plan, quotes);
   assert.equal(review().procedure.earlier, first);

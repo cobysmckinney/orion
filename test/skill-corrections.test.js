@@ -530,16 +530,20 @@ test("a hand edit during approval stops the correction shown in chat", async () 
   assert.equal(readSkillFile("send-invoice").meta.version, 1);
 });
 
-test("a declined correction changes nothing, and without a rule it is saved without asking", async () => {
+test("a declined correction changes nothing, and without a rule the exact text is still shown before it is saved", async () => {
   learn();
   const declined = await correctInChat({ decision: false });
   assert.equal(declined.approvals.length, 1);
   assert.equal(declined.results[1].denied, true);
   assert.equal(readSkillFile("send-invoice").meta.version, 1);
 
-  const direct = await correctInChat({ decision: false, ask: false });
-  assert.equal(direct.approvals.length, 0);
-  assert.equal(direct.results[1].action, "skill_updated");
+  // The model wrote the new file, so the user has not said it word for word.
+  const refused = await correctInChat({ decision: false, ask: false });
+  assert.equal(refused.approvals.length, 1);
+  assert.equal(readSkillFile("send-invoice").meta.version, 1);
+  const agreed = await correctInChat({ decision: true, ask: false });
+  assert.deepEqual(agreed.approvals.map(item => item.allowAlways), [false]);
+  assert.equal(agreed.results[1].action, "skill_updated");
   assert.equal(readSkillFile("send-invoice").meta.version, 2);
 });
 

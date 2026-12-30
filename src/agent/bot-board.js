@@ -7,7 +7,7 @@ import {
 } from "../bot-handoff.js";
 import { endsTurnWithDone, withoutDoneText } from "./mark-done.js";
 import {
-  assessBoard, checkBoardAnswer, checkInstructions, contributionPlan, holdForChecks, leadChecks, planChecks, possibleChecks, recordReport,
+  assessBoard, checkInstructions, contributionPlan, leadChecks, noteForAnswer, planChecks, possibleChecks, recordReport,
 } from "./board-checks.js";
 import { replyProse } from "./history-view.js";
 import { SENT_RESULT_CHARS } from "../constants.js";
@@ -117,6 +117,7 @@ function holdAddress(view) {
     held = null;
   }
   return {
+    append(text) { view.append(text); },
     write(chunk) {
       if (held === null) return view.write(chunk);
       held += chunk;
@@ -982,18 +983,20 @@ export async function startBotBoard(ctx, turn, offered) {
   const { response } = turn.views;
   const needsCheck = () => ready() && board.evidence.size && (Object.values(board.checks).some(Boolean) ||
     assessBoard(board, turn.replyRecord).gaps.length > 0);
-  turn.views.response = () => needsCheck() ? holdForChecks(response()) : canInvite() ? holdAddress(response()) : response();
-  function reviewAnswer(frame, reply, tools) {
+  turn.views.response = () => canInvite() ? holdAddress(response()) : response();
+  // The answer stays as the lead wrote it. The note goes after it.
+  function noteAnswer(frame, reply, tools) {
     if (!needsCheck() || !board.current() || reply.message.refusal || tools.some(tool => tool.invalid) ||
-        (tools.length && !endsTurnWithDone(tools, reply, turn.mode))) return;
+        (tools.length && !endsTurnWithDone(tools, reply, turn.mode))) return null;
     board.checked = false;
-    const correction = checkBoardAnswer(board, frame, turn.mode === "bridge" ? withoutDoneText(reply.text) : reply.text);
+    const answer = turn.mode === "bridge" ? withoutDoneText(reply.text) : reply.text;
+    const note = noteForAnswer(board, frame, answer);
     const plan = board.procedureCandidate;
     if (board.checked && plan && board.reviewable && !turn.reviewedDirection && !ctx.knowledgeHolds.length && !invitations.notices.length &&
         !turn.current.helpersPartial && !turn.current.incompleteGuests?.size && plan.duties.every(row => board.work.has(row.botId)) && board.canReview()) {
       turn.replyRecord.checkedHandoff = board.checkedScope(plan, board.checks, board.evidence);
     }
-    return correction;
+    return note && { answer, note };
   }
   function takeReply(frame, reply, round) {
     if (!canInvite() || turn.omitInvitations || round >= frame.maxRounds() || reply.text.length > MAX_QUESTION) return null;
@@ -1044,7 +1047,7 @@ export async function startBotBoard(ctx, turn, offered) {
   }
   // Each retry has its own step. Dispatch passes this exact argument
   // object to the handler, even when several calls name the same bot.
-  turn.policy = { ...policy, takeReply, resultPreviewMessage, reviewAnswer, onCalls, onLastRound, prepareCalls(_turn, tools) {
+  turn.policy = { ...policy, takeReply, resultPreviewMessage, noteAnswer, onCalls, onLastRound, prepareCalls(_turn, tools) {
     policy.prepareCalls(_turn, tools);
     for (const tool of tools) {
       if (!isReadOnlyTool(tool.name, turn.toolset.definitions, tool.args)) onlyReads = false;

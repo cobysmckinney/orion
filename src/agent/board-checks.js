@@ -1,18 +1,14 @@
 // Per-request evidence. Nothing here issues a request, grants permission,
 // changes a notebook, or treats participation as a successful review.
 //
-// An answer is replaced only when the evidence shows it wrong, or when it
-// claims a check is done and the asked-for item is absent. When a check
-// cannot tell, the answer stays whole with at most a short note after it.
-import { compareDelivery, deliveredTotals, reportsWinner } from "./quote-comparison.js";
-import { judgeQuotes, unsupportedWinner } from "./quote-answers.js";
-import { datesIn, distinctDates, sameDate, today } from "./reported-dates.js";
-import { approvalIn } from "./reported-approval.js";
-
-const missing = /\b(?:unknown|missing|unverified|unconfirmed|unavailable|unspecified|pending|uncertain|unclear|not (?:yet )?(?:supplied|available|provided|confirmed|known|verified|found|given|received)|TBD)\b/i;
-const disputed = /\b(?:conflict\w*|disagree\w*|contradict\w*|inconsistent|differ(?:s|ent)?)\b/i;
-const admits = text => missing.test(text) || disputed.test(text) ||
-  /\b(?:can(?:no|['’])t|couldn['’]?t|could not|unable to|don['’]?t (?:know|have)|not sure|still need|waiting (?:for|on)|please confirm|no winner|awaiting)\b/i.test(text);
+// Before the lead answers it gets what the host can work out from the guests'
+// reports: totals, different values with who gave them, and what was asked for
+// and not reported. After that the answer is the lead's. It is delivered
+// whole, and nothing here decides what it claims. The host may add one note
+// with its own facts, and only values the answer doesn't already contain.
+// The outcome is Partial for a gap in the reports, whatever the answer says.
+import { compareDelivery, deliveredTotals } from "./quote-comparison.js";
+import { datesIn, distinctDates, sameDate } from "./reported-dates.js";
 
 // "Up to date" asks for no date, and "before the due date" sets a time limit.
 const otherDates = /\b(?:up|out)[- ]?(?:to|of)[- ]?date\b|\bto date\b|\b(?:by|before|until|after|ahead of|in time for|since) (?:(?:the|our|its|their|that|this|a) )?(?:\w+ )?(?:date|deadline)\b/gi;
@@ -97,9 +93,9 @@ function factChecks(records, independent) {
   const values = new Map(), differing = new Map(), supported = new Map();
   for (const record of records) {
     for (const [key, { value, refs }] of record.findings) {
-      const known = values.get(key) ?? [];
-      if (known.length && !known.some(item => sameValue(item, value))) differing.set(key, [...known, value]);
-      values.set(key, [...known, value]);
+      const known = values.get(key) ?? [], said = { value, handle: record.handle };
+      if (known.length && (differing.has(key) || !known.some(item => sameValue(item.value, value)))) differing.set(key, [...known, said]);
+      values.set(key, [...known, said]);
       if (refs?.length) {
         const support = supported.get(key) ?? { reviewers: 0, sources: new Set() };
         support.reviewers++;
@@ -111,84 +107,110 @@ function factChecks(records, independent) {
   return { conflicts: independent ? differing : new Map(), differing, supported, values };
 }
 
-const sentences = text => text.split(/(?<=[.!?])\s+(?=\S)|[;\n]+/);
-
-// Gaps join the lead's measured note, so each is a short fixed text. The
-// detail for the user names a few contributors at most.
+const sentences = text => text.split(/(?<=[.!?])\s+(?=\S)|[;\n]+/).map(part => part.trim()).filter(Boolean);
+const shorten = (text, limit) => text.length > limit ? text.slice(0, limit - 1).trimEnd() + "…" : text;
 const handles = items => items.slice(0, 2).map(item => "@" + item.handle).join(", ") + (items.length > 2 ? " and " + (items.length - 2) + " more" : "");
-
-function dateChecks(records) {
-  const reports = records.map(({ handle, message }) => {
-    const parts = sentences(message);
-    const read = open => distinctDates(parts.filter(part => missing.test(part) === open).flatMap(datesIn));
-    return { handle, dates: read(false), tentative: read(true) };
-  });
-  const reported = reports.filter(item => item.dates.length);
-  const single = reported.filter(item => item.dates.length === 1);
-  const candidates = distinctDates(reported.flatMap(item => item.dates));
-  const tentative = reports.flatMap(item => item.tentative);
-  const conflict = single.some((a, i) => single.slice(i + 1).some(b => sameDate(a.dates[0], b.dates[0]) === false));
-  if (conflict) {
-    const said = candidates.slice(0, 3).map(date => date.raw + " (" + handles(single.filter(item => sameDate(item.dates[0], date) === true)) + ")");
-    return { candidates, tentative, gap: "The reported dates conflict. Confirm the current date.",
-      detail: "The reported dates conflict: " + said.join(", ") + ". Confirm the current date." };
+const attributed = list => list.slice(0, 3).map(({ value, by }) => value + " (" + handles(by) + ")").join(", ");
+const quoted = list => list.slice(0, 2).map(({ text, handle }) => "“" + shorten(text, 120) + "” (@" + handle + ")").join(", ");
+function byValue(said) {
+  const values = new Map();
+  for (const { value, handle } of said) {
+    const by = values.get(value) ?? [];
+    if (!by.some(item => item.handle === handle)) values.set(value, [...by, { handle }]);
   }
-  if (!reported.length) return { candidates, tentative, gap: "The required date is unconfirmed." };
-  return { candidates, tentative, agreed: single.length === reported.length ? candidates : undefined };
+  return [...values].map(([value, by]) => ({ value, by }));
 }
 
+// A guest says in so many words that something is open. Only a whole short
+// sentence of this form counts, and it is only ever quoted, so a misreading
+// can never turn into a false statement.
+const openEnding = /(?:\s(?:is|are|remains?)|:)(?: still| currently| yet)? (?:unknown|missing|pending|unconfirmed|unverified|outstanding|unavailable|TBD|not (?:yet )?(?:known|confirmed|received|given|granted|available|verified))(?: yet)?\.?$/i;
+const awaited = /^(?:(?:still |we are |I am )?(?:waiting for|awaiting) (?:the )?(?:confirmation|approval)|no (?:approval|date|confirmation) yet)\.?$/i;
+const unsettled = /\b(?:no|nothing|none|neither|nobody|never|not only|longer|if|whether|unless|until|when|while|was|were|than|before|after|or)\b/i;
+const statesGap = sentence => sentence.length <= 100 &&
+  (awaited.test(sentence) || openEnding.test(sentence) && !unsettled.test(sentence.replace(openEnding, "")));
+const openStatements = (records, about) => records.flatMap(({ handle, message }) =>
+  sentences(message).filter(sentence => statesGap(sentence) && about.test(sentence)).slice(0, 1).map(text => ({ text, handle })));
+
+// Two dates conflict only if the reports date the same thing: guests told to
+// check one claim, sentences that name the thing the user asked about, or two
+// one-sentence answers that name nothing.
+const datedThings = ["launch", "release", "deadline", "due", "delivery", "rollout"];
+function dateChecks(board, records) {
+  const dated = records.map(({ handle, message }) => ({ handle, single: sentences(message).length === 1,
+    lines: sentences(message).map(text => ({ text, dates: datesIn(text) })).filter(item => item.dates.length) })).filter(item => item.lines.length);
+  if (!dated.length) {
+    const open = openStatements(records, /\b(?:dates?|days?|deadline|launch|release|confirmation)\b/i);
+    return { gap: "The required date is unconfirmed.", open };
+  }
+  const things = datedThings.filter(word => new RegExp("\\b" + word, "i").test(board.text ?? ""));
+  const about = item => board.checks.independent || item.lines.some(({ text }) => things.some(word => new RegExp("\\b" + word, "i").test(text)));
+  const reports = dated.map(item => ({ handle: item.handle, dates: distinctDates(item.lines.flatMap(line => line.dates)), clear: about(item) || item.single }))
+    .filter(item => item.dates.length === 1);
+  const values = distinctDates(reports.flatMap(item => item.dates)).map(date => ({ date, value: date.raw,
+    by: reports.filter(item => sameDate(item.dates[0], date) === true) }));
+  const differ = values.some((a, i) => values.slice(i + 1).some(b => sameDate(a.date, b.date) === false));
+  if (differ) {
+    return { gap: "The reported dates conflict. Confirm the current date.", detail: "The reported dates conflict: " + attributed(values) + ". Confirm the current date.",
+      ...((dated.filter(about).length > 1 || !dated.some(about) && dated.every(item => item.single)) && { values, conflict: true }) };
+  }
+  // Every report that has a date has this one, so it can be stated.
+  return values.length === 1 && reports.length === dated.length && reports.every(item => item.clear) ? { values } : {};
+}
+
+// Whether somebody approved something is not for the host to decide. The lead
+// gets the sentences about it, with their authors.
+const approving = /\b(?:approv\w*|sign(?:s|ed)?[- ]?(?:it |this |that )?off|sign-off|signature|authori[sz]\w*|consent\w*|go-ahead)\b/i;
 function approvalChecks(records) {
-  const readings = records.map(({ handle, message }) => ({ handle, found: approvalIn(message) }));
-  const by = reading => readings.filter(item => item.found.has(reading));
-  const given = by("given"), open = by("open");
-  // A single post can hold an approval and something else still open.
-  const disputes = open.some(item => !given.includes(item));
-  const gap = "Approval is missing or disputed. Confirm it before proceeding.";
-  if (given.length) return disputes ? { gap, detail: `Approval is disputed: ${handles(given)} reported it and it is still open for ${handles(open)}. Confirm it before proceeding.` } : {};
-  if (by("unneeded").length && !open.length) return {};
-  if (!open.length && by("mentioned").length) return { gap, detail: "Approval is mentioned, but it isn’t clear that it was given. Confirm it before proceeding." };
-  return { gap, absent: true };
+  const open = openStatements(records, new RegExp(approving.source + "|\\bconfirmation\\b", "i"));
+  const said = records.flatMap(({ handle, message }) => sentences(message).filter(text => approving.test(text)).slice(0, 2).map(text => ["@" + handle, shorten(text, 160)]));
+  return { open, said, ...((open.length || !said.length) && { gap: "Approval is missing or unconfirmed. Confirm it before proceeding." }) };
 }
 
 export function assessBoard(board, reply) {
   const all = [...board.evidence.values()];
   const records = all.filter(item => item.message && ["complete", "partial"].includes(item.status));
-  const gaps = [];
-  const { conflicts, differing, supported, values } = factChecks(records, board.checks.independent);
-  const facts = conflicts.size ? "Sources disagree on a required fact. Check the conflicting findings: " +
-    [...conflicts].slice(0, 3).map(([key, found]) => key.slice(0, 60) + " (" + found.slice(-3).map(value => value.slice(0, 60)).join(" / ") + ")").join(", ") + "." : "";
-  if (facts) gaps.push("Sources disagree on a required fact. Check the conflicting findings.");
-  const checks = board.checks;
-  const prices = checks.delivery && (deliveredTotals(records) ?? { gap: "Comparable prices and mandatory delivery terms are missing." });
+  const { checks } = board, gaps = [];
+  const { conflicts, differing, supported, values } = factChecks(records, checks.independent);
+  if (conflicts.size) gaps.push("Sources disagree on a required fact. Check the conflicting findings.");
+  const prices = checks.delivery ? deliveredTotals(records) ?? { gap: "Comparable prices and mandatory delivery terms are missing." } : null;
   if (prices?.gap) gaps.push(prices.gap);
-  const date = checks.date && dateChecks(records);
-  if (date?.gap) gaps.push(date.gap);
-  const approval = checks.approval && approvalChecks(records);
-  if (approval?.gap) gaps.push(approval.gap);
-  let sources = "";
-  if (checks.sources && !reply?.sources?.some(source =>
-    ["web", "document", "app"].includes(source.kind) && !source.incomplete && source.access !== "unavailable")) {
-    if (!supported.size) sources = "No supporting source was verified.";
-    else if (supported.size < values.size) sources = "A required finding has no verified source.";
-  }
-  if (sources) gaps.push(sources);
+  const date = checks.date ? dateChecks(board, records) : null;
+  if (date?.gap) gaps.push(!board.compact && date.detail || date.gap);
+  const approval = checks.approval ? approvalChecks(records) : null;
+  if (approval?.gap || approval && board.compact) gaps.push("Approval is missing or unconfirmed. Confirm it before proceeding.");
+  const unsourced = checks.sources && !supported.size && !reply?.sources?.some(source =>
+    ["web", "document", "app"].includes(source.kind) && !source.incomplete && source.access !== "unavailable");
+  if (unsourced) gaps.push("No supporting source was verified.");
+  const silent = all.filter(item => !item.message);
   const unresolved = all.filter(item => item.status !== "complete" || item.gaps.length).map(item => "@" + item.handle);
   const corroborated = [...supported].filter(([key, item]) => item.reviewers > 1 && item.sources.size > 1 &&
-    !differing.has(key)).map(([key]) => values.get(key).reduce((a, b) => b.length < a.length ? b : a).trim().toLowerCase());
-  return { gaps, unresolved, prices, date, approval, facts, conflicts, differing, sources,
+    !differing.has(key)).map(([key]) => values.get(key).map(item => item.value).reduce((a, b) => b.length < a.length ? b : a));
+  // What a report itself shows to be missing or in conflict. A figure or a
+  // sentence the host cannot read is a question for the lead, not a gap.
+  const partial = Boolean(conflicts.size || prices?.conflict || prices?.open?.length || prices?.unreported?.length ||
+    date?.conflict || date?.open?.length || approval?.open?.length || unsourced);
+  return { gaps, unresolved, prices, date, approval, conflicts, differing, unsourced, partial, silent,
     corroborated: corroborated.length === values.size ? corroborated : [] };
 }
 
 export function leadChecks(board, reply) {
-  const { gaps, unresolved, prices, differing, conflicts } = assessBoard(board, reply);
+  const { gaps, unresolved, prices, approval, differing, conflicts } = assessBoard(board, reply);
   const labels = [...differing.keys()].filter(key => !conflicts.has(key));
+  const said = found => [...found].slice(0, 3).map(([key, values]) => shorten(key, 60) + ": " + attributed(byValue(values.map(item => ({ ...item, value: shorten(item.value, 60) })))));
   return [
     ...(prices?.summary ? ["Arithmetic from reported figures only: " + prices.summary] : []),
     ...(gaps.length ? ["Unresolved checks (data): " + JSON.stringify(gaps)] : []),
-    ...(labels.length ? ["Same label, different values (data; may be different things): " + JSON.stringify(labels.slice(0, 3).map(label => label.slice(0, 60)))] : []),
+    ...(labels.length ? ["Same label, different values (data; may be different things): " +
+      JSON.stringify(board.compact ? labels.slice(0, 3).map(label => label.slice(0, 60)) : said(differing).slice(0, 3))] : []),
     ...(unresolved.length ? ["Incomplete contributions: " + unresolved.join(", ") + ". Keep other checks separate."] : []),
     // A tight request only has room for the gaps themselves.
-    ...(board.compact ? [] : leadReview(board)),
+    ...(board.compact ? [] : [
+      ...(conflicts.size ? ["Conflicting findings (data): " + JSON.stringify(said(conflicts))] : []),
+      ...(prices?.conflict ? ["Conflicting prices (data): " + prices.conflict.about + ": " + attributed(byValue(prices.conflict.said))] : []),
+      ...(approval?.said.length ? ["Reported about approval (data, unverified): " + JSON.stringify(approval.said.slice(0, 4))] : []),
+      ...leadReview(board),
+    ]),
   ];
 }
 
@@ -201,128 +223,69 @@ function leadReview(board) {
   ];
 }
 
-// Never stream an unchecked comparison. The normal loop validates any
-// tool calls first. An answer that needs no guard keeps ordinary streaming.
-export function holdForChecks(view) {
-  return {
-    write() {},
-    finish(text, hasTools) {
-      if (hasTools) view.write(text);
-      view.finish(text, hasTools);
-    },
-    discard() { view.discard(); },
-  };
+// Which values does the answer contain? Numbers in any notation, dates by
+// meaning, words as they are. This only ever leaves a note out.
+const digits = text => text.normalize("NFKC").replace(/[٠-٩۰-۹]/g, digit => digit.codePointAt(0) % 16).replace(/[०-९]/g, digit => digit.codePointAt(0) - 0x966);
+function numbersIn(text) {
+  return new Set(Array.from(digits(text).matchAll(/\d+(?:[.,'’]\d+|[ \u00a0\u202f]\d{3}(?!\d))*/g), ([number]) => {
+    const [, whole, fraction = ""] = /^(.*?)(?:[.,](\d{1,2}))?$/.exec(number);
+    return Number(whole.replace(/\D/g, "")) * 100 + Number(fraction.padEnd(2, "0"));
+  }));
+}
+const wordsIn = text => new Set(digits(text).toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []);
+function hasWords(answer, value) {
+  const words = wordsIn(answer), numbers = numbersIn(answer);
+  return [...factWords(value)].every(word => words.has(word) || [...wordsIn(word)].every(part => words.has(part)) || /^\d/.test(word) && [...numbersIn(word)].every(number => numbers.has(number)));
+}
+function hasDate(answer, { date }) {
+  if (datesIn(answer).some(item => sameDate(item, date) !== false)) return true;
+  // "2027年3月14日", "the 14th".
+  const days = date.options.map(option => option.d).filter(Boolean);
+  return days.some(day => new RegExp("(?<!\\d)0?" + day + "(?!\\d)").test(digits(answer)));
+}
+const gapWords = /\b(?:unknown|missing|pending|unconfirmed|unverified|outstanding|unavailable|unclear|open|await\w*|waiting|not|no|can(?:no|['’])t)\b|n['’]t\b/i;
+const stateWords = /^(?:is|are|still|yet|currently|remains?|the|an?|to|for|from|of|we|i|am|waiting|awaiting|unknown|missing|pending|unconfirmed|unverified|outstanding|unavailable|tbd|not|no|known|confirmed|received|given|granted|available|verified|confirmation|usd|eur|gbp)$/i;
+function hasGap(answer, { text }) {
+  const words = [...wordsIn(answer)];
+  const about = [...wordsIn(text)].filter(word => !stateWords.test(word));
+  const shares = word => words.some(other => other === word || word.length > 4 && other.startsWith(word.slice(0, 5)));
+  return gapWords.test(answer) && (!about.length || about.some(shares));
 }
 
-const statusWords = new Set(("all everything it this that is are was were has have been be now and the so yes ok okay great good done complete completed " +
-  "finished verified confirmed checked approved ready proceed go ahead to we you can work task result results check checks review report both").split(" "));
-const wordsOf = text => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-const statusOnly = text => wordsOf(text).every(word => statusWords.has(word));
-
-// Text that holds nothing but the checked claim can be replaced. Anything
-// else, such as a drafted email, was asked for too and must stay.
-const checked = {
-  price: /[$€£]|\b(?:usd|eur|gbp|win\w*|winner|cheap\w*|lowest|expensive|choose|pick|recommend\w*|go with|deliver\w*|quotes?|totals?|costs?)\b/i,
-  date: /\b(?:dates?|deadline|due|launch\w*|release\w*|deliver\w*)\b/i,
-  approval: /\b(?:approv\w*|sign\w*|authori[sz]\w*|cleared|proceed)\b/i,
-};
-function onlyAbout(answer, subjects) {
-  if (answer.length > 400 || /\n\s*\S/.test(answer.trim())) return false;
-  return sentences(answer).every(sentence => statusOnly(sentence) || subjects.some(subject =>
-    (checked[subject].test(sentence) || subject === "date" && datesIn(sentence).length > 0) &&
-    sentence.split(/,\s+|\s+(?:and|but)\s+/).every(part => wordsOf(part).filter(word => !statusWords.has(word)).length <= 8) &&
-    wordsOf(sentence).length <= 20 && !/\b(?:email|draft\w*|letter|message|also|dear|hi|hello|subject|note|list|summary)\b/i.test(sentence)));
-}
-
-// Each verdict: wrong (contradicted, or claims what nobody reported), absent
-// (asked for and not there) or note (the check cannot tell), with its text.
-function priceVerdict(prices, answer) {
-  if (!prices) return null;
-  if (!prices.gap) {
-    const verdict = judgeQuotes(answer, prices);
-    if (verdict === "wrong") return { wrong: prices.summary, summary: true };
-    return verdict === "open" ? { note: prices.summary, absent: prices.summary, summary: true } : null;
+function noteFor({ prices, date, approval, conflicts, unsourced, silent }, answer) {
+  const notes = [], numbers = numbersIn(answer);
+  const add = (text, shown) => { if (!shown) notes.push(text); };
+  if (prices?.totals) add("Totals from the reports: " + prices.totals.map(item => item.text).join(", ") + ".", prices.totals.every(item => numbers.has(item.cents)));
+  if (prices?.conflict) {
+    const values = byValue(prices.conflict.said);
+    add("Prices in the reports: " + prices.conflict.about + " " + attributed(values) + ".", values.every(item => [...numbersIn(item.value)].every(number => numbers.has(number))));
   }
-  const acknowledged = admits(answer) && /\b(?:deliver\w*|terms|fees?|currenc\w*|shipping|freight|price|quotes?|quantit\w*|winner)\b/i.test(answer);
-  if (acknowledged) return { partial: true };
-  if (prices.missing && unsupportedWinner(answer, prices)) return { wrong: prices.gap, partial: true };
-  return { note: prices.gap, absent: prices.gap, partial: true };
-}
-
-function dateVerdict(date, answer, own) {
-  if (!date) return null;
-  const gap = date.detail ?? date.gap;
-  const given = distinctDates(datesIn(answer));
-  const reads = (list, match) => given.some(item => list.some(other => sameDate(item, other) === match));
-  // The lead can know a date from the request or its own reading. Several
-  // dates, or one a check cannot compare, prove nothing either.
-  const contradicts = list => given.length === 1 && list.every(other => sameDate(given[0], other) === false) &&
-    !own().some(other => sameDate(given[0], other) === true) && sameDate(given[0], today()) !== true;
-  if (date.gap) {
-    const named = date.candidates.length > 1 && date.candidates.every(item => given.some(other => sameDate(item, other) === true));
-    if (named || admits(answer) && /\b(?:date|deadline|day|when)\b/i.test(answer)) return { partial: true };
-    if (given.length && contradicts([...date.candidates, ...date.tentative])) {
-      return { wrong: (date.candidates.length ? "" : "No report gives that date. ") + gap, partial: true };
-    }
-    return { note: gap, absent: gap, partial: true };
+  for (const [key, said] of [...conflicts].slice(0, 2)) {
+    const values = byValue(said.map(item => ({ ...item, value: shorten(item.value, 60) })));
+    add("Findings on " + shorten(key, 60) + ": " + attributed(values) + ".", said.every(item => hasWords(answer, item.value)));
   }
-  if (reads(date.candidates, true)) return null;
-  const said = "The reports give " + date.candidates.slice(0, 3).map(item => item.raw).join(" and ") + ".";
-  if (contradicts(date.candidates)) return { wrong: "The final date doesn’t match the reports. " + said + " Confirm the required date.", partial: true };
-  return { note: said, absent: said };
+  if (date?.values) add("Date in the reports: " + attributed(date.values) + ".", date.values.every(item => hasDate(answer, item)));
+  const open = [...prices?.open ?? [], ...date?.open ?? [], ...approval?.open ?? []]
+    .filter((item, index, list) => list.findIndex(other => other.text === item.text) === index && !hasGap(answer, item));
+  if (open.length) notes.push("Still open in the reports: " + quoted(open) + ".");
+  if (prices?.unreported?.length) {
+    add("Not in the reports: delivery cost for " + prices.unreported.slice(0, 4).join(", ") + ".", gapWords.test(answer) && /\b(?:deliver|shipp|freight|fee)/i.test(answer));
+  }
+  if (silent.length) add("No report from " + handles(silent) + ".", silent.every(item => hasWords(answer, item.handle)));
+  if (unsourced) add("No opened source is recorded for this request.", /https?:|\b(?:sources?|evidence|citations?)\b/i.test(answer));
+  return notes.length ? "Note: " + notes.join(" ") : "";
 }
 
-function approvalVerdict(approval, answer, own) {
-  if (!approval?.gap) return null;
-  const gap = approval.detail ?? approval.gap;
-  const found = approvalIn(answer);
-  if (found.has("open") || found.has("unneeded") || disputed.test(answer)) return { partial: true };
-  if (approval.absent && (found.has("given") || /\bproceed\b/i.test(answer)) && !own()) return { wrong: gap, partial: true };
-  return { note: gap, absent: gap, partial: true };
-}
-
-function factVerdict(assessment, answer) {
-  if (!assessment.facts) return null;
-  // An answer that gives the different values already shows them.
-  const shown = [...assessment.conflicts.values()].every(found => found.every(value =>
-    [...factWords(value)].every(word => factWords(answer).has(word))));
-  if (shown) return null;
-  return disputed.test(answer) ? { partial: true } : { note: assessment.facts, absent: assessment.facts, partial: true };
-}
-
-export function checkBoardAnswer(board, turn, answer) {
+// Reads the reports for the outcome and the answer only for the values it
+// already shows. Returns the note to add after it, or "".
+export function noteForAnswer(board, turn, answer) {
   const assessment = assessBoard(board, turn.replyRecord);
-  const { unresolved, prices, corroborated, sources } = assessment;
-  // What the lead had to go on beside the guests' posts.
-  let texts;
-  const own = () => texts ??= [board.text, ...(turn.history ?? []).map(item => item.content)].filter((text, index) => typeof text === "string" && (!index || !text.includes(board.text)));
-  const verdicts = Object.entries({
-    fact: factVerdict(assessment, answer),
-    price: priceVerdict(prices, answer),
-    date: dateVerdict(assessment.date, answer, () => own().flatMap(datesIn)),
-    approval: approvalVerdict(assessment.approval, answer, () => own().slice(1).some(text => approvalIn(text).has("given"))),
-    source: sources && !(admits(answer) && /\b(?:source|evidence|citation)s?\b/i.test(answer) || /\b(?:no|without) (?:\w+ )?(?:source|evidence|citation)s?\b/i.test(answer)) ? { note: sources, absent: sources, partial: true } :
-      sources ? { partial: true } : null,
-  }).filter(([, verdict]) => verdict);
-  if (verdicts.some(([, verdict]) => verdict.partial)) turn.current.helpersPartial = true;
-
-  const wrong = verdicts.filter(([, verdict]) => verdict.wrong);
-  // "Complete and verified" says nothing the user asked for.
-  const empty = statusOnly(answer) && verdicts.some(([, verdict]) => verdict.absent);
-  if (empty || wrong.length && onlyAbout(answer, wrong.map(([subject]) => subject))) return replacement(verdicts, prices);
-  const notes = verdicts.filter(([, verdict]) => !verdict.wrong && verdict.note).map(([, verdict]) => verdict.note);
-  if (wrong.length || notes.length) {
-    return [wrong.length && "Correction: " + wrong.map(([, verdict]) => verdict.wrong).join(" "), answer.trim(),
-      notes.length && "Note: " + notes.join(" ")].filter(Boolean).join("\n\n");
-  }
-  // Suggesting to repeat a split needs more than an answer nobody can fault.
-  if (!assessment.gaps.length && !unresolved.length && (prices?.summary ? reportsWinner(answer, prices) :
-    corroborated.length && corroborated.every(value => new RegExp("(?<![\\p{L}\\p{N}])" + RegExp.escape(value) + "(?![\\p{L}\\p{N}])", "iu").test(answer)))) {
-    board.checked = true;
-  }
-}
-
-function replacement(verdicts, prices) {
-  const texts = verdicts.map(([, verdict]) => verdict).filter(verdict => !verdict.summary).map(verdict => verdict.wrong ?? verdict.absent).filter(Boolean);
-  return [texts.length && "I couldn’t verify the result. " + texts.join(" "), prices?.summary].filter(Boolean).join("\n\n");
+  const { gaps, unresolved, prices, corroborated, partial } = assessment;
+  if (partial) turn.current.helpersPartial = true;
+  const numbers = numbersIn(answer);
+  // Suggesting to repeat a split needs a complete check whose values reached
+  // the user. It is no opinion on the answer.
+  if (!gaps.length && !unresolved.length && (prices?.totals ? prices.totals.every(item => numbers.has(item.cents)) :
+    corroborated.length && corroborated.every(value => hasWords(answer, value)))) board.checked = true;
+  return noteFor(assessment, answer);
 }
