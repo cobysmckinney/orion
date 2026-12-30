@@ -89,6 +89,7 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
       tag: ${{ steps.plan.outputs.tag }}
       publish: ${{ steps.plan.outputs.publish }}
+      publication_base: ${{ steps.plan.outputs.publication_base }}
       version: ${{ steps.plan.outputs.version }}
     steps:
       - id: mode
@@ -570,6 +571,7 @@ jobs:
       REPO: ${{ github.repository }}
       CHANNEL: ${{ needs.plan.outputs.channel }}
       TAG: ${{ needs.plan.outputs.tag }}
+      EXPECTED_BASE: ${{ needs.plan.outputs.publication_base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -587,6 +589,8 @@ jobs:
         with:
           name: release-signed
           path: release/build
+      - name: Check the channel still matches the release plan
+        run: node scripts/release-state.js check-publish --state release/state --release release/build/release --expected-base "$EXPECTED_BASE"
       # The manifest is always last (#725): assets public and checked first.
       - name: Publish the release
         run: node scripts/release-github.js publish --release release/build/release --repo "$REPO"
@@ -594,7 +598,7 @@ jobs:
         run: node scripts/release-github.js check --release release/build/release
       - name: Record the release in release-state
         run: |
-          node scripts/release-state.js publish --state release/state --release release/build/release
+          node scripts/release-state.js publish --state release/state --release release/build/release --expected-base "$EXPECTED_BASE"
           cd release/state
           git config user.name "orion-release"
           git config user.email "wingman-release@users.noreply.github.com"

@@ -6,6 +6,7 @@
 import test from "node:test";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
 import { pdfFixture } from "./fixtures/pdf-package.js";
+import { xlsxZip } from "./fixtures/xlsx-package.js";
 import assert from "node:assert/strict";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +23,7 @@ const { buildXlsx, normalizeSheets } = await import("../src/documents/xlsx-write
 const { validateDeckSpec, writeDeck } = await import("../src/artifacts/pptx-writer.js");
 const { imageInfo } = await import("../src/artifacts/package.js");
 const { parseWorkbook } = await import("../src/artifacts/xlsx-preview.js");
+const { parseXlsx } = await import("../src/xlsx-extraction.js");
 const { parsePresentation, presentationOutline, chartOf } = await import("../src/artifacts/pptx-preview.js");
 const { renderWorkbookHtml, renderPresentationHtml, renderMessageHtml, chartSvg, escapeHtml, MAX_PREVIEW_CELLS, MAX_PREVIEW_GRID_CHARS } = await import("../src/artifacts/preview-html.js");
 const { checkCreateRequest, checkShowRequest, describeCreateRequest, externalReferences, fileNameFor, resolveTarget, ArtifactRefusal } = await import("../src/artifacts/create.js");
@@ -227,7 +229,7 @@ test("a deck is written as a clean package, and its preview reads back what was 
   assert.deepEqual(imageInfo(image), { type: "png", mime: "image/png", width: 160, height: 90 });
   const written = await writeDeck(deck, { title: "Quarterly review", images: new Map([["shot.png", { bytes: image, ...imageInfo(image) }]]) });
   assert.deepEqual([written.slides, written.charts, written.tables, written.images], [8, 2, 1, 1]);
-  // No folder entries: Office writes none, and the strict ZIP reader refuses a package it cannot account for.
+  // Keep the saved package compatible with older readers that refuse folder entries.
   const zip = zipParts(written.bytes, () => {});
   assert.equal(zip.names.some((name) => name.endsWith("/")), false);
   assert.equal(Object.values((await JSZip.loadAsync(written.bytes)).files).some((entry) => entry.dir), false);
@@ -286,6 +288,8 @@ test("a deck description is checked before anything is written", () => {
   refused([{ title: "a", chart: { categories: ["a"], series: [{ values: ["1"] }] } }], /values\[1\] must be a number/);
   refused([{ title: "a", table: { rows: Array.from({ length: 41 }, () => ["x"]) } }], /at most 40 rows fit a slide/);
   refused([{ title: "a", bullets: Array.from({ length: 41 }, () => "x") }], /at most 40 bullets/);
+  refused([{ title: "a", bullets: Array(40).fill("x") }], /Slide 1.*do not fit.*Split/i);
+  refused([{ ...DECK.slides[3], bullets: Array(8).fill("x") }], /Slide 1.*do not fit.*Split/i);
   refused([{ title: "x".repeat(301) }], /title is at most 300 characters/);
   refused([{ title: "a" }], /theme\.accent must be a color/, { accent: "teal" });
   refused([{ title: "a" }], /theme\.font is a font name/, { font: "Arial\"; x" });
@@ -294,6 +298,56 @@ test("a deck description is checked before anything is written", () => {
   assert.equal(validateDeckSpec({ slides: [{ title: "a" }], theme: { accent: "#FDE047" } }).theme.onAccent, "111827");
   assert.equal(validateDeckSpec({ slides: [{ title: "a" }], theme: { dark: true } }).theme.background, "0F172A");
   assert.equal(imageInfo(Buffer.from("not an image at all, just some text bytes")), null);
+});
+
+test("bullet capacity follows the actual slide and column layout before writing (#1219)", async () => {
+  const pipeline = DECK.slides[3];
+  const bullets = Array.from({ length: 8 }, (_unused, index) => `Account ${index + 1}`);
+  const seven = { ...pipeline, bullets: bullets.slice(0, 7) };
+  const full = { title: pipeline.title, bullets };
+  const slides = [seven, full, { title: "More", bullets: Array(17).fill("One line") }];
+  const deck = parsePresentation((await writeDeck(validateDeckSpec({ slides }))).bytes);
+  assert.equal(deck.slides.length, 3);
+  deck.slides.forEach((slide, index) => {
+    const body = slide.elements.find(element => element.paragraphs?.[0]?.bullet);
+    assert.deepEqual(body.paragraphs.map(p => p.runs[0].text), slides[index].bullets);
+    const height = body.paragraphs.reduce((total, p) => total + p.runs[0].size * Number((1.2 * p.lineSpacing).toFixed(2)) + p.spaceAfter, 0);
+    assert.ok(height - body.paragraphs.at(-1).spaceAfter <= body.h / 12_700, "the last line fits in the written box");
+    if (!index) {
+      assert.equal(body.paragraphs[0].runs[0].size, 12);
+      assert.ok(body.y + body.h < slide.elements.find(element => element.type === "table").y);
+    }
+  });
+  const refused = slide => assert.throws(() => validateDeckSpec({ slides: [full, slide] }), /Slide 2.*do not fit.*Split/i);
+  refused({ ...seven, subtitle: "This quarter" });
+  refused({ ...seven, text: "One more paragraph" });
+  refused({ ...full, bullets: Array(18).fill("One line") });
+  refused({ ...full, bullets: [Array(20).fill("x").join("\n")] });
+  const wrapped = { title: "Overview", bullets: Array(7).fill("A".repeat(130)) };
+  const wrappedDeck = parsePresentation((await writeDeck(validateDeckSpec({ slides: [wrapped] }))).bytes);
+  const html = renderPresentationHtml(wrappedDeck);
+  assert.equal((html.match(/class="bu" style="position:absolute;transform:translateX\(-100%\)/g) ?? []).length, 7,
+    "a hanging bullet cannot take a line away from a long first word");
+  refused({ ...wrapped, bullets: Array(7).fill("W".repeat(160)) });
+  refused({ ...wrapped, bullets: Array(7).fill("😀".repeat(130)) });
+  refused({ ...wrapped, chart: DECK.slides[2].chart });
+  refused({ ...wrapped, image: DECK.slides[4].image });
+  const columns = [{ heading: "A" }, { bullets: Array(16).fill("One line") }];
+  assert.doesNotThrow(() => validateDeckSpec({ slides: [{ title: "Options", columns }] }));
+  assert.throws(() => validateDeckSpec({ slides: [{ title: "Options", columns: [columns[0], { ...columns[1], heading: "B" }] }] }),
+    /Slide 1 column 2.*do not fit.*Split/i);
+});
+
+test("a slide that cannot fit is refused before approval or replacement (#1219)", async () => {
+  const path = join(fixture, "overfull.pptx");
+  writeFileSync(path, "keep this file");
+  const args = { type: "pptx", title: "Pipeline", slides: [{ ...DECK.slides[3], bullets: Array(8).fill("x") }], path, overwrite: true };
+  const preflight = feature.preflight.create_artifact(args);
+  assert.equal(preflight?.blocked, true);
+  assert.match(preflight.message, /Slide 1.*do not fit.*Nothing was created/i);
+  const result = await createArtifactTool(args, { state: feature.createState({ ui: {} }) });
+  assert.equal(result.not_executed, true);
+  assert.equal(readFileSync(path, "utf8"), "keep this file");
 });
 
 test("a deck refuses characters a presentation cannot hold, and its title drops them (#387)", async () => {
@@ -420,6 +474,35 @@ test("a workbook preview distinguishes an empty cached string from a missing res
   const book = parseWorkbook(await zip.generateAsync({ type: "nodebuffer" }));
   assert.deepEqual(book.sheets[1].rows[0].cells.map(cell => [cell.column, cell.text]), [[1, "3"], [3, "=B1"], [5, "A_x0042_ & <C>"]]);
   assert.match(renderWorkbookHtml(book), /A_x0042_ &amp; &lt;C&gt;/);
+});
+
+test("an uncalculated shared formula stays visible even when its source row is hidden", () => {
+  for (const [type, cache, expected] of [
+    ["n", "", null], ["n", "<v/>", null], ["str", "", null],
+    ["n", "<v>0</v>", "0"], ["str", "<v/>", ""], ["b", "<v>0</v>", false],
+  ]) {
+    const bytes = xlsxZip([
+      '<row r="1" hidden="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">A1*2</f><v>12</v></c></row>' +
+      `<row r="2"><c r="B2" t="${type}"><f t="shared" si="0"/>${cache}</c></row>`,
+    ]);
+    const follower = parseXlsx(bytes, () => {}).items.find(cell => cell.address === "B2");
+    assert.match(follower.formula, /B1: A1\*2/);
+    assert.equal(follower.cached_value, expected);
+
+    const book = parseWorkbook(bytes);
+    const html = renderWorkbookHtml(book);
+    assert.doesNotMatch(html, /A1\*2|>12<|<th class="n">1<\/th>/);
+    if (expected === null) {
+      assert.equal(book.sheets[0].lastRow, 2);
+      assert.doesNotMatch(html, /This sheet is empty/);
+      assert.match(html, /<th class="n">2<\/th><td><\/td><td class="f"[^>]*>\[Uncalculated\]<\/td>/);
+      assert.match(html, /shared formulas have no saved result/i);
+    } else {
+      assert.doesNotMatch(html, /Uncalculated|no saved result/i);
+      if (expected === "") assert.deepEqual(book.sheets[0].rows, []);
+      else assert.ok(html.includes(`>${expected === false ? "FALSE" : expected}</td>`));
+    }
+  }
 });
 
 test("a workbook preview tells the user when only part of a value or none of a populated sheet fits", async () => {
@@ -671,6 +754,140 @@ test("a chart can store categories and values directly in the slide deck", () =>
   assert.equal((svg.match(/<rect /g) ?? []).length, 2);
   const outline = presentationOutline({ slides: [{ elements: [{ type: "chart", chart }] }] });
   assert.match(outline.text, /Sales: -4, , 0/);
+});
+
+function chartXml(plots) {
+  return '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea>' +
+    plots + '</c:plotArea></c:chart></c:chartSpace>';
+}
+
+function chartSeries(name, values) {
+  const points = (items) => items.map((value, index) => value === null ? "" : `<c:pt idx="${index}"><c:v>${value}</c:v></c:pt>`).join("");
+  return `<c:ser><c:tx><c:v>${name}</c:v></c:tx><c:cat><c:strLit>${points(values.map((_value, index) => "Q" + (index + 1)))}</c:strLit></c:cat>` +
+    `<c:val><c:numLit>${points(values)}</c:numLit></c:val></c:ser>`;
+}
+
+// Keep the writer's slide, relationships and layout, replacing just the chart
+// with a form an imported presentation can use.
+async function presentationWithChart(plots) {
+  const written = await writeDeck(validateDeckSpec({ slides: [DECK.slides[2]] }));
+  const zip = await JSZip.loadAsync(written.bytes);
+  const [part] = zip.file(/^ppt\/charts\/chart\d+\.xml$/);
+  zip.file(part.name, chartXml(plots), { createFolders: false });
+  return parsePresentation(await zip.generateAsync({ type: "nodebuffer" }));
+}
+
+test("a combined chart keeps both plots in the outline and flags the partial drawing in either order (#1217)", async () => {
+  const bars = `<c:barChart>${chartSeries("Sales", [4, 7])}<c:axId val="10"/><c:axId val="20"/></c:barChart>`;
+  const line = `<c:lineChart>${chartSeries("Goal", [8, 9])}<c:axId val="10"/><c:axId val="30"/></c:lineChart>`;
+  for (const plots of [bars + line, line + bars]) {
+    const deck = await presentationWithChart(plots);
+    const chart = deck.slides[0].elements.find(element => element.type === "chart").chart;
+    const outline = presentationOutline(deck);
+    assert.match(outline.text, /Chart \(bar\).*Categories: Q1, Q2\n  Sales: 4, 7/);
+    assert.match(outline.text, /Chart \(line\).*Categories: Q1, Q2\n  Goal: 8, 9/);
+    assert.equal(outline.truncated, false);
+    assert.deepEqual(Object.fromEntries(chart.plots.map(plot => [plot.kind, plot.axisIds])), { bar: ["10", "20"], line: ["10", "30"] });
+    assert.match(deck.warnings.join(" "), /partial chart preview/i);
+    const svg = chartSvg(chart);
+    assert.equal((svg.match(/<rect /g) ?? []).length, 2, "only Sales is drawn as bars");
+    assert.match(svg, /<text [^>]*>Partial chart preview.*<\/text>/);
+    assert.match(renderPresentationHtml(deck), /<p class="notice">Partial chart preview/);
+  }
+});
+
+test("the series limit applies across plots and a partial outline says so (#1217)", () => {
+  const bars = `<c:barChart>${chartSeries("Sales", [1]).repeat(23)}</c:barChart>`;
+  const lines = `<c:lineChart>${chartSeries("Goal", [2])}${chartSeries("Extra", [3])}</c:lineChart>`;
+  const chart = chartOf(chartXml(bars + lines), {});
+  const outline = presentationOutline({ slides: [{ elements: [{ type: "chart", chart }] }] });
+  assert.equal(outline.truncated, true);
+  assert.match(outline.text, /Goal: 2/);
+  assert.doesNotMatch(outline.text, /Extra/);
+  assert.match(outline.text, /some chart series/i);
+  assert.match(chartSvg(chart), /Partial chart preview/);
+});
+
+test("percentage stacks use each category's shares while ordinary stacks keep their totals (#1218)", () => {
+  const lengths = (horizontal, grouping, first, second) => {
+    const plot = `<c:barChart><c:barDir val="${horizontal ? "bar" : "col"}"/><c:grouping val="${grouping}"/>` +
+      chartSeries("First", first) + chartSeries("Second", second) + "</c:barChart>";
+    const chart = chartOf(chartXml(plot), {});
+    const svg = chartSvg(chart);
+    assert.equal(chart.grouping, grouping);
+    assert.deepEqual(chart.series.map(s => s.values), [first, second], "the outline keeps the original values");
+    assert.doesNotMatch(svg, /NaN|Infinity|undefined/);
+    if (grouping === "percentStacked") assert.match(svg, />100%<\/text>/);
+    else assert.doesNotMatch(svg, /%<\/text>/);
+    return [...svg.matchAll(/<rect [^>]*width="([\d.]+)" height="([\d.]+)"/g)].map(match => Number(match[horizontal ? 1 : 2]));
+  };
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 0.01, `${actual} near ${expected}`);
+  for (const horizontal of [false, true]) {
+    const [a, b, c, d] = lengths(horizontal, "percentStacked", [1, 30], [3, 10]);
+    assert.ok(a > 0 && b > 0);
+    near(a + c, b + d);
+    near(a * 3, c);
+    near(b, d * 3);
+    const [e, f, g, h] = lengths(horizontal, "stacked", [1, 30], [3, 10]);
+    near((e + g) * 10, f + h);
+    const [small, big, empty, other, same, zero] = lengths(horizontal, "percentStacked", [1, 1e308, 0], [1, 1e308, 0]);
+    near(small, big);
+    near(other, same);
+    near(small, other);
+    assert.ok(small > 0);
+    assert.deepEqual([empty, zero], [0, 0]);
+  }
+});
+
+test("mixed-sign percentage stacks diverge from zero and missing values stay missing (#1218)", () => {
+  const plot = '<c:barChart><c:grouping val="percentStacked"/>' +
+    chartSeries("A", [1, -5, null]) + chartSeries("B", [-3, 5, 8]) + "</c:barChart>";
+  const chart = chartOf(chartXml(plot), {});
+  const svg = chartSvg(chart);
+  const bars = [...svg.matchAll(/<rect x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="([\d.]+)"/g)].map(match => match.slice(1).map(Number));
+  assert.equal(bars.length, 5);
+  const [[y1, h1], [y2, h2], [y3, h3], [y4, h4], [, h5]] = bars;
+  assert.ok(h1 > 0 && h2 > 0);
+  assert.equal(y1 + h1, y3);
+  assert.equal(y4 + h4, y2);
+  assert.equal(h1 * 3, h3);
+  assert.equal(h2, h4);
+  assert.equal(h1 + h3, h5);
+  assert.match(svg, />-100%<\/text>/);
+  assert.match(presentationOutline({ slides: [{ elements: [{ type: "chart", chart }] }] }).text, /A: 1, -5, \n  B: -3, 5, 8/);
+});
+
+test("100% stacked area and line charts use the same cumulative shares as bars (#1218)", () => {
+  for (const kind of ["area", "line"]) {
+    const plot = `<c:${kind}Chart><c:grouping val="percentStacked"/>` +
+      chartSeries("A", [1, 30]) + chartSeries("B", [3, 10]) + `</c:${kind}Chart>`;
+    const svg = chartSvg(chartOf(chartXml(plot), {}));
+    const lines = [...svg.matchAll(/<polyline points="([^"]+)"/g)].map(match => match[1].split(" ").map(point => Number(point.split(",")[1])));
+    const [[first, second], [top, end]] = lines;
+    assert.equal(top, end, "the cumulative series stays at 100%");
+    assert.ok(second > top && first > second);
+    assert.equal(first - top, 3 * (second - top));
+  }
+});
+
+test("pies and doughnuts refuse invalid slices and flag them in imported files without inventing shares (#1218)", async () => {
+  for (const type of ["pie", "doughnut"]) {
+    const deckSpec = (values) => ({ slides: [{ chart: { type, categories: ["A", "B"], series: [{ name: "Mix", values }] } }] });
+    for (const [values, problem] of [[[10, -10], /negative values/i], [[0, 0], /positive value/i]]) {
+      assert.throws(() => validateDeckSpec(deckSpec(values)), problem);
+      const deck = await presentationWithChart(`<c:${type}Chart>${chartSeries("Mix", values)}</c:${type}Chart>`);
+      assert.match(deck.warnings.join(" "), problem);
+      const svg = chartSvg(deck.slides[0].elements.find(element => element.type === "chart").chart);
+      assert.match(svg, problem);
+      assert.match(renderPresentationHtml(deck), problem);
+      assert.doesNotMatch(svg, /<circle |<path |%<\/text>/);
+      assert.ok(presentationOutline(deck).text.includes(`Mix: ${values.join(", ")}`));
+    }
+    const positive = parsePresentation((await writeDeck(validateDeckSpec(deckSpec([0, 5])))).bytes);
+    assert.deepEqual(positive.warnings, []);
+    assert.match(renderPresentationHtml(positive), />100%<\/text>/);
+  }
+  assert.doesNotThrow(() => validateDeckSpec({ slides: [{ chart: { type: "bar", categories: ["A", "B"], series: [{ values: [10, -10] }] } }] }));
 });
 
 test("a chart's point indexes are read only within its cache and a fixed limit (#384)", () => {
