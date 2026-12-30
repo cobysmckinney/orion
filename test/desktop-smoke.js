@@ -1164,6 +1164,7 @@ try {
     assert.equal((await js(history)).includes(main.url), false);
     // Keep History mounted beside the computer settings during both switches.
     const [width, height] = window.getContentSize();
+    const viewport = await js('innerWidth');
     window.setContentSize(1280, height);
     await until("innerWidth >= 1200");
     await clickBot('#browser-toggle');
@@ -1208,7 +1209,10 @@ try {
     assert.deepEqual(await js(history), []);
     await clickBot('#panel-close');
     await until("!document.getElementById('browser-panel')");
+    // A late resize would close the bot menu that opens next.
+    await js("window.addEventListener('resize', () => { window.smokeResized = innerWidth; }), true");
     window.setContentSize(width, height);
+    await until(`window.smokeResized === ${viewport}`);
     // Recreate a moved folder only when the user asks. Leave its old files alone.
     const moved = join(fixture, 'bot-folder-backup');
     assert.equal(dirname(bot.workspace), join(fixture, 'Orion', 'Bots'));
