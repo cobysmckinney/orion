@@ -261,6 +261,33 @@ test("/tools shows enabled helpers for the current bot and respects the host's e
 
 const requestText = ({ messages, options }) => JSON.stringify({ messages, tools: options.tools });
 
+test("a personal name conflict blocks both use_skill and named delivery without enabling an optional replacement", async () => {
+  await choice(null, design, true);
+  const first = join(SKILLS_DIR, "Front-End-Design.md");
+  const second = join(SKILLS_DIR, "front-end-design.TXT");
+  writeFileSync(first, "# Personal design\n\nPersonal checklist.\n\nFIRST-PROCEDURE");
+  writeFileSync(second, "# Other process\n\nOther checklist.\n\nSECOND-PROCEDURE");
+  assert.deepEqual(view(null), { enabled: [design], conflicts: [design] });
+  assert.deepEqual(tools(null), []);
+  assert.throws(() => skillSource(design), /conflict/i);
+  assert.match(checkSourceSkill({ name: design, content: "# Design\n\nRead my notes." }).error, /conflict/i);
+  const load = callsWith("use_skill", { name: design });
+  const { api, sent } = recordingProvider(load, final(), load, final());
+  const agent = fixture.quitAfter(createAgent(approvingUi(), { processHooks: false,
+    loadCustomTools: async () => [], executeLlmCall: api }));
+  await agent.start();
+  await agent.submit("Use front-end-design for this page.");
+  assert.equal(sent.length, 2);
+  assert.match(requestText(sent[1]), /No skill named front-end-design/);
+  for (const request of sent) assert.doesNotMatch(requestText(request), /FIRST-PROCEDURE|SECOND-PROCEDURE|Personal checklist|Other checklist|design_grid/);
+  unlinkSync(second);
+  await agent.submit("Review a new page.");
+  assert.equal(sent.length, 4);
+  assert.match(requestText(sent[3]), /skill_loaded.*WORKFLOW Front-End-Design.*FIRST-PROCEDURE/);
+  assert.doesNotMatch(requestText(sent[3]), /SECOND-PROCEDURE|design_grid/);
+  await agent.quit();
+});
+
 test("one bot can load meeting prep while all bots keep the same Gizmo skills and permissions", async () => {
   const owner = bot("Planning");
   const other = bot("Editor");

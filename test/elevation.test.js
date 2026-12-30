@@ -28,7 +28,8 @@ const { decideApproval, parseRules, declareCommandTools } = await import("../src
 // The Windows admin pack is loaded only on Windows (src/features/windows-admin.js);
 // elsewhere run_shell_elevated is declared a local shell command here, as
 // src/features/index.js does there, so its commands are classified like run_shell's.
-declareCommandTools((await import("../src/features/elevation.js")).default.definitions);
+const { default: elevationFeature } = await import("../src/features/elevation.js");
+declareCommandTools(elevationFeature.definitions);
 const { createHeadlessUI } = await import("../src/headless-ui.js");
 const { diagnosticEvents } = await import("../src/diagnostics.js");
 const { setScreenLocked, resetScreenLockState } = await import("../src/screen-lock.js");
@@ -134,6 +135,21 @@ const marker = join(workspace, "admin-marker.txt");
 const MARK = `New-Item -ItemType File '${marker}' -Force | Out-Null; Write-Output marked`;
 
 // --- portable --------------------------------------------------------------
+
+test("resuming a conversation detaches its predecessor's Administrator shell immediately (#1118)", async t => {
+  const state = newState();
+  const closed = Promise.withResolvers();
+  const dispose = t.mock.fn(() => closed.promise);
+  state.session = { running: true, location: join(workspace, "old-subfolder"), dispose };
+  const restored = elevationFeature.conversationRestored(state);
+  assert.equal(state.session, null);
+  assert.equal(elevation.elevatedSessionLocation(state), undefined);
+  await elevationFeature.workspaceChanged(state);
+  closed.resolve();
+  await restored;
+  assert.equal(dispose.mock.callCount(), 1);
+  assert.equal(launches.length, 0);
+});
 
 test("UAC cancellation maps to a clear declined result; other failures are 'failed'", () => {
   const cancelled = classifyLaunchError(new Error("This command cannot be run due to the error: The operation was canceled by the user."));

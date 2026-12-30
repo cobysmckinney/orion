@@ -1,0 +1,1 @@
+Take over in the Browser panel now stops Gizmo before its next keystroke, field or click. Handing the tab back won’t restart an interrupted form submission. Tabs you open while you’re in control stay yours.

@@ -11,7 +11,8 @@ import { spyOnFs } from "./helpers/fixture-home.js";
 const home = mkdtempSync(join(tmpdir(), "orion-recall-"));
 process.env.HOME = process.env.USERPROFILE = home;
 process.env.ORION_HOME = join(home, "data");
-const { MEMORY_DIR } = await import("../src/constants.js");
+const { MEMORY_DIR, MIN_CONTEXT_CHARS } = await import("../src/constants.js");
+const { measureRequest } = await import("../src/context.js");
 assert.equal(MEMORY_DIR, join(home, "data", "memory"));
 const { saveMemory, deleteMemory, memorySearchTool, rankMemories, listMemories, relatedMemories, memoryRevision,
   prepareMemorySearch, setMemoryRecall } = await import("../src/memory.js");
@@ -454,6 +455,34 @@ test("a large learning review prepares unnamed projects in slices and uses the l
   assert.equal(suggestion.expectedMemoryRevision, memoryRevision(edited));
   assert.doesNotMatch(prompt, new RegExp(suggestion.expectedMemoryRevision));
   rejectSuggestion(suggestion.id);
+});
+
+test("a sliced review fits the current serialized budget and rejects a later edit to a visible match", async t => {
+  const { learner, start, last, beats } = reviewFixture(t);
+  const skills = Array.from({ length: 70 }, (_, index) => ({
+    name: "check-" + index, description: 'Check "queue" in C:\\office and "team" folders. '.repeat(5),
+  }));
+  let limit = 100_000, prompt;
+  const activity = [];
+  const review = start(async text => {
+    prompt = text;
+    save(last.name, "The cafe closes at five.", { description: "Edited after dispatch", project: last.project });
+    return { text: JSON.stringify({ action: "save_memory", memory: record(last.name, "Open until noon.",
+      { replaces: last.name, project: last.project }) }) };
+  }, "cafe close", { skills, reviewBudget: () => limit, activity: text => activity.push(text) });
+  assert.equal(review.started, true);
+  await new Promise(resolve => setImmediate(resolve));
+  limit = MIN_CONTEXT_CHARS;
+  save(last.name, last.content, { description: "Edited during preparation", project: last.project });
+  await learner.idle();
+  assert.ok(beats() > 1);
+  assert.ok(measureRequest([{ role: "user", content: prompt }]).chars <= limit);
+  const entries = prompt.split("EXISTING MEMORIES:\n")[1].split("\n");
+  assert.ok(entries.length > 0 && entries.length < 120);
+  assert.match(entries[0], /^- zebra .*Edited during preparation$/);
+  assert.equal(listMemories().find(memory => memory.name === last.name).description, "Edited after dispatch");
+  assert.deepEqual(listSuggestions(), []);
+  assert.match(activity[0], /stale/);
 });
 
 test("learning slices word-only and semantic work, ignoring literal matches in disabled and retired notes", async t => {

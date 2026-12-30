@@ -5,9 +5,10 @@
 // never overlap, are bounded per day, and are cancelled when the agent quits.
 import { setImmediate as yieldToHost } from "node:timers/promises";
 import { recordDiagnostic } from "../diagnostics.js";
-import { readLearningConfig, takeReflectionSlot, lastCurated, markCurated } from "./state.js";
+import { botKnowledge } from "../bot-knowledge.js";
+import { readLearningConfig, takeReflectionSlot, lastCurated } from "./state.js";
 import { qualifyTurn, buildDigest, resolvedFailures, workCalls, MAX_REVIEW_MEMORIES } from "./digest.js";
-import { reflectionPrompt, parseReflection } from "./reflect.js";
+import { reflectionPrompt, parseReflection, reviewChars, configuredReviewBudget } from "./reflect.js";
 import { applyProposal } from "./apply.js";
 import { recordSkillUse } from "./skill-store.js";
 import { runCurator } from "./curator.js";
@@ -22,6 +23,9 @@ const QUEUE_FULL = "Learning: the suggestion queue is full. Review pending sugge
 // tests only: shutdown waits for a chat's own learner (the learning
 // feature's `settle` hook) or ends it (`disposeState`).
 const inflight = new Set();
+// Chats sharing a bot should not start a second comparison while the first
+// is waiting on the model and has yet to record its completion.
+const curating = new Set();
 export function learningIdle() { return Promise.allSettled([...inflight]).then(() => undefined); }
 function track(promise) {
   inflight.add(promise);
@@ -54,12 +58,26 @@ function activeMemories() {
   } catch (error) { recordDiagnostic("learning_memories_failed", { error }); return { memories: [] }; }
 }
 
+// A cancelled command may only show "cancelled", and the weekly pass
+// otherwise has no reply. Keep each committed version available for Undo.
+function reportPartialCuration(event, result) {
+  for (const { name, version, text } of result.updates ?? []) {
+    event.notify?.({ kind: "skill", status: "applied", action: "updated", name, version,
+      text: `The skill review stopped after ${result.requests} model requests. ${text} Undo restores ${name}. Restore archived skills separately on the Skills page.` });
+  }
+  if (result.archived.length || result.suggested) {
+    event.notify?.({ kind: "curator", status: result.archived.length ? "applied" : "queued", action: "curated",
+      name: "", version: null, text: result.text });
+  } else if (result.deferred) event.activity?.(QUEUE_FULL);
+}
+
 function focusLines(info, reason) {
   const lines = [];
   if (reason === "explicit") lines.push("The user asked Gizmo to remember how to do this: prefer create_skill or update_skill.");
   if (reason === "correction") lines.push("The user corrected Gizmo during this task: capture the corrected approach.");
   if (info.usedSkills?.length && resolvedFailures(info.toolLog).length) {
-    lines.push(`The skill(s) ${info.usedSkills.join(", ")} were used and steps failed before being fixed. If a personal skill's ` +
+    const names = info.usedSkills.join(", ");
+    lines.push(`${names.length <= 500 ? "The skill(s) " + names : "Skills"} were used and steps failed before being fixed. If a personal skill's ` +
       "instructions caused or missed this, return update_skill for it with the corrected step or a new pitfall.");
   }
   return lines;
@@ -75,7 +93,6 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     const started = Date.now();
     try {
       const usedSkillContents = (event.skills ?? []).filter((skill) => info.usedSkills?.includes(skill.name));
-      const reviewedMemories = new Map();
       let view = activeMemories();
       // An edit can cut a cold pass short. Prepare the new list once more,
       // without waiting indefinitely on a changing or unreadable file.
@@ -92,9 +109,16 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
         view = activeMemories();
         if (view.generation === generation) break;
       }
-      const digest = buildDigest(info, { skills: event.skills ?? [], usedSkillContents, memories: view.memories, reviewedMemories });
+      const reviewedMemories = new Map();
+      const seenSkills = [];
+      const limit = (event.reviewBudget ?? configuredReviewBudget)();
+      const instructions = reflectionPrompt("", { focus: focusLines(info, reason) });
+      const digest = buildDigest(info, { skills: event.skills ?? [], usedSkillContents, memories: view.memories,
+        reviewedMemories, seenSkills, maxChars: limit - reviewChars(instructions) });
+      const prompt = instructions + digest;
       controller.signal.throwIfAborted();
-      const reply = await event.callModel(reflectionPrompt(digest, { focus: focusLines(info, reason) }), controller.signal, { maxTokens: REFLECTION_MAX_TOKENS });
+      if (reviewChars(prompt) > limit) return { status: "skipped", reasons: ["context"] };
+      const reply = await event.callModel(prompt, controller.signal, { maxTokens: REFLECTION_MAX_TOKENS });
       controller.signal.throwIfAborted();
       if (event.canLearn?.() === false) return { status: "skipped", reasons: ["user_review"] };
       const proposal = parseReflection(reply?.text);
@@ -102,8 +126,8 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       const latest = readConfig().mode;
       if (latest === "off") return { status: "skipped", reasons: ["off"] };
       const mode = initialMode === "suggest" ? "suggest" : latest;
-      const result = applyProposal(proposal, { mode, sessionId: event.conversationId ?? "", skills: event.skills ?? [], reviewedMemories,
-        seenSkills: usedSkillContents.map((skill) => skill.name) });
+      const result = applyProposal(proposal, { mode, sessionId: event.conversationId ?? "", skills: event.skills ?? [],
+        reviewedMemories, seenSkills });
       recordDiagnostic("learning_reflection", { kind: reason, action: proposal.action, outcome: result.status, mode,
         tool_calls: workCalls(info.toolLog).length, duration_ms: Date.now() - started });
       if (result.status === "applied" || result.status === "queued") {
@@ -125,24 +149,44 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     }
   }
 
+  async function curate(event, config, signal, weekly) {
+    const owner = botKnowledge().id;
+    if (curating.has(owner)) {
+      if (weekly) return null;
+      throw new Error("A skill review is already running for this bot. Try again in a moment.");
+    }
+    curating.add(owner);
+    try {
+      const result = await runCurator({ skills: event.skills ?? [], mode: config.mode, dailyLimit: config.dailyLimit, signal,
+        reviewBudget: event.reviewBudget,
+        onPartial: event.notify ? result => reportPartialCuration(event, result) : undefined,
+        readMode: () => {
+          const latest = readConfig();
+          return (!weekly || latest.curateWeekly) && event.canLearn?.() !== false ? latest.mode : "off";
+        },
+        callModel: (prompt, signal) => event.callModel(prompt, signal, { maxTokens: REFLECTION_MAX_TOKENS * 2 }) });
+      if (!result) {
+        recordDiagnostic("learning_skipped", { kind: "daily_limit" });
+        if (weekly) return null;
+        throw new Error(`Today's learning limit (${config.dailyLimit} reviews, LEARNING_DAILY_LIMIT) is reached. Try again tomorrow.`);
+      }
+      recordDiagnostic("learning_curator", { mode: config.mode, rounds: result.requests, count: result.merged.length, items: result.archived.length });
+      return result;
+    } finally { curating.delete(owner); }
+  }
+
   async function maybeCurate(event, config) {
     if (!config.curateWeekly || config.mode === "off" || Date.now() - lastCurated() < WEEK_MS) return null;
-    // The week counts as curated only once a slot is taken: over today's
-    // limit, the pass is retried on a later request instead of being lost.
-    if (!takeReflectionSlot(config.dailyLimit)) { recordDiagnostic("learning_skipped", { kind: "daily_limit" }); return null; }
-    markCurated();
     const controller = new AbortController();
     state.controller = controller;
     try {
-      const result = await runCurator({ skills: event.skills ?? [], mode: config.mode, signal: controller.signal,
-        readMode: () => {
-          const latest = readConfig();
-          return latest.curateWeekly && event.canLearn?.() !== false ? latest.mode : "off";
-        },
-        callModel: (prompt, signal) => event.callModel(prompt, signal, { maxTokens: REFLECTION_MAX_TOKENS * 2 }) });
-      recordDiagnostic("learning_curator", { mode: config.mode, count: result.merged.length, items: result.archived.length });
-      if (result.merged.length || result.archived.length || result.suggested) event.notify?.({ kind: "curator", status: "applied", action: "curated", name: "", version: null, text: result.text });
-      else if (result.deferred) event.activity?.(QUEUE_FULL);
+      const result = await curate(event, config, controller.signal, true);
+      if (result && (result.merged.length || result.archived.length || result.suggested)) {
+        // A merge based on partial text can only be queued, even in automatic mode.
+        const applied = result.merged.length || result.archived.length;
+        event.notify?.({ kind: "curator", status: applied ? "applied" : "queued", action: "curated",
+          name: "", version: null, text: result.text });
+      } else if (result?.deferred) event.activity?.(QUEUE_FULL);
       return result;
     } catch (error) {
       recordDiagnostic("learning_curator_failed", { error });
@@ -201,22 +245,14 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
   async function curateNow(event) {
     const config = readConfig();
     if (state.running) throw new Error("A learning review is still running in this chat. Try again in a moment.");
-    if (!takeReflectionSlot(config.dailyLimit)) {
-      throw new Error(`Today's learning limit (${config.dailyLimit} reviews, LEARNING_DAILY_LIMIT) is reached. Try again tomorrow.`);
-    }
     const controller = new AbortController();
     state.controller = controller;
     // Either the request's own stop or cancel() (the chat quitting) ends it.
     const signal = event.signal ? AbortSignal.any([event.signal, controller.signal]) : controller.signal;
-    const run = (async () => {
-      try {
-        const result = await runCurator({ skills: event.skills ?? [], mode: config.mode, readMode: () => readConfig().mode, signal,
-          callModel: (prompt, signal) => event.callModel(prompt, signal, { maxTokens: REFLECTION_MAX_TOKENS * 2 }) });
-        markCurated();
-        recordDiagnostic("learning_curator", { mode: config.mode, count: result.merged.length, items: result.archived.length });
-        return result;
-      } finally { state.running = null; if (state.controller === controller) state.controller = null; }
-    })();
+    const run = curate(event, config, signal, false).finally(() => {
+      state.running = null;
+      if (state.controller === controller) state.controller = null;
+    });
     state.running = track(run);
     return run;
   }

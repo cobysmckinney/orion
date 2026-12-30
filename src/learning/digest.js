@@ -107,36 +107,51 @@ export const MAX_REVIEW_MEMORIES = 120;
 // Only a skill whose whole procedure was shown can be updated automatically.
 export const reflectedSkillText = (skill) => redactText(String(skill.content ?? "")).slice(0, 6_000);
 
-// The TASK RECORD the reflection reads. Keep revisions of just the entries
-// shown to it on the host, so a late review cannot replace a newer memory.
-export function buildDigest(info, { skills = [], usedSkillContents = [], memories = [], reviewedMemories } = {}) {
+// The TASK RECORD the reflection reads. Budget whole rows, including their
+// JSON escaping. Only entries that made it into the request can be replaced.
+export function buildDigest(info, { skills = [], usedSkillContents = [], memories = [], reviewedMemories, seenSkills, maxChars = Infinity } = {}) {
   const calls = workCalls(info.toolLog);
   const lines = [`USER GOAL: ${flat(info.userText, 1_500)}`, `OUTCOME: ${info.outcome}`];
-  if (info.corrections?.length) lines.push(`USER CORRECTIONS: ${info.corrections.map((text) => flat(text, 400)).join(" | ")}`);
-  lines.push(`TOOL SEQUENCE (${calls.length} calls${calls.length > MAX_STEPS ? `, first ${MAX_STEPS} shown` : ""}):`);
-  calls.slice(0, MAX_STEPS).forEach((call, index) => {
+  const sequence = `TOOL SEQUENCE (${calls.length} calls`;
+  const excerpt = shown => `${sequence}, first ${shown} shown):`;
+  const steps = [], summary = [], procedures = [], skillIndex = [], memoryIndex = [];
+  const render = heading => [...lines, heading, ...steps, ...summary, ...procedures,
+    "EXISTING SKILLS:", ...skillIndex, "EXISTING MEMORIES:", ...memoryIndex].join("\n");
+  // Reserve the fixed headings with the longest possible step count.
+  const escaped = text => JSON.stringify(text).length - 2;
+  let remaining = maxChars - escaped(render(excerpt(MAX_STEPS)));
+  function add(section, row) {
+    const size = escaped("\n" + row);
+    if (size > remaining) return false;
+    remaining -= size;
+    section.push(row);
+    return true;
+  }
+  if (info.corrections?.length) add(lines, `USER CORRECTIONS: ${info.corrections.map((text) => flat(text, 400)).join(" | ")}`);
+  if (info.finalText) add(summary, `FINAL REPLY (excerpt): ${flat(info.finalText, 800)}`);
+  if (info.usedSkills?.length) add(summary, `SKILLS USED THIS TASK: ${info.usedSkills.join(", ")}`);
+  for (const [index, call] of calls.slice(0, MAX_STEPS).entries()) {
     const status = call.failed ? `FAILED: ${flat(call.error, 200)}` : "ok";
-    lines.push(`${index + 1}. ${call.name} ${summarizeArgs(call.name, call.args)} -> ${status}`);
-  });
-  const resolved = resolvedFailures(info.toolLog);
-  if (resolved.length) lines.push(`ERRORS LATER RESOLVED: ${resolved.map((item) => `${item.name} step ${item.failedStep} fixed by step ${item.fixedStep}`).join("; ")}`);
-  if (info.finalText) lines.push(`FINAL REPLY (excerpt): ${flat(info.finalText, 800)}`);
-  if (info.usedSkills?.length) lines.push(`SKILLS USED THIS TASK: ${info.usedSkills.join(", ")}`);
+    if (!add(steps, `${index + 1}. ${call.name} ${summarizeArgs(call.name, call.args)} -> ${status}`)) break;
+  }
+  const heading = steps.length === calls.length ? `${sequence}):` : excerpt(steps.length);
+  const resolved = resolvedFailures(info.toolLog).filter(item => item.fixedStep <= steps.length);
+  if (resolved.length) add(steps, `ERRORS LATER RESOLVED: ${resolved.map((item) => `${item.name} step ${item.failedStep} fixed by step ${item.fixedStep}`).join("; ")}`);
   for (const skill of usedSkillContents) {
-    lines.push(`--- skill ${skill.name}${skill.builtIn ? " (built in, cannot be changed)" : ""} ---`, reflectedSkillText(skill), "--- end skill ---");
+    const text = reflectedSkillText(skill);
+    const sent = add(procedures, `--- skill ${skill.name}${skill.builtIn ? " (built in, cannot be changed)" : ""} ---\n${text}\n--- end skill ---`);
+    if (sent && text === skill.content) seenSkills?.push(skill.name);
   }
-  lines.push("EXISTING SKILLS:");
   for (const skill of skills.slice(0, 80)) {
-    lines.push(`- ${skill.name}${skill.builtIn ? " [built in]" : ""}: ${flat(skill.description || "", 160)}`);
+    if (!add(skillIndex, `- ${skill.name}${skill.builtIn ? " [built in]" : ""}: ${flat(skill.description || "", 160)}`)) break;
   }
-  lines.push("EXISTING MEMORIES:");
   // When the list overflows, make sure a relevant fact near the end
   // isn't invisible to the review just because of its file name.
   const relevant = memories.length > MAX_REVIEW_MEMORIES ? rankMemories(info.userText, memories).map(entry => entry.memory) : [];
   for (const memory of [...new Set([...relevant, ...memories])].slice(0, MAX_REVIEW_MEMORIES)) {
-    reviewedMemories?.set(memory.name, memoryRevision(memory));
     const scope = scopeLabel(memory);
-    lines.push(`- ${memory.name} (${memory.type})${scope ? ` [${scope}]` : ""}: ${flat(memory.description || "", 160)}`);
+    if (!add(memoryIndex, `- ${memory.name} (${memory.type})${scope ? ` [${scope}]` : ""}: ${flat(memory.description || "", 160)}`)) break;
+    reviewedMemories?.set(memory.name, memoryRevision(memory));
   }
-  return lines.join("\n");
+  return render(heading);
 }
