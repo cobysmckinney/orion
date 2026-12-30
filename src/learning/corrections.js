@@ -134,6 +134,26 @@ function requestsSkillEdit(text) {
   });
 }
 
+// "Make a skill for this", "turn that into a reusable skill". Like an edit,
+// recognizing it never saves anything: the user still reviews the draft.
+// "Skills matrix" and "add a step to a skill" ask for something else.
+const oneSkill = "(?:an?|another|(?:an? |another )?new)\\s+(?:(?:new|reusable|personal|custom)\\s+){0,2}skills?";
+const newSkill = new RegExp("^(?:" + [
+  "(?:create|make|write|build|draft|add|set up|generate)\\b.{0,60}?(?<!\\b(?:to|in|into|from|of|with|using)\\s)\\b" + oneSkill,
+  "(?:create|make|write|build|add)\\s+(?:some\\s+)?(?:new\\s+)?skills",
+  "(?:turn|convert|make|save|capture|record|package)\\b.{0,120}\\b(?:into|as|to)\\s+" + oneSkill,
+  "i(?:['’]d like| would like| want| need)\\s+" + oneSkill,
+].join("|") + ")(?![\\w-]|\\s+(?:matrix|matrices|gaps?|assessments?|inventory|test|level|set)\\b)", "i");
+const draftedSkill = /^save (?:it|this|that|(?:the|this|that|my) (?:(?:new|revised|updated) )?skill)$/i;
+const politeOpening = /^(?:(?:ok(?:ay)?|yes|great|now|please|just|gizmo|(?:could|can|would|will) you|i (?:need|want) you to|let['’]?s)\s+)*/i;
+function asksForSkill(text, pattern) {
+  const words = reminder(String(text ?? ""));
+  return /\bskills?\b/i.test(words) && !/\b(?:do not|don['’]?t|never|without|avoid)\b[^.!?\n]{0,100}\bskills?\b/i.test(words) &&
+    words.split(clauseBoundary).some(part => pattern.test(part.trim().replace(politeOpening, "")));
+}
+export const requestsNewSkill = text => asksForSkill(text, newSkill);
+const requestsSkillSave = text => requestsNewSkill(text) || asksForSkill(text, draftedSkill);
+
 // A negative can govern a list of verbs or objects. An independent
 // positive clause ("but remember..." or "just add a note...") remains
 // eligible for its own preview. Never treat a question about recall as
@@ -208,7 +228,7 @@ export function userRequestedToolSave(name, message) {
   if (name === "memory_save") return requestsMemory(text);
   // "Remember that we never ship on Fridays" leaves the place to the bot.
   if (name === "bot_notebook") return notebookInstruction(text) ?? requestsMemory(text);
-  return name === "update_skill" && requestsSkillEdit(text);
+  return name === "update_skill" ? requestsSkillEdit(text) : name === "save_skill" && requestsSkillSave(text);
 }
 
 // Return null for ordinary conversation. A temporary or unsafe correction
@@ -237,6 +257,8 @@ export function correctionSignal(value, { update = false, prior = false, pending
   if (notebook === false) return { wrong, direction: "" };
   if (requestsSkillEdit(text)) return wrong || once || looksLikeCorrection(text)
     ? { wrong, direction: "", requestedTool: "update_skill", confirm: true } : null;
+  if (requestsSkillSave(text)) return wrong || once || looksLikeCorrection(text)
+    ? { wrong, direction: "", requestedTool: "save_skill", confirm: true } : null;
   const cue = looksLikeCorrection(text) || /^correction\b/i.test(text);
   if (!(wrong || once || cue || durable && (prior || update || specific.test(text) || /^i prefer\b/i.test(text)))) return null;
   if (notebook) return { wrong, direction: "", requestedTool: "bot_notebook", confirm: true };
@@ -284,14 +306,14 @@ function requestedSave(text) {
   // Inspect each typed direction, without the host's step wording. This
   // check can only restrict a save, never grant permission to write.
   return !!text && followUpDirections(text).split(/\r?\n\r?\n/).some(part =>
-    requestsMemory(part) || notebookInstruction(part) || requestsSkillEdit(part));
+    requestsMemory(part) || notebookInstruction(part) || requestsSkillEdit(part) || requestsSkillSave(part));
 }
 
 // A withdrawal can refer to an unfulfilled request in the prior message,
 // including its typed caption. Never use an attachment to authorize a save
 // or to construct the text of a correction.
 function previousSave(prior, history) {
-  if (!prior || prior.actions?.some(action => ["memory_save", "bot_notebook", "update_skill"].includes(action.tool) &&
+  if (!prior || prior.actions?.some(action => ["memory_save", "bot_notebook", "update_skill", "save_skill"].includes(action.tool) &&
       ["completed", "unchanged", "verified"].includes(action.state))) return false;
   for (const stamp of [prior.updates?.at(-1), prior.sentAt]) {
     if (!stamp) continue;
@@ -400,7 +422,7 @@ export function noteDirection(ctx, turn, message, sentAt, update = false) {
     // Show the exact draft once, regardless of a previous allow rule.
     if (held || plan || update && turn.reviewedDirection) {
       const requestedTool = requestsMemory(text) ? "memory_save" : notebookInstruction(text) ? "bot_notebook" :
-        requestsSkillEdit(text) ? "update_skill" : null;
+        requestsSkillEdit(text) ? "update_skill" : requestsSkillSave(text) ? "save_skill" : null;
       if (requestedTool) {
         if (!held) holdKnowledge(ctx, reviewKey(turn.replyRecord.id));
         turn.reviewedDirection = { wrong: !!turn.reviewedDirection?.wrong, direction: "", requestedTool, confirm: true,

@@ -10,7 +10,7 @@
 // final reply's warnings.
 import { randomUUID } from "node:crypto";
 import { isReadOnlyTool } from "../tool-definitions.js";
-import { noteDirection, userRequestedToolSave, userStatedDraft } from "../learning/corrections.js";
+import { noteDirection, requestsNewSkill, userRequestedToolSave, userStatedDraft } from "../learning/corrections.js";
 import { readNotebook } from "../bots.js";
 import { mayMean, quotesRequest, takesBack, takeSaveRequest } from "../learning/save-request.js";
 import { learningGuard, readLearningConfig } from "../learning/state.js";
@@ -137,8 +137,8 @@ export function installRootFrame(ctx) {
         // A failed or denied authoring save still leaves the request blocked
         // until a successful save clears the authorized name.
         if (tool.name === "save_skill" && !result?.blocked_by_update && !result?.blocked_by_verification) {
-          current.skillSaveBlocked = failed && Boolean(ctx.skillAuthoringName);
-        }
+          current.skillSaveBlocked = failed && (Boolean(ctx.skillAuthoringName) || standing(turn, tool) === "asked");
+        } else if (tool.name === "update_skill" && result?.action === "skill_updated") current.skillSaveBlocked = false;
       },
       checkpointTools: (history, tools, resultStart, nextIndex) => ctx.checkpointTools(history, tools, resultStart, nextIndex, mode),
       views: { response: () => createResponseView(ui, mode === "bridge"), thinking: () => createThinkingView(ui) },
@@ -159,7 +159,7 @@ export function installRootFrame(ctx) {
     if (added.length) message.tool_groups = added;
   }
 
-  async function runTurn(text, current, { attachments, attachmentText, accepted, board, independent, direction, quote }, linkedTaskId = null) {
+  async function runTurn(text, current, { attachments, attachmentText, accepted, board, independent, direction, quote, authoring }, linkedTaskId = null) {
     // Only an explicit host-validated link carries obligations across turns.
     // New tasks retain conversation history, but never inherit prior effects.
     if (linkedTaskId && direction) current.reconsider = reconsideration(ctx.activeTaskEvidence, text);
@@ -217,6 +217,9 @@ export function installRootFrame(ctx) {
     // a one-off instruction or a declined save still needs protection.
     turn.independent = Boolean(independent);
     noteDirection(ctx, turn, text, turn.userMessage.sent_at);
+    // Asking for another skill ends an unfinished /author-skill interview,
+    // whose one name would otherwise be the only one this chat can save.
+    if (!authoring && requestsNewSkill(text)) ctx.skillAuthoringName = "";
     if (!linkedTaskId || !turn.history.includes(ctx.taskStartMessage)) ctx.taskStartMessage = turn.history.at(-1);
     turn.startMessage = ctx.taskStartMessage;
     if (quote) turn.history.push(quoteNote(quote));
@@ -276,7 +279,8 @@ export function installRootFrame(ctx) {
   //   withdrawn  they asked and took it back;
   //   ""         the model's own idea.
   function standing(turn, tool) {
-    if (ctx.isHeadless()) return "";
+    // /learn and /author-skill are requests of their own.
+    if (ctx.isHeadless() || tool.name === "save_skill" && (ctx.learningSource() || ctx.skillAuthoringName)) return "";
     const messages = typedMessages(turn), last = messages.at(-1) ?? "";
     // A message in one bot's chat is about that bot. The model chose any other.
     const elsewhere = tool.name === "bot_notebook" && tool.args?.id !== ctx.featureStates?.bots?.botId;
@@ -285,7 +289,7 @@ export function installRootFrame(ctx) {
     const known = messages.filter(message => userRequestedToolSave(tool.name, message));
     if (takesBack(last, clause => userRequestedToolSave(tool.name, clause))) return known.length ? "withdrawn" : "";
     if (turn.reviewedDirection?.requestedTool === tool.name ||
-        known.some(message => tool.name === "update_skill" || mayMean(message, draftText(tool)))) return "asked";
+        known.some(message => ["update_skill", "save_skill"].includes(tool.name) || mayMean(message, draftText(tool)))) return "asked";
     return turn.saveRequests?.has(tool) ? "quoted" : "";
   }
 
@@ -330,7 +334,7 @@ export function installRootFrame(ctx) {
         // New skill drafts have their own name check and always ask
         // outside /learn. A rejected name must not block the authorized
         // one. Track those saves only when resolving an earlier refusal.
-        if (tool.name !== "save_skill" || ctx.knowledgeHolds.includes(key)) {
+        if (tool.name !== "save_skill" || ctx.knowledgeHolds.includes(key) || turn.reviewedDirection?.requestedTool === "save_skill") {
           (turn.reviewedSaves ??= new WeakSet()).add(tool);
         }
         return;
@@ -373,7 +377,8 @@ export function installRootFrame(ctx) {
       // A hold from an earlier turn does not cover a new request. One for
       // this turn does: private or one-off wording, or an offered correction.
       const heldNow = [temporaryKey, uneditableKey].some(key => ctx.knowledgeHolds.includes(key(turn.replyRecord.id)));
-      if (standing(turn, tool) === "quoted" && !heldNow && !direction?.private && !direction?.direction && !direction?.requestedTool) return null;
+      const asked = standing(turn, tool) === "quoted" || tool.name === "save_skill" && standing(turn, tool) === "asked";
+      if (asked && !heldNow && !direction?.private && !direction?.direction && !direction?.requestedTool) return null;
       return { error: "This knowledge change wasn’t requested. Leave it unsaved and say so. The user can ask for a specific save or skill update.", not_executed: true, blocked_by_update: true };
     },
     confirmProposal(turn, tool) {

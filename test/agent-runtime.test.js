@@ -998,11 +998,10 @@ test('save_skill refuses malformed and private structured metadata before writin
   }
 });
 
-test("skill saving requires the active authoring name and refuses overwrites", async () => {
+test("/author-skill saving requires the active authoring name and refuses overwrites", async () => {
   const { saveSkillTool } = await import("../src/tools.js");
   const { readSkillFile } = await import("../src/learning/skill-store.js");
   mkdirSync(SKILLS_DIR, { recursive: true });
-  assert.match(saveSkillTool({ name: "example", content: "Steps" }).error, /Start \/author-skill/);
   assert.match(saveSkillTool({ name: "other", content: "Steps" }, { authorizedSkillName: "example" }).error, /Start \/author-skill/);
   assert.equal(saveSkillTool({ name: "example", content: "Steps" }, { authorizedSkillName: "example" }).action, "skill_saved");
   assert.equal(readSkillFile("example").body.trim(), "Steps");

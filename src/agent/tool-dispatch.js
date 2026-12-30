@@ -376,12 +376,13 @@ export function installToolDispatch(ctx) {
     // the parsed commands add precise findings to the text classifier's.
     // A deny rule still wins without a parse.
     const denied = deniedEverywhere(approvalRules.rules, tool);
-    // Feature tools can have their own preflight: validation,
+    // Features and definitions can have their own preflight: validation,
     // risk findings and details for the approval text.
     // A tool with a current directory of its own (a shell session after
     // Set-Location) says where this call's relative paths start.
     const location = featureToolLocation(ctx.featureStates, tool);
-    const preflight = denied ? null : await (featurePreflight(tool, { signal: context.signal }) ?? preflightShell(tool, { signal: context.signal, location }));
+    const preflight = denied ? null : await (featurePreflight(tool, { signal: context.signal }) ??
+      definition?.preflight?.(ownToolArgs(tool.name, tool.args ?? {}), context) ?? preflightShell(tool, { signal: context.signal, location }));
     checkTurn(turn);
     if (preflight?.blocked) {
       const errors = preflight.errors ?? [];

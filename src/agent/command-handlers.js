@@ -461,7 +461,7 @@ export function installCommandHandlers(ctx) {
       `about 5,000 characters, and save it with save_skill for the name ${name}, then show ` +
       "me the result and ask if it looks right.";
 
-    await ctx.runTurn(seedMessage, current, files);
+    await ctx.runTurn(seedMessage, current, { ...files, authoring: true });
   }
 
   // What the running /learn task learns from, or "". The authority to save
