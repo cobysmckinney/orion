@@ -96,7 +96,7 @@ const endedByDeadline = (signal) => signal.reason?.name === "TimeoutError";
 // request finished (mark_done, #911).
 function taskTurnOutcome(current, evidence) {
   const outcome = current.needsVerification ? current.evidenceOutcome : taskOutcome(evidence);
-  if (current.skillSaveBlocked && outcome !== "Unknown") return "Blocked";
+  if ((current.skillSaveBlocked || current.unexecutedRequest) && outcome !== "Unknown") return "Blocked";
   // Internal knowledge maintenance need not create a task effect. An
   // explicitly declined save still needs continuity and cannot be marked
   // done or release dependent work as if the user had approved it.
