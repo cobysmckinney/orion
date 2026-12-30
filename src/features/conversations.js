@@ -50,7 +50,7 @@ function approvalDetail(args, context = {}) {
       kind: "organize_conversations", what: `${review.summary}. The list below names each one.${review.closesTabs ? " Browser tabs of conversations moved to Done close." : ""}`,
       where: `${review.bot}’s conversations`, undo: "Rename, keep or reopen them again in the app.", undoable: "yes", count: review.count,
     },
-    approval_text: review.lines.map((line, index) => `${index + 1}. ${line}`).join("\n"),
+    approval_text: review.lines.map((line, index) => `${index + 1}. ${line.replaceAll("\n", "\n   ")}`).join("\n"),
   };
 }
 

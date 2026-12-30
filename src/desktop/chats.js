@@ -1526,8 +1526,9 @@ export function createChatManager(options) {
   }
 
   // Opens a saved conversation in a new chat, or focuses the chat that
-  // already has it open.
-  async function openSession(sessionId, { here = false, expectedBot, typedIn } = {}) {
+  // already has it open. show false leaves a new chat in the background: the
+  // caller shows it, once it knows the user is still there (#1542).
+  async function openSession(sessionId, { here = false, expectedBot, typedIn, show = true } = {}) {
     checkSessionRequest(sessionId, here);
     if (quitting) throw new Error("Gizmo is closing.");
     if (!configured) throw new Error("Finish setup first.");
@@ -1549,15 +1550,15 @@ export function createChatManager(options) {
       openingToShow = specialist.id;
       return pending;
     }
-    return startResume(createChat(), sessionId, saved, { here, created: true });
+    return startResume(createChat(), sessionId, saved, { here, created: true, show });
   }
 
-  function startResume(chat, sessionId, saved, { here, created = false }) {
+  function startResume(chat, sessionId, saved, { here, created = false, show = true }) {
     if (chat.opening) throw new Error("The chat is still opening another conversation.");
     // Recorded before anything is awaited: until /resume has filled the
     // chat's conversation nothing else says which session it is for, and a
     // second request would open the conversation in a second chat.
-    openingToShow = created ? chat.id : null;
+    if (show) openingToShow = created ? chat.id : null;
     chat.opening = { sessionId, conversationId: saved.conversationId ?? null, done: resumeInChat(chat, sessionId, here, created, saved) };
     return chat.opening.done;
   }
