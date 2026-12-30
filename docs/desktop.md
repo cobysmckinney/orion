@@ -253,6 +253,14 @@ In the background, running tasks continue without a window and idle sessions clo
 
 Gizmo's browser stays with the process that is finishing: tabs only you used close with the window, the tabs Gizmo opened or worked in stay for its tasks, muted. Only one Gizmo process can use the browser's sign-ins at a time, so if that process has used the browser, the next window's Browser panel says so and opens no tab until those tasks have finished.
 
+## Labs
+
+**Settings, Labs** holds experimental features. They ship switched off, and the page appears when there is one to try. Each has a sentence about what it does and a link to follow its progress or send feedback. A Lab can change or disappear in any release.
+
+Turning a Lab on takes effect with the next request. While it is off, Gizmo has none of its tools, skills or instructions, does no background work for it and makes no model requests for it. Turning one off stops its work in every running Gizmo process within about 15 seconds, with no restart, and keeps its saved data. An action it had already started can finish, and its scheduled checks are skipped until you turn it on again. The usual [approvals](approvals.md) apply to a Lab.
+
+When a feature leaves Labs it is on for everyone and its switch moves to another page of Settings. If you had turned it off, it stays off. Your choices are kept in `labs.json` in the data folder and move with an export. An administrator can [turn off Labs](deploying.md#turn-off-labs).
+
 ## Keyboard shortcuts
 
 Use Cmd instead of Ctrl on a Mac, except for Ctrl+Tab. Each works anywhere in the window, also while a page in the browser has the keyboard; none approves or denies a request. Help lists them too.

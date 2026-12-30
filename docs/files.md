@@ -46,6 +46,7 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `artifacts/` | Documents Gizmo created as artifacts when no other place was given. Gizmo never removes them; delete what you no longer need. |
 | `browser/` | Gizmo’s browser profile and separate bot profiles under `bots/`. Each keeps its own cookies, site data and cache. **Clear browsing data** in Browser clears the selected profile. The contents stay out of tool results and debug packs. |
 | `bookmarks.json` | The pages saved for later in Gizmo's browser, by you or by Gizmo: addresses, titles and notes. "Clear browsing data" leaves it. |
+| `labs.json` | Which [Labs](desktop.md#labs) you turned on or off. |
 | `attachments/` | Copies of attached files, by day (removed after 90 days). |
 | `apps/` | Connected app names, account labels, permissions, check times and secure storage references. On Windows this also holds encrypted sign-in data. Excluded from data transfers. |
 | `downloads/` | Documents `web_fetch` and Microsoft 365 saved for `extract_document`. |
