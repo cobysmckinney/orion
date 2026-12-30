@@ -1009,6 +1009,33 @@ test("offline warnings read CSS in styles and SVG, leaving script, prose and quo
     <style>@import 'print.css';`), ["wide (2).png", "filters.svg#glow", "print.css"]);
 });
 
+for (const [html, ...addresses] of [
+  ['<style>a{background:image-set("a.png" 1x)}</style>', "a.png"],
+  ['<svg><script href="https://x.test/a.js"></script></svg>', "https://x.test/a.js"],
+  ['<body background="bg.png">', "bg.png"],
+  ['<iframe srcdoc="&lt;img src=https://x.test/a.png&gt;"></iframe>', "https://x.test/a.png"],
+  ['<!--><img src="a.png">', "a.png"],
+  ['<svg><title/><image href="a.png"/></svg>', "a.png"],
+  ["<style>a{background:url(a\\(1\\).png)}</style>", "a(1).png"],
+  // The same forms, spelled another way or with something beside them.
+  [`<style>a{background:-webkit-image-set('a.png' 1x, "b.avif" type("image/avif") 2x, url(c.png) 3x); quotes:"d.png"}</style>`, "a.png", "b.avif", "c.png"],
+  ['<style>a{background:image-set("data:image/png;base64,AA" 1x, "#part" 2x)} b::after{content:"text.png"}</style>'],
+  ['<style>a{background:image-set("a.png" 1x} b::after{content:"text.png"}</style>', "a.png"],
+  ['<div style="background:image-set(&quot;a.png&quot; 1x)"></div>', "a.png"],
+  ['<svg><script xlink:href="old.js" href="new.js"/><image href="a.png"/></svg>', "new.js", "a.png"],
+  ['<script href="ignored.js"></script><svg></svg><script href="ignored.js"></script>'],
+  ['<table background="t.png"><tr background="r.png"><td background="d.png"></table><p background="ignored.png">', "t.png", "r.png", "d.png"],
+  [`<iframe src="unused.html" srcdoc="<style>a{background:url(a.png)}</style><a href='next.html'>Next</a>"></iframe>`, "a.png"],
+  ['<iframe src="page.html"></iframe>', "page.html"],
+  ['<!---><img src="a.png"><!-- <img src="old.png"> -->', "a.png"],
+  ['<svg><title>Chart</title><image href="a.png"/></svg><title><img src="text.png"></title>', "a.png"],
+  ['<svg><style/><image href="a.png"/><foreignObject><title/><img src="text.png"></title></foreignObject></svg>', "a.png"],
+  ["<svg><image href=a/></svg><title><img src=text.png></title>", "a/"],
+  ['<style>a{background:url(a\\20 b.png)} b{background:url("c\\2e png")}</style>', "a b.png", "c.png"],
+]) {
+  test(`the offline warning for ${html} (#1567)`, () => assert.deepEqual(externalReferences(html), addresses));
+}
+
 async function saveOfflineArtifact(t, type, html) {
   const state = feature.createState({ ui: {} });
   const bytes = type === "pdf" ? pdfFixture() : Buffer.from(html);
@@ -1106,6 +1133,10 @@ test("finding a page's external references takes time linear in its length (#386
   assert.deepEqual(externalReferences(`<style>@import ${"/* */".repeat(590_000)}"late.css";</style>`), ["late.css"]);
   assert.deepEqual(externalReferences(`<!-- ${"<img src=x>".repeat(250_000)}`), []);
   assert.deepEqual(externalReferences(`<img alt="${" src=".repeat(500_000)}" src="https://example.com/late.png">`), ["https://example.com/late.png"]);
+  assert.deepEqual(externalReferences(`<style>a{background:url(${"\\(".repeat(1_400_000)}`), []);
+  assert.deepEqual(externalReferences(`<style>${"image-set(".repeat(290_000)}</style>`), []);
+  assert.deepEqual(externalReferences("<svg>".repeat(300_000) + "</foreignObject>".repeat(90_000)), []);
+  assert.deepEqual(externalReferences("<iframe/srcdoc=".repeat(190_000)), []);
   assert.ok(Date.now() - started < 10_000, "three million characters of crafted markup finish quickly");
   // Ordinary pages read as before: the first src of each tag, links, style addresses; upper-case names and spacing allowed.
   assert.deepEqual(externalReferences(`<IMG data-x=1 SRC = " https://a.example/1.png"><img/src=//b.example/2.png><video poster=x src='https://c.example/v.mp4'>` +
