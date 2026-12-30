@@ -164,9 +164,9 @@ under the schedule lock and refuses stale times. A `bots.action` of
 `bots.create` and the `profile` and `edit` actions accept `specialty`, a
 single line of up to 96 characters shared with every bot. Omit it to keep
 a saved value or send an empty string to clear the override. A built-in
-template has a fixed default. For custom instructions the main process
-requests a short public label after save and fills missing labels once
-the first chat is ready. The bot view can include `specialtyPending` or
+template has a fixed default. For custom instructions, only an explicit
+`suggestSpecialty: true` requests a missing public label on this save.
+The choice is never stored. The bot view can include `specialtyPending` or
 `inferredSpecialty` (empty when the model abstained). Both are output
 only. A `schedule-changed` event refreshes the directory after a request.
 The schedule stores the suggestion and an instruction digest separately

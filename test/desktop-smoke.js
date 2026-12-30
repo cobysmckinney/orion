@@ -695,7 +695,7 @@ try {
     await clickBot('.bot-editor .add-instructions');
     await until("document.activeElement.matches('.bot-editor textarea')");
     await fill('.bot-editor textarea', 'Manage my calendar and schedule meetings.');
-    await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'AI suggests on save'");
+    await until("document.getElementById('suggest-specialty')?.checked === false");
     await fill('.bot-editor input[name=specialty]', 'Weekly planning');
     await clickBot('#place-back');
     await clickBot('#settings');
@@ -747,11 +747,11 @@ try {
     assert.equal(await js(`document.querySelector('${specialty}').placeholder`), 'Meeting coordination');
     await shot('bot-specialty-ai');
     await fill('.bot-editor textarea', 'Track outstanding invoices for the team.');
-    await until(`document.querySelector('${specialty}').placeholder === 'AI suggests on save'`);
+    await until("document.getElementById('suggest-specialty')?.checked === false");
     assert.ok(await js(`document.querySelector('${specialty}').getBoundingClientRect().bottom <= innerHeight`));
     await shot('bot-specialty-preview');
     await fill('.bot-editor textarea', 'Check the smoke fixture.');
-    assert.equal(await js(`document.querySelector('${specialty}').placeholder`), 'AI suggests on save');
+    assert.equal(await js("document.getElementById('suggest-specialty').checked"), false);
     const name = await js("document.querySelector('.bot-editor input').value");
     await clickBot('.bot-appearance .avatar-colors [aria-label=Pink]');
     const selectedColor = "document.querySelector('.bot-appearance .avatar-colors [aria-pressed=true]')?.ariaLabel";
@@ -4619,8 +4619,8 @@ try {
   // earlier version is retained but is no longer a separate active memory.
   await clickBot('#place-back');
   await until("document.getElementById('welcome')?.textContent.includes('Review 4 saved memories')");
-  await until("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b0b0b0b0')?.inferredSpecialty === 'Order intake')");
-  assert.equal(startupSuggestions, 1, 'an existing unlabeled bot is classified once at startup');
+  assert.equal(await js("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b0b0b0b0')?.inferredSpecialty)"), undefined);
+  assert.equal(startupSuggestions, 0, 'startup leaves an existing unlabeled bot alone');
   // Only bots go in the roster. Tasks appear under their owner.
   const botsPage = 'main.bots-page';
   const rowNames = `[...document.querySelectorAll('${botsPage} .rows > .row .row-title > span:first-child')].map(node => node.textContent).join('|')`;
@@ -4686,6 +4686,9 @@ try {
   await chooseAvatar();
   assert.equal(plannerSuggestions, 0, 'drafts stay local until saved');
   await fill(`${botsPage} .editor input`, 'Smoke form bot');
+  assert.equal(await js("document.getElementById('suggest-specialty').checked"), false);
+  await clickBot('label[for=suggest-specialty]');
+  await until("document.getElementById('suggest-specialty').checked");
   assert.equal(await js(`document.querySelector('${botsPage} .editor button[type=submit]').textContent`), 'Create bot');
   await js(`document.querySelector('${botsPage} .editor button[type=submit]').click()`);
   await until("document.getElementById('chat-title')?.textContent === 'Smoke form bot'");

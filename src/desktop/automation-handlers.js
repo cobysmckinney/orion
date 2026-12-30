@@ -41,7 +41,6 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
   handle('schedule-create', async fields => withBackground(await data.createJobFromDesktop(fields, process.cwd())));
   handle('schedule-action', async (id, action, payload = null) => {
     const view = await data.jobActionFromDesktop(id, action, payload, reviewMissed);
-    if (view.bot) specialties.saved(view.bot);
     return withBackground(view);
   });
   // Detach deleted bots and deliver outstanding reports to open bot chats.
@@ -52,7 +51,7 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
   });
   handle('bot-create', async fields => {
     const view = await bots.createBotFromDesktop(fields, process.cwd());
-    specialties.saved(view.created);
+    specialties.saved(view.created, fields);
     return withBackground(specialties.view(view));
   });
   handle('bot-notebook-history', id => bots.notebookHistoryView(id));
@@ -68,7 +67,7 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
       specialties.cancel(id);
       await onBotDeleted(id);
     }
-    if (action === 'profile' || action === 'edit') specialties.saved(id);
+    if (action === 'profile' || action === 'edit') specialties.saved(id, payload);
     return withBackground(specialties.view(view));
   });
   // Shows the chat with a bot (its last conversation, or a new one).

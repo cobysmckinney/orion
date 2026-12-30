@@ -2772,8 +2772,14 @@ async function checkBotProfiles() {
   await press(' ', 32);
   await until("document.activeElement.matches('.bot-editor textarea')", 'adding instructions focuses the new field');
   await window.webContents.insertText('Track shipments for me.');
-  await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'AI suggests on save'", 'explain when AI suggests a specialty');
-  await check('new bot with instructions', { from: 'place-back', required: ['.bot-editor textarea', 'input[name=specialty]', '.bot-editor [type=submit]'] });
+  await until("document.getElementById('suggest-specialty')?.checked === false", 'custom instructions keep generation off');
+  await check('new bot with instructions', { from: 'place-back', required: ['.bot-editor textarea', 'input[name=specialty]', '#suggest-specialty', '.bot-editor [type=submit]'] });
+  await js("document.getElementById('suggest-specialty').focus()");
+  await press(' ', 32);
+  await until("document.getElementById('suggest-specialty').checked", 'request one public label with the keyboard');
+  await js("document.querySelector('.bot-editor textarea').focus()");
+  await window.webContents.insertText(' Check delays.');
+  await until("!document.getElementById('suggest-specialty').checked", 'different instructions require a new choice');
   await click('#place-back');
   const { id, name } = await js("window.orion.bots.view().then(data => data.bots[0])");
   await openBotMenu(id);

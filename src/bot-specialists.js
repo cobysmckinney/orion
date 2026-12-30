@@ -64,12 +64,16 @@ function messageTopics(text) {
   return labels;
 }
 
-function roleMatch({ id, name, prompt }, words, query) {
-  const title = topics(name);
-  const role = [...new Set(topics(prompt))];
+function roleMatch({ id, name, specialty, prompt }, words, query) {
+  // A saved public role takes precedence even when the name or old
+  // instructions suggest another job. Explicit handles are resolved separately.
+  const label = specialty?.trim();
+  const description = label || prompt;
+  const title = label ? [] : topics(name);
+  const role = [...new Set(topics(description))];
   const terms = new Set([...title, ...role]);
   const writer = words.includes("writing") &&
-    (writerTitle.test(name) || writerTitle.test(prompt) || compose.test(prompt) || notesToMail.test(prompt));
+    ((!label && writerTitle.test(name)) || writerTitle.test(description) || compose.test(description) || notesToMail.test(description));
   if (writer) terms.add("writing");
   const shared = words.filter(word => terms.has(word));
   const named = shared.some(word => title.includes(word));

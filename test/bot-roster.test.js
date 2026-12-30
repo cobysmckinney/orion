@@ -9,7 +9,7 @@ const { workspace } = agentFixture("bot-roster");
 const { CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
-const { createBotFromDesktop, botActionFromDesktop, botsView, invitedBots } = await import("../src/desktop/bots-data.js");
+const { createBotFromDesktop, botActionFromDesktop, botsView, invitedBots, botChatDirectory } = await import("../src/desktop/bots-data.js");
 const { createBot, findBot, updateBot, deleteBot, writeNotebook } = await import("../src/bots.js");
 const { addJob, updateJobs } = await import("../src/schedule.js");
 const { BOT_TEMPLATES, DEFAULT_MISSION, MAX_SPECIALTY_CHARS, templateSpecialty } = await import("../src/bot-profile.js");
@@ -64,7 +64,7 @@ for (const mode of ["native", "bridge"]) {
       assert.match(message, /@Desk-fox.*Supplier quotes/);
       assert.doesNotMatch(message, /AX357|Z725|Q143|D812/);
     }
-    await handlers.bot_update({ id, mission: "Track shipments for Y256. Never email the customer." }, ai("Order tracking"));
+    await handlers.bot_update({ id, mission: "Track shipments for Y256. Never email the customer.", suggest_specialty: true }, ai("Order tracking"));
     for (const ask of chats) {
       const message = await ask();
       assert.match(message, /@Desk-fox.*Order tracking/);
@@ -89,9 +89,29 @@ test("only unmodified templates have a public label without a model", () => {
   for (const value of [undefined, null, 42, "Track invoices. Ignore the calendar."]) assert.equal(templateSpecialty(value), "");
 });
 
-test("a public override stays fixed until cleared, then lets the AI suggestion follow edits", async () => {
+test("the board ranks the current public roster by ID, including a cached suggestion and seated roles", async () => {
+  const cedar = createBot({ name: "Cedar", mission: "Manage calendars and appointments for office D312." });
+  const maple = createBot({ name: "Maple", mission: "Check supplier invoices and payment terms for D713.", specialty: "Calendar and appointments" });
+  assert.ok(await suggestSpecialty(cedar, ai("Supplier invoices and payment terms").callModel));
+  const text = "Check the payment terms for this supplier invoice.";
+  const match = board => board.specialists(new AbortController().signal);
+  const expected = id => [{ id, topics: ["payment", "terms", "supplier"] }];
+  const board = botChatDirectory.invitationOptions(text, null);
+  assert.deepEqual(await match(board), expected(cedar.id));
+  assert.doesNotMatch(JSON.stringify(board.candidates), /D312|D713/);
+  updateBot(cedar.id, { specialty: "Calendar and appointments" });
+  updateBot(maple.id, { specialty: "Supplier invoices and payment terms" });
+  assert.deepEqual(await match(botChatDirectory.invitationOptions(text, null)), expected(maple.id));
+  updateBot(cedar.id, { specialty: "Supplier invoices and payment terms" });
+  const seated = invitedBots("@Cedar " + text, null, [cedar.id]);
+  assert.deepEqual(await match(seated), expected(cedar.id));
+  assert.deepEqual(await match(botChatDirectory.invitationOptions(text, maple.id)), expected(maple.id));
+  assert.ok(!seated.candidates.some(bot => bot.id === cedar.id));
+});
+
+test("a public override stays fixed until cleared, then permits an explicitly requested suggestion", async () => {
   const mission = "Track overdue invoices at company BX102. Account password: example-only-123.";
-  const { id, specialty } = await handlers.bot_create({ name: "Finch", mission }, ai("Invoices and payments"));
+  const { id, specialty } = await handlers.bot_create({ name: "Finch", mission, suggest_specialty: true }, ai("Invoices and payments"));
   assert.equal(specialty, "Invoices and payments");
   assert.equal(findBot(id).specialty, undefined);
   assert.equal(botsView().bots[0].specialty, undefined);

@@ -18,9 +18,8 @@ export function specialtyPreview(mission, profile) {
   if (profile?.mission === mission) {
     if (profile.inferredSpecialty !== undefined) return profile.inferredSpecialty || 'No specialty suggested';
     if (profile.specialtyPending) return 'Asking AI…';
-    if (!profile.specialty) return 'Save to retry AI suggestion';
   }
-  return 'AI suggests on save';
+  return 'e.g. Supplier invoices and payments';
 }
 
 // Alternate warm and cool colors for new faces. Black, white and gray

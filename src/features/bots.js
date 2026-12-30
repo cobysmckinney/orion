@@ -40,8 +40,12 @@ const SCHEDULE_HELP = "Local time. Cron \"minute hour day month weekday\" (\"0 8
   "\"every 30m\"/\"every 2h\"/\"every 1d\", \"at 2026-09-26 09:00\" for once, or \"manual\" to run only when asked.";
 
 const ID = { id: param.string("Bot id (from bot_list or the BOTS section).") };
-const specialtyField = () => param.string("Public label only if requested. Omit to keep automatic AI suggestions or an existing override. Empty restores AI suggestions.",
-  { maxLength: MAX_SPECIALTY_CHARS });
+const specialtyFields = () => ({
+  specialty: param.string("Public label only on request. Omit to keep it, empty clears the override.", { maxLength: MAX_SPECIALTY_CHARS }),
+  suggest_specialty: param.boolean("Only on explicit request, ask AI once for a missing public label from saved instructions."),
+});
+const specialtyApproval = args => args.suggest_specialty === true ? "always" : undefined;
+const suggestionNotice = "Ask your AI provider to read the saved instructions and suggest a missing label visible to all bots.";
 
 // Approval and execution receive the same call's argument object. Keep
 // the review there only, out of history and out of the model's control.
@@ -55,9 +59,9 @@ const definitions = [
     {
       name: param.string("Short name, e.g. \"Inbox triage\"."),
       mission: param.string("The bot’s role, standing instructions, preferences and limits."),
-      specialty: specialtyField(),
+      ...specialtyFields(),
       schedule: param.string(SCHEDULE_HELP),
-    }, ["name", "mission"]),
+    }, ["name", "mission"], { approval: specialtyApproval }),
   definition("bot_list", "Refresh the roster with @handles, specialties, availability, schedules, tasks, browser profiles and status."),
   definition("bot_get", "Read a bot’s instructions, notebook, scheduled tasks and recent reports.", ID, ["id"]),
   watchEventDefinition,
@@ -75,10 +79,14 @@ const definitions = [
       ...ID,
       name: { type: "string" },
       mission: param.string("Replaces the whole mission."),
-      specialty: specialtyField(),
+      ...specialtyFields(),
       schedule: param.string(SCHEDULE_HELP),
       enabled: param.boolean("Pause (false) or resume (true) the mission schedule only."),
-    }, ["id"]),
+    }, ["id"], {
+      approval: specialtyApproval,
+      approvalDetail: args => args.suggest_specialty === true
+        ? { approval_text: `${suggestionNotice}\n\n${JSON.stringify(args, null, 2)}` } : null,
+    }),
   definition("bot_run", "Run a bot’s mission unattended now. Its report goes to the bot and sends a notification.", ID, ["id"]),
   definition("bot_notebook",
     "Replace a specialist's standing instructions in Memory. Keep applicable preferences, exclusions and earlier notes. " +
@@ -124,7 +132,7 @@ const definitions = [
 // Show the shared label separately from the bot's own instructions.
 definitions[0].approvalDetail = (args = {}, context) => {
   const specialty = checkSpecialty(args.specialty === undefined ? "" : args.specialty) ||
-    templateSpecialty(args.mission) || "AI will suggest a label from the saved instructions.";
+    templateSpecialty(args.mission) || (args.suggest_specialty === true ? suggestionNotice : "");
   return newJobApproval({ name: args.name, schedule: args.schedule, instruction: args.mission, specialty }, context);
 };
 // Subagents never create, change, run or delete bots (src/features/index.js).
@@ -211,7 +219,7 @@ const handlers = {
   bot_create: guarded((args, context) => {
     const bot = createBot({ name: args.name, mission: args.mission, specialty: args.specialty, schedule: args.schedule,
       computer: { ownFolder: true, ownBrowser: true }, approvalMode: jobModeFromChat(context.approvalMode?.()) });
-    return profileResult(bot, context, { action: "bot_created",
+    return profileResult(bot, args.suggest_specialty === true ? context : {}, { action: "bot_created",
       note: "Open the new bot to teach it. It has its own folder and browser. For sites that require sign-in, ask the user to sign in from that bot’s Browser before scheduling work. Website tasks need the desktop app running." });
   }),
   bot_list: guarded(() => {
@@ -232,8 +240,7 @@ const handlers = {
   bot_update: guarded((args, context) => {
     requireBot(args.id);
     const bot = updateBot(args.id, { name: args.name, mission: args.mission, specialty: args.specialty, schedule: args.schedule, enabled: args.enabled });
-    if (args.mission === undefined && args.specialty === undefined) return { action: "bot_updated", ...botSummary(rosterEntry(bot.id)) };
-    return profileResult(bot, context, { action: "bot_updated" });
+    return profileResult(bot, args.suggest_specialty === true ? context : {}, { action: "bot_updated" });
   }),
   bot_run: guarded((args) => {
     requireBot(args.id);

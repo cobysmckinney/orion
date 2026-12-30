@@ -44,6 +44,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
   const [restored, setRestored] = useState(() => draft?.current?.form);
   const { values: form, setValues: setForm, input } = useFields(restored ?? initial);
   const [saved, setSaved] = useState(null);
+  const [suggestFor, setSuggestFor] = useState(null);
   useLayoutEffect(() => {
     if (draft) draft.current = form === initial ? null : { form };
   }, [draft, form]);
@@ -64,22 +65,28 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
     setForm(next);
     setRestored(null);
     setSaved(null);
+    setSuggestFor(null);
     onInstructionsChanged();
   };
-  const automatic = specialtyPreview(mission, creating ? null : entry.item);
-  const specialtyHint = form.specialty.trim()
-    ? 'All bots see this label. Clear it for automatic suggestions.'
-    : templateSpecialty(mission) ? 'All bots see this label. Enter your own to replace it.'
-      : 'Your AI provider reads saved instructions. All bots see the label.';
+  const profile = creating ? null : entry.item;
+  const automatic = specialtyPreview(mission, profile);
+  const canSuggest = !form.specialty.trim() && !templateSpecialty(mission) &&
+    (profile?.mission !== mission || (!profile.specialtyPending && profile.inferredSpecialty === undefined));
+  const suggestSpecialty = canSuggest && suggestFor === mission;
   const nameField = <Field label="Bot name">
     <input {...input('name')} maxLength={MAX_NAME_CHARS} required pattern=".*\S.*"
       autoFocus={creating} autoComplete="off" placeholder="Name your bot" />
   </Field>;
-  const specialtyField = <Field label="Specialty (optional)" hint={specialtyHint}>
-    <input {...input('specialty')} name="specialty" maxLength={MAX_SPECIALTY_CHARS} autoComplete="off"
-      placeholder={automatic} />
-    <span className="sr-only" aria-live="polite">{!form.specialty.trim() && automatic}</span>
-  </Field>;
+  const specialtyField = <div className="vstack">
+    <Field label="Specialty (optional)" hint="All bots see this label. Leave out private details.">
+      <input {...input('specialty')} name="specialty" maxLength={MAX_SPECIALTY_CHARS} autoComplete="off"
+        placeholder={automatic} />
+      <span className="sr-only" aria-live="polite">{!form.specialty.trim() && automatic}</span>
+    </Field>
+    {canSuggest && <Toggle id="suggest-specialty" label="Suggest a specialty on this save"
+      description="Your AI provider reads the instructions to generate a public label."
+      checked={suggestSpecialty} onChange={checked => setSuggestFor(checked ? mission : null)} />}
+  </div>;
   const instructionId = useId();
   const instructionsField = <div className="field">
     <span className="spread wrap-row">
@@ -108,7 +115,8 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
     if (draft) draft.current = pending;
     const { name, specialty, look, approvalMode, computer } = form;
     try {
-      await onSave({ name: name.trim(), specialty: specialty.trim(), instructions: mission, look, approvalMode, computer });
+      setSuggestFor(null);
+      await onSave({ name: name.trim(), specialty: specialty.trim(), suggestSpecialty, instructions: mission, look, approvalMode, computer });
       setRestored(null);
       if (!creating) setSaved(form);
     } catch (error) {
@@ -118,6 +126,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
   };
   return <>
     <EditorForm className="bot-editor" onSubmit={submit} submitDisabled={!form.name.trim()}
+      onChange={event => { if (event.target.name === 'specialty' || event.target.tagName === 'TEXTAREA') setSuggestFor(null); }}
       onCancel={cancel} cancelLabel={saved === form ? 'Done' : 'Cancel'} submitLabel={creating ? 'Create bot' : 'Save changes'}
       actions={!creating && <>
         <Button variant="text" className="duplicate" icon="copy" iconSize={16} onClick={onDuplicate}>Duplicate</Button>
@@ -146,7 +155,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
             <div className="bot-identity-fields">{nameField}{specialtyField}</div>
             <div className="profile-templates vstack">
               <span>Instruction template</span>
-              <Starters form={form} selected={template} onChoose={change} />
+              <Starters form={form} selected={template} onChoose={fields => { setSuggestFor(null); change(fields); }} />
             </div>
             {instructionsField}
             {onBrief && template === 'Briefing' && <div>

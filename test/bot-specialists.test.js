@@ -26,6 +26,29 @@ test("the local model recognizes a paraphrase without copying anything out of th
   assert.deepEqual(await match("When will my parcel arrive?"), [{ id: "orders", topics: [] }]);
 });
 
+test("swapping only Cedar and Maple's public specialties moves the recommendation and keeps the user's words", async () => {
+  const message = "What are the payment terms for the supplier invoice?";
+  const invoices = "Supplier invoices and payment terms";
+  const calendar = "Calendars and appointments";
+  const cedar = roles.find(bot => bot.name === "Cedar");
+  const maple = roles.find(bot => bot.name === "Maple");
+  const roster = (first, second) => [{ ...cedar, specialty: first }, { ...maple, specialty: second }];
+  const expected = id => [{ id, topics: ["payment", "terms", "supplier"] }];
+  assert.deepEqual(await match(message, roster(calendar, invoices)), expected(maple.id));
+  assert.deepEqual(await match(message, roster(invoices, calendar)), expected(cedar.id));
+  assert.deepEqual(await match(message, roster(calendar, calendar)), []);
+  assert.deepEqual(await match(message, roster(calendar, "  ")), expected(maple.id));
+});
+
+test("a public role also controls paraphrases and writer detection", async () => {
+  const roles = [
+    { id: "one", name: "Fern", prompt: "Write emails and reports.", specialty: "Network connectivity, routers and Wi-Fi configuration" },
+    { id: "two", name: "Ash", prompt: "Diagnose network connectivity and routers.", specialty: "Writing and editing emails and reports" },
+  ];
+  assert.deepEqual(await match("How do I connect to wireless internet?", roles), [{ id: "one", topics: [] }]);
+  assert.equal((await match("Write an email to Maya.", roles))[0]?.id, "two");
+});
+
 test("a question about a free time can find an unnamed calendar, without routing free products to it", async () => {
   const bots = [
     { id: "calendar", name: "Fern", prompt: "Manage the meeting calendar and look for scheduling conflicts." },

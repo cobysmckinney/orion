@@ -528,7 +528,7 @@ function installChatHandlers() {
     markLaunch('renderer_ready');
     rendererDidMount();
     const activeChatId = chats.start({
-      onReady: () => { markLaunch('active_chat_ready'); specialties.start(); },
+      onReady: () => markLaunch('active_chat_ready'),
       onSetupRequired: error => {
         let chat;
         try { chat = chats.get(chats.activeChatId); } catch { return; }

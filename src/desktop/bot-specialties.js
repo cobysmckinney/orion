@@ -1,13 +1,12 @@
-// A desktop launch or profile save can queue work, never a roster read.
-// Process existing profiles one at a time after the model is ready.
+// A one-time request belongs to the saved instructions. Opening the app,
+// reading the roster or saving another edit never grants another request.
 import { sideRequest } from '../agent/side-request.js';
 import { needsSpecialty, suggestSpecialty } from '../bot-specialty.js';
-import { findBot, isBotId, listBots } from '../bots.js';
+import { findBot, isBotId } from '../bots.js';
 
 export function createSpecialtyQueue({ callModel = sideRequest, changed = () => {} } = {}) {
   const pending = new Map();
   let tail = Promise.resolve();
-  let started = false;
   let closed = false;
 
   function cancel(id) {
@@ -15,13 +14,18 @@ export function createSpecialtyQueue({ callModel = sideRequest, changed = () => 
     pending.delete(id);
   }
 
-  function enqueue(bot) {
-    if (closed || !bot || !isBotId(bot.id)) return;
-    const { id, prompt, created_at: createdAt } = bot;
-    if (!needsSpecialty(bot)) return cancel(id);
+  function saved(id, fields) {
+    if (closed || !isBotId(id)) return;
     const previous = pending.get(id);
+    const requested = fields?.suggestSpecialty === true;
+    if (!requested && !previous) return;
+    let bot;
+    try { bot = findBot(id); } catch { return cancel(id); }
+    if (!bot || !needsSpecialty(bot)) return cancel(id);
+    const { prompt, created_at: createdAt } = bot;
     if (previous?.prompt === prompt && previous.createdAt === createdAt) return;
     cancel(id);
+    if (!requested || fields.mission?.trim() !== prompt) return;
     const job = { prompt, createdAt, controller: new AbortController() };
     pending.set(id, job);
     tail = tail.then(async () => {
@@ -38,18 +42,6 @@ export function createSpecialtyQueue({ callModel = sideRequest, changed = () => 
     }).catch(() => { /* A failed refresh must not block the remaining profiles. */ });
   }
 
-  function start() {
-    if (started || closed) return;
-    started = true;
-    try { listBots().forEach(enqueue); } catch { /* The directory reports schedule errors. */ }
-    if (pending.size) changed();
-  }
-
-  function saved(id) {
-    if (!isBotId(id) || closed) return;
-    try { enqueue(findBot(id)); } catch { /* The profile save itself succeeded. */ }
-  }
-
   function view(directory) {
     for (const bot of directory.bots) {
       if (bot.mission && pending.get(bot.id)?.prompt === bot.mission && !bot.specialty) bot.specialtyPending = true;
@@ -62,5 +54,5 @@ export function createSpecialtyQueue({ callModel = sideRequest, changed = () => 
     for (const id of pending.keys()) cancel(id);
   }
 
-  return { start, saved, view, cancel, close, idle: () => tail };
+  return { saved, view, cancel, close, idle: () => tail };
 }

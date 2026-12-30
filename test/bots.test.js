@@ -243,8 +243,8 @@ test("a model can load create_bot, create an on-demand specialist and verify the
   const proposed = { name: "Editor", specialty: "Proofreading drafts", mission: "Review drafts for clarity. Leave publishing to the user." };
   const review = TOOL_DEFINITIONS.find(def => def.function.name === "bot_create").approvalDetail(proposed);
   assert.match(review.approval_text, /Specialty shared with all bots: Proofreading drafts/);
-  const automatic = TOOL_DEFINITIONS.find(def => def.function.name === "bot_create").approvalDetail({ ...proposed, specialty: "" });
-  assert.match(automatic.approval_text, /Specialty shared with all bots: AI will suggest/);
+  const blank = TOOL_DEFINITIONS.find(def => def.function.name === "bot_create").approvalDetail({ ...proposed, specialty: "" });
+  assert.doesNotMatch(blank.approval_text, /Specialty shared with all bots|AI provider/);
   const requests = [];
   const agent = createAgent(ui, { processHooks: false, loadCustomTools: async () => [],
     executeLlmCall: async messages => {

@@ -802,7 +802,7 @@ test("an Envision task continues a bot setup once, with approvals only for accep
   const { createDesktopUI } = await import("../src/desktop/ui.js");
   const { listBots } = await import("../src/bots.js");
   configureEnvisionTask("Bot setup fixture");
-  const create = name => ({ name, mission: "Review drafts." });
+  const create = name => ({ name, mission: "Review drafts.", suggest_specialty: true });
   const call = (id, name, args) => ({ functionCall: { id, name, args }, thoughtSignature: "sig-" + id });
   // Each accepted creation asks for a specialty outside the chat. It must
   // not consume a chat reply or the retry for the rejected tool call.
@@ -828,7 +828,7 @@ test("an Envision task continues a bot setup once, with approvals only for accep
   t.after(() => agent.quit());
   await agent.start();
   agent.setDirectory(home);
-  await agent.submit("Create Editor and Reviewer to review drafts, then check both bots.");
+  await agent.submit("Create Editor and Reviewer to review drafts, suggest public specialties, then check both bots.");
   assert.deepEqual(events.filter(e => e.entry?.role === "ERROR"), []);
   assert.deepEqual(events.filter(e => e.type === "finished").map(e => e.outcome), ["Finished"]);
   assert.equal(agent.conversation.at(-1).content, "Both bots are ready.");

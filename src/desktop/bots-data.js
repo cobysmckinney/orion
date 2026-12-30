@@ -110,10 +110,19 @@ function approvedMember(target) {
 
 function boardFor(text, lead, roster, bots, members = []) {
   const seated = new Set([lead.id, ...members.map(member => member.id)]);
+  // Resolve handles and public roles before filtering. A missing folder must
+  // not let an unavailable profile hide another match for the same topic.
+  const profiles = new Map(bots.map(bot => [bot.id, bot]));
+  const candidates = roster.filter(({ id }) => !seated.has(id) && (id === MAIN_BOT_IDENTITY.id || !botFolderUnavailable(profiles.get(id))));
   // Match locally only if this turn allows new guests. Never pass other
   // bots' instructions, notebooks or scheduled tasks to the deciding bot.
-  return { lead, members, text: text.trim(), candidates: roster.filter(bot => !seated.has(bot.id)), approvedMember,
-    specialists: signal => matchSpecialists(text, bots, signal) };
+  return { lead, members, text: text.trim(), candidates, approvedMember,
+    specialists(signal) {
+      // A tie belongs to someone already doing the work.
+      const roles = [lead, ...members, ...candidates].filter(bot => profiles.has(bot.id)).map(({ id, name, specialty }) =>
+        ({ id, name, specialty, prompt: specialty ? undefined : profiles.get(id).prompt }));
+      return matchSpecialists(text, roles, signal);
+    } };
 }
 
 // The composer authorizes only the selected ids. Resolve them from one
@@ -160,7 +169,9 @@ export const botChatDirectory = Object.freeze({
     const bots = listBots(intactJobs() ?? []);
     const roster = botRosterHandles(bots, inferredSpecialty);
     const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
-    return lead && roster.length > 1 ? boardFor(text, lead, roster, bots) : null;
+    if (!lead || roster.length < 2) return null;
+    const board = boardFor(text, lead, roster, bots);
+    return board.candidates.length ? board : null;
   },
   ids() {
     const jobs = intactJobs();
@@ -261,6 +272,7 @@ export const botsViewAsync = () => reportView(botsView, true);
 
 function checkFields(fields) {
   if (!record(fields) || !shortText(fields.name, 200) || !shortText(fields.mission, MAX_MISSION_CHARS) ||
+      (fields.suggestSpecialty !== undefined && typeof fields.suggestSpecialty !== 'boolean') ||
       !(fields.schedule === null || shortText(fields.schedule, 200))) {
     throw new Error('Invalid bot.');
   }

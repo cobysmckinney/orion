@@ -117,8 +117,8 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     const { name, prompt } = briefingTask({ label: 'Briefing', time: DEFAULT_WHEN.time });
     setDraft({ initial: { brief: true, name, instructions: prompt } });
   };
-  const save = async ({ name, specialty, instructions, approvalMode, look, computer }) => {
-    const fields = { name, specialty, mission: instructions, approvalMode };
+  const save = async ({ name, specialty, suggestSpecialty, instructions, approvalMode, look, computer }) => {
+    const fields = { name, specialty, suggestSpecialty, mission: instructions, approvalMode };
     const creating = target === 'new' || section === 'duplicate';
     const next = creating ? await api.bots.create({ ...fields, schedule: null, computer, firstTask: null }) : await api.bots.action(target, 'profile', fields);
     bots.setData(next);

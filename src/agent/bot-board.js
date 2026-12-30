@@ -68,12 +68,12 @@ function specialistHint(candidates, matches) {
   const suggestions = [];
   for (const { id, topics } of matches) {
     const bot = candidates.find(candidate => candidate.id === id);
-    if (bot) suggestions.push(tag(bot) + (topics.length ? " (" + topics.join(", ") + ")" : ""));
+    if (bot) suggestions.push(tag(bot) + (topics.length ? " (matches " + topics.join(", ") + ")" : " (related role)"));
   }
-  return "For new work, ask the most relevant specialist for their part before doing it yourself or calling tools, even if the user didn't name one. " +
+  return "Answer routine questions directly. For new work, invite a specialist only when their expertise would improve the answer. " +
     "Invite them for read-only help instead of reading their notebook, starting a mission or using a general helper. " +
     "For a past result, the lead should check the saved report first (read_scheduled_result for its own tasks, bot_get for another bot's recent runs). Guests cannot look up runs. " +
-    "Work directly if no specialist fits, the work is already covered, or the user wants you to work alone." +
+    "Work directly if no specialist fits, the work is already covered, or the user wants you to work alone. Local matches are suggestions only." +
     (suggestions.length ? "\nLikely specialists for this message, best match first: " + suggestions.join(", ") : "");
 }
 
@@ -402,12 +402,14 @@ function invitationPermission(ctx) {
   return permission.source === "default" ? { ...permission, snapshot } : permission;
 }
 
-function approveInvitation(ctx, turn, { sender, target, message, previous }, allowAlways) {
+function approveInvitation(ctx, turn, { sender, target, message, previous, topics }, allowAlways) {
   turn.sink.setState(WAITING_FOR_ANSWER, true);
+  const reason = topics?.length ? " Matched “" + topics.join("”, “") + "” in your message."
+    : !previous && target.specialty ? " Their listed specialty is “" + target.specialty + "”." : "";
   return ctx.confirmSerially({
     name: ASK, args: { bot: tag(target), question: message }, reviewRequired: !allowAlways,
     effect: {
-      kind: "invite_bot", what: `${tag(sender)} wants to invite ${tag(target)} to read your message and the board posts, including the question below.`,
+      kind: "invite_bot", what: `${tag(sender)} wants to invite ${tag(target)} to read your message and the board posts, including the question below.` + reason,
       where: previous
         ? "This bot also gets its own previous work and original shared request. Other chat history, attachments and browser notes stay with the lead bot."
         : "On this request’s board only. Attachments, browser notes and earlier messages stay with the lead bot.",
@@ -458,7 +460,7 @@ function newInvitations(ctx, turn, board, ready) {
 
   // Reserve a place while queued. Declining frees the place but the same
   // handle cannot prompt twice, and even refusals count toward the limit.
-  function reserve(sender, id, message) {
+  function reserve(sender, id, message, matches) {
     const target = candidates.get(id);
     if (!target || !seats || !prompts) return null;
     candidates.delete(id);
@@ -466,7 +468,8 @@ function newInvitations(ctx, turn, board, ready) {
     prompts--;
     const previous = sender === board.lead && /^@\S+?\s*,?\s+continue\s*:/iu.test(message)
       ? priorContributors(board.lastContributors, [target])[0] : undefined;
-    return { sender, target, message, previous };
+    const topics = previous ? undefined : matches.find(match => match.id === id)?.topics;
+    return { sender, target, message, previous, topics };
   }
 
   function refused(target, reason) {
@@ -709,7 +712,7 @@ export async function startBotBoard(ctx, turn, offered) {
       if (target && replies.delete(target)) {
         queue.push({ member: members.find(bot => bot.id === target), followUp: true });
       } else {
-        const request = invitations.reserve(member, target, post.message);
+        const request = invitations.reserve(member, target, post.message, matches);
         if (request) queue.push(request);
       }
       replies.add(member.id);
@@ -795,7 +798,7 @@ export async function startBotBoard(ctx, turn, offered) {
   function takeReply(frame, reply, round) {
     if (!canInvite() || turn.omitInvitations || round >= frame.maxRounds() || reply.text.length > MAX_QUESTION) return null;
     const message = reply.text.trim();
-    const request = invitations.reserve(lead, addressedTo(message, invitations.available()), message);
+    const request = invitations.reserve(lead, addressedTo(message, invitations.available()), message, matches);
     if (!request) return null;
     return async () => {
       if (!await contribute([request])) return interrupted();
