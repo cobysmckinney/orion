@@ -44,8 +44,7 @@ class StandInContents extends EventEmitter {
     const hold = stalled.get(url);
     if (hold) {
       stalled.delete(url);
-      hold();
-      return new Promise(() => {});
+      await new Promise((resolve, reject) => hold({ resolve, reject }));
     }
     if (url !== "about:blank") {
       this.entries = [...this.entries.slice(0, this.active + 1), { url, title: `Page at ${new URL(url).host}` }];
@@ -133,7 +132,7 @@ export async function standInBrowser() {
   const { createBrowserManager } = canStandIn ? await import("../../src/desktop/browser-view.js") : {};
   installed = {
     createBrowserManager, StandInWindow, app, created, removed, menus, dialog, sessionEvents, cleared,
-    // Resolve when the next load starts and leave that navigation pending until cancellation.
+    // Resolve when the next load starts. Leave it pending unless the test finishes it.
     holdNextLoad: url => new Promise(resolve => stalled.set(url, resolve)),
     skip: !canStandIn && "needs module.registerHooks",
     // The newest stand-in page at an address.

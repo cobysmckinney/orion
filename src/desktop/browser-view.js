@@ -114,7 +114,7 @@ const scopeKey = ({ run = null, chat = null } = {}) => (run ? `run:${run}` : typ
 // with a note and no operation of Gizmo's waits there for it: the note is
 // then the user's message in that chat (src/desktop/chats.js handBackNote).
 export function createBrowserManager({ profilePath, send = () => {}, screenshots = createScreenshotStore(), onHandoff = () => {}, handoffLimitMs = HANDOFF_LIMIT_MS,
-  bookmarks = createBookmarkStore(), chatWorking = () => false, maxChatTabs = MAX_CHAT_TABS, maxLoadedTabs = MAX_LOADED_TABS, visits = createVisitStore(),
+  bookmarks = createBookmarkStore(), chatWorking = () => false, maxChatTabs = MAX_CHAT_TABS, maxLoadedTabs = MAX_LOADED_TABS, restoreTimeoutMs, visits = createVisitStore(),
   onHandBackNote = () => {}, computerForChat = () => null } = {}) {
   const tabs = new Map();
   const downloads = [];
@@ -614,7 +614,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       // Page loads so far: what was asked of one page is not given to the next.
       loads: 0, certificateRequests: [],
       // When the user or Gizmo last used it, for unloading (#810); and
-      // { url, title } while it is unloaded, and { url, title, landed } from
+      // { url, title } while it is unloaded, and { url, title, loaded, show } from
       // when it loads again until that reload lands.
       usedAt: Date.now(), unloaded: null, reloading: null,
       // For the panel: when it opened, what Gizmo is doing there (activityOf)
@@ -742,6 +742,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     onPage("did-fail-load", (_event, code, description, url, isMainFrame) => {
       if (isMainFrame && restoring?.url === url) restoring = null;
       if (!isMainFrame || code === LOAD_ABORTED) return;
+      tab.pendingAddress?.landing?.resolve(false);
       tab.opening = false;
       tab.crashed = false;
       tab.lastStatus = 0;
@@ -758,6 +759,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     onPage("did-navigate", (_event, url, status) => {
       tab.loads++; tab.lastStatus = status; tab.crashed = false;
       if (url !== BLANK) {
+        // A late notification for the superseded restore cannot confirm
+        // a redirect of the address now loading in its place.
+        if (tab.pendingAddress?.landing && contents.getURL() === url) tab.pendingAddress.landing.resolve(true);
         if (!restoring?.started && restoring?.url !== url) visited(tab, url);
         restoring = null;
       }
@@ -799,7 +803,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   const newTabView = scope => new WebContentsView({ webPreferences: { session: profiles.session(scope), ...TAB_PREFERENCES } });
 
   const { makeRoom, wake, loadWhenReady } = createTabLifecycle({
-    tabs, downloads, maxLoadedTabs, viewScope, chatWorking, livePage, placeAll, publishSoon,
+    tabs, downloads, maxLoadedTabs, restoreTimeoutMs, viewScope, chatWorking, livePage, placeAll, publishSoon,
     reconnect: tab => connect(tab, newTabView(tab.scope)),
   });
 
@@ -1256,11 +1260,12 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // back (or the time limit), and Gizmo does nothing in the tab meanwhile.
   // A chat out of view does not take the panel: its tab is the one the panel
   // shows when the user views that chat.
-  async function showTab(tab, { reason, wait }, signal) {
+  async function showTab(tab, { reason, wait }, signal, holdDeadline) {
     // A tab just loaded again: its address is the blank page's until the
     // reload lands, and a later load would read as the user navigating (#995).
-    if (tab.reloading) await waitOrAbort(tab.reloading.show.promise, signal);
-    const refused = unavailableTab(tab, signal);
+    const reloading = tab.reloading;
+    if (reloading) await waitOrAbort(reloading.show.promise, signal);
+    const refused = unavailableTab(tab, signal) ?? reloading?.failure;
     if (refused) return refused;
     if (windowless) return notExecuted("Gizmo's window closed before the tab could be shown.", { tab: tab.id, window_closed: true });
     activate(tab.id);
@@ -1275,6 +1280,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     signal?.throwIfAborted();
     const before = { url: tab.driver.location().url, loads: tab.loads };
     recordDiagnostic("browser_handoff", { kind: "asked" });
+    let release;
     const outcome = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => answer("timed_out"), handoffLimitMs);
       // Stopped from the chat: the banner goes and the call is cancelled.
@@ -1293,9 +1299,11 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       tab.handoff = { reason: reason ?? HANDOFF_DEFAULT_REASON, waiting: true, answer, since: Date.now() };
       giveControlToUser(tab);
       signal?.addEventListener("abort", onAbort, { once: true });
+      // Only the time with the user is free. Restoring a page is work.
+      release = holdDeadline?.();
       publish();
       needsUser(tab, "handoff");
-    });
+    }).finally(() => release?.());
     if (outcome === "closed") return { handed_back: false, tab_closed: true, note: disposed ? "Gizmo's browser closed while the user had the tab." : "The user closed the tab." };
     // The window closed while the user had the tab: nobody can hand it back now.
     if (outcome === "window_closed") {
@@ -1441,11 +1449,12 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // can hold a page loading again), but the next one still waits for the
   // operation before it.
   function inTab(tab, operation, args, signal, work, holdDeadline) {
-    const before = tab.queue;
+    const before = tab.queue, reloading = tab.reloading;
     // An operation queued behind setup or another call also needs its page.
     tab.pendingOperations++;
     const run = waitOrAbort(before, signal).then(async () => {
       signal?.throwIfAborted();
+      if (reloading?.failure) return reloading.failure;
       const paused = tab.takenOver ? await whileTakenOver(tab, signal, holdDeadline) : null;
       if (paused?.refused) return paused.refused;
       const refused = unavailableTab(tab, signal);
@@ -1619,7 +1628,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     if (operation === "show") {
       // Nobody can take the tab over: not in an unattended run, nor once the window has closed.
       if (unattended || windowless) return notExecuted(`Not executed: ${nobodyThereNote(hostOf(tab.driver.location().url), "needs the user to take over this tab", unattended)}`, { tab: tab.id });
-      return showTab(tab, args, signal);
+      return showTab(tab, args, signal, holdDeadline);
     }
     if (tab.crashed) {
       if (operation !== "reload" && operation !== "navigate") return notExecuted("This tab's page crashed. Reload it (operation reload) or navigate somewhere, then continue.");
