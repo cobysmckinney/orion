@@ -60,6 +60,8 @@ Leave **Specialty** blank and save a bot with custom instructions. Gizmo asks yo
 
 When Gizmo opens, it fills in missing specialties for existing bots one at a time. Each suggestion uses a model request and may count toward your provider’s usage or cost. Only the saved instructions go into that request. Gizmo keeps the result until the instructions change. Built-in templates have ready-made labels and the default bot offers **General help**. Neither needs a request.
 
+If Gizmo rejects a suggestion, for example because it copies your instructions, it skips automatic retries for 24 hours. Save the profile again with **Specialty** blank to retry sooner. New instructions can get a suggestion right away.
+
 All bots see the label. The roster leaves out the instructions, notebook, chats and reports. Gizmo filters common private details, but it can miss names. If your instructions contain sensitive information, enter a **Specialty** before saving to skip the suggestion. Review suggested labels in **Bot settings → Profile**. If there’s too little information, the bot still appears by name and @handle. If the provider is unavailable, Gizmo tries again when you next save the profile or open the app.
 
 To choose your own wording, enter a **Specialty** in **Bot settings → Profile**. All bots can see it, so leave out private details. Your label stays in place when you edit instructions and skips the AI request. Clear it and save to switch back to automatic suggestions.
@@ -183,7 +185,7 @@ On desktop, `/schedule` opens the selected bot’s tasks. Use `/schedule list` f
 
 Expand a recurring task and open **Task history**. You can see the latest attempt, up to eight successful runs, the last verified checks and what changed. Each task keeps its own history, even when several belong to the same bot. Gizmo gives the next run a short recap, including any processed items, observations, outstanding work and progress markers the bot recorded.
 
-Gizmo compares current source results with the previous complete check. A failed read, a cached page, an incomplete list or a missing check leaves that baseline in place. A report by itself cannot establish a baseline. If the task starts checking different sources, review the reports before choosing **Reset history**. Confirm the reset to clear the recap, comparisons and pending digest. It keeps run reports and the bot’s notebook. Changing instructions or switching a brief’s source also starts a fresh history.
+Gizmo compares current source results with the previous complete check. A successful retry of the same source can complete a failed read. For a paged text file, Gizmo checks that every line came from the same revision. Changing a web search query starts a new comparison for that search. An unresolved failure, a cached page, an incomplete list or a missing check leaves the previous baseline in place. A report by itself cannot establish a baseline. If the task starts checking different sources, review the reports before choosing **Reset history**. Confirm the reset to clear the recap, comparisons and pending digest. It keeps run reports and the bot’s notebook. Changing instructions or switching a brief’s source also starts a fresh history.
 
 For a browser check, ask for a full read of the same page on each run. Opening the page, taking an outline or reading just one field cannot establish a comparison. Gizmo compares fingerprints of the address and visible text. **Task history** shows whether the page changed.
 
@@ -229,7 +231,7 @@ Give the trigger a name you’re comfortable seeing in notifications. Choose how
 
 Choose **Start watching**. Gizmo first records what’s already there. Only new matches produce reports, and checks without matches don’t use a model. Leave [scheduling on](#when-tasks-run) and Gizmo or its background scheduler running. A check can miss a short-lived file or a message that leaves the Inbox between checks. Desktop notifications depend on your system settings.
 
-For a file trigger, **Ping me** can alert you on the first check. **Run a task** waits until the same file has the same size and modification time across two checks, usually about 30 seconds apart. This gives a copy time to finish. For long transfers, use a temporary filename ending in `.part` and rename it when the transfer finishes.
+For a file trigger, **Ping me** can alert you on the first check, even for an empty file. **Run a task** waits until the file contains data and has the same size and file times across two checks, usually about 30 seconds apart. Other ready files can run while an empty file waits. For long transfers, use a temporary filename ending in `.part` and rename it when the transfer finishes.
 
 If the watched source is available but the bot’s working folder is disconnected, **Ping me** still works. **Run a task** checks again after the folder returns. Leave the trigger active and the file in place. If the folder disappears after Gizmo has accepted a match, check the report in Activity before running the task yourself.
 
@@ -258,6 +260,8 @@ Version 6.4 can’t run event triggers, reply watches or read-only briefing foll
 ### When tasks run
 
 The terminal and desktop app both run the scheduler. Turn off **Run scheduled tasks** in **Settings → Behavior** or set `SCHEDULER_ENABLED=0` to pause all schedules. **Run now** is unavailable while scheduling is off. You can still message your bots. After travel, calendar schedules follow your current time zone and skip any slot that has already run.
+
+Gizmo can check one reply watch or **Ping me** trigger while another task is running. Tasks that use a model, including **Run a task** triggers, still run one at a time. If a run starts at least 30 seconds after its scheduled time or **Run now** request, the activity log shows how long it waited. This includes time asleep or offline.
 
 On Windows and macOS, installed copies of Gizmo start at sign-in in the notification area or menu bar. A startup block in Windows still applies. The desktop scheduler can use Gizmo’s browser and show notifications. The icon’s menu lets you open Gizmo, pause scheduling or quit.
 

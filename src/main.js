@@ -18,7 +18,7 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { settleDataDir } from "./data-dir.js";
 import { isEntryPoint } from "./entry-point.js";
-import { fallbackTarget, launchRelease, launchRole, updateArgumentsEveryReleaseKnows } from "./update/boot-guard.js";
+import { fallbackTarget, launchRelease, launchRole, recordLoadFallback, updateArgumentsEveryReleaseKnows } from "./update/boot-guard.js";
 import { activeVersionEntry, registerRunningVersion } from "./update/versions.js";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -95,13 +95,18 @@ async function launch(argv) {
     // A release that cannot even load must not lock the user out: the
     // release before it runs (or this copy), and Settings, Updates can
     // install a working release.
-    const target = fallbackTarget(root, commit);
+    await settleDataFolder(argv);
+    const role = launchRole(argv);
+    let target = fallbackTarget(root, commit);
+    if (target?.commit) {
+      try { release = await import(pathToFileURL(target.entry).href); }
+      catch { target = null; }
+    }
+    recordLoadFallback({ install: root, commit, role, target });
     console.error(`Gizmo: the installed update could not load (${error.message}); starting ${target?.commit ? `Gizmo ${target.version ?? target.commit}` : "the original copy"}.`);
     if (!target?.commit) return run(argv);
-    try { release = await import(pathToFileURL(target.entry).href); }
-    catch { return run(argv); }
     registerRunningVersion(root, target.commit);
-    return release.run(launchRole(argv) === "update" ? updateArgumentsEveryReleaseKnows(argv) : argv);
+    return release.run(role === "update" ? updateArgumentsEveryReleaseKnows(argv) : argv);
   }
   registerRunningVersion(root, commit);
   return release.run(argv);

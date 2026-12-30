@@ -7,6 +7,7 @@ import { WATCH_MINUTES, WATCH_MODES, watchTiming } from '../outlook-watch.js';
 import { CLOCK_TOLERANCE_MS, finishWatch, headerText, InboxUnavailable, messageStamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
 import { appService } from './index.js';
 import { isGmailId } from './google.js';
+import { googleRetryReason } from './google-oauth.js';
 import { AppProblem } from './request.js';
 
 const incomplete = 'Could not check the whole Gmail thread. Check the mailbox before trying again.';
@@ -17,9 +18,12 @@ const grant = 'Reconnect Google Workspace with Gmail access in Settings → Acco
 const missing = 'Connect Google Workspace with Gmail access and allow scheduled reads in Settings → Accounts.';
 
 function problem(error) {
+  const retry = googleRetryReason(error?.name === 'TimeoutError' ? 'timeout' : error instanceof AppProblem && error.reason);
+  if (retry) return retry + ' Try again later.';
   if (error instanceof AppProblem) {
     switch (error.reason) {
       case 'changed': case 'expired': return changed;
+      case 'invalid_client': return 'Check your Google Desktop app client, then reconnect Google Workspace in Settings → Accounts.';
       case 'disabled': return disabled;
       case 'permissions': return grant;
       case 'unconfigured': return missing;

@@ -87,13 +87,16 @@ export function statusText({ phase, run, elapsedMs, toolMode }) {
 // ERROR message when it failed; lines: { tone: "dim" | "yellow", text } to
 // print. nested: { agent } for a subagent's call, indented under it.
 export function toolFinishedOutput(tool, result, nested, { activityVisible = false } = {}) {
-  const failed = isToolFailure(result);
+  const failed = isToolFailure(result, tool);
   const label = nested ? `${nested.agent} › ${describeTool(tool)}` : describeTool(tool);
   const indent = nested ? "      " : "  ";
   const lines = [];
   let error = null;
-  if (failed) error = `${label}\n${result.error || `Exit ${result.exit_code}: ${result.stderr || "command failed"}`}`;
-  else if (result?.action === "agent_report") lines.push({ tone: "dim", text: `${indent}${result.status === "complete" ? "✓" : "•"} ${label} · ${result.status}` });
+  if (failed) {
+    const reason = result.error || (result.exit_code
+      ? `Exit ${result.exit_code}: ${result.stderr || "command failed"}` : toolStepSummary(tool, result, true));
+    error = `${label}\n${reason}`;
+  } else if (result?.action === "agent_report") lines.push({ tone: "dim", text: `${indent}${result.status === "complete" ? "✓" : "•"} ${label} · ${result.status}` });
   else if (activityVisible) lines.push({ tone: "dim", text: `${indent}✓ ${label} · ${compactLine(toolStepSummary(tool, result), 80)}` });
   for (const warning of result?.warnings || []) lines.push({ tone: "yellow", text: `  ${compactLine(warning, 200)}` });
   return { failed, error, lines };

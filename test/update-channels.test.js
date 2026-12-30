@@ -146,6 +146,18 @@ test("choosing beta never starts a beta release that stable has overtaken", (t) 
   assert.equal(readActive(root).beta, "ffffffffffff");
 });
 
+test("only a stable install folder can overtake beta when stable's selected folder is missing", t => {
+  const root = installedCopy(t);
+  const original = currentRelease(root);
+  const beta = stagedRelease(root, { commit: "aaaaaaaaaaaa", version: "5.0.0", releasedAt: "2026-03-01T00:00:00Z" });
+  writeFileSync(join(root, "versions", "active.json"), JSON.stringify({ channel: "stable", stable: "bbbbbbbbbbbb", beta: beta.commit }));
+  for (const channel of [null, "beta", "stable"]) {
+    writeFileSync(join(root, "release.json"), JSON.stringify({ ...original, channel }));
+    selectChannel(root, "beta");
+    assert.equal(activeVersionRoot(root), channel === "stable" ? root : versionPath(root, beta.commit), `original channel: ${channel}`);
+  }
+});
+
 test("an unchanged selection leaves an older activation file alone and keeps newer fallback fields", (t) => {
   const root = installedCopy(t);
   const path = join(root, "versions", "active.json");

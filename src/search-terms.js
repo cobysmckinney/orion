@@ -4,13 +4,19 @@ const STOP_WORDS = new Set(("the and for are but not you your with this that fro
   "should what when where which who how all any into out our its it's they them then than there their about just also " +
   "please edith wingman orion gizmo host result to of in on at is it be as an or by do if me my we us so up am i'm").split(" "));
 
+const normalize = text => String(text ?? "").normalize("NFKC").toLowerCase();
+
+function wordTerm(word) {
+  if (word.length < 2 || word.length > 40 || STOP_WORDS.has(word)) return "";
+  return word.length > 3 && word.endsWith("s") && !word.endsWith("ss") ? word.slice(0, -1) : word;
+}
+
 export function tokenize(text) {
-  const words = String(text ?? "").normalize("NFKC").toLowerCase().split(/[^\p{L}\p{N}_]+/u);
+  const words = normalize(text).split(/[^\p{L}\p{N}_]+/u);
   const terms = [];
-  for (let word of words) {
-    if (word.length < 2 || word.length > 40 || STOP_WORDS.has(word)) continue;
-    if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) word = word.slice(0, -1);
-    terms.push(word);
+  for (const word of words) {
+    const term = wordTerm(word);
+    if (term) terms.push(term);
   }
   return terms;
 }
@@ -20,6 +26,25 @@ export function tokenize(text) {
 export const PREFIX_MIN = 4;
 export function termMatches(term, word) {
   return word === term || (term.length >= PREFIX_MIN && word.startsWith(term));
+}
+
+// Center an excerpt on the first matching word, in original text offsets.
+// Normalization can turn symbols into words and change their lengths.
+export function firstTermCenter(text, terms) {
+  const normalized = normalize(text);
+  for (const match of normalized.matchAll(/[\p{L}\p{N}_]+/gu)) {
+    const word = wordTerm(match[0]);
+    if (!word || !terms.some(term => termMatches(term, word))) continue;
+    const center = match.index + Math.floor(match[0].length / 2);
+    if (normalized === text || !/[^\x00-\x7f]/.test(text)) return center;
+    // Count whole graphemes so a combining accent stays with its letter.
+    let offset = 0;
+    for (const { segment, index } of new Intl.Segmenter().segment(text)) {
+      offset += normalize(segment).length;
+      if (offset > center) return index;
+    }
+  }
+  return -1;
 }
 
 // For a short query a few direct comparisons cost less than hashing each

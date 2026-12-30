@@ -454,6 +454,24 @@ for (const ending of ["SIGHUP", "EOF"]) {
   });
 }
 
+for (const [activeTaskName, runCount, expected] of [
+  ["Daily report", 2, "scheduled task “Daily report” and 1 other to finish"],
+  ["", 2, "2 scheduled tasks to finish"],
+  ["Daily report", 1, "scheduled task “Daily report” to finish"],
+]) {
+  test(`the shutdown notice covers ${runCount} active run(s), ${activeTaskName ? "named" : "unnamed"}`, async ({ mock }) => {
+    const { ui, stdin, host } = terminal({ tty: false });
+    const errors = mock.method(console, "error", () => {});
+    const agent = { async start() {}, async quit() { ui.close(); } };
+    const scheduler = { running: true, runInFlight: true, activeTaskName, runCount, stop() {} };
+    const session = runTerminalSession({ ui, agent, stdin, host, scheduler, stopBackground() {} });
+    stdin.end();
+    await session;
+    assert.equal(errors.mock.callCount(), 1);
+    assert.ok(errors.mock.calls[0].arguments[0].includes(`waiting for ${expected}`));
+  });
+}
+
 test("an idle scheduler check needs no terminal shutdown notice", async ({ mock }) => {
   const { ui, stdin, host } = terminal({ tty: false });
   const errors = mock.method(console, "error", () => {});

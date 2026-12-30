@@ -63,6 +63,13 @@ test("a finished tool reports its failure, a subagent's report and its warnings"
   const failed = toolFinishedOutput({ name: "run_shell", args: {} }, { error: "boom" });
   assert.equal(failed.failed, true);
   assert.match(failed.error, /boom$/);
+  for (const [receipt, reason] of [[{ ok: false }, /failed/], [{ outcome_unknown: true }, /outcome unknown/],
+    [{ not_executed: true }, /not executed/], [{ action: "agent_report", status: "stopped" }, /stopped/]]) {
+    const display = toolFinishedOutput({ name: "fixture", args: {} }, receipt);
+    assert.equal(display.failed, true);
+    assert.match(display.error, reason);
+    assert.doesNotMatch(display.error, /undefined/);
+  }
   const report = toolFinishedOutput({ name: "delegate_task", args: {} }, { action: "agent_report", status: "complete", warnings: ["slow"] }, { agent: "researcher" });
   assert.equal(report.error, null);
   assert.deepEqual(report.lines.map((line) => line.tone), ["dim", "yellow"]);

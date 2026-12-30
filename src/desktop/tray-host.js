@@ -33,6 +33,11 @@ export const HIDDEN_FLAG = "--hidden";
 export const HIDDEN_RESTART_FLAG = "--tray-restart";
 export const startsHidden = (argv = process.argv) => Array.isArray(argv) && argv.includes(HIDDEN_FLAG);
 
+// Both kinds of tray restart stay hidden and skip the Windows sign-in
+// check. Only a host that was already resident should stay after work ends.
+export const TRAY_UNTIL_IDLE_FLAG = "--tray-until-idle";
+export const startsResident = (argv = process.argv) => startsHidden(argv) && !argv.includes(TRAY_UNTIL_IDLE_FLAG);
+
 // Where the icon is, as people read it.
 export const trayPlace = (platform = process.platform) => (platform === "darwin" ? "the menu bar" : "the notification area");
 
@@ -145,14 +150,14 @@ export function trayMenuTemplate({ paused = false, runsDisabled = false, open, t
   ];
 }
 
-// Explicit Quit stops the chats and any run this scheduler owns. The
-// scheduler runs one task at a time, regardless of the number of chats.
-export function quitPromptOptions(count, runInFlight = false) {
+// Explicit Quit stops the chats and both kinds of scheduled work.
+export function quitPromptOptions(count, scheduled = 0) {
   return {
     type: "question", title: "Gizmo",
-    message: runInFlight && !count ? "A scheduled task is still in progress." : workInProgress(count + Number(runInFlight)),
+    message: Number(scheduled) === 1 && !count ? "A scheduled task is still in progress." : workInProgress(count + Number(scheduled)),
     detail: "Quitting stops all work in progress, including scheduled tasks." +
-      (runInFlight ? " Gizmo won’t retry this run automatically. Check what it did before running it again." : ""),
+      (scheduled > 1 ? " Check both scheduled tasks before running them again."
+        : scheduled ? " Gizmo won’t retry this run automatically. Check what it did before running it again." : ""),
     buttons: ["Quit", "Cancel"], defaultId: 1, cancelId: 1, noLink: true,
   };
 }
