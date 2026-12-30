@@ -802,10 +802,14 @@ export function diffResults(reference, current) {
     if (was && Array.isArray(was.items) && Array.isArray(now.items) && isMeasurement(now) && isMeasurement(was)) {
       const old = new Set(was.items);
       const fresh = new Set(now.items);
-      const added = incompleteItems(name, was) ? [] : now.items.filter((item) => !old.has(item));
+      // A critical event source missing from a capped sample may not be new,
+      // but it still has to be reported: a busy log can stay at the limit.
+      const uncertain = incompleteItems(name, was);
+      const added = uncertain && name !== "event_errors" ? [] : now.items.filter((item) => !old.has(item));
       const removed = incompleteItems(name, now) ? [] : was.items.filter((item) => !fresh.has(item));
       if (added.length || removed.length) {
-        const [addLabel, removeLabel] = DRIFT_LABELS[name] ?? ["added", "removed"];
+        const [newLabel, removeLabel] = DRIFT_LABELS[name] ?? ["added", "removed"];
+        const addLabel = uncertain ? "critical event source not in the earlier partial sample" : newLabel;
         const parts = [];
         if (added.length) parts.push(`${addLabel}: ${added.slice(0, 5).join("; ")}${added.length > 5 ? ` (+${added.length - 5} more)` : ""}`);
         if (removed.length) parts.push(`${removeLabel}: ${removed.slice(0, 5).join("; ")}${removed.length > 5 ? ` (+${removed.length - 5} more)` : ""}`);

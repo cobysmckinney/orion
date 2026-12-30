@@ -196,7 +196,7 @@ test("a rare critical event remains visible to drift when frequent errors fill t
   assert.deepEqual(diffResults(crowded.results, gone.results).find(change => change.type === "drift").removed, result.items);
 });
 
-test("a capped event fetch cannot establish a recovery or a new source on the next run", async () => {
+test("a capped event fetch cannot establish a recovery, and a source it did not hold is reported with that doubt", async () => {
   const health = await import("../src/health.js");
   const complete = await eventHealth([sample[2]]);
   const capped = await eventHealth(Array.from({ length: 5000 }, (_, record_id) => ({ ...sample[0], record_id })));
@@ -208,7 +208,19 @@ test("a capped event fetch cannot establish a recovery or a new source on the ne
   health.saveBaseline(capped, path);
   const baseline = health.readBaseline(path);
   assert.equal(baseline.checks.event_errors.metrics.truncated, true);
-  assert.deepEqual(health.diffResults(baseline.checks, complete.results), []);
+  const [drift, ...others] = health.diffResults(baseline.checks, complete.results).filter(change => change.type === "drift");
+  assert.deepEqual([drift.added, drift.removed, others], [complete.results[0].items, [], []]);
+  assert.match(drift.message, /critical event source not in the earlier partial sample: System: Microsoft-Windows-Kernel-Power\/41/);
+});
+
+test("a log that stays at its sample limit still reports a critical source it had not shown before", async () => {
+  const { diffResults } = await import("../src/health.js");
+  const busy = Array.from({ length: 5000 }, (_, record_id) => ({ ...sample[0], record_id }));
+  const before = await eventHealth(busy);
+  const after = await eventHealth([sample[2], ...busy.slice(1)]);
+  assert.equal(before.results[0].metrics.truncated && after.results[0].metrics.truncated, true);
+  assert.deepEqual(diffResults(before.results, after.results).map(change => change.added), [after.results[0].items]);
+  assert.deepEqual(diffResults(after.results, after.results), []);
 });
 
 test("queryEventLog groups, filters and writes the full events file (fake PowerShell)", async () => {
