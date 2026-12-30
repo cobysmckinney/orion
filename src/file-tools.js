@@ -416,23 +416,26 @@ function rememberListing(key, snapshot) {
   }
 }
 
+function cachedListing(key, stamp, start) {
+  const cached = listings.get(key);
+  listings.delete(key);
+  if (start > 1 && cached?.stamp === stamp && Date.now() < cached.expires) {
+    listings.set(key, cached);
+    return cached;
+  }
+}
+
 function orderedListing(path, order, start) {
   const byMetadata = order !== "name";
   const key = byMetadata && JSON.stringify([workspaceDirectory(), workspaceConversation(), botKnowledge().id, path, order]);
   const stamp = byMetadata && directoryStamp(path);
-  if (byMetadata) {
-    const cached = listings.get(key);
-    listings.delete(key);
-    if (start > 1 && cached?.stamp === stamp && Date.now() < cached.expires) {
-      listings.set(key, cached);
-      return cached;
-    }
-  }
-  const entries = readdirSync(path, { withFileTypes: true });
+  const cached = byMetadata ? cachedListing(key, stamp, start) : null;
+  const entries = cached?.entries ?? readdirSync(path, { withFileTypes: true });
   const total = entries.length;
   if (start > Math.max(total, 1)) {
     return { total_items: total, error: `start ${start} is past the end of the listing (${total} entries).` };
   }
+  if (cached) return cached;
   if (!byMetadata) return { entries: entries.sort(byName) };
   if (total > MAX_SORTED_ENTRIES) {
     return { total_items: total,

@@ -122,6 +122,23 @@ test("list_files is bounded and pages with start and next_start", () => {
   assert.ok(listFilesTool({ path: join(root, "missing") }).error);
 });
 
+for (const sort of ["size", "modified"]) {
+  test(`list_files rejects starts past the end of both fresh and cached ${sort} listings`, () => {
+    const root = folder("range");
+    for (const name of ["a", "b"]) writeFileSync(join(root, name), name);
+    const list = start => listFilesTool({ path: root, sort, start, max_items: 1 });
+    const fresh = list(3);
+    assert.deepEqual(fresh, { path: root, total_items: 2, error: "start 3 is past the end of the listing (2 entries)." });
+    const first = list(1);
+    assert.equal(first.next_start, 2);
+    assert.deepEqual(list(3), fresh);
+    const last = list(first.next_start);
+    assert.equal(last.files.length, 1);
+    assert.equal(last.next_start, undefined);
+    assert.deepEqual(list(3), fresh);
+  });
+}
+
 test("a 200-entry listing resumes at the shortened page boundary without rescanning metadata", async t => {
   const root = folder("large");
   const names = Array.from({ length: 230 }, (_, index) => "item-" + String(index).padStart(3, "0"));
@@ -170,7 +187,14 @@ test("a 200-entry listing resumes at the shortened page boundary without rescann
       assert.equal(page.total_items, names.length);
       prepared += page.files.length;
       const sent = boundToolResult(page, SENT_RESULT_CHARS);
-      if (start === 1) assert.ok(sent.next_start > 1 && sent.next_start < 201);
+      if (start === 1) {
+        assert.ok(sent.next_start > 1 && sent.next_start < 201);
+        // An invalid continuation must neither return an empty page nor
+        // force the next valid continuation to scan the folder again.
+        assert.deepEqual(await list(sort, 231), {
+          path: root, total_items: 230, error: "start 231 is past the end of the listing (230 entries).",
+        });
+      }
       for (const entry of sent.files) assert.match(entry.modified, /T\d\d:\d\d:\d\dZ$/);
       delivered.push(...namesOf(sent));
       if (sent.next_start) assert.equal(sent.next_start, delivered.length + 1);
