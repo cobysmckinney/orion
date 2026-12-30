@@ -18,7 +18,7 @@ import { invitationPeers } from '../../bot-mentions.js';
 import { SidePanel, SIDE_CLOSE_MS } from './SidePanel.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { BRAND } from './brand.js';
-import { chatStatusView, chatTitle, pendingRestore, livePhase } from './chat-store.js';
+import { chatActivity, chatStatusView, chatTitle, pendingRestore, livePhase } from './chat-store.js';
 import { mayTakeFocus } from './focus-policy.js';
 import { sentMessages } from './composer-input.js';
 import { Button, useChange, RenameField } from './ui.jsx';
@@ -292,11 +292,7 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   const restore = useMemo(() => chat.restoreInput?.nonce === openingNonce ? pendingRestore(chat) : chat.restoreInput,
     [chat.restoreInput, openingNonce]);
   const draft = composeRequest ?? starter ?? restore;
-  // A chat another Gizmo process is finishing: Stop works, input waits.
-  const backgroundWork = summary?.background === true;
-  const workspaceMismatch = summary?.workspaceMismatch === true;
-  const busy = chat.busy || backgroundWork;
-  const waiting = Boolean(chat.prompt) || backgroundWork || workspaceMismatch;
+  const { backgroundWork, workspaceMismatch, busy, waiting, empty } = chatActivity(chat, summary);
   const title = bot?.name || chatTitle(summary);
   const activeTurn = chat.currentTurn && chat.turns[chat.currentTurn] && !chat.turns[chat.currentTurn].finishedAt;
   // Stable per chat (ChatView is keyed by chat id), so the memoized conversation keeps its props.
@@ -376,7 +372,6 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   };
   const jumpToLatest = () => { following.current = true; setAtBottom(true); pinToBottom(); };
   const submit = (...args) => { following.current = true; setAtBottom(true); return actions.submit(chat.id, ...args); };
-  const empty = !chat.entries.length && !busy && !waiting;
   const canClear = !workspaceMismatch && !summary?.pending && (chat.entries.length || chat.side || chat.followUp) && chat.side?.status !== 'answering';
   const start = text => setStarter({ text, starter: true });
   // Up-arrow recall reads sent messages only when the key is pressed.

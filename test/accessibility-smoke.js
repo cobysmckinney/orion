@@ -541,6 +541,43 @@ async function checkInlineReferences() {
 
 // A centered composer has much less space below it at large text sizes.
 // Its menus must fit in the chat, even when the toolbar wraps.
+async function checkWelcomeCounts() {
+  const specialist = await js("orion.bots.view().then(data => data.bots[0].id)");
+  await js(`(() => {
+    const { libraryCounts, schedule } = orion;
+    const wait = Promise.withResolvers();
+    const probe = a11yDemo.counts = { calls: 0, release: wait.resolve, restore() {
+      Object.assign(orion, { libraryCounts, schedule });
+      a11yDemo.policy = null;
+      a11yDemo.deliver({ type: 'schedule-changed' });
+    } };
+    orion.libraryCounts = () => { probe.calls++; return wait.promise; };
+    orion.schedule = async () => ({ ...await schedule(), jobs: [
+      { id: 'acac0101', name: 'Disabled task', enabled: false, nextRunAt: '2000-01-01T12:00:00.000Z' },
+      { id: 'acac0102', name: 'Eligible task', enabled: true, nextRunAt: '2000-01-02T12:00:00.000Z' },
+    ] });
+  })()`);
+  try {
+    await click(botRow(specialist) + ' .chat-open');
+    await until(`!!document.querySelector('${botRow(specialist)}.selected') && !!document.querySelector('#welcome')`, 'a specialist welcome');
+    await js(`a11yDemo.policy = { managed: true, disabledTools: ['run_shell'], requireApproval: [] };
+      a11yDemo.deliver({ type: 'schedule-changed' })`);
+    await until("!!document.querySelector('.managed-notice')", 'administrator restrictions on the specialist');
+    await nextPaint();
+    assert.equal(await js('a11yDemo.counts.calls'), 0, 'a specialist and its refresh need no counts');
+
+    await click(botRow('main') + ' .chat-open');
+    await until("a11yDemo.counts.calls > 0", 'Gizmo starts the cold count');
+    await js(`a11yDemo.policy.disabledTools = ['run_remote'];
+      a11yDemo.deliver({ type: 'schedule-changed' })`);
+    await until("document.querySelector('.managed-notice')?.textContent.includes('run_remote')", 'restrictions update during the count');
+    await until("document.querySelector('#welcome .brief')?.textContent.includes('Eligible task')", 'the next task appears during the count');
+    await js("a11yDemo.counts.release({ memories: 123, personalSkills: 0 })");
+    await until("document.querySelector('#welcome .brief')?.textContent.includes('123 saved memories')", 'the count joins the task');
+  } finally { await js("a11yDemo.counts.restore()"); }
+  await until("!document.querySelector('.managed-notice') && !document.querySelector('#welcome')?.textContent.includes('Eligible task')", 'the original brief returns');
+}
+
 async function checkNewChat() {
   await until("!!document.getElementById('mode-chip') && !!document.getElementById('bot-panel-toggle')", 'the chat controls load');
   assert.equal(await js("document.querySelectorAll('#composer .model-trigger').length"), 0, 'the composer has no model picker');
@@ -2433,6 +2470,7 @@ async function run() {
   await until("!!document.getElementById('input') && !document.getElementById('input').disabled && !document.querySelector('.splash')", 'the demo starts');
   await js(`${AXE}\n;true`);
   await checkNewChat();
+  await checkWelcomeCounts();
   await checkBotGroups();
   await checkBotPanel();
   await checkBotHistory();

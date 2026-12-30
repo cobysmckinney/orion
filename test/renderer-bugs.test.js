@@ -663,7 +663,8 @@ test("a problem is shown while the browser or an artifact has the whole pane (#6
 
 test("focus comes back after a prompt is answered, a rename ends, Escape closes a menu and Activity closes (#503)", async () => {
   const chatView = await rendererSource("ChatView.jsx");
-  assert.match(chatView, /const waiting = Boolean\(chat\.prompt\) \|\| backgroundWork \|\| workspaceMismatch;/);
+  assert.match(await rendererSource("chat-store.js"), /const waiting = Boolean\(chat\.prompt\) \|\| backgroundWork \|\| workspaceMismatch;/);
+  assert.match(chatView, /const \{ [^}]*waiting[^}]* \} = chatActivity\(chat, summary\);/);
   assert.match(chatView, /useChange\(waiting, locked => \{ if \(!locked && mayTakeFocus\(document\.activeElement, \{ ownField: input\.current \}\)\) input\.current\?\.focus\(\); \}\);/);
 
   const ui = await rendererSource("ui.jsx");

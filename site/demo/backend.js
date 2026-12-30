@@ -249,8 +249,8 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     if ((effects.memories ?? []).length || (effects.jobs ?? []).length) deliver({ type: 'schedule-changed' });
   }
 
-  function overview() {
-    return { ...data.overview, memories: data.memories.filter(memory => memory.status !== 'replaced').length, personalSkills: (data.skills ?? []).filter(skill => !skill.builtIn).length };
+  function libraryCounts() {
+    return { memories: data.memories.filter(memory => memory.status !== 'replaced').length, personalSkills: (data.skills ?? []).filter(skill => !skill.builtIn).length };
   }
 
   // The demo runs nothing while it is closed: there is no sign-in entry to make.
@@ -502,7 +502,8 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     // The demo shows usage figures, as an install that had them keeps them.
     preferences: value(() => ({ ...preferences })),
     setPreferences: guarded(changes => Object.assign(preferences, changes) && { ...preferences }),
-    overview: value(overview),
+    overview: value(() => data.overview?.policy ? { policy: data.overview.policy } : {}),
+    libraryCounts: value(libraryCounts),
     providers: value(() => data.providers),
     providerModels: value(() => data.providerModels),
     checkProvider: refuse,

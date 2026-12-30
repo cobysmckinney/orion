@@ -445,7 +445,7 @@ test("the lock says which kind of process runs the scheduler", async () => {
   assert.equal(status.role, "background");
 });
 
-test("the welcome brief shows the next task without listing completed runs in chat", () => {
+test("the welcome brief shows the next task without listing completed runs in chat", async () => {
   const bot = bots.createBot({ name: "Inbox bot", mission: "Triage.", schedule: "every 1h" });
   schedule.updateJobs((jobs) => jobs.map((job) => ({ ...job, next_run_at: "2026-11-27T13:00:00.000Z" })));
   writeRun(bot.id, "2026-11-27T11:00:00.000Z", "Needs attention", "A client wrote.");
@@ -454,7 +454,7 @@ test("the welcome brief shows the next task without listing completed runs in ch
   const overview = welcomeSchedule(roster);
   assert.deepEqual(overview.next, { name: "Inbox bot", at: "2026-11-27T13:00:00.000Z", bot: true, id: bot.id });
   // Only what the welcome screen and the sidebar read is sent (#689).
-  assert.deepEqual(Object.keys(data.overviewView()).sort(), ["memories", "personalSkills"]);
+  assert.deepEqual(Object.keys(await data.libraryCounts()).sort(), ["memories", "personalSkills"]);
   assert.equal(overview.recentRuns, undefined);
   assert.equal(roster.bots[0].runStarts.length, 2);
   assert.equal(JSON.stringify(overview).includes("A client wrote"), false, "no report text on the welcome screen");

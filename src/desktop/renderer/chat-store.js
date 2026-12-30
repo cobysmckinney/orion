@@ -742,6 +742,16 @@ const BROWSER_WAIT_LABEL = {
   dialog: 'A page in its browser asks you',
 };
 
+// The window requests Welcome data only when the chat would show it.
+// Work finishing in another process and a moved workspace also hide it.
+export function chatActivity(chat, summary) {
+  const backgroundWork = summary?.background === true;
+  const workspaceMismatch = summary?.workspaceMismatch === true;
+  const busy = chat.busy || backgroundWork;
+  const waiting = Boolean(chat.prompt) || backgroundWork || workspaceMismatch;
+  return { backgroundWork, workspaceMismatch, busy, waiting, empty: !chat.entries.length && !busy && !waiting };
+}
+
 export function chatStatusView(summary) {
   if (BROWSER_WAIT_LABEL[summary?.browserWait] && summary.status !== 'awaiting_approval') {
     return { status: 'awaiting_approval', tone: 'attention', label: BROWSER_WAIT_LABEL[summary.browserWait] };

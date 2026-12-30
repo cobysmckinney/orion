@@ -4282,6 +4282,9 @@ try {
   // A welcome shortcut to the next task follows its owner, even when it was
   // just moved from Gizmo into a new specialist.
   await until("document.querySelector('#welcome .brief-row')?.textContent.includes('Morning inbox summary')");
+  const counts = await js("orion.libraryCounts()");
+  assert.deepEqual(Object.keys(counts).sort(), ['memories', 'personalSkills']);
+  assert.ok(Object.values(counts).every(Number.isSafeInteger));
   await clickBot('#welcome .brief-row');
   await until("!!document.querySelector('.bots-page .row[data-task-id=f1f1f1f1]')");
   await clickBot('#place-back');

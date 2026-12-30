@@ -276,10 +276,11 @@ operating system startup settings. `autostart.status()` reads the current
 status. `scheduler.role` says which kind of process
 runs the scheduler: `desktop`, `terminal` or `background`.
 
-`overview()` returns Gizmo's `memories` and `personalSkills` counts and, for a
-managed installation, `policy`. The welcome screen derives the next scheduled
-task from the same bot and task views as the sidebar. Selecting the next task
-opens its owner's schedule.
+`overview()` returns `{ policy }` for a managed installation and `{}` otherwise.
+Only Gizmo's own welcome screen requests `libraryCounts()`, which returns
+`{ memories, personalSkills }` from a worker. The welcome screen derives the
+next scheduled task from the same bot and task views as the sidebar, without
+waiting for either request. Selecting the next task opens its owner's schedule.
 
 While the desktop app runs the scheduler it raises each run's notification.
 Clicking sends the global event `open-run` with `{ jobId, botId, thread }`.
@@ -1195,6 +1196,7 @@ in main.
 | `subagents.create(fields)` | `subagent-create` | none | |
 | `subagents.remove(name)` | `subagent-delete` | `name`: text | Invalid subagent. |
 | `customTools()` | `custom-tools` | none | |
+| `libraryCounts()` | `library-counts` | none | |
 | `memories(botId)` | `memories` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
 | `relatedMemories(botId, query)` | `memory-related` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `query`: text of at most 512 characters, not blank | Invalid memory query. |
 | `saveMemory(botId, fields)` | `memory-save` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `fields`: an object | Invalid memory. |

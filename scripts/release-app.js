@@ -43,6 +43,7 @@ const ENTRY_POINTS = {
   "desktop/run-summary-worker.js": [],
   "desktop/history-worker.js": [],
   "desktop/attachment-worker.js": [],
+  "desktop/library-counts-worker.js": [],
   "artifacts/preview-worker.js": [],
   "search-worker.js": [],
   "update/install-release.js": ["INSTALLER_CONTRACT", "installerDownloads", "installRelease"],

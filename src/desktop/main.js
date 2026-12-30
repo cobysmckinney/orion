@@ -1020,6 +1020,7 @@ function installDataHandlers(scheduler) {
   });
   handle('help:topic', id => helpTopic(id));
   handle('overview', () => data.overviewView());
+  handle('library-counts', () => data.libraryCounts());
   handle('usage-report', period => data.usageReportView(period));
   handle('memories', data.forBot(data.memoriesView));
   handle('memory-related', data.forBot(data.relatedMemories));

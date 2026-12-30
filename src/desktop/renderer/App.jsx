@@ -29,7 +29,7 @@ import { startupNotice } from './whats-new-view.js';
 import { fullTour } from './tour-steps.js';
 import { WhatsNewContext } from './Welcome.jsx';
 import { Button, useLatest, useLoader, useStableCallback, MinuteClock, NavigationContext, PreferencesContext } from './ui.jsx';
-import { createStore, awaitingUserNotice, waitingOnUser, withBrowserWaits, unknownWindows } from './chat-store.js';
+import { createStore, chatActivity, awaitingUserNotice, waitingOnUser, withBrowserWaits, unknownWindows } from './chat-store.js';
 import { storeReducer, useChatEvents, useSnapshots, useProblems, useOverview, useBots, useProviders } from './window-store.js';
 import { useWorkspaceLayout } from './workspace-layout.js';
 import { usePageRequests } from './page-requests.js';
@@ -166,7 +166,6 @@ export function App() {
   const { toast, toastKind, setToast, dismissToast, report, shownRef } = useProblems(storeRef, dispatch);
   const refresh = store.scheduleVersion + store.runsFinished;
   const { bots: sidebarBots, mainBot, reloadBots, changeSchedule, directory, timetable } = useBots(refresh);
-  const { overview, reloadOverview } = useOverview(refresh, directory);
   // The chats, each with what its browser waits on the user for (#809): a
   // chat out of view whose page needs the user is marked Needs you; the
   // panel stays with the chat in view. A working chat whose tab the user
@@ -213,7 +212,7 @@ export function App() {
   });
   const dialog = dialogPage(page, requests.botFocus);
   const showChat = page === 'chat' || dialog;
-  const atHome = showChat && !summary?.botId && chat?.entries.length === 0;
+  const atHome = Boolean(showChat && summary && !summary.botId && chat?.hydrated && chatActivity(chat, summary).empty);
   const unfinished = useMemo(() => atHome ? welcomeWork(list, directory.profiles, selectedId, waiting, handlers.savedDraft) : null,
     [atHome, list, directory.profiles, selectedId, waiting, handlers.savedDraft]);
   useEffect(() => {
@@ -373,6 +372,8 @@ export function App() {
   // waiting requests inside it, or above a full-width native panel.
   const detailsDialog = detail.open;
   const covered = dialog || detailsDialog || Boolean(groupEditor);
+  const showCounts = atHome && !covered && !browserSolo && !firstRun.shown && !handlers.removingBot;
+  const { policy, overview, reloadOverview } = useOverview(refresh, directory, showCounts);
   const hiddenRequest = useMemo(() => browserSolo || covered ? awaitingUserNotice(list, selectedId, sidebarBots) : null,
     [browserSolo, covered, list, selectedId, sidebarBots]);
   // The sidebar overlay makes the workspace inert. Keep errors such as
@@ -432,7 +433,7 @@ export function App() {
     </ErrorBoundary>
     {sidebarOverlay && <button type="button" className="sidebar-scrim" onClick={layout.hideSidebar} aria-label="Dismiss sidebar" tabIndex={-1} />}
     <div className="workspace" inert={sidebarOverlay}>
-      <ManagedNotice policy={overview?.policy} />
+      <ManagedNotice policy={policy} />
       {!covered && browserSolo && notices}
       <div className="workspace-body">
         <div className="main-pane">

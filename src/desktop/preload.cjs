@@ -374,6 +374,7 @@ const METHODS = [
   {"path":"subagents.create","channel":"subagent-create","params":[{"name":"fields"}]},
   {"path":"subagents.remove","channel":"subagent-delete","params":[{"name":"name","check":["string"]}],"invalid":"Invalid subagent."},
   {"path":"customTools","channel":"custom-tools","params":[]},
+  {"path":"libraryCounts","channel":"library-counts","params":[]},
   {"path":"memories","channel":"memories","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."}]},
   {"path":"relatedMemories","channel":"memory-related","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"query","check":["string",{"nonBlank":true,"max":512}]}],"invalid":"Invalid memory query."},
   {"path":"saveMemory","channel":"memory-save","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"fields","check":["plainObject"]}],"invalid":"Invalid memory."},

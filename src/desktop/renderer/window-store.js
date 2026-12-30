@@ -117,11 +117,13 @@ export function useProblems(storeRef, dispatch) {
   return { toast: shown.text, toastKind: shown.kind, setToast, dismissToast, report, shownRef };
 }
 
-// Only upcoming work belongs here. Reports are read in the task panel.
-export function useOverview(refresh, { entries }) {
-  const { data, reload } = useLoader(api.overview, refresh);
-  const overview = useMemo(() => data && { ...data, ...welcomeSchedule({ entries }) }, [data, entries]);
-  return { overview, reloadOverview: reload };
+// Policy belongs to the whole window. Upcoming work comes directly from the
+// directory, even when the library is slow or a count request failed.
+export function useOverview(refresh, { entries }, showCounts) {
+  const { data: windowView } = useLoader(api.overview, refresh);
+  const { data, reload } = useLoader(() => showCounts ? api.libraryCounts() : null, refresh, showCounts);
+  const overview = useMemo(() => ({ ...data, ...welcomeSchedule({ entries }) }), [data, entries]);
+  return { policy: windowView?.policy, overview, reloadOverview: reload };
 }
 
 // A locked schedule returns empty lists with an error. A failed read must

@@ -4,6 +4,7 @@
 import { isRecord as record } from '../is-record.js';
 import { readdirSync } from 'node:fs';
 import { writeWholeFile } from '../core/store.js';
+import { createWorkerQueue } from '../worker-queue.js';
 import { listMemories, memoryRevision, setMemoryRecall, saveMemoryAsync, deleteMemoryAsync, MEMORY_TYPES } from '../memory.js';
 import { isBotId } from '../bot-tasks.js';
 import { isEventTask } from '../event-task.js';
@@ -397,12 +398,13 @@ export function diagnosticsView() {
   return { packs: listDebugPacks().slice(0, 12), logs: eventLogSummary(), folders: { debug: DEBUG_DIR, logs: LOG_DIR }, dataFolder: DATA_DIR_LABEL };
 }
 
-// The renderer already has the schedule and reports. Only fetch Gizmo’s
-// library counts and policy here so each job is read once per refresh.
+// Policy is needed on every page, even if the library is slow or unavailable.
 export function overviewView(policy = machinePolicy()) {
-  return {
-    memories: listMemories().filter(memory => memory.status !== 'replaced').length,
-    personalSkills: readUserSkills().length,
-    ...(policy.managed ? { policy } : {}),
-  };
+  return policy.managed ? { policy } : {};
 }
+
+// Only Gizmo's Welcome brief shows these. Keep the parsers' caches warm
+// between refreshes. A read can repair a damaged store, so let it finish.
+const countLibrary = createWorkerQueue(new URL('./library-counts-worker.js', import.meta.url),
+  { label: 'Library counts', timeoutMs: 30_000, cooperative: true, scoped: false });
+export const libraryCounts = () => countLibrary();

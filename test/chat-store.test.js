@@ -10,7 +10,7 @@ fixtureHome("chat-store");
 for (const key of ["API_URL", "API_KEY", "MODEL", "MODEL_RUNTIME"]) delete process.env[key];
 const {
   createStore, createChat, receiveEvent, receiveEvents, hydrate, selectChat, localError, runInProgress, chatsNeedingSnapshot, snapshotTargets, unsentInput, pendingRestore,
-  failedSend, resolveFailedSend, inputRestored, applyChatEvent, chatStatusView, chatTitle, relativeTime, foldSummary, outcomeView, turnDuration, stepParts,
+  failedSend, resolveFailedSend, inputRestored, applyChatEvent, chatActivity, chatStatusView, chatTitle, relativeTime, foldSummary, outcomeView, turnDuration, stepParts,
   outputPreview, approvalView, liveLabel, RISK_CATEGORIES,
 } = await import("../src/desktop/renderer/chat-store.js");
 const { createReplayBuffer } = await import("../src/desktop/chats/replay-buffer.js");
@@ -31,6 +31,17 @@ function twoChats() {
 let seqs = {};
 const ev = (chatId, type, fields = {}) => ({ type, chatId, seq: (seqs[chatId] = (seqs[chatId] ?? 0) + 1), ...fields });
 test.beforeEach(() => { seqs = {}; });
+
+test("Welcome and its counts wait for an empty, idle chat", () => {
+  const chat = twoChats().chats[A];
+  assert.equal(chatActivity(chat, summary(A)).empty, true);
+  for (const change of [{ busy: true }, { prompt: { id: 1 } }, { entries: [{ id: 1 }] }]) {
+    assert.equal(chatActivity({ ...chat, ...change }, summary(A)).empty, false);
+  }
+  for (const change of [{ background: true }, { workspaceMismatch: true }]) {
+    assert.equal(chatActivity(chat, summary(A, change)).empty, false);
+  }
+});
 
 test("a restored batch follows message routing and leaves the old chat and saved groups intact", () => {
   const before = createChat(A);

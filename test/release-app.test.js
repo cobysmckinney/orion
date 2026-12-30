@@ -41,6 +41,7 @@ test("the source archive contains one application bundle, its launcher, worker e
     "src/desktop/dist/index.html", "src/desktop/dist/assets/index.js", "src/desktop/dist/assets/pcm-capture-worklet.js",
     "src/desktop/preload.cjs", "src/desktop/crashed.html", "src/desktop/icons/orion.ico", "src/desktop/electron-runtime.json",
     "src/apps/key-worker.js", "src/desktop/history-worker.js", "src/desktop/run-summary-worker.js", "src/desktop/attachment-worker.js",
+    "src/desktop/library-counts-worker.js",
     "src/script-check-worker.ps1", "src/skills/ask_bot.md", "src/dictation/parakeet-model.json", "src/dictation/worker.js",
     "src/desktop/pdf-print-main.js", "src/pdf-worker.js", "src/artifacts/preview-worker.js", "src/session-writer.js", "scripts/install-orion.ps1", "README.md"]) {
     assert.ok(paths.includes(path), path);
@@ -158,6 +159,20 @@ test("the installed attachment worker stages and classifies files away from the 
     assert.equal(result[0].kind, "text");
     assert.notEqual(result[0].path, source);
     assert.equal(readFileSync(result[0].path, "utf8"), "sample");
+  } finally { await worker.terminate(); }
+});
+
+test("the installed Welcome worker counts the user's library outside the checkout (#1167)", async () => {
+  const data = join(root, "welcome-library");
+  for (const name of ["memory", "skills"]) {
+    mkdirSync(join(data, name), { recursive: true });
+    writeFileSync(join(data, name, "sample.md"), "A saved item.");
+  }
+  const worker = new Worker(join(copy, "src", "desktop", "library-counts-worker.js"), { env: { ...process.env, GIZMO_HOME: data } });
+  try {
+    worker.postMessage({ scope: { directory: null, conversationId: null, botId: null }, stopped: new Int32Array(new SharedArrayBuffer(4)) });
+    const [reply] = await once(worker, "message");
+    assert.deepEqual(reply, { result: { memories: 1, personalSkills: 1 } });
   } finally { await worker.terminate(); }
 });
 
