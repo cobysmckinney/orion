@@ -148,10 +148,16 @@ test("the bundled installer verifies the signed archive before installing its ru
   assert.ok(readFileSync(join(directory, APPLICATION)).equals(app.code));
 });
 
-test("the installed preview worker can read a workbook without the checkout's modules", async () => {
-  const { buildXlsx, normalizeSheets } = await import("../src/documents/xlsx-writer.js");
+test("the installed workers can build, verify and preview a workbook without the checkout's modules", async () => {
+  const { createWorkerQueue } = await import("../src/worker-queue.js");
+  const workbook = createWorkerQueue(pathToFileURL(join(copy, "src", "documents", "xlsx-worker.js")),
+    { label: "Workbook", timeoutMs: 10_000, scoped: false, idleMs: 1 });
+  const sheets = [{ rows: [["<installer>"]] }];
+  const { bytes, outline } = await workbook({ sheets });
+  assert.match(outline, /<installer>/);
+  assert.deepEqual(await workbook({ sheets, bytes }), { cells: 1 });
   const path = join(root, "preview.xlsx");
-  writeFileSync(path, buildXlsx(normalizeSheets([{ rows: [["<installer>"]] }])));
+  writeFileSync(path, bytes);
   const worker = new Worker(join(copy, "src", "artifacts", "preview-worker.js"), { workerData: { kind: "xlsx", path } });
   try {
     const [result] = await once(worker, "message");
