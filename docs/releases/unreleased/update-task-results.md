@@ -1,0 +1,1 @@
+On Windows, Gizmo waits for the result of the update you just requested, even if a previous update finished seconds ago. If an earlier update is still running, Gizmo follows it and then tries yours again.
