@@ -127,7 +127,7 @@
     "src/desktop/renderer/brand.js": "ac42713837841b91a21bfce29307909367d4998657a7d9ed6ef65cc1c1729b38",
     "src/desktop/renderer/briefing.js": "aecdd717608fb87e7ab50c18940dbd0813dbde6c261242bc4ee8888b00e277cb",
     "src/desktop/renderer/browser-panel-view.js": "d2f94e63e259c767c549ed7a6e8af05a8e99f6396592afa027f333dcb794f5f7",
-    "src/desktop/renderer/chat-actions.js": "f4c7d7372ed799f2812963795620cf6e6290b845afd50470f18577512b741be9",
+    "src/desktop/renderer/chat-actions.js": "5fcf20c79cb166ed079a355359c874c71151fdbc4b9dd55a00a8f11020e70e38",
     "src/desktop/renderer/chat-store.js": "353d553531b4f7d50c068af7cbf01a945f433fd16fad16a12fc52404ad937af2",
     "src/desktop/renderer/clipboard.js": "8d63be2f2c31c27602226a4ffe1375711a9632725e3de76b01ad432e2c79fdfc",
     "src/desktop/renderer/composer-input.js": "49c04311bdabdf19fd6c6e064b5ca47a2496b7b65606b54e662132386fef3725",
@@ -191,7 +191,7 @@
     "src/graph/policy.js": "627921b9a4241f7f1fd5d8d5be87095669a49abee6be3d6a44f12f58a11fff06",
     "src/is-record.js": "f3e0f5d208909a27c07f55aa84aa1f2e6fd64f97a5ba7bbab734293a957a7b48",
     "src/learning/redact.js": "de47a6b813ce9e03b0a692dc7c41f932cc97c99eaf16068a8039ed835a69ad4f",
-    "src/legacy-names.js": "6b65a6e5cfc8608dcffb2af54928682cd865d1e4317b419e50911cc6634a5ca7",
+    "src/legacy-names.js": "a59ec5e542afabd47b96449f1a8875e3a6b6973fe4f16a82401bfcc9055453e8",
     "src/message-input.js": "2d0996a51ea1200f871e547691cd8f539af4733b8c5fc34ecbf19f947d27254a",
     "src/model-profiles.js": "875e2992962bd4502adf5ecbdf61f4ffaec60c20c1bb8d8f72dd592b97b7a9f1",
     "src/optional-skills/catalog.js": "12efb32909ab1ee472ca9313c4cfc0606fd805fca7be883bca04fe25ffb3b059",
@@ -223,8 +223,8 @@
   },
   "outputs": {
     "assets/index-CNRD4vdz.css": "0a120b0b3213908604d27c4127592d29439aaa8c7158db3dc116cb35f13d0f4a",
-    "assets/index-DN7Snlae.js": "e53056b401fd70c5300f0ea5c617b63ec23dc21bb0da218a1ac499ce6418f85d",
+    "assets/index-CuA5gL6e.js": "db79d5d3299d5b66f003af2d9376707dd98bd9a1bf9f948e034eb33ae731edd9",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "fa95918efecd067d92ec26ac43d71e1130b5bad45d3facdf22ae7df8b0ece774"
+    "index.html": "888acb1e23ab05804d62571ec8c35268ad288d7bba7599fcbb0aa7adf373f1e9"
   }
 }

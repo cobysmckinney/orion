@@ -16,6 +16,8 @@ const { reviewBotChat } = await import("../src/bot-chat-review.js");
 const { DEFAULT_MISSION } = await import("../src/bot-tasks.js");
 const { createChatManager, createChatListStore } = await import("../src/desktop/chats.js");
 const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+const { forBot } = await import("../src/desktop/data.js");
+const { suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
 const { createBotOutreach } = await import("../src/desktop/outreach.js");
 const { actionAvailable, claimAction, claimOpportunity, finishOpportunity, outreachStore, withinLimits } = await import("../src/desktop/outreach-state.js");
@@ -233,13 +235,13 @@ test("an exchange and the accompanying notebook change prompt just one check", a
   assert.equal(calls[0].input.notebook, "Ticket due tomorrow.");
 });
 
-for (const source of ["chat", "review"]) {
+for (const source of ["chat", "review", "suggestion"]) {
   test(`a notebook saved by a delayed ${source} shares the turn's follow-up and promised revisit`, async t => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     const bot = make("Support", DEFAULT_MISSION);
     const note = "Ticket due tomorrow.";
     const chatReply = async () => {
-      if (source === "review" || now() > start) return final("Understood.");
+      if (source !== "chat" || now() > start) return final("Understood.");
       await tick(10); // The chat is still busy when the timer fires.
       return callsWith("bot_notebook", { id: bot.id, notebook: note });
     };
@@ -249,12 +251,18 @@ for (const source of ["chat", "review"]) {
     const { id } = chats.openBot(bot.id);
     await chats.whenStarted(id);
     await chats.submit(id, "The ticket is due tomorrow morning.").done;
-    if (source === "review") {
+    if (source !== "chat") {
       const [queued] = pendingChat(bot.id);
       assert.equal(queued.replyId, chats.get(id).agent.sessionSnapshot().replyRecords.at(-1).id);
       t.mock.timers.tick(10 * MINUTE);
+      if (source === "suggestion") saveConfig({ LEARNING: "suggest" });
       const result = await reviewBotChat(bot.id, { callModel: async () => ({ text: "NOTEBOOK:\n" + note }) });
-      assert.equal(result.status, "updated");
+      if (source === "suggestion") {
+        assert.equal(result.status, "queued");
+        assert.deepEqual(notebookHistory(bot.id), []);
+        assert.deepEqual(pendingChat(bot.id), []);
+        forBot(suggestionFromDesktop)(bot.id, result.suggestionId, "approve");
+      } else assert.equal(result.status, "updated");
     }
     notebookTime(bot.id, start + 10 * MINUTE);
     await tick(source === "chat" ? 6 : 16);
@@ -268,7 +276,7 @@ for (const source of ["chat", "review"]) {
     assert.equal(new Set(store.read().checks.map(item => item.key)).size, 1);
     assert.equal(store.read().checks.length, 2);
     const [version] = notebookHistory(bot.id);
-    assert.equal(version.by, source);
+    assert.equal(version.by, source === "chat" ? "chat" : "review");
     assert.equal(version.replyId, chats.get(id).agent.sessionSnapshot().replyRecords.at(-1).id);
     assert.deepEqual(pendingChat(bot.id), []);
     assert.ok(!JSON.stringify([calls, store.read()]).includes(version.replyId));

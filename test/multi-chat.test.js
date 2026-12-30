@@ -599,6 +599,101 @@ test("clearing can discard unsaved work and browser notes only after a current c
   assert.deepEqual(manager.get(first).heldNotes, []);
 });
 
+test("End session keeps the specialist selected through a failed save and retries before closing", async t => {
+  const { createBot, deleteBot } = await import("../src/bots.js");
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const { loadSession } = await import("../src/sessions.js");
+  const bot = createBot({ name: "Packing", mission: "Check the packing list." });
+  const ended = t.mock.fn();
+  const { manager, events, first } = await managerWith(async () => final("Packed."), { bots: botChatDirectory, onChatEnd: ended });
+  t.after(async () => { await manager.quitAll(); deleteBot(bot.id); });
+  const { id } = manager.openBot(bot.id);
+  await manager.whenStarted(id);
+  await manager.submit(id, "Remember the blue bag").done;
+  const chat = manager.get(id);
+  const before = events.findLastIndex(event => event.type === "chats:status");
+  const save = t.mock.method(chat.agent, "persistConversation", () => null);
+  await assert.rejects(async () => manager.close(id), /save.*try again/i);
+  assert.equal(save.mock.callCount(), 1);
+  save.mock.mockImplementation(() => { throw new Error("disk full"); });
+  await assert.rejects(async () => manager.close(id), /save.*try again/i);
+  assert.equal(manager.get(id), chat);
+  assert.equal(chat.ui.closed, false);
+  assert.equal(ended.mock.callCount(), 0);
+  assert.equal(manager.activeChatId, id);
+  // Even one transient omission makes the window drop the chat and its draft.
+  const views = events.slice(before).filter(event => event.type === "chats:status");
+  assert.ok(views.length);
+  for (const view of views) {
+    assert.equal(view.activeChatId, id);
+    assert.ok(view.chats.some(item => item.id === id && item.active));
+  }
+  save.mock.restore();
+  const closed = await manager.close(id);
+  assert.equal(closed.closed, true);
+  assert.equal(closed.activeChatId, first);
+  assert.equal(ended.mock.callCount(), 1);
+  assert.throws(() => manager.get(id), /closed/);
+  assert.ok(!manager.list().chats.some(item => item.id === id));
+  const session = loadSession(closed.sessionId);
+  assert.equal(session.botChat, bot.id);
+  assert.ok(userSaid(session.messages, "Remember the blue bag"));
+  assert.equal(session.messages.at(-1).content, "Packed.");
+});
+
+test("End session retries a specialist report that has no run record before letting it go", async t => {
+  const { createBot, deleteBot } = await import("../src/bots.js");
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const { loadSession } = await import("../src/sessions.js");
+  const bot = createBot({ name: "Bookings", mission: "Review bookings." });
+  const { manager } = await managerWith(async () => final("Ready."), { bots: botChatDirectory });
+  t.after(async () => { await manager.quitAll(); deleteBot(bot.id); });
+  const { id } = manager.openBot(bot.id);
+  await manager.whenStarted(id);
+  const chat = manager.get(id);
+  const post = t.mock.method(chat.agent, "postMessage", () => false);
+  manager.botRunFinished(bot.id, { outcome: "Crashed", recorded: false });
+  await assert.rejects(async () => manager.close(id), /save.*try again/i);
+  assert.equal(chat.unrecordedRuns.length, 1);
+  assert.equal(manager.activeChatId, id);
+  post.mock.restore();
+  const saved = loadSession((await manager.close(id)).sessionId);
+  assert.equal(saved.messages.filter(item => item.content?.includes("Unattended run: Crashed")).length, 1);
+});
+
+test("End session leaves a specialist's staged file, browser notes and live task intact", async t => {
+  const { createBot, deleteBot } = await import("../src/bots.js");
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const { stageAttachmentFromBytes, unstageAttachment } = await import("../src/attachments.js");
+  const bot = createBot({ name: "Tickets", mission: "Read tickets." });
+  const gate = Promise.withResolvers();
+  const { manager } = await managerWith(async (_, signal) => {
+    await abortable(gate.promise, signal);
+    return final("Checked.");
+  }, { bots: botChatDirectory });
+  t.after(async () => { gate.resolve(); await manager.quitAll(); deleteBot(bot.id); });
+  const { id } = manager.openBot(bot.id);
+  await manager.whenStarted(id);
+  const chat = manager.get(id);
+  const file = stageAttachmentFromBytes(chat.staged, "ticket.txt", Buffer.from("Seat 4"));
+  await assert.rejects(async () => manager.close(id), /attach|file/i);
+  assert.equal(chat.staged.has(file.id), true);
+  assert.equal(readFileSync(file.path, "utf8"), "Seat 4");
+  unstageAttachment(chat.staged, file.id);
+  await manager.handBackNote(id, "The concert moved");
+  await assert.rejects(async () => manager.close(id), /note/i);
+  assert.deepEqual(chat.heldNotes, ["The concert moved"]);
+  const task = manager.submit(id, "Check again").done;
+  await until(() => chat.agent.busy && !chat.heldNotes.length, "note sent");
+  await assert.rejects(async () => manager.close(id), /finish or stop/i);
+  assert.equal(manager.activeChatId, id);
+  assert.equal(chat.agent.busy, true);
+  gate.resolve();
+  await task;
+  assert.ok(userSaid(chat.agent.conversation, "The concert moved"));
+  assert.ok((await manager.close(id)).sessionId);
+});
+
 test("ending an empty specialist session after clearing it cannot bring back the old task", async t => {
   const { createBot, deleteBot } = await import("../src/bots.js");
   const { botChatDirectory } = await import("../src/desktop/bots-data.js");
