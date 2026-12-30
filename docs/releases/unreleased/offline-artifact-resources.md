@@ -1,0 +1,1 @@
+When you create an HTML page or PDF, Gizmo now warns about separate files the offline preview or printout cannot load, even from the same folder. These include images, SVG icons, video posters, embedded documents, scripts and stylesheets.
