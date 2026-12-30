@@ -116,15 +116,17 @@ export async function reviewBotChat(id, { callModel, signal, readConfig = readLe
   try { text = validateNotebook(proposal.notebook); }
   catch (error) { markChatReviewed(id, through); return { status: "rejected", reason: error.message }; }
   if (mode === "suggest" || latest === "suggest") {
+    // Approval may come after the chat queue has been cleared. Keep the
+    // same originating turn that an automatic save would record.
     const queued = withBotKnowledge(id, () => queueSuggestion({ kind: "notebook", botId: id, notebook: text,
-      expectedNotebookRevision: revision }, { ifRoom: true }));
+      expectedNotebookRevision: revision, replyId: through.replyId }, { ifRoom: true }));
     if (!queued) return { status: "queue_full" };
     // The suggestion now holds the lesson. Do not also send the exchange
     // to a run that could save it before the user makes a decision.
     clearPendingChat(id, through);
     return { status: "queued", name: bot.name, suggestionId: queued.id };
   }
-  const written = writeNotebook(id, text, { by: "review" }, revision);
+  const written = writeNotebook(id, text, { by: "review", replyId: through.replyId }, revision);
   if (written.conflict !== undefined) return { status: "conflict" };
   clearPendingChat(id, through);
   return written.changed ? { status: "updated", summary: proposal.summary, name: bot.name, version: written.noticeVersion } : { status: "unchanged" };

@@ -2,6 +2,7 @@
 // connected accounts or desktop notifications are involved.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
@@ -10,10 +11,13 @@ const { workspace } = agentFixture("bot-outreach");
 const { APPROVALS_PATH, ARTIFACTS_DIR, BOTS_DIR, CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { DAY, MINUTE, outreachDecision, recentExchange } = await import("../src/agent/outreach.js");
-const { createBot, deleteBot, updateBot, writeNotebook } = await import("../src/bots.js");
+const { createBot, deleteBot, notebookHistory, pendingChat, updateBot, writeNotebook } = await import("../src/bots.js");
+const { reviewBotChat } = await import("../src/bot-chat-review.js");
 const { DEFAULT_MISSION } = await import("../src/bot-tasks.js");
 const { createChatManager, createChatListStore } = await import("../src/desktop/chats.js");
 const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+const { forBot } = await import("../src/desktop/data.js");
+const { suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
 const { createBotOutreach } = await import("../src/desktop/outreach.js");
 const { actionAvailable, claimAction, claimOpportunity, finishOpportunity, outreachStore, withinLimits } = await import("../src/desktop/outreach-state.js");
@@ -26,7 +30,7 @@ const { saveConfig, saveConfigAsync } = await import("../src/config.js");
 const { eventTarget } = await import("../src/event-sources.js");
 const { armEventTask, eventDefinition } = await import("../src/event-triggers.js");
 const { markResultsSeen } = await import("../src/desktop/run-summaries.js");
-const { final } = await import("./helpers/model-replies.js");
+const { callsWith, final } = await import("./helpers/model-replies.js");
 
 const mission = "Prepare launch slides for the board meeting tomorrow morning.";
 const make = (name = "Planner", instructions = mission, own = false) =>
@@ -37,20 +41,25 @@ const later = (evidence, time) => ({ decision: "later", evidence, at: new Date(t
 const quiet = { decision: "quiet" };
 const followUps = chat => chat.agent.conversation.filter(row => row.role === "assistant").map(row => row.content);
 
+function notebookTime(id, time) {
+  const edited = new Date(time);
+  utimesSync(join(BOTS_DIR, `${id}.md`), edited, edited);
+}
+
 beforeEach(() => {
   removeTree(CONFIG_DIR);
   mkdirSync(CONFIG_DIR, { recursive: true });
   writeFileSync(CONFIG_PATH, baseConfig);
 });
 
-async function desktop(t, decide, overrides = {}) {
+async function desktop(t, decide, { chatReply, ...overrides } = {}) {
   let time = Date.now();
   const now = () => time;
   const calls = [], notices = [], events = [];
   const preferences = createPreferences();
   const store = overrides.store ?? outreachStore();
   const api = async (messages, _stream, signal, options) => {
-    if (!messages[0]?.content?.startsWith("GIZMO FOLLOW-UP DECISION")) return final("I’ve drafted an outline.");
+    if (!messages[0]?.content?.startsWith("GIZMO FOLLOW-UP DECISION")) return chatReply ? chatReply() : final("I’ve drafted an outline.");
     const input = JSON.parse(messages[0].content.split("\n").at(-1));
     calls.push({ input, options, messages });
     return final(JSON.stringify(await decide(input, calls.length, signal)));
@@ -189,9 +198,8 @@ for (const days of [2, 14]) {
       return true;
     } });
     await tick(6);
-    const edited = new Date(assigned + 10 * MINUTE);
     writeNotebook(bot.id, "Use wide margins.", { by: "user" });
-    utimesSync(join(BOTS_DIR, `${bot.id}.md`), edited, edited);
+    notebookTime(bot.id, assigned + 10 * MINUTE);
     await tick(10);
     await tick((due - now()) / MINUTE - 1);
     assert.deepEqual(calls.map(call => call.input.source), ["new assignment", "updated notebook"]);
@@ -226,6 +234,97 @@ test("an exchange and the accompanying notebook change prompt just one check", a
   assert.equal(calls[0].input.source, "conversation");
   assert.equal(calls[0].input.notebook, "Ticket due tomorrow.");
 });
+
+for (const source of ["chat", "review", "suggestion"]) {
+  test(`a notebook saved by a delayed ${source} shares the turn's follow-up and promised revisit`, async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const bot = make("Support", DEFAULT_MISSION);
+    const note = "Ticket due tomorrow.";
+    const chatReply = async () => {
+      if (source !== "chat" || now() > start) return final("Understood.");
+      await tick(10); // The chat is still busy when the timer fires.
+      return callsWith("bot_notebook", { id: bot.id, notebook: note });
+    };
+    const { chats, calls, tick, now, store } = await desktop(t, input =>
+      input.reconsidering ? quiet : later(input.evidence, now() + 60 * MINUTE), { chatReply });
+    const start = now();
+    const { id } = chats.openBot(bot.id);
+    await chats.whenStarted(id);
+    await chats.submit(id, "The ticket is due tomorrow morning.").done;
+    if (source !== "chat") {
+      const [queued] = pendingChat(bot.id);
+      assert.equal(queued.replyId, chats.get(id).agent.sessionSnapshot().replyRecords.at(-1).id);
+      t.mock.timers.tick(10 * MINUTE);
+      if (source === "suggestion") saveConfig({ LEARNING: "suggest" });
+      const result = await reviewBotChat(bot.id, { callModel: async () => ({ text: "NOTEBOOK:\n" + note }) });
+      if (source === "suggestion") {
+        assert.equal(result.status, "queued");
+        assert.deepEqual(notebookHistory(bot.id), []);
+        assert.deepEqual(pendingChat(bot.id), []);
+        forBot(suggestionFromDesktop)(bot.id, result.suggestionId, "approve");
+      } else assert.equal(result.status, "updated");
+    }
+    notebookTime(bot.id, start + 10 * MINUTE);
+    await tick(source === "chat" ? 6 : 16);
+    await tick(1);
+    await tick(58);
+    await tick(1);
+    await tick(1);
+    assert.deepEqual(calls.map(({ input }) => [(Date.parse(input.now) - start) / MINUTE, input.source, input.reconsidering]),
+      [[16, "conversation", false], [76, "conversation", true]]);
+    assert.ok(calls.every(({ input }) => input.notebook === note));
+    assert.equal(new Set(store.read().checks.map(item => item.key)).size, 1);
+    assert.equal(store.read().checks.length, 2);
+    const [version] = notebookHistory(bot.id);
+    assert.equal(version.by, source === "chat" ? "chat" : "review");
+    assert.equal(version.replyId, chats.get(id).agent.sessionSnapshot().replyRecords.at(-1).id);
+    assert.deepEqual(pendingChat(bot.id), []);
+    assert.ok(!JSON.stringify([calls, store.read()]).includes(version.replyId));
+  });
+}
+
+test("a late notebook review after the first check does not reopen it on restart", async t => {
+  const bot = make("Support", DEFAULT_MISSION);
+  const before = await desktop(t, () => later("ticket", before.now() + 60 * MINUTE));
+  const { id } = before.chats.openBot(bot.id);
+  await before.chats.whenStarted(id);
+  await before.chats.submit(id, "The ticket is due tomorrow morning.").done;
+  before.chats.activate(before.first);
+  await before.tick(6);
+  assert.equal(before.calls.length, 1);
+  before.service.close();
+  await before.chats.quitAll();
+  const note = "Ticket due tomorrow.";
+  const result = await reviewBotChat(bot.id, { callModel: async () => ({ text: "NOTEBOOK:\n" + note }) });
+  assert.equal(result.status, "updated");
+  notebookTime(bot.id, before.now() + 10 * MINUTE);
+  const after = await desktop(t, () => quiet);
+  await after.tick(23);
+  assert.equal(after.calls.length, 0);
+  await after.tick(45);
+  assert.equal(after.calls.length, 1);
+  assert.ok(after.calls[0].input.reconsidering);
+  assert.equal(after.calls[0].input.notebook, note);
+  assert.equal(new Set(after.store.read().checks.map(item => item.key)).size, 1);
+});
+
+for (const source of ["the user", "another chat"]) {
+  test(`a nearby notebook edit by ${source} has its own follow-up`, async t => {
+    const bot = make("Support", DEFAULT_MISSION);
+    const { chats, calls, tick, now, store } = await desktop(t, () => quiet);
+    const { id } = chats.openBot(bot.id);
+    await chats.whenStarted(id);
+    await chats.submit(id, "The ticket is due tomorrow morning.").done;
+    const author = source === "the user" ? { by: "user" } : { by: "chat", replyId: randomUUID() };
+    writeNotebook(bot.id, "Call the printer on Friday.", author);
+    notebookTime(bot.id, now() + MINUTE);
+    await tick(7);
+    await tick(1);
+    await tick(1);
+    assert.deepEqual(calls.map(({ input }) => input.source), ["updated notebook", "conversation"]);
+    assert.equal(new Set(store.read().checks.map(item => item.key)).size, 2);
+  });
+}
 
 test("provider failures back off once, while rejected decisions never prompt more model calls", async t => {
   make();

@@ -1,5 +1,6 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
@@ -839,11 +840,13 @@ for (const [before, after] of [["suggest", "auto"], ["auto", "suggest"], ["sugge
     saveConfig({ LEARNING: before });
     const response = Promise.withResolvers();
     const { event, seen } = chatTurn(() => response.promise);
+    event.info.replyId = randomUUID();
     botsFeature.onRequestFinished(event, { state });
     const review = state.reviewer.flush();
     assert.equal(seen.prompts.length, 1);
     saveConfig({ LEARNING: after });
-    bots.recordChatExchange(bot.id, { user: "Keep receipts too." });
+    const nextReplyId = randomUUID();
+    bots.recordChatExchange(bot.id, { user: "Keep receipts too.", replyId: nextReplyId });
     response.resolve(skipNewsletters);
     assert.equal((await review).status, "queued");
     assert.equal(bots.readNotebook(bot.id), "");
@@ -854,6 +857,7 @@ for (const [before, after] of [["suggest", "auto"], ["auto", "suggest"], ["sugge
     const [item] = suggestions;
     assert.equal(item.kind, "notebook");
     assert.equal(item.preview, "- Skip newsletters.");
+    assert.ok(!JSON.stringify([item, seen.notices, seen.prompts]).includes(event.info.replyId));
     assert.match(item.title, /notebook/i);
     assert.equal(seen.notices.length, 1);
     assert.deepEqual([seen.notices[0].status, seen.notices[0].name, seen.notices[0].suggestionId], ["queued", bot.id, item.id]);
@@ -861,6 +865,8 @@ for (const [before, after] of [["suggest", "auto"], ["auto", "suggest"], ["sugge
     assert.throws(() => decide(null, item.id, "approve"), /no longer pending/);
     assert.deepEqual(decide(bot.id, item.id, "approve").suggestions, []);
     assert.equal(bots.readNotebook(bot.id), "- Skip newsletters.");
+    assert.equal(bots.notebookHistory(bot.id)[0].replyId, event.info.replyId);
+    assert.equal(bots.pendingChat(bot.id)[0].replyId, nextReplyId);
     assert.equal(bots.restorePreviousNotebook(bot.id), "");
   });
 }

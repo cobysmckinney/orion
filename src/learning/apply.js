@@ -205,12 +205,12 @@ function applySuggestion(suggestion, revision) {
   return applyReviewedSkill(suggestion, revision);
 }
 
-function applyNotebook({ botId, notebook, expectedNotebookRevision }) {
+function applyNotebook({ botId, notebook, expectedNotebookRevision, replyId }) {
   if (!botId || botId !== botKnowledge().id || !Number.isSafeInteger(expectedNotebookRevision) ||
       typeof notebook !== "string" || !notebook.trim()) {
     return refused("notebook", "invalid", "This suggestion does not match this bot’s notebook.");
   }
-  const written = writeNotebook(botId, notebook, { by: "review" }, expectedNotebookRevision);
+  const written = writeNotebook(botId, notebook, { by: "review", replyId }, expectedNotebookRevision);
   if (written.conflict !== undefined) return refused("notebook", "stale", "The notebook changed after this update was suggested. Review the latest notes.");
   return { status: "applied", kind: "notebook", action: "updated", name: botId, version: written.noticeVersion, text: "Updated the notebook." };
 }
