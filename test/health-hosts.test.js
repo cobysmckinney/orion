@@ -317,6 +317,27 @@ test("skips and collection errors keep a host's last measurements, even on a par
   assert.deepEqual(next.results[0].baseline.changes.map(change => [change.check, change.type]), [["disk_space", "worsened"]]);
 });
 
+test("health tools limit lists for display only after comparing all identities", async () => {
+  const baselineDir = join(root, "baselines-display");
+  const names = Array.from({ length: 51 }, (_, i) => `Stopped-${i}`);
+  const options = items => ({ runChecks: fakeRun({ web01: { services: { status: "warn", items } } }).run, baselineDir });
+  const targets = [target("web01")];
+  await healthModule.hostBaselines(targets, {}, options(names));
+  const additional = [...names, "Stopped-last"];
+  const checked = await healthModule.healthOnHosts(targets, {}, options(additional));
+  const [row] = checked.results;
+  assert.equal(row.results[0].items.length, 50);
+  assert.equal(row.results[0].items_total, 52);
+  assert.deepEqual(row.baseline.changes[0].added, ["Stopped-last"]);
+  assert.deepEqual(row.baseline.changes[0].removed, []);
+  assert.equal(additional.length, 52);
+  const changed = await healthModule.healthOnHosts(targets, {}, options(names.map(name => `New-${name}`)));
+  const [drift] = changed.results[0].baseline.changes;
+  assert.deepEqual([drift.added.length, drift.added_total, drift.removed.length, drift.removed_total], [50, 51, 50, 51]);
+  const unrequested = await healthModule.healthOnHosts(targets, { compare_baseline: false }, options(names));
+  assert.equal(unrequested.results[0].results[0].items.length, 50);
+});
+
 test("health_check_list names the hosts that have a baseline", () => {
   health.saveBaseline({ at: "2026-11-02T00:00:00Z", computer: "web01", results: [{ name: "uptime_reboot", status: "ok", message: "ok" }] }, health.baselinePathFor("web01"));
   assert.deepEqual(feature.handlers.health_check_list().host_baselines, ["web01"]);
