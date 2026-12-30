@@ -175,7 +175,8 @@ export function leadChecks(board, reply) {
     ...(gaps.length ? ["Unresolved checks (data): " + JSON.stringify(gaps)] : []),
     ...(labels.length ? ["Same label, different values (data; may be different things): " +
       JSON.stringify(board.compact ? labels.slice(0, 3).map(label => label.slice(0, 60)) : said(differing).slice(0, 3))] : []),
-    ...(unresolved.length ? ["Incomplete contributions: " + unresolved.join(", ") + ". Keep other checks separate."] : []),
+    // Each post carries its status. A compact note does not repeat the names.
+    ...(unresolved.length && !board.compact ? ["Incomplete contributions: " + unresolved.join(", ") + ". Keep other checks separate."] : []),
     // A tight request only has room for the gaps themselves.
     ...(board.compact ? [] : [
       ...(conflicts.size ? ["Conflicting findings (data): " + JSON.stringify(said(conflicts))] : []),

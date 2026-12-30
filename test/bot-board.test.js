@@ -1606,6 +1606,65 @@ for (const mode of ["native", "bridge"]) {
   });
 }
 
+// Near the limit of the smallest usual window, the lead's note grows with
+// the reports. It must not take the last of the space for the posts.
+test("no excerpt falls below its minimum as a message nears the size limit", async t => {
+  process.env.TOOL_MODE = "bridge";
+  // A compact line has at least 25 characters after the handle. Its status,
+  // quotes and line break are part of them.
+  const limit = 48_000, minimum = 40, compactMinimum = 25, compactMarks = ' (partial):\\"…\\"\\n'.length;
+  const bots = ["Inbox", "Research", "Calendar", "Writing"].map(make);
+  contextLimit(limit);
+  const partial = { status: "partial", summary: "x".repeat(5_000), gaps: ["Unknown."] };
+  let gaps = false;
+  const { agent, requests } = await setup(t, ({ bot }) => !bot ? answer("Combined.") :
+    gaps ? answer(callTool("bridge", "submit_report", partial).text) : answer("x".repeat(5_000)));
+  const send = async extra => {
+    const text = bots.map(bot => "@" + bot.name).join(" ") + " check the plan. " + "a".repeat(extra);
+    requests.length = 0;
+    await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+    await agent.submit("/new");
+    if (!requests.length) return null;
+    const lead = requests.at(-1);
+    assert.ok(requests.every(request => request.chars + (request.bot ? 0 : 1_024) <= limit), extra + " is over the limit");
+    return { shortest: Math.min(...[...lead.text.matchAll(/x+…/g)].map(([run]) => run.length - 1)), compact: !lead.text.includes("Combine the contributions into one") };
+  };
+  for (gaps of [false, true]) {
+    // Tool lists differ by platform: find the first message that is too long.
+    let fits = 0, refused = 20_000;
+    while (refused - fits > 20) {
+      const middle = (fits + refused) >> 1;
+      if (await send(middle)) fits = middle; else refused = middle;
+    }
+    const seen = new Set();
+    for (let extra = Math.max(0, fits - 700); extra <= fits; extra += 20) {
+      const { shortest, compact } = await send(extra);
+      seen.add(compact);
+      assert.ok(shortest >= (compact ? compactMinimum - compactMarks : minimum), `${extra} more characters leave ${shortest}${gaps ? " with gaps" : ""}`);
+    }
+    assert.deepEqual([...seen], [false, true], "the sweep crosses the compact boundary");
+  }
+});
+
+for (const [name, question, filler] of [["post", "@Orders are these in stock?", "x".repeat(5_900)], ["question", "@Orders are these in stock? ".padEnd(5_800, "x"), "Ready."]]) {
+  test("a guest's whole quote-heavy lookup fits beside a long " + name + " on its return", async t => {
+    process.env.TOOL_MODE = "bridge";
+    const limit = 48_000;
+    const bots = ["Orders", "Files", "Buyer"].map(make);
+    contextLimit(limit);
+    // Every character takes four in the request, up to the most one result can hold.
+    t.mock.method(TOOL_REGISTRY, "web_fetch", () => ({ url: "https://example.com/", content: '"'.repeat(5_960) }));
+    const text = "@Orders @Files @Buyer check the order.";
+    const { agent, requests } = await setup(t, (_request, round) => [answer(filler || "Ready."), answer(filler), answer(question),
+      callTool("bridge", "web_fetch", { url: "https://example.com/" }), answer("All in stock."), answer("Combined.")][round - 1] ?? answer("Unexpected."));
+    await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+    assert.deepEqual(requests.map(request => request.bot).slice(0, 5), ["Orders", "Files", "Buyer", "Orders", "Orders"]);
+    assert.ok(requests.every(request => request.chars <= limit));
+    assert.match(requests.at(-1).text, /All in stock\./);
+    assert.doesNotMatch(requests.at(-1).text, /could not finish its check/);
+  });
+}
+
 test("a guest keeps its reply when the only question for it cannot be shown whole", async t => {
   process.env.TOOL_MODE = "bridge";
   const limit = 48_000;
