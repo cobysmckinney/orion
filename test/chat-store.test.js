@@ -358,6 +358,16 @@ test("risky approvals list each finding, hide the duplicated warning lines and d
   assert.deepEqual(Object.keys(RISK_CATEGORIES).sort(), Object.keys(CLASSIFIER_RISK_CATEGORIES).sort());
 });
 
+test('invitations keep the question visible and default to denial even when Always allow is available', () => {
+  const prompt = { kind: 'confirm', tool: 'ask_bot', allowAlways: true, label: '@Inbox, when is the meeting?',
+    effect: { kind: 'invite_bot', what: 'Invite @Inbox' } };
+  const view = approvalView(prompt);
+  assert.equal(view.defaultAction, 'deny');
+  assert.equal(view.details, prompt.label);
+  assert.equal(view.allowAlways, true);
+  assert.equal(approvalView({ ...prompt, reviewRequired: true }).allowAlways, false);
+});
+
 test('approval warnings avoid repeating a complete recursive delete summary without weakening the decision', () => {
   const recursive = { category: 'destructive', label: 'Deletes files recursively', reason: 'a recursive delete can remove whole folder trees' };
   const target = { category: 'destructive', label: 'Deletes outside the workspace', reason: 'a separate risk' };

@@ -8,8 +8,9 @@ import {
   MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId,
 } from '../bots.js';
 import { intactJobs, readJobs } from '../schedule.js';
-import { hasTaskThread, ownerOf } from '../bot-tasks.js';
-import { MAX_INVITES, MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
+import { hasTaskThread, MAX_BOTS, ownerOf } from '../bot-tasks.js';
+import { MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
+import { matchSpecialists } from '../bot-specialists.js';
 import { groupRoster } from '../bot-groups.js';
 import { createPreferences } from './preferences.js';
 import { botComputer, botFolderUnavailable, checkBotFolder, computerSettings, checkProfileKey } from '../bot-computer.js';
@@ -49,11 +50,38 @@ export function botChatSession(id, clearedThrough = null) {
   } catch { return null; }
 }
 
-// Resolve from one current directory snapshot, before accepting the
-// message. Only the composer supplies ids. Model text, browser hand-backs,
-// slash commands and unattended tasks can never start a board.
+function boardMember({ id, name, handle, specialty }, bots) {
+  if (id === MAIN_BOT_IDENTITY.id) return { id, name, handle, specialty };
+  const profile = bots.find(bot => bot.id === id);
+  let directory;
+  try { directory = defaultFolder(profile) ?? profile.workspace; }
+  catch { throw new Error('A mentioned bot’s folder is unavailable. Right-click the bot and choose Computer.'); }
+  return { id, name, handle, specialty, directory, mission: profile.prompt, notebook: readNotebook(id) };
+}
+
+// Keep just the identities of potential guests. After approval, a renamed
+// bot or a replacement with the same handle must not inherit the invitation.
+function approvedMember(target) {
+  const jobs = intactJobs();
+  if (!jobs) return null;
+  const bots = listBots(jobs);
+  const match = botRosterHandles(bots, inferredSpecialty).find(bot => bot.id === target.id);
+  if (!match || match.handle !== target.handle || match.name !== target.name) return null;
+  return boardMember(match, bots);
+}
+
+function boardFor(text, lead, roster, bots, members = []) {
+  const seated = new Set([lead.id, ...members.map(member => member.id)]);
+  // Match locally only if this turn allows new guests. Never pass other
+  // bots' instructions, notebooks or scheduled tasks to the deciding bot.
+  return { lead, members, text: text.trim(), candidates: roster.filter(bot => !seated.has(bot.id)), approvedMember,
+    specialists: signal => matchSpecialists(text, bots, signal) };
+}
+
+// The composer authorizes only the selected ids. Resolve them from one
+// current directory snapshot. Bot-initiated invitations check their own rule.
 export function invitedBots(text, sender, ids) {
-  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_INVITES) throw new Error('Check the bots mentioned in your message.');
+  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_BOTS) throw new Error('Check the bots mentioned in your message.');
   const bots = listBots(intactJobs() ?? []);
   const roster = botRosterHandles(bots, inferredSpecialty);
   const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
@@ -65,21 +93,37 @@ export function invitedBots(text, sender, ids) {
       recipients.length !== ids.length || recipients.some(({ id }, index) => id !== ids[index])) {
     throw new Error('The bot list changed. Check your @mentions and try again.');
   }
-  const members = recipients.map(({ id, name, handle, specialty }) => {
-    const profile = bots.find(bot => bot.id === id);
-    if (!profile) return { id, name, handle, specialty };
-    let directory;
-    try { directory = defaultFolder(profile) ?? profile.workspace; }
-    catch { throw new Error('A mentioned bot’s folder is unavailable. Right-click the bot and choose Computer.'); }
-    return { id, name, handle, specialty, directory, mission: profile.prompt, notebook: readNotebook(id) };
-  });
-  return { lead, members, text: text.trim() };
+  const members = recipients.map(bot => boardMember(bot, bots));
+  return { ...boardFor(text, lead, roster, bots, members), inviteAll: mentions.inviteAll };
+}
+
+// A follow-up is a new invitation to a subset of the last contributors.
+// Resolve their public identities first. The engine gets their current
+// private briefs only after checking the policy for this request.
+function continuingBots(text, sender, previous) {
+  const bots = listBots(intactJobs() ?? []);
+  const roster = botRosterHandles(bots, inferredSpecialty);
+  const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
+  const members = previous.map(item => roster.find(bot =>
+    bot.id === item.id && bot.id !== lead?.id && bot.name === item.name && bot.handle === item.handle));
+  if (!lead || members.some(member => !member)) throw new Error('The bot list changed. Check who should continue this work.');
+  return { ...boardFor(text, lead, roster, bots, members), previous };
 }
 
 // What the chat manager (chats.js) needs for a bot's chat: the bot's name,
 // the conversation its chat last had, and the run reports the chat is owed.
 export const botChatDirectory = Object.freeze({
   invitedBots,
+  continuingBots,
+  // Ordinary drafts only. Browser notes and attachment descriptions are
+  // added to the lead's input later, never to the shareable message.
+  invitationOptions(text, sender) {
+    if (!text.trim() || text.trimStart().startsWith('/')) return null;
+    const bots = listBots(intactJobs() ?? []);
+    const roster = botRosterHandles(bots, inferredSpecialty);
+    const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
+    return lead && roster.length > 1 ? boardFor(text, lead, roster, bots) : null;
+  },
   ids() {
     const jobs = intactJobs();
     return jobs && new Set(listBots(jobs).map(bot => bot.id));

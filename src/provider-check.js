@@ -111,6 +111,9 @@ async function probeStep(endpoint, { callModel, signal, instructions, rethrowRef
     if (rethrowRefusal && refusesInstructionRole(error)) throw error;
     const failure = failureOf(error);
     const described = describe(failure, error, endpoint);
+    if (failure.kind === "tool_call_rejected") {
+      return { nativeTools: "unknown", kind: failure.kind, message: `${described} Gizmo will use the Text bridge.` };
+    }
     if (failure.kind === "bad_request") {
       return { nativeTools: "fail", kind: failure.kind, message: `${providerLabel(endpoint)} refused a request with tools (HTTP ${failure.status}), so Gizmo uses the text bridge.` };
     }
