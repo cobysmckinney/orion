@@ -15,7 +15,8 @@ name: Release
 # that against the branch the run was started on, not the code it checks out.
 #
 # Jobs, in order:
-#   plan           the nightly a scheduled beta follows, what the release-state branch
+#   plan           the nightly a scheduled beta follows, whether this workflow and the
+#                  release scripts are of one version, what the release-state branch
 #                  serves, the version and tag
 #   approve        stable only: the stable-approval environment waits for the owner
 #   test-*         npm test on Linux, and on Windows on the desktop runtime's Node
@@ -81,7 +82,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
+      # Write, only to see draft releases: GitHub lists them to nobody else.
+      contents: write
       actions: read
     outputs:
       dry_run: ${{ steps.mode.outputs.dry_run }}
@@ -134,6 +136,18 @@ jobs:
           ref: ${{ steps.nightly.outputs.sha || (steps.mode.outputs.channel == 'stable' && 'master' || 'next') }}
           fetch-depth: 0
           persist-credentials: false
+      # GitHub takes this file from the commit the run started on; every later
+      # job runs the scripts of the commit checked out here. The check is
+      # written out here because that commit may not have it yet (#1553).
+      - name: This workflow and the release scripts are of one version
+        if: steps.nightly.outputs.green != 'false'
+        run: |
+          SHA=$(git rev-parse HEAD)
+          CHANGED=$(git diff --name-only "$GITHUB_WORKFLOW_SHA" "$SHA" -- .github/workflows/release.yml 'scripts/release-*.js' scripts/cli.js scripts/upgrade-e2e.js scripts/verify-install.js)
+          if [ -n "$CHANGED" ]; then
+            echo "::error::This run's workflow is from $GITHUB_WORKFLOW_SHA, but it would release $SHA, whose release files differ:" $CHANGED". Nothing was built. Wait for the next nightly, or start a new run by hand."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.nightly.outputs.green != 'false'
         with:
@@ -146,6 +160,8 @@ jobs:
         env:
           CHANNEL: ${{ steps.mode.outputs.channel }}
           FIX: ${{ inputs.fix && '--fix' || '' }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           SHA=$(git rev-parse HEAD)
           if [ "$CHANNEL" = stable ]; then
@@ -155,6 +171,11 @@ jobs:
             [ -z "$FIX" ] || { echo "::error::fix is for stable only."; exit 1; }
             VERSION=$(node scripts/release-build.js --print-version --channel beta --state state)
             EVENT="$GITHUB_EVENT_NAME" STATE_DIR=state SHA="$SHA" node scripts/release-plan.js
+          fi
+          # The publish job refuses a release without it, after every build and test.
+          if grep -qx 'publish=true' "$GITHUB_OUTPUT" && ! grep -q '^publication_base=.' "$GITHUB_OUTPUT"; then
+            echo "::error::The plan names no publication_base, so this release could not be published. Nothing was built."
+            exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
@@ -174,7 +195,7 @@ jobs:
   test-linux:
     name: Tests (ubuntu-latest)
     needs: [plan, approve]
-    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.approve.result != 'failure' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' && needs.approve.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -200,7 +221,7 @@ jobs:
   compile:
     name: Compile application
     needs: [plan, approve]
-    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.approve.result != 'failure' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' && needs.approve.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -223,7 +244,7 @@ jobs:
   test-windows:
     name: Tests (windows-2025)
     needs: [plan, approve]
-    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.approve.result != 'failure' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' && needs.approve.result != 'failure' }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:

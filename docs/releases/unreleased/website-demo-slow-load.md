@@ -1,0 +1,1 @@
+On a slow connection, the interactive demo on the Gizmo website now keeps loading for up to a minute before it offers a retry. If it finishes loading after that, it appears and plays the task you chose.
