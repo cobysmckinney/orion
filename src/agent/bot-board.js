@@ -42,7 +42,14 @@ function questionTool(members) {
 function addressedTo(message, peers) {
   if (!message?.startsWith("@")) return null;
   const [first] = botMentions(message, peers).invited;
-  return first?.tokens[0].start === 0 ? first.id : null;
+  const address = first?.tokens[0];
+  if (address?.start !== 0) return null;
+  // A handle or list of handles can itself be the answer. Only discount
+  // joining words when there's another handle, and keep the question intact.
+  const rest = message.slice(address.end);
+  const words = rest.replace(/@[\p{L}\p{M}\p{N}_~-]+/gu, " ");
+  const request = words === rest ? words : words.replace(/\b(?:and|or|plus)\b/gi, "");
+  return /[\p{L}\p{N}]/u.test(request) ? first.id : null;
 }
 
 // Gizmo remains available by handle when a specialist leads the chat.
