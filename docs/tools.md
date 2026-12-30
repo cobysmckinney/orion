@@ -171,6 +171,15 @@ These read-only tools belong to [Ask Gizmo about itself](desktop.md#ask-gizmo-ab
 
 Keys are reported as configured or not configured and addresses as the host name only. Recent problems are counts of known kinds from the last seven days. The tools never return conversations, tool arguments or log lines.
 
+## Changing settings and organizing conversations
+
+These belong to [Let Gizmo change itself](desktop.md#let-gizmo-change-itself), a Lab that ships switched off. Only a chat in the desktop app has them.
+
+- `change_gizmo_setting(setting, value)` proposes one of six display settings: `theme`, `text_size`, `notifications`, `usage_display`, `closing_window` or `idle_to_done`. It always asks and returns the saved value and how to undo it.
+- `conversations_list(search?, offset?)` lists this bot’s conversations with title, last activity and state.
+- `conversations_change(changes)` renames, keeps, finishes or reopens up to 50 conversations. One approval lists them all. It cannot delete.
+- `conversation_open(id)` shows a conversation unless you have an unsent message or are looking at something else.
+
 ## Optional skill tools
 
 These helpers do calculations or interpret supplied evidence on this computer. They appear for the selected bot when you turn on the corresponding [optional skill](skills-and-subagents.md#optional-skills). The conversation, including inputs and results, can still go to the model provider.

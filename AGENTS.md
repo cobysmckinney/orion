@@ -314,6 +314,12 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   never conversation text, tool arguments or log lines. Name a Settings page
   only through src/desktop/renderer/settings-tabs.js. A new preference gets a
   row in src/self/preferences.js (test/gizmo-self.test.js checks).
+  What it may change (a second Lab, #1541, #1542) is the fixed list in
+  src/self/changeable.js and the names, Keep and Done of the asking bot's
+  conversations (src/desktop/conversation-organizer.js). Both always ask, only
+  in a desktop chat, and save through the writers the user's own buttons use.
+  Never add a secret, address, approval rule, account or anything that costs
+  more or lets bots act on their own, and never deletion.
 - Self-contained capabilities (shell session, health, remote hosts, the CSV
   batch ledger, ...) are feature modules in src/features/; the contract is in
   src/features/index.js. A feature reaches dispatch, sessions and recovery only

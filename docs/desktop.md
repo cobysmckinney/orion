@@ -265,6 +265,15 @@ When a feature leaves Labs it is on for everyone and its switch moves to another
 
 With this Lab on, ask Gizmo why your scheduled tasks are paused, which model is active, whether an update is waiting or how to change the text size. It reads its [settings, status and manual](tools.md#gizmos-own-settings-and-status), tells you where to make the change and can open that page of Settings. It stays on the conversation while you have an unsent message or an open question, or while you look at something else, and names the page instead. It works in the terminal and in scheduled runs too, without opening Settings. It changes nothing.
 
+### Let Gizmo change itself
+
+With this Lab on, a chat in the desktop app can propose two kinds of change. Gizmo asks every time, in every approval mode, and there is no option to always allow it.
+
+- **Settings:** theme, text size, bot notifications, usage under replies, what closing the window does and when idle conversations move to Done. The request shows the setting with its old and new value. Keys, provider addresses, approval rules, accounts and everything else stay yours to change in Settings.
+- **Conversations:** ask Gizmo to rename them, keep them in History, move them to Done or reopen them. One request lists every title and change, with the last activity to tell two of the same name apart. It never deletes one. It leaves a conversation in place if it is working, waiting for you, holding an unsent message or showing a result you haven’t seen. Ask to see a conversation and Gizmo opens it.
+
+If something changed while the request was open, Gizmo saves nothing and says so. Each bot sees only its own conversations. Scheduled runs, helpers and the terminal cannot make these changes.
+
 ## Keyboard shortcuts
 
 Use Cmd instead of Ctrl on a Mac, except for Ctrl+Tab. Each works anywhere in the window, also while a page in the browser has the keyboard; none approves or denies a request. Help lists them too.
