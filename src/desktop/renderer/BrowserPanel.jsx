@@ -151,6 +151,7 @@ function AddressBar({ chatId, tab, field, home, onNavigate, reset = 0, suggestio
     (tab ? api.browser.navigate(tab.id, address) : api.browser.open(address, chatId)).catch(onError);
   };
   const onKeyDown = event => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') { event.preventDefault(); setText(addressOf(tab)); leave(); }
     else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && suggestions.length) {
       event.preventDefault();
@@ -197,6 +198,7 @@ function FindBar({ tab, result, request, onClose, onError }) {
     <input ref={field} type="text" aria-label="Find in page" placeholder="Find in page" maxLength={200} value={text} spellCheck={false}
       onChange={event => { setText(event.target.value); search(event.target.value, false); }}
       onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return;
         if (event.key === 'Enter') { event.preventDefault(); if (text) search(text, true, !event.shiftKey); }
         else if (event.key === 'Escape') { event.preventDefault(); onClose(); }
       }} />
@@ -256,7 +258,7 @@ function PageDialog({ tab, onError }) {
     if (dialog.id) api.browser.answerDialog(tab.id, dialog.id, accept, dialog.type === 'prompt' && accept ? text : null).catch(onError);
   };
   return <BrowserPrompt card={card} label="The page asks" armed={armed} onAccept={() => answer(true)}
-    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); answer(dialog.type === 'alert'); } }}>
+    onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); answer(dialog.type === 'alert'); } }}>
     <p className="browser-dialog-origin caption">{hostOf(tab.url) || 'This page'} says</p>
     <p className="browser-dialog-message">{dialog.message || '(no message)'}</p>
     {dialog.type === 'prompt' && <input ref={field} type="text" aria-label="Your answer" maxLength={2000} value={text} onChange={event => setText(event.target.value)} />}
@@ -343,6 +345,7 @@ function DownloadList({ downloads, onError }) {
 function useBrowserForm(save, onClose, onError) {
   const { saving, submit, run } = useSubmission(async action => { await save(action); onClose(); }, onError);
   const onKeyDown = event => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') { event.preventDefault(); if (!saving) onClose(); }
   };
   return { saving, run, form: { onSubmit: submit, onKeyDown, 'aria-busy': saving } };
@@ -550,7 +553,7 @@ function Library({ section, onSection, view, bookmarks, onEdit, onClose, onError
   const counts = { chat: view.tabs.length, bookmarks: bookmarks.length, history: 0, downloads: view.downloads.length };
   const placeholder = { chat: "Find a tab or page", bookmarks: 'Find a bookmark', history: 'Search the history', downloads: '' }[section];
   return <div id="browser-library" className="browser-library vstack" role="region" aria-label="Library"
-    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); onClose(); } }}>
+    onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); onClose(); } }}>
     <h2 className="sr-only">Browser library</h2>
     <div className="browser-lib-head hstack">
       {section !== 'downloads' ? <SearchField autoFocus value={query} onChange={setQuery} label={placeholder} placeholder={placeholder} maxLength={200} />
@@ -800,13 +803,14 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
   // the one the panel mounts with is left over from an earlier showing.
   useChange(shortcut?.count, () => { if (shortcut) runShortcut(shortcut.action); });
   const onPanelKey = event => {
-    if (event.key === 'Escape' && profileOpen && !event.defaultPrevented && !event.isComposing) {
+    if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+    if (event.key === 'Escape' && profileOpen) {
       event.preventDefault();
       closeProfile();
       return;
     }
     const command = IS_MAC ? event.metaKey : event.ctrlKey && !event.metaKey;
-    if (!command || event.altKey || event.defaultPrevented || event.isComposing) return;
+    if (!command || event.altKey) return;
     const action = browserShortcut(event.key.toLowerCase(), event.shiftKey);
     if (!action) return;
     if (action.startsWith('zoom-')) {

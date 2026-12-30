@@ -11,7 +11,7 @@ export function EditorDialog({ label, className, initialFocus, onCancel, dismiss
     // keydown too: the native cancel event can arrive after a fast refusal
     // has already re-enabled the form.
     const guard = event => {
-      if (event.key === 'Escape' && dialog.querySelector('form[aria-busy=true]')) event.preventDefault();
+      if (event.key === 'Escape' && !event.isComposing && dialog.querySelector('form[aria-busy=true]')) event.preventDefault();
     };
     dialog.showModal();
     if (initialFocus) dialog.querySelector(initialFocus)?.focus({ preventScroll: true });

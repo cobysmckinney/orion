@@ -9,6 +9,7 @@ function useModalKeys(dialog, onCancel) {
   const cancel = useLatest(onCancel);
   useEffect(() => {
     const onKeyDown = event => {
+      if (event.isComposing) return;
       if (event.key === 'Escape') { event.preventDefault(); cancel.current(); return; }
       trapTab(event, dialog.current);
     };

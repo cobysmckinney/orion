@@ -189,9 +189,10 @@ export function DictationButton({ disabled, field, onStart, onText, onEnd, onErr
   useEffect(() => {
     if (phase === 'idle') return undefined;
     const keys = event => {
+      if (event.isComposing) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); discard(); }
       // Enter in the message box stops dictating; it does not send.
-      else if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.target === field?.current) {
+      else if (event.key === 'Enter' && !event.shiftKey && event.target === field?.current) {
         event.preventDefault(); event.stopPropagation();
         if (phase === 'recording') finish();
       }
@@ -202,7 +203,7 @@ export function DictationButton({ disabled, field, onStart, onText, onEnd, onErr
   useEffect(() => { if (view?.installed) setOffer(false); }, [view?.installed]);
   useEffect(() => {
     if (!offer) return undefined;
-    const close = event => { if (event.key === 'Escape') { setOffer(false); button.current?.focus(); } };
+    const close = event => { if (event.key === 'Escape' && !event.isComposing) { setOffer(false); button.current?.focus(); } };
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
   }, [offer]);

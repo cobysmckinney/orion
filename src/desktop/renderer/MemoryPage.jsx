@@ -53,6 +53,7 @@ export function MemoryEditor({ memory, memories = [], inline = false, draft, onD
   });
 
   const onKeyDown = event => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       if (!saving) onCancel();

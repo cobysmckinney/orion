@@ -175,6 +175,7 @@ export function useMenu() {
     if (!open) return undefined;
     const outside = event => { if (!root.current?.contains(event.target)) setOpen(false); };
     const key = event => {
+      if (event.isComposing) return;
       const focused = document.activeElement;
       const back = event.key === 'Tab' && event.shiftKey && focused?.matches('[role^=menuitem]');
       if (event.key !== 'Escape' && !back) return;
@@ -264,7 +265,7 @@ export function Select({ children, ...props }) {
   }, [children]);
   return <select {...props} onKeyDown={event => {
     // Let the open list handle Escape before the surrounding editor does.
-    if (event.key === 'Escape' && event.target.tagName === 'OPTION') event.stopPropagation();
+    if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.target.tagName === 'OPTION') event.stopPropagation();
   }}>
     <button type="button" tabIndex={-1} inert><selectedcontent ref={label} /><Icon name="chevron" size={16} /></button>
     {children}
@@ -377,6 +378,7 @@ export function RenameField({ title, onDone, className, label }) {
   return <input ref={field} className={className} value={value} maxLength={80} aria-label={label}
     onChange={event => setValue(event.target.value)} onBlur={() => finish(true, false)}
     onKeyDown={event => {
+      if (event.nativeEvent.isComposing) return;
       if (event.key === 'Enter') { event.preventDefault(); finish(true, true); }
       if (event.key === 'Escape') { event.preventDefault(); finish(false, true); }
     }} />;

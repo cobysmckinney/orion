@@ -132,6 +132,57 @@ async function press(key, code = 9, modifiers = 0) {
   await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
 }
 
+// An input method owns its candidate keys. No app handler should take the
+// event, move focus or finish the edit before committed text arrives.
+async function composingKey(key) {
+  const result = await js(`(() => {
+    const field = document.activeElement;
+    const event = new KeyboardEvent('keydown', { key: '${key}', bubbles: true, cancelable: true, isComposing: true });
+    return [field.dispatchEvent(event), document.activeElement === field];
+  })()`);
+  assert.deepEqual(result, [true, true], `composing ${key} stays with the field`);
+}
+
+async function checkComposition() {
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  await js(`(() => {
+    const { rename, answer } = orion.chats;
+    const probe = a11yDemo.composition = { names: [], replies: [], restore: () => Object.assign(orion.chats, { rename, answer }) };
+    orion.chats.rename = async (chat, title) => { probe.names.push(title); };
+    orion.chats.answer = async (chat, id, reply) => { probe.replies.push([chat, id, reply]); };
+  })()`);
+  try {
+    for (const key of ['Enter', 'Escape']) {
+      await click('#chat-menu-toggle');
+      await click('#rename-chat');
+      await until("document.activeElement.matches('.header-rename')", 'the title has focus');
+      await window.webContents.debugger.sendCommand('Input.imeSetComposition', { text: 'し', selectionStart: 1, selectionEnd: 1 });
+      await composingKey(key);
+      await window.webContents.debugger.sendCommand('Input.insertText', { text: '資料' });
+      await until("document.activeElement.matches('.header-rename') && document.activeElement.value === '資料'", 'the committed title stays editable');
+      await js("document.getElementById('attach').focus()");
+      await until("!document.querySelector('.header-rename')", 'blur ends the rename');
+      assert.equal(await js('document.activeElement.id'), 'attach', 'blur leaves focus on the chosen control');
+      assert.deepEqual(await js('a11yDemo.composition.names.splice(0)'), ['資料'], 'only the committed title is saved, once');
+    }
+    for (const id of [1, 2]) {
+      await js(`a11yDemo.deliver({ type: 'prompt', chatId: '${chatId}', id: ${id}, kind: 'question', label: 'Which file?' })`);
+      await until("!!document.getElementById('prompt-input')", 'the question is ready');
+      await js("document.getElementById('prompt-input').focus()");
+      await window.webContents.debugger.sendCommand('Input.imeSetComposition', { text: 'し', selectionStart: 1, selectionEnd: 1 });
+      await composingKey('Enter');
+      await composingKey('Escape');
+      assert.deepEqual(await js('a11yDemo.composition.replies'), []);
+      await window.webContents.debugger.sendCommand('Input.insertText', { text: '資料' });
+      if (id === 1) await js("document.getElementById('prompt-form').requestSubmit()");
+      else await press('Escape', 27);
+      assert.deepEqual(await js('a11yDemo.composition.replies.splice(0)'), [[chatId, id, id === 1 ? '資料' : null]]);
+      await js(`a11yDemo.deliver({ type: 'dismiss-prompt', chatId: '${chatId}', id: ${id} })`);
+      await until("!document.getElementById('prompt')", 'the question is answered');
+    }
+  } finally { await js('a11yDemo.composition.restore(); delete a11yDemo.composition'); }
+}
+
 // Tab through the screen: each stop is on screen and visibly marked (an
 // outline or a ring), and the order never stalls. What is found is noted;
 // a stop that cannot be seen at all fails.
@@ -1849,6 +1900,11 @@ async function checkCreation(kind, botId) {
   await js(`window.a11yDemo.holdRequests(${JSON.stringify(kind)}); ${name}.focus(); ${name}.select()`);
   await window.webContents.insertText('Morning review');
   try {
+    if (kind === 'memory') {
+      await composingKey('Enter');
+      await composingKey('Escape');
+      assert.equal(await js(`${name}.value`), 'Morning review', 'candidate keys keep the memory draft');
+    }
     for (const attempt of [1, 2]) {
       if (kind !== 'bot' && attempt === 1) {
         await js(`${form}.querySelector('textarea').focus()`);
@@ -2479,6 +2535,7 @@ async function run() {
   await send("Remember that I prefer morning meetings and never before 9:00.");
   await until(`${idle} && !!document.querySelector('#messages .turn .answer')`, 'a finished reply');
   await check('chat', { required: ['#clear-chat', '#chat-menu-toggle'] });
+  await checkComposition();
   const summary = "document.querySelector('.turn .message-author button.work-summary')";
   await js(`${summary}.focus(); true`);
   await press(' ', 32);

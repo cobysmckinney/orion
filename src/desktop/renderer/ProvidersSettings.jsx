@@ -54,7 +54,7 @@ function EnvisionModels({ preset, values, provider, checking, onChange, onCheck 
     </Select>
     <div className="model-row">
       <input value={name} onChange={event => setName(event.target.value)} placeholder="Another model's exact name" aria-label="Model to add" autoComplete="off" spellCheck={false}
-        onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); add(); } }} />
+        onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); add(); } }} />
       <Button disabled={checking || !name.trim()} onClick={add}>Add model</Button>
     </div>
     <FormError>{problem}</FormError>

@@ -10,7 +10,7 @@ import { usePromptFocus } from './focus-policy.js';
 
 function dismissOnEscape(dismiss) {
   return event => {
-    if (event.key !== 'Escape') return;
+    if (event.nativeEvent.isComposing || event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
     dismiss();

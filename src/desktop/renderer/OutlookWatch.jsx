@@ -86,7 +86,7 @@ export function ReplyWatch({ owner, onSave, onCancel, context, scheduler }) {
         <div className="watch-search">
           <SearchField label={`Find a subject in ${label}`} placeholder="Find a subject"
             value={search} maxLength={120} onChange={setSearch}
-            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); find(); } }} />
+            onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); find(); } }} />
           <Button onClick={find}>Search</Button>
         </div>
         {threads.error ? <WatchProblem message={threads.error} /> : !threads.data ? <p role="status">Checking {label}…</p> :

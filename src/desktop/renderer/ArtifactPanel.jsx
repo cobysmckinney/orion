@@ -141,7 +141,7 @@ function FileActions({ chatId, conversationId, artifact, onDraft }) {
   });
   const closeSection = () => { setExplaining(false); setError(''); explain.current?.focus(); };
   const escape = event => {
-    if (event.key !== 'Escape' || (!more && !error)) return;
+    if (event.nativeEvent.isComposing || event.key !== 'Escape' || (!more && !error)) return;
     event.preventDefault();
     event.stopPropagation();
     if (saving) return;
