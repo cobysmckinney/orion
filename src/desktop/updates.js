@@ -29,10 +29,11 @@ import { PACKAGE_ROOT } from "../constants.js";
 import { currentRelease } from "../update/release.js";
 import { activateVersion, checkChannel, installBlocker, lastUpdateResult, pruneVersions, selectChannel, stageVersion, updateBaseUrl } from "../update/updater.js";
 import { activePath, activeVersionRoot, CHANNELS, COMPLETE_MARKER, installRoot, isCompleteVersion, lockStaging, readActive, releaseCommitOf, validCommit, versionPath, versionsDir } from "../update/versions.js";
-import { queryUpdateTask, readTaskStatus, startUpdateTask } from "../update/system-task.js";
+import { queryUpdateTaskAsync, readTaskStatus, startUpdateTaskAsync } from "../update/system-task.js";
 import { envelopeChannel, inboxForDesktop, putInboxBlob, putInboxEnvelope, removeOwnInboxFiles } from "../update/update-inbox.js";
 import { clearFallback, fallbackInEffect, markFallbackNoticed } from "../update/boot-guard.js";
 import { pause } from "../core/wait.js";
+import { waitOrAbort } from "../abortable-sleep.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { downloadBuffer, retrieve } from "../update/transport.js";
 import { curlDownload, curlDownloadBuffer, findCurl } from "../update/curl.js";
@@ -67,8 +68,8 @@ function sameTaskRun(a, b) {
 // The update task and its inbox as the desktop uses them (tests replace them).
 function machineUpdateTask(root, platform) {
   return {
-    query: () => queryUpdateTask({ platform }),
-    start: () => startUpdateTask({ platform }),
+    query: ({ signal }) => queryUpdateTaskAsync({ platform, signal }),
+    start: ({ signal }) => startUpdateTaskAsync({ platform, signal }),
     status: () => readTaskStatus(root),
     inbox: () => inboxForDesktop(),
     putBlob: putInboxBlob,
@@ -168,10 +169,10 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
 
   // The update task's state (state.automatic), where installing needs an
   // administrator; null elsewhere.
-  function automaticState() {
-    if (!adminNeeded()) return null;
+  async function automaticState(signal) {
+    if (disposed || !adminNeeded()) return null;
     try {
-      const task = updateTask.query();
+      const task = await waitOrAbort(Promise.resolve(updateTask.query({ signal })), signal);
       return !task.exists ? "missing" : task.enabled === false ? "off" : "on";
     } catch { return "missing"; }
   }
@@ -305,15 +306,17 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   async function followTask(signal) {
     const begun = now();
     let requestedAt, earlier, restarted = false;
-    const start = () => {
+    const start = async () => {
+      signal.throwIfAborted();
       // Snapshot before asking Windows. A fast run can already be complete
       // when we first poll, or the file can still describe the previous run.
       earlier = updateTask.status();
       requestedAt = now();
-      const started = updateTask.start();
+      const started = await waitOrAbort(Promise.resolve(updateTask.start({ signal })), signal);
+      signal.throwIfAborted();
       if (!started.started) throw Object.assign(new Error(`Windows did not start the Gizmo Update task: ${started.error}`), { notStarted: true });
     };
-    start();
+    await start();
     for (;;) {
       await pause(taskPollMs, signal);
       signal.throwIfAborted();
@@ -334,7 +337,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
       const endedSince = previous ? earlier.state === "running" : Date.parse(status?.finishedAt ?? "") >= requestedAt;
       if (finished && endedSince && !restarted) {
         restarted = true;
-        start();
+        await start();
         continue;
       }
       if (now() - requestedAt > taskStartMs) throw Object.assign(new Error("The Gizmo Update task did not start."), { notStarted: true });
@@ -367,7 +370,9 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
       if (!disposed) set({ phase: "idle", available: false, needsAdmin: null, progress: null });
     } catch (error) {
       recordDiagnostic("update_install", { ok: false, duration_ms: Date.now() - started, mode: channel, source: "task", error });
-      if (!disposed) set({ phase: "error", error: error.message, progress: null, needsAdmin: adminNeeded(), ...(error.notStarted ? { automatic: automaticState() } : {}) });
+      if (error.notStarted) taskRunning = false;
+      const refresh = error.notStarted ? { automatic: await automaticState(signal) } : {};
+      if (!disposed) set({ phase: "error", error: error.message, progress: null, needsAdmin: adminNeeded(), ...refresh });
     } finally {
       controller = null;
       // Once the task has run, what this user placed is of no more use. A
@@ -398,7 +403,8 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
       const result = await check(root, channel, { baseUrl: updateBaseUrl(env), download: keepEnvelopes, nodeVersion, signal: checking.signal });
       // A new window checks for itself, even if the old check resolved.
       if (disposed) return view();
-      const automatic = automaticState();
+      const automatic = await automaticState(checking.signal);
+      if (disposed) return view();
       const needsAdmin = result.available ? adminNeeded() : null;
       const viaTask = Boolean(needsAdmin && automatic === "on");
       set({ phase: "idle", latest: result.latest, available: result.available, held: result.held ?? null, needsAdmin: viaTask ? null : needsAdmin, automatic, checkedAt: new Date().toISOString() });
@@ -418,6 +424,20 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
       if (controller === checking) controller = null;
     }
     return view();
+  }
+
+  // An approved install or explicit enablement may have changed the task.
+  // Closing the window cancels only the follow-up query.
+  async function finishElevation(changes = {}) {
+    if (disposed) return;
+    const checking = new AbortController();
+    controller = checking;
+    try {
+      const automatic = await automaticState(checking.signal);
+      if (!disposed) set({ phase: "idle", progress: null, automatic, ...changes });
+    } finally {
+      if (controller === checking) controller = null;
+    }
   }
 
   // The install folder's `src/main.js update` as an administrator, on the
@@ -454,8 +474,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
         throw new Error(said ? `It did not install: ${said}` : `It did not install (exit code ${result.exitCode ?? "unknown"}).`);
       }
       recordDiagnostic("update_install", { ok: true, duration_ms: Date.now() - started, mode: channel });
-      // The approved update turns the update task on too (src/update/update-cli.js).
-      if (!disposed) set({ phase: "idle", available: false, needsAdmin: null, progress: null, automatic: automaticState() });
+      await finishElevation({ available: false, needsAdmin: null });
     } catch (error) {
       recordDiagnostic("update_install", { ok: false, duration_ms: Date.now() - started, mode: channel, error });
       if (!disposed) set({ phase: "error", error: error.message, progress: null });
@@ -494,7 +513,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
       }
       on = true;
       recordDiagnostic("update_task_on", { ok: true, duration_ms: Date.now() - started });
-      if (!disposed) set({ phase: "idle", progress: null, automatic: automaticState() });
+      await finishElevation();
     } catch (error) {
       recordDiagnostic("update_task_on", { ok: false, duration_ms: Date.now() - started, error });
       if (!disposed) set({ phase: "error", error: error.message, progress: null });

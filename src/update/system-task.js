@@ -21,7 +21,7 @@
 // The task writes how its run is going to versions/update-task.json in the
 // install folder (readTaskStatus), which every user can read: the desktop
 // shows that progress, then the restart.
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, win32 } from "node:path";
@@ -192,6 +192,9 @@ export function updateTaskXml(paths) {
 }
 
 const schtasks = () => windowsSystemTool("schtasks.exe");
+const QUERY_ARGS = ["/query", "/tn", UPDATE_TASK_NAME, "/xml", "ONE"];
+const START_ARGS = ["/run", "/tn", UPDATE_TASK_NAME];
+const TASK_OPTIONS = { windowsHide: true, timeout: 30_000 };
 const textOf = (value) => (Buffer.isBuffer(value) ? value.toString("utf8") : String(value ?? ""));
 const said = (result) => (textOf(result.stderr).trim() || textOf(result.stdout).trim() || result.error?.message || `exit ${result.status}`).split(/\r?\n/)[0].slice(0, 300);
 
@@ -203,6 +206,21 @@ function elementText(xml, name) {
 
 const missingTask = () => ({ exists: false, enabled: null, definition: null });
 const succeeded = (result) => !result.error && !result.signal && result.status === 0;
+
+// execFile reports a nonzero exit as an error. Return the same fields as
+// spawnSync so the desktop and CLI can share the result checks. A failure
+// to start, a timeout or an interruption stays an error.
+function runTaskCommand(args, { runAsync = execFile, signal }) {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    runAsync(schtasks(), args, { ...TASK_OPTIONS, signal }, (error, stdout, stderr) => {
+      if (signal?.aborted) { reject(signal.reason); return; }
+      if (!error) resolve({ status: 0, stdout, stderr });
+      else if (Number.isInteger(error.code) && error.code !== 0 && !error.killed && !error.signal) resolve({ status: error.code, stdout, stderr });
+      else resolve({ error, stdout, stderr });
+    });
+  });
+}
 
 // schtasks uses exit 1 for both access denied and a missing task. Only a
 // complete, recognized missing-task reply confirms absence. Unrecognized
@@ -222,7 +240,12 @@ function taskFromQuery(result) {
 // exists is null, with an error, when Windows could not tell us.
 export function queryUpdateTask({ run = spawnSync, platform = process.platform } = {}) {
   if (platform !== "win32") return missingTask();
-  return taskFromQuery(run(schtasks(), ["/query", "/tn", UPDATE_TASK_NAME, "/xml", "ONE"], { windowsHide: true, timeout: 30_000 }));
+  return taskFromQuery(run(schtasks(), QUERY_ARGS, TASK_OPTIONS));
+}
+
+export async function queryUpdateTaskAsync({ platform = process.platform, runAsync, signal } = {}) {
+  if (platform !== "win32") return missingTask();
+  return taskFromQuery(await runTaskCommand(QUERY_ARGS, { runAsync, signal }));
 }
 
 // Whether a registered task already runs what paths would.
@@ -264,15 +287,22 @@ export function registerUpdateTask(paths, { definitionFolder, run = spawnSync, p
 // that it is absent, including when the task was already gone.
 export function removeUpdateTask({ run = spawnSync, platform = process.platform } = {}) {
   if (platform !== "win32") return false;
-  const result = run(schtasks(), ["/delete", "/tn", UPDATE_TASK_NAME, "/f"], { windowsHide: true, timeout: 30_000 });
+  const result = run(schtasks(), ["/delete", "/tn", UPDATE_TASK_NAME, "/f"], TASK_OPTIONS);
   return succeeded(result) || queryUpdateTask({ run, platform }).exists === false;
+}
+
+function startResult(result) {
+  if (!result) return { started: false, error: "The update task is only for Windows." };
+  return succeeded(result) ? { started: true, error: null } : { started: false, error: said(result) };
 }
 
 // Starts the task now (any signed-in user may). { started, error }.
 export function startUpdateTask({ run = spawnSync, platform = process.platform } = {}) {
-  if (platform !== "win32") return { started: false, error: "The update task is only for Windows." };
-  const result = run(schtasks(), ["/run", "/tn", UPDATE_TASK_NAME], { windowsHide: true, timeout: 30_000 });
-  return result.error || result.status !== 0 ? { started: false, error: said(result) } : { started: true, error: null };
+  return startResult(platform === "win32" ? run(schtasks(), START_ARGS, TASK_OPTIONS) : null);
+}
+
+export async function startUpdateTaskAsync({ platform = process.platform, runAsync, signal } = {}) {
+  return startResult(platform === "win32" ? await runTaskCommand(START_ARGS, { runAsync, signal }) : null);
 }
 
 // --- The task's progress ------------------------------------------------------
