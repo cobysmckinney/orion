@@ -222,12 +222,12 @@ test("the panel's view of the saved pages", () => {
 
 // --- The browser manager, on a stand-in for Electron -------------------------
 
-const { createBrowserManager, settle, skip } = await standInBrowser();
+const { createBrowserManager, created, settle, skip } = await standInBrowser();
 
-function bookmarkBrowser(name) {
+function bookmarkBrowser(name, options = {}) {
   const events = [];
   const store = createBookmarkStore({ path: join(fixture, `${name}.json`) });
-  const browser = createBrowserManager({ profilePath: join(fixture, name), send: (event) => events.push(event), bookmarks: store });
+  const browser = createBrowserManager({ profilePath: join(fixture, name), send: (event) => events.push(event), bookmarks: store, ...options });
   const lists = () => events.filter((event) => event.type === "browser-bookmarks").map((event) => event.bookmarks.map((bookmark) => bookmark.id));
   const tabOf = (id) => browser.view().tabs.find((tab) => tab.id === id);
   return { browser, store, lists, tabOf };
@@ -325,5 +325,82 @@ test("a bookmark opens in the blank tab the user is on, else in a new one", { sk
     assert.equal(browser.user.openBookmark(bookmark.id), blank);
     await settle(3);
     assert.deepEqual([tabOf(blank).url, browser.view().tabs.length], ["https://docs.example/guide", 3]);
+
+    // An explicit navigation can replace an earlier one. A bookmark cannot.
+    const navigating = browser.user.open("");
+    await settle(3);
+    browser.user.navigate(navigating, "https://shop.example/old");
+    browser.user.navigate(navigating, "https://shop.example/orders");
+    const guide = browser.user.openBookmark(bookmark.id);
+    assert.notEqual(guide, navigating);
+    await settle(3);
+    assert.deepEqual([tabOf(navigating).url, tabOf(guide).url], ["https://shop.example/orders", bookmark.url]);
+  } finally { browser.dispose(); }
+});
+
+test("a bookmark leaves a new tab's pending address and a queued browser navigation alone (#1267)", { skip }, async () => {
+  const { browser, store, tabOf } = bookmarkBrowser("pending-bookmark");
+  try {
+    const { bookmark } = store.save({ url: "https://docs.example/guide" });
+    const first = browser.user.open("https://shop.example/orders");
+    const guide = browser.user.openBookmark(bookmark.id);
+    assert.notEqual(guide, first);
+    await settle(3);
+    assert.deepEqual([tabOf(first).url, tabOf(guide).url], ["https://shop.example/orders", bookmark.url]);
+
+    const blank = browser.user.open("");
+    const navigation = browser.run("navigate", { tab: blank, url: "https://shop.example/cart" });
+    const another = browser.user.openBookmark(bookmark.id);
+    assert.equal((await navigation).ok, true);
+    assert.notEqual(another, blank);
+    await settle(3);
+    assert.deepEqual([tabOf(blank).url, tabOf(another).url], ["https://shop.example/cart", bookmark.url]);
+  } finally { browser.dispose(); }
+});
+
+test("a bookmark leaves a tab restoring its address alone (#1267)", { skip }, async () => {
+  const { browser, store, tabOf } = bookmarkBrowser("restoring-bookmark", { maxLoadedTabs: 2 });
+  try {
+    const { bookmark } = store.save({ url: "https://docs.example/guide" });
+    browser.showChat("first");
+    const orders = browser.user.open("https://shop.example/orders");
+    await settle(3);
+    browser.showChat("other");
+    browser.user.open("");
+    browser.user.open("");
+    assert.equal((await browser.run("tabs", {}, { chat: "first" })).tabs[0].unloaded, true);
+    browser.showChat("first");
+    browser.user.activate(orders);
+    assert.equal(tabOf(orders).url, "about:blank");
+    const guide = browser.user.openBookmark(bookmark.id);
+    assert.notEqual(guide, orders);
+    await settle(3);
+    assert.deepEqual([tabOf(orders).url, tabOf(guide).url], ["https://shop.example/orders", bookmark.url]);
+  } finally { browser.dispose(); }
+});
+
+test("a bookmark skips a blank tab while its main frame is loading (#1267)", { skip }, async () => {
+  const { browser, store, tabOf } = bookmarkBrowser("loading-bookmark");
+  try {
+    const { bookmark } = store.save({ url: "https://docs.example/guide" });
+    const blank = browser.user.open("");
+    await settle(3);
+    const page = created.at(-1);
+    page.isLoadingMainFrame = () => true;
+    const guide = browser.user.openBookmark(bookmark.id);
+    assert.notEqual(guide, blank);
+    await settle(3);
+    assert.deepEqual([tabOf(blank).url, tabOf(guide).url], ["about:blank", bookmark.url]);
+  } finally { browser.dispose(); }
+});
+
+test("at the page limit a bookmark leaves pending navigation intact (#1267)", { skip }, async () => {
+  const { browser, store, tabOf } = bookmarkBrowser("bookmark-limit", { maxLoadedTabs: 1 });
+  try {
+    const { bookmark } = store.save({ url: "https://docs.example/guide" });
+    const orders = browser.user.open("https://shop.example/orders");
+    assert.throws(() => browser.user.openBookmark(bookmark.id), /Close a tab first/);
+    await settle(3);
+    assert.equal(tabOf(orders).url, "https://shop.example/orders");
   } finally { browser.dispose(); }
 });
