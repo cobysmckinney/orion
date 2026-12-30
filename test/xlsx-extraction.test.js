@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { TOOL_REGISTRY } from '../src/tools.js';
+import { parseWorkbook } from '../src/artifacts/xlsx-preview.js';
 import { xlsxZip } from './fixtures/xlsx-package.js';
 import { readFileSync } from 'node:fs';
 import { zipParts } from '../src/ooxml-package.js';
@@ -50,6 +51,65 @@ test('XLSX empty sheets and shared strings have explicit provenance', () => {
   assert(result.warnings.some(x => /empty sheet/i.test(x)));
   const empty = TOOL_REGISTRY.extract_document({ path: source('empty.xlsx', xlsxZip([''])) });
   assert.deepEqual(empty.items, []); assert.equal(empty.complete, true);
+});
+
+test('XLSX keeps hidden entries for all-row totals and distinguishes the rows shown in preview', async () => {
+  const bytes = xlsxZip([
+    '<row r="1" hidden="0"><c r="A1"><v>20</v></c></row>' +
+    '<row r="2" hidden="1"><c r="A2"><v>30</v></c><c r="B2" t="inlineStr"><is><t>Canceled</t></is></c></row>' +
+    '<row r="3"><c r="A3"><v>50</v></c></row>',
+    '<row r="1" hidden="true"><c r="A1"><v>4</v></c></row><row r="2" hidden="false"><c r="A2"><v>6</v></c></row>',
+  ]);
+  const path = source('hidden-rows.xlsx', bytes);
+  const context = { signal: new AbortController().signal };
+  const result = await TOOL_REGISTRY.extract_document({ path, max_items: 1 }, context);
+  assert.equal(result.complete, true);
+  assert.ok(result.warnings.some(warning => /hidden rows/i.test(warning)));
+  const later = await TOOL_REGISTRY.read_document_excerpt({ handle: result.handle, start: result.next_start }, context);
+  assert.equal(later.warnings, undefined);
+  const rows = [...result.items, ...later.items];
+  assert.deepEqual(rows.filter(row => !row.hidden).map(row => [row.sheet, row.row]),
+    parseWorkbook(bytes).sheets.flatMap(sheet => sheet.rows.map(row => [sheet.name, row.index])));
+  assert.deepEqual(rows.filter(row => row.hidden), [
+    { sheet: 'First', row: 2, hidden: true, cells: { A: '30', B: 'Canceled' } },
+    { sheet: 'Second', row: 1, hidden: true, cells: { A: '4' } },
+  ]);
+  const total = items => items.reduce((sum, item) => sum + Number(item.cells.A), 0);
+  assert.equal(total(rows.filter(row => !row.hidden)), 76);
+  assert.equal(total(rows), 110);
+  const found = TOOL_REGISTRY.extract_document({ path, query: 'Canceled' });
+  assert.deepEqual(found.matches[0].location, { sheet: 'First', row: 2, hidden: true, column: 'B' });
+});
+
+test('XLSX labels only the hidden columns and sheets containing each value and search hit', () => {
+  for (const state of ['hidden', 'veryHidden']) {
+    const bytes = xlsxZip(['', '<row r="1"><c r="B1"><v>7</v></c></row>'], {
+      'xl/workbook.xml': `<workbook xmlns="${XML}" xmlns:r="${REL}"><sheets>` +
+        '<sheet name="First" sheetId="1" state="visible" r:id="rId1"/>' +
+        `<sheet name="Second" sheetId="2" state="${state}" r:id="rId2"/></sheets></workbook>`,
+      'xl/worksheets/sheet1.xml': `<worksheet xmlns="${XML}"><cols>` +
+        '<col min="2" max="3" hidden="true"/><col min="4" max="4" hidden="0"/><col min="5" max="16384" hidden="1"/>' +
+        '</cols><sheetData><row r="1"><c r="A1"><v>7</v></c><c r="B1"><f>A1</f><v>7</v></c>' +
+        '<c r="C1"><v>8</v></c><c r="D1"><v>9</v></c><c r="XFD1"><v>10</v></c></row>' +
+        '<row r="2"><c r="D2"><v>7</v></c></row></sheetData></worksheet>',
+    });
+    const path = source(`columns-${state}.xlsx`, bytes);
+    const result = TOOL_REGISTRY.extract_document({ path });
+    assert.equal(result.complete, true);
+    assert.ok(result.warnings.some(text => /hidden columns/i.test(text)));
+    assert.ok(result.warnings.some(text => /hidden sheets/i.test(text)));
+    assert.deepEqual(result.items, [
+      { sheet: 'First', row: 1, hidden_columns: ['B', 'C', 'XFD'], cells: { A: '7', B: { formula: 'A1', cached_value: '7' }, C: '8', D: '9', XFD: '10' } },
+      { sheet: 'First', row: 2, cells: { D: '7' } },
+      { sheet: 'Second', row: 1, sheet_hidden: true, cells: { B: '7' } },
+    ]);
+    const hits = query => TOOL_REGISTRY.extract_document({ path, query }).matches.map(match => match.location);
+    assert.deepEqual(hits('7'), [
+      { sheet: 'First', row: 1, column: 'A' }, { sheet: 'First', row: 1, column: 'B', column_hidden: true },
+      { sheet: 'First', row: 2, column: 'D' }, { sheet: 'Second', row: 1, column: 'B', sheet_hidden: true },
+    ]);
+    assert.deepEqual(hits('A1'), [{ sheet: 'First', row: 1, column: 'B', column_hidden: true, in: 'formula' }]);
+  }
 });
 
 test('ISO dates and empty formula caches survive extraction without changing zeros or text', () => {

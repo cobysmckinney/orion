@@ -96,6 +96,8 @@ To find a phrase in one call, give `query` (up to 200 characters). Matching igno
 
 Without a query, each page holds up to about 40,000 characters of items before the model’s result limit is applied. `max_items` can cap the number of items. Follow `next_start` when more follows. An item too large to send in one piece comes as slices of its JSON text (`item_json`). Pass `next_offset` as `offset` along with `next_start` as `start` to continue inside it. A spreadsheet comes one row per item, `{sheet, row, cells}` with cells by column letter and formulas as `{formula, cached_value}`. The method and warnings are on the first page only.
 
+Excel extraction includes hidden values. For a visible total, skip rows marked `hidden` or `sheet_hidden` and any cells whose column letters appear in the row’s `hidden_columns`. Search results keep the row and sheet flags and mark hits in hidden columns with `column_hidden`.
+
 PDF pages without extractable text may be blank or scanned. Gizmo reports their page numbers and does not run OCR. Graphics and unsupported Office structures can leave a document partially read or prevent extraction. The PDF worker limits its V8 heap and time. Total process memory is outside that limit. PDF reads check for cancellation between chunks. Other file reads and ZIP inflation cannot be interrupted.
 
 ### batch_begin, batch_interpret, batch_read, batch_report

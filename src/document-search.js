@@ -88,8 +88,10 @@ function fields(item, header) {
 }
 
 // Where an item is, without its content.
-function location(item) {
-  const { text: _text, cells: _cells, ...rest } = item;
+function location(item, column) {
+  // A hit needs only its own column's visibility, even on a very wide row.
+  const { text: _text, cells: _cells, hidden_columns, ...rest } = item;
+  if (hidden_columns?.includes(column)) rest.column_hidden = true;
   return rest;
 }
 
@@ -148,7 +150,7 @@ export function searchItems(parsed, query, { limit = DEFAULT_MATCHES, pageChars,
       if (!found) continue;
       total++;
       if (full || matches.length >= limit) continue;
-      const match = { start, location: { ...location(item), ...field.where }, occurrences: found.count, snippet: snippet(field.text, found) };
+      const match = { start, location: { ...location(item, field.where.column), ...field.where }, occurrences: found.count, snippet: snippet(field.text, found) };
       used += JSON.stringify(match).length + 1;
       if (used > pageChars) { full = true; continue; }
       matches.push(match);
