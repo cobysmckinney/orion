@@ -27,7 +27,8 @@ export function installQuotaPause(ctx) {
   const resumes = new Map();
   const headless = () => ctx.isHeadless();
 
-  // Returns the time the task will continue, or null when it will not pause.
+  // Reserve the pause now so user actions can cancel it during the final
+  // save. Only arm its timer once the request has released the chat.
   function pauseForQuota(error, request, now = Date.now()) {
     const at = error?.resumeAt;
     if (!error?.usageLimit || !(at instanceof Date) || !Number.isFinite(at.getTime()) || !request?.taskTurn || headless()) return null;
@@ -36,11 +37,19 @@ export function installQuotaPause(ctx) {
     const delay = Math.max(1_000, at.getTime() - now + RESUME_GRACE_MS);
     if (delay > MAX_PAUSE_MS || (resumes.get(taskId) ?? 0) >= MAX_AUTO_RESUMES) return null;
     cancelPendingResume();
-    const job = { taskId, generation: ctx.generation, at: new Date(now + delay) };
-    job.timer = setTimeout(() => resume(job), delay);
-    job.timer.unref?.();
+    const job = { taskId, generation: ctx.generation };
+    const due = now + delay;
     pending = job;
-    return job.at;
+    return {
+      at: new Date(due),
+      schedule(signal) {
+        if (pending !== job) return;
+        // /stop during the checkpoint aborts the still-active request.
+        if (signal.aborted) { cancelPendingResume(); return; }
+        job.timer = setTimeout(() => resume(job), Math.max(0, due - Date.now()));
+        job.timer.unref?.();
+      },
+    };
   }
 
   function resume(job) {
@@ -56,7 +65,7 @@ export function installQuotaPause(ctx) {
   // Returns true when an automatic continuation was pending.
   function cancelPendingResume() {
     if (!pending) return false;
-    clearTimeout(pending.timer);
+    if (pending.timer) clearTimeout(pending.timer);
     pending = null;
     return true;
   }

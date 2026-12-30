@@ -54,6 +54,73 @@ test("a task that runs out of quota pauses, then continues by itself as the same
   agent.quit();
 });
 
+// Hold just the paused turn's final checkpoint. Concurrent saves (such as
+// /new releasing the old chat) and the continuation still write normally.
+async function savingQuotaPause(t) {
+  const saving = Promise.withResolvers(), release = Promise.withResolvers();
+  const sent = [], ui = mockUi();
+  let pausedWrites = 0;
+  const agent = createAgent(ui, {
+    loadCustomTools: async () => [],
+    executeLlmCall: async messages => {
+      sent.push(messages);
+      if (sent.length === 1) throw exhausted();
+      return final("Finished the review.");
+    },
+    saveRecovery(state, id, ...args) {
+      if (state.openTask?.outcome !== "Paused" || ++pausedWrites > 1) return saveRecovery(state, id, ...args);
+      saving.resolve(state.openTask.taskId);
+      return release.promise.then(() => pausedWrites > 1 ? { superseded: true } : saveRecovery(state, id, ...args));
+    },
+  });
+  t.after(() => { release.resolve(); return agent.quit(); });
+  await agent.start();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const run = agent.submit("Review the checklists");
+  const taskId = await saving.promise;
+  assert.equal(agent.busy, true);
+  assert.deepEqual(outcomes(ui), []);
+  return { agent, ui, taskId, sent, finishSave: () => { release.resolve(); return run; } };
+}
+
+for (const elapsed of [400, 1_500]) {
+  test(`a ${elapsed} ms final save respects the original quota reset and resumes the same task once`, async t => {
+    const { agent, ui, taskId, sent, finishSave } = await savingQuotaPause(t);
+    t.mock.timers.tick(elapsed);
+    assert.equal(sent.length, 1);
+    assert.doesNotMatch(messages(ui, "SYSTEM").join("\n"), /Continuing the paused task/);
+    await finishSave();
+    assert.deepEqual(outcomes(ui), ["Paused"]);
+    // exhausted() gives a one-second delay including grace. Only the
+    // remaining time is owed, even if the deadline passed while saving.
+    if (elapsed < 1_000) t.mock.timers.tick(1_000 - elapsed - 1);
+    assert.doesNotMatch(messages(ui, "SYSTEM").join("\n"), /Continuing the paused task/);
+    t.mock.timers.tick(1);
+    assert.match(messages(ui, "SYSTEM").join("\n"), /Continuing the paused task/);
+    t.mock.timers.tick(1_500);
+    t.mock.timers.reset();
+    await until(() => outcomes(ui).length >= 2);
+    assert.deepEqual(outcomes(ui), ["Paused", "Finished"]);
+    assert.equal(sent.length, 2);
+    assert.ok(JSON.stringify(sent[1]).includes(RESUME_TEXT));
+    assert.equal(agent.sessionSnapshot().taskEvidence.taskId, taskId);
+  });
+}
+
+for (const [action, elapsed] of [["/stop", 400], ["/stop", 1_500], ["/task", 1_500], ["/new", 1_500], ["quit", 1_500]]) {
+  test(`${action} during a ${elapsed} ms final save cancels automatic continuation`, async t => {
+    const { agent, ui, sent, finishSave } = await savingQuotaPause(t);
+    t.mock.timers.tick(elapsed);
+    if (action === "quit") await agent.quit();
+    else await agent.submit(action);
+    await finishSave();
+    t.mock.timers.tick(1_500);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sent.length, 1);
+    assert.doesNotMatch(messages(ui, "SYSTEM").join("\n"), /Continuing the paused task/);
+  });
+}
+
 test("anything the user does cancels the automatic continuation", async () => {
   let count = 0;
   const api = async () => { if (++count === 1) throw exhausted(); return final("ok"); };
