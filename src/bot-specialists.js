@@ -16,6 +16,13 @@ const GENERAL = new Set(("ask answer help need want before after start starting 
 
 const SYNONYMS = new Map([["email", "mail"], ["inbox", "mail"], ["appointment", "calendar"]]);
 
+// “Write an email” asks for a draft. “Check my email” asks for the
+// mailbox. Preserve the action for correspondence without making every
+// use of “write” a match for any bot that writes reports.
+const compose = /\b(write|draft|compose|rewrite|polish|revise|edit)\s+(?:(?!(?:from|about|with|to|on|using)\b)[\w’-]+\s+){0,5}(?:e-?mails?|letters?|messages?|notes?|reply|invitations?)\b/i;
+const writerTitle = /\b(?:writer|writing|copywriter|copywriting|copyeditor)\b/i;
+const notesToMail = /\b(?:turn|convert)\b[^.]{0,45}\bnotes\b[^.]{0,45}\b(?:e-?mails?|letters?|messages?)\b/i;
+
 function topics(text) {
   return tokenize(text).filter(word => !GENERAL.has(word) && /^\p{L}+$/u.test(word))
     .map(word => SYNONYMS.get(word) ?? word);
@@ -46,8 +53,11 @@ function messageTopics(text) {
   const labels = new Map();
   const message = text.normalize("NFKC").replace(/@[\p{L}\p{M}\p{N}_~-]+/gu, " ");
   const availability = availabilityWord(message);
-  for (const [word] of message.matchAll(/[\p{L}\p{N}_]+/gu)) {
-    const [term] = topics(word);
+  const drafting = compose.exec(message);
+  const lookup = drafting && /^draft$/i.test(drafting[1]) &&
+    /\b(?:find|check|open|read|show)\b[^.!?]{0,30}$/i.test(message.slice(0, drafting.index));
+  for (const { 0: word, index } of message.matchAll(/[\p{L}\p{N}_]+/gu)) {
+    const term = !lookup && index === drafting?.index ? "writing" : topics(word)[0];
     if (term) labels.set(word === availability ? "calendar" : term, word);
     if (labels.size === MAX_TERMS) break;
   }
@@ -58,6 +68,9 @@ function roleMatch({ id, name, prompt }, words, query) {
   const title = topics(name);
   const role = [...new Set(topics(prompt))];
   const terms = new Set([...title, ...role]);
+  const writer = words.includes("writing") &&
+    (writerTitle.test(name) || writerTitle.test(prompt) || compose.test(prompt) || notesToMail.test(prompt));
+  if (writer) terms.add("writing");
   const shared = words.filter(word => terms.has(word));
   const named = shared.some(word => title.includes(word));
   // The opening of a mission usually describes the job. Keep the local
@@ -67,11 +80,11 @@ function roleMatch({ id, name, prompt }, words, query) {
   const related = vector ? similarity(query, vector) : 0;
   // Require a closer paraphrase when there's no shared word. One shared
   // word in a long mission also needs some context to support it.
-  if (!named && shared.length < 2) {
+  if (!writer && !named && shared.length < 2) {
     if (!shared.length && related < (words.length === 1 ? 0.58 : 0.42)) return null;
     if (shared.length && vector && related < 0.3) return null;
   }
-  return { id, shared, score: related + 0.12 * shared.length + (named ? 0.2 : 0) };
+  return { id, shared, score: related + 0.12 * shared.length + (named ? 0.2 : 0) + (writer ? 0.6 : 0) };
 }
 
 export async function matchSpecialists(text, bots, signal) {

@@ -1,0 +1,89 @@
+// A suggestion in the composer, never an invitation on its own. Prefer
+// editing the last item over guessing a new specialty from "shorter".
+// Leave other topics and ambiguous requests to the lead. The picker
+// works for any wording or language.
+import { containsSecret } from '../../learning/redact.js';
+
+const solo = /\b(?:work (?:on (?:this|it) )?alone|(?:do|handle|write|edit|answer|revise) (?:this |it )?(?:yourself|on your own)|no (?:other )?(?:bots|helpers|specialists)|keep (?:it|this) (?:private|between us))\b/i;
+// “Don't use the word urgent” edits the draft. Only treat a negative
+// instruction as opting out when it actually refers to collaboration.
+const noGuests = /\b(?:(?:don['’]t|do not) (?:ask|use|involve|invite|consult)|without (?:asking|using|involving|inviting|consulting)) (?:anyone|anybody|others|@|(?:(?:any|other|another|the|a) ){0,2}(?:bots?|helpers?|specialists?|agents?))\b/i;
+const separate = /\b(?:new (?:task|topic|question|subject|request|project|conversation)|unrelated|start (?:over|fresh)|something else|separately|different (?:task|topic|question)|change (?:of )?subject)\b/i;
+const opening = /^(?:(?:ok(?:ay)?|thanks?|actually|also|now|then|so|please|and|instead|yes|no|let['’]s|(?:can|could|would|will) (?:you|we)|i(?:['’]d| would) like (?:you )?to|i want (?:you )?to)[\s,.!:-]+)+/i;
+const edit = /^(?:revise|rewrite|rework|redo|edit|change|tweak|adjust|improve|fix|polish|rephrase|shorten|expand|trim|simplify|tighten|update|translate|make|keep|use|turn|take out|remove|cut|drop|add|mention|include|replace|swap|move|leave out|reword|put|switch|give|try)\b/i;
+const reference = /\b(?:in (?:it|that|this)|instead|again|original|previous|earlier|same|above|draft|version|greeting|salutation|sign[- ]?off|wording|tone|paragraph|sentence|opening|closing|ending|intro|outro|second line|first line|last line|subject line)\b/i;
+const style = /^(?:a (?:bit|little) |even )?(?:(?:more|less) (?:formal|casual|concise|friendly|direct|professional|personal|detail|specific|stiff|salesy|wordy)|shorter|longer|warmer|friendlier|clearer|simpler|punchier|softer|stronger|briefer|too (?:long|short|formal|casual))\b/i;
+const continuation = /^(?:keep going|continue|go on|another (?:take|version)|one more (?:pass|version)|try again|same (?:thing|idea|one))(?=$|[,.!?]|\s+(?:please|but|with|and|from)\b)/i;
+const newSubject = /^(?:change|update|add|move|remove|replace|switch|use|fix) (?:my|your|our|a new|the default) |^make it to\b/i;
+
+export function followUpIntent(text) {
+  const value = text.trim();
+  if (!value || value.startsWith('/')) return null;
+  if (solo.test(value) || noGuests.test(value)) return 'solo';
+  if (value.length > 800 || /(?:^|[\s,(])@/u.test(value) || separate.test(value) || containsSecret(value)) return null;
+  const request = value.replace(opening, '');
+  if (style.test(request) || continuation.test(request)) return 'continue';
+  if (!edit.test(request) || newSubject.test(request)) return null;
+  if (reference.test(request) || /^\S+ (?:it|this|that|those|them|these)\b/i.test(request)) return 'continue';
+  if (/^(?:change|replace|swap) (?:the (?:date|time|name|subject|title)|\S+|["“][^"”]+["”]) (?:to|with|for) \S/i.test(request) ||
+      /^(?:add|mention|include) (?:a note |something |a little more |more )?(?:about|that)\b/i.test(request) ||
+      /^(?:adjust|revise|rewrite|edit|tweak|polish|rework|shorten|expand) (?:the |your )?(?:email|message|reply|response|text)\b/i.test(request) ||
+      /^make (?:an? |one )?(?:small |quick |minor )?(?:adjustment|change|edit)\b/i.test(request)) return 'continue';
+  return null;
+}
+
+const label = bot => bot.qualifiedName ?? bot.name;
+
+// Only the active conversation can suggest a recipient. Resuming work
+// from another bot's chat always takes a deliberate choice of that reply.
+export function followUpChoices(chats, profiles, chatId, botId) {
+  const choices = [];
+  const roster = new Map(profiles.map(bot => [bot.id, bot]));
+  for (const chat of chats.filter(item => item.handoff).sort((a, b) => b.lastActivity - a.lastActivity)) {
+    const { replyId, members, direct, authorId } = chat.handoff;
+    const local = chat.id === chatId;
+    const lead = roster.get(chat.botId ?? 'main');
+    if (!lead || (local && direct)) continue;
+    const visible = members.map(member => {
+      const profile = roster.get(member.id);
+      return profile && !profile.folderUnavailable && profile.handle === member.handle && profile.name === member.name &&
+        profile.id !== (botId ?? 'main') ? profile : null;
+    }).filter(Boolean);
+    const add = bots => {
+      const botIds = bots.map(bot => bot.id);
+      const selection = { chatId: chat.id, replyId, botIds };
+      const preferred = authorId ? botIds.length === 1 && authorId === botIds[0] : botIds.length === members.length;
+      choices.push({ key: [chat.id, replyId, ...botIds].join('/'), selection, bots, preferred: local && preferred,
+        local, direct, label: bots.map(label).join(', '), from: local ? 'This chat' : chat.botId ? label(lead) : chat.title });
+    };
+    if (visible.length > 1) add(visible);
+    for (const bot of visible) add([bot]);
+  }
+  return choices.sort((a, b) => Number(b.local) - Number(a.local) || Number(b.preferred) - Number(a.preferred));
+}
+
+export function followUpTarget(choices, choice, text, attached) {
+  const intent = followUpIntent(text);
+  if (choice === 'solo' || intent === 'solo') return { handoff: 'solo' };
+  if (choice) {
+    const selected = choices.find(item => item.key === choice);
+    return selected ? { selected, handoff: selected.selection } : { stale: true };
+  }
+  if (intent !== 'continue' || attached) return {};
+  const selected = choices.find(item => item.preferred);
+  return selected ? { selected, handoff: selected.selection } : { offer: true };
+}
+
+// "@Writer, shorten it" should work too. Strip only parsed mentions
+// for intent matching. The actual message and guest list stay intact.
+export function mentionedFollowUp(choices, { invited, recipients }, text) {
+  if (!invited.length || text.length > 800) return {};
+  const spans = invited.flatMap(bot => bot.tokens).sort((a, b) => b.start - a.start);
+  for (const { start, end } of spans) text = text.slice(0, start) + text.slice(end);
+  if (followUpIntent(text.replace(/^[\s,;:.-]+/, '')) !== 'continue') return {};
+  const chosen = choices.filter(option => option.local && option.bots.length === 1 &&
+    recipients.some(bot => bot.id === option.bots[0].id));
+  if (!chosen.length) return {};
+  const handoff = { ...chosen[0].selection, botIds: chosen.map(option => option.bots[0].id) };
+  return { handoff, returning: chosen.map(option => option.label).join(', ') };
+}

@@ -53,7 +53,7 @@ export function installRecovery(ctx) {
   function conversationFields() {
     return { toolMode: ctx.toolMode, conversationId: ctx.conversationId, lastPostId: ctx.lastPostId, plan: ctx.plan, activeSkills: [...activeSkills],
       taskEvidence: ctx.activeTaskEvidence?.snapshot() ?? null, taskUpdate: ctx.latestTaskUpdate, taskWorkspace: ctx.taskWorkspace, openTask: ctx.openTask,
-      replyRecords: ctx.replyRecords, knowledgeHolds: [...ctx.knowledgeHolds],
+      replyRecords: ctx.replyRecords, botHandoff: ctx.botHandoff, knowledgeHolds: [...ctx.knowledgeHolds],
       toolGroups: ctx.getActiveToolGroups(), taskNotes: ctx.taskNotes, directory: ctx.workspace.directory };
   }
 
@@ -84,6 +84,7 @@ export function installRecovery(ctx) {
     const saved = session ?? {};
     forgetTaskPermissions(ctx.activeTaskEvidence);
     ctx.replyRecords = saved.replyRecords ?? [];
+    ctx.botHandoff = saved.botHandoff ?? null;
     ctx.knowledgeHolds = savedKnowledgeHolds(saved.knowledgeHolds, ctx.replyRecords, saved.taskEvidence);
     ctx.sourceLocations.clear();
     ctx.pendingWorkspace = pendingWorkspace;
@@ -212,7 +213,7 @@ export function installRecovery(ctx) {
   // These can change between turns, without adding a message: in particular
   // /task new closes a task and /scope-drop changes its open actions.
   const detailsKey = () => JSON.stringify({ ...conversationDetails(ctx.conversationTitle, ctx.conversationKept),
-    directory: ctx.workspace.directory, toolMode: ctx.toolMode, openTask: ctx.openTask,
+    directory: ctx.workspace.directory, toolMode: ctx.toolMode, openTask: ctx.openTask, handoff: ctx.botHandoff?.replyId,
     unresolved: ctx.activeTaskEvidence?.unresolved().map(action => action.id),
     approvalMode: ctx.currentMode(), updateStatus: ctx.latestTaskUpdate?.status });
   function saveMark(id, messages) {

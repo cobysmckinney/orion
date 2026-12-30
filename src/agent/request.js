@@ -226,8 +226,12 @@ export function installRequests(ctx) {
         // A host with a follow-up composer hands unread text back when the
         // run ends. Other hosts keep it for /continue, as after a crash.
         if (outcome !== "Paused" && typeof ui.followUp === "function") ctx.cancelUnreadFollowUp(request.linkedTaskId);
-        try { receipt = finishReplyRecord(ctx, current, outcome); }
-        catch { ui.activity("Some reply details could not be saved.", "warning"); }
+        try {
+          receipt = finishReplyRecord(ctx, current, outcome);
+          if (receipt && current.turn.finishBoard && (isSuccess(outcome) || outcome === "Partial")) {
+            ctx.botHandoff = current.turn.finishBoard(ctx.replyRecords.at(-1));
+          }
+        } catch { ui.activity("Some reply details could not be saved.", "warning"); }
         if (request.checkpointAfter || returned) await checkpointAfter(current);
       }
       // A quit or /new during the final save owns the new UI state.
@@ -243,6 +247,7 @@ export function installRequests(ctx) {
           ...(hasActions && { hasActions: true }),
           ...(receipt && typeof ui.replyChanged === "function" && { receipt }),
         });
+        for (const notice of current.turn?.afterReplyNotices ?? []) ui.message("SYSTEM", notice);
         ui.focusInput();
       }
       // Background work after the request (the learning loop); never awaited.

@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { Icon, CloseButton, IconButton } from './Icons.jsx';
 import { BRAND } from './brand.js';
 import { BotAvatar, BotBadge, BotOwner } from './BotAvatar.jsx';
+import { followUpChoices, followUpTarget, mentionedFollowUp } from './bot-follow-up.js';
 import { MAX_INVITES, MAIN_BOT_IDENTITY, botMentions, insertMention, matchingBots, removeMention, invitationPeers, invitationProblem } from '../../bot-mentions.js';
 import { DictationButton } from './Dictation.jsx';
 import { Button, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
@@ -54,6 +55,7 @@ function FailedSends({ items, occupied, busy, waiting, turn, conversation, onRet
           <FailedText text={item.text} />
           {files && <span className="caption"><Icon name="clip" size={13} /> {files}</span>}
           {item.invitees?.length > 0 && <span className="caption">Invited bots: {item.invitees.length}</span>}
+          {item.workLabel && <span className="caption">Follow up with {item.workLabel}</span>}
         </div>
         <div className="wrap-row failed-send-actions">
           <Button small disabled={locked || changed || (busy && item.kind === 'submit')} onClick={() => onRetry(item)}>
@@ -73,7 +75,7 @@ function FailedSends({ items, occupied, busy, waiting, turn, conversation, onRet
 
 // Each chip removes its own handle. A group and a direct mention can
 // overlap, so also show the actual recipients, once each.
-function Invitations({ invited, recipients, problem, attachments, onRemove }) {
+function Invitations({ invited, recipients, problem, attachments, returning, onRemove }) {
   if (!invited.length) return null;
   const grouped = invited.some(target => target.members);
   return <div className="invitation-bar">
@@ -91,7 +93,51 @@ function Invitations({ invited, recipients, problem, attachments, onRemove }) {
     </ul>}
     <p className="caption" id="invite-scope" role="status" data-warning={Boolean(problem) || undefined}>
       {grouped && !problem && <span className="sr-only">Sharing with {recipients.map(bot => bot.qualifiedName ?? bot.name).join(', ')}. </span>}
-      {problem || 'Invited bots see this message and board posts.' + (attachments ? ' They won’t receive attachments.' : '')}
+      {problem || 'Invited bots see this message and board posts.' + (returning ? ' Using previous work from ' + returning + '.' : '') +
+        (attachments ? ' They won’t receive attachments.' : '')}
+    </p>
+  </div>;
+}
+
+function FollowUpMenu({ choices, target, recipient, onChoose, compact }) {
+  const { open, setOpen, root, trigger, act } = useMenu();
+  const { selected, stale, handoff } = target;
+  const label = selected ? 'With ' + selected.label : stale ? 'Choose again'
+    : handoff === 'solo' ? recipient + ' only' : 'Continue from another chat';
+  return <div className="tool-menu-root follow-up-menu" ref={root}>
+    <button ref={trigger} type="button" id="continue-with" className={compact ? 'icon-button' : 'inline-row follow-up-choice'}
+      title={compact ? 'Continue with a bot from an earlier reply' : label} aria-label={compact ? 'Continue with a bot' : label}
+      aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      {selected?.bots.length === 1 ? <BotAvatar id={selected.bots[0].id} size={19} /> :
+        <Icon name={handoff === 'solo' ? 'chat' : selected ? 'agents' : 'history'} size={17} />}
+      {!compact && <><span className="truncate">{label}</span><Icon name="chevron" size={14} /></>}
+    </button>
+    {open && <div className="tool-menu" role="menu" aria-label="Continue with a bot" onKeyDown={onMenuKeys}>
+      {choices.map((option, index) => <MenuItem key={option.key} autoFocus={index === 0} role="menuitemradio"
+        aria-checked={selected === option} onClick={act(() => onChoose(option.key))}>
+        {option.bots.length === 1 ? <BotAvatar id={option.bots[0].id} size={21} /> : <Icon name="agents" size={20} />}
+        <span>{option.label}<small>{option.direct ? 'Use this bot’s last reply' : option.local ? 'Last contribution here' : 'From ' + option.from}</small></span>
+      </MenuItem>)}
+      <MenuItem role="menuitemradio" autoFocus={!choices.length} aria-checked={handoff === 'solo'} onClick={act(() => onChoose('solo'))}>
+        <Icon name="chat" size={17} /><span>{recipient} only<small>Don’t invite other bots for this message</small></span>
+      </MenuItem>
+    </div>}
+  </div>;
+}
+
+function FollowUpBar({ choices, target, recipient, attached, onChoose }) {
+  const { selected, stale, handoff } = target;
+  return <div className="invitation-bar follow-up-bar">
+    <div className="inline-row follow-up-chip">
+      <FollowUpMenu choices={choices} target={target} recipient={recipient} onChoose={onChoose} />
+      {handoff && handoff !== 'solo' && <CloseButton label={`Send to ${recipient} only`} onClick={() => onChoose('solo')} />}
+    </div>
+    <p className="caption" id="follow-up-scope" role="status" data-warning={stale || undefined}>
+      {stale ? 'That reply changed. Choose who should help before sending.' :
+        selected?.direct ? 'This bot will use its last reply from your chat together.' :
+        selected ? (selected.local ? '' : `From ${selected.from}. `) + 'Each bot gets this message and its own previous work.' :
+        handoff === 'solo' ? 'No other bots will be invited.' : 'Choose a previous reply if you want to use it here.'}
+      {attached && selected && ' Attachments stay with ' + recipient + '.'}
     </p>
   </div>;
 }
@@ -177,11 +223,12 @@ function FolderChip({ folder, locked, preview }) {
 // recall; read when an arrow is pressed, not on every streamed frame.
 // onUnsent: files finished staging after a chat switch. onFailed: a send
 // was rejected, whether or not this composer is still on screen.
-export function Composer({ chatId, busy, waiting, covered, answering = false, commands, sentHistory = () => [], saved, onDraft, onUnsent, onSubmit, onUpdate, onSide, sideOpen = false, onCloseSide, onStop, onError, draft, attachRequest, inputRef, recipient = BRAND, profiles, groups, botId,
+export function Composer({ chatId, chats = [], busy, waiting, covered, answering = false, commands, sentHistory = () => [], saved, onDraft, onUnsent, onSubmit, onUpdate, onSide, sideOpen = false, onCloseSide, onStop, onError, draft, attachRequest, inputRef, recipient = BRAND, profiles, groups, botId,
   failedSends = [], onFailed, onResolve, turn, conversation, conversationId, hasQueue, onRules,
   done = false, folder = null, workspaceMismatch = false }) {
   const [mode, setMode] = useState(saved?.mode ?? 'update');
   const [addressed, setAddressed] = useState(saved?.addressed ?? null);
+  const [choice, setChoice] = useState(saved?.choice ?? null);
   const queueing = mode === 'queue';
   // A prompt only accepts an answer on its own card. The user can still
   // opt into composing a separate, queued task without answering it.
@@ -219,8 +266,8 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
     // explicit choice before readdressing the text to a different task.
     const target = mode === 'update' && value.trim() ? addressed ?? (turn || 'new') : null;
     if (addressed !== target) setAddressed(target);
-    onDraft({ text: value, attachments, mode, addressed: target, starter: lastStarter.current, selection: invite?.selection, scrollTop: invite?.scrollTop });
-  }, [text, attachments, mode, addressed, turn]);
+    onDraft({ text: value, attachments, mode, addressed: target, choice, starter: lastStarter.current, selection: invite?.selection, scrollTop: invite?.scrollTop });
+  }, [text, attachments, mode, addressed, turn, choice]);
   const addAttachments = promise => promise.then(added => {
     if (!added.length) return;
     if (!mounted.current) { onUnsent?.('', added); return; }
@@ -250,6 +297,7 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
     const base = draft.starter && prior?.value === text ? prior.base : text;
     const next = (draft.append || draft.starter) && base.trim() ? `${base}\n\n${draft.text}` : draft.text;
     lastStarter.current = draft.starter ? { base, value: next } : null;
+    if (!draft.append && !draft.starter) setChoice(null);
     setText(next);
     // Focus while applying the starter. A later frame can steal focus
     // from a menu or another bot the user has just opened.
@@ -302,11 +350,19 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
     setCursor(-1);
   };
   const peers = useMemo(() => invitationPeers(profiles, groups, botId), [profiles, groups, botId]);
-  const canInvite = mode === 'update' && peers.length > 0 && !busy && !waiting && !dictating && !text.trimStart().startsWith('/');
+  const ordinaryDraft = mode === 'update' && !busy && !waiting && !dictating && !text.trimStart().startsWith('/');
+  const canInvite = ordinaryDraft && peers.length > 0;
   const mentions = useMemo(() => botMentions(text, canInvite ? peers : [], cursor), [text, peers, canInvite, cursor]);
   const { invited, recipients, active } = mentions;
   const canAddInvite = canInvite && profiles?.length > 1 && recipients.length < Math.min(MAX_INVITES, profiles.length - 1);
-  const problem = invitationProblem(mentions);
+  const choices = useMemo(() => followUpChoices(chats, profiles ?? [], chatId, botId), [chats, profiles, chatId, botId]);
+  // Keep a stale selection visible even if the last other bot vanished
+  // while the user was drafting. Never silently reroute it to the lead.
+  const canReturn = ordinaryDraft && (canInvite || !!choice) && !workspaceMismatch && !invited.length && !active;
+  const target = canReturn ? followUpTarget(choices, choice, text, attachments.length) : mentionedFollowUp(choices, mentions, text);
+  const showTarget = canReturn && (target.stale || (choices.length > 0 && (target.handoff || target.offer)));
+  const chooseWork = value => { setChoice(value); input.current?.focus(); };
+  const problem = invitationProblem(mentions) || target.stale;
   const suggestions = useMemo(() => dictating ? [] : active ? matchingBots(peers, mentions) : commandSuggestions(text, commands, busy),
     [busy, commands, text, dictating, active, peers, mentions]);
   // Set the caret only after React has written the replacement. Never
@@ -403,11 +459,14 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
     if (item.kind === 'side') return onSide(sideQuestion(item.text) ?? item.text);
     if (item.kind === 'queue') return api.chats.enqueue(chatId, item.conversationId, item.requestId, item.text, item.attachments.map(file => file.id));
     if (item.kind === 'update') return onUpdate(item.text, item.turn);
-    return onSubmit(item.text, item.attachments.map(file => file.id), item.invitees);
+    return onSubmit(item.text, item.attachments.map(file => file.id), item.invitees, item.handoff);
   };
   const sendMessage = (kind, text, attachments = [], invitees) => {
     const item = { kind, text, attachments, invitees, turn, conversation,
+      ...(kind === 'submit' && target.handoff && { handoff: target.handoff, choice: target.returning ? null : target.selected?.key ?? 'solo',
+        workLabel: target.returning ?? target.selected?.label }),
       ...(kind === 'queue' && { conversationId, requestId: crypto.randomUUID() }) };
+    setChoice(null);
     setMode('update');
     deliver(item).catch(error => {
       onFailed(item);
@@ -423,6 +482,7 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
       setCursor(-1);
       setSelected(0);
       setMode(item.kind === 'queue' || item.kind === 'side' ? item.kind : 'update');
+      setChoice(item.choice ?? null);
       setText(item.text);
       setAttachments(item.attachments);
       input.current?.focus();
@@ -463,6 +523,7 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
     if (!step) return false;
     event.preventDefault();
     recalled.current = step.position;
+    setChoice(null);
     setText(step.text);
     const field = input.current;
     requestAnimationFrame(() => field?.setSelectionRange(step.text.length, step.text.length));
@@ -524,13 +585,20 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
       onRetry={item => onResolve(item.id, 'retry', () => deliver(item))}
       onRestore={restore}
       onDiscard={item => onResolve(item.id, 'discard', () => Promise.all(item.attachments.map(file => api.chats.removeAttachment(chatId, file.id))))} />
-    <Invitations invited={invited} recipients={recipients} problem={problem} attachments={attachments.length} onRemove={removeBot} />
+    <Invitations invited={invited} recipients={recipients} problem={problem} attachments={attachments.length} returning={target.returning} onRemove={removeBot} />
+    {showTarget && <FollowUpBar choices={choices} target={target} recipient={recipient} attached={!!attachments.length} onChoose={chooseWork} />}
     <AttachmentChips attachments={attachments} note={queue ? 'These files go only with this queued task.' : busy || aside ? STAGED_ATTACHMENTS_NOTE : ''} onRemove={removeAttachment} />
     <div className="composer-tools">
       <textarea id="input" ref={input} rows={1} maxLength={100000} value={displayedText}
         data-long={displayedText.includes('\n') || displayedText.length > 48 || undefined}
-        onChange={event => { marker.current = null; setText(event.target.value); trackCursor(event.target); recalled.current = null; }} onKeyDown={keyDown} onPaste={pasteFiles}
-        onClick={event => trackCursor(event.target)} onBlur={dismissBots} aria-describedby={invited.length ? 'invite-scope' : undefined}
+        onChange={event => {
+          marker.current = null;
+          if (!event.target.value.trim()) setChoice(null);
+          setText(event.target.value);
+          trackCursor(event.target);
+          recalled.current = null;
+        }} onKeyDown={keyDown} onPaste={pasteFiles}
+        onClick={event => trackCursor(event.target)} onBlur={dismissBots} aria-describedby={invited.length ? 'invite-scope' : showTarget ? 'follow-up-scope' : undefined}
         onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) trackCursor(event.target); }}
         aria-label={inputLabel} aria-controls={suggestions.length ? 'suggestions' : undefined} aria-autocomplete="list"
         aria-activedescendant={suggestions.length ? `suggestion-${highlighted}` : undefined} placeholder={placeholder} disabled={blocked} readOnly={dictating} />
@@ -538,6 +606,8 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
       {canInvite && profiles?.length > 1 && <IconButton id="invite-bot" label={groups?.length ? 'Invite a bot or group' : 'Invite a bot'} title="Invite a bot or group to this message (type @)" aria-haspopup="listbox"
         aria-expanded={Boolean(active && suggestions.length)} disabled={!canAddInvite}
         onMouseDown={event => event.preventDefault()} onClick={() => active ? dismissBots() : insertBot()}>@</IconButton>}
+      {canReturn && !showTarget && choices.length > 0 &&
+        <FollowUpMenu choices={choices} target={target} recipient={recipient} onChoose={chooseWork} compact />}
       <button id="mode-chip" type="button" className="mode-chip" title="Review which actions Gizmo can take and when it asks" onClick={onRules}><Icon name="shield" size={17} /><span className="sr-only">Review rules</span></button>
       <FolderChip folder={folder} locked={waiting || busy || hasQueue} preview={workspaceMismatch} />
       <div className={`composer-actions hstack${showFollowUp ? ' has-follow-up' : ''}`}>
