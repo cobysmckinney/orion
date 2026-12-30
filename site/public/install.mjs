@@ -613,7 +613,10 @@ export async function install({ directory, channel = null, base = DEFAULT_BASE, 
     report.start(`Checking the ${followed} release`, new URL(root).host);
     const release = await latestRelease(root, followed, settings, cached);
     const running = installed ? runningRelease(target, active, followed) : null;
-    if (running && followed === active.channel && sameCommit(running.commit, release.commit)) {
+    // A beta promoted to stable can share its commit. A saved Stable
+    // selection still needs the stable release if it falls back to beta.
+    const needsStable = followed === "stable" && running?.channel === "beta";
+    if (running && !needsStable && followed === active.channel && sameCommit(running.commit, release.commit)) {
       return { status: "up-to-date", directory: target, channel: followed, version: running.version ?? release.version, commit: running.commit };
     }
     if (!release.source || !release.installer) {

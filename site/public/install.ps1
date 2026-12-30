@@ -55,7 +55,7 @@ function Install-Gizmo {
   # Pages copies both files verbatim. When install.mjs changes, update this
   # pin in the same commit with the output of
   #   (Get-FileHash site/public/install.mjs -Algorithm SHA256).Hash.ToLowerInvariant()
-  $installerSha256 = 'e7a2fdf1691e0270cf8dd114347fde7a500d4556a8c4b32cca2e4f4215b68ee1'
+  $installerSha256 = 'cae3edcdc8075b36bde545e9a7338c2911cc5cbfa46d85cad26da697db938a59'
   # The desktop runtime: the same pin as src\desktop\electron-runtime.json
   # (test/site.test.js fails when they differ).
   $runtimePin = @{

@@ -226,6 +226,36 @@ test("a damaged selection stays available for recovery and setup can recreate it
   assert.equal(readFileSync(path + ".saved", "utf8"), '{"channel":"beta"');
 });
 
+test("setup switches a fresh beta install directly to the earlier stable release", async t => {
+  const options = quietOptions(t);
+  const stable = release("5.0.0", ONE, "2026-11-20T10:00:00.000Z");
+  const beta = release("5.1.0-beta", TWO, "2026-11-21T10:00:00.000Z", { channel: "beta" });
+  const { site, target } = await installed(t, { ...options, channel: "beta" }, { ...stable, ...beta });
+  assert.equal(currentRelease(target).commit, TWO);
+  assert.equal(readActive(target).stable, null);
+  const switched = await install({ directory: target, channel: "stable", base: site.base, ...options });
+  assert.deepEqual([switched.status, switched.channel, switched.commit], ["updated", "stable", ONE]);
+  assert.equal(activeVersionRoot(target), versionPath(target, ONE));
+  assert.equal(currentRelease(activeVersionRoot(target)).channel, "stable");
+  assert.equal((await install({ directory: target, base: site.base, ...options })).status, "up-to-date");
+  assert.equal(activeVersionRoot(target), versionPath(target, ONE));
+});
+
+test("a saved Stable choice still needs the stable release when the beta commit was promoted", async t => {
+  const options = quietOptions(t);
+  const beta = release("27.1.0-beta.20261208", TWO, "2026-12-08T10:00:00.000Z", { channel: "beta" });
+  const { site, target } = await installed(t, { ...options, channel: "beta" }, beta);
+  // A desktop switch stopped after it saved the user's choice.
+  selectChannel(target, "stable");
+  site.publish(release("27.1.0", TWO, "2026-12-09T10:00:00.000Z"));
+  const retry = () => install({ directory: target, base: site.base, ...options });
+  assert.equal((await retry()).status, "updated");
+  assert.equal(activeVersionRoot(target), versionPath(target, TWO));
+  assert.equal(currentRelease(activeVersionRoot(target)).channel, "stable");
+  assert.equal(currentRelease(target).channel, "beta", "the running copy is untouched");
+  assert.equal((await retry()).status, "up-to-date");
+});
+
 test("an installed copy keeps the channel it follows unless one is asked for", async (t) => {
   const options = quietOptions(t);
   const stable = release("5.0.0", ONE, "2026-11-20T10:00:00.000Z");
