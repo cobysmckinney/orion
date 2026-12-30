@@ -43,6 +43,8 @@ Choose **Suggestions and private work** to allow automatic actions. No rule or f
 
 Automatic assignments use the saved notebook as read-only guidance. Queued chat messages stay separate. If you edit the notebook after the bot decides to start, Gizmo stops the old assignment before the next operation. Check any files the bot already saved in **Work**.
 
+If you later change the bot’s instructions, pause it or turn automatic actions off, its chat no longer uses the reports or conversations of earlier automatic work, including runs that were cut off. You can still read them in **Activity** and **History**.
+
 A specialist decides whether a new document needs work. For a task you want done every time, [set up a file trigger](#set-up-an-event-trigger) and choose **Run a task**. The bot’s automatic checks skip matching files, even when its rule is paused or set to **Ping me**. For example, a rule for `.pdf` handles incoming invoices while the bot can still consider a new spreadsheet on its own.
 
 Both routes wait for a nonempty file with the same identity, size and file times across two checks. The specialist waits if its **Work** folder is blocked. Even an automatic message about a filename waits for a stable file. A long pause in a download can look like a finished file.
