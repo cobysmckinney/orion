@@ -756,6 +756,88 @@ test("the series limit applies across plots and a partial outline says so (#1217
   assert.match(chartSvg(chart), /Partial chart preview/);
 });
 
+test("percentage stacks use each category's shares while ordinary stacks keep their totals (#1218)", () => {
+  const lengths = (horizontal, grouping, first, second) => {
+    const plot = `<c:barChart><c:barDir val="${horizontal ? "bar" : "col"}"/><c:grouping val="${grouping}"/>` +
+      chartSeries("First", first) + chartSeries("Second", second) + "</c:barChart>";
+    const chart = chartOf(chartXml(plot), {});
+    const svg = chartSvg(chart);
+    assert.equal(chart.grouping, grouping);
+    assert.deepEqual(chart.series.map(s => s.values), [first, second], "the outline keeps the original values");
+    assert.doesNotMatch(svg, /NaN|Infinity|undefined/);
+    if (grouping === "percentStacked") assert.match(svg, />100%<\/text>/);
+    else assert.doesNotMatch(svg, /%<\/text>/);
+    return [...svg.matchAll(/<rect [^>]*width="([\d.]+)" height="([\d.]+)"/g)].map(match => Number(match[horizontal ? 1 : 2]));
+  };
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 0.01, `${actual} near ${expected}`);
+  for (const horizontal of [false, true]) {
+    const [a, b, c, d] = lengths(horizontal, "percentStacked", [1, 30], [3, 10]);
+    assert.ok(a > 0 && b > 0);
+    near(a + c, b + d);
+    near(a * 3, c);
+    near(b, d * 3);
+    const [e, f, g, h] = lengths(horizontal, "stacked", [1, 30], [3, 10]);
+    near((e + g) * 10, f + h);
+    const [small, big, empty, other, same, zero] = lengths(horizontal, "percentStacked", [1, 1e308, 0], [1, 1e308, 0]);
+    near(small, big);
+    near(other, same);
+    near(small, other);
+    assert.ok(small > 0);
+    assert.deepEqual([empty, zero], [0, 0]);
+  }
+});
+
+test("mixed-sign percentage stacks diverge from zero and missing values stay missing (#1218)", () => {
+  const plot = '<c:barChart><c:grouping val="percentStacked"/>' +
+    chartSeries("A", [1, -5, null]) + chartSeries("B", [-3, 5, 8]) + "</c:barChart>";
+  const chart = chartOf(chartXml(plot), {});
+  const svg = chartSvg(chart);
+  const bars = [...svg.matchAll(/<rect x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="([\d.]+)"/g)].map(match => match.slice(1).map(Number));
+  assert.equal(bars.length, 5);
+  const [[y1, h1], [y2, h2], [y3, h3], [y4, h4], [, h5]] = bars;
+  assert.ok(h1 > 0 && h2 > 0);
+  assert.equal(y1 + h1, y3);
+  assert.equal(y4 + h4, y2);
+  assert.equal(h1 * 3, h3);
+  assert.equal(h2, h4);
+  assert.equal(h1 + h3, h5);
+  assert.match(svg, />-100%<\/text>/);
+  assert.match(presentationOutline({ slides: [{ elements: [{ type: "chart", chart }] }] }).text, /A: 1, -5, \n  B: -3, 5, 8/);
+});
+
+test("100% stacked area and line charts use the same cumulative shares as bars (#1218)", () => {
+  for (const kind of ["area", "line"]) {
+    const plot = `<c:${kind}Chart><c:grouping val="percentStacked"/>` +
+      chartSeries("A", [1, 30]) + chartSeries("B", [3, 10]) + `</c:${kind}Chart>`;
+    const svg = chartSvg(chartOf(chartXml(plot), {}));
+    const lines = [...svg.matchAll(/<polyline points="([^"]+)"/g)].map(match => match[1].split(" ").map(point => Number(point.split(",")[1])));
+    const [[first, second], [top, end]] = lines;
+    assert.equal(top, end, "the cumulative series stays at 100%");
+    assert.ok(second > top && first > second);
+    assert.equal(first - top, 3 * (second - top));
+  }
+});
+
+test("pies and doughnuts refuse invalid slices and flag them in imported files without inventing shares (#1218)", async () => {
+  for (const type of ["pie", "doughnut"]) {
+    const deckSpec = (values) => ({ slides: [{ chart: { type, categories: ["A", "B"], series: [{ name: "Mix", values }] } }] });
+    for (const [values, problem] of [[[10, -10], /negative values/i], [[0, 0], /positive value/i]]) {
+      assert.throws(() => validateDeckSpec(deckSpec(values)), problem);
+      const deck = await presentationWithChart(`<c:${type}Chart>${chartSeries("Mix", values)}</c:${type}Chart>`);
+      assert.match(deck.warnings.join(" "), problem);
+      const svg = chartSvg(deck.slides[0].elements.find(element => element.type === "chart").chart);
+      assert.match(svg, problem);
+      assert.match(renderPresentationHtml(deck), problem);
+      assert.doesNotMatch(svg, /<circle |<path |%<\/text>/);
+      assert.ok(presentationOutline(deck).text.includes(`Mix: ${values.join(", ")}`));
+    }
+    const positive = parsePresentation((await writeDeck(validateDeckSpec(deckSpec([0, 5])))).bytes);
+    assert.deepEqual(positive.warnings, []);
+    assert.match(renderPresentationHtml(positive), />100%<\/text>/);
+  }
+  assert.doesNotThrow(() => validateDeckSpec({ slides: [{ chart: { type: "bar", categories: ["A", "B"], series: [{ values: [10, -10] }] } }] }));
+});
+
 test("a chart's point indexes are read only within its cache and a fixed limit (#384)", () => {
   const chart = (categories, values) => `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/>` +
     `<c:ser><c:tx><c:v>Sales</c:v></c:tx><c:cat><c:strRef><c:strCache>${categories}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache>${values}</c:numCache></c:numRef></c:val></c:ser>` +
