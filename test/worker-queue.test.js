@@ -58,6 +58,24 @@ test("each queued extraction has its own execution time and queued work still ca
   t.mock.timers.tick(60_000);
 });
 
+test("a cooperative writer releases a result that raced cancellation exactly once (#1155)", async () => {
+  const discarded = [];
+  const submit = createWorkerQueue(worker, {
+    label: "Writer", timeoutMs: 5000, scoped: false, cooperative: true,
+    discardResult: result => discarded.push(result),
+  });
+  const lock = gate(), stop = new AbortController();
+  const late = submit({ gate: lock, value: "late" }, stop.signal);
+  const queued = submit({ value: "never started" }, stop.signal);
+  const next = submit({ value: "keep" });
+  stop.abort();
+  await Promise.all([late, queued].map(result => assert.rejects(result, { name: "AbortError" })));
+  assert.deepEqual(discarded, [], "the caller does not wait for a blocked writer");
+  release(lock);
+  assert.equal(await next, "keep");
+  assert.deepEqual(discarded, ["late"]);
+});
+
 test("a background worker outliving a timer scope cannot clear the next request's deadline", async t => {
   const submit = createWorkerQueue(worker, { label: "Recovery", timeoutMs: 120_000, scoped: false, cooperative: true });
   const lock = gate();

@@ -97,7 +97,6 @@ function discardCopy(path) {
 // Create exclusively. A collision belongs to another message, while a
 // partial write or an unreadable new copy belongs to this attempt.
 function storeCopy(name, source) {
-  pruneAttachments();
   const path = join(prepareDirectory(), `${randomUUID().slice(0, 8)}-${storedName(name)}`);
   let created = false;
   try {
@@ -117,18 +116,20 @@ function storeCopy(name, source) {
   }
 }
 
-export function storeAttachmentFromPath(sourcePath) {
+export function storeAttachmentFromPath(sourcePath, { prune = true } = {}) {
   const source = resolveAbsPath(sourcePath);
   if (isPrivateConfigFile(source)) throw new Error("Gizmo private configuration cannot be attached.");
   const stats = statSync(source);
   if (!stats.isFile()) throw new Error(`${basename(source)} is not a file.`);
   if (stats.size > MAX_ATTACHMENT_BYTES) throw new Error(`${basename(source)} is larger than ${MAX_ATTACHMENT_BYTES / 1_000_000} MB.`);
+  if (prune) pruneAttachments();
   return storeCopy(displayName(source), source);
 }
 
 export function storeAttachmentFromBytes(name, bytes) {
   const buffer = Buffer.from(bytes);
   assertPastedSize(buffer.length);
+  pruneAttachments();
   return storeCopy(displayName(name), buffer);
 }
 
@@ -177,11 +178,15 @@ export async function queuedAttachment(file) {
 // count is checked before anything is copied, and a file that cannot be
 // attached (too large, a folder, unreadable) removes the copies made before
 // it: a failed call must not leave attachments the user never sees.
-export function stageAttachmentsFromPaths(staged, paths) {
+export function stageAttachmentsFromPaths(staged, paths, check = () => {}) {
   assertAttachmentRoom(staged.size, paths.length);
   const stored = [];
   try {
-    for (const path of paths) stored.push(storeAttachmentFromPath(path));
+    for (const path of paths) {
+      check();
+      stored.push(storeAttachmentFromPath(path, { prune: !stored.length }));
+    }
+    check();
   } catch (error) {
     for (const attachment of stored) discardCopy(attachment.path);
     throw error;

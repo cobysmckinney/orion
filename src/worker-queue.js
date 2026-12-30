@@ -25,9 +25,11 @@ export function serveJobs(run) {
 // For a writer use cooperative cancellation so an interrupt cannot strand
 // its file lock. Read-only work may be interrupted even inside a sync parser.
 // Both settle the caller immediately. A caller with a per-document parsing
-// budget can exclude the queue wait, just as the PDF reader does.
+// budget can exclude the queue wait, just as the PDF reader does. A writer
+// can finish just before it sees the stop flag. Let it release a result
+// whose caller already left (e.g. copies made for a closed chat).
 export function createWorkerQueue(url, {
-  label, timeoutMs, timeoutIncludesWait = true, cooperative = false, idleMs = 60_000, capacity = 32, scoped = true,
+  label, timeoutMs, timeoutIncludesWait = true, cooperative = false, idleMs = 60_000, capacity = 32, scoped = true, discardResult,
 }) {
   // A process-wide worker can outlive a request's clock (including a test
   // clock). Always create and clear its timers on the same clock.
@@ -64,7 +66,10 @@ export function createWorkerQueue(url, {
   function finish(error, result) {
     const job = current;
     current = null;
-    job?.settle(error, result);
+    if (job?.cancelled && !error && discardResult) {
+      // Cleanup failure must not stop the queue or reject a second time.
+      Promise.resolve().then(() => discardResult(result)).catch(() => {});
+    } else job?.settle(error, result);
     pump();
   }
 
@@ -110,6 +115,7 @@ export function createWorkerQueue(url, {
       };
       const cancel = error => {
         Atomics.store(stopped, 0, 1);
+        job.cancelled = true;
         job.settle(error);
         if (job !== current) {
           const index = pending.indexOf(job);

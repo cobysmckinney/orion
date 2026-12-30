@@ -23,7 +23,7 @@ import { isEventTask } from '../event-task.js';
 import { runStartedOf } from '../run-records.js';
 import * as subagents from './subagents-data.js';
 import { createSignInStart } from './autostart.js';
-import { stageAttachmentsFromPaths, stageAttachmentFromBytes, unstageAttachment, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from '../attachments.js';
+import { unstageAttachment, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from '../attachments.js';
 import { listSessions, groupSessionsByConversation } from '../sessions.js';
 import { createSpecialtyQueue } from './bot-specialties.js';
 import { installAutomationHandlers } from './automation-handlers.js';
@@ -672,20 +672,19 @@ function installAttachmentHandlers() {
       { title: 'Attach files', properties: ['openFile', 'multiSelections'] }));
     return files.map(stagedView);
   });
-  handle('chats:attach-paths', (chatId, paths) => {
-    const chat = chats.get(chatId);
+  handle('chats:attach-paths', async (chatId, paths) => {
     if (Array.isArray(paths) && paths.length > MAX_ATTACHMENTS) throw new Error(`At most ${MAX_ATTACHMENTS} attachments per message.`);
     if (!Array.isArray(paths) || paths.some(path => typeof path !== 'string' || !path || path.length > 4096)) {
       throw new Error('Invalid attachment request.');
     }
-    return stageAttachmentsFromPaths(chat.staged, paths).map(stagedView);
+    return (await chats.stageAttachments(chatId, { paths })).map(stagedView);
   });
-  handle('chats:attach-data', (chatId, name, bytes) => {
-    const chat = chats.get(chatId);
+  handle('chats:attach-data', async (chatId, name, bytes) => {
     if (typeof name !== 'string' || name.length > 200 || !(bytes instanceof Uint8Array) || bytes.length > MAX_ATTACHMENT_BYTES) {
       throw new Error('Invalid attachment data.');
     }
-    return stagedView(stageAttachmentFromBytes(chat.staged, name, bytes));
+    const [file] = await chats.stageAttachments(chatId, { name, bytes });
+    return stagedView(file);
   });
   // The removed file's copy goes with it (#501).
   handle('chats:remove-attachment', (chatId, id) => unstageAttachment(chats.get(chatId).staged, id));

@@ -24,7 +24,8 @@ import { createModelDone } from "./chats/model-done.js";
 import { bounded, quitChat } from "./chats/shared.js";
 import { isFailure } from "../outcomes.js";
 import { FOLLOW_UP } from "../ui-roles.js";
-import { MAX_ATTACHMENTS, stageAttachmentsFromPaths } from "../attachments.js";
+import { MAX_ATTACHMENTS } from "../attachment-limits.js";
+import { stageDesktopAttachments } from "./attachment-staging.js";
 import { acceptsAttachments, MAX_TASK_TEXT_CHARS, parseInput, parseResume, TASK_BUSY } from "../message-input.js";
 import { combineFollowUps } from "./task-update.js";
 
@@ -75,6 +76,7 @@ async function waitUntil(condition, ms, interval = 25) {
 //   maxWorking                     number, or a function read at each submit
 //                                  and after a settings change
 //   agentDependencies              merged into every agent's dependencies
+//   copyAttachments(input, signal) worker for a batch, before staging its result
 //   confirmClear({ unsaved, queued })  asks before discarding unsaved messages or browser notes
 //   onExitRequest()                /exit in any chat: close the app, or ask first;
 //                                  the chat stays as it is until quitAll or drain
@@ -143,7 +145,7 @@ export function createChatManager(options) {
   const maxWorking = () => knownMaxWorking ?? readMaxWorking();
   const isWorking = (chat) => Boolean(chat.agent?.busy || chat.submitting);
   const hasQueue = chat => Boolean(chat.pending?.count || chat.queueWrites || chat.claiming || chat.queuedRun);
-  const hasDraft = (chat) => hasQueue(chat) || chat.staged.size > 0 || chat.heldNotes.length > 0 || chat.postingNote;
+  const hasDraft = (chat) => hasQueue(chat) || chat.copying > 0 || chat.staged.size > 0 || chat.heldNotes.length > 0 || chat.postingNote;
   const workingCount = () => [...chats.values()].filter(isWorking).length;
   // The chat's own listeners must not break the chat.
   const reportRun = (event) => { try { onRun(event); } catch { /* a notice is best effort */ } };
@@ -294,6 +296,8 @@ export function createChatManager(options) {
       // A new or resumed conversation drops queued notes. On /new, leave
       // the old title with the saved conversation and keep a specialist's name.
       case "reset":
+        chat.attachmentController.abort();
+        chat.attachmentController = new AbortController();
         chat.heldNotes = [];
         chat.pending = null;
         if (!chat.agent.conversation.length) {
@@ -396,7 +400,8 @@ export function createChatManager(options) {
       // A chat restored from the open-chat list keeps its times; a list saved
       // before they were kept gives none.
       closing: null, opening: null, createdAt: createdAt ?? now(), lastActivity: lastActivity ?? now(), replay: createReplayBuffer(replayLimits),
-      staged: new Map(), agent: null, background: backgroundOwner ? { pid: backgroundOwner } : null, backgroundNote: null, botId: null,
+      staged: new Map(), copying: 0, attachmentController: new AbortController(),
+      agent: null, background: backgroundOwner ? { pid: backgroundOwner } : null, backgroundNote: null, botId: null,
       // A bot's chat: runs that ended without a run record and are still to
       // be reported here, and the runs already reported in this chat.
       unrecordedRuns: [], reportedRuns: new Set(),
@@ -747,9 +752,19 @@ export function createChatManager(options) {
   async function pickAttachments(chatId, choose) {
     const chat = get(chatId);
     if (quitting) return [];
+    const { signal } = chat.attachmentController;
     const { canceled, filePaths } = await choose();
-    if (canceled || quitting || chat.closing || chats.get(chatId) !== chat) return [];
-    return stageAttachmentsFromPaths(chat.staged, filePaths);
+    if (canceled || signal.aborted || quitting || chat.closing || chats.get(chatId) !== chat) return [];
+    return stageAttachments(chatId, { paths: filePaths });
+  }
+
+  async function stageAttachments(chatId, input) {
+    const chat = getForInput(chatId);
+    const { signal } = chat.attachmentController;
+    chat.copying++;
+    try {
+      return await stageDesktopAttachments(chat.staged, input, { signal, copy: options.copyAttachments });
+    } finally { chat.copying--; }
   }
 
   // A normal clear needs no prompt. An unsaved message or an unsent browser
@@ -1210,6 +1225,7 @@ export function createChatManager(options) {
     // Marked before quitting: agent.quit() closes the UI synchronously, and
     // that must not read as /exit.
     chat.closing = true;
+    chat.attachmentController.abort();
     teamChats?.cancel(chatId);
     // The next chat is chosen now: stopping a working chat can take seconds,
     // and until then the window would fall back to the oldest chat.
@@ -1718,13 +1734,18 @@ export function createChatManager(options) {
   // After agents release those records, another window may already own
   // them. A second quit can retry cleanup, never those writes.
   let savedBeforeQuit = true;
+  function markQuitting() {
+    quitting = true;
+    for (const chat of chats.values()) chat.attachmentController.abort();
+  }
+
   async function quitAll({ timeoutMs = 15_000 } = {}) {
     teamChats?.cancel();
     if (!quitting) {
       const saved = keepIdleConversations();
       const listed = !restored || !store || persistList();
       savedBeforeQuit = saved && listed;
-      quitting = true;
+      markQuitting();
       handoffs.stopWatching();
     }
     const results = await bounded(Promise.allSettled([...chats.values()].map(quitChat)), timeoutMs);
@@ -1754,7 +1775,7 @@ export function createChatManager(options) {
     chats, background, pollMs: backgroundPollMs, now, loadSession, isWorking, hasTask, titleOf, reportRun, recordChat,
     persistList, emitStatus, keepIdleConversations, ensureStarted, run, restoreConversation,
     isConfigured: () => configured, activeChatId: () => activeChatId,
-    markQuitting: () => { quitting = true; teamChats?.cancel(); },
+    markQuitting: () => { markQuitting(); teamChats?.cancel(); },
   });
 
   return {
@@ -1765,7 +1786,7 @@ export function createChatManager(options) {
     // pin metadata for every chat waiting to restore, including other bots.
     historyChats: botId => [...chats.values()].filter(chat => !chat.closing && chat.botId === botId),
     outreachReady, prepareOutreach, postFollowUp,
-    pickAttachments, submitDraft, taskQueues, freshConversation, reviewAction,
+    pickAttachments, stageAttachments, submitDraft, taskQueues, freshConversation, reviewAction,
     list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
     openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, forgetMissingBots,
     botRunFinished: reports.botRunFinished, deliverBotReports: reports.deliverBotReports, anyWorking, anyTaskRunning, assertNoneWorking, providersInUse, settingsChat, afterSettingsChange, quitAll, debugState,

@@ -40,7 +40,7 @@ test("the source archive contains one application bundle, its launcher, worker e
   for (const path of ["src/main.js", "src/update/boot-guard.js", "src/update/versions.js", "src/desktop/launch.js",
     "src/desktop/dist/index.html", "src/desktop/dist/assets/index.js", "src/desktop/dist/assets/pcm-capture-worklet.js",
     "src/desktop/preload.cjs", "src/desktop/crashed.html", "src/desktop/icons/orion.ico", "src/desktop/electron-runtime.json",
-    "src/apps/key-worker.js", "src/desktop/history-worker.js", "src/desktop/run-summary-worker.js",
+    "src/apps/key-worker.js", "src/desktop/history-worker.js", "src/desktop/run-summary-worker.js", "src/desktop/attachment-worker.js",
     "src/script-check-worker.ps1", "src/skills/ask_bot.md", "src/dictation/parakeet-model.json", "src/dictation/worker.js",
     "src/desktop/pdf-print-main.js", "src/pdf-worker.js", "src/artifacts/preview-worker.js", "src/session-writer.js", "scripts/install-orion.ps1", "README.md"]) {
     assert.ok(paths.includes(path), path);
@@ -145,6 +145,20 @@ test("the bundled installer verifies the signed archive before installing its ru
   assert.equal(result.status, "installed");
   assert.equal(installs, 1);
   assert.ok(readFileSync(join(directory, APPLICATION)).equals(app.code));
+});
+
+test("the installed attachment worker stages and classifies files away from the checkout (#1155)", async () => {
+  const source = join(root, "attachment.txt");
+  writeFileSync(source, "sample");
+  const worker = new Worker(join(copy, "src", "desktop", "attachment-worker.js"));
+  try {
+    worker.postMessage({ input: { paths: [source] }, scope: { directory: root, botId: null }, stopped: new Int32Array(new SharedArrayBuffer(4)) });
+    const [{ result, error }] = await once(worker, "message");
+    assert.equal(error, undefined);
+    assert.equal(result[0].kind, "text");
+    assert.notEqual(result[0].path, source);
+    assert.equal(readFileSync(result[0].path, "utf8"), "sample");
+  } finally { await worker.terminate(); }
 });
 
 test("the installed preview worker can read a workbook without the checkout's modules", async () => {

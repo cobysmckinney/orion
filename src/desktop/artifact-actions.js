@@ -2,7 +2,8 @@
 // original paths, the picker result and all filesystem errors in main.
 import { lstat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
-import { discardStagedAttachments, MAX_ATTACHMENT_BYTES, stageAttachmentsFromPaths } from '../attachments.js';
+import { discardStagedAttachments, MAX_ATTACHMENT_BYTES } from '../attachments.js';
+import { stageDesktopAttachments } from './attachment-staging.js';
 import { namesDataStream, sameFile } from '../paths.js';
 import { SESSION_ID_PATTERN } from './ids.js';
 
@@ -28,7 +29,7 @@ async function checkFiles(source, paths) {
   return files.map(identity);
 }
 
-export function createArtifactStager({ chats, displayed, lookup, choose }) {
+export function createArtifactStager({ chats, displayed, lookup, choose, copy }) {
   let pending = false;
   return async (chatId, conversationId, id, version, updatedAt, compare) => {
     if (pending) throw new Error('The previous file is still being attached.');
@@ -65,7 +66,7 @@ export function createArtifactStager({ chats, displayed, lookup, choose }) {
       // The normal attachment API enforces privacy, size and exclusive
       // creation. Publish both copies together only after the last check.
       let files;
-      try { files = stageAttachmentsFromPaths(copies, paths); }
+      try { files = await stageDesktopAttachments(copies, { paths }, { signal: chat.attachmentController?.signal, copy }); }
       catch { throw new Error('The files couldn’t be attached. Check access and try again.'); }
       const after = await Promise.all(paths.map(artifactStamp));
       if (before.some((stamp, i) => stamp !== after[i])) throw changed();
