@@ -29,6 +29,8 @@ const MARGIN_X = 0.75;
 const CONTENT = Object.freeze({ x: MARGIN_X, y: 1.8, w: SLIDE.width - 2 * MARGIN_X, h: 4.85 });
 const GAP = 0.45;
 const FONT_SIZES = [22, 20, 18, 16, 14, 12];
+const LINE_SPACING = 1.08;
+const spaceAfter = size => Math.round(size * 0.45);
 
 const invalid = (message) => { throw new Error(message); };
 const clean = (value) => String(value).replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
@@ -182,6 +184,7 @@ function slideOf(raw, index) {
   slide.layout = raw.layout ?? (hasContent ? "content" : index === 0 ? "title" : "section");
   if (slide.layout !== "content" && hasContent) invalid(`${where}: a ${slide.layout} slide has only a title and subtitle. Use layout "content" (or leave layout out) for slides with text or visuals.`);
   if (!slide.title && !hasContent && !slide.subtitle) invalid(`${where} is empty.`);
+  if (slide.layout === "content") slide.content = contentLayout(slide, where);
   return slide;
 }
 
@@ -197,35 +200,95 @@ export function validateDeckSpec(spec) {
 
 // --- Layout ---------------------------------------------------------------------
 
+// Approximate word wrapping in ems, allowing for capitals and wide glyphs.
+// Only words wider than the whole box break within a word.
+function wrappedLines(text, width) {
+  let count = 1, used = 0;
+  for (const word of text.split(" ")) {
+    let length = 0;
+    for (const char of word) {
+      if (char === "\t") length += 4;
+      else if (char.length === 2) length += 1.25; // Supplementary characters such as emoji.
+      else if (/[MWmw@%]|[^\x00-\x7f]/.test(char)) length += 1;
+      else length += /[A-Z]/.test(char) ? 0.78 : 0.62;
+    }
+    if (used && used + length > width) { count++; used = 0; }
+    const breaks = Math.max(0, Math.ceil(length / width) - 1);
+    count += breaks;
+    used += length - breaks * width + 0.35;
+  }
+  return count;
+}
+
 // The largest font size at which the lines fit the box, estimating how the
 // text wraps (PowerPoint shrinks text only once a slide is edited).
 function fitFontSize(lines, box, sizes = FONT_SIZES) {
+  // The preview rounds its line height to two decimals. Only the space
+  // between paragraphs needs to fit, not a gap below the last one.
+  const lineHeight = Number((1.2 * LINE_SPACING).toFixed(2));
   for (const size of sizes) {
-    let height = 0;
+    let height = (lines.length - 1) * spaceAfter(size);
     for (const line of lines) {
       const width = Math.max(1, box.w - 0.1 - (line.bullet ? 0.35 + line.level * 0.4 : 0));
-      const perLine = Math.max(8, Math.floor((width * 72) / (size * 0.5)));
-      height += Math.max(1, Math.ceil(line.text.length / perLine)) * size * 1.25 + size * 0.45;
+      height += wrappedLines(line.text, width * 72 / size) * size * lineHeight;
+      if (height > box.h * 72) break;
     }
-    if (height / 72 <= box.h) return size;
+    if (height <= box.h * 72) return size;
   }
-  return sizes.at(-1);
+  return null;
 }
 
 const bodyLines = (block) => [
   ...block.paragraphs.map((text) => ({ text, bullet: false, level: 0 })),
-  ...block.bullets.map((bullet) => ({ text: bullet.text, bullet: true, level: bullet.level })),
+  // PptxGenJS starts a new paragraph at each explicit line break.
+  ...block.bullets.flatMap((bullet) => bullet.text.split("\n").map(text => ({ text, bullet: true, level: bullet.level }))),
 ];
 
-function addBody(slide, theme, block, box, sizes = FONT_SIZES) {
-  const lines = bodyLines(block);
-  if (!lines.length) return;
+function fitBody(lines, box, where, sizes) {
+  if (!lines.length) return null;
   const size = fitFontSize(lines, box, sizes);
+  if (size === null) invalid(`${where}: the text and bullets do not fit. Split the slide or shorten the text.`);
+  return { lines, box, size };
+}
+
+// Prepare the boxes and font sizes once, while the whole deck can still be
+// refused before approval, loading images or writing anything.
+function contentLayout(spec, where) {
+  const area = spec.title ? CONTENT : { ...CONTENT, y: 0.6, h: CONTENT.h + 1.2 };
+  const subtitle = spec.subtitle ? { ...area, y: area.y - 0.1, h: 0.5 } : null;
+  const box = subtitle ? { ...area, y: area.y + 0.55, h: area.h - 0.55 } : area;
+  const lines = bodyLines(spec);
+  let bodyBox = box, visualBox = box;
+  if (lines.length && spec.table) {
+    // Text above, the table below it.
+    const share = Math.min(0.42, 0.12 + lines.length * 0.08);
+    bodyBox = { ...box, h: box.h * share };
+    visualBox = { ...box, y: box.y + bodyBox.h + 0.2, h: box.h - bodyBox.h - 0.2 };
+  } else if (lines.length && (spec.image || spec.chart)) {
+    // Text on the left, the picture or chart on the right.
+    const left = (box.w - GAP) * 0.45;
+    bodyBox = { ...box, w: left };
+    visualBox = { ...box, x: box.x + left + GAP, w: box.w - left - GAP };
+  }
+  const columns = spec.columns.map((column, index) => {
+    const width = (box.w - GAP * (spec.columns.length - 1)) / spec.columns.length;
+    const x = box.x + index * (width + GAP);
+    const heading = column.heading ? { x, y: box.y, w: width, h: 0.5 } : null;
+    const offset = heading ? 0.6 : 0;
+    const columnBox = { x, y: box.y + offset, w: width, h: box.h - offset };
+    return { heading, body: fitBody(bodyLines(column), columnBox, `${where} column ${index + 1}`, [18, 16, 14, 12]) };
+  });
+  return { subtitle, body: fitBody(lines, bodyBox, where), columns, visualBox };
+}
+
+function addBody(slide, theme, body) {
+  if (!body) return;
+  const { lines, box, size } = body;
   const runs = lines.map((line, index) => ({ text: line.text, options: {
-    breakLine: index < lines.length - 1, paraSpaceAfter: Math.round(size * 0.45),
+    breakLine: index < lines.length - 1, paraSpaceAfter: spaceAfter(size),
     ...(line.bullet ? { bullet: { indent: Math.round(size * 0.95) }, indentLevel: line.level, fontSize: size - line.level * 2 } : {}),
   } }));
-  slide.addText(runs, { ...box, fontFace: theme.font, fontSize: size, color: theme.body, valign: "top", margin: 0, lineSpacingMultiple: 1.08 });
+  slide.addText(runs, { ...box, fontFace: theme.font, fontSize: size, color: theme.body, valign: "top", margin: 0, lineSpacingMultiple: LINE_SPACING });
 }
 
 // The largest box of the picture's proportions inside `box`, centered.
@@ -308,42 +371,20 @@ function contentSlide(pptx, slide, theme, spec, images, number) {
       color: theme.title, valign: "middle", margin: 0 });
     slide.addShape(pptx.ShapeType.rect, { x: MARGIN_X, y: 1.45, w: 0.9, h: 0.06, fill: { color: theme.accent }, line: { type: "none" } });
   }
-  let box = spec.title ? { ...CONTENT } : { ...CONTENT, y: 0.6, h: CONTENT.h + 1.2 };
-  if (spec.subtitle) {
-    slide.addText(spec.subtitle, { x: box.x, y: box.y - 0.1, w: box.w, h: 0.5, fontFace: theme.font, fontSize: 16, color: theme.muted, valign: "top", margin: 0 });
-    box = { ...box, y: box.y + 0.55, h: box.h - 0.55 };
+  const { subtitle, body, columns, visualBox } = spec.content;
+  if (subtitle) {
+    slide.addText(spec.subtitle, { ...subtitle, fontFace: theme.font, fontSize: 16, color: theme.muted, valign: "top", margin: 0 });
   }
-  const hasBody = spec.bullets.length > 0 || spec.paragraphs.length > 0;
-  const visual = spec.image ? "image" : spec.table ? "table" : spec.chart ? "chart" : null;
-  let bodyBox = box, visualBox = box;
-  if (hasBody && visual === "table") {
-    // Text above, the table below it.
-    const lines = bodyLines(spec);
-    const share = Math.min(0.42, 0.12 + lines.length * 0.08);
-    bodyBox = { ...box, h: box.h * share };
-    visualBox = { ...box, y: box.y + bodyBox.h + 0.2, h: box.h - bodyBox.h - 0.2 };
-  } else if (hasBody && visual) {
-    // Text on the left, the picture or chart on the right.
-    const left = (box.w - GAP) * 0.45;
-    bodyBox = { ...box, w: left };
-    visualBox = { ...box, x: box.x + left + GAP, w: box.w - left - GAP };
-  }
-  if (hasBody) addBody(slide, theme, spec, bodyBox);
-  if (spec.columns.length) {
-    const width = (box.w - GAP * (spec.columns.length - 1)) / spec.columns.length;
-    spec.columns.forEach((column, index) => {
-      const x = box.x + index * (width + GAP);
-      let top = box.y;
-      if (column.heading) {
-        slide.addText(column.heading, { x, y: top, w: width, h: 0.5, fontFace: theme.font, fontSize: 18, bold: true, color: theme.accent, valign: "top", margin: 0 });
-        top += 0.6;
-      }
-      addBody(slide, theme, column, { x, y: top, w: width, h: box.y + box.h - top }, [18, 16, 14, 12]);
-    });
-  }
-  if (visual === "image") addImage(slide, theme, spec.image, images.get(spec.image.path), visualBox);
-  if (visual === "table") addTable(slide, theme, spec.table, visualBox);
-  if (visual === "chart") addChart(pptx, slide, theme, spec.chart, visualBox);
+  addBody(slide, theme, body);
+  columns.forEach((column, index) => {
+    if (column.heading) {
+      slide.addText(spec.columns[index].heading, { ...column.heading, fontFace: theme.font, fontSize: 18, bold: true, color: theme.accent, valign: "top", margin: 0 });
+    }
+    addBody(slide, theme, column.body);
+  });
+  if (spec.image) addImage(slide, theme, spec.image, images.get(spec.image.path), visualBox);
+  if (spec.table) addTable(slide, theme, spec.table, visualBox);
+  if (spec.chart) addChart(pptx, slide, theme, spec.chart, visualBox);
   slide.addText(String(number), { x: SLIDE.width - MARGIN_X - 0.8, y: 6.93, w: 0.8, h: 0.3, fontFace: theme.font, fontSize: 10, color: theme.muted, align: "right", valign: "middle", margin: 0 });
 }
 
