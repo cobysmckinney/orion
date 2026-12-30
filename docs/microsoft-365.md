@@ -41,7 +41,15 @@ Gizmo reads calendars, searches messages and looks up availability directly. It 
 
 Gizmo asks each time before it sends, replies, forwards, invites someone to a meeting, deletes an item, shares a link, changes permissions or edits inbox rules and mailbox settings. Changes to shared lists and writes outside `/me` also need approval. If Gizmo cannot tell who owns a list, it asks. A deny rule can block any of these actions.
 
-A `$batch` request follows the strictest decision for any item in it. Only `requests` is accepted at the top level. Each request can include only `id`, `method`, `url`, `headers`, `body`, `dependsOn` and `atomicityGroup`. Gizmo shows recipients, subject and text for review. For actions on a saved item, it looks up the actual message first.
+A `$batch` request follows the strictest decision for any item in it. Only `requests` is accepted at the top level. Each request can include only `id`, `method`, `url`, `headers`, `body`, `dependsOn` and `atomicityGroup`. Gizmo shows recipients, subject and text for review. For actions on a saved item, it looks up the actual message first. A batch cannot change a message and send one: Gizmo would show the message as it was before the change. Make the change first, then send the message in its own request.
+
+Every approval lists all the people a request reaches, in full. A shortened preview says how many characters are not shown.
+
+- **Email**: To, Cc, Bcc, Reply-To, subject and text, whether the message is JSON or base64 MIME and whether it comes from the request or a local file. A reply also shows the address that replies to the original message go to.
+- **Inbox rules**: forwarding and redirect addresses first, then the other actions, then the conditions. For a change to a saved rule, Gizmo also shows what the rule does now.
+- **Automatic replies**: the reply inside your organization and the reply to people outside it on separate lines. If a change turns on replies you saved earlier, Gizmo shows those too.
+
+If Gizmo cannot read a message, rule, meeting or sharing request reliably, it refuses it without asking you and tells the model how to send it instead. A request that sends or attaches a local file is stopped if the file changed after you approved it.
 
 Scheduled tasks can read and make routine changes such as creating drafts unless their saved rules are stricter. Anything that needs a person’s approval is refused when no one is there.
 
