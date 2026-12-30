@@ -15,7 +15,7 @@ import { fileRevision, fileRevisionOnDisk } from "../file-writes.js";
 import { hasChosenDirectory, workspaceDirectory } from "../workspace.js";
 import { ARTIFACT_KINDS, ARTIFACT_TYPES, CREATABLE_TYPES, MAX_VIEW_BYTES, artifactKindOf } from "./kinds.js";
 import { cleanTitle } from "./store.js";
-import { pdfPageOptions, pdfPageCount, printPdf, validatePrintedPdf } from "./host.js";
+import { pdfPageOptions, pdfPageCount, printPdf } from "./host.js";
 import { validateDeckSpec, writeDeck, PPTX_LIMITS } from "./pptx-writer.js";
 import { imageInfo } from "./package.js";
 
@@ -253,11 +253,11 @@ async function build(request, { signal }) {
   if (request.type === "html") return { bytes: Buffer.from(request.html, "utf8"), facts: {}, external: externalReferences(request.html) };
   if (request.type === "pdf") {
     const bytes = await printPdf(request.html, request.page, { signal });
-    if (!await validatePrintedPdf(bytes, signal)) {
+    const pages = await pdfPageCount(bytes, signal);
+    if (!pages) {
       refuse("The printer did not return a PDF that Gizmo could verify. Nothing was saved. Try printing again or save the page as HTML.");
     }
-    const pages = pdfPageCount(bytes);
-    return { bytes, facts: pages ? { pages } : {}, external: externalReferences(request.html) };
+    return { bytes, facts: { pages }, external: externalReferences(request.html) };
   }
   const result = await writeDeck(request.deck, { title: request.title, images: loadDeckImages(request.deck) });
   return { bytes: result.bytes, external: [], facts: { slides: result.slides, ...(result.charts ? { charts: result.charts } : {}),

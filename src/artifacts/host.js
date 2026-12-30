@@ -66,9 +66,9 @@ export function printPdf(html, options, context = {}) {
   return host ? host.printPdf(html, options, context) : printPdfWithRuntime(html, options, context);
 }
 
-// PDF.js can recover a truncated file. Require a complete trailer on a
-// fresh print. Return the number of readable pages, or zero on failure.
-export async function validatePrintedPdf(bytes, signal) {
+// Count only pages in the parsed tree. PDF.js can recover a truncated file,
+// so a fresh print also needs a complete trailer. Return zero on failure.
+export async function pdfPageCount(bytes, signal) {
   signal?.throwIfAborted();
   if (!Buffer.isBuffer(bytes) || bytes.toString("latin1", 0, 5) !== "%PDF-") return 0;
   const tail = bytes.toString("latin1", Math.max(0, bytes.length - 1024));
@@ -79,10 +79,4 @@ export async function validatePrintedPdf(bytes, signal) {
     signal?.throwIfAborted();
     return 0;
   }
-}
-
-// How many pages a PDF written by Chromium has (0 when it cannot be told).
-export function pdfPageCount(bytes) {
-  const matches = bytes.toString("latin1").match(/\/Type\s*\/Page(?![A-Za-z])/g);
-  return matches ? matches.length : 0;
 }
