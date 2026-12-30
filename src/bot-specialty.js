@@ -18,6 +18,7 @@ function source(mission) {
 const nameField = /\b(?:(?<party>client|customer|company|contact|account|project|vendor|supplier|team)(?:['’]s)?|code[ -]?name|(?:private|internal|confidential|sensitive|secret|restricted)[ \t]+(?:name|alias|code|identifier|id))\b/giu;
 const namePrefix = /^[ \t]*(?:(?<kind>code[ -]?name|name|alias|identifier|id)\b[ \t]*)?(?:(?<verb>is|was|named|called)\b[ \t]*)?(?<separator>[:=–—-][ \t]*)?/iu;
 const properName = /^\p{Lu}[\p{L}\p{M}\p{N}'’_-]*(?:[ \t]+(?:(?:&|and|of)[ \t]+)?\p{Lu}[\p{L}\p{M}\p{N}'’_-]*)*/u;
+const paymentParty = /\b(?:payroll[ \t]+for|(?:invoices?|payments?)[ \t]+(?:for|to|from))[ \t]+/giu;
 const declaredValue = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}'’_-]*(?:[ \t]+(?!(?:and|then|but|for|with|from|on|in|at|to|about|when|is)\b)[\p{L}\p{M}\p{N}'’_-]+)*/iu;
 // Apostrophes inside words do not open or close a quotation.
 const quoted = /"[^"]+"|“[^”]+”|„[^“]+“|«[^»]+»|「[^」]+」|『[^』]+』|`[^`]+`|(?<![\p{L}\p{M}\p{N}])['‘].*?['’](?![\p{L}\p{M}\p{N}])/gu;
@@ -35,13 +36,23 @@ function nameValue(text, field, { kind, verb, separator }) {
 // Use the same private spans for the model input and for checking new and
 // cached suggestions. Keep the rest of each sentence intact.
 function maskNames(mission, collect) {
+  // "Run payroll for Amber Orchard" names a party without saying
+  // "client". Check after explicit declarations so they retain priority.
+  const text = maskFields(mission, nameField, collect);
+  return maskFields(text, paymentParty, collect);
+}
+
+function maskFields(mission, fields, collect) {
   let output = "", cursor = 0;
-  for (const field of mission.matchAll(nameField)) {
+  for (const field of mission.matchAll(fields)) {
     if (field.index < cursor) continue;
     const end = field.index + field[0].length;
-    const prefix = namePrefix.exec(mission.slice(end));
-    const start = end + prefix[0].length;
-    const name = nameValue(mission.slice(start), field, prefix.groups);
+    const prefix = fields === nameField ? namePrefix.exec(mission.slice(end)) : null;
+    const start = end + (prefix?.[0].length ?? 0);
+    const rest = mission.slice(start);
+    // Keep ordinary tasks like "review invoices for missing receipts".
+    const name = prefix ? nameValue(rest, field, prefix.groups)
+      : quotedName.exec(rest)?.[0] ?? properName.exec(rest)?.[0];
     if (!name) continue;
     collect?.(name);
     output += mission.slice(cursor, start) + "[private]";

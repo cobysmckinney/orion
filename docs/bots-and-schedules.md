@@ -28,7 +28,7 @@ Leave **Specialty** blank and save a bot with custom instructions. Gizmo asks yo
 
 When Gizmo opens, it fills in missing specialties for existing bots one at a time. Each suggestion uses a model request and may count toward your provider’s usage or cost. Only the saved instructions go into that request. Gizmo keeps the result until the instructions change. Built-in templates have ready-made labels and the default bot offers **General help**. Neither needs a request.
 
-All bots see the label. The roster leaves out the instructions, notebook, chats and reports. AI can make mistakes, so review the label in **Bot settings → Profile**. If there’s too little information, the bot still appears by name and @handle. If the provider is unavailable, Gizmo tries again when you next save the profile or open the app.
+All bots see the label. The roster leaves out the instructions, notebook, chats and reports. Gizmo filters common private details, but it can miss names. If your instructions contain sensitive information, enter a **Specialty** before saving to skip the suggestion. Review suggested labels in **Bot settings → Profile**. If there’s too little information, the bot still appears by name and @handle. If the provider is unavailable, Gizmo tries again when you next save the profile or open the app.
 
 To choose your own wording, enter a **Specialty** in **Bot settings → Profile**. All bots can see it, so leave out private details. Your label stays in place when you edit instructions and skips the AI request. Clear it and save to switch back to automatic suggestions.
 

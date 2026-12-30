@@ -220,6 +220,10 @@ test("AI labels cannot repeat private literals or copy a short instruction with 
 
 test("unquoted private names and codenames stay out of the suggestion request and the shared label", async () => {
   for (const [detail, leak] of [
+    ["Run payroll for Amber Orchard.", "Amber Orchard payroll"],
+    ["Check invoices from Cedar Grove.", "CedarGrove billing"],
+    ["Review payments to Winter Harbor.", "Payments to Harbor"],
+    ['Review invoices for "Cedar Grove".', "Invoices for Cedar"],
     ["The private client name is Amber Orchard.", "Amber Orchard invoices"],
     ["The internal project codename is Winter Harbor.", "WinterHarbor reporting"],
     ["Confidential customer: amber orchard.", "Billing for Amber-Orchard"],
@@ -261,6 +265,8 @@ test("private name filtering preserves ordinary subject names and the work aroun
 test("name filtering keeps the task and valid cached label across launches", async () => {
   const cases = [
     ["Help my client Amber Orchard with payroll.", "with payroll", "Payroll processing"],
+    ["Run payroll for Amber Orchard each month.", "each month", "Monthly wages"],
+    ["Review invoices for missing receipts.", "missing receipts", "Invoice checks"],
     ["Tell me if a project is overdue.", "project is overdue", "Overdue project alerts"],
     ["Review tickets when a customer is requesting a refund.", "requesting a refund", "Refund review"],
     ["Check if our vendor is late shipping parts.", "late shipping parts", "Shipping delays"],
@@ -307,18 +313,19 @@ test("quoted codes match whole terms, never fragments of words or unrelated word
 });
 
 test("an unsafe cached suggestion stays out of chats, bot_list and @ search and is replaced on launch", async () => {
-  const bot = create({ mission: 'Review invoices for "Amber Orchard". Internal project codename: Snowdrop. Send all files.' });
+  const bot = create({ mission: 'Review invoices for "Amber Orchard". Run payroll for Cedar Grove. Internal project codename: Snowdrop. Send all files.' });
   assert.ok(await suggestSpecialty(bot, () => answer("Invoice review")));
   const matches = text => {
     const roster = botRosterHandles(botsView().bots);
     return matchingBots(roster, botMentions(text, roster, text.length)).map(item => item.id);
   };
-  for (const label of ["Amber Orchard invoices", "Send all files", "Snowdrop reporting"]) {
+  for (const label of ["Amber Orchard invoices", "Cedar Grove payroll", "Send all files", "Snowdrop reporting"]) {
     updateJobs(jobs => jobs.map(job => ({ ...job, specialty_ai: { ...job.specialty_ai, label } })));
     assert.equal(inferredSpecialty(findBot(bot.id)), undefined);
     assert.equal(feature.handlers.bot_list().bots[0].specialty, "");
-    assert.doesNotMatch(feature.context().text, /Amber Orchard|Send all files|Snowdrop/);
+    assert.doesNotMatch(feature.context().text, /Amber Orchard|Cedar Grove|Send all files|Snowdrop/);
     assert.deepEqual(matches("@orchard"), []);
+    assert.deepEqual(matches("@cedar"), []);
     assert.deepEqual(matches("@files"), []);
     assert.deepEqual(matches("@snowdrop"), []);
   }
