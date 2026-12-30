@@ -538,6 +538,59 @@ for (const control of ["bot mute", "all bots", "scheduler", "tray", "bot actions
   });
 }
 
+// A backup can restore a permission without going through its normal
+// Resume control. Older exports can also omit whole categories.
+for (const [control, category] of [["bot mute", "all"], ["all actions", "preferences"], ["scheduler", "config"], ["profile", "schedule"]]) {
+  test(`restoring a pre-pause backup skips files received while paused (${category})`, async t => {
+    const { exportData, finishDesktopImport, importData, MANIFEST_NAME, reviewDesktopImport } = await import("../src/data-transfer.js");
+    const bot = make("Filing", mission, true);
+    // A restored profile can have been saved on a clock ahead of ours.
+    const created = Date.now() + (category === "schedule" ? MINUTE : -3 * DAY);
+    updateJobs(jobs => jobs.map(job => ({ ...job, created_at: new Date(created).toISOString() })));
+    const before = await desktop(t, () => quiet);
+    await before.preferences.ensure();
+    await before.tick();
+    const { folder, manifest } = exportData(join(workspace, "export-" + category));
+    if (category !== "all") {
+      manifest.categories = manifest.categories.filter(entry => entry.id === category);
+      writeFileSync(join(folder, MANIFEST_NAME), JSON.stringify(manifest));
+    }
+    await setPause(control, bot, true);
+    writeFileSync(join(bot.workspace, "paused.txt"), "Private notes");
+    before.service.close();
+    await before.chats.quitAll();
+    const at = before.now() - 60 * MINUTE;
+    const owner = fingerprint("another bot");
+    const claim = await claimOpportunity(before.store, { key: fingerprint("agenda"), observed: at, owner },
+      "chat", fingerprint("exchange"), at);
+    assert.ok(await claimAction(before.store, claim, draft(), () => true, () => ({
+      name: fingerprint("draft"), revision: fingerprint("version"), session: fingerprint("session"), empty: true, checklist: false,
+    })));
+    const checks = before.store.read().checks;
+    if (category === "config") importData(folder, { replace: true });
+    else {
+      const { review } = reviewDesktopImport(folder);
+      finishDesktopImport({ folder, review }, { running: () => [] });
+    }
+    assert.deepEqual(before.store.read().checks, checks, "restore keeps local receipts and daily limits");
+    assert.equal(actionAvailable(before.store.read().checks, owner, before.now()), false);
+    const started = [];
+    const { tick, calls, notices } = await desktop(t, input => doMission(input.evidence), {
+      runMission: async (_, task, reserve) => { if (await reserve()) started.push(task); return true; },
+    });
+    await tick(1);
+    await tick(1);
+    assert.deepEqual(started, []);
+    assert.deepEqual(notices, []);
+    assert.deepEqual(calls, []);
+    writeFileSync(join(bot.workspace, "permitted.txt"), "New notes");
+    await tick(1);
+    await tick(1);
+    assert.deepEqual(calls.map(call => call.input.evidence), ["permitted.txt"]);
+    assert.equal(started.length, 1);
+  });
+}
+
 test("a short mute invalidates an in-flight check without pausing another bot or unrelated preference edits", async t => {
   const muted = make("One", DEFAULT_MISSION, true);
   const active = make("Two", DEFAULT_MISSION, true);

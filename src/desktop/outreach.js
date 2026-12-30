@@ -33,6 +33,16 @@ function backgroundAllowed(preferences, policy) {
   return preferences.automaticFollowUps !== false && !policy.disableScheduledRuns && readTunables().tunables.schedulerEnabled !== false;
 }
 
+// A restored profile can carry a creation time from another computer.
+// Only a bot absent at startup can be new before the first idle check.
+// If the directory is unavailable, start with a fresh folder baseline.
+function atStartup(jobs) {
+  try {
+    const schedule = jobs();
+    return schedule && { owners: new Set(listBots(schedule).map(ownerKey)), permissions: readAutomaticAccess() };
+  } catch { return null; }
+}
+
 function draftReceipt(file, kind, source) {
   if (!file) return `I couldn’t confirm that my ${kind} was saved. I won’t try again automatically.`;
   const why = {
@@ -47,8 +57,7 @@ function draftReceipt(file, kind, source) {
 export function createBotOutreach({ chats, preferences, notify = () => {}, available = () => true, runMission,
   now = Date.now, policy = machinePolicy, jobs = directory, store = outreachStore() }) {
   const launched = now();
-  let knownBots = new Set();
-  let previousAccess = readAutomaticAccess();
+  let previousScan = atStartup(jobs);
   let controller = null;
   let closed = false;
 
@@ -81,8 +90,8 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       };
       if (isBotJob(bot)) {
         try {
-          const createdHere = knownBots?.has(owner) === false && Date.parse(bot.created_at) >= launched &&
-            !bot.automatic_resume && accessRevision(bot, previousAccess) === access;
+          const createdHere = previousScan && !previousScan.owners.has(owner) && Date.parse(bot.created_at) >= launched &&
+            !bot.automatic_resume && accessRevision(bot, previousScan.permissions) === access;
           const { snapshot, choices: batches, settling } = await inspectFiles(bot, schedule, state, time, rules, { createdHere, room, access });
           if (snapshot) folders[owner] = snapshot;
           // Give arrivals one check before starting an assignment without
@@ -125,8 +134,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       await saveFolders(store, state.folders, folders);
       // Include muted bots without reading their folders. Their first
       // check on resuming should start with what is already there.
-      knownBots = new Set(bots.map(ownerKey));
-      previousAccess = permissions;
+      previousScan = { owners: new Set(bots.map(ownerKey)), permissions };
     }
     return choices.sort((a, b) => Number(Boolean(b.previous)) - Number(Boolean(a.previous)) || b.reason.observed - a.reason.observed);
   }
@@ -305,7 +313,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       const prefs = preferences.read();
       const rules = policy();
       if (!backgroundAllowed(prefs, rules)) {
-        knownBots = null;
+        previousScan = null;
         await saveFolders(store, store.read().folders, {});
         return;
       }

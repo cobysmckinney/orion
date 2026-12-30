@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { dataDir } from "../src/data-dir.js";
 import { checkDesktopImport, finishDesktopImport, reviewDesktopImport, exportData, exportForDesktop, importData, importPreviewForDesktop, previewImport, readExport, runTransfer, CATEGORIES, MANIFEST_NAME, DATA_FOLDER } from "../src/data-transfer.js";
 import { PREFERENCE_KEYS, preferencesView } from "../src/desktop/preferences.js";
+import { outreachStore } from "../src/desktop/outreach-state.js";
 import { createVisitStore } from "../src/browser/visits.js";
 import { readJobs } from "../src/schedule.js";
 import { removeTree } from "./helpers/fixture-home.js";
@@ -677,6 +678,52 @@ test("a replacement import moves a setting and its recovery copy together", () =
   assert.equal(readFileSync(join(backup, "desktop-preferences.json.bak"), "utf8"), "only surviving settings");
   assert.equal(existsSync(join(local, "providers.json.bak")), false, "no stale provider list can be restored here");
   assert.equal(JSON.parse(readFileSync(join(local, "desktop-preferences.json.bak"), "utf8")).autoDoneDays, 3);
+});
+
+function savedObservations(home) {
+  const store = outreachStore(join(dataDir({ home }), "bot-outreach.json"));
+  const stamp = "a".repeat(43);
+  const folder = { directory: stamp, at: Date.now(), seen: [stamp], version: "one" };
+  store.update(history => ({ ...history, folders: { [stamp]: folder }, laterField: "kept" }));
+  return store;
+}
+
+test("only a verified import of settings or permissions resets local folder observations", () => {
+  const source = fresh("folder-source"), home = fresh("folder-target");
+  const store = savedObservations(home);
+  const before = store.read();
+  write(join(dataDir({ home: source }), "notes.md"), "Just a note");
+  const notes = exportData(fresh("notes-only"), { home: source });
+  importData(notes.folder, { home });
+  assert.deepEqual(store.read(), before);
+  write(join(dataDir({ home: source }), "approvals.json"), '{"rules":[]}');
+  const { folder } = exportData(fresh("permission-rules"), { home: source });
+  const { review } = reviewDesktopImport(folder, { home });
+  writeFileSync(join(folder, DATA_FOLDER, "notes.md"), "Other notes");
+  assert.throws(() => importData(folder, { home, replace: true, review }), /changed after review/);
+  assert.deepEqual(store.read(), before);
+  importData(folder, { home, replace: true });
+  assert.deepEqual(store.read(), { ...before, folders: {} });
+});
+
+test("an inability to reset local folder observations rolls back restored permissions", t => {
+  const source = fresh("rollback-source"), home = fresh("rollback-target");
+  const store = savedObservations(home);
+  const before = store.read();
+  const settings = join(dataDir({ home }), "config");
+  write(settings, "SCHEDULER_ENABLED=0\n");
+  write(join(dataDir({ home: source }), "config"), "SCHEDULER_ENABLED=1\n");
+  const { folder } = exportData(fresh("restore-scheduling"), { home: source });
+  const rename = fs.renameSync;
+  const mock = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === store.path()) throw new Error("disk full");
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => importData(folder, { home, replace: true }), /disk full.*Nothing was imported/); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.deepEqual(store.read(), before);
+  assert.equal(readFileSync(settings, "utf8"), "SCHEDULER_ENABLED=0\n");
 });
 
 test("rollback restores preferences and keeps the correct backup of every store", (t) => {

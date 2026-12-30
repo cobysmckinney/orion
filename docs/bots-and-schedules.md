@@ -22,7 +22,7 @@ Automatic actions are on by default. You don’t need to write a rule or message
 
 A specialist waits for each new file to contain data and keep the same size and file times across two checks, even for a message about its name alone. A long pause in a download can look like a finished file.
 
-When you resume follow-ups or turn automatic actions back on, the specialist skips files already present at its first folder check. This keeps a file that arrived during a pause from starting work later. You can still ask the bot to handle that file in chat.
+When you resume follow-ups, turn automatic actions back on or restore settings, bots or permission rules from a backup, the specialist skips files already present at its first folder check. This keeps a file that arrived during a pause from starting work later. You can still ask the bot to handle that file in chat.
 
 A bot can check back later on one group of documents while it handles other arrivals. If its folder has more than 200 files at the top level, automatic file checks pause until the count falls back to 200 or fewer. The bot keeps pending checks for up to 14 days.
 

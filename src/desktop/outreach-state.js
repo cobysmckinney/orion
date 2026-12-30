@@ -1,6 +1,7 @@
 // Limit background requests and interruptions across restarts. The local
 // record contains only hashes, times and flags. Once posted, a follow-up
 // is saved in its own conversation like any other message.
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../constants.js";
 import { defineStore, jsonObjectParser } from "../core/store.js";
@@ -47,9 +48,23 @@ function parseHistory(text) {
   return record;
 }
 
-export const outreachStore = (path = join(CONFIG_DIR, "bot-outreach.json")) => defineStore({
+const historyPath = directory => join(directory, "bot-outreach.json");
+export const outreachStore = (path = historyPath(CONFIG_DIR)) => defineStore({
   name: "bot-outreach", path, kind: "record", parse: parseHistory, empty: () => ({ checks: [], folders: {} }),
 });
+
+// An import can restore permissions from before a pause, bypassing the
+// normal Resume controls. Keep local receipts and limits, but start the
+// next scan from the files present in each specialist's folder then.
+export function resetImportedFolders(directory) {
+  const path = historyPath(directory);
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  if (!file) return;
+  if (!file.isFile()) throw new Error("Cannot reset automatic file checks because the local follow-up history is not a regular file.");
+  outreachStore(path).update(history => {
+    if (Object.keys(history.folders).length) return { ...history, folders: {} };
+  });
+}
 
 // A request for a later look belongs to exactly this evidence. New
 // instructions, another chat or a different set of files get a new key.
