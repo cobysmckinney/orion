@@ -39,7 +39,7 @@
     "src/desktop/renderer/App.jsx": "d241becfff976388d63c34b585f736d248721d01bb4dcdaa7164f68a5740b45a",
     "src/desktop/renderer/AppDirectory.jsx": "acb2522975c55714d1f365a9e130dc41acc02f5ed655018318ef340fe08a9e5a",
     "src/desktop/renderer/AppMarks.jsx": "ffce8d8e7f7174a2dca42b88287cab74462b8c93c2fa67f25ef41d92c90b64ef",
-    "src/desktop/renderer/ApprovalCard.jsx": "dc48aa66c041d149a5a55d35ab98ff73446eae4577b84467da1d640d66e14ab7",
+    "src/desktop/renderer/ApprovalCard.jsx": "cca0a9921c63194001bbc42ae95d385722c16cca8b41757c69ae8b9b4dd55bc7",
     "src/desktop/renderer/AppsPage.jsx": "a938bd031e2fb2755db94499cdfd70056210c39416228437b647da3694e6f1ab",
     "src/desktop/renderer/ArtifactPanel.jsx": "62e7d7128ba8772d7e07b10de2bad49f693b1872ee7ee247dc5b6c3220cf478a",
     "src/desktop/renderer/AvatarCustomizer.jsx": "630c21ee2c9a47db64dea8846c5abaa7fa1118acdff3f660d03d1c267ed9dbc4",
@@ -226,9 +226,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-DaI3Icp5.js": "46a9f5017710e7cd9c1053ad44dbf206478014a78df5fe8d68960010de91e963",
+    "assets/index-C5GHjY-a.js": "546688f5f3c778873a474ab427f893fddcd0908de6297ce1c74304f5c2d5706c",
     "assets/index-udyrYPKv.css": "f89c35cb3e49f2e0c1663c5e7949ae4597d148d10eb721a3af9b79b610e2cdaf",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "65d69d909cc486b7d97e9ce7f5b4366a8af4f5aaba500a377247ef9e272a6d4b"
+    "index.html": "12dd9491cc6f0e64b0d3d14a8cc90c2e86a1e9d580d02c5c21ecb5dbd7b54a4f"
   }
 }

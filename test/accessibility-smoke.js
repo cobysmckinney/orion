@@ -699,6 +699,28 @@ async function checkPaperclipMessages() {
   }
 }
 
+async function checkQuestionDescriptions() {
+  // Start with a keyboard interaction, as when tabbing out of the composer.
+  await press('Tab');
+  await nextPaint();
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  const inspect = (method, params) => window.webContents.debugger.sendCommand(method, params);
+  for (const [id, items] of [[1, []], [2, [{ key: 'tomorrow', label: 'Tomorrow' }]]]) {
+    const prompt = { type: 'prompt', kind: 'question', chatId, id, label: 'Which day works best?', items };
+    // Move away from the composer so the new question may take focus.
+    await js(`document.getElementById('settings').focus(); a11yDemo.deliver(${JSON.stringify(prompt)})`);
+    await until("document.activeElement.id === 'prompt-input'", 'the question focuses its answer field');
+    const { root } = await inspect('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await inspect('DOM.querySelector', { nodeId: root.nodeId, selector: '#prompt-input:focus' });
+    const { nodes: [field] } = await inspect('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+    assert.equal(field.role.value, 'textbox');
+    assert.equal(field.name.value, 'Your answer');
+    assert.equal(field.description?.value, prompt.label);
+    await js(`a11yDemo.deliver({ type: 'dismiss-prompt', chatId: '${chatId}', id: ${id} })`);
+    await until("!document.getElementById('prompt')", 'the question closes');
+  }
+}
+
 async function checkQuestionDrafts() {
   const other = await js("orion.bots.view().then(data => data.bots[0].id)");
   const selected = "document.querySelector('[data-chat-id].selected').dataset.chatId";
@@ -2926,6 +2948,7 @@ async function run() {
   await media(false);
   await until("!!document.getElementById('input') && !document.getElementById('input').disabled && !document.querySelector('.splash')", 'the demo starts');
   await js(`${AXE}\n;true`);
+  await checkQuestionDescriptions();
   await checkNewChat();
   await checkWelcomeCounts();
   await checkSentReferences();

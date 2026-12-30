@@ -217,6 +217,18 @@ test("only a free-form question pairs suggestions with a typed answer", () => {
   for (const html of [question, choice]) assert.match(html, /class="choice" aria-disabled="true">Tomorrow/);
   assert.match(question, /maxLength="10000".*Or type your own answer/);
   assert.match(question, />Skip<.*disabled="">Answer</);
+  assert.doesNotMatch(question, /aria-describedby=|id="prompt-label"/, "no reference to an absent question");
+  for (const items of [[], [{ key: 2, label: "Tomorrow" }]]) {
+    const labeled = card("question", { label: "Which day?", items });
+    assert.match(labeled, /<p id="prompt-label"[^>]*>Which day\?<\/p>/);
+    assert.match(labeled, /<input id="prompt-input"[^>]*aria-label="Your answer"/);
+    assert.match(labeled, /<input id="prompt-input"[^>]*aria-describedby="prompt-label"/);
+  }
+  for (const kind of ["input", "editor"]) {
+    const setup = card(kind, { label: "File name" });
+    assert.match(setup, /id="prompt-input"[^>]*aria-label="File name"/);
+    assert.doesNotMatch(setup, /aria-describedby=/, "the setup field's name already says what to enter");
+  }
   assert.doesNotMatch(choice, /prompt-input|type="submit"/);
   const input = card("input", { secret: true });
   assert.match(input, /type="password"/);

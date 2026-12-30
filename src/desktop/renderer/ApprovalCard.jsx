@@ -236,7 +236,8 @@ function QuestionCard({ prompt, onAnswer, draft, onDraft }) {
       </div>}
       {kind === 'editor' && <textarea {...field} aria-label={label || 'Text'} />}
       {kind === 'input' && <input {...field} type={prompt.secret ? 'password' : 'text'} autoComplete="off" aria-label={label || 'Answer'} />}
-      {asking && <input {...field} type="text" autoComplete="off" aria-label="Your answer" placeholder={items.length ? 'Or type your own answer' : 'Your answer'} />}
+      {asking && <input {...field} type="text" autoComplete="off" aria-label="Your answer" aria-describedby={label ? 'prompt-label' : undefined}
+        placeholder={items.length ? 'Or type your own answer' : 'Your answer'} />}
       {!choice && <div className="prompt-actions">
         <Button id="cancel" onClick={cancel}>{asking ? 'Skip' : 'Cancel'}</Button>
         <Button id="confirm" type="submit" variant="primary" disabled={invalid}>{asking ? 'Answer' : kind === 'editor' ? 'Save' : 'Continue'}</Button>
