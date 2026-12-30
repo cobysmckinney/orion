@@ -284,9 +284,9 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
             maxLength={MAX_PROMPT_CHARS} required placeholder="What should the bot do each time? What should it report?" />
         </Field>}
       </>}
-      {brief && <BriefSources source={form.briefSource} onChange={mission ? null : value => change('briefSource', value)} />}
+      {brief && <BriefSources owner={owner} item={item} host={host} convert={convert} source={form.briefSource} onChange={mission ? null : value => change('briefSource', value)} />}
       <WhenFields form={form} input={input} allowManual={mission} allowLastDay={allowLastDay} schedule={schedule} item={item}
-        preview={{ times, owner, approvalMode: form.approvalMode, direct: health, host, showAccount: Boolean(initial), brief, followUp }} />
+        preview={{ times, owner, approvalMode: form.approvalMode, direct: health, host, instructions: form.instructions, convert, brief, followUp }} />
       {recurring && <Field label="Notifications" hint={{
         always: 'Get a notification after each run. Every run saves a report.',
         changes: 'The first verified check sets a baseline. Get alerts for changes, incomplete checks or work needing attention.',

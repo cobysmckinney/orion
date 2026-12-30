@@ -56,7 +56,8 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
     return withBackground(specialties.view(view));
   });
   handle('bot-notebook-history', id => bots.notebookHistoryView(id));
-  handle('bot-folder', id => openWorkingFolder(bots.botFolder(id)));
+  handle('task-sources', bots.taskSources);
+  handle('bot-folder', (id, taskId) => openWorkingFolder(bots.botFolder(id, taskId)));
   handle('bot-action', async (id, action, payload) => {
     const controls = action === 'remove' ? { closeBot: chats.closeBot, clearBotProfile }
       : action === 'computer' ? chats.computerChange(id) : undefined;

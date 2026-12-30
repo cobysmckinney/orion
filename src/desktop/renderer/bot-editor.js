@@ -6,6 +6,7 @@ export { DEFAULT_MISSION } from '../../bot-profile.js';
 import { BOT_PALETTE, SHAPES, colorHex } from './bot-appearance.js';
 import { scheduleFrom, whenFromSchedule } from './schedule-view.js';
 import { BRIEF_REQUEST, briefFields } from '../../daily-brief.js';
+import { GOOGLE_SCOPES } from '../../apps/directory.js';
 import { lacksPermission, requiredPermission } from '../../graph/permissions.js';
 import { sentMessageParts } from './composer-input.js';
 
@@ -109,25 +110,26 @@ export function briefingTask(form) {
 
 // A status read never starts a sign-in. A temporary sign-in belongs to the
 // desktop process and cannot be used by the scheduled task's process.
-export function briefingAccount(microsoft) {
+export function briefingAccount(microsoft, required = [['messages', 'mail'], ['calendarView', 'calendar']]) {
   if (microsoft === undefined) return { name: 'Checking Microsoft 365…' };
   if (!microsoft) return { name: 'Account status unavailable', warning: 'Check your connection' };
   const { username, name, permissions } = microsoft.account ?? {};
   const label = username || name || (microsoft.signedIn ? 'Signed in' : 'Not signed in');
   if (!microsoft.signedIn) return { name: label, warning: microsoft.problem ? 'Sign in again' : 'Sign in to Microsoft 365' };
-  if (microsoft.saved === false) return { name: label, warning: 'This sign-in is temporary. Check saved access for scheduled runs' };
-  const missing = [['messages', 'mail'], ['calendarView', 'calendar']]
+  const missing = required
     .filter(([resource]) => lacksPermission(permissions, requiredPermission({ segments: ['me', resource], effect: 'read' })))
     .map(([, label]) => label);
-  return { name: label, ...(missing.length && { warning: `Allow read access to ${missing.join(' and ')}` }) };
+  if (missing.length) return { name: label, warning: 'Allow read access to ' + missing.join(' and '), missing: true };
+  if (microsoft.saved === false) return { name: label, warning: 'This sign-in is temporary. Check saved access for scheduled runs' };
+  return { name: label };
 }
 
-export function googleBriefingAccount(connection) {
+export function googleBriefingAccount(connection, required = ['gmail', 'calendar']) {
   if (connection === undefined) return { name: 'Checking Google Workspace…' };
   if (!connection || connection.removing) return { name: 'Not connected', warning: 'Connect Google Workspace' };
   const name = connection.account || 'Google Workspace';
-  const missing = [['gmail', 'Gmail'], ['calendar', 'Calendar']].filter(([id]) => !connection.granted?.includes(id));
-  if (missing.length) return { name, warning: 'Reconnect and select ' + missing.map(([, label]) => label).join(' and ') };
+  const missing = GOOGLE_SCOPES.filter(({ id }) => required.includes(id) && !connection.granted?.includes(id));
+  if (missing.length) return { name, warning: 'Reconnect and select ' + missing.map(scope => scope.name).join(' and ') };
   if (connection.session) return { name, warning: 'Reconnect with “Remember on this computer” and “Allow scheduled reads”' };
   return { name, ...(!connection.scheduled && { warning: 'Allow scheduled reads for Google Workspace' }) };
 }

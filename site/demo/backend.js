@@ -513,7 +513,13 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     schedule: value(() => ({ ...data.schedule, background })),
     taskHistory: { view: value(() => ({ revision: null })), reset: refuse },
     brief: { status: guarded(briefStatus), change: guarded(changeBrief) },
-    bots: { view: value(() => ({ ...data.bots, background })), create: refuse, openFolder: refuse, action: refuse, chat: guarded(openBotChat), notebookHistory: value(() => []) },
+    bots: { view: value(() => ({ ...data.bots, background })), create: refuse, openFolder: refuse, action: refuse,
+      taskSources: guarded((botId, taskId, includeFolder) => {
+        const folder = data.schedule.jobs?.find(job => job.id === taskId)?.workspace ??
+          (botId ? data.bots.bots.find(bot => bot.id === botId)?.workspace : data.bots.workspace);
+        return { limits: {}, ...(includeFolder && { folder, unavailable: !folder }) };
+      }),
+      chat: guarded(openBotChat), notebookHistory: value(() => []) },
     skills: guarded(skills),
     optionalSkills: guarded(optionalSkills),
     setOptionalSkill: guarded(setOptionalSkill),

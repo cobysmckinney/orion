@@ -19,6 +19,12 @@ const shared = { ownBrowser: false, ownFolder: false };
 const make = (name, computer = own) => bots.createBot({ name, computer, mission: "Use sources.", workspace });
 const add = bot => schedule.addJob({ botId: bot.id, prompt: "Summarize.", name: "Brief", schedule: "0 9 * * 1" });
 
+test("Gizmo can preview its first scheduled task before the schedule file exists", () => {
+  assert.equal(existsSync(SCHEDULE_PATH), false);
+  assert.deepEqual(api.taskSources(null, null, true), { folder: workspace, unavailable: false, limits: {} });
+  assert.equal(existsSync(SCHEDULE_PATH), false);
+});
+
 test("same-named bots get distinct, persistent local computers with no renderer-controlled paths", async () => {
   const view = await api.createBotFromDesktop({ name: "../Research * /<>", mission: "Compare sources.", schedule: null,
     computer: { ...own, key: "chosen", original: "X", label: "..", folder: "Y" } }, workspace);
@@ -110,6 +116,8 @@ test("replacing a bot’s folder with a link cannot redirect downloads or unatte
   removeTree(bot.workspace);
   symlinkSync(outside, bot.workspace, "junction");
   assert.throws(() => api.botFolder(bot.id), /regular folder/);
+  assert.equal(api.taskSources(bot.id, task.id, true).unavailable, true);
+  assert.throws(() => api.botFolder(bot.id, task.id), /unavailable/);
   await assert.rejects(api.botActionFromDesktop(bot.id, "computer", own), /regular folder/);
   assert.throws(() => childDirectory(bot.workspace, "Downloads"), /regular folder/);
   const result = await runJobHere(task.id, { createAgent: () => assert.fail("must not start an agent") });
@@ -124,6 +132,8 @@ test("an imported bot cannot start scheduled work in a valid folder from a diffe
   const bot = make("Moved"), task = add(bot);
   schedule.updateJobs(jobs => jobs.map(job => job.id === bot.id ? { ...job, workspace } : job));
   for (const job of [bot, task]) {
+    assert.equal(api.taskSources(bot.id, job.id, true).unavailable, true);
+    assert.throws(() => api.botFolder(bot.id, job.id), /unavailable/);
     const result = await runJobHere(job.id, { createAgent: () => assert.fail("must not start an agent") });
     assert.equal(result.outcome, "Failed");
     assert.match(result.error, /Nothing was run/);
@@ -311,4 +321,27 @@ test("a bot's history is scoped, stays on reopen and never includes the pages of
     browser.showChat("b");
     assert.deepEqual(urls(), ["https://office.example/two"]);
   } finally { browser.dispose(); }
+});
+
+test("schedule source previews resolve the saved owner and folder, and report whole-tool read limits without running anything", () => {
+  const bot = make("Preview"), other = make("Other");
+  const task = add(bot);
+  const options = { rules: [{ tool: "apps_list", decision: "ask" }], policy: { disabledTools: ["browser"], requireApproval: ["app_read"] } };
+  const expected = { apps_list: "ask", browser: "deny", app_read: "ask" };
+  assert.deepEqual(api.taskSources(bot.id, null, false, options), { limits: expected });
+  assert.deepEqual(api.taskSources(bot.id, task.id, true, options), { limits: expected, folder: bot.workspace, unavailable: false });
+  assert.equal(api.botFolder(bot.id, task.id), bot.workspace);
+  for (const id of [null, other.id]) {
+    assert.throws(() => api.taskSources(id, task.id, true, options), /owner/);
+    assert.throws(() => api.botFolder(id, task.id), /owner/);
+  }
+  const path = join(root, "task-folder");
+  mkdirSync(path);
+  const custom = schedule.addJob({ name: "Use older folder", prompt: "Review my folder.", workspace: path, schedule: "every 2h" });
+  assert.equal(api.taskSources(null, custom.id, true, options).folder, path);
+  assert.equal(api.botFolder(null, custom.id), path);
+  removeTree(path);
+  assert.equal(api.taskSources(null, custom.id, true, options).unavailable, true);
+  assert.throws(() => api.botFolder(null, custom.id), /unavailable/);
+  assert.throws(() => api.taskSources("ffffffff", null, true, options), /bot/);
 });

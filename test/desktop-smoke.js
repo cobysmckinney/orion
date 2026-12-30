@@ -753,7 +753,7 @@ try {
     await fill('.task-dialog .when-fields input[type=time]', '07:35');
     await until("document.querySelector('.task-dialog [type=submit]')?.textContent.includes(new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date('2000-01-01T07:35')))");
     assert.match(await js("document.querySelector('.brief-preview').textContent"), /Next local run.*Read only/);
-    assert.match(await js("document.querySelector('.brief-sources').textContent"), /Outlook and Calendar.*Gmail and Calendar.*Account/);
+    assert.match(await js("document.querySelector('.brief-sources').textContent"), /Outlook and Calendar.*Gmail and Calendar.*Outlook mail.*Outlook Calendar/);
     await fill('.brief-sources select', 'google');
     await until("document.querySelector('.brief-sources [aria-live=polite]')?.textContent.includes('Connect Google Workspace')");
     await shot('bot-briefing');
@@ -3509,6 +3509,16 @@ try {
     await fill(lastDayInput, secondLocalDay);
     await until("document.querySelectorAll('.task-dialog .schedule-preview time').length === 2");
     assert.equal(await js("document.querySelector('.schedule-preview').textContent.includes(Intl.DateTimeFormat().resolvedOptions().timeZone)"), true);
+    await click('.source-review .text-button');
+    await fill('.source-picker select', 'gmail');
+    await click('.source-picker .outline-button');
+    await click('.source-review [aria-label="Review Gmail in Accounts"]');
+    await until("!!document.querySelector('.account-dialog:modal #settings-connection-google')");
+    await click('.account-dialog .spread button');
+    await until("!document.querySelector('.account-dialog') && document.querySelectorAll('.task-dialog .schedule-preview time').length === 2");
+    assert.equal(await js(`document.querySelector('${lastDayInput}').value`), secondLocalDay);
+    assert.equal(await js("document.querySelector('.task-dialog textarea').value"), request);
+    assert.equal(readJobs().length, before, 'reviewing a source preserves the cutoff without scheduling the task');
     await shotAcross('schedule-last-day', () => js("document.querySelector('.when-fields').scrollIntoView({block: 'start'})"), async () => {
       assert.equal(await js("document.querySelector('.task-dialog').scrollWidth <= document.querySelector('.task-dialog').clientWidth"), true);
       assert.equal(await js("document.querySelector('.task-dialog .editor-actions').getBoundingClientRect().bottom <= innerHeight"), true);

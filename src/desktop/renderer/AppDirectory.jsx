@@ -206,13 +206,13 @@ function CategoryPicker({ categories, connected, browse, appCount, filter, onCho
     </>} />;
 }
 
-export function AppDirectory({ nativeApps, onError, library }) {
+export function AppDirectory({ nativeApps, onError, library, only }) {
   const request = useLoader(() => api.connections.apps.status());
   const { data, reload, setData } = request;
   const { saving, run, error } = useSubmission(async action => setData(await action()));
   usePoll(Boolean(data?.pending) && !saving, reload, 600);
   const [search, setSearch] = useState('');
-  const [open, setOpen] = useState(null);
+  const [open, setOpen] = useState(only ?? null);
   const [section, setSection] = useState('');
   const focusApp = useRef(null);
   const searchField = useRef(null);
@@ -255,6 +255,12 @@ export function AppDirectory({ nativeApps, onError, library }) {
     <AppRow key={app.id} app={app} demo={data?.demo} browse={browse} expanded={open === app.id} onSelect={() => setOpen(open === app.id ? null : app.id)}>
       <AppContents app={app} directory={data} run={run} onError={onError} busy={saving || Boolean(data?.pending)} />
     </AppRow>)}</ul>;
+  if (only) return <div className="app-directory">
+    <LoadError request={request} label="account" />
+    <FormError>{error}</FormError>
+    {!data && !request.error && <p role="status">Loading account…</p>}
+    {data && rows(apps.filter(app => app.id === only))}
+  </div>;
   return <div id="settings-apps" className="app-directory">
     <div className="app-search wrap-row">
       <SearchField inputRef={searchField} value={search} onChange={value => { setSearch(value); setOpen(null); }} label={placeholder} placeholder={placeholder} />

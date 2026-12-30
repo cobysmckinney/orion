@@ -192,9 +192,13 @@ supply `firstTask` with a name, prompt and schedule. The host
 assigns its owner and folder and stores both records in one change. The
 `computer` action accepts
 the same switches when the bot and its tasks are idle. The main process
-chooses the paths and browser session. `bots.openFolder(botId)` opens the
-saved working folder, with null for Gizmo's workspace. Changing the
-settings closes this bot's tabs and stops its browser downloads. Each
+chooses the paths and browser session. `bots.taskSources(botId, taskId, includeFolder)`
+checks that the bot owns the task and reports whole-tool read restrictions
+in `limits`. With `includeFolder` it also returns `folder` and `unavailable`.
+`bots.openFolder(botId, taskId)` repeats the ownership and folder checks
+before opening the saved working folder. A null task uses the bot's
+folder and a null bot identifies Gizmo. Changing computer settings
+closes this bot's tabs and stops its browser downloads. Each
 scheduled run has fresh tabs in its bot's browser profile. Sign-ins and
 visit history stay with the profile. Bookmarks are shared.
 
@@ -1268,7 +1272,8 @@ in main.
 | `scheduleAction(id, action, payload = null)` | `schedule-action` | `id`: text; `action`: text | Invalid scheduled task action. |
 | `bots.view()` | `bots` | none | |
 | `bots.create(fields)` | `bot-create` | none | |
-| `bots.openFolder(id)` | `bot-folder` | `id`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
+| `bots.taskSources(botId, taskId = null, includeFolder = false)` | `task-sources` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `taskId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) (default `null`); `includeFolder`: a boolean (default `false`) | Invalid task. |
+| `bots.openFolder(id, taskId = null)` | `bot-folder` | `id`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `taskId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) (default `null`) | Invalid bot. |
 | `bots.action(id, action, payload = null)` | `bot-action` | `id`: text; `action`: text | Invalid bot action. |
 | `bots.notebookHistory(id)` | `bot-notebook-history` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
 | `bots.chat(id)` | `bot-chat` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |

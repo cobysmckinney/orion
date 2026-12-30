@@ -165,7 +165,7 @@ Finish or remove tasks in the specialist’s **Task queue** before deleting it, 
 
 Right-click the bot that should do the work and choose **Scheduled tasks → New task**. Give it a name, instructions and timing. You can also select the bot’s name above its messages and use **+** beside **Scheduled tasks** on the **Activity** tab. Older standalone tasks appear under Gizmo.
 
-To repeat something you already asked, point to the completed reply or move keyboard focus to its controls. Open **Reply actions → Repeat on a schedule**. Check the bot, edit the original request and pick a time. Chat history, files, invitations and approvals stay in the chat. Replace references like “this spreadsheet” with details the bot can use each time. The editor flags likely missing context and asks you to confirm it. Review **Account, approvals and timing** before saving. **Cancel** discards the draft. Saving schedules the first run for the previewed time.
+To repeat something you already asked, point to the completed reply or move keyboard focus to its controls. Open **Reply actions → Repeat on a schedule**. Check the bot, edit the original request and pick a time. Chat history, files, invitations and approvals stay in the chat. Replace references like “this spreadsheet” with details the bot can use each time. The editor flags likely missing context and asks you to confirm it. Review the suggested sources and **Approvals and timing** before saving. **Cancel** discards the draft. Saving schedules the first run for the previewed time.
 
 One research bot can check for new publications on Mondays and compare prices every morning. Each task has its own instructions and timing. Both use the bot’s working folder, personal skills, memory and notebook. Pausing one task leaves the other alone.
 
@@ -179,7 +179,15 @@ After the last eligible start, the task shows **Ended** and its reports stay in 
 
 Gizmo saves each schedule and its workspace in `~/.orion/schedule.json` and keeps a backup in `schedule.json.bak`. If the file becomes unreadable, Gizmo sets it aside as `schedule.json.unreadable-<time>`, restores the last good copy when available and shows a notice in the bot’s task settings.
 
-While you set a task's timing, the editor previews it before you save: its next three times on this computer's clock (with a note on any that a daylight saving change moves or repeats), the account and working folder its runs use, which browser serves its website steps (only the Gizmo app provides one; a run by the terminal or the background scheduler reports website steps as not done), what happens to steps that need approval, and what happens to times missed while Gizmo was closed or the computer was asleep. The preview runs nothing and asks no model. **Run now** stays in the task's row.
+The editor previews the next three times on this computer’s clock. It flags daylight saving changes and explains missed times and steps that need approval under **Approvals and timing**. **Run now** stays in the task’s row.
+
+The editor suggests sources named in your instructions. “Check Gmail and Outlook Calendar” shows each separately. For “Check my inbox,” Gizmo leaves the source unknown. Use **Choose sources** to check a particular account, browser or working folder. Confirming that list only changes the preview. Name the sources in your instructions to tell the task which ones to use.
+
+- **Available now** means you can use the source in chat. Check the reason shown before scheduling. Google Workspace and token-based apps need a saved connection, [access for this bot](connected-apps.md#choose-which-bots-can-use-an-account) and **Allow scheduled reads**.
+- **Available on schedule** means local settings allow scheduled use. Rules and service permissions still apply to each read.
+- **Needs setup** means a source is unavailable or Gizmo couldn’t check it. Choose its name to review the account without losing the draft, or **Open working folder** to inspect a folder that’s available. Choose **Recheck** after changing settings.
+
+Only the desktop app provides a browser. A specialist’s separate browser keeps its own website sign-ins. Tasks run by the terminal or background scheduler can still use authorized accounts without a browser. The preview doesn’t test website sign-ins, contact providers, run a model or grant access.
 
 Edit a task in place to keep its past reports. For a standalone Gizmo task, **Make this task a bot** creates a specialist with the same id, timing and past reports. This conversion is permanent. **Run now** starts a paused task once and leaves it paused. Removing a task in progress stops it without recording or announcing an outcome.
 
@@ -202,7 +210,7 @@ Choose **Notifications** when creating or editing a recurring task. Every run st
 
 ### Set up a daily brief
 
-Choose **Tasks → Set up a daily brief** on any bot. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check the displayed account, time and next run before saving. For Google, [connect Gmail and Calendar](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**.
+Choose **Tasks → Set up a daily brief** on any bot. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check mail and calendar access separately for the selected suite, then review the next run before saving. For Google, [connect Gmail and Calendar](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**.
 
 The scheduled brief and its helpers can only read. Editing the prompt keeps that restriction. Gizmo records whether it checked mail and calendar. Missing or incomplete checks send the report to **Needs review** as **Partial** with a reason and a suggested fix. This includes results with unread pages. If there are too many results, narrow the date range and choose **Run now**.
 

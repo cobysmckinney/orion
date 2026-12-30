@@ -2304,6 +2304,58 @@ async function click(selector) {
   await js(`${node}.click()`);
 }
 
+async function checkTaskSources(id) {
+  const field = "document.querySelector('.task-dialog textarea')";
+  const enter = async text => {
+    await js(`${field}.focus(); ${field}.select()`);
+    await window.webContents.insertText(text);
+  };
+  const status = source => `document.querySelector('[data-source="${source}"] dd')?.textContent`;
+  const google = '.source-review [aria-label="Review Gmail in Accounts"]';
+  await js("window.a11yDemo.sampleAccounts(); window.a11yDemo.updateGoogle({ scheduled: false, granted: ['gmail'] })");
+  try {
+    await enter('Check my inbox.');
+    await until("document.querySelector('.source-review')?.textContent.includes('Sources unknown')", 'an ambiguous inbox does not imply a provider');
+    await click('.source-review .text-button');
+    await js(`(() => { const select = document.querySelector('.source-picker select');
+      select.value = 'gmail'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await click('.source-picker .outline-button');
+    await until(`${status('gmail')}?.includes('Available now')`, 'a Gmail-only account is available in chat');
+    assert.equal(await js(`${field}.value`), 'Check my inbox.', 'confirming a source for preview preserves the task');
+    assert.doesNotMatch(await js("document.querySelector('.source-review').textContent"), /Calendar|Microsoft|Browser/);
+    if (id === 'main') {
+      await check('Gmail in chat only', { keys: false });
+      await click(google);
+      await until("!!document.querySelector('.account-dialog:modal #settings-connection-google .account-access')", 'review only the requested account');
+      assert.equal(await js("document.querySelectorAll('.account-dialog .app-row').length"), 1);
+      await check('task editor · Google account', { keys: false });
+      await press('Escape', 27);
+      await until(`!document.querySelector('.account-dialog') && ${field}?.value === 'Check my inbox.'`, 'account review preserves the draft');
+    }
+    await js('window.a11yDemo.updateGoogle({ scheduled: true })');
+    await click('.task-sources .text-button');
+    await until(`${status('gmail')}?.includes('Available on schedule')`, 'the rechecked Gmail account has scheduled access');
+    if (id !== 'main') {
+      await enter('Read Gmail and check the supplier website.');
+      await until(`${status('browser')}?.includes('background scheduler has no browser') && ${status('browser')}.includes('separate website sign-ins')`,
+        'the specialist website needs its own desktop browser');
+      assert.match(await js(status('gmail')), /Available on schedule/);
+      await check('specialist task · Gmail and browser', { keys: false });
+    }
+    await js('window.a11yDemo.updateGoogle({ botIds: [] })');
+    await click('.task-sources .text-button');
+    await until(`${status('gmail')}?.includes('doesn’t have access')`, 'revoked access disappears on recheck');
+    assert.doesNotMatch(await js(status('gmail')), /work@example/);
+    assert.deepEqual(await js("window.a11yDemo.accountCalls"), [], 'looking at an account does not change or refresh it');
+    await enter('Check the working folder.');
+    await until("!!document.querySelector('[data-source=folder] button') && !document.querySelector('[data-source=gmail]')",
+      'the folder action replaces unrelated account information');
+  } finally {
+    await js("window.a11yDemo.restoreAccounts()");
+    await enter('Review the morning list.');
+  }
+}
+
 async function checkTaskEditor(id, name) {
   await js("document.getElementById('new-task').focus()");
   await press(' ', 32);
@@ -2312,6 +2364,7 @@ async function checkTaskEditor(id, name) {
     failures.push('new task: the owner does not match the selected bot');
   }
   await check(`new scheduled task for ${name}`, { keys: false });
+  await checkTaskSources(id);
   await checkCreation('task', id === 'main' ? null : id);
   await press('Escape', 27);
   await until("!document.querySelector('dialog[open]') && document.activeElement.matches('#new-task')", 'Escape returns to the bot’s task list');
@@ -2622,6 +2675,7 @@ async function checkBotProfiles() {
   await press('Escape', 27);
   await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(id)} .chat-open')`,
     'Escape keeps the specialist and returns to its sidebar row');
+  await js(`window.a11yDemo.scheduleSpecialist = ${JSON.stringify(id)}`);
   await botAction(id, 'Bot settings');
   await until("document.activeElement.matches('.bot-appearance .preview-button')", 'bot settings opens on the appearance preview');
   assert.ok(await js(`(() => {
@@ -2652,7 +2706,10 @@ async function checkBotProfiles() {
       await press('Escape', 27);
       await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.delete-profile')", 'Escape keeps the bot and returns focus');
     }
-    if (section === 'Tasks') await checkTaskEditor(id, name);
+    if (section === 'Tasks') {
+      try { await checkTaskEditor(id, name); }
+      finally { await js('window.a11yDemo.scheduleSpecialist = null'); }
+    }
     if (section === 'Notebook') {
       await js("document.querySelector('.bot-notebook .page-header .primary-button').focus()");
       await press(' ', 32);

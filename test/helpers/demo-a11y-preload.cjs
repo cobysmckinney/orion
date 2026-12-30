@@ -24,7 +24,10 @@ function wrap(value) {
   const profiles = value.bots.view;
   value.bots.view = async () => {
     const data = await profiles();
-    return { ...data, bots: data.bots.map(bot => ({ ...bot, hasPrivateBrowser: true })) };
+    const specialist = window.a11yDemo.scheduleSpecialist;
+    return { ...data, ...(specialist && { scheduler: { ...data.scheduler, running: true, role: 'background', here: false } }),
+      bots: data.bots.map(bot => ({ ...bot, hasPrivateBrowser: true,
+        ...(bot.id === specialist && { computer: { ...bot.computer, ownBrowser: true } }) })) };
   };
   const overview = value.overview;
   value.overview = async (...args) => {
@@ -107,6 +110,7 @@ window.a11yDemo = {
     const calls = window.a11yDemo.accountCalls = [];
     let connection = { account: 'work@example.invalid', scheduled: true, granted: ['gmail', 'calendar'],
       checkedAt: new Date().toISOString(), botIds: null, accessRevision: 'a'.repeat(64) };
+    window.a11yDemo.updateGoogle = fields => { connection = { ...connection, ...fields }; };
     connections.apps.status = async () => {
       const data = await apps.status();
       return { ...data, demo: false,
