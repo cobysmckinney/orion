@@ -207,7 +207,7 @@ $__queue = New-Object System.Collections.Queue
 $__index = @{}
 $__i = 0
 foreach ($__h in @($__spec.hosts)) { $__index[[string]$__h.name] = $__i; $__i++ }
-function Save-EdithHostResult([string]$Name) {
+function Save-GizmoHostResult([string]$Name) {
   $__file = Join-Path ([string]$__spec.result_dir) ('host-' + [string]$__index[$Name] + '.json')
   [System.IO.File]::WriteAllText($__file, (ConvertTo-Json -InputObject $__results[$Name] -Depth 4 -Compress), $__utf8)
 }
@@ -278,21 +278,29 @@ try {
   $__block = [scriptblock]::Create(${psEmbeddedText(REMOTE_COMMAND_BLOCK)})
   foreach ($__h in @($__spec.hosts)) {
     if (-not $__results[[string]$__h.name].error) { $__queue.Enqueue($__h) }
-    Save-EdithHostResult ([string]$__h.name)
+    Save-GizmoHostResult ([string]$__h.name)
   }
   $__timeout = [double]$__spec.timeout_ms
   while ($__queue.Count -gt 0 -or $__running.Count -gt 0) {
     while ($__queue.Count -gt 0 -and $__running.Count -lt [int]$__spec.parallel) {
       $__h = $__queue.Dequeue()
+      # Invoke-Command can submit the job before it returns a handle. Save
+      # this transition first: finally cannot find it in either collection yet.
+      $__name = [string]$__h.name
+      $__r = $__results[$__name]
+      $__r.issuing = $true
+      Save-GizmoHostResult $__name
       try {
-        $__job = Invoke-Command -Session $global:EdithRemoteSessions[[string]$__h.name] -ScriptBlock $__block -ArgumentList ([string]$__spec.command) -AsJob -ErrorAction Stop
-        $__running[$__job.Id] = @{ name = [string]$__h.name; job = $__job; started = [DateTime]::UtcNow }
-        $__results[[string]$__h.name].started = $true
+        $__job = Invoke-Command -Session $global:EdithRemoteSessions[$__name] -ScriptBlock $__block -ArgumentList ([string]$__spec.command) -AsJob -ErrorAction Stop
+        $__running[$__job.Id] = @{ name = $__name; job = $__job; started = [DateTime]::UtcNow }
+        $__r.started = $true
       } catch {
-        $__results[[string]$__h.name].error = 'Could not start the command: ' + $_.Exception.Message
-        $__results[[string]$__h.name].duration_ms = 0
+        $__r.outcome_unknown = $true
+        $__r.error = 'Could not confirm whether the command started: ' + $_.Exception.Message
+        $__r.duration_ms = 0
       }
-      Save-EdithHostResult ([string]$__h.name)
+      $__r.Remove('issuing')
+      Save-GizmoHostResult $__name
     }
     if ($__running.Count -eq 0) { continue }
     [void](Wait-Job -Job @($__running.Values | ForEach-Object { $_.job }) -Any -Timeout 1)
@@ -344,7 +352,7 @@ try {
       }
       Remove-Job -Job $__job -Force -ErrorAction SilentlyContinue
       $__running.Remove($__id)
-      Save-EdithHostResult $__entry.name
+      Save-GizmoHostResult $__entry.name
     }
   }
 } finally {
@@ -352,14 +360,15 @@ try {
     Stop-Job -Job $__entry.job -ErrorAction SilentlyContinue
     Remove-Job -Job $__entry.job -Force -ErrorAction SilentlyContinue
     $__results[$__entry.name].cancelled = $true
-    $__results[$__entry.name].error = 'Stopped before the remote command finished; its outcome is unknown.'
-    Save-EdithHostResult $__entry.name
+    $__results[$__entry.name].outcome_unknown = $true
+    $__results[$__entry.name].error = 'Gizmo did not receive a result. The remote outcome is unknown.'
+    Save-GizmoHostResult $__entry.name
   }
   while ($__queue.Count -gt 0) {
     $__name = [string]$__queue.Dequeue().name
     $__results[$__name].not_executed = $true
     $__results[$__name].error = 'Not started: the run was stopped before this host''s turn; nothing ran there.'
-    Save-EdithHostResult $__name
+    Save-GizmoHostResult $__name
   }
 }
 `;
@@ -397,8 +406,9 @@ function readHostResults(directory, hosts) {
 // (timeout, cancel, lost session) before its finally block could mark it.
 function completeHostResult(saved, run) {
   if (saved.error || typeof saved.exit_code === "number") return saved;
-  if (!saved.started) return { ...saved, not_executed: true, error: "Not started: the run was stopped before this host's turn; nothing ran there." };
-  return { ...saved, ...(run.timed_out ? { timed_out: true } : { cancelled: true }), error: "Stopped before the remote command finished; its outcome is unknown." };
+  if (!saved.started && !saved.issuing) return { ...saved, not_executed: true, error: "Not started: the run was stopped before this host's turn; nothing ran there." };
+  return { ...saved, outcome_unknown: true, error: "Gizmo did not receive a result. The remote outcome is unknown.",
+    ...(run.timed_out ? { timed_out: true } : {}), ...(run.cancelled ? { cancelled: true } : {}) };
 }
 
 // The budget of a whole WinRM run: connecting, then each wave of `parallel`
