@@ -308,6 +308,10 @@ export function chartSvg(chart, width = 640, height = 400) {
   let top = 12;
   let body = "";
   if (chart.title) { body += `<text x="${width / 2}" y="24" font-size="14" font-weight="600" text-anchor="middle" fill="${ink}">${escapeHtml(clip(chart.title, 80))}</text>`; top = 40; }
+  if (chart.warning) {
+    body += `<text x="${width / 2}" y="${top + 10}" font-size="12" text-anchor="middle" fill="${ink}">${escapeHtml(chart.warning)}</text>`;
+    top += 24;
+  }
   const round = chart.kind === "pie" || chart.kind === "doughnut";
   const entries = round
     ? chart.categories.map((name, index) => ({ name, color: colorAt(index, chart.series[0].pointColors?.[index]) }))

@@ -455,6 +455,58 @@ test("daily brief comparisons follow checked mail and calendar results across ch
   assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /Private appointment/);
 });
 
+test("a Google brief keeps its last verified counts on malformed HTTP 200s and accepts genuine empty pages", async t => {
+  const { appService } = await import("../src/apps/index.js");
+  const { createAppService } = await import("../src/apps/service.js");
+  const { GOOGLE_APP } = await import("../src/apps/google.js");
+  const { briefFields, BRIEF_REQUEST } = await import("../src/daily-brief.js");
+  const job = create({ prompt: BRIEF_REQUEST, ...briefFields("google"), notificationMode: "changes" });
+  const account = { app: "google", account: "test@example.invalid", scheduled: true, granted: ["gmail", "calendar"] };
+  let mail, calendar;
+  const service = createAppService({
+    catalog: [GOOGLE_APP], googleAccess: previous => previous,
+    accounts: { current: () => account, list: () => new Map([["google", account]]),
+      load: async () => ({ accessToken: "fixture-only", granted: account.granted }) },
+    fetchImpl: async url => {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith("/messages")) return Response.json(mail);
+      if (pathname.endsWith("/messages/m1")) return Response.json({ id: "m1", threadId: "t1" });
+      if (pathname.endsWith("/events")) return Response.json(calendar);
+      throw new Error("Unexpected fixture request");
+    },
+  });
+  for (const method of ["directory", "connected", "read"]) t.mock.method(appService, method, service[method]);
+  const check = (inbox, events) => {
+    mail = inbox;
+    calendar = events;
+    return realRun(job, recordingProvider(step("load_tools", { groups: ["apps"] }), step("apps_list", { app: "google" }),
+      step("app_read", { app: "google", action: "gmail_search", query: "in:inbox" }),
+      step("app_read", { app: "google", action: "calendar_events", query: "2027-01-10/2027-01-11" }),
+      final("Daily check complete.")).api);
+  };
+  const inbox = { messages: [{ id: "m1" }] }, events = { items: [{ id: "e1" }] };
+  assert.equal((await check(inbox, events)).outcome, "Finished");
+  const previous = taskHistory(job.id);
+  assert.deepEqual(previous.verified.checks.toSorted(), ["Calendar · 1 item", "Mail · 1 item"]);
+  for (const malformed of [null, {}, [{ id: "m1" }, null], [{ id: "" }]]) {
+    for (const [messages, appointments, missing] of [
+      [{ messages: malformed }, events, /Mail unavailable.*Calendar checked/],
+      [inbox, { items: malformed }, /Mail checked.*Calendar unavailable/],
+    ]) {
+      const result = await check(messages, appointments);
+      assert.equal(result.outcome, "Partial");
+      assert.match(result.reply, missing);
+      assert.deepEqual(taskHistory(job.id).verified, previous.verified);
+      assert.deepEqual(taskHistory(job.id).last.changes, []);
+    }
+  }
+  assert.equal((await check({ messages: [] }, { items: [] })).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes.toSorted(), ["Calendar · 1 → 0 items", "Mail · 1 → 0 items"]);
+  assert.equal((await check({}, {})).outcome, "Finished");
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  assert.deepEqual(taskHistory(job.id).verified.checks.toSorted(), ["Calendar · 0 items", "Mail · 0 items"]);
+});
+
 test("a task reassigned while running cannot post the former owner's report to its new owner", async () => {
   const job = create(), owner = create({ kind: "bot" });
   const run = await simulate(job, { notes: ["Marker: private to original owner"], during: () =>

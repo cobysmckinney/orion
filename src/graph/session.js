@@ -243,16 +243,19 @@ export function createGraphSession({
       account: { username: record.account?.username ?? "", objectId: record.account?.object_id ?? "" } };
   }
 
-  // Extra permissions asked for while an account is signed in are added to
-  // that account: same tenant, the permissions asked for before, and the
-  // account named to Microsoft so the user is not sent through the account
-  // picker. Returns null when this sign-in is a new one: another cloud or
-  // tenant, no extra permissions, or only what is already approved.
-  function addingToAccount({ cloud, tenant, permissions, grantedOnly }) {
+  // Only an explicit cloud or tenant change starts a new sign-in when
+  // adding permissions. A configured domain can name the saved tenant ID.
+  function addingToAccount({ cloudName, tenant, permissions, grantedOnly }) {
     const username = record?.account?.username;
-    if (!username || !permissions.length || grantedOnly || record.cloud !== cloud.name) return null;
+    if (!username || !permissions.length || grantedOnly) return null;
+    const cloud = cloudNamed(cloudName ?? record.cloud);
+    if (record.cloud !== cloud.name) return null;
     if (String(tenant ?? "").trim() && normalizeTenant(tenant, cloud) !== record.tenant.toLowerCase()) return null;
-    return { tenant: record.tenant, loginHint: username, objectId: record.account.object_id, permissions: grantedPermissions(record.scope) };
+    // A .default request names no individual permissions, and a token
+    // response can omit permissions we asked for. Keep both sets.
+    const granted = Array.isArray(record.permissions) ? record.permissions : [];
+    return { cloud, tenant: record.tenant, loginHint: username, objectId: record.account.object_id,
+      permissions: [...grantedPermissions(record.scope), ...granted] };
   }
 
   // A login hint does not guarantee which account finished the sign-in.
@@ -316,9 +319,9 @@ export function createGraphSession({
       await sync();
       signal.throwIfAborted();
       const settings = defaults();
-      const cloud = cloudNamed(cloudName ?? settings.cloud ?? record?.cloud);
       const asked = normalizePermissions(permissions);
-      const adding = addingToAccount({ cloud, tenant: tenant ?? settings.tenant, permissions: asked, grantedOnly });
+      const adding = addingToAccount({ cloudName, tenant, permissions: asked, grantedOnly });
+      const cloud = adding?.cloud ?? cloudNamed(cloudName ?? settings.cloud ?? record?.cloud);
       const request = {
         cloud, tenant: adding?.tenant ?? normalizeTenant(tenant ?? settings.tenant, cloud), clientId: normalizeClientId(clientId()),
         scope: grantedOnly ? grantedOnlyScope(cloud) : scopeParameter(cloud, normalizePermissions([...DEFAULT_PERMISSIONS, ...(adding?.permissions ?? []), ...asked])),

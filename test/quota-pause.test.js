@@ -54,20 +54,71 @@ test("a task that runs out of quota pauses, then continues by itself as the same
   agent.quit();
 });
 
-test("anything the user does cancels the automatic continuation", async () => {
-  let count = 0;
-  const api = async () => { if (++count === 1) throw exhausted(); return final("ok"); };
-  const ui = mockUi();
-  const agent = createAgent(ui, { executeLlmCall: api, loadCustomTools: async () => [] });
+async function pausedAgent(t) {
+  const sent = [];
+  const ui = mockUi({ also: ["beginRun", "endRun", "showStatus"] });
+  const agent = createAgent(ui, {
+    loadCustomTools: async () => [],
+    executeLlmCall: async (messages) => {
+      sent.push(messages);
+      if (sent.length === 1) throw exhausted();
+      return final("Finished the review.");
+    },
+  });
+  t.after(() => agent.quit());
   await agent.start();
-  await agent.submit("Long task");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await agent.submit("Review the checklists");
   assert.deepEqual(outcomes(ui), ["Paused"]);
+  return { agent, ui, sent, taskId: agent.sessionSnapshot().taskEvidence.taskId };
+}
+
+test("/stop cancels the automatic continuation", async t => {
+  const { agent, ui, sent } = await pausedAgent(t);
   await agent.submit("/stop");
   assert.match(messages(ui, "SYSTEM").join("\n"), /will not continue automatically/);
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
-  assert.equal(count, 1, "nothing ran after /stop");
-  agent.quit();
+  t.mock.timers.tick(1_500);
+  assert.equal(agent.busy, false);
+  assert.equal(sent.length, 1, "nothing ran after /stop");
 });
+
+for (const commands of [
+  ["/status"],
+  ["/staus"],
+  ["/task", "/usage", "/context", "/context window", "/config MAX_CONTEXT_CHARS", "/model", "/tools status", "/help"],
+  ["/task typo", "/new extra", "/learn", "/scope-drop missing", "/attach missing.txt", "/resume", "/continue 11111111-1111-1111-1111-111111111111"],
+]) {
+  test(`a quota retry survives ${commands.join(", ")} (#1282)`, async t => {
+    const { agent, ui, sent, taskId } = await pausedAgent(t);
+    for (const command of commands) await agent.submit(command);
+    if (commands.includes("/status")) assert.ok(ui.events.some(([name]) => name === "showStatus"));
+    if (commands.includes("/staus")) assert.match(messages(ui, "ERROR").at(-1), /Unknown command: \/staus/);
+    assert.equal(sent.length, 1);
+    t.mock.timers.tick(1_500);
+    t.mock.timers.reset();
+    assert.match(messages(ui, "SYSTEM").join("\n"), /Continuing the paused task/);
+    await until(() => outcomes(ui).length === 2);
+    assert.deepEqual(outcomes(ui), ["Paused", "Finished"]);
+    assert.equal(sent.length, 2);
+    assert.equal(agent.sessionSnapshot().taskEvidence.taskId, taskId);
+    assert.ok(!ui.events.some(([name, text]) => name === "activity" && text === "Automatic continuation cancelled."));
+  });
+}
+
+for (const [input, expectedCalls] of [["Check the appendix now", 2], ["/continue", 2], ["/task new", 1],
+  ["/new", 1], ["/config MAX_CONTEXT_CHARS 100000", 1], ["/attach next.txt", 1]]) {
+  test(`${input} replaces a pending quota retry (#1282)`, async t => {
+    const { agent, ui, sent } = await pausedAgent(t);
+    if (input.startsWith("/attach")) writeFileSync(join(workspace, "next.txt"), "For the next message only");
+    await agent.submit(input);
+    assert.equal(sent.length, expectedCalls);
+    t.mock.timers.tick(1_500);
+    t.mock.timers.reset();
+    assert.equal(agent.busy, false);
+    assert.equal(sent.length, expectedCalls);
+    assert.doesNotMatch(messages(ui, "SYSTEM").join("\n"), /Continuing the paused task/);
+  });
+}
 
 for (const saved of [true, false]) {
   test(`a ${saved ? "saved report requires explicit resume" : "failed report leaves automatic resume in place"} after a quota pause`, async t => {
