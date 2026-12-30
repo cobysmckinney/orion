@@ -44,6 +44,7 @@ function reviewTrigger(args, context) {
   const lines = [
     `Start watching for ${target.owner} · ${definition.name}`,
     `${eventLabel(event)} · ${event.label}`, eventTiming(event),
+    event.source === "linear" && `${event.issue} enters “${event.status}”. The first check only records its status. Changes between checks can be missed.`,
     event.sender && "From " + event.sender,
     event.filter && (event.source === "file" ? "Filename ends with " : "Subject contains ") + event.filter,
     "Only new matches count. This stays on until you pause or delete it in Tasks.",
@@ -61,13 +62,15 @@ function reviewTrigger(args, context) {
 export const watchEventDefinition = toolDefinition("watch_event",
   "With approval, have this bot notify or run a task on new matches until paused or canceled. No backfill. Only use run for requested work.", {
     name: param.string("Trigger name."),
-    source: param.string("New file, inbox mail or another task’s result.", { enum: Object.keys(EVENT_SOURCES) }),
+    source: param.string("New file, inbox mail, Linear status change or task result.", { enum: Object.keys(EVENT_SOURCES) }),
     action: param.string("notify for a ping only, run for work and a report.", { enum: ["notify", "run"] }),
     prompt: param.string("Required for run only. Specify permitted actions and limits."),
     path: param.string("File source folder. Defaults to the bot’s workspace."),
     filter: param.string("Filename suffix or subject substring, case-insensitive."),
     sender: param.string("Exact From address for mail."),
-    minutes: param.integer("Mail check interval. Default 5.", { enum: EVENT_INTERVALS }),
+    minutes: param.integer("Mail or Linear check interval. Default 5.", { enum: EVENT_INTERVALS }),
+    issue: param.string("Linear only. Issue key, e.g. ENG-42."),
+    status: param.string("Linear only. Exact status to enter, e.g. Done. Initial match ignored."),
     task_id: param.string("Task source id from list_scheduled_tasks. No triggers."),
     condition: param.string("Required for task only.", { enum: ["success", "review"] }),
   }, ["name", "source", "action"], { approval: "always", alwaysConfirm: true, approvalDetail: reviewTrigger });

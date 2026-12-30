@@ -19,9 +19,11 @@ const { createAgent } = await import("../src/agent.js");
 const { recordingProvider, callsWith, final } = await import("./helpers/model-replies.js");
 const { addApprovalRule } = await import("../src/approvals.js");
 const { default: feature } = await import("../src/features/bots.js");
+const { linearFixture, withLinearFixture } = await import("./helpers/linear-watch.js");
 
 const folder = join(workspace, "drop");
 const fields = { name: "Check invoices", source: "file", filter: ".pdf", action: "notify" };
+const linearFields = { name: "Delivery check", source: "linear", issue: "ENG-42", status: "Done", minutes: 30, action: "notify" };
 const make = name => createBot({ name, mission: "Process documents.", workspace });
 beforeEach(() => {
   removeTree(CONFIG_DIR);
@@ -95,6 +97,65 @@ test("unattended changes require an explicit choice in the editor", async () => 
   }
 });
 
+test("the Linear editor binds only an offered issue and status, then reads a fresh baseline exactly once", async () => {
+  const box = linearFixture();
+  const picker = eventPicker(box);
+  const owner = make("Engineering");
+  const source = await picker.source(owner.id, "linear");
+  assert.equal(source.label, "Delivery team");
+  assert.equal(box.calls.length, 0);
+  await assert.rejects(picker.create(source.choice, linearFields), /Choose the Linear issue/);
+  await assert.rejects(picker.linearStatuses(source.choice, "https://example.org"), /issue such as/);
+  assert.equal(box.calls.length, 0);
+  const selected = await picker.linearStatuses(source.choice, "eng-42");
+  assert.deepEqual(selected.statuses, ["Open", "Done", "In progress"]);
+  assert.equal(selected.issue, "ENG-42");
+  assert.doesNotMatch(JSON.stringify([source, selected]), /saved-linear|stable-linear-issue|state-done|title|private-linear-fixture/);
+  for (const extra of [{ issue: "ENG-43" }, { status: "Unlisted" }, { binding: {} }, { status: "Done\nrun" },
+    { filter: "filter" }, { sender: "a@example.org" }, { minutes: 12 }, { stateId: "state-done" }]) {
+    await assert.rejects(picker.create(selected.choice, { ...linearFields, ...extra }));
+  }
+  box.issue.state = box.states[0];
+  const save = () => picker.create(selected.choice, linearFields);
+  const [job, replay] = await Promise.allSettled([save(), save()]);
+  assert.equal(job.status, "fulfilled");
+  assert.equal(replay.status, "rejected");
+  assert.deepEqual(box.calls, ["ENG-42", "stable-linear-issue"]);
+  assert.equal(job.value.ownerBotId, owner.id);
+  assert.equal(job.value.event.binding.stateId, "state-done");
+  assert.equal(job.value.event.seen.length, 1);
+  box.issue.state = box.states[1];
+  assert.match((await runJobHere(job.value.id, { eventSources: box })).reply, /ENG-42.*Done/);
+});
+
+test("the Linear picker rejects stale choices, redirected IDs, incomplete reads and disabled access", async () => {
+  const box = linearFixture();
+  const owner = make("Engineering");
+  let now = Date.now();
+  const picker = eventPicker({ ...box, now: () => now });
+  const method = methodForChannel("event-linear-statuses");
+  for (const args of [["x", {}], ["", "ENG-42"], ["x", "A".repeat(65)]]) assert.throws(() => checkArguments(method, args), /Invalid/);
+  const { choice } = await picker.source(owner.id, "linear");
+  const selected = await picker.linearStatuses(choice, "ENG-42");
+  const save = () => picker.create(selected.choice, linearFields);
+  const original = structuredClone(box.issue);
+  for (const adjust of [
+    () => { box.issue.id = "reassigned"; }, () => { box.issue.state = null; },
+    () => { box.issue.team.states.nodes[1].id = "different-state"; },
+  ]) {
+    adjust();
+    await assert.rejects(save());
+    box.issue = structuredClone(original);
+  }
+  box.account.ref = "reconnected";
+  await assert.rejects(save(), /Linear account/);
+  box.account.scheduled = false;
+  await assert.rejects(picker.source(owner.id, "linear"), /scheduled reads/);
+  now += 10 * 60000;
+  await assert.rejects(save(), /event source again/);
+  assert.deepEqual(tasksOf(owner.id), []);
+});
+
 test("an existing action cannot silently inherit a different browser profile", async () => {
   const owner = make("Accounting");
   const picker = eventPicker({ chooseFolder: () => folder });
@@ -126,6 +187,36 @@ async function propose(bot, args, respond) {
   await agent.submit("Watch for the new invoices.");
   return { approvals, provider };
 }
+
+test("chat confirms the Linear key, account, status and timing before any issue read and rejects a replaced sign-in", async () => {
+  const owner = make("Engineering");
+  await withLinearFixture(async box => {
+    const denied = await propose(owner, linearFields, () => false);
+    assert.equal(denied.approvals.length, 1);
+    assert.deepEqual(box.calls, []);
+    assert.deepEqual(tasksOf(owner.id), []);
+    const replaced = await propose(owner, linearFields, () => { box.account.ref = "new-ref"; return true; });
+    assert.equal(replaced.approvals.length, 1);
+    assert.deepEqual(box.calls, []);
+    assert.deepEqual(tasksOf(owner.id), []);
+    const approved = await propose(owner, linearFields, tool => {
+      assert.equal(box.calls.length, 0);
+      for (const detail of [owner.name, "Linear", "Delivery team", "ENG-42", "Done", "30 minutes", "first check", "No model"]) {
+        assert.ok(tool.approval_text.includes(detail), detail);
+      }
+      return true;
+    });
+    assert.equal(approved.approvals.length, 1);
+    assert.deepEqual(box.calls, ["ENG-42"]);
+    const [job] = tasksOf(owner.id);
+    assert.equal(job.event.binding.id, box.issue.id);
+    assert.equal(job.event.binding.stateId, box.states[1].id);
+    assert.equal(job.event.binding.ref, "new-ref");
+    const sent = JSON.stringify(approved.provider.sent.at(-1).messages);
+    assert.match(sent, /trigger_created/);
+    assert.doesNotMatch(sent, /new-ref|stable-linear-issue|state-done|private-linear-fixture/);
+  });
+});
 
 test("chat explains setup problems without asking for an unusable approval", async () => {
   const owner = make("Invoices");

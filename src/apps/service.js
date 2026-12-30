@@ -184,6 +184,25 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
       request => app.gmailHeaders(request, selection));
   }
 
+  // The saved sign-in, not a display name or a new connection for the
+  // same person, owns a Linear watch. Use the actual task owner's grants.
+  function linearAccount(botId, ref) {
+    const record = checkCurrent("linear", ref, { unattended: true, botId });
+    if (!record.ref || record.session || record.scheduled !== true ||
+        !connected({ app: "linear", unattended: true, botId }).some(app => app.actions.some(action => action.name === "get_issue"))) {
+      throw new AppProblem("Check this bot’s scheduled Linear access.", "disabled");
+    }
+    return { ref: record.ref, label: publicLabel(record.account) };
+  }
+
+  async function linearIssue(botId, ref, id, { choices, signal, check } = {}) {
+    if (!ref) throw invalid();
+    const app = find("linear");
+    const guard = () => { linearAccount(botId, ref); check?.(); };
+    return withConnection(app, { signal, unattended: true, botId, guard },
+      request => app.watchIssue(request, id, choices));
+  }
+
   async function check(id, signal) {
     const app = find(id);
     return withConnection(app, { signal }, async (request, record) => {
@@ -215,7 +234,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
   }
 
   return {
-    directory, connected, connect, read, check, gmailAccount, gmailHeaders,
+    directory, connected, connect, read, check, gmailAccount, gmailHeaders, linearAccount, linearIssue,
     allowScheduled: (id, allow) => accounts.allowScheduled(find(id).id, allow),
     disconnect: id => accounts.disconnect(find(id).id),
   };

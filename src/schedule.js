@@ -791,7 +791,8 @@ export function declareJobKinds(kinds = {}) {
 }
 
 function listedFieldsOf(job) {
-  if (isEventTask(job)) return { event: eventLabel(job.event), response: job.event.action, last_checked: job.event.checked };
+  if (isEventTask(job)) return { event: eventLabel(job.event), response: job.event.action, last_checked: job.event.checked,
+    ...(job.event.source === "linear" && { issue: job.event.issue, status: job.event.status }) };
   try {
     const fields = listedFields.get(job.kind)?.(job);
     return fields && typeof fields === "object" ? fields : {};

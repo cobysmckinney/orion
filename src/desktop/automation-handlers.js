@@ -14,6 +14,7 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
   const events = eventPicker({ chooseFolder: chooseEventFolder });
   const decisions = createBriefDecisions();
   handle('event-source', events.source);
+  handle('event-linear-statuses', events.linearStatuses);
   handle('event-create', async (choice, fields) => {
     await events.create(choice, fields);
     return withBackground(await data.scheduleViewAsync());

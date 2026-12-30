@@ -1,6 +1,7 @@
 import { APP_INFO } from "./directory.js";
 import { AppProblem } from "./request.js";
 import { account, action, detail, items, key, link, text, unexpected } from "./work-common.js";
+import { linearId, linearIssueKey, linearStatusName } from "../event-task.js";
 
 // GraphQL documents are fixed. User-supplied text only goes in variables.
 const issueFields = "id identifier title state { name } assignee { name } priorityLabel dueDate url";
@@ -16,6 +17,15 @@ const matchingIssues = `query Matching($query: String!, $limit: Int!) {
   issues(first: $limit, filter: { title: { containsIgnoreCase: $query } }) { nodes { ${issueFields} } pageInfo { hasNextPage } }
 }`;
 const oneIssue = `query Detail($id: String!) { issue(id: $id) { ${issueFields} description } }`;
+// A watch never needs the title, body, assignee or other issue content.
+// Only setup and resume need the team's list of possible transitions.
+const watchQuery = `query WatchIssue($id: String!) { issue(id: $id) { id identifier state { id name } } }`;
+const choicesQuery = `query WatchChoices($id: String!) {
+  issue(id: $id) {
+    id identifier state { id name }
+    team { states(first: 50) { nodes { id name } pageInfo { hasNextPage } } }
+  }
+}`;
 
 async function linearQuery(request, query, variables = {}) {
   const result = await request({ url: "https://api.linear.app/graphql", method: "POST", body: { query, variables } });
@@ -34,6 +44,17 @@ function issue(row) {
   };
 }
 
+function watchId(id) {
+  if (!linearId(id)) unexpected();
+  return id;
+}
+
+function watchState(state) {
+  const name = linearStatusName(state?.name);
+  if (!name) unexpected();
+  return { id: watchId(state.id), name };
+}
+
 export const linear = {
   ...APP_INFO.linear,
   setup: "Create a personal API key in Security & Access with Read permission. Limit access to the teams you need.",
@@ -42,6 +63,20 @@ export const linear = {
   async check(request) {
     const { viewer } = await linearQuery(request, "query Account { viewer { id name } }");
     return account(viewer?.id, viewer?.name);
+  },
+  async watchIssue(request, id, choices) {
+    const { issue } = await linearQuery(request, choices ? choicesQuery : watchQuery, { id: watchId(id) });
+    const identifier = linearIssueKey(issue?.identifier);
+    if (!identifier) unexpected();
+    const result = { id: watchId(issue.id), identifier, state: watchState(issue.state) };
+    if (!choices) return result;
+    const page = issue.team?.states;
+    if (page?.pageInfo?.hasNextPage !== false || !Array.isArray(page.nodes) || page.nodes.length > 50) unexpected();
+    const states = page.nodes.map(watchState);
+    if (new Set(states.map(row => row.id)).size !== states.length ||
+        new Set(states.map(row => row.name.toLowerCase())).size !== states.length ||
+        !states.some(row => row.id === result.state.id && row.name === result.state.name)) unexpected();
+    return { ...result, states };
   },
   actions: {
     my_issues: action("List your open Linear issues, most recently updated first.", [], [], async ({ limit }, request) => {

@@ -28,6 +28,10 @@ export default [
     invalid: 'Invalid event source.',
     notes: 'Bind the current bot and a host-selected source to a short-lived choice. A canceled folder picker returns null.',
   }),
+  method('events.linearStatuses', 'event-linear-statuses', {
+    params: [arg('choice', v.string({ nonBlank: true, max: 64 })), arg('issue', v.string({ nonBlank: true, max: 64 }))],
+    invalid: 'Invalid Linear issue.',
+  }),
   method('events.create', 'event-create', {
     params: [arg('choice', v.string({ nonBlank: true, max: 64 })), arg('fields', v.plainObject())],
     invalid: 'Invalid event trigger.',

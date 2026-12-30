@@ -10,6 +10,8 @@
 .event-fields .event-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); }
 .event-folder { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; font-size: var(--t-ui); }
 .event-folder > span { flex: 1 1 180px; min-width: 0; gap: 4px; }
+.linear-issue { align-items: end; }
+.linear-issue .field { flex: 1 1 150px; min-width: 0; }
 .event-source-error { color: var(--attention); font-size: var(--t-ui); }
 .event-source-error button { margin-inline-start: 6px; }
 .event-response { display: flex; }

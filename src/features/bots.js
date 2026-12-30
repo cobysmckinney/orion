@@ -361,7 +361,7 @@ export default {
   group: {
     id: "bots",
     title: "Bots and scheduled tasks",
-    summary: "Manage bots, schedules and results. Trigger alerts or tasks on new files, email or task results.",
+    summary: "Manage bots, schedules and results. Trigger on new files, emails, Linear status or task results.",
   },
   // One-off scheduled tasks share the bots' schedule store and tool group.
   definitions: [...definitions, ...SCHEDULE_TOOL_DEFINITIONS],
@@ -370,6 +370,6 @@ export default {
   assess: Object.fromEntries(UNATTENDED_REFUSED.map(name => [name, (args, options) =>
     assessUnattended(name, args, options) ?? (name === "watch_event" ? assessEvent(args) : null)])),
   context: botsContext,
-  guidance: "For scheduled results use list_scheduled_tasks and read_scheduled_result. For this bot use schedule_task for times, watch_event for new files, mail or task results. Confirm what to do. " +
+  guidance: "For scheduled results use list_scheduled_tasks and read_scheduled_result. For this bot use schedule_task for times, watch_event for new files, mail, Linear status changes or task results. Confirm what to do. " +
     "Use bot_create when the user wants a separate specialist. Save lessons with bot_notebook (bot_get first, then send the full updated notebook).",
 };

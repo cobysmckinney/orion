@@ -7,6 +7,7 @@ import { workspaceDirectory } from "./workspace.js";
 import { readJobs } from "./schedule.js";
 import { headerText, messageStamp } from "./reply-watch.js";
 import { gmailInbox } from "./apps/gmail-watch.js";
+import { linearSnapshot, linearTarget } from "./apps/linear-watch.js";
 import { outlookInbox } from "./graph/outlook-watch.js";
 import { checkFolder, checkEventRead, eventFolder, folderSnapshot } from "./event-files.js";
 import { EVENT_SOURCES, isEventTask, mailSource } from "./event-task.js";
@@ -56,6 +57,7 @@ export function eventTarget({ source, botId = null, folder, taskId }, deps = {})
     const task = sourceTask(taskId, botId, jobs, policy);
     return { ...target, binding: { id: task.id, created: task.created_at }, label: task.name };
   }
+  if (source === "linear") return { ...target, ...linearTarget(botId, null, deps) };
   const { account } = inbox(source, null, deps);
   return { ...target, binding: account, label: accountName(account) };
 }
@@ -73,6 +75,7 @@ export function verifyTarget(event, botId, jobs, deps = {}) {
     throw new BotComputerChanged("The bot’s browser profile changed. Review the sign-in and create the trigger again.");
   }
   const { source, binding } = event;
+  if (source === "linear") return linearTarget(botId, event, deps);
   if (source === "file") return checkFolder(binding, policy);
   if (source === "task") {
     const task = sourceTask(binding?.id, botId, jobs, policy);
@@ -128,5 +131,6 @@ function taskSnapshot(event, botId, deps) {
 export async function eventSnapshot(event, botId, at, deps) {
   if (event.source === "file") return folderSnapshot(event, deps.policy, { describe: deps.describeFile });
   if (event.source === "task") return taskSnapshot(event, botId, deps);
+  if (event.source === "linear") return linearSnapshot(event, botId, deps);
   return mailSnapshot(event, at, deps);
 }

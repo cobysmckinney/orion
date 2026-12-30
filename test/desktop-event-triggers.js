@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJobs, findJob, addJob } from '../src/schedule.js';
 import { listRuns, writeRunRecord } from '../src/run-records.js';
+import { withLinearFixture } from './helpers/linear-watch.js';
 
 export async function checkAutomaticWork({ window, js, fill, click, until, shot, mission }) {
   const planner = '#bots-list [data-bot-id="b2b2b2b2"]';
@@ -215,6 +216,44 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
     await fill(source, 'outlook');
     await until(present('.event-source-error'));
     assert.ok(await js(present(submit + ':disabled')));
+    await withLinearFixture(async box => {
+      await fill(source, 'linear');
+      const issue = '.linear-issue input', statuses = '.event-fields select:has(option[value="Done"])';
+      await until(`${text(modal)}?.includes('Linear account · Delivery team')`);
+      assert.ok(await js(present(submit + ':disabled')));
+      await fill(issue, 'ENG-42');
+      await fill('.event-fields select:has(option[value="15"])', '15');
+      await click('.linear-issue button');
+      await until(present(statuses));
+      assert.ok(await js(present(submit + ':disabled')));
+      assert.deepEqual(await js(`[...document.querySelectorAll('.event-fields select, .linear-issue input')]
+        .map(control => control.labels[0]?.firstElementChild.textContent)`), ['When', 'Check every', 'Linear issue', 'Target status']);
+      await fill(statuses, 'Done');
+      await until(present(submit + ':enabled'));
+      await fill(issue, 'ENG-43');
+      await until('!' + present(statuses));
+      assert.ok(await js(present(submit + ':disabled')));
+      await fill(issue, 'ENG-42');
+      await click('.linear-issue button');
+      await until(present(statuses));
+      await fill(statuses, 'Done');
+      await until(present(submit + ':enabled'));
+      await shotAcross('trigger-linear', null, fits);
+      await click(submit);
+      await until('!' + present(modal));
+      const saved = readJobs().find(job => job.event?.source === 'linear');
+      assert.equal(saved.ownerBotId, owner);
+      assert.equal(saved.event.action, 'notify');
+      assert.equal(saved.event.minutes, 15);
+      assert.deepEqual(box.calls, ['ENG-42', 'ENG-42', 'stable-linear-issue']);
+      const details = row(saved.id);
+      await until(present(details));
+      await click(details + ' .row-head');
+      await until(`${text(details)}?.includes('Target status')`);
+      assert.match(await js(text(details)), /Delivery team.*ENG-42.*Done.*15 minutes/);
+    });
+    await button(settings, 'New event trigger');
+    await until(present(modal));
     await withGmailMailbox(async () => {
       await fill(source, 'gmail');
       await until(`${text('.event-fields')}?.includes('team@example.org')`);
