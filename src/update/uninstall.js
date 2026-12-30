@@ -37,6 +37,7 @@ import { elevatedPowerShellHost, knownMachineFolders, POWERSHELL_UTF8_OUTPUT, po
 import { ENTRY_NAME, EARLIER_ENTRIES, MACHINE_RUN_KEY, removeUserSignInEntry } from "../desktop/autostart.js";
 import { commandRunsInstall, launcherCommandRunsInstall, menuEntryRunsInstall, terminalCommandPaths, WINDOWS_LAUNCHERS } from "../desktop/app-identity.js";
 import { readEnv } from "../env-names.js";
+import { WINDOWS_USER_INSTALL_FOLDERS } from "../legacy-names.js";
 import { terminalInput, releaseTerminalInput } from "../console-input.js";
 import { powerShellLiteral, runElevated } from "./elevate.js";
 import { UPDATE_TASK_NAME } from "./system-task.js";
@@ -136,7 +137,7 @@ function lnkArguments(paths, env) {
 }
 
 // Shortcuts and menu entries that run this copy: [{ path, admin }].
-export function findShortcuts(root, { folders, env = process.env, platform = process.platform, readLnk = lnkArguments } = {}) {
+export function findShortcuts(root, { folders, env = process.env, platform = process.platform, readLnk = lnkArguments, onOther } = {}) {
   const names = platform === "win32" ? WINDOWS_LAUNCHERS : ["edith.desktop"];
   const candidates = folders.flatMap(({ folder, admin }) => names.map((name) => ({ path: join(folder, name), admin }))).filter(({ path }) => {
     try { return lstatSync(path).isFile(); } catch { return false; }
@@ -146,8 +147,9 @@ export function findShortcuts(root, { folders, env = process.env, platform = pro
     let text = "";
     try { text = path.toLowerCase().endsWith(".lnk") ? links.get(path) ?? "" : readFileSync(path, "utf8"); } catch { return false; }
     if (path.endsWith(".desktop")) return menuEntryRunsInstall(text, root);
-    if (path.toLowerCase().endsWith(".cmd")) return launcherCommandRunsInstall(text, root);
-    return runsThisCopy(text, root, platform);
+    const ours = path.toLowerCase().endsWith(".cmd") ? launcherCommandRunsInstall(text, root) : runsThisCopy(text, root, platform);
+    if (!ours && text) onOther?.(text);
+    return ours;
   });
 }
 
@@ -218,8 +220,6 @@ export function canChangeFolder(folder) {
   return true;
 }
 
-// What uninstalling this copy would remove and keep.
-// { refusal } when it must not run; otherwise { remove: [...], admin: [...], kept: [...] }.
 // Whether path is inside folder, by their real paths where they exist (a
 // short 8.3 name and the long one are the same folder).
 // A folder whose name only begins with this folder's name is another folder.
@@ -231,20 +231,48 @@ function within(path, folder, platform) {
   return inner === outer || inner.startsWith(outer.endsWith(separator) ? outer : outer + separator);
 }
 
-// systemFolders: stand-ins for Program Files and ProgramData (tests); else
-// the ones Windows names, never %ProgramFiles% (#945).
 const realOrNull = (path) => {
   try { const real = realpathSync.native(path); return process.platform === "win32" ? real.toLowerCase() : real; } catch { return null; }
 };
 
+// A personal install can start on either runtime (setup prefers Program
+// Files), but the machine install and its update task use Program Files
+// only. Check the installer's destinations even without visible shortcuts.
+// A surviving launcher can also name a runtime from a custom installation.
+function planRuntimes({ root, env, machineFolder, execPath, otherLaunchers }, { remove, admin, kept }) {
+  const normal = sameText("win32");
+  const current = normal(resolve(root));
+  const otherCopy = folder => normal(resolve(folder)) !== current && existsSync(join(folder, "src", "main.js"));
+  const local = env.LOCALAPPDATA?.trim();
+  const personal = local && WINDOWS_USER_INSTALL_FOLDERS.some(name => otherCopy(join(local, "Programs", name)));
+  const launchers = otherLaunchers.map(normal);
+  const inUse = folder => personal || launchers.some(text => text.includes(normal(folder + "/")));
+  const keep = folder => kept.push(`Another installation can still use the desktop runtime in ${folder}.`);
+  const runtime = runtimeCacheDirectory({ env, platform: "win32" });
+  if (runtime && existsSync(runtime)) {
+    if (inUse(runtime)) keep(runtime);
+    else remove.push({ label: "Desktop runtime (shared by your Gizmo installations)", path: runtime, bytes: pathSize(runtime), own: true, userRuntime: true,
+      ...(within(execPath, runtime, "win32") ? { afterExit: true } : {}) });
+  }
+  const machine = join(machineFolder, "electron");
+  if (existsSync(machine)) {
+    if (otherCopy(join(machineFolder, "app")) || inUse(machine)) keep(machine);
+    else admin.push({ label: "Desktop runtime under Program Files (shared by every user of this computer)", path: machine, bytes: pathSize(machine), machineRuntime: true });
+  }
+}
+
+// What uninstalling this copy would remove and keep.
+// { refusal } when it must not run; otherwise { remove: [...], admin: [...], kept: [...] }.
+// systemFolders: stand-ins for Program Files and ProgramData (tests); else
+// the ones Windows names, never %ProgramFiles% (#945).
 export function planUninstall({ root, home = homedir(), env = process.env, platform = process.platform, withData = false,
   folders = shortcutFolders({ env, platform, home }), readLnk, canChange = canChangeFolder, execPath = process.execPath, systemFolders = null } = {}) {
   if (!isInstalledCopy(root)) {
     return { refusal: `${root} is not an installed copy of Gizmo (it has no release.json, or it is a git checkout), so nothing was removed. ` +
       "To remove a checkout's shortcuts, run its scripts/install-orion script with --remove (-Remove on Windows)." };
   }
-  const remove = [], admin = [], kept = [];
-  for (const shortcut of findShortcuts(root, { folders, env, platform, readLnk })) {
+  const remove = [], admin = [], kept = [], otherLaunchers = [];
+  for (const shortcut of findShortcuts(root, { folders, env, platform, readLnk, onOther: text => otherLaunchers.push(text) })) {
     (shortcut.admin ? admin : remove).push({ label: platform === "linux" ? "Menu entry" : "Shortcut", path: shortcut.path, ...(shortcut.admin ? { shortcut: true } : {}) });
   }
   // Remove each alias only when it runs this copy.
@@ -252,18 +280,11 @@ export function planUninstall({ root, home = homedir(), env = process.env, platf
     let text;
     try { if (command && lstatSync(command).isFile()) text = readFileSync(command, "utf8"); } catch { /* none */ }
     if (text && commandRunsInstall(text, root, platform)) remove.push({ label: `The ${name} command`, path: command, ...(platform === "win32" ? { afterExit: true } : {}) });
+    else if (text && platform === "win32") otherLaunchers.push(text);
   }
-  const runtime = runtimeCacheDirectory({ env, platform });
-  if (runtime && existsSync(runtime)) {
-    remove.push({ label: "Desktop runtime (shared by every Gizmo installation on this computer; downloaded again when needed)", path: runtime, bytes: pathSize(runtime), own: true,
-      ...(platform === "win32" && within(execPath, runtime, platform) ? { afterExit: true } : {}) });
-  }
-  // Program Files\Wingman\electron: an administrator put it there (the website's install.ps1 asks
-  // for one, as does install-orion.ps1), and the launcher looks for it.
   const programFiles = platform === "win32" ? knownMachineFolders(systemFolders).programFiles : null;
   const machineFolder = programFiles ? join(programFiles, "Wingman") : null;
-  const machine = machineFolder ? join(machineFolder, "electron") : null;
-  if (machine && existsSync(machine)) admin.push({ label: "Desktop runtime under Program Files (shared by every user of this computer)", path: machine, bytes: pathSize(machine), machineRuntime: true });
+  if (machineFolder) planRuntimes({ root, env, machineFolder, execPath, otherLaunchers }, { remove, admin, kept });
   const data = dataDir({ home, env });
   // A folder chosen with GIZMO_HOME or an earlier name can be any folder at all, so it is
   // never deleted for the user, not even with --data.
@@ -586,6 +607,7 @@ export async function runUninstall(args = [], options = {}) {
   const dataRemoved = plan.remove.some((item) => item.data);
   const selfPids = new Set([process.pid, process.ppid]);
   const machineRuntime = plan.admin.find(item => item.machineRuntime)?.path;
+  const runtimeDirectory = plan.remove.find(item => item.userRuntime)?.path;
   const busy = () => {
     const processes = options.processes ?? listProcesses(env, platform);
     const allowMissing = platform === "win32" && elevation === true && processes?.some(({ command }) => command.trim());
@@ -597,7 +619,7 @@ export async function runUninstall(args = [], options = {}) {
       return true;
     }
     const running = [...records, ...scannedEdithProcesses(processes, {
-      root, runtimeDirectory: runtimeCacheDirectory({ env, platform }), machineRuntime, selfPids, platform,
+      root, runtimeDirectory, machineRuntime, selfPids, platform,
     })];
     if (!running.length) return false;
     const which = [...new Map(running.map((entry) => [entry.pid, entry])).values()].slice(0, 5).map(({ pid, what }) => `${what} (pid ${pid})`).join(", ");
@@ -608,7 +630,7 @@ export async function runUninstall(args = [], options = {}) {
   // Already an administrator (an elevated window, or SYSTEM from a
   // deployment tool): Program Files\Wingman is this account's to change.
   const machineFolder = platform === "win32" ? join(knownMachineFolders(options.systemFolders).programFiles, "Wingman") : null;
-  const administrator = Boolean(machineFolder) && existsSync(machineFolder) && (options.canChange ?? canChangeFolder)(machineFolder);
+  const administrator = Boolean(machineFolder) && plan.admin.some(elevatedRemovable) && existsSync(machineFolder) && (options.canChange ?? canChangeFolder)(machineFolder);
   write(describePlan(plan, { platform, administrator }));
   write("Sign-in entries for this installation are removed with it.");
   const yes = args.includes("--yes") || args.includes("-y");

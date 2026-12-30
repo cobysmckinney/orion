@@ -318,7 +318,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     return true;
   }
 
-  // Check for a Stop after any setup and immediately before sending input.
+  // Check for Stop or Take over after setup and just before sending input.
   // A release paired with a press already sent must still go through.
   async function cdp(method, params = {}, { timeoutMs = COMMAND_TIMEOUT_MS, session, signal } = {}) {
     if (tabClosed()) throw new Error("The tab closed.");
@@ -444,8 +444,8 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   const parentOf = (frame) => (frame.parent ? frames.get(frame.parent) : null);
 
   // Brings a frame into view, in each document it sits in, outermost first.
-  async function revealFrame(frame) {
-    for (const current of frameChain(frame)) await evaluate("revealFrame", { frame: current.id }, { frame: parentOf(current) });
+  async function revealFrame(frame, signal) {
+    for (const current of frameChain(frame)) await evaluate("revealFrame", { frame: current.id }, { frame: parentOf(current), signal });
   }
 
   // A point of a frame's viewport as a point of the page's: each document on
@@ -464,19 +464,19 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   // as the pointer leaves something (a menu that opened on hover closes), so
   // the pointer goes there first and the control is located again.
   async function aimAt(ref, signal) {
-    const first = await pointFor(ref);
+    const first = await pointFor(ref, signal);
     if (first.refused) return first;
     dispatched = true;
     await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: first.x, y: first.y, modifiers: 0, button: "none" }, { signal });
     await sleep(AIM_MS, signal);
-    return pointFor(ref);
+    return pointFor(ref, signal);
   }
 
   // Where to click a ref, in the page's viewport: { x, y, target }, or { refused }.
-  async function pointFor(ref) {
+  async function pointFor(ref, signal) {
     const frame = frameOfRef(ref);
-    if (frame) await revealFrame(frame);
-    const found = await evaluate("locate", { ref }, { frame });
+    if (frame) await revealFrame(frame, signal);
+    const found = await evaluate("locate", { ref }, { frame, signal });
     if (found.refused || !frame) return found;
     const placed = await pagePoint(frame, found.x, found.y);
     return placed.refused ? { refused: `${found.target} ${placed.refused}` } : { ...found, ...placed };
@@ -833,7 +833,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       const before = location();
       let target;
       if (ref !== undefined) {
-        const found = await pointFor(ref);
+        const found = await pointFor(ref, signal);
         if (found.refused) throw new PageRefusal(found.refused);
         ({ x, y, target } = found);
       } else if (dialog) throw dialogRefusal();

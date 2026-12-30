@@ -123,6 +123,15 @@ test("a public override stays fixed until cleared, then lets the AI suggestion f
   assert.equal(handlers.bot_get({ id }).specialty, "");
 });
 
+test("the roster saves room for board replies without losing a distinct name or specialty", () => {
+  const writer = createBot({ name: "Editor", mission: "Revise text.", specialty: "Proofreading" });
+  const desk = createBot({ name: "Mail desk", mission: "Check mail." });
+  const text = feature.context().text;
+  assert.equal(text.match(/Editor/g)?.length, 1);
+  assert.ok(text.includes(`- ${writer.id} (manual) @Editor — "Proofreading"`));
+  assert.ok(text.includes(`- ${desk.id} Mail desk (manual)\n  @Mail-desk`));
+});
+
 test("the picker, roster and bot tools agree on duplicate handles and paused missions", t => {
   const one = createBot({ name: "Mail", mission: "Private one.", specialty: "Receipts", schedule: "every 1d", computer });
   updateBot(one.id, { enabled: false });
