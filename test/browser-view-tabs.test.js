@@ -314,6 +314,29 @@ test("a late popup from an earlier action cannot serve a newer action in the sam
   assert.equal((await wait(popupTab)).download.name, "earlier.pdf");
 });
 
+test("an interrupted action still reports its downloads and popups, never the user's next file", { skip }, async t => {
+  const { browser, open, wait, start, press } = downloadRace(t, "interrupted");
+  const a = open("a");
+  const finish = await start(a);
+  const popup = await pageOpens(a.contents, "https://a.example/export");
+  const popupTab = browser.view().activeTabId;
+  const item = downloadFrom(popup, "started.pdf");
+  assert.equal(browser.user.takeOver(a.tab), true);
+  downloadFrom(a.contents, "personal.pdf").emit("done", {}, "completed");
+  browser.user.handBack(a.tab);
+  const interrupted = await finish();
+  assert.equal(interrupted.outcome_unknown, true);
+  assert.deepEqual(interrupted.opened_tabs?.map(tab => tab.tab), [popupTab]);
+  assert.deepEqual(interrupted.downloads?.map(file => file.name), ["started.pdf"]);
+  assert.match(interrupted.downloads_note, /Still downloading/);
+  assert.doesNotMatch(JSON.stringify(interrupted), /personal.pdf/);
+  item.emit("done", {}, "completed");
+  assert.equal((await wait(a.tab)).download?.name, "started.pdf");
+  a.contents.onCommand = async () => ({});
+  await press(a.tab);
+  assert.equal((await wait(a.tab)).timed_out, true, "a new action ends the association");
+});
+
 test("taking over a popup ends its connection to the opener's download wait", { skip }, async t => {
   const { browser, open, wait, start } = downloadRace(t, "takeover");
   const a = open("a");

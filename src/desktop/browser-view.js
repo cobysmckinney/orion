@@ -1352,8 +1352,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   function giveControlToUser(tab) {
     const running = tab.running;
     tab.running = null;
-    // A new manual action also leaves earlier manual downloads behind.
-    tab.downloadAction = { tab: tab.id };
+    // Manual downloads get a new identity. Keep a wait for an interrupted
+    // action attached to its own files until the next action starts.
+    tab.downloadAction = { tab: tab.id, interrupted: running?.acts ? tab.downloadAction : null };
     tab.actedAt = 0;
     tab.activity = null;
     running?.controller.abort(new Error("The user took over this tab."));
@@ -1470,8 +1471,10 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
           // claim the page received nothing, even if hand-back was immediate.
           const where = livePage(tab) ? tab.driver.location() : { tab_closed: true };
           const message = controller.signal.reason.message;
-          return withHandBack(acts ? outcomeUnknown(`${message} Some input may have reached the page. Check it before repeating the action.`, where)
-            : { error: message, ...where }, paused);
+          const interrupted = acts
+            ? outcomeUnknown(`${message} Some input may have reached the page. Check it before repeating the action.`, where)
+            : { error: message, ...where };
+          return withHandBack(action ? withActionResults(tab.scope, action, interrupted) : interrupted, paused);
         }
         // Failed after the user handed the tab back: the note still reaches Gizmo (run).
         if (paused && error && typeof error === "object") error.handedBack = paused;
@@ -1530,7 +1533,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     const view = tab.view;
     // The latest action can also have started a file in a popup. A wait in
     // the popup itself only sees its own files, never a sibling's.
-    const action = tab.downloadAction;
+    const action = tab.downloadAction?.interrupted ?? tab.downloadAction;
     const newest = () => downloads.find(entry => entry.scope === tab.scope && entry.action === action &&
       (entry.tab === tab.id || action?.tab === tab.id));
     const where = () => (livePage(tab, view) ? tab.driver.location() : { tab_closed: true });
