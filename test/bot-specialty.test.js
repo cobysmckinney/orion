@@ -258,6 +258,33 @@ test("private name filtering preserves ordinary subject names and the work aroun
   assert.match(sent, /invoices need review/);
 });
 
+test("name filtering keeps the task and valid cached label across launches", async () => {
+  const cases = [
+    ["Help my client Amber Orchard with payroll.", "with payroll", "Payroll processing"],
+    ["Tell me if a project is overdue.", "project is overdue", "Overdue project alerts"],
+    ["Review tickets when a customer is requesting a refund.", "requesting a refund", "Refund review"],
+    ["Check if our vendor is late shipping parts.", "late shipping parts", "Shipping delays"],
+    ["Send reminders to the client named Amber Orchard about contract renewals.", "contract renewals", "Contract reminders"],
+    ["Client name: amber orchard for expense review.", "expense review", "Expense auditing"],
+    ['Help the client "Amber Orchard" with pensions.', "with pensions", "Pension support"],
+  ];
+  const bots = cases.map(([mission]) => create({ mission }));
+  const prompts = [];
+  const launch = async () => {
+    const queue = createSpecialtyQueue({ callModel: prompt => {
+      prompts.push(prompt);
+      return answer(cases.find(([, work]) => prompt.includes(work))?.[2] ?? "");
+    } });
+    queue.start();
+    await queue.idle();
+  };
+  await launch();
+  await launch();
+  assert.equal(prompts.length, cases.length);
+  assert.doesNotMatch(prompts.join("\n"), /Amber|Orchard/i);
+  assert.deepEqual(bots.map(bot => inferredSpecialty(findBot(bot.id))), cases.map(([, , role]) => role));
+});
+
 test("quoted codes match whole terms, never fragments of words or unrelated words joined together", async () => {
   const mail = create({ mission: 'Sort incoming messages. Ignore the "AI" folder.' });
   const research = create({ mission: 'Summarize academic papers. Skip "HR".' });

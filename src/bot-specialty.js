@@ -13,30 +13,41 @@ function source(mission) {
   return createHash("sha256").update(mission).digest("hex");
 }
 
-// Remove explicitly named private data before asking the model. The same
-// spans are checked on the way back, including suggestions from older builds.
-// Keep the work on either side of a declaration available for classification.
-const nameField = /\b(?:(?<party>client|customer|company|contact|account|project|vendor|supplier|team)|code[ -]?name|(?:private|internal|confidential|sensitive|secret|restricted)\s+(?:name|alias|code|identifier|id))\b/giu;
-const namePrefix = /^(?:(?:code[ -]?name|name|alias|identifier|id)\b\s*)?(?:(?:is|was|named|called)\b\s*)?[:=–—-]?\s*/iu;
+// A name ends before the work in "client Amber Orchard with payroll".
+// An ordinary predicate like "a project is overdue" declares no name.
+const nameField = /\b(?:(?<party>client|customer|company|contact|account|project|vendor|supplier|team)(?:['’]s)?|code[ -]?name|(?:private|internal|confidential|sensitive|secret|restricted)[ \t]+(?:name|alias|code|identifier|id))\b/giu;
+const namePrefix = /^[ \t]*(?:(?<kind>code[ -]?name|name|alias|identifier|id)\b[ \t]*)?(?:(?<verb>is|was|named|called)\b[ \t]*)?(?<separator>[:=–—-][ \t]*)?/iu;
+const properName = /^\p{Lu}[\p{L}\p{M}\p{N}'’_-]*(?:[ \t]+(?:(?:&|and|of)[ \t]+)?\p{Lu}[\p{L}\p{M}\p{N}'’_-]*)*/u;
+const declaredValue = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}'’_-]*(?:[ \t]+(?!(?:and|then|but|for|with|from|on|in|at|to|about|when|is)\b)[\p{L}\p{M}\p{N}'’_-]+)*/iu;
+// Apostrophes inside words do not open or close a quotation.
+const quoted = /"[^"]+"|“[^”]+”|„[^“]+“|«[^»]+»|「[^」]+」|『[^』]+』|`[^`]+`|(?<![\p{L}\p{M}\p{N}])['‘].*?['’](?![\p{L}\p{M}\p{N}])/gu;
+const quotedName = new RegExp(`^(?:${quoted.source})`, "u");
 
+function nameValue(text, field, { kind, verb, separator }) {
+  const literal = quotedName.exec(text);
+  if (literal) return literal[0];
+  // Title-cased subjects such as "Customer Support" can be legitimate roles.
+  const explicit = !field.groups.party || kind || separator || /^(?:named|called)$/iu.test(verb);
+  if (!explicit && !verb && !/^\p{Ll}/u.test(field[0])) return;
+  return properName.exec(text)?.[0] ?? (explicit ? declaredValue.exec(text)?.[0] : undefined);
+}
+
+// Use the same private spans for the model input and for checking new and
+// cached suggestions. Keep the rest of each sentence intact.
 function maskNames(mission, collect) {
-  const clauses = mission.split(/([.,;!?\r\n。！？]+|\s+(?:and|but|then)\s+(?=\p{Ll}))/u);
-  return clauses.map(clause => {
-    for (const field of clause.matchAll(nameField)) {
-      const start = field.index + field[0].length;
-      const tail = clause.slice(start).trim();
-      const value = tail.replace(namePrefix, "");
-      if (!value) continue;
-      // A bare subject may describe "project reports" or "Customer Support".
-      // A quoted value or a proper name following "client" identifies a party.
-      if (field.groups.party && value === tail && !/^[\p{Quotation_Mark}`]/u.test(value)) {
-        if (!/^\p{Ll}/u.test(field[0]) || !/^\p{Lu}/u.test(value)) continue;
-      }
-      collect?.(value);
-      return clause.slice(0, start) + " [private]";
-    }
-    return clause;
-  }).join("");
+  let output = "", cursor = 0;
+  for (const field of mission.matchAll(nameField)) {
+    if (field.index < cursor) continue;
+    const end = field.index + field[0].length;
+    const prefix = namePrefix.exec(mission.slice(end));
+    const start = end + prefix[0].length;
+    const name = nameValue(mission.slice(start), field, prefix.groups);
+    if (!name) continue;
+    collect?.(name);
+    output += mission.slice(cursor, start) + "[private]";
+    cursor = start + name.length;
+  }
+  return output + mission.slice(cursor);
 }
 
 function promptFor(mission) {
@@ -84,8 +95,6 @@ function labelTerms(role) {
 }
 
 function includesPrivateText(role, mission) {
-  // Apostrophes inside words do not open or close a quotation.
-  const quoted = /"[^"]+"|“[^”]+”|„[^“]+“|«[^»]+»|「[^」]+」|『[^』]+』|`[^`]+`|(?<![\p{L}\p{M}\p{N}])['‘].*?['’](?![\p{L}\p{M}\p{N}])/gu;
   const terms = labelTerms(role);
   const privateTerms = new Set();
   const profile = mission.normalize("NFKC");
