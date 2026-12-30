@@ -26,7 +26,7 @@ import { isEventTask } from "./event-task.js";
 import { folderSignals } from "./event-files.js";
 import { eventReady, checkEventTask } from "./event-triggers.js";
 import { observeTask } from "./task-observations.js";
-import { saveTaskRun, taskContext, keepsTaskHistory } from "./task-continuity.js";
+import { saveTaskRun, takeEndedDigests, taskContext, keepsTaskHistory } from "./task-continuity.js";
 import { readTunables } from "./config.js";
 import { DEFAULT_REQUEST_DEADLINE_MS } from "./settings-registry.js";
 import { DEADLINE_GRACE_MS } from "./agent/request.js";
@@ -414,7 +414,7 @@ function silentRunNote(outcome, error, timeoutMs = scheduledRunTimeoutMs()) {
 // null when none could be written.
 async function reportSilentRun(job, run, notify) {
   const note = silentRunNote(run.outcome, run.error, run.timeoutMs);
-  let path = null;
+  let path = null, summary;
   try {
     const saved = await saveTaskRun({ ...job, last_run_at: run.started }, {
       started: run.started, finished: new Date().toISOString(), outcome: run.outcome, reply: note,
@@ -423,9 +423,10 @@ async function reportSilentRun(job, run, notify) {
     }, null, null, writeRunRecord);
     if (!saved) return null;
     path = saved.runRecord;
+    summary = saved.summary;
   } catch (error) { recordDiagnostic("scheduled_run_record_failed", { job: job.id, phase: "scheduler", error }); }
   if (notify) {
-    try { await notify({ title: noticeTitle(job), message: `${run.outcome}. ${note}`.slice(0, 480), job: noticeJob(job), result: { outcome: run.outcome, runRecord: path } }); } catch {}
+    try { await notify({ title: noticeTitle(job), message: [summary, `${run.outcome}. ${note}`].filter(Boolean).join(" ").slice(0, 480), job: noticeJob(job), result: { outcome: run.outcome, runRecord: path } }); } catch {}
   }
   return path;
 }
@@ -644,6 +645,19 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     }
   }
 
+  // No run is left to send the digest of a task whose last run was skipped
+  // or missed. Without a way to announce it, leave it for the next owner.
+  async function sendEndedDigests(jobs) {
+    if (!notify) return;
+    let ended = [];
+    try { ended = await takeEndedDigests(jobs); }
+    catch (error) { recordDiagnostic("scheduled_digest_failed", { phase: "scheduler", error }); }
+    for (const { job, summary } of ended) {
+      const runRecord = job.last_run_stem ? `${job.last_run_stem}.md` : null;
+      try { await notify({ title: noticeTitle(job), message: summary, job: noticeJob(job), result: { outcome: job.last_status, runRecord } }); } catch {}
+    }
+  }
+
   // The computer woke: a wait for the network counts from now, so the
   // hours asleep do not use it up before the network is back.
   function resumed() {
@@ -726,6 +740,8 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
       if (!busy) {
         jobs = recoverInterruptedJobs(jobs, unfinished);
         await reportInterruptedRuns();
+        if (stopped) return;
+        await sendEndedDigests(jobs);
         if (stopped) return;
       }
       signals.sync(jobs);
@@ -867,12 +883,12 @@ function helperCoverage(messages = []) {
     changes: results.reduce((n, value) => n + count(value, 'changes'), 0) };
 }
 
-async function saveRunSession(agent, job) {
+async function saveRunSession(agent, job, automaticRun) {
   const { saveSession, pruneScheduledSessions } = await import("./sessions.js");
   const title = `${ownerOf(job) ? "[Bot]" : "[Scheduled]"} ${job.name}`;
   // A matching title alone cannot distinguish an old run from a personal
   // conversation. Only prune marked sessions, after the new save succeeded.
-  const saved = saveSession({ ...agent.sessionSnapshot(), title }, { scheduledJob: job.id, scheduledBot: ownerOf(job) });
+  const saved = saveSession({ ...agent.sessionSnapshot(), title }, { scheduledJob: job.id, scheduledBot: ownerOf(job), automaticRun });
   try { pruneScheduledSessions(job.id, SESSIONS_KEPT_PER_JOB, saved.id); }
   catch (error) { recordDiagnostic("scheduled_session_prune_failed", { job: job.id, phase: "run-job", error }); }
   return saved.id;
@@ -952,9 +968,9 @@ async function failMissingWorkspace(job, { notify, eventReport }) {
   const saved = await saveTaskRun(job, { started, finished: started, outcome: "Failed", reply, errors: [error], sessionId: null,
     workspace: job.workspace, evidence: "not run" }, null, null, writeRunRecord);
   if (!saved) return removedRunResult(null);
-  const { runRecord } = saved;
+  const { runRecord, summary } = saved;
   recordDiagnostic("scheduled_job_workspace_missing", { job: job.id, phase: "run-job" });
-  const message = runNoticeMessage("Failed", error);
+  const message = [summary, runNoticeMessage("Failed", error)].filter(Boolean).join(" ").slice(0, 480);
   if (notify) {
     try { await notify({ title: noticeTitle(job), message }); } catch {}
   }
@@ -1060,7 +1076,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job), scheduledPrompt: job.prompt, machinePolicy: policy, learningEligible,
     scheduledApprovalMode: jobRunMode(job), excludeTools: CLIPBOARD_TOOL_NAMES,
     ...((brief || isBriefFollowUp(job)) && { readOnly: true, admitTool: brief?.admit }),
-    ...work?.dependencies });
+    ...(automatic && { automaticRun: automatic.key }), ...work?.dependencies });
   let sessionId = null;
   let evidence = 'unavailable';
   let notes;
@@ -1093,7 +1109,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
       throw new Error("The run reached its time limit before the task could start. Nothing was run.");
     }
     // No await between a successful revision check and submission.
-    if (event?.beforeSubmit() === false) return await event.deferFiles();
+    if (event?.beforeSubmit() === false) return await event.returnBatch();
     work?.verify();
     submitted = true;
     stoppedAtLimit = await submitWithinLimit(agent, prompt, remaining, stopWaitMs);
@@ -1102,7 +1118,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     captureActions(snapshot.taskEvidence);
     notes = snapshot.taskNotes;
     coverage = helperCoverage(snapshot.messages);
-    try { sessionId = await saveRunSession(agent, job); }
+    try { sessionId = await saveRunSession(agent, job, automatic?.key); }
     catch (error) { errors.push(`Session not saved: ${error.message}`); }
   } catch (error) {
     if (!submitted && event?.deferFiles && jobWorkspaceMissing(job)) return await event.deferFiles();
@@ -1113,7 +1129,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
         const snapshot = agent.sessionSnapshot();
         coverage ??= helperCoverage(snapshot.messages);
         captureActions(snapshot.taskEvidence);
-        sessionId = await saveRunSession(agent, job);
+        sessionId = await saveRunSession(agent, job, automatic?.key);
       } catch { errors.push('Interrupted session could not be saved.'); }
     }
     const checkpoint = agent.recoveryId;

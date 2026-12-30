@@ -78,7 +78,7 @@ function indexDocument(id, key) {
   const tf = Object.fromEntries([...counts].sort((a, b) => b[1] - a[1]).slice(0, MAX_TERMS_PER_DOC));
   return { key, title: session.title, savedAt: session.savedAt,
     conversationId: session.conversationId || id, botChat: session.botChat, scheduled: session.scheduled,
-    scheduledBot: session.scheduledBot, recovery: session.recovery === true,
+    scheduledBot: session.scheduledBot, automaticRun: session.automaticRun, recovery: session.recovery === true,
     unresolved: unresolvedActions(session.taskEvidence), length, tf };
 }
 
