@@ -162,6 +162,15 @@ test("a missing managed folder marks a bot unavailable until the folder returns"
   assert.equal(await best(invitedBots("@Scanner check receipts.", null, [bot.id])), bot.id);
 });
 
+test("ordinary messages go straight to the lead when no guest is available", () => {
+  const bot = createBot({ name: "Clerk", mission: "Check receipts.", computer: { ownFolder: true, ownBrowser: false } });
+  const moved = bot.workspace + "-moved";
+  renameSync(bot.workspace, moved);
+  try {
+    assert.equal(botChatDirectory.invitationOptions("Check receipts.", null), null);
+  } finally { renameSync(moved, bot.workspace); }
+});
+
 test("old profiles gain template specialties without sharing instructions or overwriting explicit labels", async () => {
   const { id } = createBot({ name: "Scout", mission: BOT_TEMPLATES.Research.instructions });
   const role = () => handlers.bot_get({ id }).specialty;

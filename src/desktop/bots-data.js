@@ -126,7 +126,9 @@ export const botChatDirectory = Object.freeze({
     const bots = listBots(intactJobs() ?? []);
     const roster = botRosterHandles(bots, inferredSpecialty);
     const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
-    return lead && roster.length > 1 ? boardFor(text, lead, roster, bots) : null;
+    if (!lead || roster.length < 2) return null;
+    const board = boardFor(text, lead, roster, bots);
+    return board.candidates.length ? board : null;
   },
   ids() {
     const jobs = intactJobs();
