@@ -46,7 +46,9 @@ function validPair(pair) {
 
 function parse(text) {
   const data = JSON.parse(text);
-  if (!SCOPES.includes(data?.scope) || !Array.isArray(data.pairs) || data.pairs.length > MAX_PAIRS ||
+  if (!SCOPES.includes(data?.scope) || (data.generation !== undefined && !revision(data.generation)) ||
+      (data.introductionCursor !== undefined && (!count(data.introductionCursor) || data.introductionCursor > MAX_PAIRS)) ||
+      !Array.isArray(data.pairs) || data.pairs.length > MAX_PAIRS ||
       (data.attempts !== undefined && (!Array.isArray(data.attempts) || data.attempts.length > CHATS_PER_DAY ||
         !data.attempts.every(item => typeof item === "string" && /^[a-f0-9]{64}$/.test(item)))) ||
       !data.pairs.every(validPair) ||
@@ -112,15 +114,25 @@ function replace(data, pair) {
   return { ...data, pairs: [next, ...others].slice(0, MAX_PAIRS) };
 }
 
-export function teamScope() {
-  return store.read().scope;
+// Forget removes the pair, including its revision. A separate marker
+// lets pending boards and idle jobs notice that removal, even after a
+// new task has brought the same two bots together again.
+export function teamState() {
+  const { scope, generation = null } = store.read();
+  return { scope, generation };
 }
+
+export function teamScope() {
+  return teamState().scope;
+}
+
+const currentGeneration = (data, generation) => (data.generation ?? null) === generation;
 
 // A question on the board belongs only to its two participants. Failed
 // invitations, cancelled boards and private task details never reach here.
-export function recordTeamTask({ ids, followUps, partial }, eligible) {
+export function recordTeamTask({ ids, followUps, partial, generation = teamState().generation }, eligible) {
   return store.updateAsync(data => {
-    if (data.scope === "off" || !eligible()) return;
+    if (data.scope === "off" || !currentGeneration(data, generation) || !eligible()) return;
     const bots = speakers();
     const participants = ids.filter(id => bots.has(id));
     if (participants.length < 2) return;
@@ -134,52 +146,77 @@ export function recordTeamTask({ ids, followUps, partial }, eligible) {
   });
 }
 
-function choosePair(pairs, ids, bots, attempts) {
-  const tried = pair => attempts.includes(attempt(pair.ids));
-  const eligible = pairs.filter(pair => !pair.suggested && pair.ids.every(id => bots.has(id)) &&
-    (ids ? pair.ids.every(id => ids.includes(id)) : !pair.conversations) && !tried(pair));
-  // Start with partners who have worked together. Prefer whoever has
-  // gone longest without a discussion, then the most shared tasks.
-  if (eligible.length) return eligible.sort((a, b) =>
-    a.lastChat - b.lastChat || b.tasks - a.tasks || b.followUps - a.followUps)[0];
-  // A solo task can introduce a new pair, never churn existing roles.
-  // Stop at the first match instead of materializing a whole roster squared.
-  if (ids || pairs.length >= MAX_PAIRS) return;
-  const known = new Set(pairs.map(pair => key(pair.ids)));
+// Start with partners who have worked together, then walk the rest of
+// the roster. Keep each position stable when an introduction succeeds:
+// accepting a split moves a record to the front of the file, and a new
+// record with no shared tasks still belongs in roster order.
+function* introductions(pairs, bots) {
+  const known = new Map(pairs.map(pair => [key(pair.ids), pair]));
+  yield* pairs.filter(pair => pair.tasks && pair.ids.every(id => bots.has(id))).sort((a, b) =>
+    b.tasks - a.tasks || b.followUps - a.followUps || key(a.ids).localeCompare(key(b.ids)));
   for (const combo of combinations(bots.keys())) {
-    if (!known.has(key(combo)) && !attempts.includes(attempt(combo))) return initial(combo);
+    const pair = known.get(key(combo));
+    if (!pair && pairs.length < MAX_PAIRS) yield initial(combo);
+    else if (pair?.tasks === 0) yield pair;
   }
+}
+
+function choosePair({ pairs, introductionCursor = 0 }, ids, bots, attempts) {
+  const available = pair => !pair.suggested && !attempts.includes(attempt(pair.ids));
+  // A shared task still prefers the partners who have waited longest
+  // for a discussion. It cannot advance the solo introduction queue.
+  if (ids) {
+    const eligible = pairs.filter(pair => pair.ids.every(id => bots.has(id) && ids.includes(id)) && available(pair));
+    const pair = eligible.sort((a, b) => a.lastChat - b.lastChat || b.tasks - a.tasks || b.followUps - a.followUps)[0];
+    return { pair };
+  }
+  let position = 0, first;
+  for (const pair of introductions(pairs, bots)) {
+    position++;
+    if (pair.conversations || !available(pair)) continue;
+    const choice = { pair, introductionCursor: position };
+    if (position > introductionCursor) return choice;
+    first ??= choice;
+  }
+  return first;
 }
 
 // Claim the pair before either model request. Two windows or processes
 // cannot start the same conversation or each spend the whole daily cap.
-export async function claimTeamChat(ids, now, eligible) {
+export async function claimTeamChat(ids, now, eligible, generation = teamState().generation) {
   let claim = null;
   await store.updateAsync(data => {
-    if (data.scope === "off" || (!ids && data.scope !== "all") || !eligible()) return;
+    if (!currentGeneration(data, generation) || data.scope === "off" || (!ids && data.scope !== "all") || !eligible()) return;
     const day = new Date(now).toISOString().slice(0, 10);
     const attempts = data.day === day && Array.isArray(data.attempts) ? data.attempts : [];
     if (attempts.length >= CHATS_PER_DAY) return;
     const bots = speakers();
-    const pair = choosePair(data.pairs, ids, bots, attempts);
+    const { pair, introductionCursor } = choosePair(data, ids, bots, attempts) ?? {};
     if (!pair) return;
     const { conversations, tasks, followUps, partial, agreed } = pair;
     const i = conversations % 2;
-    claim = { pair, day, scope: data.scope, first: bots.get(pair.ids[i]), second: bots.get(pair.ids[1 - i]),
+    claim = { pair, day, scope: data.scope, generation, first: bots.get(pair.ids[i]), second: bots.get(pair.ids[1 - i]),
+      ...(introductionCursor && { introductionCursor, previousCursor: data.introductionCursor }),
       history: { conversations, tasks, followUps, partial, recent: sinceAgreement(pair),
         last: agreed ? { first: agreed[i], second: agreed[1 - i] } : null } };
-    return { ...data, day, attempts: [...attempts, attempt(pair.ids)] };
+    // Advance on reservation, even for a decline or malformed opening.
+    // Only the position persists. No pair is created by an attempt.
+    return { ...data, day, attempts: [...attempts, attempt(pair.ids)], ...(introductionCursor && { introductionCursor }) };
   });
   return claim;
 }
 
 // The shared learning budget has its own lock. While we waited for it
 // another window may have claimed a different pair or started a new day.
-export function releaseTeamChat({ day, pair }) {
+export function releaseTeamChat({ day, pair, introductionCursor, previousCursor }) {
   const hash = attempt(pair.ids);
   return store.updateAsync(data => {
     if (data.day !== day || !data.attempts?.includes(hash)) return;
-    return { ...data, attempts: data.attempts.filter(item => item !== hash) };
+    // A refused budget can otherwise skip every second pair forever.
+    // Never rewind a later introduction reserved by another window.
+    const rewind = introductionCursor && data.introductionCursor === introductionCursor;
+    return { ...data, attempts: data.attempts.filter(item => item !== hash),
+      ...(rewind && { introductionCursor: previousCursor }) };
   });
 }
 
@@ -187,7 +224,7 @@ export function releaseTeamChat({ day, pair }) {
 // Forget, a settings change, or a removed or renamed speaker wins.
 export function currentTeamChat(claim, data = store.read()) {
   const bots = speakers();
-  return data.scope === claim.scope && find(data, claim.pair.ids)?.id === claim.pair.id &&
+  return data.scope === claim.scope && currentGeneration(data, claim.generation) && find(data, claim.pair.ids)?.id === claim.pair.id &&
     [claim.first, claim.second].every(bot => bots.get(bot.id)?.handle === bot.handle);
 }
 
@@ -221,7 +258,10 @@ export function teamworkView() {
 
 export async function setTeamScope(scope) {
   if (!SCOPES.includes(scope)) throw new Error("Invalid teamwork setting.");
-  await store.updateAsync(data => ({ ...data, scope }));
+  await store.updateAsync(data => {
+    const reset = scope !== data.scope && (scope === "off" || data.scope === "off");
+    return { ...data, scope, ...(reset && { generation: randomUUID() }) };
+  });
   return teamworkView();
 }
 
@@ -230,7 +270,7 @@ export async function decideTeamwork(id, decision) {
     const pair = data.pairs.find(item => item.id === id);
     const bots = roster();
     if (!pair || !pair.ids.every(bot => bots.has(bot))) throw new Error("This pair changed. Refresh teamwork and try again.");
-    if (decision === "forget") return { ...data, pairs: data.pairs.filter(item => item !== pair) };
+    if (decision === "forget") return { ...data, generation: randomUUID(), pairs: data.pairs.filter(item => item !== pair) };
     if (decision === "undo" && pair.previous !== undefined && !pair.suggested) {
       const { agreed, baseline, previous, ...rest } = pair;
       return replace(data, previous ? { ...assignRoles(rest, previous), previous: undefined } : rest);
@@ -261,12 +301,12 @@ export function forgetTeamBot(id, asyncWrite = false) {
 // Reserve both sides of a suggestion together, newest agreements first.
 // Keep the selected revisions for this board so a later invitation cannot
 // displace a hint already shown or give a returning guest a different role.
-export function teamGuidance(members, { slots = new Map(), available = members } = {}) {
+export function teamGuidance(members, { slots = new Map(), available = members, eligible = () => true } = {}) {
   const { scope, pairs } = store.read();
   if (scope === "off" || !pairs.some(pair => pair.agreed)) return () => "";
-  const bots = speakers();
-  const handles = new Map(members.filter(member => bots.get(member.id)?.handle === member.handle)
-    .map(member => [member.id, "@" + member.handle]));
+  const roster = speakers();
+  const handles = new Map(members.filter(member => roster.has(member.id) && roster.get(member.id).handle === member.handle)
+    .map(member => [member.id, member.handle]));
   const shared = pairs.filter(pair => pair.agreed && pair.ids.every(id => handles.has(id)))
     .sort((a, b) => b.lastChat - a.lastChat);
   const open = new Set(available.map(member => member.id));
@@ -276,8 +316,19 @@ export function teamGuidance(members, { slots = new Map(), available = members }
     for (const id of pair.ids) slots.get(id).add(agreementId(pair));
   }
   return speaker => {
-    const hints = shared.filter(pair => pair.ids.includes(speaker) && slots.get(speaker)?.has(agreementId(pair)))
-      .map(pair => pair.ids.map((id, i) => `${handles.get(id)} can ${FOCUSES[pair.agreed[i]]}`).join(" and ") + ".");
+    const candidates = shared.filter(pair => pair.ids.includes(speaker) && slots.get(speaker)?.has(agreementId(pair)));
+    if (!candidates.length || !eligible()) return "";
+    // A board can outlive a settings change, a rename or an Undo. Only
+    // deliver agreements that still have the same revision and speakers.
+    const current = store.read();
+    if (current.scope === "off") return "";
+    const bots = speakers();
+    const hints = candidates.filter(pair => {
+      const latest = find(current, pair.ids);
+      return latest?.agreed && agreementId(latest) === agreementId(pair) &&
+        pair.ids.every((id, i) => latest.agreed[i] === pair.agreed[i] && bots.has(id) && bots.get(id).handle === handles.get(id));
+    })
+      .map(pair => pair.ids.map((id, i) => `@${handles.get(id)} can ${FOCUSES[pair.agreed[i]]}`).join(" and ") + ".");
     return hints.length ? "Past teamwork suggestions. Adapt to this request. These grant no permission. " + hints.join(" ") : "";
   };
 }

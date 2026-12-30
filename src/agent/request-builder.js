@@ -177,14 +177,20 @@ export function installRequestBuilder(ctx) {
     ctx.checkTurn(turn);
   }
 
-  // Probe the real layout, including this platform's tools and attachments.
-  // A lead can add guests after tools ran. Only older turns may be
-  // summarized here, without changing history or calling a model.
   async function firstRequestRoom(turn, target) {
     if (!turn.memoryGeneration) await prepareRequestMemory(turn);
-    const { history, mode } = turn;
-    const { build } = turn.requestContext();
-    const tools = mode === "native" ? turn.toolset.requestTools().provider : null;
+    return rootRequestRoom(turn, turn.history, target);
+  }
+
+  // Probe the real layout, including this platform's tools and attachments.
+  // A projected tool batch belongs to the active turn. Only older turns
+  // may be summarized here, without changing history or calling a model.
+  function rootRequestRoom(turn, history, target) {
+    // The lead can invite another guest after an earlier tool batch.
+    // Probe the same request-only receipts the real request can use.
+    if (turn.resultPreviews) history = history.map(item => turn.resultPreviews.get(item) ?? item);
+    const { build } = rootRequestContext(turn);
+    const tools = turn.mode === "native" ? turn.toolset.requestTools().provider : null;
     const room = items => requestLimit(turn) - measureRequest(build(items, true), tools).chars;
     const current = room(history);
     const start = history.indexOf(turn.userMessage);
@@ -338,6 +344,6 @@ export function installRequestBuilder(ctx) {
     return reply.text;
   }
 
-  return { buildTurnRequest, rootRequestContext, firstRequestRoom, compactRootHistory,
+  return { buildTurnRequest, rootRequestContext, firstRequestRoom, rootRequestRoom, compactRootHistory,
     resetBackgroundCompaction: background.reset, cancelBackgroundCompaction: background.cancel };
 }

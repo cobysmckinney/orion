@@ -145,6 +145,22 @@ test("report checks: redirects, failed reads, conflicts and unsettled changes ke
   { profile, observed, changes: [], stats: {} });
   assert.equal(conflict.status, "partial");
   assert.match(conflict.gaps.join(" "), /Conflicting/);
+  const deadline = "Schedule ".repeat(111);
+  assert.equal(deadline.length, 999);
+  const compared = day => buildReport({ submission: { status: "complete", summary: "s", findings: [
+    { key: "date", value: deadline + "Monday", refs: ["https://final.example/"] },
+    { key: "date", value: deadline + day, refs: ["https://final.example/"] },
+  ] } }, { profile, observed, changes: [], stats: {} });
+  const hidden = compared("Friday");
+  assert.equal(hidden.findings[0].value, hidden.findings[1].value, "the two previews look identical");
+  assert.equal(hidden.findings[0].value.length, 1_000);
+  assert.match(hidden.gaps.join(" "), /Conflicting findings for date/);
+  assert.equal(hidden.status, "partial");
+  assert.equal(hidden.truncated, true);
+  const same = compared("Monday");
+  assert.doesNotMatch(same.gaps.join(" "), /Conflicting/);
+  assert.equal(same.status, "partial", "an excerpt cannot stand for the complete answer");
+  assert.equal(same.truncated, true);
   const unsettled = buildReport({ submission: { status: "complete", summary: "s" } },
     { profile: { name: "worker" }, observed: new Set(), changes: [{ id: "a1", tool: "edit_file", state: "outcome_unknown" }], stats: {} });
   assert.equal(unsettled.status, "partial");
@@ -155,6 +171,21 @@ test("report checks: redirects, failed reads, conflicts and unsettled changes ke
   assert.equal(failed.status, "failed");
 });
 
+test("report previews mark every shortened text field and compare full finding keys", () => {
+  const report = fields => buildReport({ submission: { status: "complete", summary: "memo", ...fields } },
+    { profile: { name: "worker" }, observed: new Set(), changes: [], stats: {} });
+  const key = "x".repeat(120);
+  const different = report({ findings: [{ key: key + "a", value: "Monday" }, { key: key + "b", value: "Friday" }] });
+  assert.doesNotMatch(different.gaps.join(" "), /Conflicting/);
+  for (const result of [different, report({ summary: "x".repeat(6_001) }), report({ gaps: ["y".repeat(501)] }),
+    report({ gaps: Array(21).fill("gap") }), report({ findings: Array(31).fill({ key, value: "x" }) })]) {
+    assert.equal(result.status, "partial");
+    assert.equal(result.truncated, true);
+  }
+  assert.equal(report({ summary: "x".repeat(6_000) }).truncated, undefined);
+});
+
+// A subagent's redone work is judged like Gizmo's own (#643).
 const endRuns = (ui) => ui.events.filter((event) => event[0] === "endRun").map((event) => event[1]);
 function outcomeUi() {
   const ui = mockUi();
