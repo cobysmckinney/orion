@@ -15,7 +15,7 @@ import { fileRevision, fileRevisionOnDisk } from "../file-writes.js";
 import { hasChosenDirectory, workspaceDirectory } from "../workspace.js";
 import { ARTIFACT_KINDS, ARTIFACT_TYPES, CREATABLE_TYPES, MAX_VIEW_BYTES, artifactKindOf } from "./kinds.js";
 import { cleanTitle } from "./store.js";
-import { pdfPageOptions, pdfPageCount, printPdf } from "./host.js";
+import { pdfPageOptions, pdfPageCount, printPdf, validatePrintedPdf } from "./host.js";
 import { validateDeckSpec, writeDeck, PPTX_LIMITS } from "./pptx-writer.js";
 import { imageInfo } from "./package.js";
 
@@ -253,9 +253,8 @@ async function build(request, { signal }) {
   if (request.type === "html") return { bytes: Buffer.from(request.html, "utf8"), facts: {}, external: externalReferences(request.html) };
   if (request.type === "pdf") {
     const bytes = await printPdf(request.html, request.page, { signal });
-    // Require the same signature the preview expects before replacing a file.
-    if (!Buffer.isBuffer(bytes) || bytes.toString("latin1", 0, 5) !== "%PDF-") {
-      refuse("The printer did not return a PDF. Nothing was saved. Try printing again or save the page as HTML.");
+    if (!await validatePrintedPdf(bytes, signal)) {
+      refuse("The printer did not return a PDF that Gizmo could verify. Nothing was saved. Try printing again or save the page as HTML.");
     }
     const pages = pdfPageCount(bytes);
     return { bytes, facts: pages ? { pages } : {}, external: externalReferences(request.html) };

@@ -80,13 +80,22 @@ async function pageText(page, remaining) {
   return { text: text.trimEnd(), truncated, count };
 }
 
-async function parse(bytes) {
+async function parse(bytes, checkPages) {
   let task;
   try {
     task = getDocument({ data: bytes, useSystemFonts: false,
       disableFontFace: true, isEvalSupported: false, verbosity: 0,
       stopAtErrors: true });
     const document = await task.promise;
+    if (checkPages) {
+      // A readable catalog can still refer to missing pages. Resolve the
+      // page dictionaries without extracting text or decoding any images.
+      for (let number = 1; number <= document.numPages; number++) {
+        const page = await document.getPage(number);
+        page.cleanup();
+      }
+      return document.numPages;
+    }
     const items = [], warnings = [], noText = [], truncatedPages = [];
     // A longer document is read up to the page limit; the rest is named as omitted.
     const pages = Math.min(document.numPages, MAX_PAGES);
@@ -122,9 +131,9 @@ async function parse(bytes) {
 
 // One job at a time. parse destroys its loading task before we reply, so a
 // worker can serve the next document without keeping the previous one open.
-parentPort.on('message', async ({ job, bytes }) => {
+parentPort.on('message', async ({ job, bytes, checkPages }) => {
   try {
-    const result = await parse(bytes);
+    const result = await parse(bytes, checkPages);
     parentPort.postMessage({ job, result });
   } catch (error) {
     parentPort.postMessage({ job, error: error.message });
