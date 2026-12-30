@@ -207,5 +207,11 @@ export function toolStepDetail(tool, result, limit = MAX_TOOL_DETAIL_CHARS) {
       if (text) return text.length > limit ? `${text.slice(0, limit)}\n… (${(text.length - limit).toLocaleString("en-US")} more characters)` : text;
     } catch { /* falls back to the generic detail */ }
   }
+  // A completed command can carry a late Stop receipt, even at exit zero.
+  const receipt = result?.stop_requested && result.warnings?.[0];
+  if (typeof receipt === "string") {
+    const remaining = limit - receipt.length - 2;
+    return remaining > 0 ? `${receipt}\n\n${toolResultDetail(result, remaining)}` : receipt.slice(0, limit);
+  }
   return toolResultDetail(result, limit);
 }

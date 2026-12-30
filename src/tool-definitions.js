@@ -96,9 +96,8 @@ export const SHELL_TOOL_DEFINITION = toolDefinition(SHELL_TOOL_NAME,
         : "Defaults to the Gizmo workspace. Because every call is a new process, pass cwd " +
           "instead of relying on cd from an earlier call.")),
     timeout_ms: param.integer("Optional timeout in milliseconds. Defaults to 60000 and is capped at 300000. " +
-      "When it elapses the command is stopped (with the processes it started) and the call " +
-      "returns a timeout error. If a stuck command cannot be stopped, the session restarts " +
-      "and the result says session_reset."),
+      "When it elapses, Gizmo requests a stop. The command may still complete. Check its exit code " +
+      "and any child process cleanup warnings before retrying. If the session is lost, the result says session_reset."),
     fresh: param.boolean("Optional. true runs this command in a separate one-off shell process that shares no " +
       "state with the persistent session (and does not change it)."),
   }, ["command"]);
