@@ -8,6 +8,7 @@ import { fitRequestHistory } from "../context.js";
 import { readOnlyCheck } from "../tool-definitions.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { createResponseView } from "../ui-helpers.js";
+import { sideUsageRecorder } from "./side-request.js";
 
 export const MAX_SIDE_QUESTION_CHARS = 4_000;
 const USAGE = "Usage: /btw <question>  Ask a quick side question; the running task keeps going and the answer is not added to the conversation.";
@@ -25,7 +26,7 @@ export function sideQuestionMessage(question, busy) {
 }
 
 export function installSideQuestion(ctx) {
-  const { ui, callApi, usage, publishUsage, display } = ctx;
+  const { ui, callApi, display } = ctx;
   let active = null;
   let serial = 0;
 
@@ -95,14 +96,15 @@ export function installSideQuestion(ctx) {
       const { tunables } = readTunables();
       ctx.applyContextBudget(tunables);
       const request = buildRequest(question, controller, tunables);
-      const recordUsage = usage.forRequest({ prices: tunables.prices, model: ctx.currentModel() });
+      const recordUsage = sideUsageRecorder(ctx, tunables);
       // No shared runtime session: stopping this call must never end the
       // local runtime process the running task's request is using.
       const reply = await callApi(request.messages, (delta) => { if (live()) view.write(delta); }, controller.signal, {
         mode: request.mode, tools: request.tools, ...(request.mode === "native" ? { toolChoice: "none" } : {}),
         tuning: tunables, timeoutMs: tunables.requestTimeoutMs, retries: tunables.requestRetries, affinity: side,
+        onRejectedUsage: recordUsage,
       });
-      if (recordUsage(reply?.usage)) publishUsage();
+      recordUsage(reply?.usage);
       if (!live()) { outcome = "dismissed"; return; }
       if (!view.finish(reply?.text ?? "")) outcome = "empty";
     } catch (error) {

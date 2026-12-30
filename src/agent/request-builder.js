@@ -18,6 +18,7 @@ import { stubStaleObservations } from "../stale-observations.js";
 import { imageMessagePath } from "../agent-tools.js";
 import { LEARN_NOTE_TITLE, learnStandards } from "../learning/from-source.js";
 import { cappedTuning } from "./output-cap.js";
+import { sideUsageRecorder } from "./side-request.js";
 import { unresolvedStepNotes } from "./unresolved-steps.js";
 import { createBackgroundCompaction } from "./background-compaction.js";
 
@@ -43,7 +44,7 @@ export function latestImageOnly(pending) {
 }
 
 export function installRequestBuilder(ctx) {
-  const { ui, callApi, activeSkills, telemetry, usage, publishUsage } = ctx;
+  const { ui, callApi, activeSkills, telemetry } = ctx;
   const warnedImages = new WeakSet();
   const background = createBackgroundCompaction(ctx);
 
@@ -324,10 +325,11 @@ export function installRequestBuilder(ctx) {
     ui.setState("Summarizing earlier conversation", true);
     const { tunables } = turn;
     const options = ctx.apiOptions(turn.current, tunables);
-    const recordUsage = usage.forRequest({ prices: tunables.prices, model: ctx.currentModel() });
+    const recordUsage = sideUsageRecorder(ctx, tunables);
     const reply = await callApi([{ role: "user", content: summaryPrompt(dropped, tunables.maxContextChars) }], () => {}, turn.signal,
-      { ...options, tuning: cappedTuning(options.tuning, SUMMARY_MAX_TOKENS, ctx.selection), mode: "bridge", tools: [] });
-    if (recordUsage(reply.usage)) publishUsage();
+      { ...options, tuning: cappedTuning(options.tuning, SUMMARY_MAX_TOKENS, ctx.selection),
+        mode: "bridge", tools: [], onRejectedUsage: recordUsage });
+    recordUsage(reply.usage);
     ctx.checkCurrent(turn.current);
     ui.setState("Waiting for response", true);
     return reply.text;

@@ -353,6 +353,22 @@ test("a late side answer counts toward its conversation, never the next request"
   assert.equal(turn.input, 0);
 });
 
+test("a failed side question still reports the cost of its rejected reply", async (t) => {
+  const side = [], updates = [];
+  const { agent } = await agentWith(async (messages, _text, _signal, options) => {
+    if (!isSide(messages)) return final("ok");
+    options.onRejectedUsage?.({ prompt_tokens: 120, completion_tokens: 45 });
+    throw new Error("The model reached its output limit.");
+  }, mockUi({ sideAnswer: event => side.push(event), setUsage: snapshot => updates.push(snapshot) }));
+  t.after(() => agent.quit());
+  await agent.submit("Hello");
+  await agent.submit("/btw first?");
+  await until(() => side.some(event => event.type === "error"), "rejected side question");
+  const { session } = agent.usageSnapshot();
+  assert.deepEqual([session.requests, session.input, session.output], [1, 120, 45]);
+  assert.deepEqual(updates.at(-1).session, session);
+});
+
 test("a late main reply cannot change a fresh conversation's usage", async (t) => {
   const entered = Promise.withResolvers();
   const pending = Promise.withResolvers();

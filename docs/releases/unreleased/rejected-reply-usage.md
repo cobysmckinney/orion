@@ -1,0 +1,1 @@
+Usage totals now include tokens the provider reports for replies cut short by an output limit or content filter. If Gizmo retries a failed request, each attempt counts once when the provider reports usage.

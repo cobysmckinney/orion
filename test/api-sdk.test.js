@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { executeLlmCall, fetchAvailableModels, fetchModelListing, streamDeadline } from '../src/api.js';
 import { readTunables } from '../src/config.js';
 import { createBalancer } from '../src/load-balancer.js';
+import { createUsageTracker } from '../src/usage.js';
+import { installTurnLoop } from '../src/agent/turn-loop.js';
 
 let previousFetch, previousEnv;
 beforeEach(() => {
@@ -155,6 +157,52 @@ test('truncated streamed tools and output limits are rejected', async () => {
   await assert.rejects(executeLlmCall([], () => {}, undefined, options), /before the reply was complete/);
 });
 
+// Drive the real usage callbacks, including context calibration, with a
+// fixed-size text request and the same SDK fixtures as the transport tests.
+function trackedRound(apiOverrides = {}) {
+  const usage = createUsageTracker({ ledger: false });
+  const controller = new AbortController();
+  const reports = [], prompts = [], output = [];
+  const { runRounds } = installTurnLoop({
+    usage, callApi: executeLlmCall, isCurrent: () => true, checkTurn() {}, currentModel: () => "fixture-model",
+    buildTurnRequest: async () => ({ messages: [], providerTools: [], textChars: 480 }),
+    telemetry: { replyReceived() {} }, adoptUserInstructions: () => false,
+    publishUsage: () => reports.push(usage.turn), recordPromptTokens: (_, tokens) => prompts.push(tokens.input),
+  });
+  const view = () => ({ write: text => output.push(text), finish() {}, discard() {} });
+  const run = runRounds({
+    current: { controller }, signal: controller.signal, depth: 0, mode: "native", history: [], maxRounds: () => 1,
+    tunables: { requestTimeoutMs: 1000, requestRetries: 0 }, apiOverrides, toolset: { definitions: [] },
+    views: { response: view, thinking: view }, sink: { activity() {}, setState() {} }, policy: { onFinal: () => ({ done: true }) },
+  });
+  return { run, usage, reports, prompts, output };
+}
+
+for (const reason of ["length", "content_filter", "stop"]) for (const delivery of ["JSON", "finish chunk", "trailing chunk"]) {
+  test(`${reason} counts one generation with usage in the ${delivery}`, async () => {
+    const usage = { prompt_tokens: 120, completion_tokens: 45 };
+    const success = reason === "stop";
+    globalThis.fetch = async () => delivery === "JSON"
+      ? Response.json({ choices: [{ message: { role: "assistant", content: "Reply" }, finish_reason: reason }], usage })
+      : sse([
+        { ...chunk({ content: "Reply" }), usage: { prompt_tokens: 120 } },
+        { ...chunk({}, reason), ...(delivery === "finish chunk" && { usage }) },
+        ...(success ? [] : [chunk({ content: "late text", reasoning: "late reasoning" }, "stop")]),
+        ...(delivery === "trailing chunk" ? [{ choices: [], usage: { completion_tokens: 45 } }] : []),
+      ]);
+    const round = trackedRound();
+    if (success) await round.run;
+    else await assert.rejects(round.run, reason === "length" ? /output limit/ : { failureKind: "content_filter" });
+    assert.doesNotMatch(round.output.join(""), /late/);
+    assert.equal(round.reports.length, 1);
+    const { requests, input, output } = round.usage.turn;
+    assert.deepEqual([requests, input, output], [1, 120, 45]);
+    assert.deepEqual(round.usage.session, round.usage.turn);
+    assert.equal(round.usage.charsPerToken, success ? 4 : null);
+    assert.deepEqual(round.prompts, success ? [120] : []);
+  });
+}
+
 test('HTTP retries have one budget and auth failures do not retry', async () => {
   let calls = 0; const retries = [];
   globalThis.fetch = async () => {
@@ -284,6 +332,44 @@ const routes = [
   { id: 'b', name: 'B', apiUrl: 'https://b.invalid/v1', apiKey: 'b-key', model: 'm1' },
 ];
 
+test("a discarded stream and its successful retry count once each, only the retry calibrates", async () => {
+  let calls = 0;
+  globalThis.fetch = async () => ++calls === 1
+    ? resetSse([{ ...partialCall, usage: { prompt_tokens: 240, completion_tokens: 7 } }])
+    : sse([{ ...chunk({ content: "Ready" }, "stop"), usage: { prompt_tokens: 120, completion_tokens: 45 } }]);
+  const round = trackedRound({ retries: 1, routes, balancer: createBalancer() });
+  await round.run;
+  assert.equal(calls, 2);
+  assert.deepEqual(round.reports.map(({ requests, input, output }) => [requests, input, output]), [[1, 240, 7], [2, 360, 52]]);
+  assert.equal(round.usage.charsPerToken, 4);
+  assert.deepEqual(round.prompts, [120]);
+});
+
+test("a dropped connection after rejection cannot replace the rejection or cause a retry", async () => {
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return resetSse([{ ...chunk({}, "content_filter"), usage: { prompt_tokens: 120, completion_tokens: 45 } }]);
+  };
+  const round = trackedRound({ retries: 1 });
+  await assert.rejects(round.run, { failureKind: "content_filter" });
+  assert.equal(calls, 1);
+  assert.equal(round.usage.turn.requests, 1);
+  assert.equal(round.usage.charsPerToken, null);
+});
+
+test("a rejected retry without usage does not repeat the first attempt's counts", async () => {
+  let calls = 0;
+  globalThis.fetch = async () => ++calls === 1
+    ? resetSse([{ ...partialCall, usage: { prompt_tokens: 120, completion_tokens: 45 } }])
+    : sse([chunk({}, "length")]);
+  const round = trackedRound({ retries: 1, routes, balancer: createBalancer() });
+  await assert.rejects(round.run, /output limit/);
+  assert.equal(calls, 2);
+  assert.deepEqual(round.reports.map(({ requests, input, output }) => [requests, input, output]), [[1, 120, 45]]);
+  assert.equal(round.usage.charsPerToken, null);
+});
+
 test('a provider that drops its stream is rested and the next provider answers', async () => {
   const balancer = createBalancer();
   balancer.responded(routes[0], 1); // A looks fast, so it is asked first
@@ -360,6 +446,26 @@ function stallingResponse(signal, events) {
     const fail = () => controller.error(signal.reason);
     if (signal.aborted) fail(); else signal.addEventListener('abort', fail, { once: true });
   } }), { headers: { 'content-type': 'text/event-stream' } });
+}
+
+for (const stop of ["timeout", "cancel"]) {
+  test(`a ${stop} while waiting for trailing counts preserves the reported usage`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const started = Promise.withResolvers();
+    const controller = new AbortController();
+    const reports = [];
+    globalThis.fetch = async (_url, request) => stallingResponse(request.signal, [
+      { ...chunk({}, "content_filter"), usage: { prompt_tokens: 120 } },
+    ]);
+    const run = executeLlmCall([], () => {}, controller.signal, {
+      ...options, onUsage: started.resolve, onRejectedUsage: usage => reports.push(usage.prompt_tokens),
+    });
+    await started.promise;
+    if (stop === "timeout") t.mock.timers.tick(options.timeoutMs);
+    else controller.abort(new DOMException("Stop requested", "AbortError"));
+    await assert.rejects(run, stop === "timeout" ? { failureKind: "content_filter" } : { name: "AbortError" });
+    assert.deepEqual(reports, [120]);
+  });
 }
 
 test('a provider that stops sending is named on the status line after 30 s and fails at the 90 s between-chunk limit, without a retry', async (t) => {

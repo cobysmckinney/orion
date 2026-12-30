@@ -188,6 +188,11 @@ test("a reply that cannot be used is reported, and nothing in it runs", async ()
   for (const [event, expected] of cases) {
     serve(() => sse([event]));
     await assert.rejects(executeLlmCall([user("hi")], () => {}, undefined, options), expected);
+    const rejected = [];
+    serve(() => sse([{ ...event, usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 45 } }]));
+    await assert.rejects(executeLlmCall([user("hi")], () => {}, undefined,
+      { ...options, onRejectedUsage: usage => rejected.push({ ...usage }) }), expected);
+    assert.deepEqual(rejected, [{ prompt_tokens: 120, completion_tokens: 45, total_tokens: 165 }]);
   }
 });
 
