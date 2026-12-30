@@ -1,10 +1,12 @@
-import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isCompleted } from '../../outcomes.js';
 import { botExpression } from './bot-appearance.js';
 import { BRAND } from './brand.js';
 import { BotAvatar } from './BotAvatar.jsx';
 import { Icon } from './Icons.jsx';
-import { ReplyDetails } from './ReplyDetails.jsx';
+import { ReplyChat, ReplyDetails } from './ReplyDetails.jsx';
+import { api } from './chat-actions.js';
+import { useSubmission } from './EditorForm.jsx';
 import { Author, MessageActions, TaskSources } from './Message.jsx';
 import { Button, CopyButton, useClock, usePreferences } from './ui.jsx';
 import { Markdown, ReplyReferences } from './Markdown.jsx';
@@ -65,6 +67,23 @@ function LiveOutput({ text, id }) {
   </div>;
 }
 
+function StopHelper({ helper, job }) {
+  const chatId = useContext(ReplyChat);
+  const [stopping, setStopping] = useState(false);
+  const { run, saving, error } = useSubmission(async () => {
+    if (!await api.chats.stopHelper(chatId, helper.requestId, helper.helperId)) {
+      throw new Error('This helper is no longer running in the active chat.');
+    }
+    setStopping(true);
+  });
+  const label = saving || stopping ? 'Stopping…' : 'Stop this helper';
+  return <>
+    <Button small className="helper-stop" disabled={saving || stopping} onClick={() => run()}
+      aria-label={`${label} · ${job}`} title={`${job}\nEarlier changes won’t be undone.`}>{label}</Button>
+    {error && <span role="alert" className="form-error">{error}</span>}
+  </>;
+}
+
 // nested: a subagent's own steps, listed under its row. They show while it
 // works and fold with the row's details once it has finished. A running
 // step expands to its live output; once it finishes, the result replaces it.
@@ -75,6 +94,8 @@ const StepRow = memo(function StepRow({ entry, nested = [], elapsed, revealBoard
   const { action, target } = stepParts(entry.label);
   const suffix = entry.speaker && target.endsWith('~' + entry.speaker) ? '~' + entry.speaker : '';
   const running = entry.status === 'running';
+  const stopped = entry.status === 'stopped';
+  const summary = stopped ? entry.summary?.replace(/^stopped(?: · |$)/i, '') : entry.summary;
   const detailId = `${entry.id}-detail`;
   const agent = Boolean(entry.speaker) || nested.length > 0 || String(entry.label ?? '').startsWith('Subagent ');
   // A running subagent shows its own steps below instead of output.
@@ -83,7 +104,7 @@ const StepRow = memo(function StepRow({ entry, nested = [], elapsed, revealBoard
   return <li className={`step step-${entry.status}${agent ? ' step-agent' : ''}`}>
     <button type="button" className="step-head" aria-expanded={expandable ? open : undefined} aria-controls={expandable ? detailId : undefined}
       disabled={!expandable} onClick={() => setOpen(value => !value)}>
-      <span className="step-icon" role="img" aria-label={STEP_STATES[entry.status] ?? entry.status}>
+      <span className="step-icon" role="img" aria-hidden={stopped || undefined} aria-label={STEP_STATES[entry.status] ?? entry.status}>
         {entry.speaker ? <BotAvatar id={entry.speaker} size={20} state={running ? 'working' : 'still'} />
           : running ? <Spinner /> : STEP_ICONS[entry.status] ?? '•'}
       </span>
@@ -92,17 +113,19 @@ const StepRow = memo(function StepRow({ entry, nested = [], elapsed, revealBoard
         {suffix && <span className="main-label">{suffix}</span>}
       </> : <span className="step-action">{action}</span>}
       {!entry.speaker && target && <span className="step-target" title={entry.target || undefined}>{target}</span>}
-      {entry.summary && !running && !(entry.speaker && open && entry.summary === 'Posted') && <span className="step-summary truncate">{entry.summary}</span>}
+      {stopped && <span className="step-stop-status">Stopped</span>}
+      {summary && !running && !(entry.speaker && open && summary === 'Posted') && <span className="step-summary truncate">{summary}</span>}
       {liveLine && <span className="step-summary truncate step-live-line">{liveLine}</span>}
       <span className={elapsed ? 'step-duration live-time' : 'step-duration'}>{running ? elapsed : formatStepDuration(entry.duration_ms)}</span>
     </button>
+    {running && entry.helper && <StopHelper helper={entry.helper} job={entry.target || target || action} />}
     {open && running && expandable && <LiveOutput text={entry.live ?? ''} id={detailId} />}
     {open && !running && entry.speaker && <div className="board-post" id={detailId}>{entry.detail || entry.summary}</div>}
     {open && !running && !entry.speaker && <div className="step-detail" id={detailId}>
       <dl className="step-facts">
         <dt>Action</dt><dd>{action}</dd>
         {target && <><dt>Target</dt><dd>{entry.target || target}</dd></>}
-        <dt>Result</dt><dd>{STEP_STATES[entry.status]}{entry.summary ? ` · ${entry.summary}` : ''}</dd>
+        <dt>Result</dt><dd>{STEP_STATES[entry.status]}{summary ? ` · ${summary}` : ''}</dd>
       </dl>
       {entry.detail ? <StepOutput text={entry.detail} /> : null}
     </div>}

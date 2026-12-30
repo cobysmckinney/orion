@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { CHANNEL_PREFIX } from '../../src/desktop/ipc/contract.js';
 
 const firstRequest = 'Review the weekly order report';
+const helperRequest = 'Delegate the supplier check';
+const helperTask = 'Check Beta’s supplier';
 const correction = 'Actually, always exclude cancelled orders from these reports.';
 const planRequest = 'Organize the weekly order checks';
 const totalsRequest = 'Check the draft totals';
@@ -45,12 +47,18 @@ export function continuityResponse(messages, lastText, response, { say, toolCall
     return true;
   }
   // The host may append its own note after a tool result.
-  const requests = [firstRequest, correction, planRequest, totalsRequest, totalsCorrection, approvalRequest, folderRequest, revisedRequest,
+  const requests = [firstRequest, correction, helperRequest, planRequest, totalsRequest, totalsCorrection, approvalRequest, folderRequest, revisedRequest,
     preferenceRequest, followUpRequest, 'For the current plan,', 'Continue the unfinished'];
   const latest = messages.findLast(item => item.role === 'user' && requests.some(text => String(item.content).includes(text)));
   if (latest) lastText = String(latest.content);
   const received = id => messages.some(message => message.tool_call_id === id);
-  if (lastText.includes(preferenceRequest)) {
+  if (messages.some(item => String(item.content).includes('GIZMO SUBAGENT: worker') && String(item.content).includes(helperTask))) {
+    toolCall(response, 'supplier_notes', 'make_directory', { path: join(report, '..', 'Supplier notes') });
+  } else if (lastText.includes(helperRequest)) {
+    const result = messages.find(message => message.tool_call_id === 'supplier_check');
+    if (!result) toolCall(response, 'supplier_check', 'delegate_task', { agent: 'worker', task: helperTask });
+    else say(response, /"status":\s*"stopped"/.test(result.content) ? 'Beta’s supplier was left out.' : 'Unexpected supplier result.');
+  } else if (lastText.includes(preferenceRequest)) {
     if (!received('units')) toolCall(response, 'units', 'memory_save',
       { name: 'order-units', description: 'Units', content: 'I prefer metric units.', type: 'preference' });
     else say(response, 'I left the units preference unsaved.');
@@ -97,7 +105,7 @@ export function continuityResponse(messages, lastText, response, { say, toolCall
 
 // Run axe in a separate world in the disposable app, without access to
 // its bridge and without changing the app's content security policy.
-export async function checkContinuity({ fixture, js, fill, idle, shotAcross, until, waitFor, selectedChat, botOptions, contents }) {
+export async function checkContinuity({ fixture, js, fill, idle, shotAcross, until, waitFor, selectedChat, botOptions, askFor, contents }) {
   const isolated = code => contents.executeJavaScriptInIsolatedWorld(303, [{ code }]);
   const axe = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8');
   await isolated(axe + '\n;true');
@@ -301,6 +309,33 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   await click('#conversation-start-confirm');
   await waitFor(async () => (await selectedChat()) !== previous);
   await until('!document.querySelector("#messages .turn") && ' + idle);
+  askFor({ tool: 'make_directory' });
+  try {
+    await send(helperRequest);
+    await has('#prompt', 'Supplier notes');
+    await until('document.querySelector(".helper-stop")?.matches(":enabled")');
+    assert.equal(await js('document.querySelector(".helper-stop").getAttribute("aria-label")'), 'Stop this helper · ' + helperTask);
+    assert.equal(await js('document.getElementById("stop").hidden'), false);
+    const owner = await selectedChat();
+    const child = await js(`window.orion.chats.snapshot(${quoted(owner)}).then(view => view.events.find(e => e.type === "step-helper"))`);
+    const stop = chat => js(`window.orion.chats.stopHelper(${quoted(chat)}, ${child.requestId}, ${quoted(child.helperId)})`);
+    assert.equal(await stop(previous), false, 'another chat cannot stop this helper');
+    await capture('stop-helper');
+    await js('(() => { const button = document.querySelector(".helper-stop"); button.click(); button.click(); })()');
+    await has('#messages', 'Beta’s supplier was left out.');
+    await until(idle + ' && !document.querySelector("#prompt, .helper-stop")');
+    assert.equal(await stop(owner), false, 'the completed step has retired its stop control');
+    await click('button.work-summary');
+    await has('.step-agent.step-stopped > .step-head', 'Stopped');
+    assert.equal(await js('document.querySelectorAll(".step-agent .step-stop-status").length'), 1);
+    await click('.step-agent.step-stopped > .step-head');
+    await has('.step-agent > .step-detail', 'did not run');
+    assert.equal(existsSync(join(fixture, 'Supplier notes')), false);
+    await click('#start-conversation');
+    await click('#conversation-start-confirm');
+    await waitFor(async () => (await selectedChat()) !== owner);
+    await until('!document.querySelector("#messages .turn") && ' + idle);
+  } finally { askFor(); }
   await send(planRequest);
   await waitFor(() => !!release);
   await until('document.querySelectorAll("#plan li").length === 4');

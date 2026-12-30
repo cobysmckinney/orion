@@ -3584,7 +3584,7 @@ try {
     return;
   }
   if (process.argv.includes('--continuity')) {
-    await checkContinuity({ fixture, js, fill, idle, shotAcross, until, waitFor, selectedChat, botOptions, contents: window.webContents });
+    await checkContinuity({ fixture, js, fill, idle, shotAcross, until, waitFor, selectedChat, botOptions, askFor, contents: window.webContents });
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Desktop corrections, workflows, plan, queue, scheduled review and scoped permissions passed.');

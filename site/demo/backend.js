@@ -603,7 +603,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
 export const DEMO_REFUSES = Object.freeze([
   'historyDetail', 'revealHistoryFile', 'openHistoryChat',
   'chats.openDirectory', 'chats.revealFile', 'chats.keep', 'chats.reply', 'chats.revealSource',
-  'chats.controlPlan', 'chats.taskQueue', 'chats.enqueue', 'chats.editQueue',
+  'chats.stopHelper', 'chats.controlPlan', 'chats.taskQueue', 'chats.enqueue', 'chats.editQueue',
   'chats.openSide', 'chats.keepSide', 'chats.continueSide', 'chats.forgetSide',
   'chats.correction', 'chats.decideCorrection', 'chats.undoLearning', 'chats.workflow', 'chats.prepareWorkflow',
   ...['open', 'navigate', 'back', 'forward', 'reload', 'stop', 'close', 'activate', 'reloadFresh', 'zoom', 'historyMenu', 'tabMenu',

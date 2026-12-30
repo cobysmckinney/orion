@@ -169,6 +169,19 @@ test("both IPC boundaries reject malformed kept side questions and follow-ups", 
   }
 });
 
+test("stopping a helper requires a chat, positive request id and unique child id at both ends", async () => {
+  const method = methodForChannel("chats:stop-helper");
+  const stop = exposedBridge().chats.stopHelper;
+  const chat = "chat-0123456789ab", helper = "01234567-abcd-4321-aaaa-000000000000";
+  const args = [chat, 1, helper];
+  assert.deepEqual(contract.checkArguments(method, args), args);
+  await stop(...args);
+  for (const invalid of [["chat-x", 1, helper], [chat, 0, helper], [chat, "1", helper], [chat, 1, "worker"], [chat, 1]]) {
+    assert.throws(() => contract.checkArguments(method, invalid), /Invalid/);
+    await assert.rejects(stop(...invalid), /Invalid/);
+  }
+});
+
 test("browser calls reject malformed arguments in main even if the caller skipped the preload", () => {
   const check = (name, ...args) => contract.checkArguments(methodForChannel("browser:" + name), args);
   assert.deepEqual(check("find", "t2", "text"), ["t2", "text", true, false]);

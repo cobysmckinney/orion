@@ -20,6 +20,7 @@
 // src/agent/context-budget.js.
 import { CONFIG_PATH } from "../constants.js";
 import { PROTOCOL_ERROR_PREFIX } from "../context.js";
+import { awaitWithSignal } from "../tool-results.js";
 import { prepareToolCalls, BridgeProtocolError, toolResultMessage, storableAssistantMessage } from "../protocol.js";
 import { yieldToEventLoop } from "./tool-dispatch.js";
 import { adoptStatedLimit } from "./context-budget.js";
@@ -49,8 +50,8 @@ export function installTurnLoop(ctx) {
   const checkTurn = (turn) => ctx.checkTurn(turn);
 
   // sink: where retry and routing notes go (a subagent's own sink, or the UI).
-  function apiOptions(current, tunables, sink = ui) {
-    const active = () => isCurrent(current) && !current.controller.signal.aborted;
+  function apiOptions(current, tunables, sink = ui, signal = current.controller.signal) {
+    const active = () => isCurrent(current) && !signal.aborted;
     return {
       mode: ctx.toolMode,
       tuning: tunables,
@@ -282,13 +283,14 @@ export function installTurnLoop(ctx) {
       if (!warned) sink.activity(text, "warning");
       warned = true;
     };
-    return callApi(messages, (delta) => {
+    checkTurn(turn);
+    const pending = callApi(messages, (delta) => {
       if (accept(delta, "Streaming")) {
         timing.firstTextMs ??= Date.now() - timing.requestedAt;
         view.write(delta);
       }
     }, signal, {
-      ...apiOptions(current, turn.tunables, sink),
+      ...apiOptions(current, turn.tunables, sink, signal),
       // A subagent keeps its rounds on one provider of its own, and may run
       // on its own model (src/agent/subagents.js).
       ...(turn.affinity ? { affinity: turn.affinity } : {}),
@@ -297,13 +299,16 @@ export function installTurnLoop(ctx) {
       mode: turn.mode,
       tools: providerTools,
       // Only a completed reply calibrates the context window.
-      onRejectedUsage: (reported) => { if (recordUsage(reported)) publishUsage(); },
+      onRejectedUsage: (reported) => { if (!signal.aborted && isCurrent(current) && recordUsage(reported)) publishUsage(); },
       onProvider: (label) => { if (isCurrent(current) && !signal.aborted) sink.processingProvider?.(label); },
       onSilence: silent,
       onReasoning: (delta) => {
         if (accept(delta, "Thinking")) thinking.write(delta);
       },
-    }).then((reply) => {
+    });
+    // A child may be stopped while the rest of the request continues.
+    // Detach a late model reply, never an action being recorded by dispatch.
+    return (turn.depth ? awaitWithSignal(pending, signal) : pending).then((reply) => {
       // Balanced requests name the provider that answered.
       if (reply?.provider && isCurrent(current)) sink.activity(`Answered by ${reply.provider}`);
       return reply;

@@ -583,6 +583,10 @@ function installChatHandlers() {
   handle('chats:edit-queue', (...args) => chats.taskQueues.edit(...args));
   handle('chats:submit', (...args) => chats.submitDraft(...args));
   handle('chats:cancel', chatId => chats.cancel(chatId));
+  handle('chats:stop-helper', (chatId, requestId, helperId) => {
+    if (chats.activeChatId !== chatId || chats.draining) return false;
+    return chats.get(chatId).agent.stopHelper(requestId, helperId);
+  });
   handle('chats:answer', (chatId, id, value) => chats.answer(chatId, id, value));
   handle('chats:close-admin', chatId => chats.closeAdmin(chatId));
   handle('chats:set-reasoning', (chatId, visible) => {

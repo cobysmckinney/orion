@@ -789,6 +789,7 @@ test("desktop events nest a subagent's steps under its delegation without touchi
   assert.equal(events.filter((event) => event.type === "state").length, states, "a nested step leaves the status line alone");
   const finish = events.filter((event) => event.type === "step-finish").at(-1);
   assert.equal(finish.ok, false);
+  assert.equal(finish.stopped, true);
   assert.equal(finish.summary, "stopped · Ran out of replies.");
 });
 

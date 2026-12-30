@@ -144,7 +144,7 @@ function actionState(result, failed, readOnly) {
   if (result.not_executed) return "skipped";
   if (failed || result.status === "failed") return "failed";
   if (result.action === "unchanged") return "unchanged";
-  if (result.status === "partial" || result.status === "blocked") return "partial";
+  if (result.status === "partial" || result.status === "blocked" || result.action === "agent_report" && result.status === "stopped") return "partial";
   return readOnly ? "completed" : "submitted";
 }
 

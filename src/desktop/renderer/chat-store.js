@@ -8,6 +8,7 @@ import { appendTail, LIVE_TAIL_CHARS } from '../step-progress.js';
 import { isTransientEvent } from '../chats/replay-buffer.js';
 import { chatEnd, CHAT_ENDINGS } from '../chat-outcome.js';
 import { earlierNotice, recentMessages, rowChars, transcriptWindow } from './transcript-window.js';
+import { ID_PATTERNS } from '../ipc/contract.js';
 import { isBotId } from '../../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
 import { sourceDetails, taskSources } from '../../task-sources.js';
@@ -285,6 +286,15 @@ function startStep(chat, event, now) {
   return appendEntry(chat, step);
 }
 
+function attachHelper(chat, { id, requestId, helperId }) {
+  if (!chat.currentTurn || !Number.isSafeInteger(id) || !Number.isSafeInteger(requestId) || requestId < 1 ||
+      typeof helperId !== 'string' || !ID_PATTERNS.REPLY_ID.test(helperId)) return chat;
+  const index = entryIndex(chat.entries, `step-${id}`);
+  const step = chat.entries[index];
+  if (step?.role !== 'STEP' || step.status !== 'running' || step.turnId !== chat.currentTurn || step.parent || step.speaker || step.helper) return chat;
+  return replaceEntry(chat, index, { ...step, helper: { requestId, helperId } });
+}
+
 // Output of a running step so far: a bounded plain-text tail, shown while it
 // runs. Ignored for unknown or finished steps.
 function progressStep(chat, event) {
@@ -299,10 +309,11 @@ function progressStep(chat, event) {
 // The final result replaces the live output.
 function finishStep(chat, event, now) {
   const id = `step-${event.id}`;
-  const done = { live: undefined, status: event.ok ? 'done' : 'failed', summary: String(event.summary ?? ''), detail: String(event.detail ?? ''),
+  const done = { live: undefined, status: event.stopped ? 'stopped' : event.ok ? 'done' : 'failed', summary: String(event.summary ?? ''), detail: String(event.detail ?? ''),
     duration_ms: Number.isFinite(event.duration_ms) ? event.duration_ms : undefined };
   if (event.ok && event.source) done.source = sourceDetails(event.source);
   const index = entryIndex(chat.entries, id);
+  if (chat.entries[index]?.helper) done.helper = undefined;
   if (index !== -1) return releaseHeld(replaceEntry(chat, index, { ...chat.entries[index], ...done }));
   return appendEntry(chat, { id, role: 'STEP', label: String(event.label ?? 'Tool'), at: now, turnId: chat.currentTurn, ...done });
 }
@@ -453,6 +464,7 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
     case 'history': return addHistory(chat, event, now);
     case 'append': return appendText(chat, event.id, String(event.text ?? ''));
     case 'step-start': return startStep(chat, event, now);
+    case 'step-helper': return attachHelper(chat, event);
     case 'step-progress': return progressStep(chat, event);
     case 'step-finish': return finishStep(chat, event, now);
     case 'plan': return { ...chat, plan: Array.isArray(event.plan) ? event.plan : [], planControl: event.control ?? null };

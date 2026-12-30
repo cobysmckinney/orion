@@ -1095,6 +1095,30 @@ test("a snapshot trimmed in the middle of a run keeps the run, its running steps
   assert.equal(chat.entries.some((entry) => entry.status === "running"), false);
 });
 
+test("a trimmed snapshot keeps a live helper control only until its step or request ends", () => {
+  const { buffer, push, say, view } = smallBuffer();
+  const helper = { requestId: 4, helperId: "12345678-aaaa-4000-bbbb-123456789abc" };
+  push("run-start");
+  push("step-start", { id: 1, label: "Subagent worker · Beta" });
+  const first = () => view().entries.find(row => row.id === "step-1");
+  assert.equal(first().helper, undefined, "an older event alone cannot authorize a stop");
+  push("step-helper", { id: 1, ...helper });
+  say(20, "THINKING");
+  assert.deepEqual(first().helper, helper);
+  push("step-finish", { id: 1, stopped: true, ok: false });
+  push("step-helper", { id: 1, ...helper });
+  assert.equal(first().status, "stopped");
+  assert.equal(first().helper, undefined);
+  say(20);
+  assert.ok(!types(buffer).includes("step-helper"));
+  push("step-start", { id: 2, label: "Subagent worker · Another job" });
+  push("step-helper", { id: 2, ...helper });
+  push("finished", { outcome: "Stopped" });
+  assert.ok(!view().entries.some(row => row.helper));
+  say(20);
+  assert.ok(!types(buffer).includes("step-helper"));
+});
+
 test("what a finished run left behind is not kept, and a reset keeps only the command list (#34)", () => {
   const { buffer, push, say, view } = smallBuffer();
   push("initialize", { commands: COMMANDS });

@@ -26,9 +26,9 @@ function attachmentFields(source) {
   return { attachmentNames, ...(attachmentNames.length && typeof source.prompt === 'string' && { prompt: source.prompt }) };
 }
 
-// A subagent's report counts as a failed step when it failed or was stopped.
+// A stopped helper is incomplete, with its own state in the step list.
 function stepFailed(result) {
-  return isToolFailure(result) || (result?.action === 'agent_report' && ['failed', 'stopped'].includes(result.status));
+  return isToolFailure(result) || (result?.action === 'agent_report' && result.status === 'failed');
 }
 
 // Command-safety findings as plain, bounded strings: { category, label, reason }.
@@ -428,8 +428,14 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
       startStep(tool, nested);
       if (!nested) ui.setState(stepLabel(tool).label, true);
     },
+    // Bind the live child only after delegation has actually started.
+    helperStarted(tool, requestId, helperId) {
+      const step = steps.get(tool);
+      if (step && tool.name === 'delegate_task') emit('step-helper', { id: step.id, requestId, helperId });
+    },
     toolFinished(tool, result, nested) {
       const failed = stepFailed(result);
+      const stopped = tool?.name === 'delegate_task' && result?.action === 'agent_report' && result.status === 'stopped';
       // Only a successful, matching deletion receipt can retire a membership.
       if (!failed && !nested && tool?.name === 'bot_delete' && result?.action === 'bot_deleted' &&
           !result.not_executed && isBotId(result.id) && result.id === tool.args?.id) onBotDeleted(result.id);
@@ -442,7 +448,7 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
       steps.delete(tool);
       progress.drop(step.id);
       const source = !nested && !failed && taskSource(tool.name, result);
-      emit('step-finish', { id: step.id, ok: !failed, summary: toolStepSummary(tool, result, failed),
+      emit('step-finish', { id: step.id, ok: !failed && !stopped, ...(stopped && { stopped }), summary: toolStepSummary(tool, result, failed),
         detail: toolStepDetail(tool, result), duration_ms: Date.now() - step.startedAt, ...(source && { source }) });
       for (const warning of result?.warnings || []) ui.activity(warning, 'warning');
     },

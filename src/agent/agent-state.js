@@ -105,8 +105,10 @@ function createSerialPrompts(ctx, ui) {
       return await show();
     });
     const settled = signal ? awaitWithSignal(answer, signal) : answer;
-    promptQueue = settled.catch(() => {});
-    settled.then(release, release);
+    // A cancelled waiter releases its own hold immediately. The next
+    // prompt must still wait for whoever was ahead of it in the queue.
+    const released = settled.then(release, release);
+    promptQueue = promptQueue.then(() => released);
     return settled;
   }
   const confirmSerially = (tool, options) => promptSerially(() => ui.confirmTool(tool, options), options);

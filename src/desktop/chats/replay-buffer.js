@@ -41,6 +41,7 @@ function createCarriedState(live) {
   const kept = new Map();
   const stepKeys = () => [...kept.keys()].filter((key) => key.startsWith("step:"));
   const forget = (keys) => { for (const key of keys) kept.delete(key); };
+  const forgetStep = id => forget([`step:${id}`, `helper:${id}`]);
   return {
     // An event left the buffer: it may replace or end what is kept.
     trimmed(event) {
@@ -55,14 +56,18 @@ function createCarriedState(live) {
           kept.set(`step:${event.id}`, event);
           for (const key of stepKeys().slice(0, -MAX_CARRIED_STEPS)) {
             live.delete(kept.get(key).id);
-            kept.delete(key);
+            forgetStep(kept.get(key).id);
           }
           break;
-        case "step-finish": kept.delete(`step:${event.id}`); break;
+        case "step-helper":
+          if (kept.has(`step:${event.id}`)) kept.set(`helper:${event.id}`, event);
+          break;
+        case "step-finish": forgetStep(event.id); break;
         case "finished":
           // The run is over: its start and steps are history. A paused task
           // continues by itself. A note for the next message outlives this run.
-          forget(["run-start", ...stepKeys()]);
+          kept.delete("run-start");
+          for (const key of stepKeys()) forgetStep(kept.get(key).id);
           if (event.outcome !== "Paused" && !kept.get("follow-up")?.next) kept.delete("follow-up");
           break;
         default: if (STATE_EVENTS.has(event.type)) kept.set(event.type, event);

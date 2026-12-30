@@ -49,7 +49,7 @@ function sameGroup(old, group) {
 export function settleRunningSteps(entries, turnId) {
   if (!entries.some((entry) => entry.role === 'STEP' && entry.status === 'running' && entry.turnId === turnId)) return entries;
   return entries.map((entry) => entry.role === 'STEP' && entry.status === 'running' && entry.turnId === turnId
-    ? { ...entry, status: 'stopped', summary: entry.summary || 'stopped',
+    ? { ...entry, status: 'stopped', summary: entry.summary || 'stopped', ...(entry.helper && { helper: undefined }),
       // Output seen before the stop stays readable in the row's details.
       ...(entry.live ? { detail: entry.detail || entry.live } : {}), live: undefined } : entry);
 }

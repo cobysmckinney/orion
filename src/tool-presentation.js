@@ -105,6 +105,19 @@ const boardStep = {
 
 const transferTarget = ({ source, destination }) => [source, destination].filter(Boolean).join(" → ");
 
+// Show the host's receipts beside a stopped assignment, including work
+// that may still take effect. A stop never rolls back a prior change.
+const helperChanges = {
+  outcome_unknown: "outcome unknown", submitted: "ran, unverified", verified: "verified",
+  failed: "failed", not_executed: "did not run",
+};
+function stoppedDetail(result) {
+  if (result.status !== "stopped" || !Array.isArray(result.changes)) return "";
+  const lines = result.changes.map(change =>
+    [helperChanges[change.state] ?? change.state, change.tool, change.target].filter(Boolean).join(" · "));
+  return [...lines, ...(result.gaps ?? [])].join("\n");
+}
+
 const CORE = {
   bot_board: boardStep,
   ask_bot: { ...boardStep, label: "Follow-up" },
@@ -144,7 +157,10 @@ const CORE = {
     label: "Loading tools", target: (args) => (Array.isArray(args.groups) ? args.groups.join(", ") : ""),
     summary: (result) => (Array.isArray(result.loaded) ? (result.loaded.length ? `loaded ${count(result.loaded.length, "group", "groups")}` : "already loaded") : ""),
   },
-  delegate_task: { label: (args) => `Subagent ${typeof args.agent === "string" ? args.agent.slice(0, 40) : "researcher"}` },
+  delegate_task: {
+    label: (args) => `Subagent ${typeof args.agent === "string" ? args.agent.slice(0, 40) : "researcher"}`,
+    detail: stoppedDetail,
+  },
 };
 
 function presentationOf(name) {
@@ -166,6 +182,14 @@ export function toolStepLabel(tool) {
 
 function genericSummary(result, failed) {
   if (result?.action === "agent_report") {
+    if (result.status === "stopped" && Array.isArray(result.changes) && result.changes.length) {
+      const parts = ["stopped"];
+      for (const [state, label] of Object.entries(helperChanges)) {
+        const n = result.changes.filter(change => change?.state === state).length;
+        if (n) parts.push(`${n} ${label}`);
+      }
+      return parts.join(" · ");
+    }
     const detail = firstLine(result.summary) || firstLine(result.gaps?.[0]);
     return detail ? `${result.status} · ${detail}` : String(result.status ?? "done");
   }

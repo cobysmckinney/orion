@@ -148,6 +148,11 @@ export default [
     returns: '`true`',
     notes: 'Stop button: dismisses that chat\'s prompt and cancels its request only.',
   }),
+  chats('stopHelper', 'chats:stop-helper', {
+    params: [chat(), arg('requestId', v.integer({ min: 1 })), arg('helperId', v.string({ pattern: 'REPLY_ID' }))],
+    invalid: 'Invalid helper.', returns: 'boolean',
+    notes: 'Stop just the live helper from this chat’s step-helper event. Returns false for a stale request, another chat or a helper already stopped or finished. Earlier changes remain.',
+  }),
   // "Show reasoning in replies": true or false; the chat's `reasoning-visible` event follows.
   chats('setReasoning', 'chats:set-reasoning', {
     params: [chat(), arg('visible', v.boolean())],
