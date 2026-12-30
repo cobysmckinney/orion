@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { readEnv } from "./env-names.js";
 import { constants as fsConstants, closeSync, copyFileSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { removeTreeSync } from "./core/remove-tree.js";
-import { copyFileInto, writeExclusiveFile } from "./file-writes.js";
+import { copyFileInto, fileRevision, writeExclusiveFile } from "./file-writes.js";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,7 +29,8 @@ import { isElectronExecutable } from "./launcher-executable.js";
 import { canonicalPath } from "./paths.js";
 import { SETTINGS, settingDefinition } from "./settings-registry.js";
 import { parseConfig } from "./config.js";
-import { checkScheduleImport } from "./schedule.js";
+import { checkScheduleImport, detachScheduleProcesses } from "./schedule.js";
+import { MAX_SESSION_BYTES } from "./constants.js";
 import { parseApprovals, parseBookmarks, parseInventory, parseLedger } from "./store-formats.js";
 import { parseProviders, providerKeyIds } from "./providers.js";
 import { keyStore } from "./key-store.js";
@@ -114,7 +115,7 @@ const KEYS_UNAVAILABLE = "Some protected API keys could not be read. Enter them 
 // protected store when they are asked for. `portable` (text, now) is a
 // store's file as the export writes it and the import checks it (throws when
 // it is not usable); `restore` (value, path) writes it through that store.
-// `check` validates a file that is copied byte for byte on import.
+// `check` validates a file before copying it on import.
 // The desktop preferences and the browser history are files 6.4 never reads
 // (#826): a 6.4 import of a newer export leaves them out by their ids.
 export const CATEGORIES = Object.freeze([
@@ -173,9 +174,29 @@ function localPaths(category) {
   return CONFIG_STORES.has(category.id) ? [category.path, `${category.path}.bak`] : [category.path];
 }
 
+// Strip process ownership both when making an export and when receiving
+// one from an older release. Never modify the source. Damaged conversations
+// and other files in the sessions folder still move byte for byte.
+function portableRecord(category, root, path, size) {
+  const chat = category === "sessions" && dirname(path) === root && path.endsWith(".json") && size <= MAX_SESSION_BYTES;
+  if (!chat && category !== "schedule") return null;
+  const fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  let original;
+  try { original = readFileSync(fd); } finally { closeSync(fd); }
+  let data;
+  try { data = JSON.parse(original.toString("utf8").replace(/^\uFEFF/, "")); }
+  catch { return { original }; }
+  if (chat) {
+    if (data?.version !== 1 || data.recovery !== true || data.owner === null) return { original };
+    // Absence means unknown ownership, which also blocks resume and delete.
+    data.owner = null;
+  } else if (!detachScheduleProcesses(data)) return { original };
+  return { original, detached: Buffer.from(JSON.stringify(data)) };
+}
+
 // Count the files we actually copy. With no destination this is the same
 // walk for an import preview. Never follow a link in either direction.
-function transferTree(source, destination = null, copied = null, visitFile = null) {
+function transferTree(source, destination = null, { copied, visitFile, category, rewrites } = {}) {
   let files = 0, bytes = 0, links = 0;
   let buffer;
   function visit(from, to) {
@@ -200,15 +221,21 @@ function transferTree(source, destination = null, copied = null, visitFile = nul
       }
     } else if (stats.isFile()) {
       visitFile?.(from);
-      if (to && copied) {
+      const record = to && portableRecord(category, source, from, stats.size);
+      if (to && (copied || record)) {
         // Keep the output descriptor so even a mid-copy failure can remove
         // our partial file without touching a concurrent writer's file.
-        buffer ??= Buffer.allocUnsafe(64 * 1024);
         const written = writeExclusiveFile(to, fd => {
-          copyFileInto(fd, from, buffer);
+          if (record) writeFileSync(fd, record.detached ?? record.original);
+          else copyFileInto(fd, from, buffer ??= Buffer.allocUnsafe(64 * 1024));
           return fstatSync(fd, { bigint: true });
         }, stats.mode & 0o777);
-        bytes += rememberCopy(to, copied, written);
+        if (copied) rememberCopy(to, copied, written);
+        // Manifest sizes describe the export, before any changes on import.
+        bytes += copied && record ? record.original.length : Number(written.size);
+        if (record?.detached && rewrites) rewrites.set(to, {
+          size: record.original.length, original: fileRevision(record.original), detached: fileRevision(record.detached),
+        });
       } else if (to) {
         copyFileSync(from, to, fsConstants.COPYFILE_EXCL);
         bytes += lstatSync(to).size;
@@ -318,7 +345,7 @@ function writeExport(source, payload, { withKeys, version, now }) {
       // A listed file can disappear before its stat or copy. Let exportData
       // discard the partial export instead of publishing a shorter manifest.
       let counts;
-      try { counts = transferTree(from, to); }
+      try { counts = transferTree(from, to, { category: category.id }); }
       catch (error) {
         if (error.code !== "ENOENT") throw error;
         throw new Error(`The export stopped because a file or folder disappeared while copying “${category.label}”. Please export again.`, { cause: error });
@@ -489,7 +516,6 @@ function rememberCopy(path, copied, written) {
     entry.mtimeNs = current.mtimeNs;
     entry.ctimeNs = current.ctimeNs;
   }
-  return Number(size);
 }
 
 function undoImport(target, backup, copied, movedAside) {
@@ -527,7 +553,8 @@ function importCategory(preview, category, target, values, copied) {
   const inspected = values.get(category.id);
   if (!definition.portable) {
     const from = join(preview.folder, preview.contentFolder, category.path);
-    checkTransferred(preview, definition, transferTree(from, to, copied), inspected);
+    inspected.rewrites = new Map();
+    checkTransferred(preview, definition, transferTree(from, to, { copied, category: category.id, rewrites: inspected.rewrites }), inspected);
     // The single-file stores were parsed before copying. Equal byte counts
     // alone cannot tell us whether we copied the version that was checked.
     if (inspected.stats && !sameFile(inspected.stats, lstatSync(from, { bigint: true }))) {
@@ -554,25 +581,32 @@ function importDigest(root, categories, values) {
   const buffer = Buffer.allocUnsafe(64 * 1024);
   for (const category of categories) {
     hash.update(JSON.stringify(category.id));
-    const value = values.get(category.id)?.value;
+    const { value, rewrites } = values.get(category.id);
     if (value !== undefined) {
       hash.update(JSON.stringify(value));
       continue;
     }
-    const { links } = transferTree(join(root, category.path), null, null, (path) => {
+    function visitFile(path) {
       const fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
       try {
         const info = fstatSync(fd);
         if (!info.isFile()) throw new Error("An import file changed. Review the export again.");
-        hash.update(JSON.stringify([relative(root, path), info.size]));
+        const content = createHash("sha256");
         let bytes = 0;
         for (let n; (n = readSync(fd, buffer, 0, buffer.length)) > 0; ) {
-          hash.update(buffer.subarray(0, n));
+          content.update(buffer.subarray(0, n));
           bytes += n;
         }
         if (bytes !== info.size) throw new Error("An import file changed. Review the export again.");
+        // Verify the detached copy and bind the review to every original
+        // byte, even when two different owners would both become null.
+        const revision = content.digest("hex");
+        const rewrite = rewrites?.get(path);
+        if (rewrite && rewrite.detached !== revision) throw new Error("An import file changed. Review the export again.");
+        hash.update(JSON.stringify([relative(root, path), rewrite?.size ?? bytes, rewrite?.original ?? revision]));
       } finally { closeSync(fd); }
-    });
+    }
+    const { links } = transferTree(join(root, category.path), null, { visitFile });
     if (links) throw new Error("The export contains links. Choose a complete export.");
   }
   return hash.digest("hex");
