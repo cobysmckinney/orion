@@ -56,14 +56,14 @@ const RUN_SUMMARY_CHARS = 240;
 let activeBotRun = null;
 let activeRunStarted = null;
 // The notebook the run has been given (its prompt, its own last save, or a
-// refused save), and whether the run itself saved the current text.
+// refused save), and whether the run's last submission was accepted.
 let activeRunNotebook = null;
-let activeRunSaved = false;
+let activeRunAccepted = false;
 export function setActiveBotRun(id, { started = null } = {}) {
   activeBotRun = id ?? null;
   activeRunStarted = activeBotRun && isRunStart(started) ? started : null;
   activeRunNotebook = null;
-  activeRunSaved = false;
+  activeRunAccepted = false;
 }
 export function getActiveBotRun() { return activeBotRun; }
 export function activeBotRunStarted() { return activeRunStarted; }
@@ -539,7 +539,9 @@ export async function writeNotebookAsync(id, text, author = { by: "chat" }, expe
 // run was given, return that change to merge instead of replacing it.
 export function writeRunNotebook(id, text) {
   const result = writeNotebook(id, text, { by: "run", run: activeRunStarted }, activeRunNotebook);
-  if (result.changed || result.conflict !== undefined) activeRunSaved = result.changed;
+  // A one-off request may leave no lasting notes. Even an empty string
+  // is a conflict when another writer cleared the notebook.
+  activeRunAccepted = result.conflict === undefined;
   activeRunNotebook = result.conflict ?? text.trim();
   return result;
 }
@@ -728,7 +730,7 @@ export function runReportPost(run = {}) {
 // a bot's chat is queued here (~/.edith/bots/<id>.chat.json: bounded, with
 // secrets redacted) until a review folds it into the notebook
 // (src/bot-chat-review.js) or an unattended run, which is shown the queue,
-// rewrites the notebook.
+// successfully submits the notebook.
 // ---------------------------------------------------------------------------
 
 export const MAX_PENDING_EXCHANGES = 12;
@@ -822,8 +824,8 @@ export function chatExchangeLines(exchanges) {
 }
 
 // An unattended run is shown the queue (botRunPrompt). Returns done(), to
-// call when the run ends: it drops what the run was shown once the run has
-// rewritten the notebook, and keeps it queued otherwise.
+// call when the run ends: it drops what the run was shown if its accepted
+// notebook is still current, even if the text needed no changes.
 export function handOffPendingChat(id, exchanges = pendingChat(id)) {
   const through = exchanges.at(-1);
   const ownRun = activeBotRun === id;
@@ -831,7 +833,7 @@ export function handOffPendingChat(id, exchanges = pendingChat(id)) {
   return () => {
     // A chat or the user may have rewritten the notebook while the run
     // worked. Only a successful save of this run can settle its prompt.
-    if (!through || (ownRun && (activeBotRun !== id || !activeRunSaved))) return;
+    if (!through || (ownRun && (activeBotRun !== id || !activeRunAccepted))) return;
     try {
       const current = readNotebook(id);
       const settled = ownRun ? current === activeRunNotebook : current !== before;
