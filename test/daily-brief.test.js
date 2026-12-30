@@ -19,6 +19,7 @@ const { runJobHere } = await import("../src/scheduler.js");
 const { addApprovalRule } = await import("../src/approvals.js");
 const { lastRun } = await import("../src/run-records.js");
 const { taskHistory } = await import("../src/task-continuity.js");
+const { observeTask } = await import("../src/task-observations.js");
 const { createAgent } = await import("../src/agent.js");
 const { setBrowserHost } = await import("../src/browser/host.js");
 const { briefingTask } = await import("../src/desktop/renderer/bot-editor.js");
@@ -427,6 +428,31 @@ test("a recovered Graph page verifies a quiet brief across direct and batch read
     assert.deepEqual(lastRun(job.id).sourceChecks.map(c => c.status),
       [failure === "wrong page" ? "unavailable" : "checked", missing ? "partial" : "checked"]);
     assert.deepEqual(taskHistory(job.id).verified, before);
+  }
+});
+
+test("a recovered Graph page cannot clear a separate refusal or uncertain outcome", () => {
+  const mail = { path: "/me/messages" };
+  const batch = { path: "/$batch", method: "POST", body: { requests: [{ id: "m", method: "GET", url: mail.path }] } };
+  const failures = [null, { denied: true }, { not_executed: true }, { outcome_unknown: true },
+    { timeout: true }, { interrupted: true }, { ok: false }];
+  for (const where of ["direct", "batch", "row", "body"]) {
+    for (const failure of failures) {
+      const readings = observeTask(Date.now(), true);
+      const brief = createBriefingRun(briefFields(), { connection: connected, onItems: readings.briefItems });
+      function check(args, result) {
+        const tool = { name: "graph_request", args };
+        readings.observe(tool, result, brief.observe(tool, result));
+      }
+      const receipt = at => where === at ? failure : null;
+      const row = { id: "m", status: 429, body: { error: "rate limit", ...receipt("body") }, ...receipt("row") };
+      if (where === "direct") check(mail, { status: 429, error: "rate limit", ...receipt("direct") });
+      else check(batch, { status: 200, error: "incomplete batch", data: { responses: [row] }, ...receipt("batch") });
+      check(mail, { status: 200, items: [] });
+      check({ path: "/me/calendarView" }, { status: 200, items: [] });
+      assert.equal(brief.report().partial, false, "both sources were subsequently checked");
+      assert.equal(Boolean(readings.result().problem), Boolean(failure), `${where} / ${JSON.stringify(failure)}`);
+    }
   }
 });
 
