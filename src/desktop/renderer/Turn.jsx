@@ -67,6 +67,18 @@ function LiveOutput({ text, id }) {
   </div>;
 }
 
+function PauseTask({ turn }) {
+  const chatId = useContext(ReplyChat);
+  const { run, saving, error } = useSubmission(() => api.chats.pauseTask(chatId, turn.pauseId));
+  return <>
+    <Button className="task-pause" small icon="pause" disabled={saving || turn.pausing} onClick={() => run()}
+      title="Actions already started can finish. Resume this task when you’re ready.">
+      {saving || turn.pausing ? 'Pausing after current action…' : 'Pause after current action'}
+    </Button>
+    {error && <span role="alert" className="form-error">{error}</span>}
+  </>;
+}
+
 function StopHelper({ helper, job }) {
   const chatId = useContext(ReplyChat);
   const [stopping, setStopping] = useState(false);
@@ -248,6 +260,7 @@ export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, 
   return <article className={`turn turn-${tone}`} aria-label={`${author} reply${active ? ', in progress' : ''}`} aria-busy={active || undefined}>
     <Author label={author} state={face}>
       {turn.provider && <span className="turn-provider">via {turn.provider}</span>}
+      {active && turn.pauseId && phase !== 'Stopping' && <PauseTask turn={turn} />}
       {outcome && <span className={`outcome outcome-${tone}`}>{outcome.label}</span>}
       {summary && (listed ? <button type="button" className={summaryClass} aria-expanded={open} onClick={() => setOpen(value => !value)}>
         <Disclosure open={open} />

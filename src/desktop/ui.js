@@ -217,7 +217,7 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
     // meta.model is this chat's own model when it has one.
     setMeta(value) { meta = value; emit('meta', { meta, model: value?.model || process.env.MODEL || '' }); },
     setState(value, running = false) { phase = value; emit('state', { phase, busy: running }); },
-    beginRun() { files.startRun(); emit('run-start'); },
+    beginRun({ pauseId } = {}) { files.startRun(); emit('run-start', pauseId ? { pauseId } : {}); },
     processingProvider(provider) { emit('processing-provider', { provider }); },
     setUsage(usage) { emit('usage', { text: usage.text || '', sessionText: usage.sessionText || '' }); },
     setPlan(plan, control) {
@@ -298,9 +298,9 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
     // ('applied'), or 'cancelled' when the task stops first. next: a note
     // the user handed back with a browser tab while the chat was idle, sent
     // with their next message (src/desktop/chats.js handBackNote).
-    followUp({ status, text, next = false, quote } = {}) {
+    followUp({ status, text, next = false, quote, pausing = false } = {}) {
       if (!FOLLOW_UP_STATES.has(status)) return;
-      emit('follow-up', { status, text: String(text ?? ''), ...(quote && { quote }), ...(next === true ? { next: true } : {}) });
+      emit('follow-up', { status, text: String(text ?? ''), ...(quote && { quote }), ...(next === true && { next: true }), ...(pausing === true && { pausing: true }) });
     },
     // The answer to a side question (/btw), shown beside the conversation:
     // Open and continue expose only the visible exchange, never its context.

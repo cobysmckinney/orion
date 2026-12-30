@@ -212,9 +212,14 @@ export default [
   }),
   chats('controlPlan', 'chats:control-plan', {
     params: [chat(), arg('revision', v.string({ pattern: 'REPLY_ID' })), arg('index', v.integer({ min: 0, max: 29 })),
-      arg('action', v.oneOf('instruct', 'skip', 'pause', 'up', 'down')), arg('text', v.string({ max: 2000 }), { default: '' })],
+      arg('action', v.oneOf('instruct', 'skip', 'up', 'down')), arg('text', v.string({ max: 2000 }), { default: '' })],
     returns: 'boolean', invalid: 'Invalid plan change.',
-    notes: 'Only pending steps in the displayed revision of the active task. A pause stops at the next safe boundary. Resume through the normal continuation.',
+    notes: 'Change instructions, priority or request a skip for pending steps in the displayed revision of the active task.',
+  }),
+  chats('pauseTask', 'chats:pause-task', {
+    params: [chat(), arg('pauseId', v.string({ pattern: 'REPLY_ID' }))],
+    returns: 'boolean', invalid: 'Invalid pause request.',
+    notes: 'Pause this run before the next action. Use its run-start pauseId. Started actions can finish. Resume through the ordinary task continuation.',
   }),
   chats('updateTask', 'chats:task-update', {
     params: [chat(), arg('taskId'), arg('text'), quote],

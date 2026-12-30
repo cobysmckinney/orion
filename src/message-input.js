@@ -4,17 +4,30 @@ export const MAX_TASK_TEXT_CHARS = 50_000;
 
 export const PLAN_PREFIX = "For the current plan, ";
 export const PLAN_SUFFIX = "\nKeep required checks and approvals. Update the plan and explain any blockers.";
+export const TASK_PAUSE_TEXT = "I requested a pause after the current action. When I resume, check progress before continuing.";
+
+// Older desktop versions saved this exact checklist command in a follow-up.
+// Read it as a past pause, never as a new request to stop at a numbered step.
+export function restoredFollowUp(text) {
+  if (typeof text !== "string" || !text.includes(PLAN_PREFIX)) return text;
+  return text.split("\n\n").map(part => {
+    if (!part.startsWith(PLAN_PREFIX) || !part.endsWith(PLAN_SUFFIX)) return part;
+    const action = part.slice(PLAN_PREFIX.length, -PLAN_SUFFIX.length);
+    return /^pause before step \d+\. When I resume, check progress before continuing\.$/.test(action) ? TASK_PAUSE_TEXT : part;
+  }).join("\n\n");
+}
 
 // Only the user's wording belongs in an editable correction. Keep
 // ordinary follow-ups and step instructions when the composer combines
 // them with plan controls. Unrecognized text stays in the privacy check.
 export function followUpDirections(text) {
-  if (!text.includes(PLAN_PREFIX)) return text;
-  return text.split("\n\n").map(part => {
+  if (!text.includes(PLAN_PREFIX) && !text.includes(TASK_PAUSE_TEXT)) return text;
+  return restoredFollowUp(text).split("\n\n").map(part => {
+    if (part === TASK_PAUSE_TEXT) return "";
     if (!part.startsWith(PLAN_PREFIX) || !part.endsWith(PLAN_SUFFIX)) return part;
     const action = part.slice(PLAN_PREFIX.length, -PLAN_SUFFIX.length);
     if (/^use this instruction for step \d+:\n/.test(action)) return action.slice(action.indexOf("\n") + 1);
-    if (/^(?:move step \d+ (?:before|after) step \d+ if dependencies allow\.|skip step \d+ if possible\. Explain any dependency that prevents this\.|pause before step \d+\. When I resume, check progress before continuing\.)$/.test(action)) return "";
+    if (/^(?:move step \d+ (?:before|after) step \d+ if dependencies allow\.|skip step \d+ if possible\. Explain any dependency that prevents this\.)$/.test(action)) return "";
     return part;
   }).filter(Boolean).join("\n\n");
 }
@@ -41,6 +54,9 @@ export function withdrawn(part) {
 // text too, and neither is lost. pending: the task's update on record.
 export function combineFollowUps(pending, taskId, text) {
   if (pending?.status !== 'received' || pending.taskId !== taskId || typeof pending.text !== 'string' || !pending.text.trim()) return text;
+  // A real instruction can replace the generated pause note. Pausing
+  // belongs to the running request, never to the contents of a message.
+  if (pending.text === TASK_PAUSE_TEXT) return text;
   const combined = `${pending.text.trim()}\n\n${text}`;
   if (combined.length > MAX_TASK_TEXT_CHARS) {
     throw new Error('Your unread follow-ups are too long to send together. Wait until Gizmo has read the earlier one, then send this one.');

@@ -640,6 +640,10 @@ function installChatHandlers() {
     if (chats.activeChatId !== chatId || chats.draining) throw new Error('Open the active task to change its plan.');
     return chats.get(chatId).agent.controlPlan(...args);
   });
+  handle('chats:pause-task', (chatId, pauseId) => {
+    if (chats.activeChatId !== chatId || chats.draining) throw new Error('Open the active task to pause it.');
+    return chats.get(chatId).agent.pauseTask(pauseId);
+  });
   handle('chats:task-update', async (chatId, taskId, text, quote) => {
     const { agent } = chats.get(chatId);
     const { taskEvidence, taskUpdate } = agent.sessionSnapshot();

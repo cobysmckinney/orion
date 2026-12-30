@@ -550,7 +550,8 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
       {!chat.side && summary?.ready && summary.conversationId && !backgroundWork && !workspaceMismatch &&
         <KeptSides key={summary.conversationId} chatId={chat.id} />}
       <TaskQueue chatId={chat.id} pending={summary?.pending} />
-      <PlanPanel chatId={chat.id} control={chat.planControl} plan={chat.plan} busy={busy} waiting={waiting} />
+      <PlanPanel chatId={chat.id} control={chat.planControl} plan={chat.plan} busy={busy} waiting={waiting}
+        pausing={chat.turns[chat.currentTurn]?.pausing} />
       <StuckStop phase={chat.phase} busy={busy} onForceQuit={actions.forceQuit} />
       {/* Not a live region: the window's one (Announcer.jsx) says when a reply starts, needs an answer, ends or fails (#759). */}
       <div id="status" className={activeTurn || !phaseText ? 'sr-only' : 'status-line truncate'} aria-hidden={activeTurn ? 'true' : undefined}>{phaseText}</div>

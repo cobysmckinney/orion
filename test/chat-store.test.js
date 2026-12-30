@@ -128,6 +128,23 @@ test("staged files and returned text reach a hidden chat in either order, includ
   }
 });
 
+test("a live task pause survives replay and a simultaneous Stop restores only the user's pending words", () => {
+  const pauseId = "00000000-1111-4222-abcd-012345678901";
+  for (const text of ["", "Check the original dates"]) {
+    const events = [ev(A, "run-start", { pauseId }), ev(A, "follow-up", { status: "queued", text, pausing: true })];
+    const base = receiveEvent(createStore(), status([summary(A)]));
+    let store = hydrate(base, A, { events, seq: events.at(-1).seq, truncated: false });
+    const live = store.chats[A], id = live.currentTurn;
+    assert.equal(live.turns[id].pauseId, pauseId);
+    assert.equal(live.turns[id].pausing, true);
+    assert.deepEqual(live.followUp, text ? { text } : null);
+    store = receiveEvents(store, [ev(A, "follow-up", { status: "cancelled" }), ev(A, "finished", { outcome: "Stopped" })]);
+    assert.equal(store.chats[A].turns[id].pauseId, undefined);
+    assert.equal(pendingRestore(store.chats[A])?.text ?? "", text);
+    if (!text) assert.equal(pendingRestore(store.chats[A]), null);
+  }
+});
+
 test("a declined follow-up restore keeps one unsent copy and consumes only its own nonce (#1153)", () => {
   for (const event of [{ type: "follow-up", status: "cancelled" }, { type: "finished", outcome: "Stopped" }]) {
     let store = failedSend(twoChats(), A, { kind: "submit", text: "Earlier refusal" });

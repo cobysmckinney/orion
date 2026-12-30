@@ -81,9 +81,15 @@ test("a busy chat can queue, edit, reorder and cancel independent tasks with the
   await add("Cancel this task");
   await edit("remove", view().items.at(-1));
   assert.equal(calls.length, 1);
+  const pending = view().items;
+  assert.deepEqual(pending.map(item => item.status), ["pending", "pending"]);
   gate.resolve();
   await original;
+  assert.deepEqual(events.filter(event => event.type === "finished").map(event => event.outcome), ["Finished"]);
+  assert.equal(chat.agent.conversation.at(-1).content, "Finished the job.");
+  assert.equal(calls.length, 1, "the running request succeeded without starting later work");
   assert.equal(view().paused, "user");
+  assert.deepEqual(view().items, pending, "both submitted tasks and their files remain pending in the same order");
   assert.throws(() => manager.setDirectory(id, null), /queued/);
   assert.throws(() => manager.settle(id, true), /queued/);
   await assert.rejects(manager.submitDraft(id, "/new"), /queued/);

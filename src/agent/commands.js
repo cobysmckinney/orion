@@ -17,7 +17,7 @@ import { COMMANDS, HELP_TEXT } from "./command-catalog.js";
 import { endsWithPost } from "./host-posts.js";
 import { runFeatureAction } from "../features/index.js";
 import { acceptPlanRequest, planRequest } from "./plan-controls.js";
-import { MAX_TASK_TEXT_CHARS, parseInput, combineFollowUps } from "../message-input.js";
+import { MAX_TASK_TEXT_CHARS, TASK_PAUSE_TEXT, parseInput, combineFollowUps } from "../message-input.js";
 
 // A task id as Gizmo makes them (randomUUID).
 const TASK_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -52,7 +52,7 @@ export function installCommands(ctx) {
         ctx.operation.controller.signal.aborted) {
       return display('Task', 'Update requires a running task and a message of at most 50000 characters: /update <message>. Nothing queued.');
     }
-    if (!queueUpdate(message, offered.quote)) return display('Task', 'Your follow-up was not saved, so it was not queued. Try again.');
+    if (!queueUpdate(message, { quote: offered.quote })) return display('Task', 'Your follow-up was not saved, so it was not queued. Try again.');
   }
 
   function controlPlan(revision, index, action, text = "") {
@@ -63,7 +63,25 @@ export function installCommands(ctx) {
     return true;
   }
 
-  function queueUpdate(message, quote) {
+  function pauseTask(pauseId) {
+    const current = ctx.operation;
+    if (!current?.turn || !current.pauseId || current.pauseId !== pauseId || !ctx.isCurrent(current) ||
+        current.finishing || current.review || current.controller.signal.aborted || current.turn.taskEvidence !== ctx.activeTaskEvidence) {
+      throw new Error("That task is no longer running. Check the current task.");
+    }
+    if (current.pauseRequested) return true;
+    // An unread instruction already provides the durable update. Keep it
+    // and its quote intact, even if there is no room left to append a
+    // generated note.
+    const { text: message = TASK_PAUSE_TEXT, quote } = current.pendingUpdate ?? {};
+    if (!queueUpdate(message, { quote, pause: true })) throw new Error("The pause could not be saved. The task is still running.");
+    // The proposal was superseded, so closing its prompt cannot record a
+    // denial or grant permission. Already dispatched actions keep running.
+    ui.cancelModal();
+    return true;
+  }
+
+  function queueUpdate(message, { quote, pause = false } = {}) {
     const taskId = ctx.activeTaskEvidence.taskId;
     const previousUpdate = ctx.latestTaskUpdate;
     const previousPending = ctx.operation.pendingUpdate;
@@ -88,8 +106,11 @@ export function installCommands(ctx) {
       ctx.latestTaskUpdate = previousUpdate;
       return false;
     }
+    if (pause) ctx.operation.pauseRequested = true;
     ui.activity(`Follow-up queued for task ${taskId}: applied before another action or the final reply. Effects already dispatched are not undone.`);
-    ctx.followUp('queued', message, quote);
+    // Only the user's unread text belongs in the waiting card or back
+    // in the composer if Stop wins before the pause takes effect.
+    ctx.followUp('queued', pause && !previousPending ? "" : message, quote);
     return true;
   }
 
@@ -504,5 +525,6 @@ export function installCommands(ctx) {
   return {
     submit: (raw, options) => ctx.inWorkspace(() => submit(raw, options)),
     controlPlan: (...args) => ctx.inWorkspace(() => controlPlan(...args)),
+    pauseTask: pauseId => ctx.inWorkspace(() => pauseTask(pauseId)),
   };
 }

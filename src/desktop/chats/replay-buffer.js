@@ -64,8 +64,8 @@ function createCarriedState(live) {
           break;
         case "step-finish": forgetStep(event.id); break;
         case "finished":
-          // The run is over: its start and steps are history. A paused task
-          // continues by itself. A note for the next message outlives this run.
+          // A quota pause can keep an unread follow-up for automatic
+          // continuation. A note for the next message outlives this run.
           kept.delete("run-start");
           for (const key of stepKeys()) forgetStep(kept.get(key).id);
           if (event.outcome !== "Paused" && !kept.get("follow-up")?.next) kept.delete("follow-up");

@@ -144,6 +144,7 @@ export function createAgent(ui, dependencies = {}) {
   return {
     submit: ctx.submit,
     controlPlan: ctx.controlPlan,
+    pauseTask: ctx.pauseTask,
     stopHelper: ctx.stopHelper,
     reviewAction: request => ctx.inWorkspace(() => startReviewAction(ctx, request)),
     cancel: ctx.cancel,

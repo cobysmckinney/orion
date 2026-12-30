@@ -320,7 +320,9 @@ function finishStep(chat, event, now) {
 
 function startTurn(chat, event, now, replay) {
   const id = `turn-${event.seq ?? chat.seq}`;
-  return { ...chat, currentTurn: id, turns: withTurn(chat, id, { id, startedAt: now, replayed: Boolean(replay) }) };
+  const turn = { id, startedAt: now, replayed: Boolean(replay) };
+  if (typeof event.pauseId === 'string' && ID_PATTERNS.REPLY_ID.test(event.pauseId)) turn.pauseId = event.pauseId;
+  return { ...chat, currentTurn: id, turns: withTurn(chat, id, turn) };
 }
 
 function changeReceipt(chat, receipt) {
@@ -339,7 +341,8 @@ function finishTurn(chat, event, now) {
   // A notice can split one turn into several visible groups. Attach
   // sources once, to the completed answer, even when a read was earlier.
   const sources = taskSources(chat.entries.filter(entry => entry.turnId === id && entry.source).map(entry => entry.source));
-  next.turns = withTurn(chat, id, { ...chat.turns[id], finishedAt: now, outcome: event.outcome ? String(event.outcome) : 'Finished',
+  const { pauseId, pausing, ...completed } = chat.turns[id];
+  next.turns = withTurn(chat, id, { ...completed, finishedAt: now, outcome: event.outcome ? String(event.outcome) : 'Finished',
     ...(event.receipt && { receipt: event.receipt }),
     ...(sources.length && { sources }),
     ...(event.hasActions === true && { hasActions: true }) });
@@ -362,7 +365,15 @@ function releaseFollowUp(chat, nonce, replay) {
 // 'queued': waiting for Gizmo to read it. 'applied': it was read and follows
 // as the user's own message. 'cancelled': the task stopped first.
 function applyFollowUp(chat, event, now, replay) {
-  if (event.status === 'queued') return { ...chat, followUp: { text: String(event.text ?? ''), ...(event.quote && { quote: event.quote }), ...(event.next === true ? { next: true } : {}) } };
+  if (event.status === 'queued') {
+    const turn = chat.turns[chat.currentTurn];
+    const next = { ...chat, followUp: { text: String(event.text ?? ''), ...(event.quote && { quote: event.quote }), ...(event.next === true && { next: true }) } };
+    if (turn?.pauseId && event.pausing === true) {
+      next.turns = withTurn(chat, turn.id, { ...turn, pausing: true });
+      if (!next.followUp.text) next.followUp = null;
+    }
+    return next;
+  }
   if (event.status === 'applied') return chat.followUp ? { ...chat, followUp: null } : chat;
   if (event.status === 'cancelled') return releaseFollowUp(chat, event.seq ?? now, replay);
   return chat;

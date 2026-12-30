@@ -5,12 +5,6 @@ import { randomUUID } from "node:crypto";
 import { stepActivity } from "../plan-details.js";
 import { PLAN_PREFIX, PLAN_SUFFIX } from "../message-input.js";
 
-export class PlanPaused extends Error {
-  constructor(index) {
-    super("Paused before step " + (index + 1) + ". Already started actions may have finished. Resume when you’re ready.");
-  }
-}
-
 export { PLAN_PREFIX };
 export const isPlanRequest = text => text?.startsWith(PLAN_PREFIX) || text?.includes("\n\n" + PLAN_PREFIX);
 
@@ -49,12 +43,12 @@ export function recordPlan(ctx, next) {
 
 export function planRequest(ctx, revision, index, action, text) {
   const current = ctx.operation;
-  if (ctx.isHeadless() || ctx.closed || !current?.turn || current.review || current.controller.signal.aborted ||
+  if (ctx.isHeadless() || ctx.closed || !current?.turn || current.review || current.finishing || current.controller.signal.aborted ||
       !current.planRevision || current.planRevision !== revision ||
       current.turn.taskEvidence !== ctx.activeTaskEvidence || !Number.isSafeInteger(index) || !ctx.plan[index]) {
     throw new Error("The plan changed or the task ended. Open the current step to try again.");
   }
-  if (current.planPause != null) throw new Error("The task is pausing. Wait for it to stop before giving more instructions.");
+  if (current.pauseRequested) throw new Error("The task is pausing. Wait for it to stop before giving more instructions.");
   if (typeof text !== "string" || text.length > 2000 || (action === "instruct" ? !text.trim() : text !== "")) {
     throw new Error("Enter up to 2,000 characters for this step.");
   }
@@ -70,7 +64,6 @@ export function planRequest(ctx, revision, index, action, text) {
     if (next === undefined) throw new Error("Only pending steps can change order.");
     message = "move step " + number + (action === "up" ? " before " : " after ") + "step " + (next + 1) + " if dependencies allow.";
   } else if (action === "skip") message = "skip step " + number + " if possible. Explain any dependency that prevents this.";
-  else if (action === "pause") message = "pause before step " + number + ". When I resume, check progress before continuing.";
   else if (action === "instruct") message = "use this instruction for step " + number + ":\n" + text.trim();
   else throw new Error("Unknown plan change.");
   return PLAN_PREFIX + message + PLAN_SUFFIX;
@@ -78,7 +71,6 @@ export function planRequest(ctx, revision, index, action, text) {
 
 export function acceptPlanRequest(ctx, index, action) {
   const current = ctx.operation;
-  if (action === "pause") current.planPause = index;
   current.planRequests = [...(current.planRequests ?? []).filter(item => item.index !== index), { index, action }];
   publishPlan(ctx, current);
 }

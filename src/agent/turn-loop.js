@@ -111,8 +111,14 @@ export function installTurnLoop(ctx) {
         const requestedAt = Date.now();
         const timing = { requestedAt, buildMs: requestedAt - buildingAt,
           startToModelMs: turn.depth === 0 && round === 0 ? requestedAt - current.startedAt : undefined };
+        // Loading tools and building a request can yield to the window.
+        // A pause received there must precede even the first model call.
+        const send = () => {
+          if (current.pauseRequested) policy.interrupt?.(turn, round);
+          return requestReply(turn, request, view, thinking, timing, recordUsage);
+        };
         try {
-          reply = await requestReply(turn, request, view, thinking, timing, recordUsage);
+          reply = await send();
         } catch (error) {
           // A provider that refuses Gizmo's system or developer message
           // gets the instructions as user text: built again, sent once more.
@@ -121,7 +127,7 @@ export function installTurnLoop(ctx) {
           const rebuildingAt = Date.now();
           request = await ctx.buildTurnRequest(turn);
           timing.buildMs += Date.now() - rebuildingAt;
-          reply = await requestReply(turn, request, view, thinking, timing, recordUsage);
+          reply = await send();
         }
         // A subagent on another model must not calibrate the chat model's
         // characters-per-token ratio.

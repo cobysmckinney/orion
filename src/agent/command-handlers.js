@@ -3,7 +3,7 @@
 // and /attach. The command table in commands.js routes to them.
 import { join } from "node:path";
 import { recordDiagnostic } from "../diagnostics.js";
-import { parseResume } from "../message-input.js";
+import { parseResume, restoredFollowUp } from "../message-input.js";
 import { sameFile } from "../paths.js";
 import { saveSession, listSessions, loadSession, deleteSession, makeSessionId, saveRecovery, assertRecoveryAvailable, unreadableSessions } from "../sessions.js";
 import { unreadableSessionsText } from "../unreadable-sessions.js";
@@ -83,6 +83,12 @@ export function installCommandHandlers(ctx) {
         throw new Error(`${reason} Add --here to your command to use the current folder.`);
       }
       assertRecoveryAvailable(saved, recoveryOwner);
+      // Upgrade the generated pause note in the working copy only. Never
+      // reinterpret a plain message or use saved words as a live control.
+      if (saved.taskUpdate) saved.taskUpdate.text = restoredFollowUp(saved.taskUpdate.text);
+      for (const message of saved.messages) {
+        if (message.follow_up && message.role === "user") message.content = restoredFollowUp(message.content);
+      }
       const restored = restoredMessages(saved);
       const nextRecoveryId = `recovery-${makeSessionId()}`;
       (dependencies.saveRecovery ?? saveRecovery)(ctx.savedSessionState(saved, restored, pendingWorkspace), nextRecoveryId, recoveryOwner);

@@ -279,7 +279,8 @@ try {
         actions,
         effects: { memories: added(before.memories, after.memories, 'name'), jobs: added(before.schedule.jobs, after.schedule.jobs, 'id') },
         events: recorded.map(({ at, event }) => {
-          const { chatId: _chat, seq: _seq, ...rest } = event;
+          // A recording has no live task or helper for the viewer to pause.
+          const { chatId: _chat, seq: _seq, pauseId: _pause, helperId: _helper, ...rest } = event;
           return { at, event: displayActivity(rest, scenario.rounds, home, SHOWN_HOME, toolLocation) };
         }) });
     }

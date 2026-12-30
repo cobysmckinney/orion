@@ -125,7 +125,7 @@ Each reply shows the work as it happens: one row per tool call with its status, 
 Choose where a message goes while the bot works.
 
 - **Update current task** sends instructions before the next action. Unread updates are combined. An update the task never read goes back to the composer.
-- **Queue next task** keeps a separate request and its files with this conversation. Open **Task queue** to edit, replace attachments, move or remove pending tasks. **Pause queue** leaves the current task running. Queued work starts in order after successful completion, when a worker is available.
+- **Queue next task** keeps a separate request and its files with this conversation. Open **Task queue** to edit, replace attachments, move or remove pending tasks. **Pause queue** keeps later requests from starting and lets the current task finish. Queued work starts in order after successful completion, when a worker is available.
 - **Ask a side question** opens a separate answer without adding it to the conversation. Escape closes the answer and cancels an unfinished question. If there’s no conversation yet, the question stays above the message box. Choose **Send normally** to start the conversation with just the question, or **Edit as message** to change it first. Files already in the box stay there.
 
 If you attach a file while writing a correction, **Send correction now** sends only your text and leaves the file in the message box. To send both as a separate request, choose **Move text and file to queue**, then **Queue**. If the original task ends while the file is being added, choose a destination before sending.
@@ -140,7 +140,9 @@ After a failure or interruption, resolve the earlier task before choosing **Resu
 
 If the original folder is gone, open **Task queue** and compare the previous and current folders. Check any paths in your instructions and make sure the attachments are still right. Confirm **Use current folder for these tasks** only when the new location is suitable. This leaves the queue paused until you resume it.
 
-Open a step on the checklist to inspect its status, result or reason for waiting. For a pending step, suggest skipping it, move it or add instructions. **Pause before step** stops before the next action, which can be earlier than the selected step. It cannot take back work already in progress. Use **Resume task** when ready. Plan changes are requests to the bot. All normal checks and approvals still apply.
+Choose **Pause after current action** beside the running reply to pause this task. Actions already running can finish. Gizmo closes pending approvals and waits before starting another action. Choose **Resume task** when ready. A queue you paused stays paused until you choose **Resume queue**.
+
+Open a step on the checklist to inspect its status, result or reason for waiting. For a pending step, suggest skipping it, move it or add instructions. Plan changes are requests to the bot. All normal checks and approvals still apply.
 
 If Gizmo needs information, it asks in the chat and marks the bot as waiting for you. Answer the card above the message box. You can switch chats and finish an answer when you return. The window keeps it in memory only while that question is open. Password and credential fields clear when you switch away. Skipping a question lets the bot continue with a stated assumption. Choose **Allow once** for a single action. Where **Allow for longer…** is available, review who can use the [permission](approvals.md#approval-rules), what it covers and how long it lasts.
 

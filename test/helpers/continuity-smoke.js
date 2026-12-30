@@ -3,12 +3,14 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { CHANNEL_PREFIX } from '../../src/desktop/ipc/contract.js';
+import { TASK_PAUSE_TEXT } from '../../src/message-input.js';
 
 const firstRequest = 'Review the weekly order report';
 const helperRequest = 'Delegate the supplier check';
 const helperTask = 'Check Beta’s supplier';
+const pauseApprovalRequest = 'Set up a new packing folder';
 const correction = 'Actually, always exclude cancelled orders from these reports.';
 const planRequest = 'Organize the weekly order checks';
 const totalsRequest = 'Check the draft totals';
@@ -47,17 +49,19 @@ export function continuityResponse(messages, lastText, response, { say, toolCall
     return true;
   }
   // The host may append its own note after a tool result.
-  const requests = [firstRequest, correction, helperRequest, planRequest, totalsRequest, totalsCorrection, approvalRequest, folderRequest, revisedRequest,
-    preferenceRequest, followUpRequest, 'For the current plan,', 'Continue the unfinished'];
+  const requests = [firstRequest, correction, helperRequest, pauseApprovalRequest, planRequest, totalsRequest, totalsCorrection, approvalRequest, folderRequest, revisedRequest,
+    preferenceRequest, followUpRequest, 'For the current plan,', TASK_PAUSE_TEXT, 'Continue the unfinished'];
   const latest = messages.findLast(item => item.role === 'user' && requests.some(text => String(item.content).includes(text)));
   if (latest) lastText = String(latest.content);
   const received = id => messages.some(message => message.tool_call_id === id);
   if (messages.some(item => String(item.content).includes('GIZMO SUBAGENT: worker') && String(item.content).includes(helperTask))) {
-    toolCall(response, 'supplier_notes', 'make_directory', { path: join(report, '..', 'Supplier notes') });
+    toolCall(response, 'supplier_notes', 'make_directory', { path: join(dirname(report), 'Supplier notes') });
   } else if (lastText.includes(helperRequest)) {
     const result = messages.find(message => message.tool_call_id === 'supplier_check');
     if (!result) toolCall(response, 'supplier_check', 'delegate_task', { agent: 'worker', task: helperTask });
     else say(response, /"status":\s*"stopped"/.test(result.content) ? 'Beta’s supplier was left out.' : 'Unexpected supplier result.');
+  } else if (lastText.includes(pauseApprovalRequest)) {
+    toolCall(response, 'packing_folder', 'make_directory', { path: join(dirname(report), 'Packing') });
   } else if (lastText.includes(preferenceRequest)) {
     if (!received('units')) toolCall(response, 'units', 'memory_save',
       { name: 'order-units', description: 'Units', content: 'I prefer metric units.', type: 'preference' });
@@ -97,7 +101,7 @@ export function continuityResponse(messages, lastText, response, { say, toolCall
   } else if (lastText.includes(revisedRequest)) {
     attempts++;
     say(response, 'Reviewed the revised report once.');
-  } else if (lastText.includes('For the current plan,') || lastText.includes('Continue the unfinished')) {
+  } else if (lastText.includes('For the current plan,') || lastText.includes(TASK_PAUSE_TEXT) || lastText.includes('Continue the unfinished')) {
     say(response, 'Finished reviewing the revised plan.');
   } else return false;
   return true;
@@ -129,7 +133,10 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
     const attach = !debug.isAttached();
     if (attach) debug.attach();
     try {
-      await debug.sendCommand('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event });
+      // Enter activates a native button on keypress. A raw keydown
+      // alone sends no character and leaves it focused without clicking.
+      const down = key === 'Enter' ? { type: 'keyDown', text: '\r' } : { type: 'rawKeyDown' };
+      await debug.sendCommand('Input.dispatchKeyEvent', { ...down, ...event });
       await debug.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
     } finally { if (attach) debug.detach(); }
   };
@@ -335,9 +342,30 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
     await click('#conversation-start-confirm');
     await waitFor(async () => (await selectedChat()) !== owner);
     await until('!document.querySelector("#messages .turn") && ' + idle);
+
+    // The task-level control also works without a plan. An approval
+    // superseded by the pause cannot be accepted by a delayed click.
+    await send(pauseApprovalRequest);
+    await has('#prompt', 'Packing');
+    const active = await selectedChat();
+    const snapshot = await js(`window.orion.chats.snapshot(${quoted(active)})`);
+    const { pauseId } = snapshot.events.findLast(event => event.type === 'run-start');
+    const prompt = snapshot.events.findLast(event => event.type === 'prompt');
+    assert.equal(await js('!!document.getElementById("plan")'), false);
+    await assert.rejects(js(`window.orion.chats.pauseTask(${quoted(owner)}, ${quoted(pauseId)})`), /active task/);
+    await click('.turn-active .task-pause', 'Pause after current action');
+    await has('.continuing-chip', 'Resume task');
+    await until('!document.querySelector("#prompt, .task-pause")');
+    assert.equal(await js(`window.orion.chats.answer(${quoted(active)}, ${prompt.id}, "approve")`), false);
+    assert.equal(existsSync(join(fixture, 'Packing')), false);
+    await click('#start-conversation');
+    await click('#conversation-start-confirm');
+    await waitFor(async () => (await selectedChat()) !== active);
+    await until('!document.querySelector("#messages .turn") && ' + idle);
   } finally { askFor(); }
   await send(planRequest);
   await waitFor(() => !!release);
+  await has('.turn-active .task-pause', 'Pause after current action');
   await until('document.querySelectorAll("#plan li").length === 4');
   await click('.plan-head');
   await until('!document.querySelector("#plan li")');
@@ -350,8 +378,11 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   await has('.task-queue', 'Task queue · 1');
   await capture('composer-plan');
   await click('.task-queue button');
+  await has('#queue-status', 'The current task can finish.');
+  assert.equal(await js(find('.queue-dialog button', 'Pause queue') + '.getAttribute("aria-describedby")'), 'queue-status');
   await click('.queue-dialog button', 'Pause queue');
   await has('.queue-dialog', 'Resume queue');
+  await has('#queue-status', 'Later requests wait until you resume the queue.');
   await click('.queue-dialog button', 'Edit');
   await fill('.queue-dialog textarea', revisedRequest);
   // A separate writer adds a task while this editor holds the old queue.
@@ -398,10 +429,13 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   await capture('queue');
   await click('.queue-dialog button', 'Close');
   await fill('#input', totalsCorrection);
-  await click('.plan-pending button');
-  await has('.plan-step-dialog', 'Compare regional totals');
+  await js('document.querySelectorAll(".plan-pending button")[1].click()');
+  await has('.plan-step-dialog', 'Prepare the summary');
+  const controls = await js('[...document.querySelectorAll(".plan-step-dialog button")].map(button => button.textContent.trim())');
+  assert.deepEqual(controls, ['Close', 'Send instructions', 'Move up', 'Move down', 'Request skip']);
+  assert.doesNotMatch(await js('document.querySelector(".plan-step-dialog").textContent'), /pause/i);
   await capture('plan-step');
-  await click('.plan-step-dialog button', 'Pause before step');
+  await click('.plan-step-dialog button', 'Close');
   await until('!document.querySelector(".plan-step-dialog")');
   const chatId = await selectedChat();
   const queue = async () => {
@@ -411,8 +445,17 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   };
   const beforeDrop = await queue();
   await dropCsv();
+  await js('document.querySelector(".turn-active .task-pause").focus()');
+  await until('document.activeElement.matches(".task-pause")');
+  await press('Enter', 13);
+  await until('document.querySelector(".task-pause")?.disabled && !document.querySelector(".queued-follow-up")');
+  await has('.task-pause', 'Pausing after current action');
+  await has('.plan-pending', 'Pending');
+  await capture('pausing-task');
   release();
   await has('.continuing-chip', 'Resume task');
+  assert.equal(await js('!!document.querySelector(".task-pause")'), false);
+  assert.doesNotMatch(await js('document.getElementById("messages").textContent'), /paus\w* before step/i);
   await has('.changed-task', 'Choose where to send');
   assert.ok(await js('document.getElementById("send").disabled'));
   releaseDrop();
@@ -442,9 +485,10 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   await has('.composer-destinations [aria-pressed=true]', 'Send now');
   await click('.attachment-chip button');
   await fill('#input', '');
-  assert.equal(attempts, 0, 'a paused plan never starts a later task');
+  assert.equal(attempts, 0, 'later tasks are still queued');
   await click('.continuing-chip button', 'Resume task');
   await until(idle + ' && !document.querySelector(".continuing-chip")');
+  assert.equal(attempts, 0, 'resuming the current task leaves the queue paused');
   await click('.task-queue button');
   await click('.queue-dialog button', 'Resume queue');
   await until('!document.querySelector(".queue-dialog")');

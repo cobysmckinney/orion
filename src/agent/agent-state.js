@@ -102,6 +102,7 @@ function createSerialPrompts(ctx, ui) {
     const release = ctx.operation?.deadline?.hold() ?? (() => {});
     const answer = promptQueue.then(async () => {
       signal?.throwIfAborted();
+      if (ctx.operation?.pauseRequested) return null;
       return await show();
     });
     const settled = signal ? awaitWithSignal(answer, signal) : answer;
@@ -211,7 +212,8 @@ function installCoreHelpers(ctx) {
   // first. A UI with a followUp method shows it in place; others get one
   // short line when it is queued.
   function followUp(status, text, quote) {
-    if (typeof ui.followUp === "function") return ui.followUp({ status, text, ...(quote && { quote }) });
+    if (typeof ui.followUp === "function") return ui.followUp({ status, text, ...(quote && { quote }),
+      ...(status === "queued" && ctx.operation?.pauseRequested && { pausing: true }) });
     if (status === "queued") return display("Task", "Follow-up queued. Gizmo reads it before its next step.");
     return undefined;
   }

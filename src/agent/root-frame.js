@@ -24,7 +24,8 @@ import { applyFeatureMessage, featureRequiredGroups, restoreFeatureSessionFields
 import { isContinuation } from "../built-in-skills.js";
 import { forgetTaskPermissions } from "../approval-scopes.js";
 import { DELEGATE_TOOL_NAME } from "./tool-dispatch.js";
-import { publishPlan, PlanPaused } from "./plan-controls.js";
+import { publishPlan } from "./plan-controls.js";
+import { TaskPaused } from "./request.js";
 import { reconsideration } from "./refusal-review.js";
 import { dispatchReviewAction } from "./review-action.js";
 import { frameState, repetitionState } from "./turn-loop.js";
@@ -220,6 +221,7 @@ export function installRootFrame(ctx) {
       if (current.review) return await dispatchReviewAction(ctx, turn);
       await refreshTurnContext(turn);
       if (board) {
+        if (current.pauseRequested) applyPendingUpdate(current, turn);
         await startBotBoard(ctx, turn, board);
         // Apply corrections received while guests were working before
         // asking the lead for its first reply.
@@ -407,9 +409,7 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     ctx.followUp('applied', update.text);
     ui.message('YOU', update.text, { attachmentNames: [] });
     ui.activity(`Follow-up applied to task ${update.taskId}. Effects already dispatched are not undone; pending proposals need a fresh reply.`);
-    // Stop at the next safe boundary. A model checklist cannot prove
-    // which upcoming action starts the selected step.
-    if (current.planPause != null) throw new PlanPaused(current.planPause);
+    if (current.pauseRequested) throw new TaskPaused();
     return true;
   }
 
