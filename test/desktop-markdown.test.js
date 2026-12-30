@@ -277,7 +277,7 @@ test("a column of prices or percentages sorts by number, and unclear forms keep 
   assert.deepEqual(sortedColumn(["1,000,000.50 €", "€20", "-€3", "€-4"]), ["€-4", "-€3", "€20", "1,000,000.50 €"]);
   const text = values => [...values].sort(new Intl.Collator(undefined, { sensitivity: "base" }).compare);
   for (const unclear of [
-    ["$1,299", "€899", "$2,050", "$10"], ["€1.299", "€899", "€10"], ["$12,99", "$899", "$1000"], ["$1,2345", "$899", "$1000"],
+    ["$1,299", "€899", "$2,050", "$10"], ["€0,299", "€12", "€0,899"], ["$001,299", "$899", "$10"], ["€1.299", "€899", "€10"], ["$12,99", "$899", "$1000"], ["$1,2345", "$899", "$1000"],
     ["$10 to $20", "$9", "$100"], ["$10/mo", "$9", "$100"], ["$100%", "$9", "$10"], ["$9", "10%", "$100"], ["$", "$9", "$10"],
   ]) assert.deepEqual(sortedColumn(unclear), text(unclear), unclear.join(" "));
   assert.equal(spreadsheetRows([["$1,299", "-$5", "-4%"]]), "$1,299\t'-$5\t'-4%", "Copy rows is unchanged");

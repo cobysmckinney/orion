@@ -9,7 +9,7 @@ const alphabet = new Intl.Collator(undefined, { sensitivity: 'base' });
 
 // "$1,299.50", "12 €" or "-4%": the number and its one sign. Null for any
 // other form, and for "$1.299", which is 1299 to some readers.
-const priced = /^([+-]?)(\p{Sc}?)\s?([+-]?)(\d{1,3}(?:,\d{3})+|\d+)?(\.\d+)?\s?(\p{Sc}|%)?$/u;
+const priced = /^([+-]?)(\p{Sc}?)\s?([+-]?)([1-9]\d{0,2}(?:,\d{3})+|\d+)?(\.\d+)?\s?(\p{Sc}|%)?$/u;
 function amount(text) {
   const [, outer, before, inner, whole = '', decimals = '', after] = text.match(priced) ?? [];
   if (outer && inner || Boolean(before) === Boolean(after) || !(whole || decimals)) return null;
