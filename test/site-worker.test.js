@@ -26,6 +26,7 @@ test("one Worker serves two custom domains independently of the Pages origin", (
     { pattern: "letgizmo.work", custom_domain: true },
     { pattern: "agent.ascii.computer", custom_domain: true },
   ]);
+  assert.equal(config.dev.host, "localhost", "Wrangler must not use the first production host for HTTP previews");
   for (const route of ["/", "/media/*", "/releases/*", "/content/*", ...installers]) {
     assert.ok(config.assets.run_worker_first.includes(route));
   }

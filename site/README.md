@@ -30,9 +30,12 @@ to `/content/` while there is none (`src/update/release-envelope.js`;
 
 ## The page
 
-The site is static and makes no third-party requests. Serve `site/public/`
-as the web root when testing locally, so the page and demo share an origin.
-The demo loads lazily. Most of its download is Gizmo's own renderer.
+The page makes no third-party requests. To preview the site from the
+repository root, run `npx wrangler@4 dev --local --config site/worker/wrangler.jsonc`.
+Keep `dev.host` set to `localhost` so the production HTTPS redirect leaves the
+local preview alone. The installer and update paths need the Pages origin
+described below. For just the static page and demo, serve `site/public/` as
+the web root. The demo loads lazily. Most of its download is Gizmo's own renderer.
 
 **Watch the film** opens the local MP4 with native video controls. The film
 uses the two-eyed mark, the invoice replay with sample data and an original
@@ -103,9 +106,10 @@ briefly lose access to installs and updates.
 2. Remove the old Pages CNAME for `agent.ascii.computer` and
    [remove that custom domain from GitHub Pages](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site#removing-a-custom-domain).
    Leave Pages and its Actions workflow enabled. Clear conflicting records
-   before attaching the Worker. Set up an [HTTP to HTTPS redirect](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/always-use-https/)
-   for each hostname, preserving the host, path and query. Scope the rule to
-   `agent.ascii.computer` in its zone so other subdomains are unaffected.
+   before attaching the Worker. Set up a [Single Redirect](https://developers.cloudflare.com/rules/url-forwarding/single-redirects/create-dashboard/)
+   for HTTP on each hostname. Use 301 to HTTPS and preserve the host, path
+   and query. Scope the rule to `agent.ascii.computer` in its zone so other
+   subdomains are unaffected.
    The Worker also upgrades HTTP requests that reach its script. Static
    assets can be served before the script runs.
 3. Check that the Pages files below return 200 directly. A 301 back to
