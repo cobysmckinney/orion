@@ -1002,6 +1002,36 @@ test('two file writes with only one read-back remain partial', async () => {
   assert.deepEqual(ui.events.filter(e => e[0] === 'endRun'), [['endRun', 'Partial']]);
 });
 
+for (const [scenario, writes, reads, outstanding] of [
+  ["failed read", ["A"], [["A", 2]], "A"],
+  ["unrelated read", ["A"], [["B"]], "A"],
+  ["one file checked", ["A", "B"], [["A"]], "B"],
+  ["both files checked", ["A", "B"], [["A"], ["B"]], null],
+]) test(`verification follows the outstanding file after a read: ${scenario}`, async () => {
+  const path = name => join(workspace, `verify-${scenario}-${name}.txt`);
+  if (!writes.includes("B")) writeFileSync(path("B"), "unrelated");
+  const read = (name, start_line = 1) => callWith("read_file", { path: path(name), start_line }, `read-${name}-${start_line}`);
+  const steps = [
+    ...writes.map(name => callWith("edit_file", { path: path(name), old_str: "", new_str: name }, `edit-${name}`)),
+    ...reads.map(args => read(...args)),
+  ];
+  const ui = mockUi();
+  ui.endRun = outcome => ui.events.push(["endRun", outcome]);
+  let offers = 0;
+  const { agent } = await agentWith(async messages => {
+    if (steps.length) return steps.shift();
+    if (String(messages.at(-1).content).includes("one bounded follow-up")) {
+      offers++;
+      if (outstanding) return read(outstanding);
+    }
+    return final();
+  }, [], ui);
+  await agent.submit("Edit and check the files");
+  assert.equal(offers, outstanding ? 1 : 0);
+  assert.deepEqual(agent.sessionSnapshot().taskEvidence.actions.map(action => action.state), writes.map(() => "verified"));
+  assert.deepEqual(ui.events.filter(e => e[0] === "endRun"), [["endRun", "Verified"]]);
+});
+
 test('failed custom mutation followed by successful read remains blocked', async () => {
   const ui = mockUi(); ui.endRun = outcome => ui.events.push(['endRun', outcome]);
   let round = 0;

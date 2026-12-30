@@ -344,10 +344,10 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
 
   // One read-only follow-up round when every unresolved action was submitted
   // and at least one of them can actually be verified by a host check (a file
-  // write with a revision). Shell commands,
-  // memory_save, notify and custom tools have no verification path.
+  // write with a revision). The ledger leaves a write open until a read
+  // confirms that file at the expected revision.
   function needsVerificationFollowUp(turn, round) {
-    if (turn.verificationFollowUp || turn.observedSinceMutation || turn.finalRound || round >= ctx.maxToolRounds - 1) return false;
+    if (turn.verificationFollowUp || turn.finalRound || round >= ctx.maxToolRounds - 1) return false;
     const open = openActions(turn.taskEvidence);
     return open.length > 0 && open.every((action) => action.state === 'submitted') && open.some(isVerifiable);
   }
