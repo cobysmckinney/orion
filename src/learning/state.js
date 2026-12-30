@@ -64,6 +64,12 @@ function countReflections(state, limit, slots) {
   return { ...state, day, reflections: count + slots };
 }
 
+// Avoid preparing or queuing a review when the allowance is already spent.
+// Another chat can take the last slot, so dispatch still checks under lock.
+export function reflectionSlotAvailable(limit) {
+  return limit > 0 && withBotKnowledge(null, () => !!countReflections(readState(), limit, 1));
+}
+
 export function takeReflectionSlot(limit) {
   return withBotKnowledge(null, () => !!stateStore().update(state => countReflections(state, limit, 1)));
 }
@@ -135,6 +141,12 @@ export function sameMemoryFact(a, b) {
 
 const rewritesInPlace = memory => memory.name === memory.replaces;
 
+// Only the source membership matters. Keep the proposed order for display
+// and approval, and compare the snapshots separately, keyed by skill name.
+function orderedSources(from) {
+  return Array.isArray(from) && from.every(name => typeof name === "string") ? from.toSorted() : from;
+}
+
 function sameReview(item, entry) {
   if (item.kind !== entry.kind) return false;
   if (entry.kind === "skill") return item.mode === entry.mode && item.expected?.revision === entry.expected?.revision &&
@@ -149,7 +161,8 @@ function sameReview(item, entry) {
   }
   if (entry.kind === "archive") return item.name === entry.name && item.expected?.revision === entry.expected?.revision &&
     item.lastUsed === entry.lastUsed && item.lastActivity === entry.lastActivity;
-  return entry.kind === "merge" && item.into === entry.into && isDeepStrictEqual(item.from, entry.from) &&
+  return entry.kind === "merge" && item.into === entry.into &&
+    isDeepStrictEqual(orderedSources(item.from), orderedSources(entry.from)) &&
     isDeepStrictEqual(item.expected, entry.expected) && isDeepStrictEqual(item.skill, entry.skill);
 }
 
