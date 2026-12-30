@@ -1028,10 +1028,10 @@ test("the Updates controller checks, downloads in the background, switches chann
   const releases = { stable: { commit: "aaaaaaaaaaaa", channel: "stable", version: "5.2.0", releasedAt: "2026-11-25T00:00:00Z", notes: "n", files: [] },
     beta: { commit: "bbbbbbbbbbbb", channel: "beta", version: "5.3.0-beta.1", releasedAt: "2026-11-26T00:00:00Z", notes: "b", files: [] } };
   const staged = [], phases = [];
-  let restarts = 0;
+  let restarts = 0, canSave = false;
   const controller = createUpdateController({
     packageRoot: root, root, env: { EDITH_NODE: process.execPath },
-    restart: () => { restarts++; },
+    restart: () => { if (!canSave) throw new Error("save failed"); restarts++; },
     onChange: (view) => phases.push(view.phase),
     check: async (_root, channel) => ({ latest: releases[channel], installed: currentRelease(root), available: true }),
     stage: async (manifest, { onProgress }) => {
@@ -1074,6 +1074,9 @@ test("the Updates controller checks, downloads in the background, switches chann
   assert.equal(controller.view().ready.commit, "aaaaaaaaaaaa");
   assert.deepEqual(staged, ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "aaaaaaaaaaaa"]);
   assert.ok(existsSync(versionPath(root, "bbbbbbbbbbbb")), "beta stays on disk after switching back");
+  assert.throws(() => controller.restart(), /save failed/);
+  assert.equal(controller.view().ready.commit, "aaaaaaaaaaaa", "a refused restart leaves the staged update available");
+  canSave = true;
   controller.restart();
   assert.equal(restarts, 1);
   await assert.rejects(controller.setChannel("nightly"), /stable or beta/);

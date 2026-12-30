@@ -11,6 +11,12 @@ import { agentFixture, removeTree } from "./helpers/fixture-home.js";
 
 const { workspace } = agentFixture("scheduled-desktop");
 const { CONFIG_DIR } = await import("../src/constants.js");
+const { createAgent } = await import("../src/agent.js");
+const { final } = await import("./helpers/model-replies.js");
+const { loadSession } = await import("../src/sessions.js");
+const { createChatManager } = await import("../src/desktop/chats.js");
+const { createDesktopTransfers } = await import("../src/desktop/data-move.js");
+const { restartWaitsMessage } = await import("../src/desktop/restart-restore-store.js");
 const { saveConfig } = await import("../src/config.js");
 const { startScheduler, schedulerStatus } = await import("../src/scheduler.js");
 const { LOCK_PATH } = await import("../src/scheduler-lock.js");
@@ -18,7 +24,7 @@ const { addJob, findJob, readJobs, setJobEnabled, queueJobRun, SCHEDULING_PAUSED
 const { createBot } = await import("../src/bots.js");
 const { jobActionFromDesktop, scheduleView } = await import("../src/desktop/data.js");
 const { botActionFromDesktop, botsView } = await import("../src/desktop/bots-data.js");
-const { closeOutcome, hasScheduledWork, quitPromptOptions, trayPlace } = await import("../src/desktop/tray-host.js");
+const { closeOutcome, createHostCheck, hasScheduledWork, quitPromptOptions, trayPlace } = await import("../src/desktop/tray-host.js");
 const { closePromptOptions, closePromptAnswer, onCloseSetting } = await import("../src/desktop/close-prompt.js");
 const { trackQuitRequests } = await import("../src/desktop/quit-teardown.js");
 beforeEach(() => removeTree(CONFIG_DIR));
@@ -35,6 +41,7 @@ function desktop(scheduler, tray) {
   const app = new EventEmitter(), window = new EventEmitter(), calls = [], prompts = [];
   app.releaseSingleInstanceLock = () => calls.push("released");
   app.quit = () => calls.push("quit");
+  app.getAppMetrics = () => [{ pid: 42 }];
   window.close = () => window.emit("close", { preventDefault() {} });
   window.destroy = () => { calls.push("destroy"); app.emit("window-all-closed"); };
   window.isDestroyed = () => calls.includes("destroy");
@@ -42,27 +49,258 @@ function desktop(scheduler, tray) {
   const host = {
     app, window, scheduler, calls, prompts, response: 1, TRAY: tray,
     inTray: false, closing: false, stopEverything: false, inBackground: false, relaunchRequested: false,
+    restoreForNextWindow: null, savingRestartDraft: false, relaunchHidden: false, restartWaitsMessage,
+    createHostCheck: options => createHostCheck({ ...options, settleMs: 0 }), STARTED_HIDDEN: false,
+    saveRestartRestore: async restore => { host.draft = restore; },
     quitRequests: trackQuitRequests(app), closeOutcome, quitPromptOptions, closePromptOptions, closePromptAnswer, onCloseSetting, trayPlace,
     chats: { anyTaskRunning: () => false, runningTasks: () => [], windowLeft() {},
-      drain({ onDone }) { onDone(); return 0; }, quitAll: async () => true },
-    dialog: { showMessageBox: async (...args) => { prompts.push(args.at(-1)); return { response: host.response }; } },
+      prepareQuit: () => true, drain({ onDone }) { onDone(); return 0; }, quitAll: async () => true },
+    dialog: { showMessageBox: async (...args) => { prompts.push(args.at(-1)); return { response: host.response }; },
+      showErrorBox: (_title, message) => prompts.push({ message }) },
     enterTray: () => { host.inTray = true; calls.push("tray"); }, closeTray: async () => {},
-    scheduledWorkExists: () => hasScheduledWork(readJobs()), relaunchPending: () => false, startNewWindow() {},
+    scheduledWorkExists: () => hasScheduledWork(readJobs()), relaunchPending: () => host.relaunchRequested && !host.stopEverything,
+    startNewWindow() { if (host.relaunchPending()) calls.push("launch"); },
     resident: { release: async () => calls.push("released tray") },
     browser: { continueWithoutWindow: () => calls.push("windowless"), dispose() {} },
     artifacts: { dispose() {} }, dictation: { dispose() {} }, updates: { dispose() {} },
-    transfers: { whenIdle: async () => {} }, autoDoneTimer: null, clearInterval, recordDiagnostic() {},
+    transfers: { whenIdle: async () => {} }, flushLedger() {}, autoDoneTimer: null, clearInterval, recordDiagnostic() {},
     handOverScheduler: () => calls.push("handover"), readSavedConfig: () => ({ ON_CLOSE: "stop" }),
     globalActivity: text => assert.fail(text), exitApp: () => calls.push("exit"),
     handle: (_name, handler) => { host.forceQuit = handler; },
   };
   runInNewContext([
+    between("function restartIntoUpdate(scheduler) {", "// Whether closing this window starts"),
     between("let confirmingQuit = false;", "// The page that placed"),
-    between("async function quitFromTray(", "// Hidden with nothing working"),
+    between("async function quitFromTray(", "const checking = setInterval("),
     between("handle('force-quit'", "window.once('ready-to-show'"),
   ].join("\n"), host);
   return host;
 }
+
+// The real manager and agent own the chat throughout a refused shutdown.
+// Only storage fails, after the first turn. The scheduler and launcher
+// record every irreversible step.
+async function desktopWithChat(t, failure, { tray = false, reply = async () => final("Saved.") } = {}) {
+  saveConfig({ RECOVERY_ENABLED: "0" });
+  const scheduler = { runInFlight: false, stop: t.mock.fn(), idle: async () => true };
+  const host = desktop(scheduler, tray);
+  const store = { load: () => null, save: data => { host.saved = data; } };
+  const manager = createChatManager({
+    createAgent, send() {}, store, agentDependencies: { executeLlmCall: reply, loadCustomTools: async () => [] },
+  });
+  host.chats = manager;
+  t.after(() => manager.quitAll({ timeoutMs: 2_000 }));
+  const id = manager.start();
+  await manager.get(id).startPromise;
+  await manager.submit(id, "Keep this request").done;
+  const chat = manager.get(id);
+  const broken = failure === "conversation" ? t.mock.method(chat.agent, "persistConversation", () => null)
+    : t.mock.method(store, "save", () => { throw new Error("cannot save the list"); });
+  const restore = () => broken.mock.restore();
+  const restart = draft => host.restartFromWindow(scheduler, draft, () => host.restartIntoUpdate(scheduler));
+  return { host, manager, id, chat, restore, restart, store };
+}
+
+for (const failure of ["conversation", "list"]) {
+  for (const action of ["quit", "restart"]) {
+    test(`a failed ${failure} save keeps the window and chat usable until a successful ${action} retry`, async t => {
+      const { host, manager, id, chat, restore, restart, store } = await desktopWithChat(t, failure);
+      const draft = { chatId: id, text: "Still typing" };
+      const previousList = host.saved;
+      if (action === "restart") assert.throws(() => restart(draft), /save/i);
+      else host.window.close();
+      await turn();
+      assert.deepEqual(host.calls, []);
+      assert.equal(host.scheduler.stop.mock.callCount(), 0);
+      assert.equal(host.relaunchRequested, false);
+      assert.equal(host.closing, false);
+      assert.equal(host.draft, undefined);
+      assert.equal(host.saved, previousList, "a failed save must not replace the last usable list");
+      assert.equal(chat.ui.closed, false);
+      assert.equal(manager.activeChatId, id);
+      if (action === "quit") {
+        assert.equal(host.prompts.length, 1);
+        const prompt = host.prompts[0];
+        assert.match(prompt.message, /save/i);
+        assert.equal(prompt.buttons[prompt.cancelId], "Cancel");
+        assert.notEqual(prompt.defaultId, prompt.buttons.indexOf("Quit without saving"));
+      }
+      await manager.submit(id, "Added after the failure").done;
+      restore();
+      const saved = t.mock.method(chat.agent, "persistConversation");
+      const listed = t.mock.method(store, "save");
+      if (action === "restart") restart(draft);
+      else host.window.close();
+      await turn();
+      assert.equal(saved.mock.callCount(), 1, "cleanup must use the checked save");
+      assert.equal(listed.mock.callCount(), 1);
+      assert.equal(chat.ui.closed, true);
+      const latest = loadSession(host.saved.chats.find(item => item.id === id).sessionId);
+      assert.ok(latest.messages.some(message => message.content === "Added after the failure"));
+      assert.equal(host.calls.filter(call => call === "destroy").length, 1);
+      assert.equal(host.calls.filter(call => call === "launch").length, Number(action === "restart"));
+      assert.deepEqual(host.draft, action === "restart" ? draft : undefined);
+    });
+  }
+}
+
+test("Retry repeats a failed save in place and a second close cannot race the warning", async t => {
+  const { host, chat, restore } = await desktopWithChat(t, "list");
+  const answer = Promise.withResolvers();
+  const ask = t.mock.method(host.dialog, "showMessageBox", () => answer.promise);
+  ask.mock.mockImplementationOnce(async () => ({ response: 0 }));
+  host.window.close();
+  await turn();
+  host.window.close();
+  assert.equal(await host.forceQuit(), false);
+  await turn();
+  assert.equal(ask.mock.callCount(), 2);
+  assert.equal(chat.ui.closed, false);
+  assert.deepEqual(host.calls, []);
+  restore();
+  answer.resolve({ response: 0 });
+  await turn();
+  assert.equal(chat.ui.closed, true);
+  assert.deepEqual(host.calls, ["handover", "destroy", "quit"]);
+});
+
+test("only an explicit Quit without saving can discard a failed save", async t => {
+  const { host, chat } = await desktopWithChat(t, "conversation");
+  host.app.emit("before-quit");
+  host.response = 2;
+  host.window.close();
+  await turn();
+  assert.equal(host.prompts[0].buttons[host.response], "Quit without saving");
+  assert.equal(chat.ui.closed, true);
+  assert.deepEqual(host.calls, ["handover", "destroy", "quit"]);
+});
+
+test("a task started during the save warning cannot be discarded by an earlier quit", async t => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  let first = true;
+  const { host, manager, chat, restore, restart } = await desktopWithChat(t, "list", { reply: async () => {
+    if (first) first = false;
+    else { started.resolve(); await release.promise; }
+    return final("Saved.");
+  } });
+  const answer = Promise.withResolvers();
+  host.dialog.showMessageBox = () => answer.promise;
+  host.window.close();
+  await turn();
+  const live = manager.create();
+  await manager.get(live.id).startPromise;
+  const task = manager.submit(live.id, "Started during the warning");
+  try {
+    await started.promise;
+    assert.throws(() => restart(null), /Finish or stop/);
+    answer.resolve({ response: 2 });
+    await turn();
+    assert.equal(manager.anyTaskRunning(), true);
+    assert.equal(chat.ui.closed, false);
+    assert.deepEqual(host.calls, []);
+    assert.equal(host.scheduler.stop.mock.callCount(), 0);
+    assert.match(host.prompts[0].message, /new task/);
+  } finally {
+    restore();
+    release.resolve();
+    await task.done;
+  }
+});
+
+test("a hidden host retries a failed save without asking or abandoning a staged update", async t => {
+  const { host, chat, restore } = await desktopWithChat(t, "conversation", { tray: true });
+  let ready = false;
+  host.updates.view = () => ({ ready });
+  host.updates.restart = () => host.restartIntoUpdate(host.scheduler);
+  host.scheduler.runInFlight = true;
+  host.window.close();
+  await turn();
+  assert.deepEqual(host.calls, ["tray"]);
+  assert.equal(chat.agent.persistConversation.mock.callCount(), 0);
+  host.scheduler.runInFlight = false;
+  assert.equal(host.hostCheck.check(), "quit");
+  ready = true;
+  assert.equal(host.hostCheck.check(), "restart");
+  await turn();
+  assert.equal(host.relaunchHidden, false);
+  assert.equal(chat.ui.closed, false);
+  assert.deepEqual(host.calls, ["tray"]);
+  assert.equal(host.scheduler.stop.mock.callCount(), 0);
+  assert.deepEqual(host.prompts, []);
+  restore();
+  assert.equal(host.hostCheck.check(), "restart");
+  await turn();
+  assert.equal(host.relaunchHidden, true);
+  assert.deepEqual(host.calls, ["tray", "launch", "destroy", "quit"]);
+});
+
+test("a pending restart at the close callback cannot fall through to interactive discard", async t => {
+  const { host, chat, restore, restart } = await desktopWithChat(t, "conversation");
+  host.relaunchRequested = host.relaunchHidden = host.inTray = true;
+  host.response = 2;
+  host.window.close();
+  await turn();
+  assert.equal(host.relaunchRequested, false);
+  assert.equal(host.relaunchHidden, false);
+  assert.deepEqual(host.prompts, []);
+  assert.deepEqual(host.calls, []);
+  assert.equal(chat.ui.closed, false);
+  restore();
+  restart(null);
+  await turn();
+  assert.deepEqual(host.calls, ["launch", "destroy", "quit"]);
+});
+
+test("a failed import restart clears the pending review and imports only after a fresh review and clean save", async t => {
+  const { host, restore, restart } = await desktopWithChat(t, "list");
+  const actions = [];
+  const transfers = host.transfers = createDesktopTransfers({
+    choose: async () => "chosen", confirm: async () => true, checkReady() {}, restart: () => restart(null),
+    run: async ({ kind }) => {
+      actions.push(kind);
+      if (kind === "preview") return { view: { folder: "chosen", categories: [] }, review: {} };
+      if (kind === "import") return { redo: [] };
+    },
+  });
+  const review = await transfers.preview();
+  await assert.rejects(transfers.apply(review.id), /save/);
+  assert.equal(transfers.pending, false);
+  assert.deepEqual(actions, ["preview", "check"]);
+  assert.deepEqual(host.calls, []);
+  assert.deepEqual(host.prompts, []);
+  restore();
+  await assert.rejects(transfers.apply(review.id), /Review/);
+  assert.equal(await transfers.apply((await transfers.preview()).id), true);
+  await turn();
+  assert.deepEqual(actions, ["preview", "check", "preview", "check", "import"]);
+  assert.deepEqual(host.calls, ["launch", "destroy", "quit"]);
+});
+
+test("a repeated native close waits for the accepted restart's draft", async t => {
+  const { host, restore, restart, id } = await desktopWithChat(t, "conversation");
+  const draft = Promise.withResolvers();
+  host.saveRestartRestore = () => draft.promise;
+  restore();
+  restart({ chatId: id, text: "Still typing" });
+  host.window.close();
+  await turn();
+  assert.deepEqual(host.calls, []);
+  draft.resolve(true);
+  await turn();
+  assert.deepEqual(host.calls, ["launch", "destroy", "quit"]);
+});
+
+test("a failure releasing chats after a successful save still blocks the new process", async t => {
+  const { host, chat, restore, restart } = await desktopWithChat(t, "list");
+  restore();
+  const quit = t.mock.method(chat.agent, "quit", async () => { throw new Error("release failed"); });
+  try {
+    restart(null);
+    await turn();
+    assert.deepEqual(host.calls, ["destroy", "quit"]);
+    assert.match(host.prompts[0].message, /could not finish closing/);
+  } finally { quit.mock.restore(); }
+});
 
 async function activeRun(t, once = false) {
   const started = Promise.withResolvers(), finish = Promise.withResolvers(), killed = [];
@@ -84,6 +322,27 @@ async function activeRun(t, once = false) {
   assert.equal(findJob(job.id).next_run_at, null);
   return { scheduler, job, killed, async end() { finish.resolve(); await ticking; await turn(); } };
 }
+
+test("cancelling a failed save leaves a scheduled run intact even after agreeing to stop it", async t => {
+  const { host, chat, restore } = await desktopWithChat(t, "list");
+  const run = await activeRun(t);
+  host.scheduler = run.scheduler;
+  const ask = t.mock.method(host.dialog, "showMessageBox");
+  ask.mock.mockImplementationOnce(async () => ({ response: 0 }));
+  assert.equal(await host.forceQuit(), false);
+  assert.equal(ask.mock.callCount(), 2);
+  assert.equal(chat.ui.closed, false);
+  assert.equal(run.scheduler.runInFlight, true);
+  assert.deepEqual(run.killed, []);
+  assert.deepEqual(host.calls, []);
+  restore();
+  host.response = 0;
+  assert.equal(await host.forceQuit(), true);
+  await run.end();
+  assert.deepEqual(run.killed, [4242]);
+  assert.equal(chat.ui.closed, true);
+  assert.deepEqual(host.calls, ["exit"]);
+});
 
 test("a windowless desktop stays alive for its last one-off even when chat drain finishes at once", async t => {
   const run = await activeRun(t, true);
