@@ -43,6 +43,7 @@ function mailbox() {
     },
   } };
   const fetch = async (url, options) => {
+    if (box.fail === 'offline') throw new TypeError('offline', { cause: { code: 'ENETUNREACH' } });
     const { pathname, searchParams } = new URL(url);
     box.reads.push({ pathname, searchParams, options });
     if (pathname.endsWith('/me')) return Response.json(box.profile);
@@ -51,7 +52,7 @@ function mailbox() {
     if (box.page) return Response.json(box.page(searchParams));
     const page = searchParams.get('$skiptoken');
     const filtering = searchParams.get('$filter')?.startsWith('conversationId');
-    if (page && box.failPage) return Response.json({}, { status: 500 });
+    if (page && box.failPage) return Response.json({}, { status: box.failPage });
     if (filtering && box.paged) return Response.json({ value: box.messages.slice(0, 1),
       '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=next' });
     return Response.json({ value: page ? box.messages.slice(1) : box.messages });
@@ -344,13 +345,85 @@ test('a reply watch never follows download redirects or treats them as complete 
   assert.doesNotMatch(JSON.stringify(result), /synthetic\.invalid|test-token/);
 });
 
-test('a pause wins over a check in progress, keeps history and resumes at the deadline', async () => {
+test('an Outlook page-two outage retries the whole thread and announces a reply only after both pages', async () => {
+  const box = mailbox();
+  const job = await box.create({ until: 9 });
+  const before = box.reads.length;
+  box.paged = true;
+  box.failPage = 500;
+  box.messages.unshift(mail('reply', box.start + minute));
+  assert.deepEqual(await box.check(job.id, 5), { outcome: 'Finished', quiet: true });
+  const waiting = findJob(job.id);
+  assert.equal(waiting.enabled, true);
+  assert.equal(waiting.next_run_at, job.next_run_at);
+  assert.equal(waiting.outlook.checked, job.outlook.checked);
+  assert.deepEqual(waiting.outlook.baseline, job.outlook.baseline);
+  assert.equal(waiting.outlook.link, job.outlook.link);
+  assert.equal(waiting.outlook.failures, 1);
+  assert.deepEqual(box.alerts, []);
+  assert.deepEqual(listRunStems(job.id), []);
+  box.failPage = null;
+  assert.match((await box.check(job.id, 9)).reply, /reply arrived/);
+  assert.equal(findJob(job.id).outlook.closed, 'Reply received');
+  assert.equal(findJob(job.id).outlook.failures, undefined);
+  assert.equal((await box.check(job.id, 10, waiting)).quiet, true);
+  assert.equal((await box.check(job.id, 11)).quiet, true);
+  assert.deepEqual(box.reads.slice(before).map(read => read.searchParams.get('$skiptoken')), [null, 'next', null, 'next']);
+  assert.equal(box.alerts.length, 1);
+  assert.equal(listRunStems(job.id).length, 1);
+});
+
+test('offline and throttled Outlook polls preserve the last check until recovery or a third failure', async () => {
+  const box = mailbox();
+  const job = await box.create();
+  for (const [elapsed, fault] of [[5, 'offline'], [10, 429], [15, null], [20, 408], [25, 503]]) {
+    box.fail = fault;
+    assert.equal((await box.check(job.id, elapsed)).quiet, true);
+    const saved = findJob(job.id);
+    assert.equal(saved.enabled, true);
+    assert.equal(saved.outlook.checked, box.start + (elapsed >= 15 ? 15 : 0) * minute);
+    assert.deepEqual(saved.outlook.baseline, job.outlook.baseline);
+    assert.deepEqual(box.alerts, []);
+  }
+  const pending = findJob(job.id);
+  const review = await box.check(job.id, 30);
+  assert.equal(review.outcome, 'Partial');
+  assert.match(review.reply, /three checks/);
+  assert.doesNotMatch(review.reply, /reply arrived|No incoming|https:/);
+  assert.equal(findJob(job.id).enabled, false);
+  assert.equal(findJob(job.id).outlook.closed, null);
+  assert.equal(findJob(job.id).next_run_at, null);
+  assert.equal((await box.check(job.id, 31, pending)).quiet, true);
+  assert.equal(box.alerts.length, 1);
+});
+
+test('losing the Outlook account before saving a timed-out check takes precedence over retrying', async () => {
+  const box = mailbox();
+  const job = await box.create();
+  const send = async () => { throw new DOMException('untrusted detail', 'TimeoutError'); };
+  box.now += 5 * minute;
+  assert.equal((await checkOutlook(job, { ...box.deps, send })).quiet, true);
+  assert.equal(findJob(job.id).outlook.failures, 1);
+  box.now += 5 * minute;
+  const update = edit => {
+    box.account = null;
+    return updateJobs(edit);
+  };
+  const result = await checkOutlook(findJob(job.id), { ...box.deps, send, update });
+  assert.equal(result.outcome, 'Partial');
+  assert.match(result.reply, /sign-in changed or expired/);
+  assert.doesNotMatch(result.reply, /untrusted detail/);
+  assert.equal(findJob(job.id).enabled, false);
+  assert.equal(findJob(job.id).outlook.checked, job.outlook.checked);
+});
+
+test('an Outlook 401 pauses immediately, keeps history and resumes at the deadline', async () => {
   const box = mailbox();
   const job = await box.create({ until: 9 });
   assert.throws(() => queueJobRun(job.id), /automatically/);
   assert.throws(() => updateJob(job.id, { schedule: 'every 30m' }), /new watch/);
   box.paged = true;
-  box.failPage = true;
+  box.failPage = 401;
   box.messages.push(mail('reply', box.start + minute));
   const result = await box.check(job.id, 5);
   assert.equal(result.outcome, 'Partial');
@@ -364,7 +437,7 @@ test('a pause wins over a check in progress, keeps history and resumes at the de
   const paused = findJob(job.id);
   assert.equal(paused.enabled, false);
   assert.equal(paused.outlook.checked, box.start);
-  assert.match(paused.outlook.gap, /whole Outlook thread/);
+  assert.match(paused.outlook.gap, /sign-in changed or expired/);
   box.failPage = false;
   assert.equal((await box.check(job.id, 6, job)).quiet, true);
   assert.equal(listRunStems(job.id).length, 1);

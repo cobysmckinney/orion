@@ -323,19 +323,21 @@ test('a Gmail reply watch keeps its account and original messages through a temp
   const before = box.calls.length;
   box.tokenResponse = () => new Response('private failure details', { status: 503 });
   const failed = await box.run(job.id, 5);
-  assert.match(failed.reply, /temporarily unavailable.*try again/i);
-  assert.doesNotMatch(failed.reply, /expired|reconnect|new watch|private|test-offline/i);
+  assert.deepEqual(failed, { outcome: 'Finished', quiet: true });
+  assert.equal(box.notices.length, 0);
   assert.deepEqual(box.calls.slice(before).map(call => call.options.method), ['POST']);
   assert.deepEqual(box.accounts.current('google'), account);
   const saved = findJob(job.id);
+  assert.equal(saved.enabled, true);
+  assert.equal(saved.gmail.failures, 1);
   assert.equal(saved.gmail.closed, null);
   assert.equal(saved.gmail.checked, job.gmail.checked);
   assert.deepEqual(saved.gmail.baseline, job.gmail.baseline);
   assert.deepEqual(saved.gmail.account, job.gmail.account);
   box.tokenResponse = () => Response.json({ access_token: 'renewed-access', expires_in: 3600 });
   box.messages.push(message('missed-reply', box.start + minute));
-  setJobEnabled(job.id, true, undefined, box.now);
   assert.match((await box.run(job.id, 10)).reply, /reply arrived/);
+  assert.equal(findJob(job.id).gmail.failures, undefined);
   assert.equal(findJob(job.id).gmail.closed, 'Reply received');
   assert.equal(box.accounts.current('google').ref, account.ref);
   assert.equal((await box.run(job.id, 15)).quiet, true);
@@ -426,6 +428,114 @@ for (const issue of ['wrong thread', 'missing message', 'continued', 'duplicated
   });
 }
 
+test('a Gmail watch keeps the same thread through rate limits and outages, then alerts once on reconnect', async () => {
+  const box = await mailbox();
+  const job = await box.create({ until: 7 * 24 * 60 });
+  box.messages.push(message('missed', box.start + minute));
+  for (const [elapsed, status] of [[5, 429], [10, 503]]) {
+    box.failure = status;
+    assert.deepEqual(await box.run(job.id, elapsed), { outcome: 'Finished', quiet: true });
+    const saved = findJob(job.id);
+    assert.equal(saved.enabled, true);
+    assert.equal(saved.next_run_at, job.next_run_at);
+    assert.equal(saved.watch_revision, job.watch_revision);
+    assert.equal(saved.gmail.checked, job.gmail.checked);
+    assert.deepEqual(saved.gmail.baseline, job.gmail.baseline);
+    assert.deepEqual(saved.gmail.account, job.gmail.account);
+    assert.equal(saved.gmail.failures, elapsed / 5);
+  }
+  assert.equal(box.notices.length, 0);
+  assert.deepEqual(listRunStems(job.id), []);
+  box.failure = null;
+  const pending = findJob(job.id);
+  assert.match((await box.run(job.id, 15)).reply, /reply arrived/);
+  assert.equal(findJob(job.id).gmail.closed, 'Reply received');
+  assert.equal(findJob(job.id).gmail.failures, undefined);
+  assert.equal((await box.run(job.id, 16, pending)).quiet, true);
+  assert.equal((await box.run(job.id, 20)).quiet, true);
+  assert.equal(box.notices.length, 1);
+  assert.equal(listRunStems(job.id).length, 1);
+});
+
+test('a timeout leaves a Gmail watch armed until the final check, which must succeed', async () => {
+  const box = await mailbox();
+  const job = await box.create({ until: 8 });
+  const service = { ...box.service, gmailHeaders: async () => { throw new DOMException('untrusted detail', 'TimeoutError'); } };
+  assert.equal((await box.run(job.id, 5, job, { service })).quiet, true);
+  assert.equal(findJob(job.id).gmail.failures, 1);
+  box.failure = 503;
+  const final = await box.run(job.id, 8);
+  assert.equal(final.outcome, 'Partial');
+  assert.match(final.reply, /unavailable at the deadline/);
+  assert.doesNotMatch(final.reply, /untrusted|private|No incoming|reply arrived/);
+  assert.equal(findJob(job.id).gmail.closed, 'Check failed');
+  assert.equal(findJob(job.id).next_run_at, null);
+  assert.equal(findJob(job.id).gmail.checked, job.gmail.checked);
+  assert.equal((await box.run(job.id, 9)).quiet, true);
+  assert.equal(box.notices.length, 1);
+});
+
+test('a complete Gmail check resets the outage count and three consecutive failures need one review', async () => {
+  const box = await mailbox();
+  const job = await box.create();
+  box.failure = 408;
+  assert.equal((await box.run(job.id, 5)).quiet, true);
+  box.failure = null;
+  assert.equal((await box.run(job.id, 10)).quiet, true);
+  const checked = findJob(job.id).gmail.checked;
+  assert.equal(checked, box.start + 10 * minute);
+  assert.equal(findJob(job.id).gmail.failures, undefined);
+  box.failure = 503;
+  assert.equal((await box.run(job.id, 15)).quiet, true);
+  const first = findJob(job.id);
+  assert.equal((await box.run(job.id, 16, job)).quiet, true);
+  assert.deepEqual(findJob(job.id), first, 'a stale poll cannot spend another attempt');
+  assert.equal((await box.run(job.id, 20)).quiet, true);
+  assert.equal(box.notices.length, 0);
+  const failed = await box.run(job.id, 25);
+  assert.equal(failed.outcome, 'Partial');
+  assert.match(failed.reply, /three checks[\s\S]*Last successful check/);
+  const paused = findJob(job.id);
+  assert.equal(paused.enabled, false);
+  assert.equal(paused.next_run_at, null);
+  assert.equal(paused.gmail.closed, null);
+  assert.equal(paused.gmail.checked, checked);
+  assert.deepEqual(paused.gmail.baseline, job.gmail.baseline);
+  assert.equal((await box.run(job.id, 30)).quiet, true);
+  assert.equal(box.notices.length, 1);
+  assert.equal((await reviewList()).items.length, 1);
+  assert.doesNotMatch(JSON.stringify(box.notices), /private|gmail\.com/);
+  setJobEnabled(job.id, true, undefined, box.now);
+  assert.equal((await box.run(job.id, 35)).quiet, true);
+  assert.equal(findJob(job.id).gmail.failures, 1);
+});
+
+for (const issue of ['expired', 'permission', 'incomplete', 'revoked while offline']) {
+  test('a Gmail watch pauses immediately before the deadline for ' + issue, async () => {
+    const box = await mailbox();
+    const job = await box.create();
+    const extra = {};
+    if (issue === 'expired') box.failure = 401;
+    if (issue === 'permission') box.failure = 403;
+    if (issue === 'incomplete') box.extra = { nextPageToken: 'more' };
+    if (issue === 'revoked while offline') {
+      box.failure = 503;
+      extra.update = async edit => {
+        await box.service.allowScheduled('google', false);
+        return updateJobs(edit);
+      };
+    }
+    const failed = await box.run(job.id, 5, job, extra);
+    assert.equal(failed.outcome, 'Partial');
+    assert.equal(findJob(job.id).enabled, false);
+    assert.equal(findJob(job.id).gmail.closed, null);
+    assert.equal(findJob(job.id).gmail.checked, job.gmail.checked);
+    assert.equal(box.notices.length, 1);
+    if (issue === 'expired') assert.match(failed.reply, /sign-in changed or expired/);
+    if (issue === 'revoked while offline') assert.match(failed.reply, /scheduled reads/);
+  });
+}
+
 test('after a pause and resume a stale result is quiet and a later valid check can still find the reply', async () => {
   const box = await mailbox();
   const job = await box.create({ until: 7 });
@@ -510,7 +620,7 @@ test('deadline-only and reply-only watches record unchosen outcomes without aler
   assert.equal(box.notices.length, 1);
 });
 
-test('the scheduler uses the direct feature, keeps a quiet poll silent and announces the chosen event once', async () => {
+test('the scheduler keeps the last Gmail slot through an offline poll and announces a reply once', async () => {
   const box = await mailbox();
   const job = await box.create({ until: 2 });
   const events = [], notices = [];
@@ -522,9 +632,20 @@ test('the scheduler uses the direct feature, keeps a quiet poll silent and annou
     runJob: entry => runDirectJobHere(findJob(entry.id), { kind }),
   });
   try {
+    box.failure = () => { throw new TypeError('offline'); };
     due();
     await scheduler.tick();
     assert.equal(events.at(-1).result.quiet, true);
+    assert.equal(Date.parse(findJob(job.id).next_run_at), job.gmail.deadline);
+    assert.equal(findJob(job.id).gmail.checked, job.gmail.checked);
+    assert.equal(findJob(job.id).enabled, true);
+    assert.deepEqual(notices, []);
+    assert.equal(listRunStems(job.id).length, 0);
+    box.failure = null;
+    due();
+    await scheduler.tick();
+    assert.equal(events.at(-1).result.quiet, true);
+    assert.equal(findJob(job.id).gmail.failures, undefined);
     assert.equal(Date.parse(findJob(job.id).next_run_at), job.gmail.deadline);
     assert.equal(listRunStems(job.id).length, 0);
     box.messages.push(message('reply', Date.now()));
@@ -533,7 +654,7 @@ test('the scheduler uses the direct feature, keeps a quiet poll silent and annou
     await scheduler.tick();
     assert.equal(notices.length, 1);
     assert.equal(listRunStems(job.id).length, 1);
-    assert.equal(findJob(job.id).runs, 2);
+    assert.equal(findJob(job.id).runs, 3);
     assert.equal(findJob(job.id).enabled, false);
   } finally { scheduler.stop(); await scheduler.idle(); }
 });

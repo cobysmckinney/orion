@@ -1,0 +1,1 @@
+Gmail and Outlook reply watches now retry temporary outages at the next scheduled check. Gizmo alerts you after three consecutive failures, if it loses access, or if it can’t check the thread at the deadline.
