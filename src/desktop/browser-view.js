@@ -995,6 +995,15 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     for (let i = closedTabs.length - 1; i >= 0; i--) if (closedTabs[i].scope === scope) closedTabs.splice(i, 1);
   }
 
+  // The address can still be blank while a navigation waits for the page
+  // connection, a queued operation or the first response from the site.
+  function idleBlankTab(tab) {
+    if (tab?.owner !== "user" || !livePage(tab) || tab.crashed || tab.loadError) return false;
+    if (tab.opening || tab.pendingAddress || tab.reloading || tab.connecting || tab.pendingOperations) return false;
+    const contents = tab.view.webContents;
+    return !contents.isLoadingMainFrame() && [BLANK, ""].includes(contents.getURL());
+  }
+
   // A tab of the chat in view, the only ones the panel shows: the renderer
   // cannot act on another chat's tab by its id. wake: an unloaded tab loads.
   function userTab(id, { wake: load = true } = {}) {
@@ -1208,15 +1217,14 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     },
     // False when that bookmark is no longer saved.
     removeBookmark: async (id) => Boolean(await removeBookmark(id, "user")),
-    // Opens a bookmark: in the shown tab while it is a blank one of the
+    // Opens a bookmark: in the shown tab while it is an idle blank one of the
     // user's, else in a new tab. Resolves the tab id.
     openBookmark(id, chatId) {
       const scope = viewScope(chatId);
       const bookmark = bookmarks.get(id);
       if (!bookmark) throw new Error("That bookmark is no longer saved.");
       const shown = tabs.get(activeIn(scope));
-      const blank = shown && shown.owner === "user" && !shown.unloaded && !shown.view.webContents.isDestroyed() && [BLANK, ""].includes(shown.view.webContents.getURL());
-      if (!blank) return user.open(bookmark.url);
+      if (!idleBlankTab(shown)) return user.open(bookmark.url);
       user.navigate(shown.id, bookmark.url);
       return shown.id;
     },
