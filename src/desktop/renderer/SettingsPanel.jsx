@@ -120,8 +120,20 @@ function TextSetting({ value, onCommit, secret = false, ...input }) {
 }
 
 function BehaviorSettings({ values, commit, preferences, onPreferences }) {
+  const follows = !values.runsDisabled && values.schedulerEnabled && preferences?.automaticFollowUps !== false;
   return <>
     <SettingsGroup id="settings-scheduling" title="All bots">
+      {preferences && onPreferences && <Toggle id="automatic-follow-ups" label="Let bots message me first"
+        description={values.runsDisabled ? 'Paused by your administrator.' : !values.schedulerEnabled ? 'Paused while scheduled tasks are off.' :
+          'Bots can follow up on chats, assignments, notes, new files or unresolved tasks. Up to 16 model checks and four follow-ups a day across all bots. Mute a bot in Activity.'}
+        disabled={values.runsDisabled || !values.schedulerEnabled}
+        checked={follows}
+        onChange={automaticFollowUps => onPreferences({ automaticFollowUps })} />}
+      {preferences && onPreferences && <Toggle id="automatic-actions" label="Let bots take action on their own"
+        description={follows ? 'Bots can save drafts in Files. Specialists can also work on documents in their own folder using their saved instructions. Up to two actions a day across all bots. Work can use additional model requests.'
+          : 'Requires automatic follow-ups and scheduled tasks to be on.'}
+        disabled={!follows} checked={follows && preferences.automaticActions !== false}
+        onChange={automaticActions => onPreferences({ automaticActions })} />}
       <Toggle setting="SCHEDULER_ENABLED" label="Run scheduled tasks" disabled={values.runsDisabled}
         description={values.runsDisabled ? 'Paused by your administrator. Your schedule is saved.' : 'Turn off to pause every schedule. You can still message your bots.'}
         checked={!values.runsDisabled && values.schedulerEnabled} onChange={value => commit({ schedulerEnabled: value })} />
@@ -148,7 +160,7 @@ function WindowSettings({ values, commit }) {
   return <SettingsGroup id="settings-window" title="Window and notifications">
     <SettingSelect setting="ON_CLOSE" label="When I close the window during a task"
       value={values.onClose} onChange={onClose => commit({ onClose })} choices={ON_CLOSE_LABELS} />
-    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Let me know when a bot finishes or needs me while Gizmo is in the background."
+    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Let me know when a bot finishes, follows up or needs me while Gizmo is in the background."
       checked={values.notifyChats} onChange={value => commit({ notifyChats: value })} />
   </SettingsGroup>;
 }

@@ -122,6 +122,10 @@ function RunNotebookChange({ bot, version }) {
 
 export function useRunTime(item, empty = '') {
   const now = useMinute();
+  if (item.event && item.enabled) {
+    if (item.event.retrying) return 'Inbox unavailable';
+    return item.event.checked ? `Checked ${whenLabel(new Date(item.event.checked).toJSON(), now)}` : '';
+  }
   if (item.enabled && item.nextRunAt) return `Next ${whenLabel(item.nextRunAt, now)}`;
   return item.lastRunAt ? `Last ${whenLabel(item.lastRunAt, now)}` : empty;
 }
@@ -129,8 +133,9 @@ export function useRunTime(item, empty = '') {
 export function ScheduleSwitch({ item, onAction, disabled = false }) {
   const { id, enabled, runsDisabled } = item;
   if (item.watch?.closed || (!item.schedule && enabled)) return null;
-  return <Toggle hideLabel label={`Schedule for ${item.name}`} checked={enabled} disabled={disabled || (runsDisabled && !enabled)}
-    title={enabled ? 'Pause schedule' : 'Resume schedule'} onChange={on => onAction(id, on ? 'resume' : 'pause')} />;
+  const label = item.event ? 'trigger' : 'schedule';
+  return <Toggle hideLabel label={`${item.event ? 'Trigger' : 'Schedule'} for ${item.name}`} checked={enabled} disabled={disabled || (runsDisabled && !enabled)}
+    title={(enabled ? 'Pause ' : 'Resume ') + label} onChange={on => onAction(id, on ? 'resume' : 'pause')} />;
 }
 
 // The directory and editor offer the same actions, subject to the same
@@ -140,7 +145,7 @@ export function RunControls({ item, onAction, onEdit }) {
   const unavailable = runNowUnavailable(item);
   return <>
     <ScheduleSwitch item={item} onAction={onAction} />
-    {!runsDisabled && !item.watch && <Button variant="text" small icon="play" onClick={() => onAction(id, 'run')} disabled={Boolean(unavailable)}
+    {!runsDisabled && !item.watch && !item.event && <Button variant="text" small icon="play" onClick={() => onAction(id, 'run')} disabled={Boolean(unavailable)}
       title={unavailable || 'Run once in the background'} aria-label={`Run now · ${item.name}`} aria-description={unavailable || undefined}> Run now</Button>}
     {onEdit && <IconButton icon="pencil" label={`Edit ${item.name}`} onClick={onEdit} />}
   </>;
@@ -155,7 +160,7 @@ export function ScheduleReports({ bot, job, onOpenSession }) {
   const latest = hasRuns ? recentRuns[0] : null;
   const reported = hasRuns || job?.historyRevision || job?.lastReport;
   return <>
-    {job && !job.watch && <dl className="row-facts">
+    {job && !job.watch && !job.event && <dl className="row-facts">
       {job.lastRunAt ? <><dt>Last run</dt><dd>{whenLabel(job.lastRunAt)}{job.lastStatus && `, ${job.lastStatus}`}</dd></>
         : latest?.started ? <><dt>Last report</dt><dd>{whenLabel(latest.started)}{latest.outcome && `, ${latest.outcome}`}</dd></>
           : !reported && !job.runs && <><dt>Last run</dt><dd>Not run yet</dd></>}
@@ -181,7 +186,7 @@ export function ScheduleFooter({ bot, job, onAction, onOpenSession }) {
       {job?.lastSession && <Button small onClick={() => onOpenSession(job.lastSession)}>Open last run</Button>}
       {bot ? <ConfirmButton confirmLabel="Confirm removal" onConfirm={() => onAction(bot.id, 'timing', null)}>Remove schedule</ConfirmButton>
         : <ConfirmButton confirmLabel="Confirm delete" onConfirm={() => onAction(job.id, 'remove')}>
-          {job.watch ? job.watch.closed ? 'Delete watch' : 'Cancel watch' : 'Delete task'}
+          {job.event ? 'Delete trigger' : job.watch ? job.watch.closed ? 'Delete watch' : 'Cancel watch' : 'Delete task'}
         </ConfirmButton>}
     </div>
   </>;

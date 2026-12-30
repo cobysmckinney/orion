@@ -524,3 +524,103 @@ test('a cancelled, replaced or paused watch cannot make a late mailbox request',
   assert.equal((await checkGmail(job, { service: box.service })).quiet, true);
   assert.equal(box.calls.length, before);
 });
+
+test('a Gmail event checks Inbox metadata only, filters literal subject and From, and claims new mail once', async () => {
+  const { armEventTask, eventDefinition } = await import('../src/event-triggers.js');
+  const { eventTarget } = await import('../src/event-sources.js');
+  const { runJobHere } = await import('../src/scheduler.js');
+  const box = await mailbox();
+  const deps = { service: box.service, now: () => box.now };
+  const fields = { source: 'gmail', action: 'notify', name: 'Billing', sender: 'SALES@example.org', filter: 'Invoice', minutes: 15 };
+  const definition = eventDefinition(eventTarget({ source: 'gmail' }, deps), fields);
+  assert.equal(box.calls.length, 0);
+  box.messages.push(message('old', box.now));
+  const job = await armEventTask(definition, deps);
+  const run = () => runJobHere(job.id, { eventSources: deps, notify: notice => box.notices.push(notice) });
+  assert.equal(job.schedule, 'every 15m');
+  box.now += minute;
+  const other = message('other', box.now);
+  other.payload.headers[1].value = 'Other message';
+  box.messages.push(other, message('wrong', box.now, 'sales@example.org <spam@example.org>'),
+    message('draft', box.now, 'sales@example.org', ['DRAFT', 'INBOX']),
+    message('sent', box.now, 'sales@example.org', ['SENT', 'INBOX']),
+    message('archived', box.now, 'sales@example.org', []), message('private-id', box.now));
+  const result = await run();
+  assert.match(result.reply, /sales@example.org.*New invoice/);
+  assert.equal(result.notice.message, 'A new Gmail message matched.');
+  assert.equal((await run()).quiet, true);
+  assert.equal(box.notices.length, 1);
+  assert.doesNotMatch(JSON.stringify(box.notices), /sales|invoice|private-id|private-credential/);
+  assert.doesNotMatch(readFileSync(SCHEDULE_PATH, 'utf8'), /private-id|New invoice|private-credential/);
+  for (const { url, options } of box.calls) {
+    assert.equal(options.method, 'GET');
+    if (url.pathname.endsWith('/messages')) {
+      assert.equal(url.searchParams.get('labelIds'), 'INBOX');
+      assert.match(url.searchParams.get('q'), /^after:\d+$/);
+    } else {
+      assert.equal(url.searchParams.get('format'), 'metadata');
+      assert.deepEqual(url.searchParams.getAll('metadataHeaders'), ['From', 'Sender', 'Subject']);
+      assert.doesNotMatch(url.searchParams.get('fields'), /body|snippet|attachment/i);
+    }
+  }
+  const calls = box.calls.length;
+  await box.service.disconnect('google');
+  await box.connect();
+  assert.equal((await run()).outcome, 'Partial');
+  assert.equal(findJob(job.id).enabled, false);
+  assert.equal(box.calls.length, calls);
+  assert.equal((await run()).quiet, true);
+});
+
+test('Gmail triggers require a saved account with scheduled access, and stale results cannot undo a pause', async () => {
+  const { armEventTask, eventDefinition } = await import('../src/event-triggers.js');
+  const { eventTarget } = await import('../src/event-sources.js');
+  const { runJobHere } = await import('../src/scheduler.js');
+  const disabled = await mailbox({ scheduled: false });
+  assert.throws(() => eventTarget({ source: 'gmail' }, disabled), /scheduled/);
+  await disabled.service.disconnect('google');
+  const box = await mailbox();
+  const deps = { service: box.service, now: () => box.now };
+  const job = await armEventTask(eventDefinition(eventTarget({ source: 'gmail' }, deps),
+    { name: 'Mail', source: 'gmail', action: 'notify' }), deps);
+  box.now += minute;
+  box.messages.push(message('new', box.now));
+  box.beforeResponse = () => setJobEnabled(job.id, false);
+  assert.equal((await runJobHere(job.id, { eventSources: deps })).quiet, true);
+  assert.equal(findJob(job.id).enabled, false);
+  assert.deepEqual(listRunStems(job.id), []);
+});
+
+test('a Gmail outage preserves the window, recovers once and raises one review after three consecutive failures', async () => {
+  const { armEventTask, eventDefinition, eventView } = await import('../src/event-triggers.js');
+  const { eventTarget } = await import('../src/event-sources.js');
+  const { runJobHere } = await import('../src/scheduler.js');
+  const box = await mailbox();
+  const deps = { service: box.service, now: () => box.now };
+  const job = await armEventTask(eventDefinition(eventTarget({ source: 'gmail' }, deps),
+    { name: 'New mail', source: 'gmail', action: 'notify' }), deps);
+  const run = () => {
+    box.now += 5 * minute;
+    return runJobHere(job.id, { eventSources: deps, notify: notice => box.notices.push(notice) });
+  };
+  box.messages.push(message('missed', box.now + minute));
+  box.failure = 429;
+  assert.equal((await run()).quiet, true);
+  assert.equal(eventView(findJob(job.id)).retrying, true);
+  assert.equal(findJob(job.id).event.checked, box.start);
+  assert.equal(box.notices.length, 0);
+  box.failure = null;
+  assert.match((await run()).reply, /New invoice/);
+  assert.equal(findJob(job.id).event.failures, undefined);
+  assert.equal((await run()).quiet, true);
+  box.failure = 503;
+  assert.equal((await run()).quiet, true);
+  assert.equal((await run()).quiet, true);
+  assert.equal(box.notices.length, 1);
+  assert.equal((await run()).outcome, 'Partial');
+  assert.equal(findJob(job.id).enabled, false);
+  assert.match(findJob(job.id).event.gap, /three checks/);
+  assert.equal((await run()).quiet, true);
+  assert.equal(box.notices.length, 2);
+  assert.doesNotMatch(JSON.stringify(box.notices), /private|missed|@example/);
+});

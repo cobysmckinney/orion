@@ -2,10 +2,11 @@
 // excerpt of a bot's private instructions, notebook or scheduled work.
 import { containsSecret } from "./learning/redact.js";
 import { oneLine } from "./plain-text.js";
+import { DEFAULT_MISSION } from "./bot-tasks.js";
 import { BRIEF_REQUEST } from "./daily-brief.js";
 
 export const MAX_SPECIALTY_CHARS = 96;
-export const DEFAULT_MISSION = "Help with requests I send here. Ask what I need before starting a task.";
+export { DEFAULT_MISSION };
 
 // Built-in profiles already have public labels. Any edit to the instructions
 // makes a custom profile, even if it still starts with the template.

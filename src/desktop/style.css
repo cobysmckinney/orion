@@ -137,7 +137,7 @@ h1, h2, h3, p { margin: 0; }
 .danger-button:hover:not(:disabled) { background: var(--danger-tint); }
 .small-button { height: 30px; padding: 0 11px; font-size: var(--t-small); }
 
-input[type=text], input[type=url], input[type=password], input[type=search], input[type=number], input[type=datetime-local], input[type=time], input:not([type]), select, textarea {
+input[type=text], input[type=email], input[type=url], input[type=password], input[type=search], input[type=number], input[type=datetime-local], input[type=time], input:not([type]), select, textarea {
   width: 100%; min-height: 38px; padding: 8px 11px; border: 1px solid var(--line-strong); border-radius: var(--radius);
   background: var(--ground); color: var(--ink); outline: 0;
 }
@@ -389,7 +389,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 :is(.turn .answer,.message-reply) > .message-content:has(.table-wrap,pre) { max-width: 100%; }
 :is(.message-reply,.turn) > .message-author { gap: 6px; margin: 0 0 5px 2px; }
 :is(.message-reply,.turn) > .message-author .avatar, :is(.message-reply,.turn) .avatar .bot-avatar { width: 22px; height: 22px; }
-.turn:not(.turn-active) .message-author:has(.author-name:last-child), .message-reply > .message-author {
+:is(.turn:not(.turn-active), .message-reply) > .message-author:has(.author-name:last-child) {
   position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden;
 }
 .message-error .message-content { color: var(--danger); }

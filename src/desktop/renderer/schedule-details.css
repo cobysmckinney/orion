@@ -5,6 +5,15 @@
 .watch-mailbox button { min-height: 32px; padding-inline: 18px; }
 .watch-fields > *, .watch-fields .field { min-width: 0; }
 .watch-fields input { max-width: 100%; }
+.event-fields { overflow-wrap: anywhere; }
+.event-fields textarea { resize: vertical; }
+.event-fields .event-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); }
+.event-folder { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; font-size: var(--t-ui); }
+.event-folder > span { flex: 1 1 180px; min-width: 0; gap: 4px; }
+.event-source-error { color: var(--attention); font-size: var(--t-ui); }
+.event-source-error button { margin-inline-start: 6px; }
+.event-response { display: flex; }
+.event-response button { flex: 1; min-height: 34px; }
 @container (max-width: 360px) {
   .watch-fields .when-fields .field { flex: 1 1 100%; }
   .watch-fields .watch-search { flex-wrap: wrap; }

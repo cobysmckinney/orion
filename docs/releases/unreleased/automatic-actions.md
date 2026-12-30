@@ -1,0 +1,1 @@
+Bots can now take action without waiting for a message or a trigger. Gizmo can save a private draft or checklist in Files. A specialist can also act on its saved instructions, prepare new documents in its own Work folder and report back in chat. Automatic actions are on by default. For messages only, turn them off in the bot’s Activity panel or in Settings → Behavior.

@@ -11,6 +11,7 @@ import { EditorDialog } from './EditorForm.jsx';
 import { SchedulerLine, ScheduleFileNotice } from './ScheduleParts.jsx';
 import { ScheduleRow } from './ScheduleRow.jsx';
 import { ReplyWatch } from './OutlookWatch.jsx';
+import { EventTrigger } from './EventTrigger.jsx';
 import { DEFAULT_WHEN, isHealthJob } from './schedule-view.js';
 import { orion, botChatAfterSave, libraryOwnerProps } from './bots-view.js';
 
@@ -94,7 +95,8 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   const { section, nonce, taskId } = focus ?? {};
   const { entries, profiles } = bots;
   const target = botEditorTarget(focus, entries);
-  const [draft, setDraft] = useState(() => focus?.taskDraft ? { number: 0, initial: focus.taskDraft.blank ? null : focus.taskDraft, watch: focus.taskDraft.watch } : null);
+  const [draft, setDraft] = useState(() => focus?.taskDraft ? { number: 0, initial: focus.taskDraft.blank ? null : focus.taskDraft,
+    watch: focus.taskDraft.watch, event: focus.taskDraft.event } : null);
   const editorNumber = useRef(0);
   const closeTask = () => setDraft(null);
   const editTask = (entry, owner) => {
@@ -196,6 +198,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
       notebook={!main && <BotNotebook bot={profile} limit={limits?.notebook} onAction={act} />}>
       {!profile.runsDisabled && <div className="task-shortcuts">
         <Button small icon="clock" onClick={() => setDraft({ watch: true })}>Watch for a reply</Button>
+        <Button small icon="bell" onClick={() => setDraft({ event: true })}>New event trigger</Button>
         <Button small onClick={startBrief}>Set up a daily brief</Button>
       </div>}
       {taskList()}
@@ -208,7 +211,9 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     {editor()}
     {draft?.watch && profile && <ReplyWatch owner={profile} scheduler={data?.scheduler} context={draft.initial?.context} onCancel={closeTask}
       onSave={view => { tasks.setData(view); closeTask(); }} />}
-    {draft && !draft.watch && profile && <EditorDialog key={draft.number} className="task-dialog" label={draft.entry ? 'Edit task' : 'New task'} onCancel={closeTask}>
+    {draft?.event && profile && <EventTrigger api={api} owner={profile} scheduler={data?.scheduler} onCancel={closeTask}
+      onSave={view => { tasks.setData(view); closeTask(); }} />}
+    {draft && !draft.watch && !draft.event && profile && <EditorDialog key={draft.number} className="task-dialog" label={draft.entry ? 'Edit task' : 'New task'} onCancel={closeTask}>
       <TaskEditor owner={profile} {...draft} host={data} onSave={saveTask} onCancel={closeTask} />
     </EditorDialog>}
   </main>;

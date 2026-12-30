@@ -19,6 +19,8 @@ import { createDesktopTransfers } from './data-move.js';
 import { createPstackImporter, pstackCatalog } from './pstack.js';
 import * as bots from './bots-data.js';
 import { hasTaskThread, ownerOf } from '../bot-tasks.js';
+import { isEventTask } from '../event-task.js';
+import { runStartedOf } from '../run-records.js';
 import * as subagents from './subagents-data.js';
 import { createSignInStart } from './autostart.js';
 import { stageAttachmentsFromPaths, stageAttachmentFromBytes, unstageAttachment, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from '../attachments.js';
@@ -87,6 +89,7 @@ import { createZoomStore, nextZoomLevel, scaleBounds, textSizeLevel, textSizeVie
 import { applyTheme, windowBackground } from './theme.js';
 import { contextMenuTemplate } from './context-menu.js';
 import { createAttentionNotifier } from './attention.js';
+import { startBotOutreach } from './outreach.js';
 import { closePromptOptions, closePromptAnswer, onCloseSetting } from './close-prompt.js';
 import { createWindowStateStore } from './window-state.js';
 import { APP_USER_MODEL_ID, ICON_ICO, ICON_PNG, STABLE_PNG_NAME, stableIconPath, refreshShortcuts, refreshMenuEntry, refreshLauncherCommands, refreshTerminalCommand, relaunchCommandLine, terminalCommandPaths, terminalCommandText, addGizmoCommand } from './app-identity.js';
@@ -118,7 +121,7 @@ const appIcon = process.platform === 'win32' ? ICON_ICO : ICON_PNG;
 // inBackground: the window closed while chats or a scheduled task were
 // working. They finish here, then Gizmo exits. stopEverything: a quit that
 // must not leave work running (Ctrl+C, the launcher, Force quit).
-let window, chats, scheduler, updates, transfers, browser, artifacts, dictation, power;
+let window, chats, scheduler, outreach, updates, transfers, browser, artifacts, dictation, power;
 let closing = false, inBackground = false, stopEverything = false, relaunchRequested = false;
 // The tray host (./tray-host.js), on Windows and macOS: inTray while the
 // window is hidden and Gizmo goes on in the tray. STARTED_HIDDEN: the
@@ -207,8 +210,12 @@ async function withBackground(view) {
 // kind of notification is shown instead, without the click: also on Windows
 // while no Start Menu shortcut carries Gizmo's ID (nativeNotifications).
 const shownNotices = new Set();
-async function notifyRun({ title, message, job }) {
+async function notifyRun({ title, message, job, result }) {
   if (!nativeNotifications || !Notification.isSupported()) return sendRunNotification({ title, message });
+  // The user may open a notification after another match. Only the run's
+  // validated timestamp crosses the bridge, never the local report path.
+  const started = isEventTask(job) && typeof result?.runRecord === 'string'
+    ? runStartedOf(basename(result.runRecord, '.md')) : null;
   const notice = new Notification({ title, body: message });
   shownNotices.add(notice);
   const forget = () => shownNotices.delete(notice);
@@ -216,7 +223,7 @@ async function notifyRun({ title, message, job }) {
     forget();
     if (!bringWindowForward()) return;
     const botId = bots.validBotId(ownerOf(job)) ? ownerOf(job) : null;
-    sendEvent({ type: 'open-run', jobId: job.id, botId, thread: hasTaskThread(job) });
+    sendEvent({ type: 'open-run', jobId: job.id, botId, thread: hasTaskThread(job), ...(started && { started }) });
   });
   notice.on('close', forget);
   notice.on('failed', () => { forget(); sendRunNotification({ title, message }).catch(() => {}); });
@@ -462,7 +469,10 @@ function createChats() {
     modelDone: () => preferences.read().modelDone,
     onScreen: () => windowInFront(window),
     browserWaiting: () => browser ? [...browser.waitingChats().map(entry => entry.chat), ...browser.pausedChats()] : [],
-    onRun: event => attention.run(event),
+    onRun(event) {
+      if (event.type === 'start') outreach?.cancel();
+      attention.run(event);
+    },
     // A report placed in a bot's chat no longer waits: the bots view changed.
     bots: { ...bots.botChatDirectory, reported(id, started) { return bots.botChatDirectory.reported(id, started).then(() => sendEvent({ type: 'schedule-changed' })); } },
     // New chats start on the default: the provider and model last chosen.
@@ -561,6 +571,7 @@ function installChatHandlers() {
   // The window's own preferences; a shorter automatic Done applies at once.
   handle('preferences:get', () => preferences.read());
   handle('preferences:set', changes => writePreferences(async () => {
+    if (['automaticFollowUps', 'mutedFollowUps', 'automaticActions', 'mutedActions'].some(key => changes?.[key] !== undefined)) outreach?.cancel();
     const view = await preferences.set(changes);
     if (changes?.autoDoneDays !== undefined) runAutoDone();
     if (changes?.theme !== undefined) showTheme(view.theme);
@@ -1015,7 +1026,13 @@ function installDataHandlers(scheduler) {
   handle('memory-recall', data.forBot(data.recallFromDesktop));
   handle('memory-delete', data.forBot((name, revision) => data.deleteMemoryFromDesktop(name, undefined, revision)));
   handle('memory-undo', data.forBot(data.undoLearnedMemoryFromDesktop));
-  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, withBackground });
+  async function chooseEventFolder() {
+    const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+      title: 'Choose a folder to watch', properties: ['openDirectory'],
+    });
+    return canceled ? null : filePaths[0];
+  }
+  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, chooseEventFolder, withBackground });
   handle('skills', data.forBot(data.skillsView));
   handle('optional-skills', data.forBot(data.optionalSkills));
   handle('optional-skill-set', data.forBot(data.changeOptionalSkill));
@@ -1400,9 +1417,12 @@ app.whenReady().then(async () => {
   chats = createChats();
   if (uncleanExit) uncleanNotice = reportUncleanExit(uncleanExit, { restored: hadOpenChats });
   // A run this app starts may use its browser (src/browser/run-channel.js).
-  const runJob = (job, options) => spawnJobProcess(job, { ...options, serve: browserRunServer(browserHost, bots.computerFor(ownerOf(job))) });
-  function scheduleEvent({ type, job, result, removed }) {
-    globalActivity(type === 'started' ? `Scheduled task started: ${job.name}` : `Scheduled task ${job.name}: ${result.outcome}`);
+  const runJob = (job, options) => spawnJobProcess(job, { ...options,
+    serve: options.automatic ? null : browserRunServer(browserHost, bots.computerFor(ownerOf(job))) });
+  function scheduleEvent({ type, job, result, removed, automatic }) {
+    if (type === 'started') outreach?.cancel();
+    const label = automatic ? "Automatic work" : "Scheduled task";
+    globalActivity(type === 'started' ? `${label} started: ${job.name}` : `${label} ${job.name}: ${result.outcome}`);
     sendEvent({ type: 'schedule-changed' });
     // Scheduled output lives with its task. Never inject it into an idle
     // or busy chat, including when the scheduler failed to save the file.
@@ -1413,8 +1433,19 @@ app.whenReady().then(async () => {
   }
   // A run that needs the model waits for the network after sleep (#777).
   scheduler = startScheduler({ notify: notifyRun, ownerNotifies: true, role: 'desktop', runJob,
+    onCheck: () => sendEvent({ type: 'schedule-changed' }),
     networkReady: providerReachable, onEvent: scheduleEvent, onRunStateChange: () => power?.notifyBusyChanged() });
   onQuit(() => scheduler.stop());
+  outreach = startBotOutreach({
+    runMission: scheduler.startMission,
+    chats, preferences, available: () => !closing && !inBackground && !scheduler.runInFlight,
+    notify(notice) {
+      // Keep the context in the conversation and quiet overnight.
+      const hour = new Date().getHours();
+      if (hour >= 8 && hour < 21 && !windowInFront(window) && readTunables().tunables.notifyChats !== false) raiseNotification(notice);
+    },
+  });
+  onQuit(() => outreach.close());
   // Waking from sleep: a run waiting for the network counts its wait from now.
   const schedulerResumed = () => scheduler.resumed();
   powerMonitor.on('resume', schedulerResumed);

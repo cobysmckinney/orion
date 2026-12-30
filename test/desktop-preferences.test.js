@@ -12,7 +12,8 @@ import { shapeSettings } from "../src/desktop/renderer/bot-shape.js";
 import { temporaryFolder } from "./helpers/fixture-home.js";
 
 const fixture = temporaryFolder("orion-preferences-");
-const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null, botGroups: [], pinnedBots: [] };
+const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null, botGroups: [], pinnedBots: [],
+  automaticFollowUps: true, mutedFollowUps: [], automaticActions: true, mutedActions: [] };
 let serial = 0;
 // A data folder of its own: files names what is in it before the first start.
 function dataFolder(files = {}) {
@@ -43,6 +44,57 @@ test("an upgraded install keeps its usage figures on", async () => {
   const withSessions = dataFolder();
   writeFileSync(join(withSessions.folder, "sessions", "recovery-1.json"), "{}");
   assert.equal((await createPreferences(withSessions).ensure()).showUsage, true, "saved conversations");
+});
+
+test("follow-ups work without setup, can be muted separately, and respect deletion and transfer", async () => {
+  const data = dataFolder({ config: "MODEL=fixture\n" });
+  const preferences = createPreferences(data);
+  assert.equal((await preferences.ensure()).automaticFollowUps, true);
+  await preferences.set({ automaticFollowUps: false, mutedFollowUps: ["main", "abeccbad"] });
+  for (const mutedFollowUps of ["main", ["main", "main"], ["bad"], [undefined]]) {
+    await assert.rejects(preferences.set({ automaticFollowUps: true, mutedFollowUps }));
+  }
+  await assert.rejects(preferences.set({ automaticFollowUps: 0 }));
+  const saved = createPreferences(data).read();
+  assert.equal(saved.automaticFollowUps, false);
+  assert.deepEqual(saved.mutedFollowUps, ["main", "abeccbad"]);
+  assert.deepEqual(portablePreferences(JSON.stringify({ mutedFollowUps: ["main", "main", {}], automaticFollowUps: "bad" })), { mutedFollowUps: ["main"] });
+  await preferences.forgetBot("abeccbad");
+  assert.deepEqual(preferences.read().mutedFollowUps, ["main"]);
+});
+
+test("automatic work defaults on and can be muted without losing messages", async () => {
+  const data = dataFolder({ config: "MODEL=fixture\n" });
+  const preferences = createPreferences(data);
+  assert.equal((await preferences.ensure()).automaticActions, true);
+  await preferences.set({ mutedActions: ["main", "abeccbad"] });
+  await assert.rejects(preferences.set({ automaticActions: false, mutedActions: ["main", "main"] }));
+  await assert.rejects(preferences.set({ automaticActions: "yes" }));
+  assert.equal(preferences.read().automaticActions, true);
+  assert.equal(preferences.read().automaticFollowUps, true);
+  assert.deepEqual(createPreferences(data).read().mutedActions, ["main", "abeccbad"]);
+  assert.deepEqual(portablePreferences(JSON.stringify({ mutedActions: ["main", {}, "main"], automaticActions: "yes" })), { mutedActions: ["main"] });
+  await preferences.forgetBot("abeccbad");
+  assert.deepEqual(preferences.read().mutedActions, ["main"]);
+  await preferences.set({ automaticActions: false });
+  assert.equal(createPreferences(data).read().automaticActions, false);
+});
+
+test("resuming a bot leaves its local permission revision out of the window and data transfer", async () => {
+  const data = dataFolder();
+  const preferences = createPreferences(data);
+  await preferences.ensure();
+  await preferences.set({ mutedActions: ["abeccbad"] });
+  const saved = await preferences.set({ mutedActions: [] });
+  const raw = () => JSON.parse(readFileSync(data.path, "utf8"));
+  const { automaticResumes } = raw();
+  assert.ok(automaticResumes.abeccbad);
+  assert.deepEqual(saved, defaults);
+  assert.equal(portablePreferences(readFileSync(data.path, "utf8")).automaticResumes, undefined);
+  await preferences.set({ theme: "dark", automaticActions: true, mutedActions: [] });
+  assert.deepEqual(raw().automaticResumes, automaticResumes);
+  await preferences.forgetBot("abeccbad");
+  assert.equal(raw().automaticResumes.abeccbad, undefined);
 });
 
 test("changes are checked whole, saved, and keep fields another release wrote", async () => {

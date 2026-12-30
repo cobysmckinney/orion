@@ -4,7 +4,7 @@ import { decideApproval, loadApprovalRules } from '../approvals.js';
 import { machinePolicy, SCHEDULE_BLOCKED, toolDisabled } from '../machine-policy.js';
 import { addJobAsync, findJob, updateJobsAsync } from '../schedule.js';
 import { WATCH_MINUTES, WATCH_MODES, watchTiming } from '../outlook-watch.js';
-import { finishWatch, headerText, messageStamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
+import { finishWatch, headerText, InboxUnavailable, messageStamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
 import { appService } from './index.js';
 import { isGmailId } from './google.js';
 import { AppProblem } from './request.js';
@@ -90,6 +90,41 @@ async function readThread(service, account, threadId, check, now) {
   if (!rows.length || rows.some(row => row.at > checked + CLOCK_TOLERANCE_MS) ||
       new Set(rows.map(row => row.stamp)).size !== rows.length) throw new Error(incomplete);
   return rows;
+}
+
+// Reuse the reply watch's permission, sign-in and sender checks. The
+// account reference stays in the host, including during trigger setup.
+export function gmailInbox(expected, { service = appService, policy = machinePolicy(), guard } = {}) {
+  function check(account) {
+    checkRules(policy);
+    guard?.();
+    try {
+      const current = service.gmailAccount(account);
+      if (!address(current.address)) throw new AppProblem(changed, 'changed');
+      return current;
+    } catch (error) { throw new Error(problem(error)); }
+  }
+  const account = check(expected);
+  const self = mailbox(address(account.address));
+  async function read(since) {
+    let messages;
+    const signal = AbortSignal.timeout(45000);
+    try {
+      messages = await service.gmailHeaders(account, { inboxSince: since }, { signal, check: () => check(account) });
+    } catch (error) {
+      if (signal.aborted || (error instanceof AppProblem && ['timeout', 'unavailable', 'rate_limited'].includes(error.reason))) {
+        throw new InboxUnavailable();
+      }
+      throw error;
+    }
+    return messages.flatMap(message => {
+      const row = metadata(message, message.threadId);
+      if (!row || row.sent || !message.labelIds.includes('INBOX') ||
+          mailbox(row.from) === self || (row.sender && mailbox(row.sender) === self)) return [];
+      return [{ id: message.id, at: row.at, from: row.from, subject: field(message, 'subject') ?? '' }];
+    });
+  }
+  return { account, read, check: () => check(account) };
 }
 
 export function gmailPicker({ service = appService, save = addJobAsync, now = Date.now, policy = machinePolicy() } = {}) {

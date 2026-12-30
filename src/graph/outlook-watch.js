@@ -2,7 +2,7 @@ import { decideApproval, loadApprovalRules } from '../approvals.js';
 import { machinePolicy, SCHEDULE_BLOCKED, toolDisabled } from '../machine-policy.js';
 import { addJobAsync, findJob, updateJobsAsync } from '../schedule.js';
 import { WATCH_MODES } from '../outlook-watch.js';
-import { finishWatch, headerText as clean, messageStamp as stamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
+import { finishWatch, headerText as clean, InboxUnavailable, messageStamp as stamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
 import { sameGraphAccount } from './session.js';
 import { sendGraphRequest } from './request.js';
 import { sharedGraphConnection } from './connection.js';
@@ -30,7 +30,7 @@ function outlookLink(value) {
 
 // Internal reads use the same Graph session, account binding, immutable
 // IDs, permission checks and cloud URL validation as a reviewed item.
-function reader(connection, expected, send, job) {
+function reader(connection, expected, send, job, guard) {
   const { session } = connection;
   const status = session.status();
   if (!status.signedIn || !status.account?.username || !status.account.signed_in_at || !status.persistent) {
@@ -40,27 +40,52 @@ function reader(connection, expected, send, job) {
   const account = { username, cloud, tenant, signed_in_at };
   if (expected && !sameGraphAccount(expected, account)) throw new Error(accountGap);
   const signal = AbortSignal.timeout(45000);
+  function check(args) {
+    guard?.();
+    if (job && !sameWatch(findJob(job.id), job)) throw new Error(incomplete);
+    const current = session.status();
+    if (!current.persistent || !current.signedIn || !sameGraphAccount(account, current.account)) throw new Error(accountGap);
+    const policy = machinePolicy();
+    if (policy.disableScheduledRuns) throw new Error(SCHEDULE_BLOCKED);
+    const { rules } = loadApprovalRules();
+    if (toolDisabled('graph_request', policy) || decideApproval({ name: 'graph_request', args }, {
+      readOnly: true, rules, alwaysConfirm: policy.requireApproval.includes('graph_request'),
+    }).decision !== 'allow') throw new Error(permissionGap);
+  }
   async function get(path, query) {
     const args = { method: 'GET', path, query };
-    function beforeRequest() {
-      if (job && !sameWatch(findJob(job.id), job)) throw new Error(incomplete);
-      const current = session.status();
-      if (!current.persistent || !current.signedIn || !sameGraphAccount(account, current.account)) throw new Error(accountGap);
-      const policy = machinePolicy();
-      if (policy.disableScheduledRuns) throw new Error(SCHEDULE_BLOCKED);
-      const { rules } = loadApprovalRules();
-      if (toolDisabled('graph_request', policy) || decideApproval({ name: 'graph_request', args }, {
-        readOnly: true, rules, alwaysConfirm: policy.requireApproval.includes('graph_request'),
-      }).decision !== 'allow') throw new Error(permissionGap);
-    }
+    const beforeRequest = () => check(args);
     beforeRequest();
-    const result = await send(args, { session, expectedAccount: account, forReview: true, signal, beforeRequest });
+    let offline = false;
+    const result = await send(args, { session, expectedAccount: account, forReview: true, signal, beforeRequest,
+      onRequest: ({ status }) => { offline = status === 0; } });
     if (result.sign_in_required || result.sign_in_expired || result.status === 401 ||
         !sameGraphAccount(account, session.status().account)) throw new Error(accountGap);
+    if (offline || result.status === 408 || result.status === 429 || result.status >= 500) throw new InboxUnavailable();
     if (result.error || result.status !== 200 || result.truncated) throw new Error(incomplete);
     return result;
   }
-  return { account, get };
+  return { account, get, check };
+}
+
+// A fixed Inbox read with immutable IDs. An incomplete window cannot
+// authorize a response or advance the event cursor.
+export function outlookInbox(expected, { connection = sharedGraphConnection(), send = sendGraphRequest, guard } = {}) {
+  const { account, get, check } = reader(connection, expected, send, null, guard);
+  const path = '/me/mailFolders/inbox/messages';
+  async function read(since) {
+    const result = await get(path, { $select: 'id,receivedDateTime,isDraft,from,sender,subject',
+      $filter: 'receivedDateTime ge ' + new Date(since).toISOString(), $top: 50 });
+    if (!Array.isArray(result.items) || result.next_link || result.items.length > 50) throw new Error(incomplete);
+    const self = account.username.trim().toLowerCase();
+    return result.items.flatMap(row => {
+      if (typeof row?.isDraft !== 'boolean') throw new Error(incomplete);
+      const from = address(row.from) || address(row.sender);
+      if (row.isDraft || from === self || address(row.sender) === self) return [];
+      return [{ id: row.id, at: Date.parse(row.receivedDateTime), from, subject: row.subject ?? '' }];
+    });
+  }
+  return { account, read, check: () => check({ method: 'GET', path }) };
 }
 
 // Graph may return fewer rows than requested. The picker can stop early,

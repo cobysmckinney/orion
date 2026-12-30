@@ -153,6 +153,7 @@ test("old profiles gain template specialties without sharing instructions or ove
   assert.equal(findBot(id).specialty, undefined);
   updateBot(id, { mission: BOT_TEMPLATES.Research.instructions + "\nUse case file BX102." });
   assert.equal(role(), "");
+  assert.match(feature.context().text, /@Scout$/m, "a bot without a specialty keeps its handle without a placeholder");
   assert.doesNotMatch(feature.context().text, /BX102/);
   const edit = { name: "Scout", mission: BOT_TEMPLATES.Writing.instructions };
   await botActionFromDesktop(id, "profile", { ...edit, specialty: "  Grant   applications  " });

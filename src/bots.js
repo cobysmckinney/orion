@@ -17,6 +17,7 @@
 import { readFileSync, rmSync, readdirSync, statSync } from "node:fs";
 import { removeTree, removeTreeSync } from "./core/remove-tree.js";
 import { knowledgeRoot } from "./bot-knowledge.js";
+import { eventLabel, isEventTask } from "./event-task.js";
 import { pruneFileChanges } from "./file-undo-store.js";
 import { checkBotQueues } from "./task-queue.js";
 import { join } from "node:path";
@@ -181,7 +182,12 @@ function botEdit(id, changes, now) {
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name, "name must not be empty.");
     if (changes.mission !== undefined) next.prompt = checkJobPrompt(changes.mission, { field: "mission", max: MAX_MISSION_CHARS });
-    if (next.prompt !== job.prompt) delete next.specialty_ai;
+    // An existing bot can receive a new assignment. Preserve its original
+    // identity and leave the date alone when a form just resaves the text.
+    if (next.prompt !== job.prompt) {
+      next.mission_updated_at = new Date(now).toISOString();
+      delete next.specialty_ai;
+    }
     if (changes.specialty !== undefined) {
       const specialty = checkSpecialty(changes.specialty);
       if (specialty) next.specialty = specialty;
@@ -332,6 +338,11 @@ export function notebookVersion(id) {
 
 function notebookStat(id) {
   try { return statSync(notebookPath(id)); } catch { return null; }
+}
+
+// The desktop can look for changed notes without opening every notebook.
+export function notebookUpdatedAt(id) {
+  return Math.floor(notebookStat(id)?.mtimeMs ?? 0);
 }
 
 function notebookStamp(id, text, info = notebookStat(id)) {
@@ -930,7 +941,7 @@ export function botChatBrief(bot) {
     botBrowserLine(bot),
     botStateLine(bot, tasks.length > 0),
     ...(tasks.length ? [`YOUR SCHEDULED TASKS (${tasks.length}, use list_scheduled_tasks for details)`,
-      ...tasks.slice(0, 12).map(task => `- ${task.id} ${clipLine(task.name, 80)} (${task.schedule}${task.enabled ? "" : ", paused"})`)] : []),
+      ...tasks.slice(0, 12).map(task => `- ${task.id} ${clipLine(task.name, 80)} (${isEventTask(task) ? eventLabel(task.event) : task.schedule}${task.enabled ? "" : ", paused"})`)] : []),
     "",
     "MISSION (set by the user)",
     bot.prompt,
@@ -948,7 +959,7 @@ export function botChatBrief(bot) {
       `teaches you something that should hold for future runs, save it before you reply: bot_notebook with id "${bot.id}" and the complete ` +
       "updated notebook (keep what is still true). Gizmo also reviews this chat into the notebook later, but saving it yourself is what makes it " +
       "certain. Change the mission or its schedule with bot_update only when the user asks for that.",
-    "- Use schedule_task for a separate task of yours. Use update_scheduled_task to change one, keeping its history.",
+    "- Use watch_event for new files, inbox mail or task results. Use schedule_task for timed work and update_scheduled_task to keep its history.",
     "- Asked to do the task now: do the mission here, with the user watching. Unlike an unattended run you may ask questions and request " +
       "approvals. Finish by updating the notebook. Use bot_run only when the user wants an unattended run in the background.",
     "- Anything else the user asks: help as usual with every tool you have.",

@@ -210,5 +210,14 @@ export default {
   actions: {
     artifacts: (state) => listArtifacts(state),
     artifactRecord: (state, id) => { const record = findArtifact(state, id); return record ? { ...record } : null; },
+    // An unattended draft joins this chat's Files without opening a panel
+    // over the user's current work. The host post persists both together.
+    addDraft(state, file) {
+      const prior = state.items.find(item => item.path === file.path);
+      if (prior) return prior.id;
+      const record = registerArtifact(state, file);
+      void announceArtifact(state, record, { show: false, card: false });
+      return record.id;
+    },
   },
 };

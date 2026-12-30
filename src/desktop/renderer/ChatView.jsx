@@ -3,7 +3,7 @@ import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, 
 import { Icon, IconButton } from './Icons.jsx';
 import { BotAvatar, BotOwner, SpeakingBot, useBotProfiles } from './BotAvatar.jsx';
 import { botAccentStyle } from './bot-appearance.js';
-import { botPresence, orion } from './bots-view.js';
+import { botPresence, latestEventPing, orion } from './bots-view.js';
 import { SidebarOpener } from './Sidebar.jsx';
 import { Composer } from './Composer.jsx';
 import { TaskQueue } from './TaskQueue.jsx';
@@ -390,6 +390,7 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   const [deleting, setDeleting] = useState(false);
   const settled = summary?.settled === true;
   const profile = bot ?? mainBot;
+  const ping = latestEventPing(profile);
   const presence = botPresence(profile, summary);
   const { color } = useBotProfiles().lookFor(profile.id);
   const accent = useMemo(() => botAccentStyle(color), [color]);
@@ -457,6 +458,14 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
           onClick={() => actions.resumeHere(summary.sessionId)}>Continue here</button>
       </div>}
       {!busy && !waiting && <ContinuingChip continuation={chat.continuation} onResume={() => actions.submit(chat.id, '/continue', []).catch(report)} onNewTask={() => actions.submit(chat.id, '/task new', []).catch(report)} />}
+      <div className="event-ping" aria-live="polite" aria-atomic="true">
+        {ping && <button type="button" className="hstack" onClick={event => actions.openResult(ping, event.currentTarget, chat.id)}>
+          <Icon name="bell" size={18} />
+          <span className="vstack"><strong className="truncate">{profile.name} · {ping.name}</strong>
+            <span className="caption truncate">{ping.summary}</span></span>
+          <span className="ping-action">Open report</span>
+        </button>}
+      </div>
       <div className="composer-dock">
         <Composer key={chat.id} chatId={chat.id} chats={chats} busy={busy} waiting={waiting} workspaceMismatch={workspaceMismatch}
           covered={covered} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}

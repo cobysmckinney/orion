@@ -2,7 +2,7 @@
 // and a whole conversation as Markdown (the user's messages and the answers,
 // not the work steps, reasoning or notices). Pure; unit-tested in Node.
 import { splitTurn } from './turns.js';
-import { isReplyRole } from '../../ui-roles.js';
+import { FOLLOW_UP, isReplyRole } from '../../ui-roles.js';
 import { BRAND } from './brand.js';
 
 const joinTexts = entries => entries.map(entry => String(entry.text ?? '').trim()).filter(Boolean).join('\n\n');
@@ -21,7 +21,7 @@ function messageMarkdown(group, author) {
     return answer && `### ${author}\n\n${answer}`;
   }
   const entry = group.entry ?? {};
-  const speaker = isReplyRole(entry.role) ? author : SPEAKERS[entry.role];
+  const speaker = isReplyRole(entry.role) || entry.role === FOLLOW_UP ? author : SPEAKERS[entry.role];
   const text = String(entry.text ?? '').trim();
   return speaker && text ? `### ${speaker}\n\n${text}` : '';
 }
