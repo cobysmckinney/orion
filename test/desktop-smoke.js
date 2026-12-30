@@ -5529,6 +5529,11 @@ try {
   await js("document.querySelector('#settings-connection-slack .app-row').click()");
   const slack = '#settings-connection-slack';
   await until(`!!document.querySelector('${slack} input[type=password]')`);
+  const botChoice = text => `[...document.querySelectorAll('${slack} .account-bots label')].find(label => label.textContent.startsWith('${text}')).querySelector('input')`;
+  assert.equal(await js(botChoice('All bots') + '.checked'), true);
+  await js(botChoice('Selected bots') + '.click()');
+  await until(`!!document.querySelector('${slack} .account-choices')`);
+  await js(botChoice('Gizmo') + '.click()');
   // The token passes through the real preload and main checks. Only the
   // HTTPS reply is a stand-in and this account is never remembered.
   const beforeSlack = globalThis.fetch;
@@ -5541,15 +5546,17 @@ try {
     };
     const submit = async () => {
       await fill(slack + ' input[type=password]', 'fixture-token');
-      await js(`(() => { const remember = document.querySelector('${slack} .app-setup input[type=checkbox]:checked'); remember?.click(); })()`);
+      await js(`(() => { const remember = [...document.querySelectorAll('${slack} .app-setup label')].find(label => label.textContent.includes('Remember on this computer'))?.querySelector('input'); if (remember?.checked) remember.click(); })()`);
       await js(`document.querySelector('${slack} form').requestSubmit()`);
     };
     await submit();
     await until(`!!document.querySelector('${slack} form') && !!document.querySelector('${slack} .app-issue')`);
     assert.equal(await js(`document.querySelector('${slack} input[type=password]').value`), '');
+    assert.deepEqual([await js(botChoice('All bots') + '.checked'), await js(botChoice('Gizmo') + '.checked')], [false, true], 'a refusal keeps the chosen bot (#1547)');
     await submit();
     await until(`document.querySelector('${slack} .app-connected')?.textContent === 'Connected'`);
     assert.deepEqual(checks, [true, true]);
+    assert.deepEqual(await js("window.orion.connections.apps.status().then(view => view.apps.find(app => app.id === 'slack').connection.botIds)"), ['main']);
     assert.doesNotMatch(await js(`document.querySelector('${slack}').textContent`), /fixture-token/);
     await js("window.orion.connections.apps.disconnect('slack')");
   } finally { globalThis.fetch = beforeSlack; }

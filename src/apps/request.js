@@ -11,10 +11,21 @@ const SAFE_HEADERS = new Set(["accept", "content-type", "notion-version", "inter
 const outside = () => new AppProblem("This request is outside the app’s permitted operations.", "invalid");
 
 export class AppProblem extends Error {
+  // A watch can try again after a temporary failure. "unavailable" alone
+  // does not say so: a redirect or an unreadable answer has it as well.
+  temporary = false;
   constructor(message, reason = "unavailable") {
     super(message);
     this.reason = reason;
   }
+}
+
+// The connection failed, or the server was busy or down. A failed connection
+// always carries a code. A refused redirect, a partial answer or one that
+// cannot be read does not.
+function temporaryFailure(error, response) {
+  if (response && !response.ok) return !response.redirected && (response.status === 429 || response.status >= 500);
+  return typeof error?.cause?.code === "string";
 }
 
 // Never surface a request, provider response, storage exception or URL as
@@ -100,8 +111,9 @@ export function appRequest(app, credential, { signal, fetchImpl = globalThis.fet
       return json;
     } catch (error) {
       signal?.throwIfAborted();
-      if (deadline.aborted) throw new AppProblem("The app took too long. Try again later.", "timeout");
-      throw appProblem(error);
+      const problem = deadline.aborted ? new AppProblem("The app took too long. Try again later.", "timeout") : appProblem(error);
+      problem.temporary = deadline.aborted || temporaryFailure(error, response);
+      throw problem;
     }
   };
 }

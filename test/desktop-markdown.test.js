@@ -261,6 +261,28 @@ test("a mixed column orders signed decimals numerically with blanks last and sta
   assert.deepEqual(indices("descending"), [2, 8, 3, 5, 6, 7, 1, 4, 0, 9]);
 });
 
+// The rows' values in the order the table shows them.
+function sortedColumn(values, order = "ascending") {
+  const target = new FakeElement("div");
+  renderMarkdown(target, ["| Item | Price |", "| --- | --- |", ...values.map((value, i) => `| ${i} | ${value} |`)].join("\n"));
+  const rows = [...target.childNodes[0].childNodes[0].childNodes[1].childNodes];
+  return orderedRows(rows, 1, order).map(row => tableRowData(row).values[1]);
+}
+
+test("a column of prices or percentages sorts by number, and unclear forms keep text order (#1570)", () => {
+  const prices = ["$1,299", "", "$899", "$2,050", "$10"];
+  assert.deepEqual(sortedColumn(prices), ["$10", "$899", "$1,299", "$2,050", ""]);
+  assert.deepEqual(sortedColumn(prices, "descending"), ["$2,050", "$1,299", "$899", "$10", ""]);
+  assert.deepEqual(sortedColumn(["100%", "9.5%", "-12 %", "0.125%"]), ["-12 %", "0.125%", "9.5%", "100%"]);
+  assert.deepEqual(sortedColumn(["1,000,000.50 €", "€20", "-€3", "€-4"]), ["€-4", "-€3", "€20", "1,000,000.50 €"]);
+  const text = values => [...values].sort(new Intl.Collator(undefined, { sensitivity: "base" }).compare);
+  for (const unclear of [
+    ["$1,299", "€899", "$2,050", "$10"], ["€0,299", "€12", "€0,899"], ["$001,299", "$899", "$10"], ["€1.299", "€899", "€10"], ["$12,99", "$899", "$1000"], ["$1,2345", "$899", "$1000"],
+    ["$10 to $20", "$9", "$100"], ["$10/mo", "$9", "$100"], ["$100%", "$9", "$10"], ["$9", "10%", "$100"], ["$", "$9", "$10"],
+  ]) assert.deepEqual(sortedColumn(unclear), text(unclear), unclear.join(" "));
+  assert.equal(spreadsheetRows([["$1,299", "-$5", "-4%"]]), "$1,299\t'-$5\t'-4%", "Copy rows is unchanged");
+});
+
 test("pipe tables render with a header, body rows and alignment; text inside stays text", () => {
   const table = ["| A | B |", "| :--- | ---: |", "| **x** | <b>2</b> |", String.raw`| y \| z | 3 |`].join("\n");
   assert.equal(fullRender(table),

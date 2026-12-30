@@ -25,7 +25,7 @@ export function resumeHint({ schedule, event, watch, recoveredPaused, lastStatus
   }
   const noun = event.source === 'file' ? 'files' : 'items';
   const skip = `Resume from now skips waiting ${noun}, including arrivals during the pause.`;
-  if (event.gap || recoveredPaused || lastStatus === 'Interrupted') return skip;
+  if ((event.gap && !event.outage) || recoveredPaused || lastStatus === 'Interrupted') return skip;
   return skip + ` Choose Review missed items to include up to 20 ${noun}.`;
 }
 

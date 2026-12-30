@@ -515,7 +515,7 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
       const attachmentRequests = chat.attachmentRequests.filter(id => id !== event.request);
       return recoverAttachments({ ...chat, attachmentRequests }, event.attachments, event.request);
     }
-    case 'restore-input': return offerInput(chat, { text: String(event.text ?? ''), nonce: event.seq ?? now });
+    case 'restore-input': return offerInput(chat, { text: String(event.text ?? ''), nonce: event.seq ?? now, ifEmpty: true });
     case 'focus': return { ...chat, focusRequest: chat.focusRequest + 1 };
     case 'follow': return { ...chat, followRequest: chat.followRequest + 1 };
     default: return chat;

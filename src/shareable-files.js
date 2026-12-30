@@ -12,7 +12,7 @@ function isInside(root, target) {
   return path === "" || (!path.startsWith("..") && !isAbsolute(path));
 }
 
-export function isOrionPrivateFile(path) {
+export function isGizmoPrivateFile(path) {
   const full = resolveAbsPath(path);
   if (isPrivateConfigFile(full)) return true;
   if (!isProtectedPath(full)) return false;
