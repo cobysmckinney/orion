@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState, memo } from 'react';
-import { BotNotebook } from './BotNotebook.jsx';
 import { briefingTask } from './bot-editor.js';
 import { Button, Empty } from './ui.jsx';
 import { BotAvatar, BotBadge, useBotProfiles } from './BotAvatar.jsx';
@@ -17,11 +16,11 @@ import { orion, botChatAfterSave, libraryOwnerProps } from './bots-view.js';
 
 const api = window.orion;
 
-function BotDetails({ bot, section, profile, notebook, skills, memory, onComputer, onEditTask, children }) {
+function BotDetails({ bot, section, profile, skills, memory, onComputer, onEditTask, children }) {
   const [tab, setTab] = useState(section);
   const [visited, setVisited] = useState([section]);
   const primary = bot.id === orion.id;
-  const sections = ['Profile', 'Tasks', ...(primary ? [] : ['Notebook']), 'Skills', 'Memory', 'Computer'];
+  const sections = ['Profile', 'Tasks', 'Memory', 'Skills', 'Computer'];
   function select(next) {
     setTab(next);
     if (!visited.includes(next)) setVisited([...visited, next]);
@@ -39,7 +38,6 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
     </div>
     {/* Keep each editor and any pending save with this bot across tabs. */}
     <div hidden={tab !== 'profile'}>{profile}</div>
-    <div hidden={tab !== 'notebook'}>{notebook}</div>
     {/* Fetch each library only on its first visit, then keep its drafts and pending saves. */}
     {visited.includes('skills') && <div hidden={tab !== 'skills'}>{skills}</div>}
     {visited.includes('memory') && <div hidden={tab !== 'memory'}>{memory}</div>}
@@ -162,8 +160,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
       bots.setData(await api.bots.action(id, action, payload));
       if (action === 'computer') await tasks.reload();
     } catch (problem) {
-      if (action.includes('notebook')) bots.reload();
-      else onError(problem);
+      onError(problem);
       throw problem;
     }
   };
@@ -194,8 +191,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
     return <BotDetails key={profile.id} bot={profile} section={section} profile={form} onComputer={act} onEditTask={editTask}
       skills={<SkillsPage embedded owner={profile} {...library} refresh={refresh} onError={onError} onCompose={onCompose} />}
-      memory={<MemoryPage embedded {...library} refresh={refresh} onError={onError} onOpenSession={onOpenSession} />}
-      notebook={!main && <BotNotebook bot={profile} limit={limits?.notebook} onAction={act} />}>
+      memory={<MemoryPage embedded {...library} directory={bots} refresh={refresh} onError={onError} onOpenSession={onOpenSession} />}>
       {!profile.runsDisabled && <div className="task-shortcuts">
         <Button small icon="clock" onClick={() => setDraft({ watch: true })}>Watch for a reply</Button>
         <Button small icon="bell" onClick={() => setDraft({ event: true })}>New event trigger</Button>

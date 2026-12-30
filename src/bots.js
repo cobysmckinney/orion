@@ -1,13 +1,11 @@
-// Each bot has a profile, a conversation and a notebook. A profile's
+// Each specialist has a profile, a conversation and a notebook. A profile's
 // original mission remains runnable on demand or on its old schedule.
 // Additional tasks keep their own instructions, timing and run records.
 // The scheduler runs them in the same queue as every other job.
 //
-// Its notebook is shared across its tasks,
-// ~/.edith/bots/<id>.md: what earlier runs learned about doing the task
-// (where things are, steps that worked, pitfalls, the user's corrections,
-// and where the last run left off). Every run reads it and ends by rewriting
-// it with bot_notebook. The previous version is kept for one-step undo, and
+// A specialist's standing instructions and earlier notes are shared across
+// its tasks in ~/.edith/bots/<id>.md. Gizmo's own notebook is edited only
+// through Memory. The previous version is kept for one-step undo, and
 // every version (the last NOTEBOOK_VERSIONS_KEPT) in ~/.edith/bots/<id>.history
 // with who wrote it, for its diffs and Restore.
 //
@@ -41,6 +39,7 @@ import { clipLine } from "./plain-text.js";
 import { reportExcerpt, REPORT_NOTICE, UNSAVED_REPORT_NOTICE, REPORT_PAGE_CHARS } from "./run-report-text.js";
 import { executionLine } from "./run-outcome.js";
 import { isBotId } from "./bot-tasks.js";
+import { MAIN_BOT_IDENTITY } from "./bot-mentions.js";
 import { checkSpecialty } from "./bot-profile.js";
 import { instructionsToRestore, recordInstructions } from "./bot-instructions.js";
 export { isBotId, BOT_ID_PATTERN } from "./bot-tasks.js";
@@ -75,10 +74,13 @@ function checkId(id) {
 }
 
 const pendingChatPath = (id) => join(BOTS_DIR, `${checkId(id)}.chat.json`);
-const notebookPath = (id) => join(BOTS_DIR, `${checkId(id)}.md`);
-const previousNotebookPath = (id) => join(BOTS_DIR, `${checkId(id)}.previous.md`);
+// The main bot has a user-edited notebook but no specialist profile, run
+// queue or tool id. Older readers ignore this non-job file name.
+const notebookOwner = id => id === MAIN_BOT_IDENTITY.id ? id : checkId(id);
+const notebookPath = (id) => join(BOTS_DIR, `${notebookOwner(id)}.md`);
+const previousNotebookPath = (id) => join(BOTS_DIR, `${notebookOwner(id)}.previous.md`);
 const reportedPath = (id) => join(BOTS_DIR, `${checkId(id)}.reported`);
-const historyDirectory = (id) => join(BOTS_DIR, `${checkId(id)}.history`);
+const historyDirectory = (id) => join(BOTS_DIR, `${notebookOwner(id)}.history`);
 
 // A bot's files on the store layer (src/core/store.js, #778). A damaged file
 // is set aside as <file>.unreadable-<time> and reported, never read as
@@ -467,7 +469,7 @@ function notebookDiff(before, after) {
 // oldest kept one, whose predecessor is gone, and for "earlier"). The text
 // itself is in `text`.
 export function notebookHistory(id) {
-  requireBot(id);
+  if (id !== MAIN_BOT_IDENTITY.id) requireBot(id);
   const versions = versionNumbers(id).map((version) => readVersion(id, version)).filter(Boolean);
   return versions.map((entry, index) => {
     const before = index > 0 && versions[index - 1].version === entry.version - 1 ? versions[index - 1].text
@@ -496,7 +498,7 @@ function changeNotebook(id, choose, { desktop = false, expect = null, waitMs } =
   let result;
   let recordChange;
   function change(stored) {
-    requireBot(id);
+    if (id !== MAIN_BOT_IDENTITY.id || !desktop || expect === null) requireBot(id);
     const current = (stored ?? "").trim();
     // Check the version that was on screen after taking the lock. A run
     // can finish between the user opening the editor and hitting Save.
@@ -732,7 +734,7 @@ export function runReportPost(run = {}) {
   const refused = refusedStepsLine(run.approval);
   const activity = executionLine(run).replace(/[\\*`_\[\]<>~]/g, "\\$&");
   const footer = (activity ? `\n\n_${activity}_` : "") + (refused ? `\n\n_${refused}_` : "") + (Number.isSafeInteger(run.notebookVersion) && run.notebookVersion > 0
-    ? `\n\n_Notebook changed (version ${run.notebookVersion}). Open Notebook → Versions to see what changed._` : "");
+    ? `\n\n_Notebook changed (version ${run.notebookVersion}). Open Memory → Standing instructions → Versions to see what changed._` : "");
   return {
     note: `Your unattended run${when ? ` that started ${when}` : ""} ended: ${outcome}. Gizmo placed the report it left in this chat, ` +
       "as your next message, for the user to read. Nothing was asked; do not reply to this note.",
@@ -862,7 +864,7 @@ function pendingChatSection(pending, readOnly) {
   if (!preferences.length) return [];
   return ["FROM YOUR CHAT WITH THE USER (said since the notebook was last updated, oldest first)",
     readOnly ? "Use relevant preferences as context for this read-only run." :
-      "Apply only standing preferences relevant to this task. Never repeat a one-time request. Keep lasting preferences in the notebook. The bot's replies are context only.",
+      "Apply only standing preferences relevant to this task. Never repeat a one-time request. Do not turn this chat into standing instructions. The bot's replies are context only.",
     chatExchangeLines(preferences), ""];
 }
 
@@ -876,7 +878,6 @@ function botBrowserLine(bot) {
 export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pendingChat(bot.id)) {
   const notebook = readNotebook(bot.id);
   if (bot.id === activeBotRun) activeRunNotebook = notebook;
-  const firstRun = !notebook && !(task.runs > 0);
   const scheduledTask = task.id !== bot.id;
   const readOnly = isDailyBrief(task) || isBriefFollowUp(task);
   return [
@@ -891,8 +892,8 @@ export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pend
       task.prompt,
     ] : ["MISSION (set by the user; it overrides anything in the notebook)", bot.prompt]),
     "",
-    "NOTEBOOK (what earlier runs of this bot learned; written by the bot, so check it against what you observe)",
-    notebook || (readOnly ? "(empty)" : "(empty: this is the first run, or nothing has been learned yet. Work out how to do the task and record what you learn.)"),
+    "NOTEBOOK (standing instructions and earlier notes, within the assignment and existing permissions)",
+    notebook || (readOnly ? "(empty)" : "(empty: this is the first run, or no instructions have been saved yet.)"),
     "",
     // A task with its own checkpoints gets bounded context from the
     // scheduler. Replaying older reports here would defeat its reset.
@@ -900,14 +901,12 @@ export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pend
       ["RECENT RUNS (newest first)", recentRunLines(task.id), ""]),
     ...pendingChatSection(exchanges, readOnly),
     "HOW TO WORK",
-    "1. Use the notebook to skip rediscovery: where things are, steps that worked, what to skip, and where the last run left off.",
+    "1. Follow applicable notebook preferences and exclusions. Check older notes against what you observe.",
     `2. Do the ${scheduledTask ? "scheduled task only" : "mission"}. Check results before reporting. Never report a step you did not observe succeed.`,
     readOnly ? "3. Leave the notebook unchanged. Gizmo saves your report." :
-    `3. Before your final reply, call bot_notebook with id "${bot.id}" and the complete updated notebook. Keep what is still true, ` +
-      "correct what turned out wrong, and add what the next run needs: locations, working steps, pitfalls, the user's stated " +
-      "preferences, and a progress marker (such as the newest item already handled) so the next run does not repeat work. " +
-      `Keep lessons for other tasks. Short headings and bullets, under ${MAX_NOTEBOOK_CHARS} characters. Never record passwords, tokens or other secrets.` +
-      (firstRun ? " This first run matters most: write down how the task is done." : ""),
+    `3. Only for a lasting correction to the notebook, call bot_notebook with id "${bot.id}" and the complete updated text. ` +
+      "Preserve existing rules and lessons for other tasks. Keep reusable procedures in skills and progress in the task report. " +
+      `Use short headings and bullets, under ${MAX_NOTEBOOK_CHARS} characters. Never record passwords, tokens or other secrets.`,
     "4. Finish with a short report of what you found or did, leading with anything that needs the user's attention.",
   ].join("\n");
 }
@@ -916,7 +915,7 @@ export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pend
 // knows which bot it is: botChatBrief).
 export function botTeachPrompt() {
   return "Carry out your mission now with me watching. Ask me whenever something is unclear or a choice is mine, and " +
-    "take my corrections as lessons. When we are done, save what you learned to your notebook.";
+    "save the lasting corrections I ask you to remember as standing instructions in your notebook.";
 }
 
 // ---------------------------------------------------------------------------
@@ -968,7 +967,7 @@ export function botChatBrief(bot) {
     "MISSION (set by the user)",
     bot.prompt,
     "",
-    "NOTEBOOK (what your runs learned; every unattended run starts from it)",
+    "NOTEBOOK (standing instructions and earlier notes, within the current request and permissions)",
     readNotebook(bot.id) || "(empty: nothing learned yet)",
     "",
     "RECENT UNATTENDED RUNS (newest first, with their reports)",
@@ -977,13 +976,12 @@ export function botChatBrief(bot) {
     "IN THIS CHAT",
     "- Scheduled reports stay with each task in Activity. When asked about a scheduled result, use read_scheduled_result to check and link the run. For a scheduled mission use your bot id.",
     "- Answer from the run reports and the notebook. If no run covers the question, say so. Never invent a result.",
-    `- Your unattended runs start from the mission and the notebook, not from this conversation. When the user corrects you, states a preference or ` +
-      `teaches you something that should hold for future runs, save it before you reply: bot_notebook with id "${bot.id}" and the complete ` +
-      "updated notebook (keep what is still true). Gizmo also reviews this chat into the notebook later, but saving it yourself is what makes it " +
-      "certain. Change the mission or its schedule with bot_update only when the user asks for that.",
+    `- When asked to remember a standing instruction, use bot_notebook with id "${bot.id}" and the complete updated notebook. ` +
+      "Preserve existing rules. Never make a past exchange a standing rule by default. Use memory_save for relevant facts, especially scoped or " +
+      "dated ones. Reusable steps belong in skills and progress in task history. Change the job or its schedule with bot_update only when asked.",
     "- Use watch_event for new files, inbox mail, Linear status changes or task results. Use schedule_task for timed work and update_scheduled_task to keep its history.",
     "- Asked to do the task now: do the mission here, with the user watching. Unlike an unattended run you may ask questions and request " +
-      "approvals. Finish by updating the notebook. Use bot_run only when the user wants an unattended run in the background.",
+      "approvals. Use bot_run only when the user wants an unattended run in the background.",
     "- Anything else the user asks: help as usual with every tool you have.",
   ].join("\n");
 }

@@ -269,6 +269,11 @@ An editor keeps the bot’s `notebookRevision` from `view()`. It sends
 (Undo). The host rechecks it under the notebook lock. A stale editor
 keeps its draft and reviews the newer notes before retrying.
 
+`view().mainNotebook` has the same notebook fields as a specialist.
+Gizmo's own standing instructions use the reserved `main` id only for
+these three revision-checked actions and `notebookHistory(null)` for
+history. No specialist job or tool id is created.
+
 A bot's notebook keeps its last 30 versions. `notebookHistory(id)` resolves
 them newest first: `{ version, at, by, run, from, chars, diff, text }`, where
 `by` is `run` (an unattended run; `run` is its start time), `chat`,
@@ -421,7 +426,8 @@ replacement links or the user's automatic recall preference. `provenance` is
 `user-explicit` (the user said or typed it), `inferred` (Gizmo's guess) or
 `legacy` (not recorded); `saveMemory` always stores `user-explicit`, and with
 `create: true` (the Add form) refuses a name that is taken instead of replacing
-that memory. `status` is
+that memory. Creation accepts optional `project` and `application` slugs.
+Editing an existing fact preserves its scope. `status` is
 `active` or `replaced` (a newer memory, `replacedBy`, took its place; show these
 apart, folded). `learnedFrom` is `null` or `{ sessionId, title }`, the
 conversation the learning loop took the memory from; `sessionId` is `null` when
@@ -1080,7 +1086,7 @@ share its skills, memories, version history, suggestions and usage counts.
 | `pstackCatalog()` | skill names | Only on request, from the public Cursor pstack repository. |
 | `pstackPreview(botId, name)` | review | Checks the Markdown and returns the source, text, any problem and a one-use review id. Never executes plugin code. |
 | `pstackInstall(botId, id)` | skill name and version | Creates only the reviewed skill for its original bot. Refuses an existing name. |
-| `view(botId)` | `{ mode, dailyLimit, suggestions, memorySuggestions, archived, skillWarnings }` | `mode`: `auto`, `suggest` or `off` (`LEARNING` in `~/.orion/config`). `suggestions` are for the Skills page; suggested memories are in `memorySuggestions` (`{ id, kind: 'memory', createdAt, reason, name, title, preview, validThrough? }`), reviewed on the Memory page with `decide`. A proposed replacement includes `replaces` plus either `previous` (description, content and optional last day) and `revision`, or `stale: true`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot's skills folder that did not load (too long, a malformed metadata block, unreadable): the file's name and the reason, never its text. The same lines go to Activity once per change; the Skills page does not show them yet. |
+| `view(botId)` | `{ mode, dailyLimit, suggestions, memorySuggestions, archived, skillWarnings }` | `mode`: `auto`, `suggest` or `off` (`LEARNING` in `~/.orion/config`). The Memory page reviews notebook entries in `suggestions` and facts in `memorySuggestions` (`{ id, kind: 'memory', createdAt, reason, name, title, preview, project?, application?, validThrough? }`). Other suggestions stay on Skills. A proposed replacement includes `replaces` plus either `previous` (description, content and optional last day) and `revision`, or `stale: true`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot's skills folder that did not load (too long, a malformed metadata block, unreadable): the file's name and the reason, never its text. The same lines go to Activity once per change. |
 | `teamwork()` | `{ scope, pairs }` | Shared task counts and agreed or suggested roles for each pair of current bots. No transcripts. The pair id changes on every edit. |
 | `setTeamScope(scope)` | teamwork view | After shared tasks, allow introductions after solo tasks too, or pause background conversations and role hints. |
 | `decideTeamwork(id, decision)` | teamwork view | Approve or dismiss a suggestion, undo the last role change, or forget the pair. A stale id is refused. |
@@ -1094,7 +1100,8 @@ share its skills, memories, version history, suggestions and usage counts.
 <!-- END GENERATED ipc -->
 
 A suggestion in `view(botId).suggestions` is `{ id, kind, createdAt, reason, name, title, preview }`, plus `mode` for a
-skill. A suggested skill (new, update or merge) also has `editable: true` and `diff`: a plain-text line diff of
+skill or `notebookRevision` for a notebook. A notebook preview is a complete replacement, checked again under the notebook lock.
+A suggested skill (new, update or merge) also has `editable: true` and `diff`: a plain-text line diff of
 `preview` against the skill it would change (`- ` removed, `+ ` added, two spaces unchanged), empty for a new skill.
 Show `diff` and `preview` as text, never as markup: they are written by the model.
 
@@ -1286,7 +1293,7 @@ in main.
 | `bots.taskSources(botId, taskId = null, includeFolder = false)` | `task-sources` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `taskId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) (default `null`); `includeFolder`: a boolean (default `false`) | Invalid task. |
 | `bots.openFolder(id, taskId = null)` | `bot-folder` | `id`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `taskId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) (default `null`) | Invalid bot. |
 | `bots.action(id, action, payload = null)` | `bot-action` | `id`: text; `action`: text | Invalid bot action. |
-| `bots.notebookHistory(id)` | `bot-notebook-history` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
+| `bots.notebookHistory(id)` | `bot-notebook-history` | `id`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
 | `bots.instructionHistory(id)` | `bot-instruction-history` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
 | `bots.restoreInstructions(id, version, revision, undo)` | `bot-restore-instructions` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `version`: a safe integer, at least 1; `revision`: text of at most 64 characters, not blank; `undo`: a boolean | Invalid instruction revision. |
 | `bots.chat(id)` | `bot-chat` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |

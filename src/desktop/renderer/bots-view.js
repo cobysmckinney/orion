@@ -39,7 +39,7 @@ export function botStatus(bot) {
 // Build the sidebar, profile tabs and timetable together. A missing
 // specialist during a refresh never reassigns its tasks to Gizmo.
 export function botRoster(data, jobs) {
-  const mainBot = { ...orion, workspace: data?.workspace, tasks: [] };
+  const mainBot = { ...orion, ...data?.mainNotebook, workspace: data?.workspace, tasks: [] };
   const bots = data && (Array.isArray(data.bots) ? data.bots : []).map(bot => ({ ...bot, tasks: [] }));
   const profiles = [mainBot, ...(bots ?? [])];
   const members = botRosterHandles(bots);

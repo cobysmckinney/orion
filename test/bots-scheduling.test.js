@@ -74,7 +74,7 @@ test("after five runs the notebook as it was before run 2 can be viewed and rest
   // Each run carries the version it wrote.
   const runs = bots.recentRuns(bot.id);
   assert.deepEqual(runs.map((run) => run.notebookVersion), [5, 4, 3, 2, 1]);
-  assert.match(bots.runReportPost(runs[0]).text, /Notebook changed \(version 5\).*Notebook → Versions/);
+  assert.match(bots.runReportPost(runs[0]).text, /Notebook changed \(version 5\).*Memory → Standing instructions → Versions/);
   assert.doesNotMatch(bots.runReportPost({ outcome: "Finished", report: "x" }).text, /Notebook changed/);
   // Restore version 1 from the Bots page: a new version of its own.
   const restored = await botsData.botActionFromDesktop(bot.id, "restore-notebook-version", 1);

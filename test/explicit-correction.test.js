@@ -122,6 +122,9 @@ test("a direct notebook instruction after a correction can be reviewed independe
   const input = { id: bot.id, notebook: original + "\n- Use the shipping date." };
   for (const [text, allow, expected] of [
     ["No, don't update your notebook.", true, 0],
+    ["No, don't update your standing instructions.", true, 0],
+    ["No, leave your standing instructions unchanged.", true, 0],
+    ["No, add this to your standing instructions. Use the shipping date.", false, 1],
     ["Do not change your notebook.", true, 0],
     ["No, note in your notebook that you should use the shipping date.", false, 1],
     ["No, don't worry about the chart, just add this to your notebook: use the shipping date.", false, 1],

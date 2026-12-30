@@ -56,7 +56,7 @@ export default [
   learning('view', 'learning', {
     params: [bot],
     returns: '`{ mode, dailyLimit, suggestions, memorySuggestions, archived, skillWarnings }`',
-    notes: '`mode`: `auto`, `suggest` or `off` (`LEARNING` in `{dataDir}/config`). `suggestions` are for the Skills page; suggested memories are in `memorySuggestions` (`{ id, kind: \'memory\', createdAt, reason, name, title, preview, validThrough? }`), reviewed on the Memory page with `decide`. A proposed replacement includes `replaces` plus either `previous` (description, content and optional last day) and `revision`, or `stale: true`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot\'s skills folder that did not load (too long, a malformed metadata block, unreadable): the file\'s name and the reason, never its text. The same lines go to Activity once per change; the Skills page does not show them yet.',
+    notes: '`mode`: `auto`, `suggest` or `off` (`LEARNING` in `{dataDir}/config`). The Memory page reviews notebook entries in `suggestions` and facts in `memorySuggestions` (`{ id, kind: \'memory\', createdAt, reason, name, title, preview, project?, application?, validThrough? }`). Other suggestions stay on Skills. A proposed replacement includes `replaces` plus either `previous` (description, content and optional last day) and `revision`, or `stale: true`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot\'s skills folder that did not load (too long, a malformed metadata block, unreadable): the file\'s name and the reason, never its text. The same lines go to Activity once per change.',
   }),
   learning('teamwork', 'teamwork', {
     returns: '`{ scope, pairs }`',

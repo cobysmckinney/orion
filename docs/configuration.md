@@ -292,7 +292,7 @@ What closing the window does while tasks are running. Choose ask (the question h
 
 ### LEARNING
 
-After a task, auto saves what the bot learned and offers Undo. With suggest, right-click the bot and choose Skills or Memory to review suggestions. Set off to stop automatic learning, including notebook reviews after messages. See [Skills and subagents](skills-and-subagents.md).
+After a task, auto saves learned skills and facts with Undo. Standing instructions proposed from a specialist’s chat await review in Memory unless you explicitly select auto. With suggest, review proposed changes in Skills or Memory. Set off to stop automatic learning, including notebook reviews after messages. See [Skills and subagents](skills-and-subagents.md).
 
 *Default: auto · Values: one of auto, suggest, off · Changed in: Settings, Behavior (Learn from my work)*
 

@@ -239,7 +239,7 @@ export const SETTINGS = Object.freeze([
     invalid: "Choose how Gizmo learns from your work.",
     label: "Learning", description: "auto applies learned skills and memories with undo, suggest queues them for review, off learns nothing.",
     group: "Learning", changedIn: "Settings, Behavior (Learn from my work)",
-    docs: "After a task, auto saves what the bot learned and offers Undo. With suggest, right-click the bot and choose Skills or Memory to review suggestions. Set off to stop automatic learning, including notebook reviews after messages. See [Skills and subagents](skills-and-subagents.md)." },
+    docs: "After a task, auto saves learned skills and facts with Undo. Standing instructions proposed from a specialist’s chat await review in Memory unless you explicitly select auto. With suggest, review proposed changes in Skills or Memory. Set off to stop automatic learning, including notebook reviews after messages. See [Skills and subagents](skills-and-subagents.md)." },
   { key: "LEARNING_DAILY_LIMIT", type: "integer", min: 0, max: 500, default: 20, scope: "app",
     label: "Learning reviews per day", description: "Shared across bots. A skill review can make up to 6 model requests.",
     group: "Learning",

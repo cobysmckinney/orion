@@ -48,6 +48,15 @@ export function scopeTags(memory) {
   return [memory?.project && `Project ${memory.project}`, memory?.application && `App ${memory.application}`].filter(Boolean);
 }
 
+export function recallDescription(memory) {
+  if (memory.status === 'replaced') return 'Replaced. Kept for review.';
+  if (memory.expired) return 'Expired. Automatic recall has stopped.';
+  if (memory.excluded) return 'Excluded from automatic recall.';
+  const scope = [memory.project && `project “${memory.project}”`, memory.application && `app “${memory.application}”`].filter(Boolean);
+  return scope.length ? `For this topic, the request must also name ${scope.join(' and ')}.` :
+    'This bot can recall the details when the topic matches.';
+}
+
 // Filter keys for a memory's scope: global when unscoped, else project:/app: keys.
 export function memoryScopeKeys(memory) {
   const keys = [memory?.project && `project:${memory.project}`, memory?.application && `app:${memory.application}`].filter(Boolean);
@@ -226,5 +235,14 @@ export function prepareMemorySave(fields, { editing = false, existingMemories = 
   }
   const { validThrough } = fields;
   if (validThrough !== undefined && validThrough !== '' && !validMemoryDate(validThrough)) return { error: 'Choose a valid last day.' };
-  return { payload: { name, description, type, content, create: !editing, ...(validThrough !== undefined && { validThrough }) } };
+  const scope = {};
+  if (!editing) {
+    for (const key of ['project', 'application']) {
+      const value = (fields[key] ?? '').trim().toLowerCase().replace(/\s+/g, '-');
+      if (!value) continue;
+      if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(value)) return { error: 'Use a short project or app name with letters, numbers, spaces or dashes.' };
+      scope[key] = value;
+    }
+  }
+  return { payload: { name, description, type, content, create: !editing, ...scope, ...(validThrough !== undefined && { validThrough }) } };
 }

@@ -15,7 +15,7 @@ const {
 
 const {
   MEMORY_TYPES, MemoryPage, MemoryEditor, MemoryDetails, MemoryRow,
-  MemoryNotice, MemoryFilters, SuggestedMemory,
+  MemoryNotice, MemoryFilters, SuggestedMemory, SuggestedInstructions,
 } = await import("../src/desktop/renderer/MemoryPage.jsx");
 
 const NOOP = () => {};
@@ -169,6 +169,30 @@ test("memory-view: save validation rejects blank/unsluggable inputs and detects 
   assert.deepEqual(edited, {
     payload: { name: "uses-helix", description: "Edits in Helix", type: "preference", content: "Uses Helix daily.", create: false },
   });
+});
+
+test("new facts use named project and app scopes, while edits cannot change them", () => {
+  const fields = { description: "Invoice prefix", type: "fact", content: "Amber.", project: "North Star", application: "Ledger" };
+  const { payload } = prepareMemorySave(fields);
+  assert.deepEqual([payload.project, payload.application], ["north-star", "ledger"]);
+  for (const project of ["../../", "资料", "-ledger", "a".repeat(65)]) {
+    assert.match(prepareMemorySave({ ...fields, project }).error, /project or app/);
+  }
+  const edit = prepareMemorySave({ ...fields, name: "billing" }, { editing: true });
+  assert.ok(!("project" in edit.payload) && !("application" in edit.payload));
+  assert.match(markup(MemoryDetails, { memory: fields, memories: [] }), /project “North Star” and app “Ledger”/);
+  assert.match(markup(MemoryDetails, { memory: { ...fields, excluded: true }, memories: [] }), /Excluded from automatic recall/);
+});
+
+test("pending standing instructions show the entire proposal as text and prevent stale approval", () => {
+  const bot = { notebook: "Current rule.", notebookRevision: 7 };
+  const item = { id: "s-2", preview: "<b>Proposed</b>\nSkip canceled rows.", notebookRevision: 7 };
+  const html = markup(SuggestedInstructions, { bot, item, onDecide: NOOP });
+  assert.match(html, /Current rule\.[\s\S]*&lt;b&gt;Proposed&lt;\/b&gt;\nSkip canceled rows\./);
+  assert.doesNotMatch(html, /<b>|disabled=""/);
+  const stale = markup(SuggestedInstructions, { bot: { ...bot, notebookRevision: 8 }, item, onDecide: NOOP });
+  assert.match(stale, /out of date[\s\S]*disabled="">Replace instructions/);
+  assert.doesNotMatch(stale, /disabled="">Reject/);
 });
 
 test("the last day is editable during review and expiry stays distinct from exclusion and replacement", () => {

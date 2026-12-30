@@ -117,7 +117,7 @@ function requestsSkillEdit(text) {
 // consent or as a refusal to save.
 function protectedKnowledge(text) {
   const negative = /\b(?:do not|don['’]?t|never|without|avoid|stop|leave|preserve|no (?:changes?|edits?|updates?)|hands off)\b/i;
-  const target = /\b(?:memory|memories|notebook|remember|learn|saved preferences?)\b/i;
+  const target = /\b(?:memory|memories|notebook|standing instructions?|remember|learn|saved preferences?)\b/i;
   const preserve = /\b(?:unchanged|untouched|unmodified|intact|off[- ]limits|alone|as (?:it is|they are|is)|not be (?:edited|modified|updated|changed))\b/i;
   const value = withoutRecallQuestions(reminder(privacyWords(text)));
   // Keep a complete "leave the chart alone" with the chart, on
@@ -149,6 +149,9 @@ function protectedKnowledge(text) {
 // Only a direct request in the user's own clause can send a correction
 // to the notebook tool. A refusal to change it must not become an offer.
 function notebookInstruction(text) {
+  // The Memory page calls the notebook “Standing instructions”. Apply
+  // the same refusal and exact-draft checks to either wording.
+  text = text.replace(/\bstanding instructions?\b/gi, "notebook");
   if (!/\bnotebook\b/i.test(text)) return null;
   let requested = null;
   // Negation covers every object in a list, even after "and" or a comma.

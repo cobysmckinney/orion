@@ -170,7 +170,7 @@ function WindowSettings({ values, commit }) {
 function LearningSettings({ values, commit }) {
   return <SettingsGroup id="settings-learning" title="Learning" description="Right-click a bot to review its skills and memory.">
     {values.learningMode && <SettingSelect setting="LEARNING" label="Learn from my work"
-      description="Choose how bots remember useful facts and procedures after a task."
+      description="Choose how bots remember facts and procedures. Standing instructions from chats await review in Memory unless you explicitly select automatic learning."
       value={values.learningMode} onChange={learningMode => commit({ learningMode })} choices={Object.entries(LEARNING_MODE_LABELS)} />}
   </SettingsGroup>;
 }

@@ -35,7 +35,7 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `subagents/` | Personal subagents and `settings.json`; see [Skills and subagents](skills-and-subagents.md#subagents). |
 | `schedule.json`, `schedule-runs/`, `scheduler.lock` | Scheduled tasks, bots, recurring task history, run reports, review decisions and the runner lock. Treat exports containing these as private. |
 | `run/` | On macOS and Linux, the sockets of the scheduler's leases: one is connectable only while the process holding it runs. On Windows they are named pipes and leave no files. |
-| `bots/<id>.md`, `<id>.previous.md`, `<id>.history` | Each bot's notebook, its previous version and its last 30 versions. |
+| `bots/<id>.md`, `<id>.previous.md`, `<id>.history` | Standing instructions, the previous notebook and up to 30 versions. Gizmo uses `main` in place of a specialist id. |
 | `bots/<id>.chat.json` | What was said in the bot's chat that its notebook has not taken in yet. Removed once it has. |
 | `bots/<id>.reported` | The latest on-demand mission report delivered to the bot’s chat. |
 | `schedule-runs/<id>/.seen` | The latest run seen in that task’s history. |

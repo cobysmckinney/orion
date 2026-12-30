@@ -130,6 +130,7 @@ export async function saveMemoryFromDesktop(fields, sessions) {
   // it may edit a memory they stated, and a later inference cannot overwrite it.
   const clearValidThrough = fields.validThrough === '';
   await saveMemoryAsync({ name, description: fields.description, type: fields.type, content: fields.content, provenance: 'user-explicit',
+    ...(fields.create && { project: fields.project, application: fields.application }),
     valid_through: clearValidThrough ? undefined : fields.validThrough }, { expectedRevision: fields.create ? null : fields.revision, clearValidThrough });
   return memoriesView(sessions);
 }

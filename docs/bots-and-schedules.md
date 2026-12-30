@@ -54,7 +54,7 @@ Pick a bot in the sidebar to open its chat. Right-click its name or point to it 
 
 In **Bot settings**, you can switch between **Profile**, **Skills**, **Memory** and the other tabs without losing unfinished edits. Save your changes before leaving the settings page or switching bots.
 
-Specialists also have **Notebook**, **Duplicate bot** and **Delete**. A copy starts with the same instructions, specialty and appearance and a fresh notebook, personal skills and memory. Messages and scheduled tasks stay with the original bot.
+Specialists also have **Duplicate bot** and **Delete**. A copy starts with the same profile instructions, specialty and appearance and a fresh notebook, personal skills and memory. Messages and scheduled tasks stay with the original bot.
 
 ## Find a bot by specialty
 
@@ -322,9 +322,13 @@ You can ask Gizmo, “Make a bot that checks the supplier portal every weekday a
 
 ### Mission and notebook
 
-A specialist starts with the instructions you give it and keeps a notebook of useful steps, pitfalls, corrections and where its work left off. Its scheduled work starts with those instructions, the notebook and the last three results. The bot can save up to 8,000 characters in the notebook. Gizmo refuses text that looks like a password, token or key.
+Keep a specialist’s job in **Profile**, reusable procedures in **Skills** and progress in the task’s history. Right-click any bot and choose **Memory** to review what it remembers.
 
-Right-click a specialist and choose **Notebook** to read or edit it. If the notebook changes while the bot is working, Gizmo refuses to replace your edits so the bot can merge its notes. **Undo last change** restores the previous version. **Versions** shows what changed and lets you restore an older version. Gizmo keeps 30 versions in `~/.orion/bots/<id>.history` until you delete the bot.
+- **Standing instructions** shows the bot’s notebook. Add a lasting preference or exclusion, such as “For North Star Ledger, skip canceled rows.” A specialist can use these notes in its chats and scheduled work. An automatic mission reads the same rules as the decision that started it. Editing the rules invalidates a pending decision. Gizmo’s own chats and scheduled tasks use its separate instructions, which you edit here.
+- **Pending changes** lets you review proposed instructions and facts before they take effect. Compare the full replacement with the saved text. A proposal based on an older version cannot replace your edits.
+- **Relevant facts** lets you add a fact and optionally give it a project, an app and a last day for recall. The bot can recall a few details that match the topic. For example, a fact about an invoice prefix for project North Star and app Ledger needs all three in the request or assignment. Words in standing instructions cannot supply missing names. Expired facts remain available for review and renewal.
+
+**Undo last change** restores the preceding notebook. **Versions** shows what changed and lets you restore an older version. Gizmo keeps the latest 30 versions in `~/.orion/bots/<id>.history`. The notebook holds up to 8,000 characters. Gizmo refuses text that looks like a password, token or key.
 
 ### Messaging a specialist
 
@@ -348,13 +352,11 @@ Gizmo and each specialist can still recall their own conversations and scheduled
 
 ### Learning from messages
 
-After a successful exchange, a specialist queues the conversation for review in `~/.orion/bots/<id>.chat.json` (the last 12, each side cut to 1500 characters, with anything that looks like a credential redacted). If you correct a request while the bot works, only the final applied direction is eligible. A stopped, paused or failed task leaves the queue unchanged.
+After a successful exchange, a specialist queues the conversation for review in `~/.orion/bots/<id>.chat.json` unless it already saved the notebook in that turn. The queue holds up to 12 exchanges with 1,500 characters per side. Gizmo redacts text that looks like a credential. If you correct a request while the bot works, only the final applied direction is eligible. A stopped, paused or failed task leaves the queue unchanged. After 90 seconds of quiet, a background review looks for lasting preferences or corrections and ignores one-off requests.
 
-Once the bot has been quiet for 90 seconds, one background model request reads the queue against the notebook and answers either NO CHANGE or with the complete updated notebook. An update is checked like any notebook write, keeps the previous version, and shows in its messages as "<bot> updated its notebook: ..." with View and Undo. Undo puts back the notebook that update replaced (an empty one, for a bot's first lesson); once the notebook has changed again it is refused, and you can review earlier versions under **Notebook → Versions**.
+By default, review proposed standing instructions under **Memory → Pending changes**. Explicitly choosing automatic learning lets the specialist save them with **View** and **Undo** in chat. Undo works while that change is current. Older versions stay available under **Memory → Standing instructions → Versions**.
 
-Each review uses one request from the shared [daily learning limit](configuration.md#learning_daily_limit). In **Suggest** mode, open the bot’s **Skills** page to approve or reject the complete proposed notebook. If the notebook changes before you approve, Gizmo keeps the newer notes. Turning learning off stops reviews and leaves messages queued, even when a reply is on its way.
-
-The review is told to keep only what should change future runs (corrections, preferences, what to skip, where things are) and to ignore small talk and one-off requests. It never runs alongside a turn of that chat, never replaces a notebook that changed while it worked, and skips directions the bot already saved in its notebook. Scheduled and event-triggered tasks can use standing preferences such as “Skip newsletters” while they’re still queued, even with learning off. Questions and one-time requests stay out of those tasks. When a task updates the notebook it clears only the preferences it saw.
+Each review uses one request from the shared [daily learning limit](configuration.md#learning_daily_limit). Turning learning off stops reviews and leaves messages queued, even when a reply is on its way. Scheduled and event-triggered tasks can use standing preferences such as “Skip newsletters” while they’re still queued, even with learning off. Questions and one-time requests stay out of those tasks. Automatic missions leave the queue alone.
 
 ### How scheduled work is stored
 

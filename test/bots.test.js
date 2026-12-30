@@ -785,7 +785,25 @@ test("an unattended run settles only the standing directions it received", () =>
   assert.match(reviewPrompt(bot, "", remaining), /What did the report say\?[\s\S]*blue cover today/);
 });
 
-test("a quiet bot chat is reviewed into the notebook, with a notice that can be undone", async () => {
+test("by default a quiet chat only proposes standing instructions for its own bot", async t => {
+  const { bot, state } = boundChat();
+  t.after(() => state.reviewer.close());
+  const { event, seen } = chatTurn("SUMMARY: Skip receipts.\nNOTEBOOK:\n- Skip receipts.", { userText: "Skip receipts today." });
+  botsFeature.onRequestFinished(event, { state });
+  assert.equal((await state.reviewer.flush()).status, "queued");
+  assert.match(seen.prompts[0], /Do not turn a past exchange into a rule/);
+  assert.match(seen.notices[0].text, /Memory/);
+  assert.equal(bots.readNotebook(bot.id), "");
+  const [proposal] = data.forBot(learningView)(bot.id).suggestions;
+  assert.equal(proposal.notebookRevision, 0);
+  assert.equal(proposal.preview, "- Skip receipts.");
+  assert.deepEqual(data.forBot(learningView)(null).suggestions, []);
+  assert.deepEqual(data.forBot(suggestionFromDesktop)(bot.id, proposal.id, "reject").suggestions, []);
+  assert.equal(bots.readNotebook(bot.id), "");
+});
+
+test("with automatic learning selected a quiet bot chat is reviewed into the notebook, with a notice that can be undone", async () => {
+  saveConfig({ LEARNING: "auto" });
   const { bot, state } = boundChat();
   bots.writeNotebook(bot.id, "- Flag client mail.");
   const { event, seen } = chatTurn("SUMMARY: Skip newsletters from Acme.\nNOTEBOOK:\n- Flag client mail.\n- Skip newsletters from Acme.");
@@ -988,6 +1006,7 @@ test("the review stays out of the way: not during a turn, not when learning is o
 });
 
 test("the review runs by itself once the chat has been quiet", async () => {
+  saveConfig({ LEARNING: "auto" });
   const { bot } = boundChat();
   bots.recordChatExchange(bot.id, { user: "Skip receipts.", reply: "OK." });
   const reviewer = createChatReviewer({ idleMs: 20 });

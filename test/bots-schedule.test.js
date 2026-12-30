@@ -14,6 +14,7 @@ import { agentFixture, spyOnFs } from "./helpers/fixture-home.js";
 agentFixture("bots-schedule");
 
 const { CONFIG_DIR, CONFIG_PATH, SCHEDULE_RUNS_DIR, BOTS_DIR } = await import("../src/constants.js");
+const { saveConfig } = await import("../src/config.js");
 const schedule = await import("../src/schedule.js");
 const runRecordStore = await import("../src/run-records.js");
 const bots = await import("../src/bots.js");
@@ -912,6 +913,7 @@ test("a chat that is only read keeps its newest unanswered reports instead of gr
 // A bot's chat in which the user said something, reviewed into the notebook
 // with `reply` as the reviewing model's answer. Resolves the notice the chat shows.
 async function reviewedChat(bot, reply) {
+  saveConfig({ LEARNING: "auto" });
   const state = botsFeature.createState();
   botsFeature.actions.bindBotChat(state, bot.id);
   const notices = [];
@@ -1132,6 +1134,7 @@ test("polling a bot with no reports to show skips its notebook history", t => {
 });
 
 test("a chat review keeps the queued exchange if another writer wins the notebook lock", async (t) => {
+  saveConfig({ LEARNING: "auto" });
   const { id } = bots.createBot({ name: "Shared", mission: "Sort mail." });
   bots.recordChatExchange(id, { user: "Skip newsletters", reply: "Yes" });
   beforeNotebookLock(t, id, () => bots.writeNotebook(id, "From user"));

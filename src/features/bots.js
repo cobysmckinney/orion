@@ -19,7 +19,8 @@ import {
 import { createChatReviewer } from "../bot-chat-review.js";
 import { notebookExchange } from "../learning/corrections.js";
 import { isSuccess } from "../outcomes.js";
-import { botRosterHandles } from "../bot-mentions.js";
+import { botRosterHandles, MAIN_BOT_IDENTITY } from "../bot-mentions.js";
+import { botKnowledge } from "../bot-knowledge.js";
 import { checkSpecialty, templateSpecialty, MAX_SPECIALTY_CHARS } from "../bot-profile.js";
 import { inferredSpecialty, needsSpecialty, suggestSpecialty } from "../bot-specialty.js";
 import { botFolderUnavailable } from "../bot-computer.js";
@@ -79,8 +80,8 @@ const definitions = [
     }, ["id"]),
   definition("bot_run", "Run a bot’s mission unattended now. Its report goes to the bot and sends a notification.", ID, ["id"]),
   definition("bot_notebook",
-    "Replace a bot's notebook: the knowledge its future runs start from (locations, working steps, pitfalls, the user's " +
-    "preferences and corrections, and where the last run left off). Send the complete new text; keep what is still true. " +
+    "Replace a specialist's standing instructions in Memory. Keep applicable preferences, exclusions and earlier notes. " +
+    "Send the complete new text. Keep scoped facts in memory_save, reusable procedures in skills and run progress in task history. " +
     `At most ${MAX_NOTEBOOK_CHARS} characters, never secrets. The previous version is kept for undo.`,
     { ...ID, notebook: param.string("The complete notebook, as short Markdown headings and bullets.") },
     // The notebook is Gizmo's own validated record of the bot's lessons, not a
@@ -321,7 +322,12 @@ function bindBotChat(state, id) {
 function botChatNotes(state) {
   state?.reviewer?.pause();
   const bot = chatBot(state);
-  return bot ? { "Bot chat": botChatBrief(bot) } : {};
+  if (bot) return { "Bot chat": botChatBrief(bot) };
+  // A scheduled specialist has a knowledge owner but no interactive
+  // binding. Its run already carries its own notebook, never Gizmo's.
+  if (state?.botId || botKnowledge().id) return {};
+  const text = readNotebook(MAIN_BOT_IDENTITY.id);
+  return text ? { "Standing instructions": "Apply relevant preferences within the current request and permissions.\n" + validateNotebook(text) } : {};
 }
 
 const savedNotebook = (info, botId) => (info.toolLog ?? []).slice(info.appliedUpdate?.afterTools ?? 0)
@@ -380,5 +386,5 @@ export default {
       : name === "schedule_task" || name === "update_scheduled_task" ? assessTaskTiming(args, name === "update_scheduled_task") : null)])),
   context: botsContext,
   guidance: "For scheduled results use list_scheduled_tasks and read_scheduled_result. For this bot use schedule_task for times, watch_event for new files, mail, Linear status changes or task results. Confirm what to do. " +
-    "Use bot_create when the user wants a separate specialist. Save lessons with bot_notebook (bot_get first, then send the full updated notebook).",
+    "Use bot_create when the user wants a separate specialist. Save standing instructions with bot_notebook (bot_get first, then send the full updated notebook).",
 };

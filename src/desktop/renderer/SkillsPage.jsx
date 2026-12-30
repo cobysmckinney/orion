@@ -142,10 +142,11 @@ function Learning({ botId, view, onChanged, onError }) {
     if (result.warning) onError(new Error(result.warning));
   };
   const unarchive = name => api.learning.unarchive(botId, name).then(onChanged).catch(onError);
-  if (!view.suggestions.length && !view.archived.length) return null;
+  const suggestions = view.suggestions.filter(item => item.kind !== 'notebook');
+  if (!suggestions.length && !view.archived.length) return null;
   return <>
     <h2 className="section-title">Learning</h2>
-    {view.suggestions.length > 0 && <div className="rows">{view.suggestions.map(item => <Suggestion key={item.id} item={item} onDecide={decide} onError={onError} />)}</div>}
+    {suggestions.length > 0 && <div className="rows">{suggestions.map(item => <Suggestion key={item.id} item={item} onDecide={decide} onError={onError} />)}</div>}
     {view.archived.length > 0 && <details className="archived-skills subtext">
       <summary>Archived skills ({view.archived.length})</summary>
       <div className="rows">{view.archived.map(item => <div className="rule-row hstack" key={item.name}>

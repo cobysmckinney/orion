@@ -88,9 +88,9 @@ export default [
     params: [arg('id', v.string()), arg('action', v.string()), arg('payload', null, { default: null })],
     invalid: 'Invalid bot action.',
   }),
-  // The bot's notebook versions, newest first, with diffs.
+  // The bot's notebook versions, newest first, with diffs. Explicit null for Gizmo.
   method('bots.notebookHistory', 'bot-notebook-history', {
-    params: [arg('id', v.string({ pattern: 'BOT_ID' }))],
+    params: [arg('id', v.nullOr(v.string({ pattern: 'BOT_ID' })))],
     invalid: 'Invalid bot.',
   }),
   method('bots.instructionHistory', 'bot-instruction-history', {

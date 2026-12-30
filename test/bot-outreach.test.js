@@ -823,9 +823,12 @@ test("a bot can finish a private draft as its first contact, with a saved file a
 });
 
 test("Gizmo can turn a conversation into a checklist after the user leaves it idle", async t => {
-  const { chats, first, tick, notices } = await desktop(t, () => checklist("agenda"));
+  const { botActionFromDesktop } = await import("../src/desktop/bots-data.js");
+  await botActionFromDesktop("main", "notebook", { text: "Omit financial matters.", revision: 0 });
+  const { chats, first, tick, notices, calls } = await desktop(t, () => checklist("agenda"));
   await chats.submit(first, "We still need the agenda for the launch meeting.").done;
   await tick(6);
+  assert.equal(calls[0].input.notebook, "Omit financial matters.");
   assert.equal(notices[0].chatId, first);
   const [name] = readdirSync(ARTIFACTS_DIR);
   const html = readFileSync(join(ARTIFACTS_DIR, name), "utf8");
@@ -1038,6 +1041,64 @@ test("restoring the same notebook text during a deferred decision invalidates th
   assert.equal(calls[0].input.notebook, rule);
   assert.ok(calls[0].input.actions.includes("mission"));
   assert.equal(launches, 0);
+});
+
+const exclusion = "For North Star Ledger, skip canceled rows.";
+for (const [scenario, assignment, recall] of [
+  ["relevant", "Report the invoice prefix for North Star Ledger.", true],
+  ["long notebook", "Report the invoice prefix.", false],
+  ["missing project and app", "Report the invoice prefix.", false],
+  ["missing project", "Report the invoice prefix for Ledger.", false],
+  ["missing app", "Report the invoice prefix for North Star.", false],
+  ["unrelated topic", "Report lunch orders for North Star Ledger.", false],
+  ["second bot", "Report the invoice prefix for North Star Ledger.", false],
+  ["edited rule", "Report the invoice prefix for North Star Ledger.", false],
+]) test("the automatic decision and worker share standing instructions without borrowing scope · " + scenario, async t => {
+  const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+  const { saveMemory } = await import("../src/memory.js");
+  const { startScheduler, runJobHere } = await import("../src/scheduler.js");
+  const { recordingProvider } = await import("./helpers/model-replies.js");
+  const owner = make("Accounts", DEFAULT_MISSION, true);
+  const rule = scenario === "long notebook" ? "Older guidance. ".repeat(490) + exclusion : exclusion;
+  writeNotebook(owner.id, rule, { by: "user" });
+  withBotKnowledge(owner.id, () => saveMemory({ name: "billing", description: "Invoice prefix",
+    content: "Invoice prefix is amber.", project: "north-star", application: "ledger" }));
+  const other = scenario === "second bot";
+  const selected = other ? make("Other", DEFAULT_MISSION, true) : owner;
+  if (other) {
+    updateBot(owner.id, { enabled: false });
+    writeNotebook(selected.id, "Use the other format.", { by: "user" });
+  }
+  const backend = recordingProvider(final("No changes needed."));
+  const launches = [];
+  const scheduler = startScheduler({ intervalMs: 3600000, runJob(job, { automatic }) {
+    launches.push(job.id);
+    return runJobHere(job.id, { automatic, createAgent: (ui, deps) => createAgent(ui,
+      { ...deps, processHooks: false, executeLlmCall: backend.api }) });
+  } });
+  t.after(async () => { scheduler.stop(); await scheduler.idle(); });
+  const { tick, calls, store, now } = await desktop(t, () => {
+    if (scenario === "edited rule") writeNotebook(selected.id, "Skip canceled and disputed rows.", { by: "user" });
+    return { ...doMission(assignment), instruction: assignment };
+  }, { runMission: scheduler.startMission });
+  updateBot(selected.id, { mission: assignment }, now() + MINUTE);
+  await tick(7);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].input.source, "new assignment");
+  assert.ok(calls[0].input.actions.includes("mission"));
+  const expected = other ? "Use the other format." : rule;
+  assert.equal(calls[0].input.notebook, expected);
+  if (scenario === "edited rule") {
+    assert.deepEqual(launches, []);
+    assert.equal(store.read().checks.some(entry => entry.action), false);
+    return;
+  }
+  assert.deepEqual(launches, [selected.id]);
+  const first = JSON.stringify(backend.sent[0].messages);
+  assert.ok(first.includes(expected));
+  if (other) assert.ok(!first.includes(exclusion));
+  assert.equal(first.includes("Invoice prefix is amber."), recall);
+  assert.doesNotMatch(JSON.stringify(store.read()), /amber|skip canceled/);
 });
 
 test("an existing specialist independently selects work when a document arrives and never processes its own output", async t => {

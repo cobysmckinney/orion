@@ -8,7 +8,7 @@ Use when the user asks what this bot remembers, changes a standing preference or
 
 ## Before starting
 
-Identify the fact, the bot and the narrowest useful scope. Check whether the request applies just this time. Keep credentials, private paths and temporary task state out of memory.
+Identify the bot and narrowest useful scope. Check whether the request applies just this time. For a specialist’s standing instructions use teach_bot. Only the user can edit Gizmo’s own standing instructions in Memory. Keep credentials, private paths and temporary task state out of memory.
 
 ## Procedure
 

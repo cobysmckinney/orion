@@ -35,7 +35,7 @@ const holdsSecret = (text) => SECRET_PATTERN.test(text) || containsSecret(text);
 const SCOPE_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const DATE_PATTERN = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 function scope(value) {
-  if (value !== undefined && (typeof value !== 'string' || !SCOPE_PATTERN.test(value))) throw new Error('Invalid or private memory scope; use a short project/application slug.');
+  if (value !== undefined && (typeof value !== 'string' || !SCOPE_PATTERN.test(value) || holdsSecret(value))) throw new Error('Invalid or private memory scope; use a short project/application slug.');
   return value;
 }
 function observedDate(value) {

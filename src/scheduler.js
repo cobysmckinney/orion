@@ -1033,7 +1033,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   } });
   // Nobody is at the computer during a run: it never gets the clipboard.
   createAgent ??= (await import("./agent.js")).createAgent;
-  const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job),
+  const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job), scheduledPrompt: job.prompt,
     scheduledApprovalMode: jobRunMode(job), excludeTools: CLIPBOARD_TOOL_NAMES,
     ...((brief || isBriefFollowUp(job)) && { readOnly: true, admitTool: brief?.admit }),
     ...work?.dependencies });

@@ -141,7 +141,7 @@ test("main checks every call with the same table before its handler runs", () =>
   assert.throws(check("teamwork-scope", "always"), /Invalid teamwork setting/);
   assert.throws(check("teamwork-decide", "../other", "approve"), /Invalid teamwork decision/);
   assert.throws(check("teamwork-decide", "01234567-abcd-0000-aaaa-000000000000", "edit"), /Invalid teamwork decision/);
-  for (const channel of ["memories", "skills", "learning", "memory-save", "memory-recall", "memory-delete", "memory-undo", "learning-edit", "learning-source"]) {
+  for (const channel of ["bot-notebook-history", "memories", "skills", "learning", "memory-save", "memory-recall", "memory-delete", "memory-undo", "learning-edit", "learning-source"]) {
     assert.throws(check(channel), /Invalid bot\./);
     assert.throws(check(channel, "../other"), /Invalid bot\./);
   }
@@ -201,6 +201,10 @@ test("checks fill defaults, send copies and leave out an optional argument not g
   assert.deepEqual(check("use-model", "openai", "gpt", "chat-0123456789ab"), ["openai", "gpt", "chat-0123456789ab"]);
   assert.deepEqual(check("learning-suggestion", "ab112233", "s1", "approve", "edited"), ["ab112233", "s1", "approve", "edited"]);
   assert.deepEqual(check("memories", null), [null]);
+  assert.deepEqual(check("bot-notebook-history", null), [null]);
+  assert.deepEqual(check("bot-notebook-history", "ab112233"), ["ab112233"]);
+  assert.throws(() => check("bot-notebook-history", "main"), /Invalid bot/);
+  assert.throws(() => check("bot-instruction-history", null), /Invalid bot/);
 });
 
 test("every window.orion method is described in PROTOCOL.md", () => {

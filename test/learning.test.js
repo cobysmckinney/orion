@@ -500,6 +500,21 @@ test("learned memories see the memory index and never overwrite a memory they do
 const meetingDay = { name: "meeting-day", description: "Meeting day", content: "Tuesday", type: "fact" };
 const reschedule = name => ({ action: "save_memory", memory: { ...meetingDay, name, content: "Wednesday", replaces: meetingDay.name } });
 
+test("Pending changes shows the project and app a proposed fact will keep", async () => {
+  const { learningView, suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
+  const scoped = { ...meetingDay, project: "north-star", application: "ledger" };
+  applyProposal({ action: "save_memory", memory: scoped }, { mode: "suggest" });
+  const [proposed] = learningView().memorySuggestions;
+  assert.deepEqual([proposed.project, proposed.application], ["north-star", "ledger"]);
+  suggestionFromDesktop(proposed.id, "approve");
+  applyProposal(reschedule(meetingDay.name), { mode: "suggest" });
+  const [review] = learningView().memorySuggestions;
+  for (const item of [review, review.previous]) assert.deepEqual([item.project, item.application], ["north-star", "ledger"]);
+  suggestionFromDesktop(review.id, "approve", null, review.revision);
+  const { project, application, content } = readMemory(meetingDay.name);
+  assert.deepEqual([project, application, content], ["north-star", "ledger", "Wednesday"]);
+});
+
 test("a dated reflection waits for confirmation in auto mode and the reviewed day is undoable", async () => {
   const { learningView, suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
   const { memoriesView, undoLearnedMemoryFromDesktop } = await import("../src/desktop/data.js");

@@ -159,7 +159,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     if (!schedule) return false;
     const found = isBotJob(bot) ? listBots(schedule).find(row => row.id === bot.id) : MAIN_BOT_IDENTITY;
     if (!active(found, prefs) || accessRevision(found) !== access || identity(found) !== identity(bot) ||
-        (notebook && notebookVersion(bot.id) !== notebook.revision)) return false;
+        notebookVersion(bot.id) !== notebook.revision) return false;
     if (selection) return confirmFiles(found, schedule, selection, rules);
     if (reason.taskId) {
       const issue = await unresolvedReason(found, schedule.find(job => job.id === reason.taskId), schedule, now(), rules);
@@ -179,7 +179,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       // the bot's existing assignment can authorize work with new files.
       if (reason.source !== "new filenames" && canDraft(rules)) actions.push("draft", "checklist");
       if (runMission) {
-        try { mission = automaticMission(bot, reason.source, documents, rules, notebook?.revision); }
+        try { mission = automaticMission(bot, reason.source, documents, rules, notebook.revision); }
         catch { /* An unavailable folder does not prevent a message. */ }
         if (mission && (!selection || fingerprint(mission.files) === selection.revision)) actions.push("mission");
       }
@@ -286,7 +286,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     const exchangeContext = contextOf(chat, unansweredPostsStart(chat.agent.conversation));
     if (previous && previous.context !== exchangeContext && previous.context !== context) return false;
     if (previous && reason.chatId && previous.chat !== fingerprint(chat.id)) return false;
-    const notebook = isBotJob(bot) ? notebookInfo(bot.id) : null;
+    const notebook = notebookInfo(bot.id);
     const ready = (action = false) => idle() && chats.outreachReady(chat) && contextOf(chat) === context && permitted(choice, action);
     const valid = async () => await current(choice, chat, context, notebook) && ready();
     if (!await valid()) return false;
@@ -297,7 +297,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     try {
       if (!await valid()) return true;
       const exchange = recentExchange(chat.agent.conversation);
-      const prompt = outreachPrompt({ ...reason, name: bot.name, mission: bot.prompt, notebook: notebook?.text ?? "", actions,
+      const prompt = outreachPrompt({ ...reason, name: bot.name, mission: bot.prompt, notebook: notebook.text, actions,
         exchange: exchange && now() - exchange.at <= REVIEW_HORIZON ? exchange : null, revisit: Boolean(previous) }, now());
       const reply = await chat.agent.considerOutreach(prompt, AbortSignal.any([signal, AbortSignal.timeout(30_000)]), actions.includes("draft"));
       // Malformed model output is a decision to stay quiet. Reserve the

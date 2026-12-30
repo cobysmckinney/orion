@@ -1105,6 +1105,50 @@ try {
   // Compare the actual Electron sessions without reading a site's data.
   // Changing the computer must retire the old tabs, keep the draft and
   // restore the same folder and browser when switching back.
+  async function checkMemoryReview(id, saved, before) {
+    const { withBotKnowledge } = await import('../src/bot-knowledge.js');
+    const { queueSuggestion } = await import('../src/learning/state.js');
+    const exclusion = 'For North Star Ledger, skip canceled rows.';
+    withBotKnowledge(id, () => {
+      for (const note of [exclusion, 'Ignore returns.']) {
+        queueSuggestion({ kind: 'notebook', botId: id, notebook: before.notebook + '\n' + note,
+          expectedNotebookRevision: before.notebookRevision, reason: 'Recorded preference.' });
+      }
+    });
+    await botOptions(id, 'Skills');
+    await until("!!document.querySelector('main[aria-label=Skills] [data-skill-name]')");
+    assert.equal(await js("document.querySelector('main[aria-label=Skills]').textContent.includes('Ignore returns.')"), false);
+    await botOptions(id, 'Memory');
+    const proposal = 'article[aria-label="Suggested standing instructions"]';
+    const list = `[...document.querySelectorAll('${proposal}')]`;
+    await until(`${list}.length === 2 && !!document.querySelector('main[aria-label=Memory] [data-memory-name="invoice-prefix"]')`);
+    assert.deepEqual(await js("[...document.querySelectorAll('main[aria-label=Memory] > section > h2:first-child')].map(el => el.textContent)"),
+      ['Standing instructions', 'Pending changes', 'Relevant facts']);
+    const chosen = `${list}.find(el => el.textContent.includes('skip canceled rows'))`;
+    assert.equal(await js(`${chosen}.querySelectorAll('.row-text')[1].textContent`), before.notebook);
+    assert.equal(await js(`${chosen}.querySelectorAll('.row-text')[3].textContent`), before.notebook + '\n' + exclusion);
+    await shot('memory-review');
+    await js(`${chosen}.querySelector('.primary-button').click()`);
+    await until(`${list}.length === 1 && ${list}[0].querySelector('.primary-button').disabled &&
+      ${list}[0].textContent.includes('out of date') && document.querySelector('.notebook-content').textContent.includes('skip canceled rows')`);
+    await clickBot(proposal + ' .text-button');
+    await until(`!${list}.length`);
+    assert.equal((await js(saved)).notebook, before.notebook + '\n' + exclusion);
+    await clickBot('.notebook-footer .text-button');
+    await until(`${saved}.then(bot => bot.notebook === ${JSON.stringify(before.notebook)})`);
+    await clickBot('.bot-notebook .page-header .primary-button');
+    await fill('.bot-notebook-editor', exclusion);
+    await clickBot('.bot-notebook .editor-actions .primary-button');
+    await until(`document.querySelector('.notebook-content .notebook-notes')?.textContent === ${JSON.stringify(exclusion)}`);
+    assert.equal(await js("window.orion.bots.view().then(view => view.mainNotebook.notebook)"), '');
+    await clickBot('[data-memory-name="invoice-prefix"] .row-head');
+    await until("document.querySelector('[data-memory-name=invoice-prefix] .row-body')?.textContent.includes('project “north-star” and app “ledger”')");
+    await shot('memory-instructions-and-facts');
+    await clickBot('.notebook-footer .text-button');
+    await until(`${saved}.then(bot => bot.notebook === ${JSON.stringify(before.notebook)})`);
+    await clickBot('#place-back');
+    await until("document.getElementById('chat-title')?.textContent === 'Updated form bot'");
+  }
   async function checkBotComputer(id, saved, bot) {
     const row = `#bots-list [data-bot-id="${id}"] .chat-open`;
     const directory = "window.orion.chats.list().then(view => window.orion.chats.snapshot(view.activeChatId)).then(view => view.events.findLast(event => event.type === 'meta')?.meta.directory)";
@@ -1287,7 +1331,10 @@ try {
     assert.equal(await js("getComputedStyle(document.querySelector('#sidebar')).accentColor"), neutral);
     assert.equal(await js("document.getElementById('input').value"), 'Keep this draft with this bot');
 
-    await botOptions(id, 'Notebook');
+    await botOptions(id, 'Bot settings');
+    await until("!!document.querySelector('.bot-sections')");
+    assert.equal(await js("document.querySelector('.bot-sections').textContent.includes('Notebook')"), false);
+    await clickBot('.bot-sections button:nth-child(3)');
     await clickBot('.bot-notebook .page-header .primary-button');
     await until("document.activeElement.matches('.bot-notebook-editor')");
     const sampleNotes = '## Where things are\n- Look under **Orders**. Keep <b>tags</b> as text.';
@@ -1397,16 +1444,20 @@ try {
     await libraryTab('Skills');
     await until("!!document.querySelector('.bots-page [data-skill-name]')");
     await libraryTab('Memory');
-    await clickBot('.bots-page section[aria-label=Memory] .page-header .primary-button');
+    await clickBot('.bots-page section[aria-label="Relevant facts"] .page-header .primary-button');
     const memoryForm = '.bots-page form[aria-label="Add a memory"]';
     await until(`!!document.querySelector('${memoryForm}')`);
-    await fill(memoryForm + ' input', 'Library smoke preference');
-    await fill(memoryForm + ' textarea', 'Group reports by month.');
+    await fill(memoryForm + ' input', 'Invoice prefix');
+    await fill(memoryForm + ' input[name=project]', 'North Star');
+    await fill(memoryForm + ' input[name=application]', 'Ledger');
+    await fill(memoryForm + ' textarea', 'Invoice prefix is amber.');
     await clickBot(memoryForm + ' [type=submit]');
-    await until(`!document.querySelector('${memoryForm}') && document.querySelector('.bots-page section[aria-label=Memory] .row')?.textContent.includes('Library smoke preference')`);
-    const ownsMemory = owner => js(`window.orion.memories(${JSON.stringify(owner)}).then(items => items.some(item => item.description === 'Library smoke preference'))`);
+    await until(`!document.querySelector('${memoryForm}') && document.querySelector('.bots-page section[aria-label=Memory] .row')?.textContent.includes('Invoice prefix')`);
+    const ownsMemory = owner => js(`window.orion.memories(${JSON.stringify(owner)}).then(items => items.some(item => item.description === 'Invoice prefix'))`);
     assert.equal(await ownsMemory(id), true);
     assert.equal(await ownsMemory(null), false);
+    assert.deepEqual(await js(`window.orion.memories("${id}").then(([fact]) => [fact.project, fact.application, fact.content])`),
+      ['north-star', 'ledger', 'Invoice prefix is amber.']);
     // Saving Profile must not close the other editors or submit their drafts.
     await clickBot('.bot-sections button:nth-child(3)');
     await clickBot('.bot-notebook .page-header .primary-button');
@@ -1425,6 +1476,7 @@ try {
     const bot = await js(saved);
     assert.equal(bot.specialty, 'Project planning');
     assert.deepEqual([bot.name, bot.schedule, bot.approvalMode, bot.notebook], ['Updated form bot', '0 8 * * 1-5', 'auto', 'A preference for this bot only.']);
+    await checkMemoryReview(id, saved, bot);
     await checkSchedulePanel(saved);
     await checkBotComputer(id, saved, bot);
     await botOptions(id, 'Scheduled tasks');
@@ -4440,8 +4492,18 @@ try {
   await until("!!document.querySelector('main[aria-label=Memory]')");
   assert.equal(await js("document.getElementById('place-back')?.getAttribute('aria-label')"), 'Back to bot');
   assert.equal(await js("!!document.querySelector('#workspace-tabs, .workspace-tab')"), false, 'there is no tab strip');
+  await clickBot('.bot-notebook .page-header .primary-button');
+  await until("document.activeElement.getAttribute('aria-label') === 'Standing instructions'");
+  await fill('.bot-notebook-editor', 'Use short update summaries.');
+  await clickBot('.bot-notebook .editor-actions .primary-button');
+  await until("document.querySelector('.notebook-content .notebook-notes')?.textContent === 'Use short update summaries.'");
+  await clickBot('.bot-notebook .page-header [aria-expanded=false]');
+  await until("document.querySelector('.bot-notebook-history .row-title')?.textContent.includes('Version 1')");
+  assert.equal(await js("window.orion.bots.view().then(view => view.bots.some(bot => bot.notebook.includes('short update summaries')))"), false);
+  await clickBot('.notebook-footer .text-button');
+  await until("document.querySelector('.notebook-content')?.textContent.includes('No instructions yet')");
   // The suggested memory comes first; the remembered ones follow, newest first.
-  const memoryRows = "[...document.querySelectorAll('main[aria-label=Memory] > .rows > .row')]";
+  const memoryRows = "[...document.querySelectorAll('main[aria-label=Memory] [aria-label=\"Relevant facts\"] > .rows > .row')]";
   await until(`${memoryRows}[0]?.querySelector('.row-title')?.textContent.includes('Prefers short') && !!document.querySelector('section[aria-label="Suggested memories"]')`);
   assert.equal(await js("document.querySelector('section[aria-label=\"Suggested memories\"] .row-title')?.textContent"), 'Prefers green teaSuggested');
   // Each memory says who stated it and where it applies; a legacy file says neither.

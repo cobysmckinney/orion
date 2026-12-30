@@ -2527,10 +2527,12 @@ async function checkLibraryTabs(id) {
     await until(`document.querySelector('${panel}')?.offsetWidth && ${owners}.${method} === ${owner} && ${owners}.learning === ${owner}`,
       `${label} and suggestions belong to the selected bot`);
     assert.equal(await js("document.querySelectorAll('.place main').length"), 1);
-    await check(`${main ? 'Gizmo' : 'specialist'} settings · ${label}`, { from: 'place-back', required: [panel + ' .page-header .primary-button'] });
+    const required = label === 'Skills' ? [panel + ' .page-header .primary-button'] :
+      [panel + ' .bot-notebook .page-header .primary-button', panel + ' [aria-label="Relevant facts"] .page-header .primary-button'];
+    await check(`${main ? 'Gizmo' : 'specialist'} settings · ${label}`, { from: 'place-back', required });
   }
   if (main) return;
-  await click('.bots-page section[aria-label="Memory"] .page-header .primary-button');
+  await click('.bots-page section[aria-label="Relevant facts"] .page-header .primary-button');
   const summary = 'document.querySelector(\'form[aria-label="Add a memory"] input\')';
   await until(`${summary} === document.activeElement`, 'the memory summary receives focus');
   await window.webContents.insertText('Unsaved memory');
@@ -2638,7 +2640,7 @@ async function checkBotLibraries(id, name) {
         await checkPstack(id);
         await checkSkillDrafts(id);
       } else {
-        await click('main[aria-label=Memory] .page-header .primary-button');
+        await click('main[aria-label=Memory] [aria-label="Relevant facts"] .page-header .primary-button');
         await until("!!document.querySelector('form[aria-label=\"Add a memory\"]')", 'memory editor');
         await checkCreation('memory', id);
         // Changing the menu owner on the same page must drop this unsaved draft.
@@ -2764,11 +2766,12 @@ async function checkBotProfiles() {
   window.setContentSize(520, 800);
   try { await reflow('compact bot settings'); } finally { window.setContentSize(...profileSize); }
   await until("innerWidth > 760", 'restore the bot settings window');
-  for (const section of ['Profile', 'Tasks', 'Notebook', 'Computer']) {
+  for (const section of ['Profile', 'Tasks', 'Memory', 'Computer']) {
     await selectBotTab(section);
     const required = { Profile: ['.bot-appearance .preview-button', '.bot-appearance .avatar-shapes button',
       '.bot-appearance .avatar-colors button', '.bot-editor input', 'input[name=specialty]', '.bot-starters button', '.show-instructions', '.bot-editor textarea'],
-      Tasks: ['#new-task'], Notebook: ['.bot-notebook .page-header [aria-expanded]', '.bot-notebook .page-header .primary-button'],
+      Tasks: ['#new-task'], Memory: ['.bot-notebook .page-header [aria-expanded]', '.bot-notebook .page-header .primary-button',
+        '[aria-label="Relevant facts"] .page-header .primary-button'],
       Computer: ['#bot-own-folder', '#bot-own-browser'] };
     await check('bot ' + section, { from: 'place-back', required: required[section] });
     if (section === 'Profile') {
@@ -2793,7 +2796,7 @@ async function checkBotProfiles() {
       try { await checkTaskEditor(id, name); }
       finally { await js('window.a11yDemo.scheduleSpecialist = null'); }
     }
-    if (section === 'Notebook') {
+    if (section === 'Memory') {
       await js("document.querySelector('.bot-notebook .page-header .primary-button').focus()");
       await press(' ', 32);
       await until("document.activeElement.matches('.bot-notebook-editor')", 'the notebook editor receives focus');
@@ -2819,7 +2822,7 @@ async function checkBotProfiles() {
       } finally { await js("a11yDemo.calls.restore()"); }
       await js("document.querySelector('.bot-notebook .editor-actions .text-button').focus()");
       await press(' ', 32);
-      await until("document.activeElement.matches('.bot-notebook .page-header .primary-button')", 'Cancel returns focus to Edit notebook');
+      await until("document.activeElement.matches('.bot-notebook .page-header .primary-button')", 'Cancel returns focus to Edit instructions');
     }
   }
   await checkBotLibraries(id, name);

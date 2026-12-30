@@ -219,8 +219,12 @@ export function recentBotReports(id, jobs = readJobs(), history) {
   return recentRuns(id, RECENT_REPORTS, jobs, undefined, history);
 }
 
+function notebookView(id) {
+  const info = notebookInfo(id);
+  return { notebook: info.text, notebookRevision: info.revision, notebookUpdated: info.updated, notebookHasPrevious: info.hasPrevious };
+}
+
 function botView(bot, jobs, history) {
-  const notebook = notebookInfo(bot.id);
   const mission = missionResults(bot, history);
   const unreadReports = jobs.reduce((n, job) => n + (job.ownerBotId === bot.id ? history.get(job.id).newResults : 0), mission.newResults);
   const specialty = savedSpecialty(bot.specialty);
@@ -233,7 +237,7 @@ function botView(bot, jobs, history) {
     lastStatus: bot.last_status, lastError: typeof bot.last_error === 'string' ? bot.last_error : null,
     lastSession: history.get(bot.id).lastSession, runs: bot.runs ?? 0, createdAt: bot.created_at ?? null, ...jobModeView(bot),
     ...(hasBotProfile(bot.computer?.key) ? { hasPrivateBrowser: true } : {}),
-    notebook: notebook.text, notebookRevision: notebook.revision, notebookUpdated: notebook.updated, notebookHasPrevious: notebook.hasPrevious,
+    ...notebookView(bot.id),
     recentRuns: recentBotReports(bot.id, jobs, history), teachPrompt: botTeachPrompt(),
     ...mission, unreadReports,
   };
@@ -247,7 +251,7 @@ export function botsView(prepared) {
   try {
     const jobs = readJobs();
     const history = reportHistory(jobs.filter(ownerOf), prepared);
-    bots = { bots: listBots(jobs).map(bot => botView(bot, jobs, history)) };
+    bots = { bots: listBots(jobs).map(bot => botView(bot, jobs, history)), mainNotebook: notebookView(MAIN_BOT_IDENTITY.id) };
   }
   catch (error) { bots = { bots: [], error: error.message }; }
   return { scheduler: schedulerView(), ...bots, limits, workspace: process.cwd() };
@@ -310,7 +314,8 @@ function notebookRevision(payload) {
 }
 
 export async function botActionFromDesktop(id, action, payload, { checkIdle, computerChanged, closeBot, clearBotProfile } = {}) {
-  const bot = validBotId(id) && findBot(id);
+  const mainNotes = id === MAIN_BOT_IDENTITY.id && ['notebook', 'restore-notebook', 'restore-notebook-version'].includes(action);
+  const bot = mainNotes ? MAIN_BOT_IDENTITY : validBotId(id) && findBot(id);
   if (!bot) throw new Error('That bot no longer exists.');
   if (action === 'run') await queueBotRunAsync(id);
   else if (action === 'seen') await markResultsSeen(id, payload);
@@ -365,7 +370,7 @@ export async function restoreInstructionsFromDesktop(id, version, revision, undo
 // src/bots.js): who wrote each version and when, its text, and the line diff
 // from the version before it.
 export function notebookHistoryView(id) {
-  if (!validBotId(id) || !findBot(id)) throw new Error('That bot no longer exists.');
-  return notebookHistory(id).map(({ version, at, by, run, from, chars, diff, text }) =>
+  if (id !== null && (!validBotId(id) || !findBot(id))) throw new Error('That bot no longer exists.');
+  return notebookHistory(id === null ? MAIN_BOT_IDENTITY.id : id).map(({ version, at, by, run, from, chars, diff, text }) =>
     ({ version, at, by, run: run ?? null, from: from ?? null, chars, diff, text }));
 }

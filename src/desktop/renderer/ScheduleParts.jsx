@@ -109,7 +109,7 @@ export function useNotebookVersions({ id, notebookRevision }) {
   // Refresh in place so open comparisons stay mounted. Keep the revision
   // with the list so an older list can't restore over a newer notebook.
   return useLoader(async () => ({
-    versions: await api.bots.notebookHistory(id), revision: notebookRevision,
+    versions: await api.bots.notebookHistory(id === MAIN_BOT ? null : id), revision: notebookRevision,
   }), notebookRevision, id);
 }
 
