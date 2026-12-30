@@ -202,12 +202,12 @@ function csv(text, separator, signal, deadline) {
   return csvResult(rows, false, trailingBlanks);
 }
 function csvResult(rows, truncated, trailingBlanks) {
-  const header = rows.shift()?.cells ?? null;
+  const { cells: header = null, ...headerLocation } = rows.shift() ?? {};
   if (header && JSON.stringify(header).length > MAX_HEADER_CHARS) throw new Error('CSV header exceeds the extraction output limit.');
   // A blank line at the end of the file is not a record with one empty cell.
   if (header?.length > 1) rows.length -= trailingBlanks;
   for (const row of rows) if (row.cells.length !== header.length) throw new Error(`Malformed CSV: inconsistent column count at row ${row.row}.`);
-  return { header, items: rows, omitted: truncated ? recordsOmitted('CSV row', null, rows.length) + ` Rows after line ${rows.at(-1)?.end_line ?? 1} were not read.` : null };
+  return { header, headerLocation, items: rows, omitted: truncated ? recordsOmitted('CSV row', null, rows.length) + ` Rows after line ${rows.at(-1)?.end_line ?? 1} were not read.` : null };
 }
 // Adds what a text or CSV read left out to its result's warnings.
 function withOmitted({ omitted, ...result }, warnings = []) {
@@ -366,7 +366,7 @@ function itemCap(value) { return bound(value, MAX_RECORDS, MAX_RECORDS, 'max_ite
 // The first page describes the extraction: its method and its warnings.
 function firstPage(handle, path, sha, format, parsed, count) {
   return { handle, path, source_sha256: sha, format, method: methods[format], header: parsed.header ?? null,
-    complete: parsed.complete ?? true, warnings: parsed.warnings ?? (parsed.items.length ? [] : ['No extractable content.']),
+    complete: parsed.complete ?? true, warnings: parsed.warnings ?? (parsed.items.length || parsed.header?.some(Boolean) ? [] : ['No extractable content.']),
     ...page(parsed, 1, count) };
 }
 // Later pages do not repeat the method and warnings: the source hash is

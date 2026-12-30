@@ -143,8 +143,9 @@
 //                every call; claim is undefined when prepare made none. This
 //                refusal is the call's result and is recorded in task
 //                evidence like any other not-executed result.
-//     afterEvidence(evidence, ctx): after a call's outcome was recorded in
-//                the frame's task evidence.
+//     afterEvidence(evidence, ctx): after any frame records a call's outcome.
+//                Receives the root task's evidence, whose records() includes
+//                the subagents' records.
 //   session:     per-task state saved with sessions and recovery checkpoints,
 //                optional: { field, validate, save, restore }.
 //                Declare field, validate and keepNewest in session-fields.js

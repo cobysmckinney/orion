@@ -484,6 +484,23 @@ function runningRelease(target, active, channel) {
   return readJson(join(complete ? folder : target, "release.json"));
 }
 
+// An older signed installer can save Stable and report "up-to-date" while
+// the launcher still falls back to the original beta. Only the release's
+// installer can stage a version and change the selection. Check its work
+// using the saved channel, including on a retry with no explicit channel.
+function confirmStable(target, release) {
+  const active = activeOf(target);
+  const next = runningRelease(target, active, active.channel);
+  // Older release stamps can omit the channel. The signed Stable commit
+  // identifies one, but a beta stamp still means beta after a promotion.
+  const unlabelledStable = next?.channel == null && typeof next?.commit === "string" &&
+    COMMIT.test(next.commit) && sameCommit(next.commit, release.commit);
+  if (active.channel === "stable" && (next?.channel === "stable" || unlabelledStable)) return;
+  const problem = next?.channel === "beta" ? "This copy will still start Beta." : "Setup could not confirm the switch to Stable.";
+  throw new Error(`${problem} To install Stable separately, close Gizmo and run setup again with GIZMO_CHANNEL=stable and GIZMO_INSTALL_DIR set to a new empty folder. ` +
+    "On a managed computer, ask your administrator to install Stable.");
+}
+
 // Throws unless every file unpacked into directory is one the signed
 // manifest lists, with its size and SHA-256, and nothing there is a link:
 // the release's installer is imported from there. A file the manifest lists
@@ -624,7 +641,9 @@ export async function install({ directory, channel = null, base = DEFAULT_BASE, 
         "Ask whoever publishes Gizmo to publish a newer release.");
     }
     report.done(`Gizmo ${displayVersion(release.version)} (${release.commit.slice(0, 7)})`, "signature verified");
-    return await runReleaseInstaller(release, { target, installed, channel, root, cached, settings });
+    const result = await runReleaseInstaller(release, { target, installed, channel, root, cached, settings });
+    if (installed && followed === "stable") confirmStable(target, release);
+    return result;
   } finally { report.stop(); }
 }
 

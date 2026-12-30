@@ -8,6 +8,7 @@ import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
 import { setImmediate as turn } from "node:timers/promises";
 import { agentFixture, removeTree } from "./helpers/fixture-home.js";
+import { scheduledChild } from "./helpers/scheduler-child.js";
 
 const { workspace } = agentFixture("scheduled-desktop");
 const { CONFIG_DIR } = await import("../src/constants.js");
@@ -74,7 +75,13 @@ async function activeRun(t, once = false) {
   if (once) t.mock.timers.reset();
   else queueJobRun(job.id);
   const scheduler = startScheduler({ role: "desktop", intervalMs: 60_000,
-    runJob: async (_job, { onSpawn }) => { onSpawn(4242); started.resolve(); await finish.promise; return { outcome: "Finished", quiet: true }; },
+    runJob: async (_job, { onSpawn }) => {
+      const exit = scheduledChild(4242, onSpawn);
+      started.resolve();
+      await finish.promise;
+      exit();
+      return { outcome: "Finished", quiet: true };
+    },
     killRun: async pid => { killed.push(pid); finish.resolve(); return true; },
   });
   const ticking = scheduler.tick();
@@ -166,7 +173,7 @@ test("confirmed Force quit lets the scheduler record the interruption before exi
 });
 
 test("a run starting while the chat question was open gets a separate chance to cancel", async () => {
-  const scheduler = { runInFlight: false };
+  const scheduler = { runInFlight: false, get runCount() { return Number(this.runInFlight); } };
   const host = desktop(scheduler, true);
   host.chats.anyTaskRunning = () => true;
   host.chats.runningTasks = () => [{ title: "Chat" }];

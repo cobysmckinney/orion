@@ -55,7 +55,7 @@ function Install-Gizmo {
   # Pages copies both files verbatim. When install.mjs changes, update this
   # pin in the same commit with the output of
   #   (Get-FileHash site/public/install.mjs -Algorithm SHA256).Hash.ToLowerInvariant()
-  $installerSha256 = 'cae3edcdc8075b36bde545e9a7338c2911cc5cbfa46d85cad26da697db938a59'
+  $installerSha256 = 'd428d70a43e8c2204d1e4ff4ae68a65dcf089e05d6e839b6333577b68aea2eba'
   # The desktop runtime: the same pin as src\desktop\electron-runtime.json
   # (test/site.test.js fails when they differ).
   $runtimePin = @{
@@ -207,12 +207,13 @@ function Install-Gizmo {
   # Thrown to end the install once the reason is printed; the last lines of
   # this file catch it, so PowerShell adds no error of its own.
   $stopped = 'Gizmo install stopped'
-  # Says why (install.mjs has already, when $Text is empty) and that nothing
-  # was installed, then ends the install.
+  # An empty $Text means install.mjs reported the failure. The release's
+  # installer may already have saved a channel choice.
   function Stop-Install([string]$Text, [string[]]$Reason = @()) {
     if ($Text) { Write-StepLine $marks.Fail 'Red' $Text }
     foreach ($line in $Reason) { Write-Host "    $line" }
-    Write-Closing 'Red' $(if ($existing) { 'Nothing was changed.' } else { 'Nothing was installed.' })
+    $headline = if (-not $existing) { 'Nothing was installed.' } elseif ($Text) { 'Nothing was changed.' } else { 'The update did not finish.' }
+    Write-Closing 'Red' $headline
     throw $stopped
   }
 
@@ -1046,7 +1047,7 @@ function Install-Gizmo {
   } finally {
     Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
   }
-  # The download or its verification failed, and install.mjs has said why.
+  # Setup failed, and install.mjs has said why.
   # 3: there was nothing to do (the installed copy is up to date).
   if ($code -ne 0 -and $code -ne 3) { Stop-Install '' }
   # The version deployment tools detect (Set-DetectionVersion): written by

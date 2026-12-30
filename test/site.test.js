@@ -635,53 +635,6 @@ test(`the installers drop the same PowerShell 7 module folders as Gizmo (${host.
 const runPowerShellText = (host, script) => spawnPowerShellSync(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
   "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8" });
 const psLiteral = (text) => `'${text.replaceAll("'", "''")}'`;
-
-// Only read a stand-in output folder. No installer or administrator steps
-// run here, so this also works with PowerShell on Linux and macOS.
-const resultHosts = process.platform === "win32" ? everyPowerShell() : [{ path: "pwsh", image: "pwsh", edition: "core" }];
-for (const host of resultHosts) {
-test(`elevated setup shows a bounded error once on failure and returns just the exit code (${host.image})`, (t) => {
-  const root = join(folder(t), "José [setup]");
-  const message = "Gizmo install failed: The release is not signed.";
-  const fallback = "The administrator's PowerShell ended before Gizmo's installer said how it went.";
-  const cases = [
-    ["1", message, 1, [message]],
-    [null, message, 1, [message]],
-    ["0", message, 0, []],
-    ["3", message, 3, []],
-    ["87", null, 87, []],
-    [null, null, 1, [fallback]],
-    ["broken", " \r\n\t", 1, [fallback]],
-    ["-1", "old\r\na\r\nb\r\n\r\nc\r\nd\r\n" + message + "\r\n", -1, ["a", "b", "c", "d", message]],
-    ["1", "old" + "x".repeat(8192) + message, 1, ["x".repeat(4096 - message.length) + message]],
-  ];
-  for (const [index, [status, errors]] of cases.entries()) {
-    const dir = join(root, String(index));
-    mkdirSync(dir, { recursive: true });
-    if (status !== null) writeFileSync(join(dir, "exit-code.txt"), status + "\r\n");
-    if (errors !== null) writeFileSync(join(dir, "errors.txt"), errors);
-  }
-  assert.match(installPs1, /\$code = Read-InstallerResult \$files/);
-  const result = runPowerShellText(host, [
-    "$ErrorActionPreference = 'Stop'",
-    "function Clear-Running { }",
-    "function Write-StepLine($Mark, $Color, $Text) { Write-Host $Text }",
-    `function Read-InstallerResult {\r\n${psFunctionBody("Read-InstallerResult")}\r\n}`,
-    `foreach ($i in 0..${cases.length - 1}) {`,
-    `  $dir = Join-Path ${psLiteral(root)} $i`,
-    "  $files = @{ Code = (Join-Path $dir 'exit-code.txt'); Errors = (Join-Path $dir 'errors.txt') }",
-    "  $code = Read-InstallerResult $files",
-    "  if ($code -isnot [int]) { throw 'Expected one integer exit code.' }",
-    "  Write-Host ('exit ' + $code)",
-    "}",
-  ].join("\r\n"));
-  if (process.platform !== "win32" && result.error?.code === "ENOENT") return t.skip("PowerShell is not installed");
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.stdout.trim().split(/\r?\n/).map(line => line.trim()),
-    cases.flatMap(([, , code, lines]) => [...lines, `exit ${code}`]));
-});
-}
-
 const icaclsPath = join(process.env.SystemRoot || "C:\\Windows", "System32", "icacls.exe");
 const savedAcl = (path, scratch) => {
   const saved = join(scratch, `acl-${Date.now()}-${Math.random().toString(16).slice(2)}.txt`);
@@ -878,6 +831,81 @@ test(`the elevated checksum check accepts only the pinned installer (${host.imag
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), "correct.mjs");
   assert.match(readFileSync(join(root, "errors.txt"), "utf8"), /did not match its pinned SHA-256/);
+});
+}
+
+// Only read a stand-in output folder. No installer or administrator steps
+// run here, so this also works with PowerShell on Linux and macOS.
+const resultHosts = process.platform === "win32" ? everyPowerShell() : [{ path: "pwsh", image: "pwsh", edition: "core" }];
+const resultFunctions = [
+  "$ErrorActionPreference = 'Stop'",
+  "function Clear-Running { }",
+  "function Write-StepLine($Mark, $Color, $Text) { Write-Host $Text }",
+  `function Read-InstallerResult {\r\n${psFunctionBody("Read-InstallerResult")}\r\n}`,
+];
+for (const host of resultHosts) {
+test(`elevated setup shows a bounded error once on failure and returns just the exit code (${host.image})`, (t) => {
+  const root = join(folder(t), "José [setup]");
+  const message = "Gizmo install failed: The release is not signed.";
+  const fallback = "The administrator's PowerShell ended before Gizmo's installer said how it went.";
+  const cases = [
+    ["1", message, 1, [message]],
+    [null, message, 1, [message]],
+    ["0", message, 0, []],
+    ["3", message, 3, []],
+    ["87", null, 87, []],
+    [null, null, 1, [fallback]],
+    ["broken", " \r\n\t", 1, [fallback]],
+    ["-1", "old\r\na\r\nb\r\n\r\nc\r\nd\r\n" + message + "\r\n", -1, ["a", "b", "c", "d", message]],
+    ["1", "old" + "x".repeat(8192) + message, 1, ["x".repeat(4096 - message.length) + message]],
+  ];
+  for (const [index, [status, errors]] of cases.entries()) {
+    const dir = join(root, String(index));
+    mkdirSync(dir, { recursive: true });
+    if (status !== null) writeFileSync(join(dir, "exit-code.txt"), status + "\r\n");
+    if (errors !== null) writeFileSync(join(dir, "errors.txt"), errors);
+  }
+  assert.match(installPs1, /\$code = Read-InstallerResult \$files/);
+  const result = runPowerShellText(host, [
+    ...resultFunctions,
+    `foreach ($i in 0..${cases.length - 1}) {`,
+    `  $dir = Join-Path ${psLiteral(root)} $i`,
+    "  $files = @{ Code = (Join-Path $dir 'exit-code.txt'); Errors = (Join-Path $dir 'errors.txt') }",
+    "  $code = Read-InstallerResult $files",
+    "  if ($code -isnot [int]) { throw 'Expected one integer exit code.' }",
+    "  Write-Host ('exit ' + $code)",
+    "}",
+  ].join("\r\n"));
+  if (process.platform !== "win32" && result.error?.code === "ENOENT") return t.skip("PowerShell is not installed");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/).map(line => line.trim()),
+    cases.flatMap(([, , code, lines]) => [...lines, `exit ${code}`]));
+});
+
+test(`the Windows wrapper shows the installer's recovery message even with a numeric failure code (${host.image})`, t => {
+  // Only the lines that read the result, using temporary stand-ins for the
+  // administrator's output. No elevated process or runtime is started.
+  const start = installPs1.indexOf("$code = Read-InstallerResult $files");
+  const end = installPs1.indexOf("    } finally {", start);
+  assert.ok(start > 0 && end > start);
+  const root = folder(t);
+  writeFileSync(join(root, "code"), "1");
+  const recovery = "This copy will still start Beta. Install Stable in a new empty folder.";
+  writeFileSync(join(root, "errors"), recovery);
+  const result = runPowerShellText(host, [
+    ...resultFunctions,
+    `$root = ${psLiteral(root)}`,
+    "$files = @{ Code = (Join-Path $root 'code'); Errors = (Join-Path $root 'errors'); Detection = (Join-Path $root 'detection') }",
+    "function Read-SetupResult {",
+    installPs1.slice(start, end),
+    "}",
+    "$status = Read-SetupResult",
+    "if ($status -isnot [int]) { throw 'Expected one integer exit code.' }",
+    "Write-Output \"status=$status\"",
+  ].join("\r\n"));
+  if (process.platform !== "win32" && result.error?.code === "ENOENT") return t.skip("PowerShell is not installed");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/), [recovery, "status=1"]);
 });
 }
 
