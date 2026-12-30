@@ -305,8 +305,9 @@ async function boardBudget(ctx, turn, board, handler, invitation) {
   // Leave room for a deadline notice even when every guest has replied.
   const leadSpace = room - DEADLINE_SPACE;
   if (Math.min(leadSpace, guest) < minimum) return null;
-  // A guest may look something up before it answers. Keep room for one result.
-  return { lead: Math.min(leadSpace, target), guest: Math.min(guest, target), guestRoom: guest - SENT_RESULT_CHARS, followUps };
+  // A guest may look something up before it answers. Keep room for one
+  // result, which can double in size when its JSON is escaped again.
+  return { lead: Math.min(leadSpace, target), guest: Math.min(guest, target), guestRoom: guest - 2 * SENT_RESULT_CHARS, followUps };
 }
 
 // Only a request copy may abbreviate a question. Dispatch and recovery
