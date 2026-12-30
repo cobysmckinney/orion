@@ -41,6 +41,10 @@ if (phase === 'hang') {
   // channel until the parent kills us, or exit if the parent itself dies.
   process.once('disconnect', () => process.exit(1));
   await agent.submit('Write linked output');
+  // The turn waits in the approval until the kill. One that ends never asked:
+  // say so at once instead of leaving the parent to its time limit.
+  console.error('The turn ended without asking: ' + JSON.stringify(events.at(-1)));
+  process.exit(1);
 }
 else {
   await agent.submit(`/resume ${recoveryId}`);

@@ -11,6 +11,8 @@ import { fixtureHome } from "./helpers/fixture-home.js";
 fixtureHome("result-store");
 const { CONFIG_DIR, SENT_RESULT_CHARS, TOOL_RESULTS_DIR, SIDE_QUESTIONS_DIR } = await import("../src/constants.js");
 const { referenceLargeResult, prepareResultViews, sweepToolResults, removeConversationResults, textOutline, UNSAVED_KEEP_MS } = await import("../src/result-store.js");
+const { toolResultState } = await import("../src/tool-results.js");
+const { partialSource } = await import("../src/source-coverage.js");
 const sessions = await import("../src/sessions.js");
 const sides = await import("../src/side-questions.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
@@ -273,6 +275,91 @@ test("a failed or cancelled worker save falls back to a bounded result without a
   assert.equal(existsSync(join(TOOL_RESULTS_DIR, cancelled)), false);
   assert.equal(existsSync(join(TOOL_RESULTS_DIR, "..", "escape")), false);
   assert.equal(JSON.stringify(result), text);
+});
+
+// #1554: what the tool reported outlives a file that could not be saved.
+const customRows = (count = 4_000) => Array.from({ length: count }, (_, id) => ({ id, value: "r" + id }));
+function blockedRoot(name) {
+  const root = join(CONFIG_DIR, name);
+  writeFileSync(root, "not a folder");
+  return root;
+}
+
+test("a finished tool keeps its own outcome when Stop or an unusable folder leaves no file (#1554)", async () => {
+  const cases = {
+    stopped: { conversationId: sessions.makeSessionId(), signal: AbortSignal.abort() },
+    "unusable folder": { conversationId: sessions.makeSessionId(), root: blockedRoot("blocked-results") },
+  };
+  // A list is shortened to fit. A custom field cannot be, so only its receipt is sent.
+  const rows = Object.fromEntries(customRows().map(row => ["r" + row.id, row]));
+  for (const [name, options] of Object.entries(cases)) {
+    const views = async raw => {
+      const { result, preview } = await prepareResultViews(raw, { ...options, tool: "export_rows" });
+      return [result, preview];
+    };
+    for (const view of await views({ ok: true, path: "/work/report.csv", rows })) {
+      assert.partialDeepStrictEqual(view, { ok: true, path: "/work/report.csv", truncated: true }, name);
+      assert.equal(toolResultState(view), "submitted", name);
+      assert.equal(view.full_output_path, undefined);
+      assert.match(view.full_output_error, /not kept/);
+      assert.equal(view.rows, undefined);
+      assert.ok(partialSource(view), "what was read is not reported as complete");
+      assert.ok(sentSize(view) <= SENT_RESULT_CHARS);
+    }
+    for (const view of await views({ exit_code: 3, records: { rows } })) assert.equal(toolResultState(view), "failed", name);
+    const message = "Export failed " + "x".repeat(20_000) + " (disk full)";
+    for (const view of await views({ error: message, records: { rows } })) {
+      assert.equal(toolResultState(view), "failed", name);
+      assert.match(view.error, /^Export failed [\s\S]*\(disk full\)$/);
+      assert.doesNotMatch(view.error, /full_output_path/);
+      assert.ok(sentSize(view) <= SENT_RESULT_CHARS);
+    }
+    // The tool itself never learned what happened.
+    for (const unknown of [{ cancelled: true, error: "Cancelled." }, { outcome_unknown: true, error: "No reply." }, { ok: true, timeout: true }]) {
+      for (const view of await views({ ...unknown, rows })) assert.equal(toolResultState(view), "outcome_unknown", name);
+    }
+  }
+});
+
+test("an unsaved receipt is never saved later as though it were the whole result (#1554)", async () => {
+  const raw = { ok: true, path: "p".repeat(11_500), rows: Object.fromEntries(customRows(2_000).map(row => ["r" + row.id, row])) };
+  const { preview } = await prepareResultViews(raw, { conversationId, root: blockedRoot("blocked-again"), tool: "export_rows" });
+  assert.equal(preview.ok, true);
+  const again = sessions.makeSessionId();
+  const noted = await prepareResultViews({ ...preview, gizmo_note: "n".repeat(600) }, { conversationId: again, tool: "export_rows" });
+  assert.equal(noted.preview.full_output_path, undefined);
+  assert.equal(existsSync(join(TOOL_RESULTS_DIR, again)), false);
+});
+
+test("Stop lets a save that has started finish, and its file is advertised (#1554)", async () => {
+  const id = sessions.makeSessionId();
+  const stop = new AbortController();
+  const raw = { ok: true, rows: Object.fromEntries(customRows().map(row => ["r" + row.id, row])) };
+  const pending = prepareResultViews(raw, { conversationId: id, tool: "export_rows", signal: stop.signal });
+  stop.abort();
+  const { preview } = await pending;
+  assert.equal(preview.ok, true);
+  assert.deepEqual(JSON.parse(readFileSync(preview.full_output_path, "utf8")), raw);
+});
+
+test("a long plain list is a finished call too, with or without a file (#1554)", async () => {
+  const rows = customRows();
+  const saved = await prepareResultViews(rows, { conversationId: sessions.makeSessionId(), tool: "list_rows" });
+  const unsaved = await prepareResultViews(rows, { conversationId, root: blockedRoot("blocked-list"), tool: "list_rows" });
+  for (const view of [saved.result, saved.preview, unsaved.result, unsaved.preview]) assert.equal(toolResultState(view), "submitted");
+  assert.deepEqual(JSON.parse(readFileSync(saved.preview.full_output_path, "utf8")), { result: rows });
+  assert.equal(unsaved.preview.full_output_path, undefined);
+  assert.equal(unsaved.observed, saved.observed);
+});
+
+test("fifty large results saved at once each have a file (#1554)", async () => {
+  const id = sessions.makeSessionId();
+  const views = await Promise.all(Array.from({ length: 50 }, (_, index) =>
+    prepareResultViews({ ok: true, index, rows: customRows(1_000) }, { conversationId: id, tool: "export_rows" })));
+  for (const [index, { preview }] of views.entries()) {
+    assert.equal(JSON.parse(readFileSync(preview.full_output_path, "utf8")).index, index);
+  }
+  assert.equal(new Set(views.map(({ preview }) => preview.full_output_path)).size, 50);
 });
 
 test("a save failure or cancellation cannot hide a repeat or a change outside both previews", async () => {

@@ -75,17 +75,16 @@ export function plannedAssets(release, deps = null, { withDeps = true } = {}) {
   return { unsigned, assets };
 }
 
-// The release of a tag, drafts included (the token must be allowed to see
-// them), or null: { id, tag, target, draft, prerelease, assets: [{ name, size, digest }] }.
-export function findRelease(tag, { repo = RELEASE_REPOSITORY, gh = runGh } = {}) {
+// Every release: { id, tag, target, draft, prerelease, assets: [{ name, size, digest }] }.
+// GitHub leaves drafts out, without an error, for a token that cannot write contents.
+export function listReleases({ repo = RELEASE_REPOSITORY, gh = runGh } = {}) {
   const lines = gh(["api", "--paginate", `repos/${repo}/releases?per_page=100`, "--jq",
     ".[] | {id, tag: .tag_name, target: .target_commitish, draft, prerelease, assets: [.assets[] | {name, size, digest}]}"]);
-  for (const line of lines.split("\n").filter(Boolean)) {
-    const release = JSON.parse(line);
-    if (release.tag === tag) return release;
-  }
-  return null;
+  return lines.split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
+
+// The release of a tag, drafts included, or null.
+export const findRelease = (tag, options) => listReleases(options).find((release) => release.tag === tag) ?? null;
 
 // Problems with what GitHub holds for these assets of one release.
 export function compareAssets(planned, release) {

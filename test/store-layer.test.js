@@ -407,6 +407,8 @@ test("an emptied config file is no settings: a key removed that way does not com
 // --- Two processes, one store ------------------------------------------------------
 
 // Each child starts changing the store when the go file appears, so they overlap.
+// Waiters take no turns, so on a busy runner one can miss the lock for longer
+// than the default wait (#1576). The test is about lost changes, not that wait.
 const CHILD = `
 const { existsSync } = await import("node:fs");
 const { defineStore } = await import(process.argv[1]);
@@ -414,7 +416,7 @@ console.log("ready");
 while (!existsSync(process.argv[2] + ".go")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
 const store = defineStore({ name: "race", path: process.argv[2], empty: () => ({ entries: [] }) });
 for (let index = 0; index < Number(process.argv[4]); index++) {
-  store.update((value) => ({ ...value, entries: [...value.entries, process.argv[3] + "-" + index] }));
+  store.update((value) => ({ ...value, entries: [...value.entries, process.argv[3] + "-" + index] }), { waitMs: 30_000 });
 }
 `;
 

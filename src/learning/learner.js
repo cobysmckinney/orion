@@ -196,7 +196,10 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       const result = await runCurator({ skills: event.skills ?? [], mode: config.mode, signal, withModel: event.withModel,
         readDailyLimit: () => readConfig().dailyLimit,
         reviewBudget: event.reviewBudget,
-        onPartial: event.notify || event.activity ? result => reportPartialCuration(event, result) : undefined,
+        // /skills curate shows a returned result itself, also one cut short by
+        // turning Learning off. Only an error leaves it nothing to show.
+        onPartial: event.notify || event.activity
+          ? result => { if (weekly || !result.interrupted) reportPartialCuration(event, result); } : undefined,
         readMode: () => {
           const latest = readConfig();
           if (weekly && !latest.curateWeekly || event.headless && !latest.scheduled) return "off";
