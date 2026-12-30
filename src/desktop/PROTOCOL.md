@@ -995,6 +995,10 @@ batched per chat). Events without `chatId` are global.
 - `show-chat` `{ id }`: a notification about chat `id` was clicked; main
   has activated it and brought the window forward. The renderer shows the
   chat page on it.
+- `open-settings` `{ id, tab, anchor? }`: chat `id` was asked to show a
+  setting (`open_gizmo_settings`, a Lab). The renderer opens Settings there if
+  that chat is still selected. Main sends it only while the chat is in view
+  with no unsent message and no open question.
 
 ### Per chat (`chatId`, `seq`)
 

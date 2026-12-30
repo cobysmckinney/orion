@@ -148,6 +148,11 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
   // conversation. /schedule opens Tasks for the selected bot.
   useEffect(() => api.chats.onEvent(event => {
     if (event?.type === 'config-warnings') { setConfigWarnings(warningList(event.warnings)); return; }
+    // Gizmo shows a setting it was asked about, for the chat in view only (#1540).
+    if (event?.type === 'open-settings') {
+      if (event.id === storeRef.current.selectedChatId) navigate('settings', event.tab, event.anchor);
+      return;
+    }
     if (event?.type === 'open-schedule' && event.chatId === storeRef.current.selectedChatId) {
       const selected = storeRef.current.list.find(item => item.id === event.chatId);
       showBots(selected?.botId ?? orion.id, 'tasks');
