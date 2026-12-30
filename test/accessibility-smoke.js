@@ -183,6 +183,10 @@ async function checkComposition() {
   } finally { await js('a11yDemo.composition.restore(); delete a11yDemo.composition'); }
 }
 
+const controlKey = process.platform === 'darwin' ? 4 : 2;
+const undo = () => press('z', 90, controlKey);
+const redo = () => press('z', 90, controlKey | 8);
+
 // Tab through the screen: each stop is on screen and visibly marked (an
 // outline or a ring), and the order never stalls. What is found is noted;
 // a stop that cannot be seen at all fails.
@@ -477,7 +481,6 @@ async function clickBesideBotSearch(label) {
 }
 
 async function checkMessageLimit(field, paste) {
-  const control = process.platform === 'darwin' ? 4 : 2;
   const original = 'a'.repeat(99_999);
   const draft = () => js(`(() => {
     const field = ${field}, value = field.value;
@@ -496,7 +499,7 @@ async function checkMessageLimit(field, paste) {
   await paste('🌟');
   const full = [100_000, true, '🌟', 100_000, 100_000, 'none'];
   assert.deepEqual(await draft(), full, 'replacing the last character makes room for the whole emoji');
-  await press('z', 90, control);
+  await undo();
   assert.deepEqual(await draft(), [99_999, true, 'aa', 99_998, 99_999, 'backward'], 'undo restores the replaced character and selection');
   assert.equal(await js(field + ".value === 'a'.repeat(99999)"), true);
   await js(field + '.setSelectionRange(99999, 99999)');
@@ -504,7 +507,7 @@ async function checkMessageLimit(field, paste) {
   assert.deepEqual(await draft(), unchanged, 'typing also respects the limit');
   await composeStar();
   assert.deepEqual(await draft(), unchanged, 'a committed IME candidate must fit');
-  await press('z', 90, control | 8);
+  await redo();
   assert.deepEqual(await draft(), full, 'rejected edits leave redo intact');
   await js(field + '.setSelectionRange(0, 1)');
   await paste('🌟');
@@ -520,7 +523,7 @@ async function checkMessageLimit(field, paste) {
   await js(field + '.setSelectionRange(99998, 99999)');
   await composeStar();
   assert.deepEqual(await draft(), full, 'an IME candidate that fits is committed');
-  await press('z', 90, control);
+  await undo();
   assert.deepEqual(await draft(), [99_999, true, 'a\n', 99_998, 99_999, 'forward'], 'undo restores the selection before composition');
 }
 
@@ -743,6 +746,19 @@ async function checkNewChat() {
   await press('Tab');
   await until("document.activeElement.id === 'input'", 'Tab follows the single-line composer from Add to the message box');
   await checkInlineReferences();
+  await compose('/');
+  await until("!!document.getElementById('suggestions')", 'slash commands are offered');
+  await press('Tab');
+  const command = await js("document.getElementById('input').value");
+  assert.match(command, /^\/\S+ $/);
+  await undo();
+  assert.equal(await js("document.getElementById('input').value"), '/', 'undo restores the command prefix');
+  await redo();
+  assert.equal(await js("document.getElementById('input').value"), command, 'redo completes the command again');
+  await undo();
+  await press('Escape', 27);
+  await redo();
+  assert.equal(await js("document.getElementById('input').value"), '', 'clearing the command resets redo');
   await press('Tab');
   await until("document.activeElement.id === 'invite-bot'", 'Tab moves on to Invite a bot');
   await click('#mode-chip');
@@ -858,6 +874,19 @@ async function checkNewChat() {
     await until("!!document.querySelector('#suggestions.bot-options')", 'the invitation picker reopens');
     await press('Tab');
     await until("!!document.querySelector('.invited-bots li')", 'Tab invites the selected bot');
+    const mention = await js("document.getElementById('input').value");
+    await click('.invited-bots button');
+    await until("!document.querySelector('.invited-bots') && !document.getElementById('input').value", 'removing the only bot empties the draft');
+    await undo();
+    assert.equal(await js("document.getElementById('input').value"), mention, 'undo restores the last invitation');
+    await until("!!document.querySelector('#input [data-kind=mention]') && !!document.querySelector('.invited-bots li')", 'the restored bot is invited');
+    await redo();
+    assert.equal(await js("document.getElementById('input').value"), '', 'redo removes just the invitation');
+    await undo();
+    await undo();
+    assert.equal(await js("document.getElementById('input').value"), '', 'undoing insertion skips the temporary @');
+    await redo();
+    await until("!!document.querySelector('.invited-bots li')", 'redo invites the selected bot');
     await window.webContents.insertText(draft.repeat(3));
     await settle();
     await js("document.querySelector('.landing').scrollTop = 0");
@@ -1128,10 +1157,15 @@ async function checkDictation() {
   const input = "document.getElementById('input')";
   const mic = 'window.a11yDemo.mic';
   const button = "document.getElementById('dictate')";
-  const start = () => js(`${input}.setSelectionRange(6, 9); ${button}.click()`);
+  const start = () => js(`${input}.setSelectionRange(6, 9, 'backward'); ${button}.click()`);
   const ready = `!${input}.readOnly && ${input}.value === 'Email Bob.'`;
-  await js(`${input}.value = 'Email Bob.';
-    ${input}.dispatchEvent(new Event('input', { bubbles: true })); true`);
+  const typeSentence = async () => {
+    await compose('');
+    await js(input + '.focus()');
+    await window.webContents.insertText('Email Bob.');
+    await until(ready, 'the original sentence was typed');
+  };
+  await typeSentence();
   await start();
   await until(`${input}.readOnly && !${button}.disabled`, 'starting dictation can be cancelled');
   await press('Escape', 27);
@@ -1154,6 +1188,13 @@ async function checkDictation() {
   assert.ok(first);
   assert.deepEqual(await js(`[${mic}.decodes, ${mic}.cancelled]`), [[first, first], [first]], 'discard stops the pending decode for this recording');
   await js(`${mic}.words.resolve('late')`);
+  await nextPaint();
+  await js(input + '.focus()');
+  assert.deepEqual(await js(input + '.selection'), [6, 9, 'backward'], 'cancelling restores the original selection');
+  await undo();
+  assert.equal(await js(input + '.value'), '', 'cancelling final decode added no undo step');
+  await redo();
+  assert.equal(await js(input + '.value'), 'Email Bob.', 'redo restores only the typed sentence');
   await speak();
   assert.notEqual(await js(`${mic}.decodes.at(-1)`), first, 'the next recording has its own id');
   const chat = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
@@ -1165,9 +1206,22 @@ async function checkDictation() {
   await js("window.a11yDemo.deliver({ type: 'dictation-stop' })");
   await until(`${mic}.stops === 3 && ${ready}`, 'closing to the tray releases the microphone and cancels the preview');
   await js(`${mic}.words = Promise.withResolvers(); ${mic}.words.resolve('Ana')`);
+  await typeSentence();
   await speak();
   await js(`${button}.click()`);
   await until(`!${input}.readOnly && ${input}.value === 'Email Ana.' && ${mic}.opens === 4`, 'finished dictation keeps the final words');
+  await nextPaint();
+  await js(input + '.focus()');
+  await undo();
+  assert.deepEqual(await js(`[${input}.value, ...${input}.selection]`), ['Email Bob.', 6, 9, 'backward'],
+    'one undo restores the typed sentence and the selection from before the preview');
+  await undo();
+  assert.equal(await js(input + '.value'), '', 'a second undo removes just the original typing');
+  await redo();
+  assert.equal(await js(input + '.value'), 'Email Bob.');
+  await redo();
+  assert.deepEqual(await js(`[${input}.value, ...${input}.selection]`), ['Email Ana.', 9, 9, 'none'],
+    'redo restores the committed words and caret without a preview step');
   await speak();
   const starter = await js(`(() => {
     const button = [...document.querySelectorAll('#welcome .starter')].find(item => item.textContent === 'Compare quotes');
@@ -1176,6 +1230,11 @@ async function checkDictation() {
   const expected = JSON.stringify('Email Ana.\n\n' + starter);
   await until(`${mic}.stops === 5 && !${input}.readOnly && ${input}.value === ${expected} &&
     ${button}.getAttribute('aria-pressed') === 'false'`, 'a starter stops recording and keeps the previously completed words');
+  await js(input + '.focus()');
+  await undo();
+  assert.equal(await js(input + '.value'), 'Email Ana.', 'undoing the starter skips the discarded preview');
+  await redo();
+  await until(`${input}.value === ${expected}`, 'redo restores the appended starter');
   await js("document.getElementById('settings').click()");
   await click('#settings-tab-general');
   const devices = "document.querySelector('#settings-dictation select[aria-label=Microphone]')";
@@ -1221,6 +1280,17 @@ async function checkDictation() {
     await until(`!${input}.readOnly && ${input}.value === ${finalText} && ${button}.getAttribute('aria-label') === 'Dictate'`,
       `${interrupt} finishes the words received so far and unlocks the message box`);
   }
+  await typeSentence();
+  await js(`${mic}.words = Promise.withResolvers(); ${mic}.words.resolve('Bob')`);
+  await speak();
+  await js(`${button}.click()`);
+  await until(ready, 'the final words match the original selection');
+  await nextPaint();
+  await js(input + '.focus()');
+  await undo();
+  assert.equal(await js(input + '.value'), '', 'an unchanged result adds no undo step');
+  await redo();
+  await until(ready, 'redo restores just the typing');
   await compose('');
   await start();
   await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'dictation owns the empty draft');
@@ -1849,7 +1919,9 @@ async function checkRejectedMessages(select, original, other) {
     await send('Second message');
     await until(`${sent}.length === 2 && !document.querySelector('.attachment-chip')`, 'the second message is pending');
     await attach(3);
-    await compose('Current draft');
+    await compose('Current ');
+    await js("document.getElementById('input').focus()");
+    await window.webContents.insertText('draft');
     await js(`${sent}[1].reject(new Error('Second failed')); ${sent}[0].reject(new Error('First failed'))`);
     await until("document.querySelectorAll('.failed-send').length === 2 && !document.querySelector('.invited-bots')", 'two refusals are recoverable');
     assert.ok(await js("document.querySelectorAll('.failed-send-actions button:nth-child(2):disabled').length === 2"));
@@ -1866,6 +1938,9 @@ async function checkRejectedMessages(select, original, other) {
     await until("a11yDemo.held.removed.join() === 'file-2' && document.querySelectorAll('.failed-send').length === 1", 'discard unstages only its own file');
     await click('#send');
     await until(`${sent}[3]?.args[1] === 'Current draft' && ${sent}[3].args[2].join() === 'file-3' && !${sent}[3].args[3]`, 'the third draft sends without the earlier invitation or documents');
+    await js("document.getElementById('input').focus()");
+    await undo();
+    assert.equal(await js("document.getElementById('input').value"), '', 'a sent draft has no undo history');
     await click('.failed-send-actions button:nth-child(2)');
     await until("!!document.querySelector('.invited-bots') && document.querySelector('.attachment-chip')?.textContent.includes('file-1.txt')", 'restore recovers the original invitation and document');
     await click('#send');

@@ -141,10 +141,15 @@ if (globalThis.customElements && !customElements.get('message-input')) {
     }
     get value() { return Array.from(this.childNodes, source).join(''); }
     set value(text) {
+      this.clearHistory();
+      this.#write(text, at(text.length));
+    }
+    // A different draft starts a new history. An edit that happens to
+    // leave this one empty (such as removing its only mention) does not.
+    clearHistory() {
       this.#undo = [];
       this.#redo = [];
       this.#typingEnd = -1;
-      this.#write(text, at(text.length));
     }
     #write(text, selection) {
       this.#chips = [];
@@ -281,7 +286,6 @@ if (globalThis.customElements && !customElements.get('message-input')) {
       if (!same) {
         this.#typedRange = null;
         this.#typingEnd = -1;
-        if (!text) { this.#undo = []; this.#redo = []; }
       }
       if (!same || document.activeElement !== this) this.#expanded = null;
       const visible = document.activeElement === this ? this.#visible(selection) : ranges;

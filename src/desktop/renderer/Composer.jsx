@@ -283,6 +283,8 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const displayedText = preview ?? text;
   const [attachments, setAttachments] = useState(saved?.attachments ?? []);
   const [selected, setSelected] = useState(0);
+  const [cursor, setCursor] = useState(-1);
+  const pendingCaret = useRef(null);
   const [dragging, setDragging] = useState(false);
   // Which sent message Up/Down shows in the box (null: the box's own text).
   const recalled = useRef(null);
@@ -348,6 +350,21 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     return () => { current = false; };
   }, [staging, chatId, conversation, conversationId]);
   const removeAttachment = id => { setAttachments(previous => previous.filter(item => item.id !== id)); api.chats.removeAttachment(chatId, id).catch(() => {}); };
+  // An invitation or dictation may already have put a preview in the
+  // field. Commit the edit against the text and selection from its start.
+  const editDraft = (value, before = text, selection) => {
+    if (value !== before) input.current?.rememberEdit(before, selection);
+    setText(value);
+  };
+  const resetDraft = (value = '') => {
+    input.current?.clearHistory();
+    marker.current = null;
+    recalled.current = null;
+    pendingCaret.current = null;
+    setCursor(-1);
+    setSelected(0);
+    setText(value);
+  };
   const restoreIfEmpty = value => {
     const base = dictationBase.current;
     if (base && !base.text.trim() && value.trim()) base.fallback ??= value;
@@ -355,7 +372,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       if (draft.mode) setChosenMode(draft.mode);
       if (draft.review) setReview(draft.review);
     }
-    setText(current => (current.trim() ? current : value));
+    if (!text.trim() && value !== text) resetDraft(value);
   };
   useLayoutEffect(() => {
     if (!draft) return;
@@ -391,8 +408,8 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     const base = draft.starter && prior?.value === text ? prior.base : text;
     const next = (draft.append || draft.starter) && base.trim() ? `${base}\n\n${draft.text}` : draft.text;
     lastStarter.current = draft.starter ? { base, value: next } : null;
-    if (!draft.append && !draft.starter) setChoice(null);
-    setText(next);
+    if (draft.append || draft.starter) editDraft(next, recording?.text, recording?.selection);
+    else { setChoice(null); resetDraft(next); }
     // Focus while applying the starter. A later frame can steal focus
     // from a menu or another bot the user has just opened.
     const field = input.current;
@@ -416,8 +433,6 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     if (workspaceMismatch) return;
     addAttachments(() => api.chats.attachDialog(chatId));
   }, [attachRequest, workspaceMismatch]);
-  const [cursor, setCursor] = useState(-1);
-  const pendingCaret = useRef(null);
   const dismissBots = () => {
     if (marker.current?.text === text) {
       pendingCaret.current = marker.current.selection;
@@ -463,12 +478,12 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     const field = input.current;
     const replacement = insertMention(source, (bot && active) || { start: at, end: at }, bot?.handle);
     if (replacement.text.length > field.maxLength) { onError(new Error('Shorten your message to add this invitation.')); return; }
-    if (bot) field.rememberEdit(marker.current?.before, marker.current?.selection);
+    if (bot) editDraft(replacement.text, marker.current?.before, marker.current?.selection);
+    else setText(replacement.text);
     field.focus();
     marker.current = bot ? null : { before: source, text: replacement.text, scrollTop: field.scrollTop,
       selection: source === text ? [at, field.selectionEnd, field.selectionDirection] : [at, at] };
     pendingCaret.current = [replacement.caret, replacement.caret];
-    setText(replacement.text);
     setCursor(bot ? -1 : replacement.caret);
     setSelected(0);
     recalled.current = null;
@@ -476,11 +491,10 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const removeBot = bot => {
     const field = input.current;
     const edit = removeMention(text, bot, field.selectionStart, field.selectionEnd);
-    field.rememberEdit();
+    editDraft(edit.text);
     pendingCaret.current = [edit.start, edit.end, field.selectionDirection];
     marker.current = null;
     recalled.current = null;
-    setText(edit.text);
     setCursor(-1);
     field.focus();
   };
@@ -497,7 +511,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     const item = suggestions[index];
     if (!item) return;
     if (item.handle) { insertBot(item); return; }
-    setText(`${item.command} `); setSelected(0); input.current?.focus();
+    editDraft(`${item.command} `); setSelected(0); input.current?.focus();
   };
   const pasteFiles = event => {
     const files = Array.from(event.clipboardData?.files ?? []);
@@ -521,7 +535,8 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     start(discard) {
       const field = input.current;
       const value = field?.value ?? text;
-      dictationBase.current = { text: value, start: field?.selectionStart ?? value.length, end: field?.selectionEnd ?? value.length, discard };
+      const selection = field?.selection ?? [value.length, value.length, 'none'];
+      dictationBase.current = { text: value, start: selection[0], end: selection[1], selection, discard };
       setPreview(value);
     },
     show(words) {
@@ -538,15 +553,16 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       setPreview(null);
       const result = finishDictation(base, text, words);
       if (!result) return;
-      if (words?.trim()) setText(result.text);
+      if (words?.trim()) editDraft(result.text, base.text, base.selection);
       // A dialog stopped the microphone. Even if Escape closes it before
       // the next frame, focus belongs to the control that opened it.
       if (covered) return;
       const field = input.current;
       requestAnimationFrame(() => {
-        if (!field || field !== input.current || dictationBase.current || !mayTakeFocus(document.activeElement, { ownField: field })) return;
+        if (!field || field !== input.current || dictationBase.current || field.value !== result.text) return;
+        if (!mayTakeFocus(document.activeElement, { ownField: field })) return;
         field.focus();
-        field.setSelectionRange(result.start, result.end);
+        field.setSelectionRange(result.start, result.end, result.start === result.end ? 'none' : base.selection[2]);
       });
     },
   };
@@ -561,6 +577,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       ...(kind === 'submit' && target.handoff && { handoff: target.handoff, choice: target.returning ? null : target.selected?.key ?? 'solo',
         workLabel: target.returning ?? target.selected?.label }),
       ...(kind === 'queue' && { conversationId, requestId: crypto.randomUUID() }) };
+    resetDraft();
     setChoice(null);
     setChosenMode('update');
     deliver(item).catch(error => {
@@ -572,14 +589,10 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const restore = item => {
     if (occupied || pendingFiles.current) return;
     onResolve(item.id, 'restore', () => {
-      marker.current = null;
-      recalled.current = null;
-      setCursor(-1);
-      setSelected(0);
+      resetDraft(item.text);
       const queue = item.kind === 'queue' || (item.kind === 'attachments' && busy && conversationId);
       setChosenMode(queue ? 'queue' : item.kind === 'side' ? 'side' : 'update');
       setChoice(item.choice ?? null);
-      setText(item.text);
       setAttachments(item.attachments);
       input.current?.focus();
     });
@@ -587,7 +600,6 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   // A side question leaves the task and any staged attachments as they are.
   const askAside = (value, question) => {
     if (!question) { onError(new Error(EMPTY_SIDE_QUESTION_MESSAGE)); return; }
-    setText(''); setSelected(0);
     sendMessage('side', value);
   };
   const send = event => {
@@ -600,14 +612,12 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     if (mode === 'side' && value !== '/stop') { askAside(value, value); return; }
     if (busy && !queueing) {
       const action = busyInputAction(value, commands);
-      if (action === 'stop') { setText(''); setSelected(0); onStop(); return; }
+      if (action === 'stop') { resetDraft(); onStop(); return; }
       if (action === 'refuse') { onError(new Error(BUSY_COMMAND_MESSAGE)); return; }
     }
     if (queueing && !conversationId) { onError(new Error('Wait for this conversation to open before adding a task.')); return; }
     const attached = queueing || (!busy && acceptsAttachments(value)) ? attachments : [];
-    setText(''); setSelected(0); recalled.current = null; if (attached.length) setAttachments([]);
-    marker.current = null;
-    setCursor(-1);
+    if (attached.length) setAttachments([]);
     sendMessage(queueing ? 'queue' : busy ? 'update' : 'submit', value, attached, recipients.length ? recipients.map(member => member.id) : undefined);
   };
   // Up in an empty box shows the previous message sent in this chat, Down the
@@ -618,9 +628,9 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     const step = recallStep({ key: event.key, text, sent: sentHistory(), position: recalled.current });
     if (!step) return false;
     event.preventDefault();
+    resetDraft(step.text);
     recalled.current = step.position;
     setChoice(null);
-    setText(step.text);
     const field = input.current;
     requestAnimationFrame(() => field?.setSelectionRange(step.text.length, step.text.length));
     return true;
@@ -639,7 +649,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     } else if (event.key === 'Escape' && suggestions.length) {
       event.preventDefault(); event.stopPropagation();
       if (active) dismissBots();
-      else setText('');
+      else resetDraft();
     } else if (event.key === 'Escape' && sideOpen) {
       event.preventDefault(); onCloseSide?.();
     }
