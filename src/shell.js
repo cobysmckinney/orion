@@ -461,13 +461,14 @@ export function runShellTool(args = {}, context = {}, dependencies = {}) {
         command,
         shell: shell.label,
         cwd,
-        exit_code: typeof exitCode === "number" ? exitCode : null,
+        exit_code: Number.isSafeInteger(exitCode) ? exitCode : null,
         stdout: "",
         stderr: "",
         duration_ms: Date.now() - startedAt,
       };
 
       if (signalName) result.terminated_by_signal = signalName;
+      if (result.exit_code === null) result.outcome_unknown = true;
       output.applyTo(result, { header: fullOutputHeader(result) });
       if (stopped === "cancelled") {
         result.cancelled = true;
@@ -475,8 +476,8 @@ export function runShellTool(args = {}, context = {}, dependencies = {}) {
       } else if (stopped === "timed_out") {
         result.timed_out = true;
         result.error = `Command exceeded the ${timeoutMs}ms timeout; process-tree termination was requested. Increase timeout_ms or run a faster command.`;
-      } else if (exitCode === null) {
-        result.error = `The ${shell.label} process was terminated before it reported an exit code.`;
+      } else if (result.exit_code === null) {
+        result.error = `The ${shell.label} process was terminated before it reported an exit code. The command's outcome is unknown.`;
       }
 
       resolve(result);

@@ -202,7 +202,31 @@ test("fresh credentials make no request, and refresh keeps or rotates the offlin
   assert.equal(rotated.refreshToken, "rotated-fixture");
   assert.deepEqual(rotated.granted, ["gmail"]);
   assert.deepEqual(expired.granted, ["gmail", "drive"]);
-  await assert.rejects(googleAccess({ ...expired, refreshToken: "" }, { fetchImpl: assert.fail }), /offline/);
+  await assert.rejects(googleAccess({ ...expired, refreshToken: "" }, { fetchImpl: assert.fail }), { message: /offline/, reason: "expired" });
+  await assert.rejects(googleAccess({ ...expired, clientId: "" }, { fetchImpl: assert.fail }), { reason: "invalid" });
+  await assert.rejects(googleAccess({ ...expired, granted: [] }, { fetchImpl: assert.fail }), { reason: "permissions" });
+});
+
+test("Google token failures distinguish throttling, outages, timeouts and a rejected grant before exposing any body", async () => {
+  for (const [fetchImpl, reason] of [
+    [async () => new Response(null, { status: 429 }), "rate_limited"],
+    [async () => Response.json({ error: "invalid_grant" }, { status: 429 }), "rate_limited"],
+    [async () => new Response("secret-fixture", { status: 503 }), "unavailable"],
+    [async () => Response.json({ error: "invalid_grant" }, { status: 500 }), "unavailable"],
+    [async () => Response.json({ error: "temporarily_unavailable" }, { status: 400 }), "unavailable"],
+    [async () => Response.json({ ...tokens, refresh_token: "" }), "unavailable"],
+    [async () => new Response(null, { status: 408 }), "timeout"],
+    [async () => { throw new DOMException("secret-fixture", "TimeoutError"); }, "timeout"],
+    [async () => { throw new Error("secret-fixture"); }, "unavailable"],
+    [async () => Response.json({ error: "invalid_grant", error_description: "secret-fixture" }, { status: 400 }), "expired"],
+  ]) {
+    await assert.rejects(googleAccess(expired, { fetchImpl }), error => {
+      assert.equal(error.reason, reason);
+      assert.doesNotMatch(error.message, privateData);
+      if (reason !== "expired") assert.doesNotMatch(error.message, /expired|sign in|reconnect/i);
+      return true;
+    });
+  }
 });
 
 test("token responses are bounded and failures and caller cancellation are redacted", async t => {
@@ -231,5 +255,5 @@ test("token responses are bounded and failures and caller cancellation are redac
   t.mock.method(AbortSignal, "timeout", () => timeout.signal);
   const slow = googleAccess(expired, { fetchImpl: () => new Promise(() => {}) });
   timeout.abort();
-  await assert.rejects(slow, /did not respond in time/);
+  await assert.rejects(slow, { message: /did not respond in time/, reason: "timeout" });
 });

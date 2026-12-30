@@ -30,13 +30,13 @@ export default [
     params: [restore()],
     invalid: 'Invalid restart request.',
     signature: 'restart(restore?)',
-    notes: 'Rejects unless `ready` is set, and while a chat is working or waiting for the user. Otherwise closes this window as a user would (see Closing the window) and starts the new release. `restore`, `{ chatId, text }` or null, is what the next window gets once from `ready()`.',
+    notes: 'Requires `ready`. Rejects while a chat or scheduled task is running, while a chat waits for the user, or if the final chat saves fail. Otherwise closes this window and starts the new release (see Closing the window). `restore`, `{ chatId, text }` or null, is what the next window gets once from `ready()`.',
   }),
   updates('retry', 'update-retry', {
     params: [restore()],
     invalid: 'Invalid restart request.',
     signature: 'retry(restore?)',
-    notes: 'Rejects unless `fallback` is set, and while a chat is working or waiting for the user. Otherwise forgets that the active release did not start, closes this window as `restart()` does and starts that release again, with `restore` as `restart()` takes it.',
+    notes: 'Requires `fallback`. Uses the same work and save checks and `restore` as `restart()`. Only an accepted restart clears the fallback and tries the active release again.',
   }),
   updates('dismissFallback', 'update-dismiss-fallback', {
     notes: 'Closes the fallback notice (`fallback.notice` becomes false); Settings, Updates still offers `retry()`.',

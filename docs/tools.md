@@ -8,11 +8,15 @@ Gizmo loads the browser, bots, connected apps, Microsoft Graph and Windows admin
 
 ### read_file(path, start_line, max_lines)
 
-Reads and pages local text. Returns the SHA-256 revision of the complete raw file and its line endings (LF, CRLF, mixed, none), even on paged reads. Content keeps its original line terminators. While lines remain, `next_start` is the `start_line` of the next page. UTF-16 and windows-1252 files are read as text; a PDF or Office file gets a pointer to `extract_document`.
+Reads and pages local text. Returns the SHA-256 revision of the complete raw file and its line endings (LF, CRLF, CR, mixed, none), even on paged reads. Content keeps its original line terminators. While lines remain, `next_start` is the `start_line` of the next page. UTF-16 and windows-1252 files are read as text. A PDF or Office file gets a pointer to `extract_document`.
+
+You can stop a read while Gizmo prepares the first page. Later pages can reuse the line index while the file’s identity, size and timestamps stay the same. If the revision changes between pages, start again to read a consistent copy.
 
 ### list_files(path, sort, start, max_items)
 
 Lists a folder: each entry's name, type (file, dir, link, other), `size_bytes` for files and modified time. `sort` is name (default), modified (newest first) or size (largest first). At most `max_items` entries are returned (200 by default, 500 at most); while more remain, `next_start` is the start of the next page.
+
+When sorting by size or modification time, later pages can reuse the same listing for up to 30 seconds. Keep the same sort and pass `next_start` as `start` to continue. Request the first page again to see fresh sizes and dates.
 
 Results of the file tools name their file as `path`, always absolute. Every paged result (`read_file`, `list_files`, `extract_document`, `read_document_excerpt`, `web_fetch`) carries `next_start` while more remains: pass it back as that tool's `start`.
 
@@ -92,11 +96,15 @@ To find a phrase in one call, give `query` (up to 200 characters). Matching igno
 
 Without a query, each page holds up to about 40,000 characters of items before the model’s result limit is applied. `max_items` can cap the number of items. Follow `next_start` when more follows. An item too large to send in one piece comes as slices of its JSON text (`item_json`). Pass `next_offset` as `offset` along with `next_start` as `start` to continue inside it. A spreadsheet comes one row per item, `{sheet, row, cells}` with cells by column letter and formulas as `{formula, cached_value}`. The method and warnings are on the first page only.
 
+Excel extraction includes hidden values. For a visible total, skip rows marked `hidden` or `sheet_hidden` and any cells whose column letters appear in the row’s `hidden_columns`. Search results keep the row and sheet flags and mark hits in hidden columns with `column_hidden`.
+
 PDF pages without extractable text may be blank or scanned. Gizmo reports their page numbers and does not run OCR. Graphics and unsupported Office structures can leave a document partially read or prevent extraction. The PDF worker limits its V8 heap and time. Total process memory is outside that limit. PDF reads check for cancellation between chunks. Other file reads and ZIP inflation cannot be interrupted.
 
 ### batch_begin, batch_interpret, batch_read, batch_report
 
 Exact accounting of CSV rows by ID (up to 100 rows, 20 per page); source and method revisions are rechecked. Counts keep proposed apart from applied and verified. A `batch_link` ties one `edit_file` (its exact file destination), browser or `graph_request` call to a proposed row under normal approval, receipt and read-back; uncertain writes are not retried. `batch_export` writes the results as a CSV file. This is not a graphical batch.
+
+The results CSV starts with the source ID column, followed by `decision`, `label` and `effect`. If the ID column has one of those exact names, only the matching result header changes to `result_decision`, `result_label` or `result_effect`. You can reuse the original `id_column` when starting a batch from that export.
 
 ## Artifacts
 

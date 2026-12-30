@@ -189,6 +189,9 @@ export function installRequests(ctx) {
   //   checkpointAfter: save recovery when the request ends.
   //   userMessage: a plain user message (adds the incomplete-reply note).
   async function startRequest(request) {
+    // This request has passed input checks and takes over the chat. An
+    // automatic continuation already consumed its own timer.
+    ctx.cancelPendingResume({ announce: true });
     // Only a continuation will read the paused task's follow-up. A new
     // task or a maintenance request also ends with a desktop "finished"
     // event, which would otherwise return that text after unrelated work.
