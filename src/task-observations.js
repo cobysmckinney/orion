@@ -16,7 +16,13 @@ const sources = {
   graph_request: "Microsoft 365", app_read: "Connected app", run_shell: "Command output", browser: "Browser page",
 };
 
-function incomplete(result, paged) {
+function incomplete(result, paged, pageFailures) {
+  // Final page coverage settles the Graph error or clipping. Still check
+  // the rest of the receipt for a refusal, an unknown outcome or other gaps.
+  if (paged && pageFailures?.has(result)) {
+    const remaining = { ...result, error: undefined, truncated: false };
+    return isToolFailure(remaining) || partialSource(remaining, true);
+  }
   return isToolFailure(result) || unavailableSource(result) || partialSource(result, paged);
 }
 
@@ -172,7 +178,7 @@ export function observeTask(start, brief) {
     }
     collection.set(key, { count: items.length, hash: fingerprint(items) });
   }
-  function observe(tool, result) {
+  function observe(tool, result, pageFailures) {
     try {
       const name = tool.name;
       const graph = name === "graph_request";
@@ -192,10 +198,10 @@ export function observeTask(start, brief) {
       if (stale(result, start) || stale(result?.data, start)) {
         problem = "A source returned stale or cached information.";
       }
-      if (!result || incomplete(result, paged) || incomplete(result?.data, paged) ||
+      if (!result || incomplete(result, paged, pageFailures) || incomplete(result?.data, paged) ||
           (name === "browser" && (result.page_note || partialSource(result.page))) ||
           (name === "app_read" && invalidAppRead(tool.args, result)) ||
-          (graph && result.data?.responses?.some(row => incomplete(row, paged) || incomplete(row?.body, paged)))) {
+          (graph && result.data?.responses?.some(row => incomplete(row, paged, pageFailures) || incomplete(row?.body, paged, pageFailures)))) {
         problem = "A step failed or returned incomplete information.";
       }
       if (!problem && !key) return;
