@@ -562,6 +562,51 @@ test("a pending review can only replace the active memory it was shown", async (
   }
 });
 
+for (const mode of ["auto", "suggest"]) {
+  test(`a pending review cannot reuse a name removed by Forget or Undo in ${mode} mode`, async () => {
+    const { deleteMemory } = await import("../src/memory.js");
+    const { undoLearnedMemory } = await import("../src/learning/memory-undo.js");
+    const team = saveMemory({ name: "team-day", description: "Team day", content: "Monday" });
+    const learner = createLearner({ readConfig: () => ({ minToolCalls: 1, mode, dailyLimit: 10 }) });
+    const review = async (memory, remove) => {
+      const request = Promise.withResolvers();
+      const reply = Promise.withResolvers();
+      let activity;
+      learner.onRequestFinished({ kind: "turn", outcome: "Finished", info: { toolLog: [call("read_file")] },
+        callModel: prompt => { request.resolve(prompt); return reply.promise; }, activity: text => { activity = text; } });
+      const prompt = await request.promise;
+      assert.match(prompt, /meeting-day \(fact\): Meeting day/);
+      assert.match(prompt, /team-day \(fact\): Team day/);
+      remove();
+      reply.resolve({ text: JSON.stringify({ action: "save_memory", memory }) });
+      await learner.idle();
+      return activity;
+    };
+    for (const memory of [meetingDay, { ...meetingDay, replaces: team.name }]) {
+      for (const action of ["forget", "undo"]) {
+        const saved = action === "forget" ? saveMemory({ ...meetingDay, provenance: "user-explicit" })
+          : applyProposal({ action: "save_memory", memory: meetingDay }, { mode: "auto" });
+        const activity = await review(memory, () => action === "forget"
+          ? deleteMemory(meetingDay.name) : undoLearnedMemory(meetingDay.name, saved.version));
+        assert.equal(readMemory(meetingDay.name), null);
+        assert.deepEqual(listSuggestions(), []);
+        assert.equal(readMemory(team.name).status, "active");
+        assert.match(activity, /rejected.*stale/);
+      }
+    }
+    saveMemory({ ...meetingDay, provenance: "user-explicit" });
+    await review({ ...meetingDay, name: "new-day", replaces: team.name }, () => deleteMemory(meetingDay.name));
+    // Forgetting an unrelated memory still permits a rename after review.
+    assert.equal(readMemory(team.name).status, "active");
+    assert.equal(readMemory("new-day"), null);
+    assert.equal(listSuggestions().length, 1);
+    assert.equal(approveSuggestion(listSuggestions()[0].id).status, "applied");
+    assert.deepEqual(listSuggestions(), []);
+    assert.equal(readMemory(team.name).replaced_by, "new-day");
+    assert.equal(readMemory("new-day").content, meetingDay.content);
+  });
+}
+
 test("a review started in suggest mode cannot promote itself to an automatic save", async () => {
   let mode = "suggest";
   const learner = createLearner({ readConfig: () => ({ minToolCalls: 1, mode, dailyLimit: 10 }) });

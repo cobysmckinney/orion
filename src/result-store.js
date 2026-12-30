@@ -65,13 +65,11 @@ function longTexts(result) {
   return found.sort((a, b) => b.text.length - a.text.length);
 }
 
-// What the file holds: the one long text as it is (so its lines are the
-// result's lines), several under a heading each, or the whole result as
-// indented JSON when its bulk is a list.
-function storedText(result, texts) {
+// Keep one long text as it is (so its lines are the result's lines), or
+// put several under a heading each.
+function storedText(texts) {
   if (texts.length === 1) return texts[0].text;
-  if (texts.length > 1) return texts.map(({ path, text }) => `===== ${path.join(".")} =====\n${text}`).join("\n\n");
-  return JSON.stringify(result, null, 2);
+  return texts.map(({ path, text }) => `===== ${path.join(".")} =====\n${text}`).join("\n\n");
 }
 
 // The beginning and end of a text, cut at line ends where that loses little.
@@ -163,12 +161,47 @@ function trimFolder(folder, keep) {
   }
 }
 
-export function saveResultText(text, { conversationId, tool, root = TOOL_RESULTS_DIR, now = new Date() }) {
+// Count the actual path against the request budget before choosing what
+// to write. Create just one file, exclusively, once the preview fits.
+function resultFile({ conversationId, tool, root = TOOL_RESULTS_DIR, now = new Date() }) {
   const folder = conversationFolder(conversationId, root);
   const path = join(folder, `${fileStamp(now)}-${safeName(tool)}-${randomBytes(3).toString("hex")}.txt`);
-  writeFileSync(path, text, { mode: 0o600, flag: "wx" });
-  trimFolder(folder, path);
-  return path;
+  return { path, save(text) {
+    writeFileSync(path, text, { mode: 0o600, flag: "wx" });
+    trimFolder(folder, path);
+    return path;
+  } };
+}
+
+export function saveResultText(text, options) {
+  return resultFile(options).save(text);
+}
+
+function previewForFile(text, path, limit) {
+  const sent = JSON.parse(text);
+  const texts = longTexts(sent);
+  const reference = whole => ({ full_output_path: path, full_output_chars: whole.length, full_output_note: STORED_RESULT_NOTE });
+  if (texts.length) {
+    const whole = storedText(texts);
+    for (const share of [1, 0.5, 0.25]) {
+      texts.forEach(({ path: field, text: value }, index) => setAt(sent, field, index === 0
+        ? textPreview(value, HEAD_CHARS * share, TAIL_CHARS * share)
+        : textPreview(value, OTHER_HEAD_CHARS * share, OTHER_TAIL_CHARS * share)));
+      const outline = "outline" in sent ? "" : textOutline(whole, OUTLINE_CHARS * share);
+      const preview = { ...sent, ...reference(whole), ...(outline ? { outline } : {}) };
+      if (JSON.stringify(preview).length <= limit) return { whole, sent: preview };
+    }
+  }
+  // Shortening just the texts isn't enough. Save every field before
+  // shortening a list too. A text outline would point at the wrong lines
+  // in the JSON file (#1191).
+  const original = texts.length ? JSON.parse(text) : sent;
+  const whole = JSON.stringify(original, null, 2);
+  const bounded = boundToolResult({ ...original, ...reference(whole) }, limit);
+  // Keep short summaries intact when possible. Some custom fields need
+  // the smallest text preview as well as a shortened list.
+  if (bounded.result_omitted && texts.length) return { whole, sent: boundToolResult({ ...sent, ...reference(whole) }, limit) };
+  return { whole, sent: bounded };
 }
 
 // The result as one request carries it: itself when it is small enough,
@@ -179,26 +212,12 @@ export function referenceLargeResult(result, { conversationId, tool, limit = SEN
   try { text = JSON.stringify(result); } catch { return boundToolResult(result, limit); }
   if (text === undefined || text.length <= limit) return result;
   if (!isRecord(result) || readableAgain(result)) return boundToolResult(result, limit);
-  const texts = longTexts(result);
-  const whole = storedText(result, texts);
-  let path;
-  try { path = saveResultText(whole, { conversationId, tool, root, now }); }
-  catch { return boundToolResult(result, limit); }
-  const outline = texts.length ? textOutline(whole) : "";
-  for (const share of [1, 0.5, 0.25]) {
-    const sent = JSON.parse(text);
-    texts.forEach(({ path: field, text: value }, index) => setAt(sent, field, index === 0
-      ? textPreview(value, HEAD_CHARS * share, TAIL_CHARS * share)
-      : textPreview(value, OTHER_HEAD_CHARS * share, OTHER_TAIL_CHARS * share)));
-    Object.assign(sent, { full_output_path: path, full_output_chars: whole.length,
-      ...(outline && !("outline" in sent) ? { outline: share === 1 ? outline : textOutline(whole, OUTLINE_CHARS * share) } : {}),
-      full_output_note: STORED_RESULT_NOTE });
-    if (JSON.stringify(sent).length <= limit) return sent;
-  }
-  // Its bulk is not text (a long list): what is left is shortened, and the
-  // file holds all of it.
-  const sent = boundToolResult({ ...JSON.parse(text), full_output_path: path, full_output_chars: whole.length, full_output_note: STORED_RESULT_NOTE }, limit);
-  return sent;
+  try {
+    const file = resultFile({ conversationId, tool, root, now });
+    const { whole, sent } = previewForFile(text, file.path, limit);
+    file.save(whole);
+    return sent;
+  } catch { return boundToolResult(result, limit); }
 }
 
 // --- Going with the conversation -------------------------------------------

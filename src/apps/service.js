@@ -128,7 +128,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     return next;
   }
 
-  async function withConnection(app, { signal, unattended, scope, guard }, run) {
+  async function withConnection(app, { signal, unattended, scope, guard, gmailInbox }, run) {
     const record = checkCurrent(app.id, null, unattended);
     guard?.();
     signal?.throwIfAborted();
@@ -143,7 +143,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     if (scope && !grantsFor(app, credential).includes(scope)) {
       throw new AppProblem("Review this app’s permissions in Settings, Accounts.", "permissions");
     }
-    const request = appRequest(app, credential, { signal, fetchImpl });
+    const request = appRequest(app, credential, { signal, fetchImpl, gmailInbox });
     const result = await run(async options => {
       checkCurrent(app.id, record.ref, unattended);
       guard?.();
@@ -173,7 +173,8 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     if (!account?.ref) throw invalid();
     const app = find("google");
     const guard = () => { gmailAccount(account); check?.(); };
-    return withConnection(app, { signal, unattended: true, scope: "gmail", guard },
+    const gmailInbox = selection.threadId === undefined && selection.inboxSince !== undefined;
+    return withConnection(app, { signal, unattended: true, scope: "gmail", guard, gmailInbox },
       request => app.gmailHeaders(request, selection));
   }
 

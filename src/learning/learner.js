@@ -84,8 +84,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       // The digest shows the index, never the complete memory. Even an
       // update under a new name would retire facts the reviewer could not see.
       const mode = replaces || initialMode === "suggest" ? "suggest" : latest;
-      const result = applyProposal(proposal, { mode, sessionId: event.conversationId ?? "", skills: event.skills ?? [],
-        expectedMemoryRevision: replaces ? reviewedMemories.get(replaces) ?? null : undefined,
+      const result = applyProposal(proposal, { mode, sessionId: event.conversationId ?? "", skills: event.skills ?? [], reviewedMemories,
         seenSkills: usedSkillContents.map((skill) => skill.name) });
       recordDiagnostic("learning_reflection", { kind: reason, action: proposal.action, outcome: result.status, mode,
         tool_calls: workCalls(info.toolLog).length, duration_ms: Date.now() - started });

@@ -287,7 +287,9 @@ const csvCell = value => {
 // One line per source row, in source order: its ID (under the source's ID
 // column name), decision, label and the recorded effect of its linked call.
 export function resultsCsv(ledger) {
-  const lines = [[ledger.binding.idColumn, 'decision', 'label', 'effect'],
+  const { idColumn } = ledger.binding;
+  const columns = ['decision', 'label', 'effect'].map(name => name === idColumn ? `result_${name}` : name);
+  const lines = [[idColumn, ...columns],
     ...ledger.rows.map(row => [row.id, row.decision, row.label ?? '', row.effect?.state ?? ''])];
   return `${lines.map(cells => cells.map(csvCell).join(',')).join('\r\n')}\r\n`;
 }
