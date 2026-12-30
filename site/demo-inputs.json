@@ -135,7 +135,7 @@
     "src/desktop/renderer/copy-markdown.js": "42a2ec230a7bd473037ecf43aaf6910a4cecd5332eee43ca707396b549b4aaef",
     "src/desktop/renderer/date-format.js": "ed2793a24b2038d0df95d23a0836366a53b71ba897554286c64767c9eb6496d6",
     "src/desktop/renderer/dictation-prefs.js": "65fe035fac31078fc0d5560f2f645d9399d3a81d794e60386b64a75c2427f22e",
-    "src/desktop/renderer/dictation-recorder.js": "1c4767429b777a5a9105d5e9bfdee25d416db13d1bc15623e9194679112c953a",
+    "src/desktop/renderer/dictation-recorder.js": "f785423f839c5334aabf941f1226001020e65b92f0f390c09d0864e44a8c78fd",
     "src/desktop/renderer/dictation-stream.js": "815cef56faa5cbd6b5c951019afaa1c04859715e551961e519c1ac2ddfbfcc82",
     "src/desktop/renderer/dictation-text.js": "870dca54479d6072fd76fdfbef89f63d154594eba77a5a8247b40d784f68cb61",
     "src/desktop/renderer/error-report.js": "7e92aebb21e6952966d586b3f0e87090fa0355fe7407b2ffae7c14deae3e975e",
@@ -222,9 +222,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-CcgvIkw7.js": "acd32d45e2867e51f94f9f47843e0a8f26d6d500dad7e554c284866af547a727",
+    "assets/index-9ithCTBb.js": "49657b6f83044dfa3636228de7ba499594c3f018b678a6064d5bdc8405f801af",
     "assets/index-ueosE1R6.css": "e4458977b2a17b98788af6f1cb1fededd0724dd4f2d04bfdcbf03697c3be0dfd",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "e535acc052aef24147acc9f89bb726371d7f1875d19708a1c501e8ebd2a66a53"
+    "index.html": "cb3a900ba686d69508120652498c44fb47e0e4abb9ee5937db979b53e7953233"
   }
 }

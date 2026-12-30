@@ -177,7 +177,9 @@ window.a11yDemo = {
       enumerateDevices: () => mic.devices.promise,
       getUserMedia: async () => {
         mic.opens++;
-        return { getTracks: () => [{ stop() { mic.stops++; } }] };
+        const track = Object.assign(new EventTarget(), { stop() { mic.stops++; } });
+        mic.disconnect = () => track.dispatchEvent(new Event('ended'));
+        return { getTracks: () => [track] };
       },
     }) });
     const { AudioContext, AudioWorkletNode } = window;
@@ -186,11 +188,12 @@ window.a11yDemo = {
       createMediaStreamSource() { return { connect: node => node }; }
       async close() { mic.closes++; }
     };
-    window.AudioWorkletNode = class {
+    window.AudioWorkletNode = class extends EventTarget {
       port = { postMessage: () => this.port.onmessage({ data: { flushed: true, samples: new Float32Array() } }) };
       connect() {
         mic.connections++;
         mic.speak = () => this.port.onmessage({ data: { samples: new Float32Array(16000).fill(0.1), level: 0.1 } });
+        mic.failProcessor = () => this.dispatchEvent(new Event('processorerror'));
       }
     };
     mic.restore = () => {

@@ -901,11 +901,11 @@ async function checkDictation() {
   await until(ready, 'Escape unlocks the original draft');
   await js(`${mic}.devices.resolve([])`);
   await until(`${mic}.opens === 0`, 'a cancelled start leaves the microphone off');
-  const speak = async () => {
+  const speak = async (suffix = '') => {
     await start();
     await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'recording');
     await js(`${mic}.speak()`);
-    await until(`${input}.value === 'Email preview.'`, 'live dictation replaces the selection on screen');
+    await until(`${input}.value === ${JSON.stringify('Email preview.' + suffix)}`, 'live dictation replaces the selection on screen');
   };
   await speak();
   await js(`${button}.click()`);
@@ -976,6 +976,14 @@ async function checkDictation() {
   await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(specialist)} .chat-open')`,
     'one Escape cancels deletion after dictation');
   await checkDictationPanels();
+  for (const [interrupt, name] of [['disconnect', 'Lee'], ['failProcessor', 'Sam']]) {
+    await js(`${mic}.words = Promise.withResolvers(); ${mic}.words.resolve('${name}')`);
+    await speak('\n\n' + starter);
+    await js(`${mic}.${interrupt}()`);
+    const finalText = JSON.stringify(`Email ${name}.\n\n${starter}`);
+    await until(`!${input}.readOnly && ${input}.value === ${finalText} && ${button}.getAttribute('aria-label') === 'Dictate'`,
+      `${interrupt} finishes the words received so far and unlocks the message box`);
+  }
   await compose('');
   await start();
   await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'dictation owns the empty draft');

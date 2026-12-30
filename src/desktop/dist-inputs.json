@@ -126,7 +126,7 @@
     "src/desktop/renderer/copy-markdown.js": "42a2ec230a7bd473037ecf43aaf6910a4cecd5332eee43ca707396b549b4aaef",
     "src/desktop/renderer/date-format.js": "ed2793a24b2038d0df95d23a0836366a53b71ba897554286c64767c9eb6496d6",
     "src/desktop/renderer/dictation-prefs.js": "65fe035fac31078fc0d5560f2f645d9399d3a81d794e60386b64a75c2427f22e",
-    "src/desktop/renderer/dictation-recorder.js": "1c4767429b777a5a9105d5e9bfdee25d416db13d1bc15623e9194679112c953a",
+    "src/desktop/renderer/dictation-recorder.js": "f785423f839c5334aabf941f1226001020e65b92f0f390c09d0864e44a8c78fd",
     "src/desktop/renderer/dictation-stream.js": "815cef56faa5cbd6b5c951019afaa1c04859715e551961e519c1ac2ddfbfcc82",
     "src/desktop/renderer/dictation-text.js": "870dca54479d6072fd76fdfbef89f63d154594eba77a5a8247b40d784f68cb61",
     "src/desktop/renderer/error-report.js": "7e92aebb21e6952966d586b3f0e87090fa0355fe7407b2ffae7c14deae3e975e",
@@ -212,7 +212,7 @@
   },
   "outputs": {
     "assets/index.css": "f61816feb9383f38068872ced7d0bbad13e3aaef3b58e0612a97d65af63c26a2",
-    "assets/index.js": "f88a634e4f3e0c6a7398b4b1a7abd5f5c25815963604c734757a300eb43fde67",
+    "assets/index.js": "6b5520f8b44412f417a5f5299cad48f3b93f71a7e384d05985b9ae6a314276a5",
     "assets/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "aa4ddf2037fef9f67b5e4e0b74ad21aea0e003b0067a18bd7cce77b5ff088a60"

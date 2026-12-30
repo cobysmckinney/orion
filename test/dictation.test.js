@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -384,7 +385,7 @@ function substituteAudioGlobal(t, name, value) {
 test("cancelling microphone startup stops a late stream or a pending worklet immediately", async t => {
   const permission = Promise.withResolvers(), worklet = Promise.withResolvers(), loading = Promise.withResolvers();
   let stopped = 0, closed = 0;
-  const stream = { getTracks: () => [{ stop() { stopped++; } }] };
+  const stream = { getTracks: () => [Object.assign(new EventTarget(), { stop() { stopped++; } })] };
   substituteAudioGlobal(t, "navigator", { mediaDevices: { getUserMedia: () => permission.promise } });
   substituteAudioGlobal(t, "AudioContext", class {
     audioWorklet = { addModule() { loading.resolve(); return worklet.promise; } };
@@ -406,25 +407,39 @@ test("cancelling microphone startup stops a late stream or a pending worklet imm
   assert.deepEqual([stopped, closed], [2, 1], "each resource was released once");
 });
 
+function mockAudio(t, { closedPort = false, addModule = async () => {} } = {}) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const counts = { stopped: 0, closed: 0, flushes: 0 };
+  const track = Object.assign(new EventTarget(), { stop() { counts.stopped++; } });
+  const stream = { getTracks: () => [track] };
+  const port = { postMessage(message) {
+    assert.equal(message, "flush");
+    counts.flushes++;
+    if (closedPort) throw new Error("disconnected");
+  } };
+  const capture = Object.assign(new EventTarget(), { port, connect() {} });
+  substituteAudioGlobal(t, "navigator", { mediaDevices: { getUserMedia: async () => stream } });
+  substituteAudioGlobal(t, "AudioContext", class {
+    audioWorklet = { addModule };
+    createMediaStreamSource() { return { connect: node => node }; }
+    async close() { counts.closed++; }
+  });
+  substituteAudioGlobal(t, "AudioWorkletNode", class { constructor() { return capture; } });
+  const send = (flushed, length = 10) => port.onmessage?.({ data: { samples: new Float32Array(length), level: 0.1, flushed } });
+  const released = () => {
+    assert.deepEqual([counts.stopped, counts.closed], [1, 1]);
+    assert.equal(getEventListeners(track, "ended").length, 0);
+    assert.equal(getEventListeners(capture, "processorerror").length, 0);
+    assert.ok(!port.onmessage);
+  };
+  return { counts, track, capture, send, released };
+}
+
 for (const ending of ["reply", "closed port", "timeout", "cancel"]) {
   test(`stopping a recording releases the microphone exactly once after a worklet ${ending}`, async t => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    let stopped = 0, closed = 0, flushes = 0, samples = 0;
-    const stream = { getTracks: () => [{ stop() { stopped++; } }] };
-    const port = { postMessage(message) {
-      assert.equal(message, "flush");
-      flushes++;
-      if (ending === "closed port") throw new Error("disconnected");
-    } };
-    substituteAudioGlobal(t, "navigator", { mediaDevices: { getUserMedia: async () => stream } });
-    substituteAudioGlobal(t, "AudioContext", class {
-      audioWorklet = { async addModule() {} };
-      createMediaStreamSource() { return { connect: node => node }; }
-      async close() { closed++; }
-    });
-    substituteAudioGlobal(t, "AudioWorkletNode", class { port = port; connect() {} });
-    const recorder = await startRecording({ maxSeconds: 10, onAudio: chunk => { samples += chunk.length; } });
-    const send = flushed => port.onmessage?.({ data: { samples: new Float32Array(10), level: 0.1, flushed } });
+    const { counts, send, released } = mockAudio(t, { closedPort: ending === "closed port" });
+    let samples = 0, limits = 0;
+    const recorder = await startRecording({ maxSeconds: 10, onAudio: chunk => { samples += chunk.length; }, onLimit: () => { limits++; } });
     send(false);
     const first = recorder.stop();
     const second = recorder.stop();
@@ -433,14 +448,103 @@ for (const ending of ["reply", "closed port", "timeout", "cancel"]) {
     if (ending === "cancel") recorder.cancel();
     await Promise.all([first, second]);
     assert.equal(first, second, "both callers wait for the same final chunk");
-    assert.deepEqual([stopped, closed, flushes], [1, 1, 1]);
+    assert.equal(counts.flushes, 1);
+    released();
     recorder.cancel();
     send(true);
-    t.mock.timers.tick(2000);
+    t.mock.timers.tick(11_000);
     assert.equal(samples, ending === "reply" ? 20 : 10);
-    assert.deepEqual([stopped, closed], [1, 1]);
+    assert.equal(limits, 0, "stopping early disarms the recording deadline");
+    released();
   });
 }
+
+test("a silent worklet gets one flush at the wall-clock deadline and one second to reply", async t => {
+  const { counts, released } = mockAudio(t);
+  let limits = 0, stopped;
+  const recorder = await startRecording({ maxSeconds: 0.1, onLimit() { limits++; stopped = recorder.stop(); } });
+  t.mock.timers.tick(99);
+  assert.equal(counts.flushes, 0);
+  t.mock.timers.tick(1);
+  assert.deepEqual([limits, counts.flushes], [1, 1]);
+  t.mock.timers.tick(999);
+  assert.deepEqual([counts.stopped, counts.closed], [0, 0]);
+  t.mock.timers.tick(1);
+  released();
+  await stopped;
+  recorder.cancel();
+  t.mock.timers.tick(2000);
+  assert.deepEqual([limits, counts.flushes], [1, 1]);
+  released();
+});
+
+test("a sample limit and a wall-clock deadline cannot stop the same recording twice", async t => {
+  const { counts, send, released } = mockAudio(t);
+  let samples = 0, limits = 0;
+  const recorder = await startRecording({ maxSeconds: 0.1, onAudio: chunk => { samples += chunk.length; }, onLimit: () => { limits++; } });
+  send(false, 1601);
+  t.mock.timers.tick(100);
+  send(true);
+  await recorder.stop();
+  assert.deepEqual([limits, samples, counts.flushes], [1, 1600, 1]);
+  released();
+});
+
+test("a manual stop just before the deadline still flushes, and a disconnect ends that wait", async t => {
+  const { counts, track, released } = mockAudio(t);
+  let limits = 0;
+  const recorder = await startRecording({ maxSeconds: 0.1, onLimit: () => { limits++; } });
+  t.mock.timers.tick(99);
+  const pending = recorder.stop();
+  assert.equal(counts.flushes, 1);
+  t.mock.timers.tick(1);
+  track.dispatchEvent(new Event("ended"));
+  released();
+  await pending;
+  t.mock.timers.tick(1000);
+  assert.deepEqual([limits, counts.flushes], [0, 1]);
+  released();
+});
+
+test("cancelling a live recording never flushes or notifies the composer of a limit", async t => {
+  const { counts, capture, released } = mockAudio(t);
+  let limits = 0;
+  const recorder = await startRecording({ maxSeconds: 0.1, onLimit: () => { limits++; } });
+  recorder.cancel();
+  capture.dispatchEvent(new Event("processorerror"));
+  t.mock.timers.tick(2000);
+  assert.deepEqual([limits, counts.flushes], [0, 0]);
+  released();
+});
+
+for (const event of ["ended", "processorerror"]) {
+  test(`a microphone or worklet interruption (${event}) finalizes what arrived and releases once`, async t => {
+    const { counts, track, capture, send, released } = mockAudio(t);
+    const target = event === "ended" ? track : capture;
+    let samples = 0, limits = 0, stopped;
+    const recorder = await startRecording({ maxSeconds: 10, onAudio: chunk => { samples += chunk.length; },
+      onLimit() { limits++; stopped = recorder.stop(); } });
+    send(false);
+    target.dispatchEvent(new Event(event));
+    released();
+    await stopped;
+    send(false);
+    target.dispatchEvent(new Event(event));
+    t.mock.timers.tick(12_000);
+    assert.deepEqual([limits, samples, counts.flushes], [1, 10, 0]);
+    released();
+  });
+}
+
+test("a worklet that never loads cannot keep the microphone open past the deadline", async t => {
+  const loading = Promise.withResolvers();
+  const { released } = mockAudio(t, { addModule() { loading.resolve(); return new Promise(() => {}); } });
+  const opening = startRecording({ maxSeconds: 0.1 });
+  await loading.promise;
+  t.mock.timers.tick(100);
+  released();
+  await assert.rejects(opening, /before dictation could start/);
+});
 
 test("recorded chunks are joined and cut at the length limit", () => {
   const chunks = [new Float32Array([1, 2]), new Float32Array([3, 4, 5]), new Float32Array([6])];
