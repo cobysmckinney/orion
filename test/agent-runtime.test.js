@@ -2394,9 +2394,9 @@ test("a file edited twice and read back once ends Verified without a warning", a
   assert.equal(agent.sessionSnapshot().openTask, null, "the next message starts a new task");
 });
 
-// #479: whatever a tool throws, its result is a failure.
+// #479, #1107: keep a nonempty error even when the effect is unknown.
 for (const [label, thrown] of [["a string", "boom"], ["a plain object", { code: 7 }], ["an empty Error", new Error()], ["null", null]]) {
-  test(`a tool that throws ${label} is recorded as failed, not as a success`, async () => {
+  test(`a changing tool that throws ${label} has an unknown outcome (#1107)`, async () => {
     let turn = 0;
     const ui = mockUi();
     ui.endRun = (outcome) => ui.events.push(["endRun", outcome]);
@@ -2408,10 +2408,44 @@ for (const [label, thrown] of [["a string", "boom"], ["a plain object", { code: 
     assert.equal(typeof result.error, "string");
     assert(result.error.length > 0);
     if (typeof thrown === "string") assert.equal(result.error, "boom");
-    assert.deepEqual(agent.sessionSnapshot().taskEvidence.actions.map((action) => action.state), ["failed"]);
-    assert.deepEqual(ui.events.filter((event) => event[0] === "endRun").at(-1), ["endRun", "Blocked"]);
+    assert.equal(result.outcome_unknown, true);
+    assert.deepEqual(agent.sessionSnapshot().taskEvidence.actions.map((action) => action.state), ["outcome_unknown"]);
+    assert.deepEqual(ui.events.filter((event) => event[0] === "endRun").at(-1), ["endRun", "Unknown"]);
   });
 }
+
+test("an exception before a change is dispatched leaves it safe to retry (#1107)", async () => {
+  await askBefore("send_once");
+  let approvals = 0, executions = 0;
+  const ui = mockUi();
+  ui.confirmTool = async () => {
+    if (++approvals === 1) throw new Error("The prompt could not open");
+    return true;
+  };
+  const replies = [callWith("send_once", {}, "first"), callWith("send_once", {}, "retry"), final()];
+  const { agent } = await agentWith(async () => replies.shift() ?? final(), [
+    custom("send_once", () => { executions++; return { ok: true }; }, "mutating"),
+  ], ui);
+  await agent.submit("Send once");
+  const results = agent.conversation.filter(message => message.role === "tool").map(message => JSON.parse(message.content));
+  assert.deepEqual(results, [{ error: "The prompt could not open", not_executed: true }, { ok: true }]);
+  assert.equal(approvals, 2);
+  assert.equal(executions, 1);
+  assert.deepEqual(agent.sessionSnapshot().taskEvidence.actions.map(action => action.state), ["not_executed", "submitted"]);
+});
+
+test("exceptions from dispatched reads are ordinary errors and do not lose peer results (#1107)", async () => {
+  let round = 0;
+  const { agent } = await agentWith(async () => ++round === 1 ? calls("sync_read", "async_read", "other_read") : final(), [
+    custom("sync_read", () => { throw new Error("Sync read failed"); }, "read-only"),
+    custom("async_read", async () => { throw new Error("Async read failed"); }, "read-only"),
+    custom("other_read", () => ({ value: 42 }), "read-only"),
+  ]);
+  await agent.submit("Check all three");
+  const results = agent.conversation.filter(message => message.role === "tool").map(message => JSON.parse(message.content));
+  assert.deepEqual(results, [{ error: "Sync read failed" }, { error: "Async read failed" }, { value: 42 }]);
+  assert.deepEqual(agent.sessionSnapshot().taskEvidence.actions, []);
+});
 
 // #480: marking the plan after an edit is not a read-back.
 test("an update_plan call after an edit still gets the read-back follow-up", async () => {

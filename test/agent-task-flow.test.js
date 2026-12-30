@@ -980,20 +980,61 @@ test("/author-skill with a very long description still lets the task change thin
   agent.quit();
 });
 
-// ---------------------------------------- a result too large to return --
+// --------------------------------------------- an effect with no receipt --
 
-test("a changing call whose result is too large is not run again by an identical retry (#646)", async () => {
-  const ui = mockUi();
+for (const [scenario, receipt] of [
+  ["an oversized result (#646)", () => ({ ok: true, receipts: Array.from({ length: 2000 }, (_, id) => ({ id, sent: true, note: "x".repeat(40) })) })],
+  ["a synchronous exception (#1107)", () => { throw new Error("Receipt lost"); }],
+  ["a rejected promise (#1107)", () => Promise.reject(new Error("Receipt lost"))],
+]) {
+  test(`a changing call is not run again by a blind retry after ${scenario}`, async t => {
+    let sent = 0;
+    const invoices = custom("send_invoices", () => ++sent === 1 ? receipt() : { ok: true });
+    // A retry in the same reply would be skipped by the sequence rule.
+    const replies = [call("send_invoices"), call("send_invoices"), final()];
+    const { agent, ui } = await agentWith(async () => replies.shift() ?? final(), { tools: [invoices] });
+    t.after(() => agent.quit());
+    await agent.submit("Send the invoices");
+    assert.equal(sent, 1, "the retry is held back until the effect has been looked at");
+    assert.equal(toolResult(agent, 0).outcome_unknown, true);
+    assert.ok(toolResult(agent, 0).error);
+    assert.equal(toolResult(agent, 1).not_executed, true);
+    assert.equal(toolResult(agent, 1).blocked_by_unknown, true);
+    assert.deepEqual(agent.sessionSnapshot().taskEvidence.actions.map(action => action.state), ["outcome_unknown"]);
+    assert.deepEqual(endRuns(ui), ["Unknown"]);
+  });
+}
+
+test("a lost receipt still blocks a blind retry on resume and permits a user-directed retry after inspection (#1107)", async t => {
   let sent = 0;
-  const invoices = custom("send_invoices", () => { sent++; return { ok: true, receipts: Array.from({ length: 2000 }, (_, id) => ({ id, sent: true, note: "x".repeat(40) })) }; });
-  const replies = [call("send_invoices"), call("send_invoices"), final()];
-  const { agent } = await agentWith(async () => replies.shift(), { ui, tools: [invoices] });
-  await agent.submit("Send the invoices");
-  assert.equal(sent, 1, "the retry is held back until the effect has been looked at");
-  assert.equal(toolResult(agent, 0).outcome_unknown, true);
-  assert.equal(toolResult(agent, 1).blocked_by_unknown, true);
-  assert.deepEqual(agent.sessionSnapshot().taskEvidence.actions.map((action) => action.state), ["outcome_unknown"]);
-  assert.deepEqual(endRuns(ui), ["Unknown"]);
+  const tools = [
+    custom("send_invoices", async () => {
+      if (++sent === 1) throw new Error("Receipt lost");
+      return { ok: true };
+    }),
+    custom("inspect_invoices", () => ({ copies: sent }), "read-only"),
+  ];
+  const first = [call("send_invoices"), final()];
+  const { agent } = await agentWith(async () => first.shift() ?? final(), { tools });
+  await agent.submit("Send the invoices once");
+  const id = agent.persistConversation();
+  const taskId = agent.sessionSnapshot().taskEvidence.taskId;
+  await agent.quit();
+  const next = [call("send_invoices"), final(), call("inspect_invoices"), final(), call("send_invoices"), final()];
+  const resumed = await agentWith(async () => next.shift() ?? final(), { tools });
+  t.after(() => resumed.agent.quit());
+  await resumed.agent.submit(`/resume ${id}`);
+  await resumed.agent.submit("Check what happened.");
+  assert.equal(sent, 1);
+  assert.equal(toolResult(resumed.agent).blocked_by_unknown, true);
+  await resumed.agent.submit("Inspect the number of copies.");
+  assert.equal(toolResult(resumed.agent).copies, 1);
+  await resumed.agent.submit("I want a second copy. Send it again.");
+  assert.equal(sent, 2);
+  assert.equal(toolResult(resumed.agent).ok, true);
+  const evidence = resumed.agent.sessionSnapshot().taskEvidence;
+  assert.equal(evidence.taskId, taskId);
+  assert.deepEqual(evidence.actions.map(action => action.state), ["outcome_unknown", "submitted"]);
 });
 
 // A host that accepts the real session request and exits after writing the
