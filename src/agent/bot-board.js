@@ -287,7 +287,7 @@ async function boardBudget(ctx, turn, board, handler, invitation) {
   const limits = new Map();
   for (const { directory } of members) {
     if (!limits.has(directory)) limits.set(directory,
-      runInWorkspace({ directory, conversationId: null }, () => ctx.boardBriefLimit(turn)));
+      runInWorkspace({ directory, conversationId: null }, () => ctx.boardBriefLimit(turn, board.checks.delivery)));
   }
   // A guest may get its own specialty or a question from someone else.
   const requests = [new Set(), new Set(members.map(member => member.id))];
@@ -807,7 +807,7 @@ export async function startBotBoard(ctx, turn, offered) {
     let report;
     try {
       report = await runInWorkspace({ directory: member.directory, conversationId: null },
-        () => ctx.runBoardMember(turn, step, member, prompt, signal));
+        () => ctx.runBoardMember(turn, step, member, prompt, signal, board.checks.delivery));
     } finally { delete turn.boardCurrent; }
     ctx.checkTurn(turn);
     // A guest that ran out of replies was still asked for the edit.

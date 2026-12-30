@@ -32,7 +32,7 @@ import { readProviders, matchModel, providerToolMode, isProviderDisabled } from 
 import { recordDiagnostic } from "../diagnostics.js";
 import { LOAD_TOOLS_NAME, toolGroupOf } from "../toolsets.js";
 import { findProfile } from "../subagents/profiles.js";
-import { SUBMIT_REPORT_DEFINITION, SUBMIT_REPORT_NAME, buildReport, changesFrom, readSources } from "../subagents/report.js";
+import { SUBMIT_QUOTES_DEFINITION, SUBMIT_REPORT_DEFINITION, SUBMIT_REPORT_NAME, buildReport, changesFrom, readSources } from "../subagents/report.js";
 import { briefFields, briefSections } from "../subagents/brief.js";
 import { createToolset } from "./tool-groups.js";
 import { frameState } from "./turn-loop.js";
@@ -83,7 +83,7 @@ export function subagentDefinitions(profile, rootDefinitions) {
   // "read-only" toolsets only (an explicit list is exactly what it says).
   const groups = profile.tools === "all" || profile.tools === "read-only" ? [] : [...new Set(chosen.map((definition) => toolGroupOf(nameOf(definition))).filter(Boolean))];
   if (Array.isArray(profile.tools)) chosen = chosen.filter((definition) => nameOf(definition) !== LOAD_TOOLS_NAME);
-  return { definitions: [...chosen, SUBMIT_REPORT_DEFINITION], groups, missing };
+  return { definitions: [...chosen, profile.quotes ? SUBMIT_QUOTES_DEFINITION : SUBMIT_REPORT_DEFINITION], groups, missing };
 }
 
 // A profile's own model, when a saved provider serves it. Returns
@@ -441,10 +441,11 @@ export function installSubagents(ctx) {
     return runChild(profile, args, parent, parentTool);
   }
 
-  function boardProfile(parent, name) {
+  // quotes: the board compares prices, so a finding can carry a quote.
+  function boardProfile(parent, name, quotes) {
     const tools = ["web_search", "web_fetch", "graph_status", "graph_request"];
     const offered = parent.toolset.definitions.filter(availableToSubagents).map(nameOf);
-    return { name, readOnly: true, maxRounds: 4, maxToolCalls: 6,
+    return { name, readOnly: true, quotes, maxRounds: 4, maxToolCalls: 6,
       tools: tools.filter(name => offered.includes(name)) };
   }
 
@@ -452,9 +453,9 @@ export function installSubagents(ctx) {
   // Measure that fixed cost once without starting a child or sharing data.
   // brief: the most a brief can take. lookup: how much of that one full
   // tool result takes, with the call and the host's wording around it.
-  function boardBriefLimit(parent) {
+  function boardBriefLimit(parent, quotes) {
     const { mode, modelProfile, tunables } = parent;
-    const agent = boardProfile(parent);
+    const agent = boardProfile(parent, undefined, quotes);
     const { definitions, groups } = subagentDefinitions(agent, parent.toolset.definitions);
     const toolset = createToolset({ getDefinitions: () => definitions, groups: new Set(groups) });
     const { build } = childRequestContext({ agent, mode, modelProfile, tunables, toolset, featureContext: {} });
@@ -473,8 +474,8 @@ export function installSubagents(ctx) {
     return { brief: Math.floor((tunables.maxContextChars - base) / copies), lookup: Math.ceil(lookup / copies) };
   }
 
-  function runBoardMember(parent, parentTool, member, boardMessage, signal) {
-    return runChild(boardProfile(parent, "@" + member.handle), {}, parent, parentTool, boardMessage, signal);
+  function runBoardMember(parent, parentTool, member, boardMessage, signal, quotes) {
+    return runChild(boardProfile(parent, "@" + member.handle, quotes), {}, parent, parentTool, boardMessage, signal);
   }
 
   // A profile, call id or request number can recur (even after /new).

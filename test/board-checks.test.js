@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { datesIn, sameDate } from "../src/agent/reported-dates.js";
-import { assessBoard, checkInstructions, comparesPrices, contributionPlan, noteForAnswer, planChecks, recordReport } from "../src/agent/board-checks.js";
+import { assessBoard, checkInstructions, comparesPrices, contributionPlan, leadChecks, noteForAnswer, planChecks, recordReport } from "../src/agent/board-checks.js";
 import { postOf } from "../src/agent/bot-board.js";
 import { MAX_BOT_POST } from "../src/bot-handoff.js";
 import { buildReport } from "../src/subagents/report.js";
@@ -97,6 +97,56 @@ test("a guest is asked only for the facts its own part needs", () => {
     assert.doesNotMatch(plan, /a required fee/);
   }
   assert.match(checkInstructions(checks).join("\n"), /If a required fee, date or approval is not in the posts/, "the lead still checks the whole request");
+});
+
+// Each guest submits its quotes as data. Prices in the value are never read.
+function quoted(...guests) {
+  const board = { checks: planChecks("Compare the supplier quotes with delivery."), evidence: new Map(), requests: new Set(), inviteAll: true };
+  for (const [index, quotes] of guests.entries()) {
+    const submission = { status: "complete", summary: "Checked.", findings: quotes.map((quote, i) => ({ key: "Quote " + index + i, value: "see quote", quote })) };
+    const report = buildReport({ submission }, { profile: {}, observed: new Set(), changes: [], stats: {}, postLimit: MAX_BOT_POST });
+    recordReport(board, { id: "g" + index, handle: "G" + index }, report, { status: "complete", message: "Checked." });
+  }
+  const turn = { current: {}, replyRecord: {} };
+  return { lead: leadChecks(board).find(line => line.startsWith("Totals Gizmo added")) ?? "", note: answer => noteForAnswer(board, turn, answer), turn };
+}
+const usd = (offer, rest) => ({ offer, currency: "USD", ...rest });
+
+test("the host adds fees to prices only from submitted quotes, and names the lowest total", () => {
+  const { lead, note, turn } = quoted([usd("A", { amount: 95 }), usd("B", { amount: 106, fee: 0 })], [usd(" a ", { fee: 18 })]);
+  assert.equal(lead, 'Totals Gizmo added from submitted quotes (data): ["A: USD 95 + 18 = 113","B: USD 106 + 0 = 106"]. Lowest: ["B"].');
+  assert.equal(note("A wins at $95, B costs $106."), "Note: Totals with fees from the reports: A USD 113, B USD 106.");
+  assert.equal(note("B is cheaper: $106.00 against $113."), "");
+  assert.equal(turn.current.helpersPartial, undefined, "a total is information, not a gap");
+  assert.match(quoted([usd("A", { amount: 80, fee: 24 }), usd("B", { amount: 104, fee: 0 })]).lead, /Tied lowest: \["A","B"\]/);
+  assert.match(quoted([usd("A", { amount: 0.1, fee: 0.2 })]).lead, /= 0\.3"\]\.$/, "one offer has nothing to be compared with");
+  assert.equal(quoted([]).lead, "");
+});
+
+test("an unknown fee is never zero, and different currencies or quantities are never compared", () => {
+  const b = usd("B", { amount: 106, fee: 0 });
+  for (const [reason, ...guests] of [
+    ["A: no total, fee unknown", [usd("A", { amount: 95 }), b]],
+    ["A: no total, fee unknown", [usd("A", { amount: 95, fee_unknown: true }), b]],
+    ["A: no total, fee unknown", [usd("A", { amount: 95, fee: 18, fee_unknown: true }), b]],
+    ["A: no total, no price", [usd("A", { fee: 18 }), b]],
+    ["A: no total, reports give different fees", [usd("A", { amount: 95, fee: 18 }), b], [usd("A", { fee: 20 })]],
+    ["A: no total, reports give different prices", [usd("A", { amount: 95, fee: 18 }), b], [usd("A", { amount: 90 })]],
+    ["A: no total, more than one currency", [usd("A", { amount: 95 }), b], [{ offer: "A", currency: "€", fee: 18 }]],
+    ["A: EUR 95 + 0 = 95", [{ offer: "A", currency: "EUR", amount: 95, fee: 0 }, b]],
+    ["A: USD 95 + 0 = 95 for 50", [usd("A", { amount: 95, fee: 0, quantity: 50 }), usd("B", { amount: 106, fee: 0, quantity: 100 })]],
+    ["A: USD 95 + 0 = 95 for 50", [usd("A", { amount: 95, fee: 0, quantity: 50 }), b]],
+  ]) {
+    const { lead, note } = quoted(...guests);
+    assert.ok(lead.includes(reason), lead);
+    assert.match(lead, /These cannot all be compared\.$/);
+    assert.equal(note("A wins."), "", reason);
+  }
+  // One guest did not know the fee and another found it.
+  assert.match(quoted([usd("A", { amount: 95, fee_unknown: true }), b], [usd("A", { fee: 18 })]).lead, /= 113.*Lowest: \["B"\]/);
+  // An unusable quote is left out, and the finding stays.
+  assert.equal(quoted([{ offer: "A", amount: 95 }, usd("", { amount: 1 })]).lead, "");
+  assert.match(quoted([usd("A", { amount: -5, fee: 1 }), b]).lead, /A: no total, no price/);
 });
 
 test("a date or an approval is checked only when the request asks for one", () => {

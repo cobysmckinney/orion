@@ -104,7 +104,7 @@ Prompt text grows unless each change is measured, so:
   - Smoke delta: `npm run eval -- --provider <claude provider id> --compare eval/baselines/claude.json` (four tasks, about 0.3 million tokens).
   - Budget diff: `npm run budget:update`, then the diff of `test/fixtures/request-budget.json` (#783).
   A task that drops below its baseline pass rate needs a sentence in the pull request on why, or a fix.
-- **Before each release**, the full suite runs on the Claude Code runtime: `npm run eval -- --provider <claude provider id> --full --compare eval/baselines/claude.json` (seventeen tasks, three runs each). A release does not ship with a task below its baseline pass rate unless its release notes say why.
+- **Before each release**, the full suite runs on the Claude Code runtime: `npm run eval -- --provider <claude provider id> --full --compare eval/baselines/claude.json` (eighteen tasks, three runs each). A release does not ship with a task below its baseline pass rate unless its release notes say why.
 - **A new baseline** is written with `--full --write-baseline eval/baselines/claude.json` when a change is meant to move the numbers, and committed with it; the pull request says why the old one no longer holds.
 
 `.github/pull_request_template.md` asks for both pastes.

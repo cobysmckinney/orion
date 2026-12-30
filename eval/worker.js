@@ -68,6 +68,14 @@ function workspaceFiles(workspace) {
   };
 }
 
+// Creates the task's bots in the fixture. The prompt then invites them by
+// @handle, as the desktop's message box does.
+async function inviteBots(bots) {
+  const [{ createBot }, { invitedBots }] = await Promise.all([import("../src/bots.js"), import("../src/desktop/bots-data.js")]);
+  const ids = bots.map(bot => createBot(bot).id);
+  return prompt => invitedBots(prompt, null, ids);
+}
+
 // The agent of the run in progress: the parent stops it when its time is up.
 let activeAgent = null;
 let stopRequested = false;
@@ -99,6 +107,7 @@ async function runTask({ taskFile, taskId, vars = {}, verbose = false }) {
   const workspace = process.cwd();
   let wallMs = 0;
   try {
+    const board = task.bots && await inviteBots(task.bots);
     await agent.start();
     if (stopRequested) throw new Error("The run was stopped before its task was sent.");
     const started = Date.now();
@@ -107,7 +116,8 @@ async function runTask({ taskFile, taskId, vars = {}, verbose = false }) {
       if (stopRequested) break;
     }
     if (memory) memory.deleteMemory("fixture-note");
-    if (!stopRequested) await agent.submit(expand(task.prompt, vars));
+    const prompt = expand(task.prompt, vars);
+    if (!stopRequested) await agent.submit(prompt, board && { board: board(prompt) });
     wallMs = Date.now() - started;
     // --verbose: the conversation on this process's own output, never in a result.
     if (verbose) for (const entry of ui.transcript) console.error(`[${entry.role}] ${entry.text}`);

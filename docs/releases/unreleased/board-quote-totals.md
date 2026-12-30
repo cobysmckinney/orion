@@ -1,0 +1,1 @@
+When bots compare offers, they can now submit each price and fee as a labelled quote. Gizmo adds up the totals itself, never counts an unknown fee as zero and never compares different currencies or quantities. If the answer leaves out a total, such as preferring $95 plus an $18 fee to $106 delivered, a note below it lists them.

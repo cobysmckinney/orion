@@ -24,6 +24,7 @@ const { addApprovalRule, decideApproval, loadApprovalRules, readApprovalRules, r
 const { loadSession, saveSession } = await import("../src/sessions.js");
 const { isReplyRole } = await import("../src/ui-roles.js");
 const { measureRequest } = await import("../src/context.js");
+const { SUBMIT_REPORT_DEFINITION } = await import("../src/subagents/report.js");
 const { workspaceDirectory, workspaceConversation } = await import("../src/workspace.js");
 beforeEach(() => {
   process.env.TOOL_MODE = "native";
@@ -53,7 +54,7 @@ async function setup(t, respond, { approval, ...dependencies } = {}) {
       const text = JSON.stringify(messages);
       const bot = /GIZMO BOT BOARD\\nYou are @(\w+)/.exec(text)?.[1] ?? null;
       const request = { bot, messages, text, signal, stream, chars: measureRequest(messages, options.mode === "native" ? options.tools : null).chars,
-        tools: options.tools?.map(tool => tool.function.name), toolChoice: options.toolChoice,
+        tools: options.tools?.map(tool => tool.function.name), definitions: options.tools, toolChoice: options.toolChoice,
         cwd: workspaceDirectory(), conversation: workspaceConversation() };
       requests.push(request);
       return respond(request, requests.length);
@@ -2145,6 +2146,31 @@ for (const mode of ["native", "bridge"]) {
     assert.equal(JSON.stringify(events).split("Incomplete report from").length, 2);
   });
 }
+
+for (const mode of ["native", "bridge"]) {
+  test("the host adds up quotes that guests submit as data, in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const submit = quotes => {
+      const reply = callTool(mode, "submit_report", { status: "complete", summary: "Checked.",
+        findings: quotes.map((quote, i) => ({ key: "price " + i, value: "as quoted", quote: { currency: "USD", ...quote } })) });
+      return mode === "native" ? reply : answer(reply.text);
+    };
+    const posts = () => [submit([{ offer: "A", amount: 95 }, { offer: "B", amount: 106, fee: 0 }]), submit([{ offer: "A", fee: 18 }])];
+    const wrong = await verifiedBoard(t, "Compare the supplier quotes.", [...posts(), "A wins at $95."]);
+    assert.match(wrong.requests[0].text, /as a quote in submit_report/);
+    assert.match(wrong.requests[0].text + JSON.stringify(wrong.requests[0].definitions), /fee_unknown/);
+    const lead = wrong.requests.at(-1).messages.map(message => message.content).join("\n");
+    assert.ok(lead.includes('["A: USD 95 + 18 = 113","B: USD 106 + 0 = 106"]. Lowest: ["B"].'), lead.slice(-3_000));
+    assert.equal(wrong.final, "A wins at $95.\n\nNote: Totals with fees from the reports: A USD 113, B USD 106.");
+    assert.equal(wrong.reply.outcome, "Finished");
+  });
+}
+
+test("a guest is offered quotes only when the request compares prices", async t => {
+  const { requests } = await verifiedBoard(t, "Check the plan.", ["Fine.", "Fine.", "The plan is fine."]);
+  assert.doesNotMatch(requests[0].text + JSON.stringify(requests[0].definitions), /fee_unknown|as a quote/);
+  assert.doesNotMatch(JSON.stringify(SUBMIT_REPORT_DEFINITION), /fee_unknown/, "nor is any other subagent");
+});
 
 test("the lead can resolve an unknown delivery fee by asking the actual source once", async t => {
   const result = await verifiedBoard(t, "Compare supplier quotes with all fees.", [

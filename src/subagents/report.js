@@ -7,6 +7,7 @@ import { resolveAbsPath } from "../paths.js";
 import { recordedActions, wasRetried } from "../task-evidence.js";
 import { isToolFailure, unsettledChange } from "../tool-results.js";
 import { toolDefinition, param } from "../features/tool-definition.js";
+import { checkedQuote } from "../agent/board-quotes.js";
 
 export const SUBMIT_REPORT_NAME = "submit_report";
 export const REPORT_STATUSES = ["complete", "partial", "blocked"];
@@ -15,7 +16,22 @@ const MAX_FINDINGS = 30;
 const MAX_GAPS = 20;
 const MAX_REFS = 8;
 
-export const SUBMIT_REPORT_DEFINITION = toolDefinition(SUBMIT_REPORT_NAME,
+// Only a guest on a board that compares prices is offered this.
+const QUOTE = {
+  type: "object", description: "One offer's price. Leave out what you didn't find.",
+  properties: {
+    offer: param.string("Seller or offer name."),
+    amount: param.number("Price of the whole quantity before fees."),
+    currency: param.string("ISO code."),
+    fee: param.number("All mandatory fees. 0 only if included or free."),
+    fee_unknown: param.boolean("A mandatory fee is not known."),
+    quantity: { type: "number" },
+  },
+  required: ["offer", "currency"],
+  additionalProperties: false,
+};
+
+const reportDefinition = (finding = {}) => toolDefinition(SUBMIT_REPORT_NAME,
   "Finish the delegated task and hand your report to Gizmo. Call it exactly once, alone in its reply; nothing runs " +
     "after it. Report only what successful tool results showed.",
   {
@@ -30,6 +46,7 @@ export const SUBMIT_REPORT_DEFINITION = toolDefinition(SUBMIT_REPORT_NAME,
           key: param.string("What the finding answers, e.g. 'launch date'."),
           value: { type: "string" },
           refs: { type: "array", maxItems: MAX_REFS, items: { type: "string" } },
+          ...finding,
         },
         required: ["key", "value"],
         additionalProperties: false,
@@ -38,6 +55,9 @@ export const SUBMIT_REPORT_DEFINITION = toolDefinition(SUBMIT_REPORT_NAME,
     gaps: { type: "array", maxItems: MAX_GAPS, items: { type: "string" },
       description: "What is unfinished, uncertain, conflicting, or needs the user." },
   }, ["status", "summary"], { effect: "read-only" });
+
+export const SUBMIT_REPORT_DEFINITION = reportDefinition();
+export const SUBMIT_QUOTES_DEFINITION = reportDefinition({ quote: QUOTE });
 
 function pathForms(ref) {
   try { return [ref, resolveAbsPath(ref)]; } catch { return [ref]; }
@@ -98,7 +118,8 @@ function checkFindings(findings, { observed, requireSources, gaps, field, entrie
     // key. Compare the validated findings before shortening either.
     if (values.has(fullKey) && values.get(fullKey) !== value) gaps.push(`Conflicting findings for ${key}.`);
     values.set(fullKey, value);
-    kept.push({ key, value: field(value, 1_000), refs });
+    const quote = item.quote && checkedQuote(item.quote);
+    kept.push({ key, value: field(value, 1_000), refs, ...(quote && { quote }) });
   }
   if (findings?.length > MAX_FINDINGS) gaps.push("Finding count exceeded the subagent limit.");
   return kept;

@@ -4,9 +4,10 @@
 // The host reads no facts out of prose. Which offer is cheapest, which date
 // holds and who approved what is for the lead, which has the posts and the
 // checks to make. The host knows only what guests submitted as data: their
-// status, their gaps, and findings with sources. After the answer, which is
+// status, their gaps, and findings with sources and quotes. After the answer, which is
 // delivered whole, it may add one note with those, and only what the answer
 // lacks. The outcome is Partial for a gap in them, whatever the answer says.
+import { quoteTotals, totalsForLead, totalsNote } from "./board-quotes.js";
 import { datesIn, sameDate } from "./reported-dates.js";
 import { sameCurrency, sameTimes, withoutTimes } from "./reported-values.js";
 
@@ -53,6 +54,7 @@ export function checkInstructions(checks, guest = false) {
     checks.independent && "Give separate initial assessments. Compare them only after both are in.",
     checks.delivery && "Label each offer. Obtain matching quantities, dates, currency, base price and mandatory fees or an explicit delivered amount. Add fees and verify both totals before naming the cheaper offer. Unknown fees are not zero.",
     checks.date && "Confirm the current date from the evidence.",
+    checks.delivery && guest && "Give each price or fee you find as a quote in submit_report findings.",
     (checks.delivery || checks.date || checks.approval) && (guest ? "If your part needs a fee, date or approval you can't find, use submit_report with status partial and name it in gaps." :
       "If a required fee, date or approval is not in the posts, or they disagree, say so in the answer."),
     checks.approval && "Check who approved what. Missing approval is a gap, never permission to act.",
@@ -164,11 +166,12 @@ export function assessBoard(board, reply) {
   const partial = Boolean(conflicts.size || unsourced);
   return { gaps, unresolved, conflicts, differing, unsourced, partial, silent,
     incomplete: all.filter(item => item.message && item.status !== "complete"),
+    quotes: quoteTotals(checks.delivery ? records : []),
     corroborated: corroborated.length === values.size ? corroborated : [] };
 }
 
 export function leadChecks(board, reply) {
-  const { gaps, unresolved, differing, conflicts } = assessBoard(board, reply);
+  const { gaps, unresolved, differing, conflicts, quotes } = assessBoard(board, reply);
   const labels = [...differing.keys()].filter(key => !conflicts.has(key));
   const said = found => [...found].slice(0, 3).map(([key, values]) => shorten(key, 60) + ": " + attributed(byValue(values.map(item => ({ ...item, value: shorten(item.value, 60) })))));
   return [
@@ -179,6 +182,7 @@ export function leadChecks(board, reply) {
     ...(unresolved.length && !board.compact ? ["Incomplete contributions: " + unresolved.join(", ") + ". Keep other checks separate."] : []),
     // A tight request only has room for the gaps themselves.
     ...(board.compact ? [] : [
+      ...totalsForLead(quotes),
       ...(conflicts.size ? ["Conflicting findings (data): " + JSON.stringify(said(conflicts))] : []),
       ...leadReview(board),
     ]),
@@ -208,13 +212,15 @@ function hasWords(answer, value) {
   const words = wordsIn(answer), numbers = numbersIn(answer);
   return [...factWords(value)].every(word => words.has(word) || [...wordsIn(word)].every(part => words.has(part)) || /^\d/.test(word) && [...numbersIn(word)].every(number => numbers.has(number)));
 }
-function noteFor({ conflicts, incomplete, unsourced, silent }, answer) {
+function noteFor({ conflicts, incomplete, unsourced, silent, quotes }, answer) {
   const notes = [];
   const add = (text, shown) => { if (!shown) notes.push(text); };
   for (const [key, said] of [...conflicts].slice(0, 2)) {
     const values = byValue(said.map(item => ({ ...item, value: shorten(item.value, 60) })));
     add("Findings on " + shorten(key, 60) + ": " + attributed(values) + ".", said.every(item => hasWords(answer, item.value)));
   }
+  const numbers = numbersIn(answer), totals = totalsNote(quotes, total => numbers.has(Math.round(total * 100)));
+  if (totals) notes.push(totals);
   if (incomplete.length) add("Incomplete report from " + handles(incomplete) + ".", incomplete.every(item => hasWords(answer, item.handle)));
   if (silent.length) add("No report from " + handles(silent) + ".", silent.every(item => hasWords(answer, item.handle)));
   if (unsourced) add("No opened source is recorded for this request.", /https?:|\b(?:sources?|evidence|citations?)\b/i.test(answer));
