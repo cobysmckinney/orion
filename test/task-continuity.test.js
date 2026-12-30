@@ -12,7 +12,7 @@ const { CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
 const { runJobHere, startScheduler } = await import("../src/scheduler.js");
 const { addJob, updateJob, updateJobs, findJob, queueJobRun, removeJob, listScheduledTasksTool } = await import("../src/schedule.js");
 const { taskContext, taskHistory, resetTaskHistory, saveTaskRun } = await import("../src/task-continuity.js");
-const { observeTask } = await import("../src/task-observations.js");
+const { fingerprint, observeTask } = await import("../src/task-observations.js");
 const { figma, monday } = await import("../src/apps/services-projects.js");
 const { listRuns } = await import("../src/run-records.js");
 const { createAgent } = await import("../src/agent.js");
@@ -129,6 +129,179 @@ test("failed, partial, stale, denied and incomplete responses never advance a ve
   assert.equal(latest.outcome, "Finished");
   assert.match(taskHistory(job.id).last.changes[0], /1 → 2 items/);
   assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /private fixture search/);
+});
+
+async function googleCalendar(items, options = {}, timeZone = "UTC") {
+  const { GOOGLE_APP } = await import("../src/apps/google.js");
+  const args = { app: "google", action: "calendar_events", ...options };
+  const data = await GOOGLE_APP.actions.calendar_events.run(args, async () => ({ items, timeZone }));
+  return [{ name: "app_read", args }, { app: args.app, action: args.action, data: Object.freeze(data) }];
+}
+
+test("a rolling Google Calendar check stays quiet until an event moves or its time zone changes", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-10T10:00:00Z") });
+  const job = create({ notificationMode: "changes" });
+  const notifications = [];
+  const event = { id: "meeting", summary: "Fixture meeting", start: { dateTime: "2027-01-12T10:00:00Z" },
+    end: { dateTime: "2027-01-12T11:00:00Z" } };
+  const check = step => simulate(job, { steps: [step], notifications });
+  const first = await googleCalendar([event]);
+  assert.equal((await check(first)).outcome, "Finished");
+  const baseline = findJob(job.id).continuity.verified.checks;
+  t.mock.timers.tick(5 * 60_000);
+  const next = await googleCalendar([event]);
+  assert.equal((await check(next)).outcome, "Finished");
+  for (const field of ["timeMin", "timeMax"]) {
+    assert.equal(Date.parse(next[1].data[field]) - Date.parse(first[1].data[field]), 5 * 60_000);
+  }
+  assert.deepEqual(findJob(job.id).continuity.verified.checks, baseline);
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  assert.equal(notifications.length, 0);
+  const moved = { ...event, start: { dateTime: "2027-01-12T10:30:00Z" } };
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal((await check(await googleCalendar([moved]))).outcome, "Finished");
+  assert.equal(notifications.length, 1);
+  assert.deepEqual(taskHistory(job.id).last.changes, ["calendar events · contents changed"]);
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal((await check(await googleCalendar([moved], {}, "America/Los_Angeles"))).outcome, "Finished");
+  assert.equal(notifications.length, 2);
+  assert.deepEqual(taskHistory(job.id).last.changes, ["calendar events · contents changed"]);
+  assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /Fixture meeting|America\/Los_Angeles/);
+});
+
+test("an empty Google Calendar window stays quiet and notices events entering and leaving", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-10T10:00:00Z") });
+  const job = create({ notificationMode: "changes" });
+  const notifications = [];
+  const check = async items => simulate(job, { steps: [await googleCalendar(items, { query: "", parent: "work" })], notifications });
+  assert.equal((await check([])).outcome, "Finished");
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal((await check([])).outcome, "Finished");
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  assert.equal(notifications.length, 0);
+  t.mock.timers.tick(5 * 60_000);
+  const event = { id: "arrival", start: { dateTime: "2027-01-17T10:07:00Z" }, end: { dateTime: "2027-01-17T10:20:00Z" } };
+  assert.equal((await check([event])).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes, ["calendar events · 0 → 1 items"]);
+  t.mock.timers.setTime(Date.parse("2027-01-17T10:25:00Z"));
+  assert.equal((await check([])).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes, ["calendar events · 1 → 0 items"]);
+  assert.equal(notifications.length, 2);
+});
+
+test("a Google Calendar check still requires the same calendar and explicit date range", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-10T10:00:00Z") });
+  const job = create({ notificationMode: "changes" });
+  const options = { parent: "work", query: "2027-01-10/2027-01-12" };
+  const check = async args => simulate(job, { steps: [await googleCalendar([], args)] });
+  assert.equal((await check(options)).outcome, "Finished");
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal((await check(options)).outcome, "Finished");
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  const verified = taskHistory(job.id).verified;
+  for (const args of [{ ...options, parent: "other" }, { ...options, query: "2027-01-10/2027-01-13" }, { parent: "work" }]) {
+    assert.equal((await check(args)).outcome, "Partial");
+    assert.deepEqual(taskHistory(job.id).verified, verified);
+  }
+  const [tool, result] = await googleCalendar([], options);
+  result.data = { ...result.data, timeMax: "2027-01-12T00:01:00.000Z" };
+  assert.equal((await simulate(job, { steps: [[tool, result]] })).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes, ["calendar events · contents changed"]);
+});
+
+async function taniumRead(action, id, response) {
+  const { TANIUM_APP } = await import("../src/apps/tanium.js");
+  const args = { app: "tanium", action, id, limit: 2 };
+  const data = await TANIUM_APP.actions[action].run(args, async () => ({ data: response }));
+  return [{ name: "app_read", args }, { app: "tanium", action, data }];
+}
+
+const questionSummary = (statuses, row_count = statuses.length) => taniumRead("get_question_summary", "42", {
+  result_sets: [{ question_id: 42, row_count, columns: [{ name: "Status" }],
+    rows: statuses.map(text => ({ data: [[{ text }]] })) }],
+});
+
+test("complete Tanium details and summaries compare on their own and alongside a file", async () => {
+  const id = "12345678-90ab-cdef-1234-567890abcdef";
+  const viewDetails = { columns: [{ name: "Status" }] };
+  const deployment = status => taniumRead("get_patch_deployment", "17", { patchDeployment: {
+    id: "17", platform: "WINDOWS", status, type: "INSTALL", restart: false, updatedTime: null, stoppedTime: null,
+    schedule: status === "ACTIVE" ? { type: "SINGLE", startTime: "2027-01-12T09:00:00Z", endTime: null,
+      overrideMaintenanceWindows: false } : null,
+  } });
+  const report = modifiedTime => taniumRead("get_report", id, { report: { id, viewDetails, createdTime: null, modifiedTime } });
+  const summary = status => taniumRead("get_report_summary", id, { reportResultData: {
+    viewDetails, pageInfo: { hasNextPage: false }, edges: [{ node: { count: 4, columns: [{ values: [status] }] } }],
+  } });
+  const grouped = total => taniumRead("get_question_summary", "42", { result_sets: [{ question_id: 42, row_count: 1,
+    columns: [{ name: "Count", hash: 0, type: 3 }, { name: "Status" }],
+    rows: [{ data: [[{ text: total }], [{ text: "Installed" }]] }] }] });
+  for (const [first, changed] of [
+    [await deployment("ACTIVE"), await deployment("STOPPED")],
+    [await report(null), await report("2026-12-01T10:00:00Z")],
+    [await summary("Installed"), await summary("Failed")],
+    [await questionSummary(["Installed"]), await questionSummary(["Failed"])],
+    [await grouped("10"), await grouped("12")],
+  ]) {
+    const label = first[1].action.replaceAll("_", " ");
+    for (const others of [[], [file()]]) {
+      const job = create({ notificationMode: "changes" });
+      const notifications = [];
+      const check = step => simulate(job, { steps: [step, ...others], notifications });
+      assert.equal((await check(first)).outcome, "Finished", label);
+      assert.deepEqual(taskHistory(job.id).verified.checks, others.length ? [label, "File"] : [label]);
+      assert.equal((await check(first)).outcome, "Finished");
+      assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+      assert.equal(notifications.length, 0);
+      assert.equal((await check(changed)).outcome, "Finished");
+      assert.deepEqual(taskHistory(job.id).last.changes, [label + " · contents changed"]);
+      assert.equal(notifications.length, 1);
+      assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /12345678-90ab|installed|WINDOWS|STOPPED/);
+    }
+  }
+});
+
+test("an incomplete Tanium summary cannot consume a change in another source", async () => {
+  const job = create({ notificationMode: "changes" });
+  const notifications = [];
+  const complete = await questionSummary([]);
+  const full = await questionSummary(["Installed", "Failed"]);
+  const clipped = await questionSummary(["Installed"], 3);
+  assert.deepEqual([complete, full, clipped].map(step => step[1].data.truncated), [false, null, true]);
+  assert.equal((await simulate(job, { steps: [complete, file()], notifications })).outcome, "Finished");
+  const previous = taskHistory(job.id);
+  assert.deepEqual(previous.verified.checks, ["get question summary", "File"]);
+  for (const step of [full, clipped]) {
+    const result = await simulate(job, { steps: [step, file("new")], reply: "No changes.", notifications });
+    assert.equal(result.outcome, "Partial");
+    assert.doesNotMatch(result.reply, /No changes/);
+    assert.deepEqual(taskHistory(job.id).verified, previous.verified);
+  }
+  assert.equal((await simulate(job, { steps: [complete, file("new")], notifications })).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes, ["File · contents changed"]);
+  assert.equal(notifications.length, 3);
+});
+
+test("only complete, matching Tanium results can be compared without an items list", () => {
+  const args = { app: "tanium", id: "42" };
+  const summary = { id: args.id, rows: 0, grouped_rows: 0, count_basis: "result_rows", total: 0, counts: [] };
+  for (const [action, data] of [
+    ["get_patch_deployment", { id: args.id }], ["get_report", { id: args.id, status_columns: [] }],
+    ["get_c2c_summary", { id: args.id, counts: {}, truncated: false }], ["unknown", { items: [] }],
+    ...["get_report_summary", "get_question_summary"].flatMap(action =>
+      [null, true, undefined, 0, "false"].map(truncated => [action, { ...summary, truncated }])),
+    ["get_question_summary", { ...summary, id: "other", truncated: false }],
+    ["get_report_summary", { ...summary, counts: null, truncated: false }],
+    ["get_report_summary", { ...summary, counts: [null], truncated: false }],
+    ["get_question_summary", { ...summary, counts: [{ column: "status", position: 1, totals: { failed: 1 } }], truncated: false }],
+    ["get_question_summary", { ...summary, total: -1, truncated: false }],
+  ]) {
+    const observer = observeTask(Date.now());
+    observer.observe({ name: "app_read", args: { ...args, action } },
+      { app: "tanium", action, checked_at: new Date().toISOString(), data });
+    assert.ok(observer.result().problem, action);
+    assert.deepEqual(observer.result().checks, []);
+  }
 });
 
 for (const [adapter, action, response] of [
@@ -288,6 +461,177 @@ test("the task owner, workspace and task id scope notes. The desktop inspects an
   assert.throws(() => taskHistory(create({ schedule: "at 2099-01-01 10:00" }).id), /recurring/);
 });
 
+test("a confirmed read retry clears only its own failure in saved runs and attention notices", async () => {
+  const job = create({ notificationMode: "attention" });
+  const notifications = [];
+  writeFileSync(join(workspace, "deliveries.txt"), "received\n");
+  const retried = recordingProvider(step("read_file", { path: "./deliveries.txt", start_line: 20 }),
+    read(), note("Marker: retry"), final("Delivery checked."));
+  const result = await realRun(job, retried.api, notifications);
+  assert.equal(result.outcome, "Finished");
+  assert.equal(result.notice, undefined);
+  assert.equal(listRuns(job.id)[0].outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).markers, ["retry"]);
+  assert.equal(notifications.length, 0);
+
+  const failed = file("none", { error: "Unable to read" });
+  const recovered = await simulate(job, { steps: [failed, file("new")], notes: ["Marker: confirmed"], notifications });
+  assert.equal(recovered.outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).markers, ["confirmed"]);
+  assert.equal(notifications.length, 0);
+  const previous = taskHistory(job.id).verified;
+  for (const steps of [
+    [file("none", { error: "Unavailable" }, "other.txt"), file()],
+    [file(), failed],
+    [file("none", { denied: true }), file()],
+    [[{ name: "edit_file", args: { path: "deliveries.txt" } }, { error: "Failed to write" }], file()],
+    [app([], { error: "offline" }), file()],
+  ]) {
+    const gap = await simulate(job, { steps, reply: "No changes.", notes: ["Marker: lost"], notifications });
+    assert.equal(gap.outcome, "Partial");
+    assert.equal(listRuns(job.id)[0].outcome, "Partial");
+    assert.doesNotMatch(gap.reply, /No changes/i);
+    assert.deepEqual(taskHistory(job.id).markers, ["confirmed"]);
+    assert.deepEqual(taskHistory(job.id).verified, previous);
+  }
+  assert.equal(notifications.length, 5);
+  const appJob = create({ notificationMode: "attention" });
+  const appResult = await simulate(appJob, { steps: [app([], { error: "offline" }), app([{ id: 1 }])], notifications });
+  assert.equal(appResult.outcome, "Finished");
+  assert.equal(appResult.notice, undefined);
+  assert.deepEqual(taskHistory(appJob.id).verified.checks, ["gmail search · 1 item"]);
+});
+
+test("all pages of one file revision finish quietly, but skipped and mixed lines keep the last verified result", async () => {
+  const { readFileTool, READ_MAX_CHARS } = await import("../src/tools.js");
+  const job = create({ notificationMode: "attention" });
+  const notifications = [];
+  const path = join(workspace, "deliveries.txt");
+  writeFileSync(path, "first\nsecond\nthird\nfourth\nfifth\n");
+  const readPage = (start_line, max_lines = 2) => step("read_file", { path, start_line, max_lines });
+  const full = recordingProvider(readPage(1), readPage(3), readPage(5), note("Marker: all"), final("Checked the file."));
+  const run = await realRun(job, full.api, notifications);
+  assert.equal(run.outcome, "Finished");
+  assert.equal(run.notice, undefined);
+  assert.equal(listRuns(job.id)[0].outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).verified.checks, ["File"]);
+  assert.deepEqual(taskHistory(job.id).markers, ["all"]);
+  const page = (start_line, max_lines = 2) => {
+    const args = { path, start_line, max_lines };
+    return [{ name: "read_file", args }, readFileTool(args)];
+  };
+  const first = page(1), second = page(3), last = page(5);
+  for (const steps of [[page(1, 50)], [last, second, page(1, 3), second],
+    [first, file("", { error: "busy", path }), second, last]]) {
+    const check = await simulate(job, { steps, notifications });
+    assert.equal(check.outcome, "Finished");
+    assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  }
+  assert.equal(notifications.length, 0);
+  writeFileSync(path, "first\nsecond\nthird\nfourth\nchanged\n");
+  const changed = page(5);
+  const newRevision = await simulate(job, { steps: [first, second, last, page(1), page(3), changed], notifications });
+  assert.equal(newRevision.outcome, "Finished");
+  assert.equal(newRevision.notice, undefined);
+  assert.deepEqual(taskHistory(job.id).last.changes, ["File · contents changed"]);
+  const previous = taskHistory(job.id).verified;
+  writeFileSync(path, "x".repeat(READ_MAX_CHARS + 1) + "\nend");
+  const long = page(1);
+  assert.equal(long[1].returned_lines, 0);
+  assert.equal(long[1].next_start, 2);
+  const failures = [[first, last], [first, first, last], [second, last], [first, second, changed],
+    [first, second, [last[0], { ...last[1], path: join(workspace, "other.txt") }]],
+    [first, second, [last[0], { ...last[1], revision: null }]],
+    [first, second, [last[0], { ...last[1], total_lines: 4 }]],
+    [first, second, [last[0], { ...last[1], stale: true }]], [long, page(long[1].next_start)]];
+  for (const steps of failures) {
+    const result = await simulate(job, { steps, notifications, notes: ["Marker: incomplete"], reply: "No changes." });
+    assert.equal(result.outcome, "Partial");
+    assert.doesNotMatch(result.notice.message, /no changes/i);
+    assert.deepEqual(taskHistory(job.id).verified, previous);
+    assert.deepEqual(taskHistory(job.id).markers, ["all"]);
+  }
+  assert.equal(notifications.length, failures.length);
+  assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /deliveries\.txt|first\\nsecond/);
+});
+
+test("changing a complete read's page size preserves its source and advances progress", async () => {
+  const job = create({ notificationMode: "changes" });
+  const notifications = [];
+  for (const max_lines of [25, 50]) {
+    const [tool, result] = file("same", { start_line: 1, returned_lines: 4, total_lines: 4 });
+    tool.args.max_lines = max_lines;
+    const check = await simulate(job, { steps: [[tool, result]], notifications, notes: ["Marker: " + max_lines] });
+    assert.equal(check.outcome, "Finished");
+    assert.equal(check.notice, undefined);
+    assert.equal(listRuns(job.id)[0].outcome, "Finished");
+    assert.deepEqual(taskHistory(job.id).markers, [String(max_lines)]);
+  }
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  assert.equal(notifications.length, 0);
+  const different = await simulate(job, { steps: [file("same", {}, "another.txt")], notifications });
+  assert.equal(different.outcome, "Partial");
+  assert.deepEqual(taskHistory(job.id).markers, ["50"]);
+});
+
+test("a repeated read can replace an older argument-specific comparison key", async () => {
+  const { fingerprint } = await import("../src/task-observations.js");
+  const { toolOperationKey } = await import("../src/tool-results.js");
+  const job = create({ notificationMode: "changes" });
+  const [tool, result] = file();
+  tool.args.max_lines = 25;
+  await simulate(job, { steps: [[tool, result]] });
+  const legacyKey = fingerprint(toolOperationKey(tool));
+  updateJobs(jobs => jobs.map(current => {
+    const { continuity } = current;
+    const { verified } = continuity;
+    return { ...current, continuity: { ...continuity, verified: {
+      ...verified, checks: verified.checks.map(check => ({ ...check, key: legacyKey })),
+    } } };
+  }));
+  const repeated = await simulate(job, { steps: [[tool, result]] });
+  assert.equal(repeated.outcome, "Finished");
+  assert.equal(repeated.notice, undefined);
+  assert.notEqual(findJob(job.id).continuity.verified.checks[0].key, legacyKey);
+  assert.equal((await simulate(job)).outcome, "Finished");
+});
+
+test("a dated search starts a new comparison without masking an omitted check or confirming an all-clear", async () => {
+  const job = create({ notificationMode: "attention" });
+  const notifications = [];
+  const search = day => [{ name: "web_search", args: { query: "private delivery status 2027-01-" + day } },
+    { results: [{ title: "private item" }] }];
+  for (const day of [10, 11, 12, 13]) {
+    const result = await simulate(job, { steps: [file(), search(day)], notifications, notes: ["Marker: " + day], reply: "No changes." });
+    assert.equal(result.outcome, "Finished");
+    assert.equal(result.notice, undefined);
+    assert.equal(listRuns(job.id)[0].outcome, "Finished");
+    assert.doesNotMatch(result.reply, /no changes/i);
+    const current = taskHistory(job.id);
+    assert.deepEqual(current.markers, [String(day)]);
+    assert.equal(current.successes.length, day - 9);
+    if (day > 10) assert.match(current.last.comparison, /search.*changed|different.*check/i);
+  }
+  assert.equal(notifications.length, 0);
+  const previous = taskHistory(job.id).verified;
+  assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /private delivery|private item/);
+  const missing = await simulate(job, { steps: [search(14)], notifications, notes: ["Marker: skip"] });
+  assert.equal(missing.outcome, "Partial");
+  assert.equal(notifications.length, 1);
+  assert.deepEqual(taskHistory(job.id).verified, previous);
+  assert.deepEqual(taskHistory(job.id).markers, ["13"]);
+  updateJob(job.id, { notificationMode: "changes" });
+  const next = await simulate(job, { steps: [file(), search(14)], notifications });
+  assert.equal(next.outcome, "Finished");
+  assert.match(next.notice.message, /search|check/i);
+  const same = await simulate(job, { steps: [file(), search(14)], notifications });
+  assert.equal(same.notice, undefined);
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  await simulate(job, { steps: [file(), search(14), search(15)] });
+  const oneMissing = await simulate(job, { steps: [file(), search(16), search(16)] });
+  assert.equal(oneMissing.outcome, "Partial", "one query cannot cover two earlier searches");
+});
+
 test("history survives a lost workspace, a missing report and an interrupted owner", async () => {
   const job = create({ notificationMode: "attention" });
   await simulate(job);
@@ -350,6 +694,212 @@ test("notification choices persist through the desktop editor and honor quiet ru
   } finally { scheduler.stop(); await scheduler.idle(); }
   assert.equal(findJob(job.id).runs, 6);
   assert.ok(listRuns(job.id).length >= 6);
+});
+
+async function microsoftBrief(t) {
+  const { briefFields, BRIEF_REQUEST } = await import("../src/daily-brief.js");
+  const { sharedGraphConnection } = await import("../src/graph/connection.js");
+  t.mock.method(sharedGraphConnection().session, "status", () => ({ signedIn: true, account: { cloud: "Global" } }));
+  const job = create({ prompt: BRIEF_REQUEST, ...briefFields(), notificationMode: "changes" });
+  const notifications = [];
+  const page = (path, items, next_link, query) => [{ name: "graph_request", args: { path, query } },
+    { status: 200, items, next_link }];
+  const check = (...steps) => simulate(job, { steps: [...steps, page("/me/calendarView", [])], notifications });
+  return { job, page, check, notifications };
+}
+
+test("Graph brief comparisons ignore page size and overlapping IDs but catch new and edited messages", async t => {
+  const { job, page, check, notifications } = await microsoftBrief(t);
+  const root = "/me/messages", next = root + "?$top=1&$skiptoken=PrivateCursor";
+  const a = { id: "A", subject: "Private item" }, b = { id: "B" }, c = { id: "C" };
+  const split = [page(root, [a], next, { $top: 1 }), page(next, [b])];
+  assert.equal((await check(...split)).outcome, "Finished");
+  const saved = () => findJob(job.id).continuity.verified;
+  const first = saved().checks;
+  assert.equal(first[0].hash, fingerprint([fingerprint([a, b])]), "matches an existing single-page baseline");
+  assert.deepEqual(taskHistory(job.id).verified.checks, ["Mail · 2 items", "Calendar · 0 items"]);
+  for (const steps of [
+    [page(root + "?%24top=10", [a, b])],
+    [page(root, [a], next), page(next, [{ subject: a.subject, id: a.id }, b])],
+    [page(root, [], next), page(next, [a, b])],
+    [...split, page(root + "?$top=5", [a, b])],
+  ]) {
+    assert.equal((await check(...steps)).outcome, "Finished");
+    assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+    assert.deepEqual(saved().checks, first);
+  }
+  assert.equal(notifications.length, 0);
+  assert.equal((await check(page(root, [a, b], next), page(next, [b, c]))).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes, ["Mail · 2 → 3 items"]);
+  assert.equal((await check(page(root, [a, { ...b, subject: "Edited" }, c]))).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes, ["Mail · contents changed"]);
+  assert.equal(notifications.length, 2);
+  const prior = saved();
+  const conflicting = [page(root, [a], next), page(next, [{ ...a, subject: "Different" }, b])];
+  assert.equal((await check(...conflicting)).outcome, "Partial");
+  assert.deepEqual(saved(), prior);
+  assert.equal((await check(...conflicting, page(root, [a, b]))).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes, ["Mail · 3 → 2 items"]);
+  assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /PrivateCursor|Private item|Edited|\/me\/messages/);
+});
+
+test("rereading a Graph page replaces all its descendants and preserves separate folder checks", async t => {
+  const { job, page, check, notifications } = await microsoftBrief(t);
+  const root = "/me/messages", second = root + "?$skip=1", third = root + "?$skip=2";
+  const a = { id: "A" }, b = { id: "B" }, c = { id: "C" };
+  const folder = page("/me/mailFolders/sentitems/messages", [{ id: "sent" }]);
+  const split = [page(root, [a], second), page(second, [b])];
+  assert.equal((await check(...split)).outcome, "Finished");
+  assert.equal((await check(...split, page(root, [a]))).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes, ["Mail · 2 → 1 items"]);
+  assert.equal((await check(page(root, [a]))).outcome, "Finished");
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  assert.equal(notifications.length, 1);
+  const chain = [page(root, [a], second), folder, page(second, [b], third), page(third, [c])];
+  assert.equal((await check(...chain, page(second, [b]))).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).verified.checks, ["Mail · 3 items", "Calendar · 0 items"]);
+  assert.equal((await check(folder, page(root, [a, b]))).outcome, "Finished");
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  const failed = [{ name: "graph_request", args: { path: third } }, { status: 429, error: "rate limited" }];
+  for (const tail of [page(third, [c]), page(third, [c], root + "?$skip=3"), failed]) {
+    const result = await check(...chain.slice(0, -1), tail, page(root, [a]));
+    assert.equal(result.outcome, "Finished", result.reply);
+    assert.deepEqual(taskHistory(job.id).verified.checks, ["Mail · 2 items", "Calendar · 0 items"]);
+  }
+  assert.equal((await check(page(root, [a]), folder)).outcome, "Finished");
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  const before = taskHistory(job.id).verified;
+  for (const steps of [
+    [...chain, page(root, [a], second)],
+    [page(root, [a], second), page(second, [b], third), page(third, [c], second)],
+    [page(root, [a], second + "&$top=10"), page(second, [b], undefined, { $top: 11 })],
+    [page(folder[0].args.path, [], folder[0].args.path + "?$skip=1"), ...chain.filter(step => step !== folder), page(root, [a])],
+  ]) {
+    assert.equal((await check(...steps)).outcome, "Partial");
+    assert.deepEqual(taskHistory(job.id).verified, before);
+  }
+});
+
+test("an exact Graph continuation supersedes a separate read of that cursor at another page size", async t => {
+  const { job, page, check, notifications } = await microsoftBrief(t);
+  const root = "/me/messages", next = root + "?$skiptoken=2&$top=2";
+  const items = ["A", "B", "C", "D"].map(id => ({ id }));
+  const first = page(root, items.slice(0, 2), next, { $top: 2 });
+  const restart = page(root, items, undefined, { $top: 4 });
+  const resized = page(root, items.slice(2), undefined, { $top: 3, $skiptoken: "2" });
+  const exact = page(next, items.slice(2));
+  const failed = [{ name: "graph_request", args: { path: next } }, { status: 429, error: "rate limited" }];
+  const later = root + "?$skiptoken=3";
+  const stale = [page(root + "?$top=3&$skiptoken=2", [{ id: "old" }], later), page(later, [{ id: "stale" }])];
+  for (const separate of [[], [
+    page(root + "?$skiptoken=other", [{ id: "other" }]),
+    page(root + "?$skiptoken=2&$filter=isRead%20eq%20false", [{ id: "unread" }]),
+    page("/me/mailFolders/sentitems/messages?$skiptoken=2", [{ id: "sent" }]),
+    page("/beta/me/messages?$skiptoken=2&$top=3", [{ id: "beta" }]),
+  ]]) {
+    assert.equal((await check(restart, ...separate)).outcome, "Finished");
+    const baseline = findJob(job.id).continuity.verified.checks;
+    assert.equal(baseline[0].count, items.length + separate.length);
+    assert.equal((await check(first, resized, ...separate)).outcome, "Partial");
+    assert.equal((await check(first, failed, resized, ...separate)).outcome, "Partial");
+    const before = notifications.length;
+    for (const reads of [
+      [first, resized, exact], [resized, first, exact],
+      [first, failed, resized, exact], [first, exact, resized, exact],
+      [first, failed, ...stale, exact], [first, exact, ...stale, exact],
+      [first, resized, restart], [first, failed, resized, restart],
+      [first, exact, resized, restart], [first, exact, resized],
+      [first, exact, ...stale], [first, ...stale, restart],
+      [resized, first, restart], [...stale, first, restart],
+      [first, page(root + "?$top=3&$skiptoken=2", [], root), restart],
+      [first, page(next, [items[2]], later), page(later + "&$top=3", [items[3]]), exact],
+    ]) {
+      assert.equal((await check(...reads, ...separate)).outcome, "Finished");
+      assert.deepEqual(findJob(job.id).continuity.verified.checks, baseline);
+      assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+    }
+    assert.equal(notifications.length, before);
+  }
+});
+
+test("following a previously read Graph page replaces its old results and preserves independent searches", async t => {
+  const { job, page, check, notifications } = await microsoftBrief(t);
+  const root = "/me/messages", next = root + "?$skip=1", last = root + "?$skip=2";
+  const folder = "/me/mailFolders/sentitems/messages";
+  const a = { id: "A" }, b = { id: "B" }, old = { id: "old" };
+  const first = page(root, [a], next), fresh = page(next, [b]), separate = page(folder, [{ id: "sent" }]);
+  const filtered = page(root + "?$filter=isRead%20eq%20false", [], next);
+  const failed = path => [{ name: "graph_request", args: { path } }, { status: 429, error: "rate limited" }];
+  assert.equal((await check(page(root, [a, b]), separate)).outcome, "Finished");
+  const baseline = findJob(job.id).continuity.verified.checks;
+  for (const early of [
+    [page(next, [old])], [failed(next)], [page(next, [old], last)],
+    [page(next, [old], last), page(last, [{ id: "stale" }])], [page(next, [old], last), failed(last)],
+  ]) {
+    for (const retry of [[], [failed(next)]]) {
+      assert.equal((await check(...early, separate, first, ...retry, fresh)).outcome, "Finished");
+      assert.deepEqual(findJob(job.id).continuity.verified.checks, baseline);
+      assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+    }
+  }
+  assert.equal((await check(page(last, [old]), page(next, [old]), separate, first,
+    page(next, [b], last), failed(last), page(last, []))).outcome, "Finished");
+  assert.deepEqual(findJob(job.id).continuity.verified.checks, baseline);
+  assert.equal(notifications.length, 0);
+  const before = taskHistory(job.id).verified;
+  for (const steps of [
+    [page(next, [old]), first, separate],
+    [page(next, [old]), first, failed(next), separate],
+    [page(next, [old], last), page(last, []), first, page(next, [b], last), separate],
+    [page(next, [old]), first, failed(folder), fresh],
+    [page(next, [old]), first, page(folder, [], folder + "?$skip=1"), fresh],
+    [page(next, [old]), first, page(next, [b], root), separate],
+    [filtered, first, fresh, separate],
+    [filtered, fresh, first, fresh, separate],
+    [failed(next), first, page(root, [a, b]), separate],
+  ]) {
+    assert.equal((await check(...steps)).outcome, "Partial");
+    assert.deepEqual(taskHistory(job.id).verified, before);
+  }
+});
+
+test("batch and direct pages share one comparison per search, including calendar and filtered mail", async t => {
+  const { job, page, notifications } = await microsoftBrief(t);
+  const calendar = "/me/calendarView", inbox = "/me/messages?$filter=isRead%20eq%20false";
+  const events = [{ id: "a", start: { dateTime: "2027-01-12T10:00:00" } }, { id: "A", subject: "Lunch" }];
+  const unread = [{ id: "a" }, { id: "B" }];
+  const next = calendar + "?$skiptoken=CaseSensitive";
+  const batch = [{ name: "graph_request", args: { path: "/$batch", method: "POST", body: { requests: [
+    { id: "1", method: "GET", url: calendar }, { id: "2", method: "GET", url: inbox },
+  ] } } }, { status: 200, data: { responses: [
+    { id: "2", status: 200, body: { value: unread } },
+    { id: "1", status: 200, body: { value: events.slice(0, 1), "@odata.nextLink": next } },
+  ] } }];
+  const savedQuery = page("/me/messages", [{ id: "separate" }]);
+  const check = (...steps) => simulate(job, { steps: [savedQuery, ...steps], notifications });
+  assert.equal((await check(batch, page(next, events))).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).verified.checks, ["Mail · 3 items", "Calendar · 2 items"]);
+  assert.equal((await check(page(calendar, events), page(inbox, unread))).outcome, "Finished");
+  assert.equal((await check(page(next, [{ id: "earlier" }]), batch, page(next, events))).outcome, "Finished");
+  assert.equal((await check(batch, page(next, events), page(calendar, events))).outcome, "Finished");
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  assert.equal(notifications.length, 0);
+  const before = taskHistory(job.id).verified;
+  assert.equal((await check(batch, page(next.toLowerCase(), events))).outcome, "Partial");
+  assert.deepEqual(taskHistory(job.id).verified, before);
+  assert.equal((await check(batch, page(next, events), page(inbox, []))).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes, ["Mail · 3 → 1 items"]);
+});
+
+test("a Graph comparison stays bounded and a fresh root discards even an oversized earlier chain", async t => {
+  const { job, page, check } = await microsoftBrief(t);
+  const path = index => "/me/messages" + (index ? "?$skip=" + index : "");
+  const chain = Array.from({ length: 33 }, (_, index) => page(path(index), [{ id: String(index) }],
+    index < 32 ? path(index + 1) : undefined));
+  assert.equal((await check(...chain)).outcome, "Partial");
+  assert.equal(taskHistory(job.id).verified, null);
+  assert.equal((await check(...chain, page(path(0), [{ id: "fresh" }]))).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).verified.checks, ["Mail · 1 item", "Calendar · 0 items"]);
 });
 
 test("a digest is emitted once at the first check after 24 hours, including after a restart", async () => {

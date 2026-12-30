@@ -27,18 +27,24 @@ function collection(segments, username) {
 
 // Graph accepts the query in the URL, in a separate object or both. Keep
 // opaque cursors in memory only and distinguish versions, filters and folders.
-function pageKey({ version, segments, search }, query) {
+function pageKey({ version, segments, search }, query, root = false) {
   const params = new URLSearchParams(search);
   for (const [name, value] of Object.entries(query ?? {})) params.append(name, value);
+  // Changing page size restarts the same search. A continuation must
+  // still match every parameter of the link Graph actually returned.
+  if (root) params.delete("$top");
   params.sort();
   return JSON.stringify([version, segments, params.toString()]);
 }
 
+// Tell the task observer which failures the page checks already account
+// for. They can be resolved by a later GET of that exact page. Everything
+// else (for example a failed Drive read) still needs its own review.
 function graphReads(args, result, check) {
   const path = parseGraphPath(args.path, { version: args.version });
   const method = normalizeMethod(args.method);
   if (!isGraphBatch(path.segments)) {
-    if (method === "GET") check(path, args.query, result);
+    if (method === "GET" && check(path, args.query, result)) return new Set([result]);
     return;
   }
   if (method !== "POST") return;
@@ -46,16 +52,41 @@ function graphReads(args, result, check) {
   // or missing subresponse. Don't lose the other successful checks.
   const responses = result?.data?.responses;
   const usable = success(result?.status) && !result.truncated && Array.isArray(responses);
-  for (const request of batchRequests(args.body)) {
-    if (normalizeMethod(request.method) !== "GET") continue;
-    const inner = parseGraphPath(request.url, { relativeOnly: true, version: path.version });
-    const matching = usable ? responses.filter(entry => typeof entry?.id === "string" &&
-      entry.id.toLowerCase() === request.id.toLowerCase()) : [];
-    const entry = matching.length === 1 ? matching[0] : null;
-    check(inner, undefined, entry
-      ? { status: entry.status, items: entry.body?.value, error: entry.body?.error, next_link: entry.body?.["@odata.nextLink"] }
-      : { ...result, items: undefined });
+  const requests = batchRequests(args.body);
+  const tracked = new Set();
+  const byId = new Map();
+  const expected = new Set(requests.map(request => request.id.toLowerCase()));
+  let covered = usable;
+  for (const entry of usable ? responses : []) {
+    const id = typeof entry?.id === "string" ? entry.id.toLowerCase() : null;
+    if (!expected.has(id) || byId.has(id)) {
+      covered = false;
+      byId.set(id, null);
+    } else byId.set(id, entry);
   }
+  let failed = false;
+  for (const request of requests) {
+    const entry = byId.get(request.id.toLowerCase());
+    let pageFailed = false;
+    if (normalizeMethod(request.method) === "GET") {
+      const inner = parseGraphPath(request.url, { relativeOnly: true, version: path.version });
+      pageFailed = check(inner, undefined, entry
+        ? { status: entry.status, items: entry.body?.value, error: entry.body?.error, next_link: entry.body?.["@odata.nextLink"] }
+        : { ...result, items: undefined });
+    }
+    if (pageFailed && entry) {
+      tracked.add(entry);
+      if (entry.body) tracked.add(entry.body);
+    }
+    if (!success(entry?.status)) {
+      failed = true;
+      if (!pageFailed) covered = false;
+    }
+  }
+  // batchOutcome also sets an outer error on HTTP 200. Only defer that
+  // error when all the failed requests are represented in coverage.
+  if (failed && covered) tracked.add(result);
+  return tracked;
 }
 
 function graphStatus(result) {
@@ -97,31 +128,74 @@ function microsoftSource(connection) {
   const missing = status?.problem ? { status: "unavailable", reason: "sign-in" }
     : status?.signedIn === false ? { status: "unconfigured" } : { status: "not checked" };
   const account = status?.account;
-  const pending = new Map();
+  // Only an exact link can extend a search. Remember advertised cursors
+  // without the page size too, so a resized copy cannot become a second
+  // search, even after the original query has been restarted.
+  const chains = new Map();
+  const cursors = new Set();
+  const chainFor = key => [...chains.values()].find(chain => chain.keys.includes(key));
+  const waitingFor = key => [...chains.values()].find(chain => chain.next === key);
   const pages = graphPageFilter();
+  function nextPage(response, path, source) {
+    if (response.next_link == null) return;
+    try {
+      const next = parseGraphPath(response.next_link, { origin: cloudNamed(account?.cloud).graph, version: path.version });
+      if (next.version === path.version && collection(next.segments, account?.username) === source) return next;
+    } catch { /* an invalid next link leaves this page incomplete */ }
+  }
+  function discard(root, source, record) {
+    const old = chains.get(root);
+    if (!old) return;
+    chains.delete(root);
+    for (const key of old.keys) record(source, key, null);
+  }
   function observePage(path, query, response, record) {
     const source = collection(path.segments, account?.username);
     if (!source) return;
     const key = pageKey(path, query);
     const check = graphStatus(response);
-    pending.delete(key);
-    if (check.status !== "checked") return record(source, key, check);
-    // Only a successful read of the exact next page completes its parent.
-    // The new page can itself have a continuation or need a later retry.
-    for (const [parent, expected] of pending) {
-      if (expected === key) {
-        pending.delete(parent);
-        record(source, parent, check);
+    const root = pageKey(path, query, true);
+    const owner = waitingFor(key) ?? chainFor(key);
+    const next = check.status === "checked" && nextPage(response, path, source);
+    if (!owner && cursors.has(root)) {
+      // Following links from that copy cannot add its tail either. A
+      // fresh exact link from the real search still takes precedence.
+      if (next) {
+        const tail = pageKey(next, undefined, true);
+        if (!chains.has(tail)) cursors.add(tail);
       }
+      return check.status !== "checked";
     }
-    if (response.next_link == null) return record(source, key, check, response.items);
-    record(source, key, { status: "partial", reason: "limit" }, response.items);
-    try {
-      const next = parseGraphPath(response.next_link, { origin: cloudNamed(account?.cloud).graph, version: path.version });
-      if (next.version === path.version && collection(next.segments, account?.username) === source) {
-        pending.set(key, pageKey(next));
-      }
-    } catch { /* an invalid next link leaves this page incomplete */ }
+    const chain = owner ?? { keys: [] };
+    if (chains.get(root) !== chain) discard(root, source, record);
+    const index = chain.keys.indexOf(key);
+    if (index !== -1) {
+      for (const old of chain.keys.splice(index)) record(source, old, null);
+    }
+    if (!chain.keys.length) chains.set(root, chain);
+    const parent = chain.keys.at(-1) ?? null;
+    chain.next = null;
+    chain.keys.push(key);
+    chain.failed = check.status !== "checked";
+    if (chain.failed) {
+      record(source, key, check);
+      return true;
+    }
+    if (parent) record(source, parent, check);
+    if (response.next_link == null) return record(source, key, check, response.items, parent);
+    record(source, key, { status: "partial", reason: "limit" }, response.items, parent);
+    if (!next) return;
+    const expected = pageKey(next);
+    const cursor = pageKey(next, undefined, true);
+    const earlier = chainFor(expected);
+    // Never accept a cycle or take a continuation from another search.
+    if (chains.get(cursor) === chain || waitingFor(expected) ||
+        (earlier && (earlier === chain || earlier.keys[0] !== expected))) return;
+    chain.next = expected;
+    cursors.add(cursor);
+    // An earlier standalone result is now obsolete. A failed standalone
+    // request still needs an actual retry before it can be cleared.
+    if (!chains.get(cursor)?.failed) discard(cursor, source, record);
   }
   return {
     name: "Microsoft 365", missing, recover: checks => inAccounts(recoveryFor(checks)), reportText: pages.reportText,
@@ -130,7 +204,7 @@ function microsoftSource(connection) {
     observe(tool, result, record) {
       if (tool?.name !== "graph_request") return;
       pages.observe(result);
-      graphReads(tool.args, result, (path, query, response) => observePage(path, query, response, record));
+      return graphReads(tool.args, result, (path, query, response) => observePage(path, query, response, record));
     },
   };
 }
@@ -194,15 +268,19 @@ export function createBriefingRun({ briefSource = "microsoft" }, { now = () => n
   const provider = briefSource === "microsoft" ? microsoftSource(connection)
     : briefSource === "google" ? googleSource(google) : unavailable;
   const checks = new Map();
-  function record(source, key, check, items) {
-    checks.delete(key);
+  function record(source, key, check, items, parent) {
+    const existed = checks.delete(key);
+    if (check === null) {
+      if (existed) onItems?.(source, key, null);
+      return;
+    }
     checks.set(key, { source, ...check, at: now().toISOString() });
-    if (Array.isArray(items)) onItems?.(source, key, items);
+    if (Array.isArray(items)) onItems?.(source, key, items, parent);
   }
   function observe(tool, result) {
     // A malformed tool request still goes through the normal tool error
     // path. Do not let it invent a check or interfere with saving the run.
-    try { provider.observe(tool, result, record); }
+    try { return provider.observe(tool, result, record); }
     catch { /* no identifiable source */ }
   }
   function report() {
