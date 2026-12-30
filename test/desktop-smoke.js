@@ -1060,6 +1060,37 @@ try {
     const row = `#bots-list [data-bot-id="${id}"] .chat-open`;
     const directory = "window.orion.chats.list().then(view => window.orion.chats.snapshot(view.activeChatId)).then(view => view.events.findLast(event => event.type === 'meta')?.meta.directory)";
     const history = "window.orion.browser.history('', 200).then(items => items.map(item => item.url))";
+    const search = '#browser-library input[type=search]';
+    const historyRow = url => `[...document.querySelectorAll('#browser-library .browser-row-open')].some(item => item.title === ${JSON.stringify(url)})`;
+    // Hold the next lookup in this window only. A same-key refresh would
+    // keep the old rows while waiting and even alongside the error (#1265).
+    const failNextHistory = async (change, oldUrl) => {
+      const query = `document.querySelector('${search}')?.value`;
+      const before = await js(query);
+      assert.ok(before && await js(historyRow(oldUrl)));
+      const lookup = Promise.withResolvers();
+      let requested;
+      const ipc = window.webContents.ipc;
+      const channel = 'orion:browser:history';
+      ipc.handle(channel, (_event, text) => { requested = text; return lookup.promise; });
+      try {
+        await change();
+        await waitFor(() => requested !== undefined);
+        assert.equal(requested, before, 'the same search runs again');
+        assert.equal(await js(query), before, 'History stays open with the same query');
+        assert.equal(await js(historyRow(oldUrl)), false, 'the old visit disappears before the lookup finishes');
+        lookup.reject(new Error('History lookup unavailable'));
+        await until("document.querySelector('#browser-library .load-error')?.textContent.includes('History lookup unavailable')");
+        assert.equal(await js(historyRow(oldUrl)), false, 'a failed lookup cannot restore the old visit');
+      } finally {
+        ipc.removeHandler(channel);
+        lookup.resolve([]);
+      }
+    };
+    const confirmClear = async selector => {
+      await clickBot(selector);
+      await clickBot(selector + '.armed');
+    };
     const visit = async (name, path = '/site/orders?bot=') => {
       const url = new URL(path + name, endpoint).href;
       const tab = await js(`window.orion.browser.open(${JSON.stringify(url)})`);
@@ -1131,12 +1162,24 @@ try {
     await until("document.getElementById('input')?.value === 'Keep this draft with this bot'");
     assert.equal((await browserState()).activeTabId, separate.tab);
     assert.equal((await js(history)).includes(main.url), false);
+    // Keep History mounted beside the computer settings during both switches.
+    const [width, height] = window.getContentSize();
+    window.setContentSize(1280, height);
+    await until("innerWidth >= 1200");
+    await clickBot('#browser-toggle');
+    await clickBot('#browser-library-toggle');
+    await clickBot('#browser-library [data-section=history]');
+    await fill(search, 'orders');
+    await until(historyRow(separate.url));
     await computer();
     await shot('bot-computer');
-    await switchBoth();
+    await failNextHistory(switchBoth, separate.url);
     assert.equal(await js(directory), null);
     assert.equal((await js(saved)).computer.ownBrowser, false);
     assert.ok((await js(history)).includes(main.url));
+    await fill(search, 'orders?bot=');
+    await until(historyRow(main.url));
+    assert.equal(await js(historyRow(separate.url)), false);
     assert.equal((await visit('shared')).session, main.session);
     assert.equal((await browserState()).ownBrowser, false);
     for (const action of ['clearHistory', 'clearData']) {
@@ -1148,13 +1191,24 @@ try {
     await switchBoth();
     assert.equal(await js(directory), bot.workspace);
     assert.ok((await js(history)).includes(separate.url));
+    await until(historyRow(separate.url));
+    assert.equal(await js(historyRow(main.url)), false);
     const specialist = await visit('Scout', '/site/login?user=');
     assert.equal(specialist.session, separate.session);
     const before = await js(history);
     await checkScheduledBrowser(id, specialist.tab, 'Scout');
     assert.deepEqual(await js(history), before, 'an unattended task does not add to the user’s history');
-    await js(`window.orion.browser.clearHistory(${previous}, true)`);
+    await failNextHistory(() => confirmClear('#browser-library .browser-bookmarks-foot .danger-button'), separate.url);
     assert.deepEqual(await js(history), []);
+    const recent = await visit('recent');
+    await fill(search, 'recent');
+    await until(historyRow(recent.url));
+    await clickBot('#browser-profile');
+    await failNextHistory(() => confirmClear('#browser-more .danger-button'), recent.url);
+    assert.deepEqual(await js(history), []);
+    await clickBot('#panel-close');
+    await until("!document.getElementById('browser-panel')");
+    window.setContentSize(width, height);
     // Recreate a moved folder only when the user asks. Leave its old files alone.
     const moved = join(fixture, 'bot-folder-backup');
     assert.equal(dirname(bot.workspace), join(fixture, 'Orion', 'Bots'));

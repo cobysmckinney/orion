@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, memo } from 'react';
+import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, memo } from 'react';
 import { Icon, CloseButton, IconButton } from './Icons.jsx';
 import { Button, ConfirmButton, SearchField, useChange, useClock, useLoader, Select } from './ui.jsx';
 import { useStage } from './use-stage.js';
@@ -483,16 +483,21 @@ function Suggestions({ rows, choice, onChoose, onPick }) {
   </div>;
 }
 
-// The address bar (null when empty) and Library share history. Keep
-// results scoped to the current bot and the exact query while typing.
-function useVisits(chatId, query, limit, delay) {
-  return useLoader(() => query === null ? [] : api.browser.history(query, limit, chatId).then(visitsOf),
-    null, JSON.stringify([chatId, query]), query ? delay : 0);
+// A chat can switch profiles without closing the panel. Change the key
+// after either clear too, so even a failed lookup cannot show old visits.
+function historyKey(chatId, { ownBrowser, historyRevision }, query) {
+  return JSON.stringify([chatId, ownBrowser, historyRevision, query]);
+}
+
+function useVisits(chatId, bot, query, limit, delay) {
+  return useLoader(() => query === null || bot.ownBrowser == null ? [] : api.browser.history(query, limit, chatId).then(visitsOf),
+    null, historyKey(chatId, bot, query), query ? delay : 0);
 }
 
 function LibraryChat({ view, query, onDone, onError }) {
-  const { botName } = useContext(BrowserBot);
-  const { data: timeline } = useLoader(() => api.browser.timeline(view.chatId).then(timelineOf), view.tabs, view.chatId);
+  const bot = useContext(BrowserBot);
+  const { botName } = bot;
+  const { data: timeline } = useLoader(() => api.browser.timeline(view.chatId).then(timelineOf), view.tabs, historyKey(view.chatId, bot));
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matches = (...fields) => words.every(word => fields.join('\n').toLowerCase().includes(word));
   const tabs = view.tabs.filter(tab => matches(tabLabel(tab), tab.url));
@@ -527,9 +532,10 @@ function LibraryChat({ view, query, onDone, onError }) {
 // browser (not the profile's), by day, newest first; kept 90 days, never
 // given to the model. Clear history forgets it.
 function LibraryHistory({ chatId, query, onDone, onError }) {
-  const { ownBrowser } = useContext(BrowserBot);
-  const { data: visits, reload: refresh, error } = useVisits(chatId, query.trim(), 200, 150);
-  const clear = () => api.browser.clearHistory(chatId, ownBrowser).then(refresh, onError);
+  const bot = useContext(BrowserBot);
+  const { ownBrowser, historyCleared } = bot;
+  const { data: visits, error } = useVisits(chatId, bot, query.trim(), 200, 150);
+  const clear = () => api.browser.clearHistory(chatId, ownBrowser).then(historyCleared, onError);
   return <>
     {error && <p role="alert" className="load-error">{error}</p>}
     {visits && (visits.length ? byDay(visits).map(group => <React.Fragment key={group.day}>
@@ -699,9 +705,10 @@ function BrowserStart({ view, bookmarks, address, results, onOpen, onEdit, onErr
 }
 
 function ProfileOptions({ chatId, onClose, onError }) {
-  const { botId, botName, ownBrowser, onManage } = useContext(BrowserBot);
+  const { botId, botName, ownBrowser, onManage, historyCleared } = useContext(BrowserBot);
   const { run: clear, saving: clearing } = useSubmission(async () => {
     await api.browser.clearData(chatId, ownBrowser);
+    historyCleared();
     onClose();
   }, onError);
   return <section id="browser-more" className="browser-more vstack" aria-label="Browser options">
@@ -740,13 +747,15 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
   };
   // The Library's section while it is open in the page's place, or null.
   const [library, setLibrary] = useState(null);
+  const [historyRevision, historyCleared] = useReducer(value => value + 1, 0);
+  const bot = useMemo(() => ({ ...head, historyRevision, historyCleared }), [head, historyRevision]);
   // What is typed in the address bar (null: it is not being edited), and the
   // suggestion ↑ and ↓ chose.
   const [typed, setTyped] = useState(null);
   const [choice, setChoice] = useState(-1);
   const onTyped = value => { setTyped(value); setChoice(-1); };
   const searching = typed?.trim() ?? '';
-  const { data: visits } = useVisits(view.chatId, searching || null, 20, 120);
+  const { data: visits } = useVisits(view.chatId, bot, searching || null, 20, 120);
   // The bookmark the star's editor shows (its id), or null.
   const [editing, setEditing] = useState(null);
   // The tab whose hand-back strip is open (its id), or null.
@@ -859,7 +868,7 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
     suggestions={rows} choice={choice} onTyped={onTyped} onChoose={setChoice} onPick={pick} onError={onError} />;
   const results = suggesting ? <Suggestions rows={rows} choice={choice} onChoose={setChoice} onPick={pick} /> : null;
   const profile = head.ownBrowser == null ? 'Checking profile…' : head.ownBrowser ? 'Separate sign-ins' : 'Shared sign-ins';
-  return <BrowserBot.Provider value={head}><section id="browser-panel" className="browser-panel vstack" role={head.solo ? 'main' : undefined} aria-label={`Browser for ${head.botName}`} onKeyDown={onPanelKey}>
+  return <BrowserBot.Provider value={bot}><section id="browser-panel" className="browser-panel vstack" role={head.solo ? 'main' : undefined} aria-label={`Browser for ${head.botName}`} onKeyDown={onPanelKey}>
     {head.solo && <h1 className="sr-only">Browser for {head.botName}</h1>}
     <PanelHead head={head} scope={browserScope(view, head.botName)} profile={profile} working={view.tabs.some(item => item.agent)}
       expanded={profileOpen} onProfile={() => { setEditing(null); setProfileOpen(open => !open); }} />

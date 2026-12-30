@@ -756,7 +756,10 @@ test("useLoader tracks refresh, key and delay without reloading for a new fetche
   assert.match(loader, /const error = state\.key === key \? state\.error : '';/);
   // What a fetcher used to vary on is now the key.
   const keyed = [
-    ["BrowserPanel.jsx", /api\.browser\.history\(query, limit, chatId\)\.then\(visitsOf\),\s+null, JSON\.stringify\(\[chatId, query\]\), query \? delay : 0\)/],
+    ["BrowserPanel.jsx", /JSON\.stringify\(\[chatId, ownBrowser, historyRevision, query\]\)/],
+    ["BrowserPanel.jsx", /api\.browser\.history\(query, limit, chatId\)\.then\(visitsOf\),\s+null, historyKey\(chatId, bot, query\), query \? delay : 0\)/],
+    ["BrowserPanel.jsx", /useVisits\(view\.chatId, bot, searching \|\| null,/],
+    ["BrowserPanel.jsx", /useVisits\(chatId, bot, query\.trim\(\),/],
     ["ActivityDrawer.jsx", /useLoader\(\(\) => \(chatId \? api\.chats\.context\(chatId\) : Promise\.resolve\(null\)\), refresh, chatId\)/],
     ["ActivityDrawer.jsx", /useLoader\(\(\) => \(chatId \? api\.chats\.usage\(chatId\) : Promise\.resolve\(null\)\), refresh, chatId\)/],
     ["UsageSettings.jsx", /useLoader\(\(\) => api\.usageReport\(period\), refresh, period\)/],
