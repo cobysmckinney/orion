@@ -1,6 +1,7 @@
 import React, { memo, useContext, useState } from 'react';
 import { WorkflowEditor } from './WorkflowEditor.jsx';
 import { ReplyDetails, ReplyChat } from './ReplyDetails.jsx';
+import { ReplyFiles } from './FileRows.jsx';
 import { Markdown } from './Markdown.jsx';
 import { Briefing } from './Briefing.jsx';
 import { isCompleted } from '../../outcomes.js';
@@ -132,6 +133,13 @@ function FollowUp({ entry, author }) {
   </article>;
 }
 
+function RestoredFiles({ files }) {
+  const chatId = useContext(ReplyChat);
+  const actions = useChatActions();
+  return <ReplyFiles files={files} onOpen={id => actions.openArtifact(chatId, id)}
+    onReveal={id => actions.revealFile(chatId, id)} />;
+}
+
 // A message outside a reply: the user's own, an error, or a notice.
 // Memoized so a streamed token re-renders only the message it belongs to.
 // author: who replies in this chat when it is not Gizmo itself (a bot's name).
@@ -159,6 +167,7 @@ export const Message = memo(function Message({ entry, request, onLearnedAction, 
       completed={reply && (!entry.receipt || isCompleted(entry.receipt.outcome))} /> : <Markdown text={entry.text} />}
     {entry.role === 'RUN REPORT' && entry.text.includes('\n\n' + AUTOMATIC_FILES + '\n') && <BotFolderButton />}
     {reply && entry.sources?.length > 0 && <TaskSources sources={entry.sources} />}
+    {entry.files && <RestoredFiles files={entry.files} />}
     {error && <ProblemActions entry={entry} onRetry={onRetry} onHelp={onHelp} />}
     {entry.receipt && <ReplyDetails receipt={entry.receipt} />}
     {(reply || entry.role === 'RUN REPORT') && <MessageActions text={entry.text} request={reply && request} receipt={entry.receipt} />}

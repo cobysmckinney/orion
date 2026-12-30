@@ -1024,6 +1024,29 @@ function smallBuffer(events = 8) {
 const COMMANDS = [{ name: "/new", description: "Start a new conversation" }];
 const types = (buffer) => buffer.view().events.map((event) => event.type);
 
+test("a trimmed replay keeps the conversation's outputs and inputs without reviving preview requests or old cards", () => {
+  const { push, say, view } = smallBuffer(2);
+  const file = { id: 22, name: "Report.csv", kind: "created" };
+  push("conversation-files", { files: [file] });
+  push("incoming-files", { files: ["Report.csv"] });
+  push("run-start");
+  push("artifact", { artifact: { id: "a1", kind: "xlsx", name: "Budget.xlsx", fileId: 23 }, card: true, show: true });
+  push("turn-files", { files: [{ ...file, kind: "changed" }, { id: 23, name: "Budget.xlsx", kind: "created" }] });
+  push("finished", { outcome: "Finished" });
+  push("incoming-files", { files: ["Notes.txt"] });
+  say(6, "SYSTEM");
+  const chat = view();
+  assert.deepEqual(chat.outputs.map(({ id, kind }) => [id, kind]), [[22, "changed"], [23, "created"]]);
+  assert.deepEqual(chat.inputs, ["Report.csv", "Notes.txt"]);
+  assert.deepEqual(chat.artifacts.map(({ fileId }) => fileId), [23]);
+  assert.equal(chat.artifactRequest, null);
+  assert.equal(chat.entries.some(item => item.role === "ARTIFACT"), false);
+  push("reset");
+  say(3, "SYSTEM");
+  const reset = view();
+  assert.deepEqual([reset.inputs, reset.outputs, reset.artifacts], [[], [], []]);
+});
+
 test("the replay limit drops saved diagnostics before chat text and resets the count between chats", () => {
   const { buffer, say, push } = smallBuffer(3);
   say(1, "HISTORY");

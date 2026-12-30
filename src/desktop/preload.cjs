@@ -36,8 +36,8 @@ const CHAT_ID = /^chat-[0-9a-f]{12}$/;
 const BOT_ID = /^[a-f0-9]{8}$/;
 const TAB_ID = /^t[1-9][0-9]{0,5}$/;
 const ARTIFACT_ID = /^a[1-9][0-9]{0,5}$/;
-// An artifact or the opaque reference of a saved attachment copy.
-const HISTORY_FILE_ID = /^(?:a[1-9][0-9]{0,5}|h[0-9a-f]{64})$/;
+// An artifact id, a saved attachment copy (h) or a saved output (o).
+const HISTORY_FILE_ID = /^(?:a[1-9][0-9]{0,5}|[ho][0-9a-f]{64})$/;
 const HISTORY_ATTACHMENT_ID = /^h[0-9a-f]{64}$/;
 const BOOKMARK_ID = /^b[1-9][0-9]{0,8}$/;
 const DOWNLOAD_ID = /^d[1-9][0-9]{0,8}$/;

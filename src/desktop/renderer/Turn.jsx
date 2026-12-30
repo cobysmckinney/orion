@@ -13,7 +13,7 @@ import { Markdown, ReplyReferences } from './Markdown.jsx';
 import { Briefing } from './Briefing.jsx';
 import { replyMarkdown } from './copy-markdown.js';
 import { childSteps, formatElapsed, formatStepDuration, replyFlow, splitTurn, thinkingDuration } from './turns.js';
-import { ArtifactCard } from './ArtifactPanel.jsx';
+import { ReplyFiles } from './FileRows.jsx';
 import { artifactCards } from './artifact-view.js';
 import { foldSummary, liveLabel, outcomeView, outputPreview, stepParts } from './chat-store.js';
 
@@ -188,39 +188,6 @@ function Answer({ entries, active, receipt, outcome }) {
     receipt={!active && entry === entries.at(-1) ? receipt : undefined} />)}</div>;
 }
 
-// The documents this reply created: one card each, opening it in the panel.
-function Artifacts({ entries, onOpen }) {
-  const cards = artifactCards(entries);
-  if (!cards.length) return null;
-  return <div className="artifact-cards vstack" aria-label="Files">
-    {cards.map(artifact => <ArtifactCard key={artifact.id} artifact={artifact} onOpen={onOpen} />)}
-  </div>;
-}
-
-const FILE_KINDS = { created: 'Created', changed: 'Changed', moved: 'Moved here', copied: 'Copied here', saved: 'Downloaded' };
-
-// The files a finished reply wrote, each with "Show in folder" (which only
-// selects it in the file manager; nothing is opened).
-function ReplyFiles({ files, onReveal }) {
-  if (!files?.files?.length) return null;
-  const Row = onReveal ? 'button' : 'div';
-  return <section className="reply-files" aria-label="Files from this reply">
-    <h2 className="reply-files-head hstack"><Icon name="folder" size={14} /> Files</h2>
-    <ul>
-      {files.files.map(file => <li key={file.id}>
-        <Row className="reply-file hstack" title={file.folder ? `${file.name} in ${file.folder}` : file.name}
-          type={onReveal ? 'button' : undefined} onClick={onReveal && (() => onReveal(file.id))}>
-          <span className="reference-chip" data-kind="file"><span className="reply-file-name truncate">{file.name}</span></span>
-          <span className="reply-file-kind caption">{FILE_KINDS[file.kind] ?? ''}</span>
-          {file.folder && <span className="reply-file-folder truncate caption">{file.folder}</span>}
-          {onReveal && <span className="reply-file-reveal caption">Show in folder</span>}
-        </Row>
-      </li>)}
-    </ul>
-    {files.more > 0 && <p className="reply-files-more caption">and {files.more} more</p>}
-  </section>;
-}
-
 // Memoized: only the active turn receives the changing phase, so a finished
 // turn re-renders only when its own entries or details change.
 // author: who replies (a bot's name in the chat with that bot).
@@ -276,9 +243,8 @@ export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, 
       showReasoning={showReasoning} status={status} since={Math.max(phaseSince ?? 0, turn.startedAt)} />}
     <ReplyReferences.Provider value={references}><Answer entries={answer} active={active} receipt={turn.receipt} outcome={turn.outcome} /></ReplyReferences.Provider>
     {!active && answer.length > 0 && turn.sources?.length > 0 && <TaskSources sources={turn.sources} />}
-    <Artifacts entries={all} onOpen={onOpenArtifact} />
+    <ReplyFiles artifacts={artifactCards(all)} files={turn.files} onOpen={onOpenArtifact} onReveal={onRevealFile} />
     {!active && all.length > 0 && <>
-      <ReplyFiles files={turn.files} onReveal={onRevealFile} />
       {turn.receipt && <ReplyDetails receipt={turn.receipt} />}
       {onHistory && !turn.receipt?.actions && <Button small variant="text" className="turn-history" icon="undo" onClick={onHistory}>Action history</Button>}
       <MessageActions text={replyMarkdown(entries)} receipt={turn.receipt} request={['Finished', 'Verified'].includes(turn.outcome) && turn.request} />

@@ -442,12 +442,14 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 /* The files a reply wrote, with Show in folder. */
 .reply-files { margin: 12px 0 0 33px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
 .reply-files-head { gap: 6px; margin: 0 0 4px; color: var(--muted); font-size: var(--t-small); font-weight: 600; }
-.reply-files ul { list-style: none; margin: 0; padding: 0; }
-.reply-file { gap: 8px; min-width: 0; width: 100%; min-height: 26px; text-align: left; font-size: var(--t-ui); }
-.reply-file .reference-chip { max-width: 45%; }
-.reply-file-kind { flex: none; }
-.reply-file-folder { flex: 1; min-width: 0; }
-.reply-file-reveal { flex: none; margin-left: auto; }
+.reply-files ul, .file-locations { list-style: none; margin: 0; padding: 0; }
+.reply-files li + li { margin-top: 4px; }
+.reply-file { min-width: 0; }
+.reply-file-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.reply-file-name { font-weight: 600; }
+.reply-file-detail { display: flex; gap: 6px; min-width: 0; }
+.reply-file-folder { flex: 1; min-width: 0; direction: rtl; text-align: left; unicode-bidi: isolate; }
+.reply-file-reveal { flex: none; margin-left: auto; gap: 4px; }
 .reply-files-more { margin: 4px 0 0; }
 /* Where a resumed conversation picks up. */
 .session-note { text-align: center; }
@@ -827,7 +829,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .message-paths { display: flex; width: fit-content; margin-top: 2px; user-select: none; }
 .message-user .message-paths { margin-inline-start: auto; }
 #draft-paths { padding-inline: 7px; }
-button.reference-chip:hover, #input .reference-chip:hover, button.reply-file:hover .reference-chip { background: color-mix(in srgb, currentColor 16%, transparent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+button.reference-chip:hover, #input .reference-chip:hover { background: color-mix(in srgb, currentColor 16%, transparent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 /* An inline span gives Chromium one arrow-key stop at each edge. An
    inline-flex editing child would add a second stop on both sides. */
 #input .reference-chip { display: inline; vertical-align: baseline; padding-block: 1px; white-space: nowrap; user-select: all; }
@@ -1677,7 +1679,7 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
   #welcome .starters { gap: 6px; }
   .starter { padding: 5px 8px; gap: 4px; font-size: var(--t-small); }
   .brief-row { gap: 8px; padding: 9px 4px; }
-  .turn .artifact-cards, .message-notice .message-content, .problem-actions { padding-left: 0; }
+  .message-notice .message-content, .problem-actions { padding-left: 0; }
   .message-reply > .message-content, .turn .answer > .message-content { max-width: 96%; }
   .work { margin-left: 0; }
   .prompt-card { padding: 14px; }
@@ -1974,9 +1976,8 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 .browser-download-meter { display: block; height: 4px; border-radius: 2px; background: var(--raised); overflow: hidden; }
 /* Artifacts: a document Gizmo made. A card in the reply that made it, and
    the side pane that shows it (the page is a native view over the stage). */
-.artifact-cards { gap: 8px; margin-top: 12px; padding-left: 33px; }
-.artifact-card { gap: 12px; width: 100%; max-width: 460px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); text-align: left; }
-.artifact-card:hover { border-color: var(--line-strong); background: var(--hover); }
+.artifact-card, .reply-file { gap: 12px; width: 100%; padding: 6px 4px; border: 1px solid transparent; border-radius: var(--radius); text-align: left; }
+.artifact-card:hover, .reply-file:hover { border-color: var(--line-strong); background: var(--hover); }
 .artifact-kind { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--radius); background: var(--raised); color: var(--ink); }
 .artifact-card-text, .artifact-heading { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .artifact-card-title { font-weight: 600; }
@@ -1984,8 +1985,27 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 .artifact-head { flex: none; gap: 10px; min-height: 54px; padding: 8px 8px 8px 12px; }
 .artifact-head .artifact-kind { width: 32px; height: 32px; }
 .artifact-title { font-size: var(--t-body); font-weight: 600; }
-/* The chat's documents, one row under the panel's head. */
-.files-list { flex: none; display: flex; gap: 4px; padding: 4px 10px 2px; overflow-x: auto; scrollbar-width: thin; }
+/* Keep room for the offline viewer when a reply made many files. */
+.file-scope { flex: none; flex-wrap: wrap; gap: 2px 8px; justify-content: space-between; padding: 0 8px 0 12px; }
+.file-scope h2 { margin: 0; font-weight: 600; }
+.conversation-files { overflow: auto; scrollbar-width: thin; }
+.conversation-files.with-preview { flex: none; max-height: min(37%, 250px); }
+@media (max-height: 600px) {
+  .artifact-panel:has(.file-actions [aria-expanded=true]) .conversation-files.with-preview { max-height: 44px; }
+}
+.files-list { flex: none; display: flex; align-items: center; gap: 4px; padding: 4px 10px 2px; overflow-x: auto; scrollbar-width: thin; }
+.files-list > .caption { white-space: nowrap; padding-right: 4px; }
+.file-locations { padding: 2px 12px; }
+.file-locations .reply-file { gap: 6px; min-height: 32px; padding-block: 2px; font-size: var(--t-ui); }
+.file-locations .artifact-kind { width: 18px; height: 18px; background: none; color: var(--muted); }
+.file-locations .reply-file-text { flex-direction: row; gap: 8px; align-items: center; }
+.file-locations .reply-file-name { max-width: 65%; font-weight: 500; }
+.file-locations .reply-file-detail { flex: 1; }
+.file-locations .reply-file-kind { display: none; }
+.incoming-files { border-top: 1px solid var(--line); margin-top: 4px; }
+.incoming-file { flex: none; max-width: 240px; font-size: var(--t-small); }
+.incoming-file svg { margin-right: 4px; vertical-align: middle; }
+.incoming-attachments::before { content: "Incoming attachments"; display: block; font-size: var(--t-small); color: var(--muted); }
 .files-item { flex: none; max-width: 220px; height: 30px; }
 .files-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-note { flex: none; padding: 5px 14px; background: var(--ground); border-top: 1px solid var(--line); font-size: var(--t-small); color: var(--muted); }

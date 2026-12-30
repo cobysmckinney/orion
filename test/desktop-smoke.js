@@ -217,8 +217,24 @@ const ARTIFACT_CALLS = [
   ['call_art_pdf', { type: 'pdf', title: 'Supplier report', page: { size: 'A4' }, html: '<!doctype html><html><body><h1>Supplier report</h1><p>Two suppliers.</p><div style="page-break-before:always"><h1>Appendix</h1></div></body></html>' }],
 ];
 function artifactScript(messages, response) {
+  const fixture = dirname(workbookPath);
   const users = messages.filter(message => message.role === 'user').map(message => JSON.stringify(message.content ?? ''));
   const results = new Map(messages.filter(message => message.role === 'tool').map(message => [message.tool_call_id, String(message.content ?? '')]));
+  if (users.some(text => text.includes('Check the quarterly input'))) {
+    if (!results.has('call_existing')) return toolCall(response, 'call_existing', 'show_artifact', { path: join(fixture, 'Quarterly source.html') });
+    return say(response, 'Checked the input.');
+  }
+  if (users.some(text => text.includes('Create the quarterly files'))) {
+    if (!results.has('call_memo')) return toolCall(response, 'call_memo', 'write_document',
+      { path: join(fixture, 'Quarterly memo.docx'), markdown: '# Quarterly memo' });
+    if (!results.has('call_budget')) return toolCall(response, 'call_budget', 'write_document',
+      { path: join(fixture, 'Quarterly budget.xlsx'), sheets: [{ name: 'Costs', rows: [['Supplier', 'Total'], ['Northwind', 1200]] }] });
+    if (!results.has('call_csv')) return toolCall(response, 'call_csv', 'edit_file',
+      { path: join(fixture, 'Quarterly costs.csv'), old_str: '', new_str: 'Supplier,Total\nNorthwind,1200\n' });
+    if (!results.has('call_check_csv')) return toolCall(response, 'call_check_csv', 'read_file',
+      { path: join(fixture, 'Quarterly costs.csv') });
+    return say(response, 'Quarterly files ready.');
+  }
   if (users.some(text => text.includes('Ask before making it'))) {
     if (!results.has('call_art_ask')) return toolCall(response, 'call_art_ask', 'create_artifact', { type: 'html', title: 'Approval check', html: '<p>content-not-shown-in-approval</p>' });
     return say(response, 'Approved and made.');
@@ -3362,7 +3378,7 @@ try {
       ['Supplier summary', 'Supplier spend.xlsx', 'Supplier review', 'Supplier report']);
     assert.match(await js("lastTurn().querySelector('.artifact-card .artifact-card-detail').textContent"), /^Page · \d+ (B|KB)$/);
     assert.equal(await js("document.querySelector('#artifact-toggle .artifact-count').textContent"), '4');
-    assert.equal(await js("document.getElementById('artifact-toggle').getAttribute('aria-label')"), 'Files (4)');
+    assert.equal(await js("document.getElementById('artifact-toggle').getAttribute('aria-label')"), 'Files, 4');
     for (const name of ['Supplier summary.html', 'Supplier review.pptx', 'Supplier report.pdf']) {
       assert.ok(existsSync(join(fixture, '.edith/artifacts', name)), `${name} is a file in Gizmo's artifacts folder`);
     }
@@ -3660,6 +3676,75 @@ try {
     await fill('#input', '/new'); await js("document.getElementById('composer').requestSubmit()");
     await until("document.getElementById('artifact-toggle')?.getAttribute('aria-label') === 'Files' && !document.querySelector('.artifact-count')");
     await checkHistoryAttachmentDraft();
+    // Three actual writes. The workbook is reported both by its writer
+    // and the preview, and an incoming attachment is also shown later.
+    await send('Create the quarterly files as a Word memo, Excel workbook and CSV.');
+    await until(`(${answerText}).includes('Quarterly files ready.')`, 800);
+    await until(idle);
+    await pageUntil("document.body.textContent.includes('Northwind')");
+    await shotAcross('reply-outputs');
+    const source = join(fixture, 'Quarterly source.html');
+    writeFileSync(source, '<!doctype html><p>Existing source</p>');
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [source] });
+    try {
+      await chooseInMenu('attach-files', 'attach');
+      await until("document.querySelector('.attachment-chip')?.textContent.includes('Quarterly source.html')");
+    } finally { dialog.showOpenDialog = picker; }
+    await send('Check the quarterly input and preview the existing HTML.');
+    await until(`(${answerText}).includes('Checked the input.')`, 800);
+    await until(idle);
+    await pageUntil("document.body.textContent.includes('Existing source')");
+    assert.equal(await pageJs('typeof window.orion'), 'undefined');
+    const checkFiles = async () => {
+      await until("document.querySelector('#artifact-toggle .artifact-count')?.textContent === '3'");
+      assert.equal(await js("document.querySelector('#panel-files').getAttribute('aria-label')"), 'Files, 3');
+      assert.equal(await js("document.querySelector('#artifact-panel .file-scope h2').textContent"), 'Outputs in this conversation (3)');
+      assert.deepEqual(await js("[...document.querySelectorAll('#files-list .reply-file-name')].map(node => node.textContent)"), ['Quarterly memo.docx', 'Quarterly costs.csv']);
+      assert.deepEqual(await js("[...document.querySelectorAll('#files-list .files-item')].map(node => node.getAttribute('aria-label'))"), ['Preview Quarterly budget.xlsx']);
+      assert.equal(await js("document.querySelector('#artifact-panel .incoming-files .incoming-file').textContent"), 'Quarterly source.html');
+      assert.equal(await js("document.querySelectorAll('#messages .incoming-attachments .reference-chip').length"), 1);
+      assert.equal(await js("document.querySelectorAll('#files-list button').length"), 3);
+      const reply = "document.querySelector('#messages .reply-files')";
+      assert.equal(await js(reply + ".querySelectorAll('h2').length"), 1);
+      assert.deepEqual(await js(`[...${reply}.querySelectorAll('.reply-file-name')].map(node => node.textContent)`), ['Quarterly memo.docx', 'Quarterly costs.csv']);
+      assert.equal(await js(reply + ".querySelectorAll('.artifact-card').length"), 1);
+      assert.equal(await js(reply + ".querySelector('.artifact-card-title').textContent"), 'Quarterly budget.xlsx');
+      assert.equal(await js(reply + ".querySelector('.artifact-card-open').textContent.trim()"), 'Preview');
+      assert.equal(await js(reply + ".querySelectorAll('.reply-file-reveal').length"), 2);
+    };
+    await checkFiles();
+    await shotAcross('conversation-files');
+    const savedId = await js(`window.orion.chats.list().then(view => view.chats.find(item => item.id === ${JSON.stringify(chat)}).sessionId)`);
+    assert.ok(savedId);
+    await clickBot('#panel-close');
+    await send('/new');
+    await until("!document.querySelector('.artifact-count') && !document.querySelector('.reply-files')");
+    await send('/resume ' + savedId);
+    await until("!!document.querySelector('#messages .message-reply .reply-files .artifact-card')");
+    await clickBot('#messages .message-reply .reply-files .artifact-card');
+    await pageUntil("document.body.textContent.includes('Northwind')");
+    await checkFiles();
+    const originalReveal = shell.showItemInFolder, revealed = [];
+    shell.showItemInFolder = path => revealed.push(path);
+    try {
+      await clickBot('#messages .reply-files .reply-file');
+      await waitFor(() => revealed.length === 1);
+      assert.deepEqual(revealed, [join(fixture, 'Quarterly memo.docx')]);
+      await clickBot('#files-list .file-locations li:last-child .reply-file');
+      await waitFor(() => revealed.length === 2);
+      assert.equal(revealed[1], join(fixture, 'Quarterly costs.csv'));
+      assert.equal(await js("document.querySelector('.file-scope button').textContent"), 'All files from this bot');
+      await clickBot('.file-scope button');
+      await until("document.querySelector('.history-page [data-filter=files]')?.getAttribute('aria-pressed') === 'true'");
+      assert.equal(await js("document.getElementById('history-scope').value"), 'current');
+      await fill('#history-search', 'Quarterly costs.csv');
+      await until("document.querySelector('.history-item[data-kind=file] .history-hit')?.textContent.includes('Quarterly costs.csv')");
+      renameSync(revealed[1], join(fixture, 'Moved costs.csv'));
+      await clickBot('.history-item[data-kind=file] .history-hit');
+      await until("document.querySelector('.history-item .form-error')?.textContent.includes('moved or deleted')");
+      assert.equal(revealed.length, 2);
+      await clickBot('#place-back');
+    } finally { shell.showItemInFolder = originalReveal; }
   }
   await until("window.orion.tour.status().then(view => view.seenVersion === view.version)");
   await until("document.activeElement?.id === 'input'");

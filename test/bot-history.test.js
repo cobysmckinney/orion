@@ -791,3 +791,74 @@ test('older records remain reachable past the cold listing limit even when no ow
   assert.equal(paused.incomplete, true);
   assert.equal((await slow.search('different', 'chats', paused.next)).incomplete, false, 'a cursor alone cannot transfer a warning');
 });
+
+test('one preview, a memo and two same-named CSVs survive replay loss, a saved-only search and reopening', async () => {
+  const { createDesktopUI } = await import('../src/desktop/ui.js');
+  const { loadSession } = await import('../src/sessions.js');
+  const { storeAttachmentFromBytes } = await import('../src/attachments.js');
+  const { listArtifacts } = await import('../src/artifacts/store.js');
+  const { randomUUID } = await import('node:crypto');
+  const path = (...parts) => join(process.cwd(), 'test-outputs', ...parts);
+  for (const folder of ['A', 'B']) mkdirSync(path(folder), { recursive: true });
+  const paths = [path('Budget.xlsx'), path('Memo.docx'), path('A', 'Report.csv'), path('B', 'Report.csv')];
+  for (const file of paths) writeFileSync(file, 'fixture');
+  const input = storeAttachmentFromBytes('Input.txt', Buffer.from('not an output'));
+  const state = createArtifactState();
+  registerArtifact(state, { kind: 'xlsx', path: paths[0] });
+  const replyId = randomUUID();
+  const outputFiles = paths.map(path => ({ path, replyId, updatedAt: Date.now(), kind: 'created' }));
+  const messages = [{ ...message('Prepare report'), attachments: [input], sent_at: stamp }];
+  const saved = saveSession({ messages, artifacts: state.items, outputFiles, conversationId: 'reports' });
+  const session = loadSession(saved.id);
+  const ui = createDesktopUI(() => {});
+  const chat = { id: main, botId: null, lastActivity: Date.now(), ui, replay: { view: () => ({ events: [] }) },
+    agent: { conversationId: session.conversationId, conversation: messages, recoveryId: saved.id,
+      featureAction: (action, id) => action === 'artifacts' ? listArtifacts(state) : state.items.find(item => item.id === id) } };
+  ui.beginRun();
+  for (const [index, path] of paths.entries()) {
+    const doc = index < 2;
+    ui.toolFinished({ name: doc ? 'write_document' : 'edit_file', args: {} },
+      { action: doc ? 'document_created' : 'file_created', path });
+  }
+  ui.endRun('Finished');
+  const verify = async open => {
+    const h = host(null, open);
+    const { items } = await h.search('', 'files');
+    assert.deepEqual(items.map(item => item.name).sort(), ['Budget.xlsx', 'Input.txt', 'Memo.docx', 'Report.csv', 'Report.csv']);
+    assert.equal(items.find(item => item.name === 'Input.txt').status, 'Attachment');
+    assert.equal(items.find(item => item.name === 'Budget.xlsx').artifactId, 'a1');
+    assert.deepEqual(items.filter(item => item.name === 'Report.csv').map(item => item.location).sort(), ['A', 'B']);
+    assert.equal(new Set(items.map(historyKey)).size, 5);
+    assert.equal((await h.search('', 'documents')).items.length, 4);
+    assert.ok(!JSON.stringify(items).includes(path()), 'the replies keep their paths in the host');
+    return { h, items };
+  };
+  const live = await verify([chat]);
+  const oldId = live.items.find(item => item.name === 'Memo.docx').fileId;
+  assert.equal(ui.recordedFile(oldId), paths[1]);
+  ui.reset();
+  assert.equal(ui.recordedFile(oldId), null);
+  const { h, items } = await verify([]);
+  const savedOutputs = items.filter(item => item.outputId);
+  assert.equal(savedOutputs.length, 3);
+  for (const item of savedOutputs) await h.call('reveal', main, saved.id, item.outputId);
+  assert.deepEqual(new Set(h.revealed), new Set(paths.slice(1)));
+  const someone = host(profile('Someone else'));
+  const memo = savedOutputs.find(item => item.name === 'Memo.docx');
+  await assert.rejects(someone.call('reveal', main, saved.id, memo.outputId), /no longer available/);
+  const cross = (await someone.search('Memo.docx', 'files', 0, 'all')).items[0];
+  assert.ok(cross.reference);
+  await someone.call('reveal', main, saved.id, cross.outputId, cross.reference);
+  assert.deepEqual(someone.revealed, [paths[1]]);
+  await someone.search('Other', 'files');
+  await assert.rejects(someone.call('reveal', main, saved.id, cross.outputId, cross.reference), /no longer available/);
+  ui.restoreOutputs(session.outputFiles, session.artifacts);
+  const reopened = await verify([chat]);
+  const freshId = reopened.items.find(item => item.name === 'Memo.docx').fileId;
+  assert.ok(freshId && freshId !== oldId);
+  assert.equal(ui.recordedFile(freshId), paths[1]);
+  assert.equal(ui.recordedFile(oldId), null);
+  unlinkSync(paths[1]);
+  await assert.rejects(h.call('reveal', main, saved.id, memo.outputId), /moved or deleted/);
+  assert.equal(h.revealed.length, 3);
+});

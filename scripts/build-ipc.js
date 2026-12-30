@@ -117,7 +117,7 @@ export function tableMarkdown(id, methods = IPC_METHODS) {
 const PATTERN_NAMES = {
   CHAT_ID: 'a chat id', BOT_ID: 'a bot id', TAB_ID: 'a tab id',
   ARTIFACT_ID: 'an artifact id', BOOKMARK_ID: 'a bookmark id', DOWNLOAD_ID: 'a download id',
-  HISTORY_FILE_ID: 'a saved document or attachment id',
+  HISTORY_FILE_ID: 'a saved document, output or attachment id',
   HISTORY_ATTACHMENT_ID: 'a saved attachment id',
   CERTIFICATE_REQUEST_ID: 'a certificate request id', HELP_TOPIC_ID: 'a Help topic id',
   PERMISSION_RULE_ID: 'a rule id', REPLY_ID: 'a UUID',

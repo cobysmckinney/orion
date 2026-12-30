@@ -14,6 +14,7 @@ import { readSources } from "../subagents/report.js";
 import { partialSource, unavailableSource } from "../source-coverage.js";
 import { MAX_REPLY_ITEMS, displayName, documentFormat, sourceUrl, savedReplies, replySummary } from "../reply-records.js";
 import { resolveAbsPath, isPrivateConfigFile } from "../paths.js";
+import { addOutputs, filesFromResult } from "../conversation-files.js";
 
 const skip = new Set(["update_plan", "load_tools", "task_notes", "mark_done", "ask_user"]);
 const documents = new Set(["read_file", "extract_document", "read_document_excerpt", "search_document", "file_info", "view_image"]);
@@ -177,6 +178,7 @@ export function observeCall(ctx, turn, tool, result, failed, readOnly) {
   if (!record || !result || skip.has(tool.name) || turn.agent?.name?.startsWith("@")) return;
   failed ||= readOnly && unavailableSource(result);
   const fields = { at: new Date().toISOString(), ...(turn.agent && { helper: true }) };
+  if (!failed) ctx.outputFiles = addOutputs(ctx.outputFiles, filesFromResult(result, tool.name ?? ""), record.id, Date.parse(fields.at));
   if (!result.not_executed && !result.denied) sourceFromCall(record, tool, result, failed, fields, readOnly);
   const id = ctx.actionIds.get(tool);
   if (!readOnly || failed || ["delegate_task", "browser", "save_skill"].includes(tool.name) || result.saved_path) {

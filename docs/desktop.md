@@ -156,7 +156,9 @@ Stop cancels a task. Cancelling does not undo an action already sent, or prove i
 
 Select a passage in a completed answer, then choose **Quote in reply** above the message box. With the keyboard, focus the answer, select with Shift and the arrow keys, then press Tab and Enter. **Go to source** selects the same passage. **Remove quote** leaves your draft and files in place. Send a message or a follow-up with a quote of up to 4,000 characters. Invited bots receive the question without the quote. If the reply changed or the chat started a new conversation, remove the quote or select a passage again before sending.
 
-A reply whose tools created, changed, moved, copied or downloaded files lists them under the answer, with Show in folder, which selects the file in the file manager (it never opens it). Copy under a reply, a run report or your own message copies its Markdown. **⋯ → Copy messages** in the chat header copies the conversation as Markdown, leaving out work steps. Right-click in the window for Cut, Copy, Paste and Select all, spelling suggestions on a misspelled word in the message box, and Copy link address on a link.
+A reply whose tools created, changed, moved, copied or downloaded files lists them under the answer. Choose **Preview** or **Show in folder** beside a file.
+
+Copy under a reply, a run report or your own message copies its Markdown. **⋯ → Copy messages** in the chat header copies the conversation as Markdown, leaving out work steps. Right-click in the window for Cut, Copy, Paste and Select all, spelling suggestions on a misspelled word in the message box, and Copy link address on a link.
 
 ## Activity and usage
 
@@ -210,7 +212,11 @@ To leave a page less to attack, Gizmo's browser tabs and artifact pages go witho
 
 Saving a file and opening its preview are separate steps. If a preview takes a while or fails, Gizmo gives you the file path. Use **Reload from the file** to try the preview again without repeating the save. Switching files or closing the panel cancels a preview that is still loading.
 
-Gizmo makes documents for you as real files (artifacts) and shows them beside the messages in the Files panel: an HTML page, a PDF, a PowerPoint presentation, or an Excel workbook. Ask for a report, a one-pager or a slide deck; the reply that made one shows a card for it, and the document opens in the panel's Files, beside the messages when there is room (the Files button in the bot header, which appears once the bot has documents and counts them, or the panel's switch). A row at the top of Files lists the documents for the current session. A workbook Gizmo saves with `write_document` opens there too.
+**Files** under a reply lists the files its tools reported writing. **Files** in the header counts distinct outputs in this conversation. Two files with the same name in different folders count separately. Replacing a file or previewing a workbook that was just saved does not count it twice.
+
+For a large batch, look in the panel for files beyond the first 20 listed under the reply. A saved conversation keeps up to 500 output references and 50 previews. The panel also lists the latest 100 incoming attachments.
+
+Choose **Preview** for a page, PDF, presentation or workbook. For a Word document, CSV or other file without a preview, **Show in folder** selects it in the file manager. Files you attached and existing files opened only for preview appear separately. **All files from this bot** opens History with the current bot and Files selected. You can filter by documents or attachments.
 
 A page is shown live, a PDF in the built-in PDF viewer, and a presentation or workbook as a preview drawn from the file: slides with their text, tables, charts and pictures, or sheets as a grid with number formats and the results stored for formulas. The preview is simplified; Open shows a presentation, workbook or PDF in PowerPoint, Excel or your PDF reader; a page is shown only in the panel, never opened in another program. The panel also reloads the file, saves a copy where you choose, shows it in its folder, and lists every artifact of this session. Ask Gizmo to change a document and the panel shows the new version.
 
@@ -224,7 +230,7 @@ For workbooks, **Review suggested edits** asks for advice without changing the f
 
 The panel's page is offline and separate from the app: it cannot load anything from the internet, reach Gizmo or leave for another address. A link it follows is offered to you to open in Gizmo's browser. Use the switch at the top of the panel to return to Browser or Files.
 
-Files are saved in `~/.orion/artifacts` unless you name a place or the bot works in a folder you chose, and they stay there after the session ends. The terminal and scheduled runs create the same files and say where they are. A resumed conversation lists its artifacts again in the panel, without their cards. What the tools take is in [Tools](tools.md#artifacts).
+Files are saved in `~/.orion/artifacts` unless you name a place or the bot works in a folder you chose, and they stay there after the session ends. The terminal and scheduled runs create the same files and say where they are. Reopening a conversation restores its recorded outputs to Files and the replies that produced them. Earlier conversations may only have preview records. If a file has moved, Gizmo tells you when you try to use its old location. What the tools take is in [Tools](tools.md#artifacts).
 
 ## How replies are shown
 

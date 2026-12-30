@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog, Menu, shell, clipboard, crashReporter, powerMonitor, powerSaveBlocker, net, utilityProcess, Notification, screen, session, Tray, nativeImage, nativeTheme } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
 import { createAgent } from '../agent.js';
@@ -75,7 +75,7 @@ import { hardenRendererProcesses } from './page-hardening.js';
 import { setBrowserHost, browserHost } from '../browser/host.js';
 import { createArtifactManager } from './artifact-view.js';
 import { createArtifactReview, createArtifactStager } from './artifact-actions.js';
-import { requireArtifactFile, saveArtifactCopy } from './artifact-files.js';
+import { requireArtifactFile, requireOutputFile, saveArtifactCopy } from './artifact-files.js';
 import { setArtifactHost } from '../artifacts/host.js';
 import { ARTIFACT_KINDS, artifactKindOf, opensInOwnApp } from '../artifacts/kinds.js';
 import { ARTIFACT_ID } from '../artifacts/store.js';
@@ -613,11 +613,12 @@ function installChatHandlers() {
   // "Show in folder" under a reply: selects a file that reply wrote. The
   // renderer names it by the id from the reply's 'turn-files' event; the path
   // comes from the chat's own record, and it is shown, never opened.
-  handle('chats:reveal-file', (chatId, fileId) => {
+  handle('chats:reveal-file', async (chatId, fileId) => {
     if (!Number.isSafeInteger(fileId) || fileId < 1) throw new Error('Invalid file.');
     const path = chats.get(chatId).ui.recordedFile?.(fileId);
     if (!path) throw new Error('This bot has no record of that file.');
-    if (!existsSync(path)) throw new Error('That file is no longer there. It may have been moved or deleted.');
+    await requireOutputFile(path);
+    if (chats.get(chatId).ui.recordedFile?.(fileId) !== path) throw new Error('This conversation changed.');
     shell.showItemInFolder(path);
     return true;
   });

@@ -53,6 +53,9 @@ function referenceRenderer(peers, reply, submitted) {
       // user's Markdown and its copy action.
       if (!attachments?.length) return;
       const list = document.createElement('p');
+      list.className = 'incoming-attachments';
+      list.setAttribute('role', 'group');
+      list.setAttribute('aria-label', 'Incoming attachments');
       for (const name of attachments) {
         if (list.childNodes.length) list.append('\n');
         append(list, { kind: 'attachment', value: name, label: name }, '📎 ' + name);

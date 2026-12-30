@@ -1,0 +1,1 @@
+Files now counts the outputs in your current conversation, including Word documents and CSVs. Each reply lists its files once, with Preview or Show in folder. Incoming attachments appear separately. Choose All files from this bot to find earlier work in History.

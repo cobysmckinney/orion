@@ -146,9 +146,9 @@ export async function showArtifactTool(args = {}, context = {}) {
   let file;
   try { file = checkShowRequest(args); }
   catch (error) { return refusal(error); }
-  const record = { ...registerArtifact(context.state, { kind: file.kind, title: file.title, path: file.path, bytes: file.bytes }) };
+  const record = { ...registerArtifact(context.state, { kind: file.kind, title: file.title, path: file.path, bytes: file.bytes, shown: true }) };
   const [preview, outline] = await Promise.all([
-    previewResult(announceArtifact(context.state, record), record, context), outlineOf(file, context.signal),
+    previewResult(announceArtifact(context.state, record, { previewOnly: true }), record, context), outlineOf(file, context.signal),
   ]);
   return { ...(preview.preview_status === "failed" ? { ok: false, error: "The file preview failed." } : { ok: true }),
     action: preview.shown_to_user ? "artifact_shown" : "artifact_listed", id: record.id, type: file.kind, title: record.title, path: file.path,
@@ -203,8 +203,8 @@ export default {
     save: (state) => saveArtifacts(state),
     restore: (state, value) => restoreArtifacts(state, value),
   },
-  // A resumed conversation lists its artifacts again (no cards: their place
-  // in the conversation is not known).
+  // The restored reply records supply their own cards. Rebuild the panel
+  // separately, including older previews with no recorded reply.
   conversationRestored: (state) => { for (const record of state?.items ?? []) announceArtifact(state, record, { show: false, card: false }); },
   // The desktop reads a chat's artifacts through these (agent.featureAction).
   actions: {

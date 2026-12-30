@@ -80,7 +80,7 @@ function HistoryRow({ row, chatId, owner, profile, list, handlers, inspect, expa
     if (row.type === 'file') {
       if (row.fileId && live) return api.chats.revealFile(live.id, row.fileId);
       if (row.inChat && live) return handlers.openWork(live.id);
-      if (folder && row.sessionId && !row.fileId) return api.revealHistoryFile(chatId, row.sessionId, row.attachmentId ?? row.artifactId, row.reference);
+      if (folder && row.sessionId && !row.fileId) return api.revealHistoryFile(chatId, row.sessionId, row.attachmentId ?? row.outputId ?? row.artifactId, row.reference);
       if (live?.ready && row.artifactId) return handlers.chatActions.openHistoryFile(live.id, row);
     } else if (live) return handlers.openWork(live.id);
     throw new Error('This item is no longer available. Refresh history.');
@@ -97,7 +97,8 @@ function HistoryRow({ row, chatId, owner, profile, list, handlers, inspect, expa
           <span><b>{profile ? profileName(profile) : row.bot}</b> · {meta}</span>{row.at > 0 && <time dateTime={new Date(row.at).toISOString()}>
             {formatDate(row.at, { dateStyle: 'medium', timeStyle: 'short' })}</time>}
         </span>
-        <strong>{row.title}{row.name && row.name !== row.title && <span className="caption"> · {row.name}</span>}</strong>
+        <strong>{row.title}{row.name && row.name !== row.title && <span className="caption"> · {row.name}</span>}
+          {row.location && <span className="caption"> · in {row.location}</span>}</strong>
         {row.snippet && row.snippet !== row.title && <span className="history-snippet subtext">{row.snippet}</span>}
       </span>
       <span className="sr-only">{action}</span>
@@ -118,11 +119,11 @@ function HistoryRow({ row, chatId, owner, profile, list, handlers, inspect, expa
 
 // The owner key on HistoryPage resets query, paging and focus when the
 // selected bot changes. useLoader hides the old hits during the debounce.
-export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage, onMemory, refresh, rememberSearch, previous }) {
+export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage, onMemory, refresh, rememberSearch, previous, initialFilter = 'all' }) {
   const input = useRef(null), results = useRef(null);
   const restore = useRef(previous);
   const [query, setQuery] = useState(previous?.query ?? '');
-  const [filter, setFilter] = useState(previous?.filter ?? 'all');
+  const [filter, setFilter] = useState(previous?.filter ?? initialFilter);
   const [scope, setScope] = useState(previous?.scope ?? 'current');
   const [from, setFrom] = useState(previous?.from ?? '');
   const [through, setThrough] = useState(previous?.through ?? '');

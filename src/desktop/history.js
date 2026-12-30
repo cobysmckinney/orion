@@ -8,7 +8,8 @@ import { MAX_SESSION_BYTES, MAX_SESSION_MESSAGES } from '../constants.js';
 import { updateSavedConversation, historyStorage, sessionExists, SESSION_ID_PATTERN } from '../sessions.js';
 import { workerStop } from '../worker-stop.js';
 import { createWorkerQueue } from '../worker-queue.js';
-import { requireArtifactFile } from './artifact-files.js';
+import { requireArtifactFile, requireOutputFile } from './artifact-files.js';
+import { historyFileViews } from './turn-files.js';
 import { createHistoryStager } from './history-attachments.js';
 import { HISTORY_FILE_ID } from './ipc/contract.js';
 import { fileRevision } from '../file-writes.js';
@@ -50,23 +51,16 @@ function liveWork(chat, includeFiles, searchActive) {
 }
 
 function liveFiles(chat) {
-  const files = chat.agent.featureAction('artifacts') ?? [];
-  // A workbook can have both a card and a turn receipt. Distinct files
-  // with the same basename must still get their own results.
-  const paths = new Set(files.map(file => chat.agent.featureAction('artifactRecord', file.id)?.path));
-  for (const event of chat.replay.view().events.reverse()) {
-    if (files.length >= 100) break;
-    if (event.type !== 'turn-files') continue;
-    for (const { id, name } of event.files) {
-      if (files.length >= 100) break;
-      const path = chat.ui.recordedFile(id);
-      if (path && !paths.has(path)) {
-        paths.add(path);
-        files.push({ name, fileId: id });
-      }
-    }
-  }
-  return files;
+  const artifacts = chat.agent.featureAction('artifacts') ?? [];
+  // The chat's own record survives replay trimming and is repopulated
+  // on resume. Older live UIs may only have the per-turn events.
+  const outputs = chat.ui.recordedFiles?.().toReversed() ?? chat.replay.view().events.toReversed()
+    .flatMap(event => event.type === 'turn-files' ? event.files : []);
+  return historyFileViews(
+    artifacts.map(view => ({ path: chat.agent.featureAction('artifactRecord', view.id)?.path, view })),
+    outputs.map(({ id, name, updatedAt }) => ({ path: chat.ui.recordedFile(id), view: { name, fileId: id, updatedAt } }))
+      .filter(file => file.path),
+  );
 }
 
 function historyOwner(chats, chatId) {
@@ -109,7 +103,7 @@ function historyReferences() {
     issued.clear();
     for (const item of items) {
       const owner = item.owner === MAIN_BOT_IDENTITY.id ? null : item.owner;
-      const id = item.attachmentId ?? item.artifactId;
+      const id = item.attachmentId ?? item.outputId ?? item.artifactId;
       if (active === owner && item.attachmentId) {
         // The path-based id survives a replacement. Bind it to the file
         // seen in this search and the destination, even in a blank chat.
@@ -300,7 +294,8 @@ export function installHistoryHandlers({ handle, chats, sessionList, reveal, cho
     const owner = check(chatId, request);
     if (typeof id !== 'string' || !HISTORY_FILE_ID.test(id)) throw new Error('Invalid file.');
     const file = await read(chatId, request);
-    await requireArtifactFile(file.path);
+    if (id.startsWith('o')) await requireOutputFile(file.path);
+    else await requireArtifactFile(file.path);
     if (check(chatId, request) !== owner) throw new Error('This bot changed.');
     reveal(file.path);
     return true;

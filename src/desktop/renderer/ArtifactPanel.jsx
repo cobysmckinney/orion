@@ -5,26 +5,13 @@ import { SECTION_LIMIT } from './file-draft.js';
 import { FileReview } from './FileReview.jsx';
 import { WorkbookActions } from './WorkbookActions.jsx';
 import { Icon, IconButton, CloseButton } from './Icons.jsx';
+import { OutputRows } from './FileRows.jsx';
 import { PanelHead } from './PanelHead.jsx';
 import { useStage } from './use-stage.js';
 import { artifactDetail, kindIcon, kindLabel, linkView, openLabel, opensInOwnApp } from './artifact-view.js';
 
 const api = window.orion;
 const SAVED_NOTICE_MS = 5000;
-
-// A card for an artifact in the conversation: opens it in the panel. People
-// read "Files" for the panel and its documents; "artifact" stays in code.
-export function ArtifactCard({ artifact, onOpen }) {
-  return <button type="button" className="artifact-card hstack" data-artifact-id={artifact.id} onClick={() => onOpen(artifact.id)}
-    title="Show in the Files panel">
-    <span className={`artifact-kind artifact-kind-${artifact.kind}`} aria-hidden="true"><Icon name={kindIcon(artifact.kind)} size={18} /></span>
-    <span className="artifact-card-text">
-      <span className="artifact-card-title truncate">{artifact.title}</span>
-      <span className="artifact-card-detail caption">{artifactDetail(artifact)}{artifact.version > 1 ? ` · version ${artifact.version}` : ''}</span>
-    </span>
-    <span className="artifact-card-open inline-row">Open <Icon name="arrow" size={14} /></span>
-  </button>;
-}
 
 // Loads the artifact into the panel's page (a native view owned by the main
 // process) whenever it, its version or its file changes. Returns the view's state:
@@ -56,26 +43,43 @@ function useRequestedLink(artifactKey) {
   return [link, () => setLink(null)];
 }
 
-// The Files panel (board M1): the documents the chat in view made, one row
-// of them, then the one picked. head: the panel's switch and buttons
-// (PanelHead). artifact: the one shown, or null when the chat has none;
-// artifacts: every artifact of the chat, for switching between them.
-export const FilesPanel = memo(function FilesPanel({ chatId, conversation, conversationId, artifact, artifacts, head, onPick, onDraft, onOpenLink, onError }) {
+// Only an artifact can be selected for preview. A Word document or CSV
+// can be revealed without replacing or reloading the current native view.
+export const FilesPanel = memo(function FilesPanel({ chatId, conversation, conversationId, artifact, files, inputs, head, onPick, onDraft, onOpenLink, onError, onReveal, onHistory }) {
+  const { previews, others, shown, count } = files;
+  const picker = item => <button key={item.id} type="button" className="files-item" data-artifact-id={item.id}
+    aria-pressed={item.id === artifact?.id} aria-label={`Preview ${item.title}`}
+    onClick={() => onPick(item.id)} title={`Preview ${item.title}`}><Icon name={kindIcon(item.kind)} size={15} /><span>{item.title}</span></button>;
   return <section id="artifact-panel" className="browser-panel vstack artifact-panel"
-    role={head.solo ? 'main' : undefined} aria-label={`Files from ${head.botName}`}>
-    {head.solo && <h1 className="sr-only">Files from {head.botName}</h1>}
+    role={head.solo ? 'main' : undefined} aria-label={`Files in this conversation with ${head.botName}`}>
+    {head.solo && <h1 className="sr-only">Files in this conversation with {head.botName}</h1>}
     <PanelHead head={head} scope={head.botName} />
-    {artifacts.length > 1 && <div id="files-list" className="files-list" role="group" aria-label="Files">
-      {artifacts.map(item => <button key={item.id} type="button" className="files-item" data-artifact-id={item.id} aria-pressed={item.id === artifact?.id}
-        onClick={() => onPick(item.id)} title={item.title}><Icon name={kindIcon(item.kind)} size={15} /><span>{item.title}</span></button>)}
-    </div>}
+    <div className="file-scope hstack">
+      <h2 className="caption">Outputs in this conversation ({count})</h2>
+      <Button small variant="text" onClick={onHistory}>All files from this bot</Button>
+    </div>
+    <div className={`conversation-files${artifact ? ' with-preview' : ''}`}>
+      {count > 0 && <div id="files-list" role="group" aria-label="Outputs in this conversation">
+        {previews.length > 0 && <div className="files-list">{previews.map(picker)}</div>}
+        {others.length > 0 && <ul className="file-locations">
+          <OutputRows files={others} onReveal={id => onReveal(chatId, id)} />
+        </ul>}
+      </div>}
+      {shown.length > 0 && <div className="files-list" role="group" aria-label="Previewed files">
+        <span className="caption">Previewed files</span>{shown.map(picker)}
+      </div>}
+      {inputs.length > 0 && <div className="files-list incoming-files" role="group" aria-label="Incoming attachments">
+        <span className="caption">Incoming attachments ({inputs.length})</span>
+        {inputs.map((name, index) => <span key={index} className="incoming-file truncate" title={name}><Icon name="clip" size={14} />{name}</span>)}
+      </div>}
+    </div>
     {artifact
       ? <FileView key={`${chatId}:${conversation}`} chatId={chatId} conversationId={conversationId}
         artifact={artifact} onDraft={onDraft} onOpenLink={onOpenLink} onError={onError} />
-      : <div className="browser-empty vstack files-empty">
+      : !count && !inputs.length && <div className="browser-empty vstack files-empty">
         <Icon name="doc" size={30} />
         <h2>No files yet</h2>
-        <p>Ask for a report, slide deck, or spreadsheet. You can preview and save it here.</p>
+        <p>Ask for a report, slide deck, or spreadsheet. Files from this conversation will appear here.</p>
       </div>}
   </section>;
 });

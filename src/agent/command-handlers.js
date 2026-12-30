@@ -126,6 +126,9 @@ export function installCommandHandlers(ctx) {
       ui.setPlan?.(ctx.plan);
       ctx.publishContinuation();
       // The caution about saved requests (ctx.resumeNotice) is for the model.
+      ui.restoreOutputs?.(ctx.outputFiles, saved.artifacts);
+      ui.incomingFiles?.(ctx.conversation.flatMap(message => message.role === "user"
+        ? (message.attachments ?? []).map(file => file.name) : []));
       const messages = showHistory(ui, ctx.conversation, { replies: ctx.replyRecords, bridge: saved.toolMode === "bridge", savedModel: saved.model, currentModel: ctx.currentModel(),
         savedWorkspace: saved.workspace, foreignWorkspace: mismatch && !reopen, toolMode: ctx.toolMode, previousToolMode });
       recordDiagnostic("session_restored", { duration_ms: Date.now() - restoringAt, messages });

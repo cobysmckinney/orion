@@ -322,6 +322,7 @@ export function createChatManager(options) {
       case "admin-session": chat.admin = event.active === true; break;
       case "artifact":
       case "turn-files":
+      case "conversation-files":
         chat.hasFiles = true;
         return;
       case "side":

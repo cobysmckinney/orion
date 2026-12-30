@@ -198,6 +198,7 @@ export function installRootFrame(ctx) {
     if (quote) turn.history.push(quoteNote(quote));
     const { text: shown, ...details } = userMessageView(text, attachments);
     ui.message("YOU", shown, details);
+    if (details.attachmentNames.length) ui.incomingFiles?.(details.attachmentNames);
     ui.follow();
     // A received correction restored from a checkpoint is user direction, not
     // a saved model proposal. Apply it only on an explicitly linked turn.

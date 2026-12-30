@@ -622,3 +622,92 @@ test("slash suggestions: only while typing the command word, and only /stop whil
   assert.deepEqual(commandSuggestions("/save now", commands, false), []);
   assert.deepEqual(commandSuggestions("hello", commands, false), []);
 });
+
+test("file outputs require a successful, matching host operation, never an attachment, a preview or a custom claim", async () => {
+  const { savedOutputs } = await import("../src/conversation-files.js");
+  const { requireOutputFile } = await import("../src/desktop/artifact-files.js");
+  const path = join(workspace, "Invoice.xlsx");
+  for (const [tool, action, kind] of [
+    ["write_document", "document_created", "created"], ["write_document", "document_replaced", "changed"],
+    ["create_artifact", "artifact_created", "created"], ["create_artifact", "artifact_updated", "changed"],
+    ["edit_file", "file_overwritten", "changed"],
+  ]) {
+    const result = { action, path };
+    assert.deepEqual(filesFromResult(result, tool), [{ path, kind }]);
+    assert.deepEqual(filesFromResult(result, "custom"), []);
+    for (const rejected of [{ not_executed: true }, { outcome_unknown: true }, { denied: true }, { ok: false }, { error: "refused" }]) {
+      assert.deepEqual(filesFromResult({ ...result, ...rejected }, tool), []);
+    }
+  }
+  assert.deepEqual(filesFromResult({ path, action: "artifact_listed" }, "show_artifact"), []);
+  assert.deepEqual(filesFromResult({ path, action: "artifact_shown" }, "show_artifact"), []);
+  assert.deepEqual(filesFromResult({ saved_path: path }, "read_file"), []);
+  assert.deepEqual(filesFromResult({ destination: path, type: "dir", action: "copied" }, "copy_path"), []);
+  const record = { path, kind: "created", updatedAt: 1, replyId: "ac4a6182-589f-4577-92d5-40b6a549b02f" };
+  assert.deepEqual(savedOutputs([{ ...record, data: "ignore this" }, { ...record, kind: "changed" }, { ...record, kind: "previewed" },
+    { ...record, path: path + ".xlsx", updatedAt: Number.MAX_SAFE_INTEGER },
+    { ...record, replyId: "../other" }, { ...record, path: "file.csv" }, { ...record, path: path + "\0" }]), [record]);
+  const edited = { ...record, kind: "changed", replyId: "43d5787b-681c-48b1-aaa1-e48ccb4ba034" };
+  assert.deepEqual(savedOutputs([record, edited]), [record, edited], "both replies keep their own reference");
+  assert.equal(savedOutputs(Array.from({ length: 600 }, (_, i) => ({ ...record, path: path + i }))).length, 500);
+  await assert.rejects(requireOutputFile(CONFIG_PATH), /private to the app/);
+});
+
+test("a real saved reply restores its three outputs, separate input and view-only preview with fresh reveal ids", async t => {
+  const { conversationFiles, artifactCards } = await import("../src/desktop/renderer/artifact-view.js");
+  const { loadSession } = await import("../src/sessions.js");
+  const { storeAttachmentFromBytes } = await import("../src/attachments.js");
+  const paths = ["Generated.docx", "Generated.xlsx", "Generated.csv", "Already here.html"].map(name => join(workspace, name));
+  writeFileSync(paths[3], "<p>Reader</p>");
+  const input = storeAttachmentFromBytes("Generated.csv", Buffer.from("input"));
+  const replies = [
+    callsWith(["write_document", { path: paths[0], markdown: "# Memo" }]),
+    callsWith(["write_document", { path: paths[1], sheets: [{ name: "Page", rows: [["ID"], ["00123"]] }] }]),
+    callsWith(["edit_file", { path: paths[2], old_str: "", new_str: "ID\n00123\n" }]),
+    callsWith(["show_artifact", { path: paths[3] }]), final("Outputs ready."),
+  ];
+  let chat = createChat("chat-000000000045");
+  const ui = createDesktopUI(event => { chat = applyChatEvent(chat, event, Date.now()); });
+  const agent = createAgent(ui, { executeLlmCall: async () => replies.shift(), loadCustomTools: async () => [] });
+  t.after(() => agent.quit());
+  await agent.start();
+  await agent.submit("Write a Word memo, a spreadsheet and a CSV, then preview the existing HTML file.", { attachments: [input] });
+  assert.equal(replies.length, 0);
+  function checkPanel() {
+    const { count, previews, shown, others } = conversationFiles(chat.artifacts, chat.outputs);
+    assert.equal(count, 3);
+    assert.deepEqual(previews.map(file => file.name), ["Generated.xlsx"]);
+    assert.deepEqual(shown.map(file => file.name), ["Already here.html"]);
+    assert.deepEqual(others.map(file => file.name), ["Generated.docx", "Generated.csv"]);
+    assert.deepEqual(chat.inputs, ["Generated.csv"]);
+    assert.deepEqual(chat.outputs.map(file => ui.recordedFile(file.id)), paths.slice(0, 3));
+    assert.ok(chat.outputs.every(file => !("path" in file)));
+    return others[0].id;
+  }
+  const old = checkPanel();
+  const live = Object.values(chat.turns).at(-1).files;
+  assert.equal(conversationFiles(artifactCards(chat.entries), live.files).count, 3);
+  const saved = loadSession(agent.recoveryId);
+  assert.deepEqual(saved.outputFiles.map(file => file.path), paths.slice(0, 3));
+  assert.ok(!JSON.stringify(saved.replyRecords).includes(workspace), "paths stay out of the shareable receipt");
+  const id = saved.id;
+  await agent.submit("/new");
+  assert.deepEqual([chat.outputs, chat.inputs, chat.artifacts], [[], [], []]);
+  assert.equal(ui.recordedFile(old), null);
+  await agent.submit("/resume " + id);
+  assert.notEqual(checkPanel(), old);
+  assert.equal(ui.recordedFile(old), null);
+  const answer = chat.entries.find(entry => entry.text === "Outputs ready.");
+  assert.ok(answer?.receipt && answer.files);
+  assert.deepEqual(answer.files.files.map(file => file.name), ["Generated.docx", "Generated.xlsx", "Generated.csv"]);
+  assert.equal(answer.files.files[1].artifact.id, chat.artifacts[0].id);
+  assert.equal(answer.files.files[1].artifact.fileId, answer.files.files[1].id);
+  assert.ok(!JSON.stringify(answer.files).includes("Already here"), "opening an existing preview is not an output");
+  replies.push(callsWith(["show_artifact", { path: paths[1] }]), final("Here is the original workbook."));
+  await agent.submit("Show the Excel workbook again.");
+  checkPanel();
+  const latest = Object.values(chat.turns).at(-1);
+  const cards = artifactCards(chat.entries.filter(entry => entry.turnId === latest.id));
+  assert.deepEqual(conversationFiles(cards).shown.map(item => item.name), ["Generated.xlsx"]);
+  assert.equal(latest.files, undefined);
+});

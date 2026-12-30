@@ -30,7 +30,7 @@ export default [
   }),
   history('revealHistoryFile', 'history:reveal', {
     params: [chat(), session(), arg('id', v.string({ pattern: 'HISTORY_FILE_ID' })), reference()], invalid: 'Invalid file.', returns: '`true`',
-    notes: 'Show a saved document or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id.',
+    notes: 'Show a saved document, output or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id.',
   }),
   history('stageHistoryAttachment', 'history:stage-attachment', {
     params: [chat(), session(), arg('id', v.string({ pattern: 'HISTORY_ATTACHMENT_ID' })), arg('choose', v.boolean(), { default: false })],

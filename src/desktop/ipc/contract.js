@@ -23,8 +23,8 @@ export const CHAT_ID = /^chat-[0-9a-f]{12}$/;
 export const BOT_ID = /^[a-f0-9]{8}$/;
 export const TAB_ID = /^t[1-9][0-9]{0,5}$/;
 export const ARTIFACT_ID = /^a[1-9][0-9]{0,5}$/;
-// An artifact or the opaque reference of a saved attachment copy.
-export const HISTORY_FILE_ID = /^(?:a[1-9][0-9]{0,5}|h[0-9a-f]{64})$/;
+// An artifact id, a saved attachment copy (h) or a saved output (o).
+export const HISTORY_FILE_ID = /^(?:a[1-9][0-9]{0,5}|[ho][0-9a-f]{64})$/;
 export const HISTORY_ATTACHMENT_ID = /^h[0-9a-f]{64}$/;
 export const BOOKMARK_ID = /^b[1-9][0-9]{0,8}$/;
 export const DOWNLOAD_ID = /^d[1-9][0-9]{0,8}$/;

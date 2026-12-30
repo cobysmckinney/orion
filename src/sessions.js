@@ -27,6 +27,7 @@ import { endsWithPost, validPostId } from './agent/host-posts.js';
 // Per-task feature state (the batch ledger's taskBatch, for example).
 import { stepNote, stepActivity } from "./plan-details.js";
 import { MAX_REPLY_ITEMS, savedReplies } from "./reply-records.js";
+import { savedOutputs } from "./conversation-files.js";
 import { validateFeatureSessionFields, featureSessionKeepKey, featureSessionKeepFields } from './features/session-fields.js';
 import { processAlive, PROCESS_STARTED_AT } from './process-owner.js';
 import { normalizeTaskNotes } from './task-notes.js';
@@ -292,6 +293,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
   const safeMessages = validateSessionMessages(messages);
   const evidence = validTaskEvidence(taskEvidence);
   const replies = savedReplies(rest.replyRecords);
+  const outputs = savedOutputs(rest.outputFiles);
   const holds = savedKnowledgeHolds(rest.knowledgeHolds, replies, evidence);
   // Said as what it is, not as a fault of the workspace bound to the record.
   if (!evidence && taskEvidence != null && taskWorkspace != null) throw new Error('Invalid task evidence metadata: the task record cannot be saved.');
@@ -318,6 +320,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
     // worked in `workspace`, the directory Gizmo was started from.
     ...(normalizeDirectory(directory) ? { directory: normalizeDirectory(directory) } : {}),
     ...(replies.length && { replyRecords: replies }),
+    ...(outputs.length && { outputFiles: outputs }),
     ...(botHandoff && { botHandoff }),
     ...(holds.length || rest.knowledgeHolds !== undefined ? { knowledgeHolds: holds } : {}),
     taskNotes: normalizeTaskNotes(taskNotes), messages: safeMessages,

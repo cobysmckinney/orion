@@ -293,7 +293,7 @@ function ChatHeader({ chat, title, summary, bot, profile, presence, busy, activi
           aria-label="Browser" title={withShortcut('Browser', 'toggle-browser', { mac: IS_MAC })}>
           <Icon name="globe" size={18} /></button>
         <button id="artifact-toggle" type="button" className="header-button artifact-toggle" onClick={onToggleArtifacts} aria-pressed={artifactOpen === true}
-          aria-label={artifacts ? `Files (${artifacts})` : 'Files'} title="Files from this bot">
+          aria-label={artifacts ? `Files, ${artifacts}` : 'Files'} title="Outputs in this conversation">
           <Icon name="folder" size={18} />{artifacts > 0 && <span className="artifact-count" aria-hidden="true">{artifacts}</span>}</button>
       </div>
       <ChatMenu chat={chat} bot={bot} summary={summary} busy={busy} activityOpen={activityOpen}
@@ -306,7 +306,7 @@ function ChatHeader({ chat, title, summary, bot, profile, presence, busy, activi
 // bot: set when this is the chat with one of the user's bots (bots view entry).
 // Its controls act through the window's chat actions (chat-actions.js).
 export const ChatView = memo(function ChatView({ chat, summary, chats, bot = null, profiles, botGroups, mainBot = orion, overview, setupRequired, onGuidedSetup, tourOffer = null, activityOpen, browserOpen, artifactOpen, savedDraft, savedScroll, detailsOpen, onDetails, covered,
-  composeRequest, attachRequest, unfinished, onResumeWork }) {
+  composeRequest, attachRequest, unfinished, onResumeWork, fileCount }) {
   const actions = useChatActions();
   const conversation = useRef(null);
   const input = useRef(null);
@@ -481,7 +481,7 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
     <ErrorBoundary area="chat-header">
     <ChatHeader chat={chat} title={title} summary={summary} bot={bot} profile={profile} presence={presence} busy={busy || Boolean(chat.prompt)}
       activityOpen={activityOpen} browserOpen={browserOpen} detailsOpen={detailsOpen} onDetails={onDetails}
-      artifacts={chat.artifacts.length} artifactOpen={artifactOpen} onToggleArtifacts={() => actions.toggleArtifacts?.(chat.id)}
+      artifacts={fileCount} artifactOpen={artifactOpen} onToggleArtifacts={() => actions.toggleArtifacts?.(chat.id)}
       onNewConversation={newConversation} onNewTask={() => previewStart(true, document.getElementById('chat-menu-toggle'))}
       onFinish={() => setFinishing({ conversation: chat.conversation })}
       onRename={value => actions.rename(chat.id, value)} onDelete={() => setDeleting(true)} onToggleBrowser={actions.toggleBrowser}

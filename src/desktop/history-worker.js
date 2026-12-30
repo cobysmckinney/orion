@@ -4,7 +4,8 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { serveJobs } from '../worker-queue.js';
 import { lstatSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { historyFileViews } from './turn-files.js';
 import { isBotId, isBotJob, ownerOf } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
 import { SCHEDULE_RUNS_DIR } from '../constants.js';
@@ -24,8 +25,8 @@ import { artifactStamp } from './artifact-actions.js';
 const MAX_RECORDS = 120;
 const MAX_BYTES_PER_BATCH = 32_000_000;
 const PAGE_SIZE = 32;
-// A record produces at most one chat, 100 files and 100 attachments
-// each from the open chat and its save. Keep the within-record position
+// A record produces at most one chat, 50 previews, 500 written files
+// and 100 attachments each from the open chat and its save. Keep the within-record position
 // in the cursor so even a single file-heavy chat can span pages.
 const CURSOR_STRIDE = 1000;
 const SNIPPET = 180;
@@ -74,6 +75,16 @@ function savedSession(id, owner, jobs) {
 }
 
 const attachmentId = (session, file) => 'h' + fileRevision(session.id + '\n' + file.path);
+const outputId = (session, file) => 'o' + fileRevision(session.id + '\n' + file.path);
+
+function savedFiles(session) {
+  const items = session?.artifacts ?? [];
+  return historyFileViews(
+    listArtifacts({ items }).map((view, index) => ({ path: items[index].path, view })),
+    (session?.outputFiles ?? []).toReversed().map(file => ({ path: file.path,
+      view: { name: basename(file.path), updatedAt: file.updatedAt, outputId: outputId(session, file) } })),
+  );
+}
 
 function* attachments(session) {
   let left = 100;
@@ -116,7 +127,7 @@ function excerpt(body, at) {
 
 function match(item, words, body = '', preview = body) {
   // Keep the former label searchable for people used to typing it.
-  const fields = folded([item.title, item.name, dateWords(item.at), item.status, item.pinned && 'kept pinned', item.done && 'done'].filter(Boolean).join('\n'));
+  const fields = folded([item.title, item.name, item.location, dateWords(item.at), item.status, item.pinned && 'kept pinned', item.done && 'done'].filter(Boolean).join('\n'));
   const missing = words.filter(word => !fields.includes(word));
   const text = missing.length ? folded(body) : '';
   if (!missing.every(word => text.includes(word))) return null;
@@ -182,13 +193,15 @@ function chatMatches({ saved, chat, at }, owner, jobs, request, words) {
     items.push(found || (source !== session && session && conversationMatch({ ...row, previewMatch: true }, words, session, name)));
   }
   if (['all', 'files', 'documents'].includes(filter)) {
-    const files = chat?.messages.length ? chat.files : listArtifacts({ items: session?.artifacts ?? [] });
+    const files = chat?.messages.length ? chat.files : savedFiles(session);
     for (const file of files) {
       const name = plain(file.name).slice(0, 255);
       const updated = dateOf(file.updatedAt) || at;
       if (!inRange(updated, request)) continue;
+      const target = file.fileId ? { fileId: file.fileId } : file.outputId ? { outputId: file.outputId }
+        : { artifactId: file.id, version: file.version, ...(file.shown && { status: 'Previewed' }) };
       items.push(match({ ...ref, type: 'file', title: plain(file.title) || name, name, at: updated,
-        ...(file.fileId ? { fileId: file.fileId } : { artifactId: file.id, version: file.version }) }, words, title));
+        ...(file.location && { location: plain(file.location) }), ...target }, words, title));
     }
   }
   if (['all', 'files', 'attachments'].includes(filter)) {
@@ -339,7 +352,8 @@ async function history(request, check) {
   // Only main receives a path. Reuse never resolves a document id.
   if (request.kind === 'attachment') return savedAttachment(session, id);
   const document = session.artifacts?.find(item => item.id === id);
-  return { path: document?.path ?? savedAttachment(session, id).path };
+  const written = !document && session.outputFiles?.find(file => outputId(session, file) === id);
+  return { path: (document || written || savedAttachment(session, id)).path };
 }
 
 if (parentPort && workerData === undefined) serveJobs(history);

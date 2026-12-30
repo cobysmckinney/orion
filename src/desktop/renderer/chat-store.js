@@ -14,6 +14,7 @@ import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
 import { sourceDetails, taskSources } from '../../task-sources.js';
 import { BRAND } from './brand.js';
 import { activityEntry } from './activity-view.js';
+import { MAX_ARTIFACTS, MAX_INPUT_FILES, MAX_OUTPUT_FILES, MAX_TURN_FILES, mergeFileViews } from '../../file-lists.js';
 import { ARTIFACT_ID, artifactOf } from './artifact-view.js';
 import { FOLLOW_UP } from '../../ui-roles.js';
 import { isFailure } from '../../outcomes.js';
@@ -53,6 +54,7 @@ export function createChat(id) {
     // The documents this conversation created or showed, oldest first:
     // { id, kind, title, name, bytes, version, updatedAt }.
     artifacts: [],
+    outputs: [], inputs: [],
     // Counts the conversations this chat has held (/new, /resume). Artifact
     // ids restart at a1 in each, so an id means something only with this.
     conversation: 0,
@@ -197,6 +199,7 @@ function addMessage(chat, event, now) {
     entry.attachmentNames = source.attachmentNames.filter(name => typeof name === 'string');
     if (entry.attachmentNames.length && typeof source.prompt === 'string') entry.prompt = source.prompt;
   }
+  if (source.files && source.receipt) entry.files = turnFilesView(source.files);
   if (entry.role === FOLLOW_UP && typeof source.artifactId === 'string' && ARTIFACT_ID.test(source.artifactId)) {
     entry.artifactId = source.artifactId;
   }
@@ -237,10 +240,13 @@ function addArtifact(chat, event, now, replay) {
   const artifact = artifactOf(event.artifact);
   if (!artifact) return chat;
   const listed = chat.artifacts.some((item) => item.id === artifact.id);
-  let next = { ...chat, artifacts: listed ? chat.artifacts.map((item) => (item.id === artifact.id ? artifact : item)) : [...chat.artifacts, artifact] };
+  let next = { ...chat, artifacts: listed ? chat.artifacts.map((item) => (item.id === artifact.id ? artifact : item)) : [...chat.artifacts, artifact].slice(-MAX_ARTIFACTS) };
   const entryId = `artifact-${artifact.id}-v${artifact.version}`;
   if (event.card !== false && chat.currentTurn && entryIndex(chat.entries, entryId) === -1) {
-    next = appendEntry(next, { id: entryId, role: 'ARTIFACT', text: '', at: now, turnId: chat.currentTurn, artifact });
+    // A later reply can show a file an earlier one wrote. The card says
+    // what this reply did, while the conversation still counts the output.
+    const card = event.previewOnly === true ? { ...artifact, shown: true } : artifact;
+    next = appendEntry(next, { id: entryId, role: 'ARTIFACT', text: '', at: now, turnId: chat.currentTurn, artifact: card });
   }
   if (event.show === true && !replay) next = { ...next, artifactRequest: { id: artifact.id, nonce: event.seq ?? now } };
   return next;
@@ -403,12 +409,17 @@ function applySide(chat, event) {
 // bounded display data. The ids name them for "Show in folder"; the paths
 // stay in the main process.
 const FILE_KINDS = new Set(['created', 'changed', 'moved', 'copied', 'saved']);
-export function turnFilesView(event) {
-  const files = (Array.isArray(event?.files) ? event.files : []).slice(0, 20)
+function fileViews(event, limit) {
+  return (Array.isArray(event?.files) ? event.files : []).slice(0, limit)
     .filter(file => file && Number.isSafeInteger(file.id) && file.id > 0 && typeof file.name === 'string' && file.name)
-    .map(file => ({ id: file.id, name: file.name.slice(0, 255), folder: typeof file.folder === 'string' ? file.folder.slice(0, 1024) : '',
-      kind: FILE_KINDS.has(file.kind) ? file.kind : 'changed' }));
-  return { files, more: Number.isSafeInteger(event?.more) && event.more > 0 ? event.more : 0 };
+    .map(file => {
+      const artifact = artifactOf(file.artifact);
+      return { id: file.id, name: file.name.slice(0, 255), folder: typeof file.folder === 'string' ? file.folder.slice(0, 1024) : '',
+        kind: FILE_KINDS.has(file.kind) ? file.kind : 'changed', ...(artifact?.fileId === file.id && { artifact }) };
+    });
+}
+export function turnFilesView(event) {
+  return { files: fileViews(event, MAX_TURN_FILES), more: Number.isSafeInteger(event?.more) && event.more > 0 ? event.more : 0 };
 }
 
 function setTurnFiles(chat, event) {
@@ -416,7 +427,8 @@ function setTurnFiles(chat, event) {
   if (!id) return chat;
   const view = turnFilesView(event);
   if (!view.files.length) return chat;
-  return { ...chat, turns: withTurn(chat, id, { ...chat.turns[id], files: view }) };
+  const outputs = mergeFileViews(chat.outputs, view.files);
+  return { ...chat, outputs, turns: withTurn(chat, id, { ...chat.turns[id], files: view }) };
 }
 
 function setTurnUsage(chat, text) {
@@ -483,6 +495,12 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
       ? { objective: event.continuation.objective, outcome: String(event.continuation.outcome ?? ''), ...(event.continuation.manual === true && { manual: true }) } : null };
     case 'usage': return { ...setTurnUsage(chat, event.text), sessionUsage: String(event.sessionText ?? '') };
     case 'turn-files': return setTurnFiles(chat, event);
+    case 'conversation-files': return { ...chat, outputs: fileViews(event, MAX_OUTPUT_FILES) };
+    case 'incoming-files': {
+      if (!Array.isArray(event.files)) return chat;
+      const names = event.files.slice(-MAX_INPUT_FILES).filter(name => typeof name === 'string' && name).map(name => name.slice(0, 255));
+      return { ...chat, inputs: [...chat.inputs, ...names].slice(-MAX_INPUT_FILES) };
+    }
     case 'activity': return addActivity(chat, activityEntry(`activity-${chat.id}-${event.seq ?? now}`, event, now));
     case 'reasoning-visible': return { ...chat, reasoning: Boolean(event.visible) };
     case 'prompt': return { ...chat, prompt: event, questionDraft: matchingAnswer(chat, event) };

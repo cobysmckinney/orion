@@ -184,7 +184,7 @@ export default [
     params: [chat(), arg('fileId', v.integer({ min: 1 }))],
     invalid: 'Invalid file.',
     returns: '`true`',
-    notes: '"Show in folder" for a file a reply wrote: selects it in the file manager (`shell.showItemInFolder`), never opens it. `fileId` is an id from that chat\'s `turn-files` events; main looks the path up in the chat\'s own record. Rejects any id the chat did not record (`That file is not one this chat recorded.`) and a file that is gone.',
+    notes: 'Show in folder selects a file in the file manager without opening it. Main resolves a chat-local id from turn-files, conversation-files or restored history. Unknown ids, missing files and private app files are refused.',
   }),
   // Ends that chat's elevated (Administrator) session.
   chats('closeAdmin', 'chats:close-admin', {
