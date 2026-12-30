@@ -572,16 +572,65 @@ test("reusing a deleted memory's name does not let its old successor retire the 
   memoryDeleteTool({ name: earlier.name });
 });
 
+test("neither end of a replacement can change project or application and hide a reused name", async t => {
+  const { readMemory, saveMemory, deleteMemory } = await import("../src/memory.js");
+  const first = { name: "hours-first", description: "Hours", content: "Nine to five", project: "alpha", application: "portal" };
+  const next = { ...first, name: "hours-next", content: "Eight to four" };
+  t.after(() => { for (const { name } of [next, first]) if (readMemory(name)) deleteMemory(name); });
+  for (const field of ["project", "application"]) {
+    for (const endpoint of [first, next]) {
+      saveMemory(first);
+      saveMemory({ ...next, replaces: first.name });
+      const before = [readMemory(first.name), readMemory(next.name)];
+      // An ordinary edit omits replaces and inherits the link.
+      assert.match(memorySaveTool({ ...endpoint, [field]: "beta" }).error, /same scope/);
+      assert.deepEqual([readMemory(first.name), readMemory(next.name)], before);
+      deleteMemory(first.name);
+      assert.equal(readMemory(next.name).replaces, undefined);
+      saveMemory({ ...first, content: "Unrelated delivery schedule" });
+      assert.equal(readMemory(first.name).status, "active");
+      assert.ok(memorySearchTool({ query: "delivery schedule", project: "alpha", application: "portal" })
+        .memories.some(item => item.name === first.name));
+      // After detaching, the unlinked records can move freely.
+      saveMemory({ ...endpoint, [field]: "beta" });
+      assert.equal(readMemory(endpoint.name)[field], "beta");
+      deleteMemory(next.name);
+      deleteMemory(first.name);
+    }
+  }
+});
+
 test("a memory's saved status follows a successor only in the same scope", () => {
   const previous = { name: "scope-previous", description: "Hours", content: "Open at nine" };
   const next = { name: "scope-next", description: "Summer hours", content: "Open at eight" };
   assert.equal(memorySaveTool(previous).action, "memory_created");
   assert.equal(memorySaveTool({ ...next, replaces: previous.name }).action, "memory_created");
   assert.equal(memorySaveTool({ ...previous, content: "Open at nine daily" }).action, "memory_updated");
-  assert.equal(memorySaveTool({ ...next, project: "another" }).action, "memory_updated");
+  // An older installation or a hand edit could leave a mismatched link.
+  const path = listMemories().find(memory => memory.name === next.name).path;
+  writeFileSync(path, readFileSync(path, "utf8").replace("replaces:", "project: another\nreplaces:"));
   assert.equal(memorySearchTool({ name: previous.name }).memories[0].status, "active");
-  memoryDeleteTool({ name: next.name });
-  memoryDeleteTool({ name: previous.name });
+  assert.match(memorySaveTool({ ...previous, project: "another" }).error, /same scope/);
+  assert.match(memorySaveTool(next).error, /same scope/);
+  assert.equal(memoryDeleteTool({ name: previous.name }).action, "memory_deleted");
+  // An old dangling link must not silently hide a newly created memory.
+  assert.match(memorySaveTool({ ...previous, project: "another" }).error, /still linked/);
+  assert.equal(memorySearchTool({ name: previous.name }).count, 0);
+  assert.equal(memoryDeleteTool({ name: next.name }).action, "memory_deleted");
+});
+
+test("a queued scope change cannot separate a replacement added before it took the lock", async t => {
+  const { saveMemory, saveMemoryAsync, readMemory, deleteMemory } = await import("../src/memory.js");
+  const first = { name: "scope-race", description: "Meeting day", content: "Monday" };
+  const next = { ...first, name: "scope-race-next", replaces: first.name, content: "Tuesday" };
+  t.after(() => { for (const { name } of [next, first]) if (readMemory(name)) deleteMemory(name); });
+  saveMemory(first);
+  const move = saveMemoryAsync({ ...first, project: "beta" });
+  saveMemory(next);
+  await assert.rejects(move, { code: "ESTALE" });
+  assert.equal(readMemory(first.name).project, undefined);
+  assert.equal(readMemory(first.name).replaced_by, next.name);
+  assert.equal(readMemory(next.name).replaces, first.name);
 });
 
 test("a memory save cannot overwrite an explicit edit made before the writer took the lock", (t) => {
