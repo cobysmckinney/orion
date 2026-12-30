@@ -10,14 +10,16 @@ test("only comparable delivered amounts support a winner, including fees provide
     ["A delivery USD 18.", "A base USD 95, B delivered USD 106."],
     ["Supplier A: $95 plus a mandatory $18 delivery fee.", "Supplier B: $106 delivered."],
     ["A: $95 + $18 shipping. B: $106 including delivery."],
-    ["A: $95.", "Mandatory shipping fee $18.", "B: $106 delivered."],
+    ["A: $95. Mandatory shipping fee $18.", "B: $106 delivered."],
+    ["Supplier A: base price $95.\nDelivery: $18", "B base price: $88\nDelivery: $18\nB delivered: $106"],
+    ["A is $113.", "A base $95, delivery $18. B delivered $106."],
   ]) {
     const result = deliveredTotals(posts);
     assert.equal(result.winners[0].id, "B", JSON.stringify(posts));
     assert.match(result.summary, /\$95 \+ \$18 = \$113/);
     assert.deepEqual(result.totals.map(item => item.text), ["A $113", "B $106"]);
   }
-  assert.deepEqual(deliveredTotals(["Maple: £45.50 plus £8 delivery.", "Cedar: £53 delivered."]).totals.map(item => item.text), ["Maple £53.50", "Cedar £53"]);
+  assert.deepEqual(deliveredTotals(["Maple: £45.50 plus £8 delivery.", "Cedar: £53 delivered."], "@Inbox Compare the quotes from Maple and Cedar.").totals.map(item => item.text), ["Maple £53.50", "Cedar £53"]);
   assert.equal(deliveredTotals(["A base €99.05", "A shipping €0.95", "B delivered €100.00"]).winners.length, 2);
 });
 
@@ -63,6 +65,9 @@ test("a price with a word, sign or number the host cannot read gives no total", 
     // Every word here is an ordinary one. Only the whole sentence tells.
     ...["A cost $113, including $18 delivery.", "A total $113. A delivery $18.", "A costs $113. A delivery $18.", "A $95, delivery $18 included.", "A $95, delivery $18 (free).",
       "A base $95. Delivery $18. Included.", "A base $95, free delivery $18.", A + " Tax $8.", A + " Minimum: USD 50.", A + " Surcharge $8.", A + " Express delivered USD 120."].map(text => [text, B]),
+    // A fee without a name belongs to its own report. Words that are no suppliers.
+    ["A: $95.", "Mandatory shipping fee $18.", B], ["A is $113.", "A delivery $18.", B], ["A base $95. B delivered $106. Delivery $18."], ["A base $88. B base $95. Delivery $18."],
+    ["A is $120.", A + " " + B], ["Pickup price: $95.", B], [A + " Old price: $120.", B], [A, B + " Refurbished delivered $60."], ["A delivery unknown. A base $95.", "A ships free. " + B],
     [A, "B delivered $106 plus fees."], [A, "B delivered $106, unconfirmed."], [A, "3 delivered $106."],
   ]) {
     const result = deliveredTotals(posts);
@@ -75,7 +80,20 @@ test("a price with a word, sign or number the host cannot read gives no total", 
     ["A charges $95 and $18 for delivery.", "B quoted $106, delivery included."], ["A is 95 USD plus 18 USD shipping.", "B is 106 dollars delivered."],
     ["A $95 plus $18 delivery for 10 units.", "B $106 delivered for 10 units."], ["A's base price is $95 before delivery. A's delivery fee is $18.", "B's delivered price is $106."],
   ]) assert.deepEqual(deliveredTotals(posts).totals?.map(item => item.text), ["A $113", "B $106"], JSON.stringify(posts));
-  assert.deepEqual(deliveredTotals(["Acme Ltd base $95, delivery $18.", "Birch delivered $106."]).totals.map(item => item.text), ["Acme $113", "Birch $106"]);
+  assert.deepEqual(deliveredTotals(["Supplier Acme Ltd base $95, delivery $18.", "Birch delivered $106."], "Compare the quotes of Birch and others.").totals.map(item => item.text), ["Acme $113", "Birch $106"]);
+});
+
+test("a fee without a name never goes to another report's offer", () => {
+  for (const [posts, id] of [
+    [["Supplier A: base price $95.", "Supplier B: $106 delivered. Free shipping."], "A"],
+    [["Supplier A: base price $95.", "B base price: $88\nDelivery: $18\nB total delivered price: $106"], "A"],
+    [["A base price: $95\nDelivery: $18\nA delivered: $113", "B base price: $100"], "B"],
+  ]) {
+    const result = deliveredTotals(posts);
+    assert.deepEqual([result.totals, result.unreported], [undefined, [id]], JSON.stringify(posts));
+  }
+  // A bot's handle and the first word of the request name no supplier.
+  assert.equal(deliveredTotals(["Maple delivered $60.", "Refurbished delivered $50."], "Refurbished is fine. @Maple compare the quotes.").totals, undefined);
 });
 
 test("an unknown fee is quoted unless a report may have answered it", () => {

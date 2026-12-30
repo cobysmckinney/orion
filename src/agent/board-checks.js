@@ -174,7 +174,7 @@ export function assessBoard(board, reply) {
   const { checks } = board, gaps = [];
   const { conflicts, differing, supported, values } = factChecks(records, checks.independent);
   if (conflicts.size) gaps.push("Sources disagree on a required fact. Check the conflicting findings.");
-  const prices = checks.delivery ? deliveredTotals(records) ?? { gap: "Comparable prices and mandatory delivery terms are missing." } : null;
+  const prices = checks.delivery ? deliveredTotals(records, board.text) ?? { gap: "Comparable prices and mandatory delivery terms are missing." } : null;
   if (prices?.gap) gaps.push(prices.gap);
   const date = checks.date ? dateChecks(board, records) : null;
   if (date?.gap) gaps.push(!board.compact && date.detail || date.gap);

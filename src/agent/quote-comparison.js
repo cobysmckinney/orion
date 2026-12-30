@@ -61,22 +61,21 @@ function rows(text) {
     .map(row => row.trim()).filter(Boolean);
 }
 
-// The forms a sentence may have, as a whole, with # for an amount. "A" and
-// "Acme Ltd" are names; a name alone before an amount may also be "Tax $8".
+// The forms a sentence may have, as a whole, with # for an amount.
 const form = (...parts) => new RegExp("^" + parts.join("") + "$", "iu");
 const offer = "(?:the )?(?<kind>(?:supplier|vendor|quote|option|offer|bid) )?(?<name>(?!(?:" + reserved + ")(?![\\p{L}\\p{N}_-]))(?=\\d*\\p{L})[\\p{L}\\p{N}][\\p{L}\\p{N}_-]{0,24})(?: (?:Ltd|LLC|Inc|GmbH|Co))?(?:['’]s)?(?: ?[:|,]| [–-])? ";
 const charge = "(?:shipping|delivery|freight|postage|carriage)(?: (?:fee|cost|charge))?";
 const colon = "(?: is|:)? ", must = "(?:an? )?(?:(?:mandatory|required) )?";
 const unsaid = "(?:unknown|unclear|missing|unconfirmed|unavailable|unspecified|TBD|not (?:yet )?(?:known|given|provided|confirmed|specified))(?: yet)?";
 const openFee = "(?:" + charge + "(?: USD| EUR| GBP)?(?: is|:)?(?: still| currently)? " + unsaid + "|(?:an )?(?:unknown|unconfirmed|unspecified) " + charge + ")";
-const asks = "(?:(?:is|quotes|quoted|charges|asks|costs)(?: at)? )?", basis = "(?:(?:base price|base|price)" + colon + ")";
+const asks = "(?:(?:is|quotes|quoted|charges|asks|costs)(?: at)? )?", basis = "(?:base(?: price)?" + colon + ")";
 const all = "(?:delivered|all-in|all in|(?:including|with free) (?:delivery|shipping)|(?:delivery|shipping) (?:is )?(?:included|free))";
 const net = " (?:before|excluding|without) " + charge;
 const forms = {
-  bare: form(offer, "(?:(?:is|quotes|quoted)(?: at)? )?#"),
-  base: form(offer, "(?:", basis, "#(?:", net, ")?|", asks, "#(?: base|", net, "))"),
-  both: form(offer, "(?:", basis, "|", asks, ")#(?: base)?(?:,|,? plus|,? and| \\+) ", must, "(?:# (?:for )?", charge, "|", charge, colon, "#)"),
-  open: form(offer, "(?:", basis, "|", asks, ")#(?: base)?(?:,|,? plus|,? and|,? but| \\+) ", openFee),
+  bare: form(offer, "(?:price", colon, "|(?:is|quotes|quoted)(?: at)? )?#"),
+  base: form(offer, "(?:", basis, "#(?:", net, ")?|", asks, "#(?: base|", net, ")|price", colon, "#", net, ")"),
+  both: form(offer, "(?:", basis, "|price", colon, "|", asks, ")#(?: base)?(?:,|,? plus|,? and| \\+) ", must, "(?:# (?:for )?", charge, "|", charge, colon, "#)"),
+  open: form(offer, "(?:", basis, "|price", colon, "|", asks, ")#(?: base)?(?:,|,? plus|,? and|,? but| \\+) ", openFee),
   total: form(offer, "(?:(?:total )?delivered(?: price| total| cost)?", colon, "#|", asks, "#,? ", all, ")"),
   fee: form("(?:", offer, ")?", must, charge, colon, "#"),
   free: form("(?:", offer, ")?(?:free (?:delivery|shipping)|(?:delivery|shipping) (?:is )?(?:included|free))"),
@@ -103,14 +102,36 @@ function readQuote(text) {
   if (!match || prices.some(p => !Number.isSafeInteger(p.cents) || p.cents > 99_999_999_999 || p.symbol !== prices[0].symbol)) {
     return { id: /^[A-Z\d]\S*/.exec(leading.exec(row)?.groups.name)?.[0], uncertain: true };
   }
-  const id = match.groups.name ?? "", [first, second] = prices.map(p => p.cents);
-  if (kind === "free") return { id, fee: 0 };
-  if (kind === "unsaid") return { id, missing: true };
-  const item = { id, symbol: prices[0].symbol, units: units.exec(text)?.[1] };
+  const id = match.groups.name ?? "", called = Boolean(match.groups.kind), [first, second] = prices.map(p => p.cents);
+  if (kind === "free") return { id, called, fee: 0 };
+  if (kind === "unsaid") return { id, called, missing: true };
+  const item = { id, called, symbol: prices[0].symbol, units: units.exec(text)?.[1] };
   if (kind === "fee") return { ...item, fee: first };
   if (kind === "total") return { ...item, total: first };
   if (kind === "both") return { ...item, base: first, fee: second };
-  return { ...item, base: first, missing: kind === "open", bare: kind === "bare" && !match.groups.kind && !/^[A-Z]$/.test(id) };
+  if (kind === "bare") return { ...item, price: first };
+  return { ...item, base: first, missing: kind === "open" };
+}
+
+// "Delivery $18" is for the offer it follows in the same report, and only if
+// that is the one offer there whose fee is still open.
+function ownFees(rows) {
+  const offers = new Map();
+  let last;
+  return rows.map(row => {
+    if (!row.id && !row.uncertain) {
+      const open = [...offers].filter(([, offer]) => !offer.settled).map(([id]) => id);
+      const id = open.length ? open.length === 1 && open[0] === last && last : row.fee === 0 && offers.size === 1 && last;
+      if (!id) return { ...row, uncertain: true };
+      row = { ...row, id };
+    }
+    if (row.id) {
+      const offer = offers.get(row.id) ?? {};
+      offer.settled ||= row.fee !== undefined || row.total !== undefined || row.missing;
+      offers.set(last = row.id, offer);
+    }
+    return row;
+  });
 }
 
 // A guest can supply just a missing term on its second visit. Keep
@@ -118,8 +139,8 @@ function readQuote(text) {
 // A changed amount still needs reconciliation if both versions are given.
 function offerRows(post) {
   const { handle = "", message, previous } = typeof post === "string" ? { message: post } : post;
-  const read = text => rows(codeFirst(text)).map(row => ({ row: readQuote(row), text: row })).filter(item => item.row)
-    .map(({ row, text }) => ({ ...row, handle, text }));
+  const read = text => ownFees(rows(codeFirst(text)).map(row => ({ row: readQuote(row), text: row })).filter(item => item.row)
+    .map(({ row, text }) => ({ ...row, handle, text })));
   if (!previous) return read(message);
   const prior = read(previous), latest = read(message).map(row => ({ ...row, reply: true }));
   for (const row of prior) {
@@ -149,11 +170,17 @@ function inconsistentTerms(posts) {
 //   open              rows in which a guest says a fee is unknown;
 //   unreported        offers whose fee no report mentions;
 //   conflict          one term with different amounts, and who gave each.
-export function deliveredTotals(posts) {
+// A name counts as an offer if it is one letter, is called a supplier or a
+// quote somewhere, or is in the request, where a bot's @handle and the first
+// word of a sentence don't count. "Refurbished delivered $60" may be anything.
+export function deliveredTotals(posts, request = "") {
   const mismatch = inconsistentTerms(posts);
   if (mismatch) return { gap: mismatch };
-  const items = new Map(), extra = [], given = new Map(), unread = [], quantities = new Set();
-  let symbol, conflict = false;
+  const items = new Map(), given = new Map(), unread = [], called = new Set(), quantities = new Set();
+  const names = (text, id) => new RegExp("(?<![\\p{L}\\p{N}])" + id + "(?![\\p{L}\\p{N}])", "u").test(text);
+  const named = request.replace(/@[\p{L}\p{M}\p{N}_~-]+|(?<=^|[.!?\n]\s*)\p{L}+/gu, " ");
+  const isOffer = id => /^[A-Z]$/.test(id) || called.has(key(id)) || names(named, id);
+  let symbol, conflict = false, uncertain = false;
   function merge(item, row) {
     for (const field of ["base", "fee", "total"]) if (row[field] !== undefined) {
       if (item[field] !== undefined && item[field] !== row[field]) conflict = true;
@@ -164,25 +191,30 @@ export function deliveredTotals(posts) {
     }
     if (row.missing) (item.missing ??= []).push({ text: row.text, handle: row.handle });
   }
-  for (const post of posts) {
+  for (const [from, post] of posts.entries()) {
     for (const row of offerRows(post)) {
+      if (row.called) called.add(key(row.id));
       if (row.uncertain) { unread.push(row); continue; }
-      if (row.base !== undefined || row.total !== undefined) quantities.add(row.units);
+      if (row.units || (row.price ?? row.base ?? row.total) !== undefined) quantities.add(row.units);
       if (row.symbol && symbol && row.symbol !== symbol) return { gap: "The quotes use different currencies. A comparable currency is missing." };
       symbol ??= row.symbol;
-      if (!row.id) { extra.push(row); continue; }
       const id = key(row.id);
-      if (!items.has(id)) items.set(id, { id: row.id });
-      merge(items.get(id), row);
-      if (!row.bare) items.get(id).named = true;
+      if (!items.has(id)) items.set(id, { id: row.id, prices: [], fees: new Set() });
+      const item = items.get(id);
+      if (row.price !== undefined) item.prices.push({ cents: row.price, from });
+      if (row.fee !== undefined) item.fees.add(from);
+      merge(item, row);
     }
   }
-  if (!symbol && !extra.length && !items.size && !unread.some(row => amounts(row.text).length)) return null;
+  if (!symbol && !items.size && !unread.some(row => amounts(row.text).length)) return null;
   const values = [...items.values()];
-  let uncertain = unread.length > 0 || quantities.size > 1 || values.some(item => !item.named);
-  const pending = values.filter(item => item.total === undefined && item.base !== undefined && item.fee === undefined);
-  if (extra.length && pending.length !== 1) uncertain = true;
-  else for (const row of extra) merge(pending[0], row);
+  // "A is $113" doesn't say whether delivery is in it. It is a base price
+  // only beside that guest's own fee, or while no report gives a fee.
+  for (const item of values) for (const { cents, from } of item.prices) {
+    if (item.base === undefined && item.total === undefined && [...item.fees].every(fee => fee === from)) item.base = cents;
+    else if (![item.base, item.total, item.base + item.fee].includes(cents)) uncertain = true;
+  }
+  if (unread.length || quantities.size > 1 || !values.every(item => isOffer(item.id))) uncertain = true;
   for (const item of values) {
     if (item.base !== undefined && item.fee !== undefined) merge(item, { total: item.base + item.fee });
     if (item.missing && item.total !== undefined) conflict = true;
@@ -193,12 +225,11 @@ export function deliveredTotals(posts) {
       ...(differing.length && !uncertain && { conflict: { about: differing[0][0], said: differing[0][1] } }) };
   }
   const missing = values.filter(item => item.total === undefined);
-  // A sentence that could not be read may have given the missing term.
-  const names = (text, item) => new RegExp("(?<![\\p{L}\\p{N}])" + item.id + "(?![\\p{L}\\p{N}])", "u").test(text);
-  // So may any reply of the guest who left it open: "No charge at all."
-  const answered = (item, handle) => unread.some(row => row.reply && row.handle === handle || (amounts(row.text).length || fee.test(row.text)) &&
-    (names(row.text, item) || !row.id && !values.some(other => names(row.text, other))));
-  const open = missing.flatMap(item => (item.missing ?? []).filter(({ handle }) => !answered(item, handle)));
+  // A sentence that could not be read may have given the missing term, unless
+  // it is about another offer. So may any reply of the guest who left it open.
+  const answered = (item, handle) => unread.some(row => row.reply && row.handle === handle || names(row.text, item.id) ||
+    !(row.id && isOffer(row.id)) && !values.some(other => names(row.text, other.id)));
+  const open = missing.filter(item => isOffer(item.id)).flatMap(item => (item.missing ?? []).filter(({ handle }) => !answered(item, handle)));
   if (uncertain) return { gap: "These prices were not added up. Check the posts for conditions, quantities and withdrawn offers, and work out the delivered totals.", open };
   if (missing.length) return { gap: "Missing delivery terms or base price for " + missing.slice(0, 4).map(item => item.id).join(", ") + ".", open,
     unreported: missing.filter(item => !item.missing && item.base !== undefined).map(item => item.id) };
