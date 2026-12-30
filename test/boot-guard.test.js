@@ -132,6 +132,20 @@ for (const quit of [false, true]) {
   });
 }
 
+test("a desktop finishing chats cannot mark its same-release successor healthy", t => {
+  const where = { install: folder(t), commit: BAD, dataDir: folder(t) };
+  const retiring = { ...where, pid: process.pid + 1 };
+  const isAlive = pid => pid === retiring.pid;
+  beginLaunch("desktop", { ...retiring, parentPid: 1, isAlive });
+  const deferred = beginLaunch("desktop", { ...where, pid: process.pid + 2, parentPid: 1, isAlive });
+  assert.equal(deferred.pid, retiring.pid, "the old process is still running");
+  const primary = attachLaunch("desktop", { ...where, isAlive });
+  assert.equal(primary.pid, process.pid);
+  assert.equal(markLaunchHealthy("desktop", retiring), null);
+  assert.deepEqual(readLaunchRecord("desktop", where), primary);
+  assert.equal(markLaunchHealthy("desktop", where).healthy, true);
+});
+
 test("the launch record counts starts that never became healthy, once per launch", (t) => {
   const dataDir = folder(t);
   const where = { install: "/w", commit: BAD, dataDir };
@@ -149,8 +163,13 @@ test("the launch record counts starts that never became healthy, once per launch
   assert.equal(startsNeverHealthy(second, "/w", BAD, { isAlive: (pid) => pid === 105 }), false, "still starting");
   assert.equal(startsNeverHealthy(second, "/w", BAD, { isAlive: () => false }), true);
   assert.equal(startsNeverHealthy(second, "/w", PREV, { isAlive: () => false }), false, "another release");
+  // Neither the previous owner's timer nor its quit can clear these failures.
+  markLaunchHealthy("desktop", { ...where, pid: 103 });
+  const stillFailed = readLaunchRecord("desktop", { dataDir });
+  assert.equal(stillFailed.healthyAt, null);
+  assert.equal(startsNeverHealthy(stillFailed, "/w", BAD, { isAlive: () => false }), true);
   // Healthy: the next start counts from one again.
-  assert.equal(markLaunchHealthy("desktop", { install: "/w", commit: BAD, dataDir }).healthy, true);
+  assert.equal(markLaunchHealthy("desktop", { ...where, pid: 105 }).healthy, true);
   assert.equal(beginLaunch("desktop", { ...where, pid: 106, parentPid: 1, isAlive: () => false }).attempts, 1);
   // A new release starts its own count.
   beginLaunch("desktop", { ...where, pid: 107, parentPid: 1, isAlive: () => false });
@@ -249,7 +268,7 @@ test("two desktop starts that never became healthy make the next launch start th
   // One that became healthy is left alone.
   const healthyData = folder(t);
   await launchBad(root, healthyData, ["electron", "main.js", "desktop"], quiet);
-  markLaunchHealthy("desktop", { install: root, commit: BAD, dataDir: healthyData });
+  markLaunchHealthy("desktop", { install: root, commit: BAD, dataDir: healthyData, pid: DEAD });
   await launchBad(root, healthyData, ["electron", "main.js", "desktop"], quiet);
   const later = await launchBad(root, healthyData, ["electron", "main.js", "desktop"], quiet);
   assert.deepEqual([later.started, readFallback({ dataDir: healthyData })], [true, null]);
@@ -348,6 +367,11 @@ test("the desktop running in place of the active release says so once and offers
   assert.deepEqual(controller().view().fallback, { from: { version: "27.2.0", commit: BAD }, notice: false });
   // Try again forgets the decision and the failed starts, and restarts.
   beginLaunch("desktop", { install: root, commit: BAD, dataDir, pid: DEAD, parentPid: 1, isAlive: () => false });
+  const refused = controller({ restart: () => { throw new Error("save failed"); } });
+  assert.throws(() => refused.retryRelease(), /save failed/);
+  assert.equal(refused.view().fallback.from.commit, BAD);
+  assert.ok(readFallback({ dataDir }));
+  assert.ok(readLaunchRecord("desktop", { dataDir }));
   const view = controller().retryRelease();
   assert.deepEqual([restarts.length, view.fallback, readFallback({ dataDir }), readLaunchRecord("desktop", { dataDir })], [1, null, null, null]);
   assert.throws(() => controller().retryRelease(), /No release is waiting/);

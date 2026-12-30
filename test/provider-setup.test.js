@@ -22,7 +22,7 @@ const { PROVIDER_PRESETS, DEFAULT_TOOL_MODE, PLACEHOLDER_KEY, findPreset, preset
 const { checkProvider, checkProviderFields } = await import("../src/provider-check.js");
 const { probeToolCalls } = await import("../src/tool-probe.js");
 const providers = await import("../src/providers.js");
-const { resolveContextBudget, describeContextBudget } = await import("../src/context-window.js");
+const { createWindowDetector, resolveContextBudget, describeContextBudget } = await import("../src/context-window.js");
 const { interactiveSetup } = await import("../src/agent/setup.js");
 const { createAgent } = await import("../src/agent.js");
 const { isWarningActivity } = await import("../src/terminal-ui-shared.js");
@@ -319,6 +319,99 @@ test("a chat checks only the primary, then reports the backup handling its quota
     assert.ok(JSON.stringify(ui.events).includes("Backup answered."));
     assert.ok(!JSON.stringify(ui.events).includes(primary.apiKey));
   } finally { await agent.quit(); }
+});
+
+test("a standby's smaller window limits the request without joining discovery or /context window", async (t) => {
+  const primary = addProvider({ name: "Primary", apiUrl: "https://first.invalid/v1", model: "m" });
+  const backup = addProvider({ name: "Backup", apiUrl: "https://backup.invalid/v1", model: "vendor/m", contextTokens: "8192" });
+  await providers.setQuotaFallbackAsync(primary.id, backup.id);
+  const listings = [], budgets = [];
+  const contextWindows = createWindowDetector({ list: async (url) => {
+    listings.push(new URL(url).host);
+    return [{ id: "m", context_length: 128_000 }];
+  } });
+  // Leave room in the small window for the requests themselves.
+  const ui = mockUi();
+  const agent = createAgent(ui, { contextWindows, allowedTools: new Set(), loadCustomTools: async () => [],
+    executeLlmCall: async (_messages, _onText, _signal, options) => {
+      budgets.push(options.tuning.contextBudget);
+      return final("ok");
+    } });
+  t.after(() => agent.quit());
+  await agent.start();
+  agent.useChatModel({ providerId: primary.id, model: "m" });
+  await agent.submit("First");
+  assert.deepEqual(listings, ["first.invalid"]);
+  assert.deepEqual(budgets[0], { chars: 24_370, tokens: 8192, source: "model" });
+  await agent.submit("/context window 128000");
+  await agent.submit("Second");
+  assert.deepEqual(budgets[1], budgets[0], "the same primary window saved explicitly");
+  await agent.submit("/context window clear");
+  assert.match(messages(ui, "CONTEXT").at(-1), /^Cleared the saved window for m on Primary/);
+  assert.equal(providers.providerWindow(providers.findProvider(primary.id), "m"), null);
+  assert.equal(providers.providerWindow(providers.findProvider(backup.id), "vendor/m"), 8192);
+  providers.disableProvider(backup.id, new Date(Date.now() + 60_000));
+  await agent.submit("Third");
+  assert.deepEqual(budgets[2], { chars: 392_000, tokens: 128_000, source: "detected" });
+  assert.deepEqual(listings, ["first.invalid"]);
+  assert.deepEqual(messages(ui, "ERROR"), []);
+});
+
+test("a local sign-in's API backup uses its own saved window, including when it replaces the primary", async (t) => {
+  const primary = providers.saveProvider({ kind: "codex", model: "m" });
+  const backup = addProvider({ apiUrl: "https://backup.invalid/v1", model: "m", toolMode: "bridge", contextTokens: "8192" });
+  await providers.setQuotaFallbackAsync(primary.id, backup.id);
+  const { agent } = await agentWith(async () => final("ok"));
+  t.after(() => agent.quit());
+  agent.useChatModel({ providerId: primary.id, model: "m" });
+  assert.equal(agent.contextSnapshot().budgetChars, 24_370);
+  providers.disableProvider(primary.id, new Date(Date.now() + 60_000));
+  assert.equal(agent.contextSnapshot().budgetChars, 24_370);
+});
+
+test("a standby uses an assumed or cached window without querying its catalog", async (t) => {
+  const primary = addProvider({ apiUrl: "https://first.invalid/v1", model: "m", contextTokens: "128000" });
+  const backup = addProvider({ apiUrl: "https://backup.invalid/v1", model: "m" });
+  await providers.setQuotaFallbackAsync(primary.id, backup.id);
+  const listings = [], notices = [];
+  const contextWindows = createWindowDetector({ list: async url => { listings.push(url); return []; } });
+  const ui = mockUi();
+  ui.contextWindow = value => notices.push(value);
+  const { agent } = await agentWith(async () => final("ok"), { contextWindows, ui });
+  t.after(() => agent.quit());
+  agent.useChatModel({ providerId: primary.id, model: "m" });
+  await agent.submit("First");
+  assert.equal(agent.contextSnapshot().window, 32_000);
+  assert.equal(notices.at(-1).providerId, backup.id, "the primary already has a saved window");
+  contextWindows.remember(backup, [{ id: "m", context_length: 16_384 }]);
+  await agent.submit("Second");
+  assert.equal(agent.contextSnapshot().window, 16_384);
+  assert.equal(notices.at(-1), null);
+  contextWindows.remember(backup, [{ id: "m", context_length: 256_000 }]);
+  await agent.submit("Third");
+  assert.equal(agent.contextSnapshot().window, 128_000);
+  assert.deepEqual(listings, []);
+  assert.deepEqual(messages(ui, "ERROR"), []);
+});
+
+test("balanced requests compare saved and detected windows and list only endpoints needing discovery", async (t) => {
+  const primary = addProvider({ apiUrl: "https://first.invalid/v1", model: "m", contextTokens: "16384" });
+  addProvider({ apiUrl: "https://other.invalid/v1", model: "m" });
+  providers.setBalancing(true);
+  const listings = [];
+  const contextWindows = createWindowDetector({ list: async (url) => {
+    listings.push(new URL(url).host);
+    return [{ id: "m", context_length: 128_000 }];
+  } });
+  const { agent, ui } = await agentWith(async () => final("ok"), { contextWindows });
+  t.after(() => agent.quit());
+  agent.useChatModel({ providerId: primary.id, model: "m" });
+  await agent.submit("Hello");
+  assert.deepEqual(listings, ["other.invalid"]);
+  assert.equal(agent.contextSnapshot().window, 16_384);
+  await agent.submit("/context window clear");
+  assert.match(messages(ui, "CONTEXT").at(-1), /balanced across several providers/);
+  assert.deepEqual(messages(ui, "ERROR"), []);
 });
 
 test("a Gizmo chat on the Palantir Google proxy streams text and uses the result of a real read-only call", async () => {
@@ -721,11 +814,13 @@ test("two chats on two models are budgeted for their own windows, without CONTEX
   assert.doesNotMatch(readFileSync(CONFIG_PATH, "utf8"), /CONTEXT_TOKENS/);
 });
 
-test("an unknown window is never a chat message: the activity says how to set it, and the UI is told which model (#742)", async () => {
+test("an unknown window is shown outside chat and the context meter follows saved changes immediately (#742, #1283)", async (t) => {
   const p = addProvider({ name: "Self-hosted", apiUrl: "https://selfhosted.invalid/v1", model: "unknown-window-model" });
   const ui = mockUi();
   ui.contextWindow = (value) => ui.events.push(["contextWindow", value]);
-  const { agent } = await agentWith(async () => final("ok"), { ui });
+  let requests = 0;
+  const { agent } = await agentWith(async () => { requests++; return final("ok"); }, { ui });
+  t.after(() => agent.quit());
   agent.useChatModel({ providerId: p.id, model: "unknown-window-model" });
   await agent.submit("one");
   await agent.submit("two");
@@ -737,10 +832,29 @@ test("an unknown window is never a chat message: the activity says how to set it
   assert.ok(activity.some((text) => /^Context window unknown for unknown-window-model; assuming 32,000 tokens.*\/context window <tokens>.*Settings, AI model/.test(text)), activity.join("\n"));
   // The terminals show that line even with the activity log off.
   assert.equal(isWarningActivity(activity.find((text) => text.startsWith("Context window unknown"))), true);
-  // Once a window is saved, the UI hears that it is known.
+  // The meter projects the same conversation against the new budget even
+  // before the next model call. Clearing the override does the reverse.
+  const before = agent.contextSnapshot();
   await agent.submit("/context window 131072");
+  await agent.submit("/context");
+  assert.match(messages(ui, "CONTEXT").at(-1), /^Context window 131,072 tokens for unknown-window-model[\s\S]*Next request:/);
+  const saved = agent.contextSnapshot();
+  assert.deepEqual([saved.window, saved.source, saved.budgetChars], [131_072, "model", 402_752]);
+  assert.deepEqual(saved.request.parts, before.request.parts);
+  assert.equal(saved.request.percent, Math.round(100 * before.request.chars / saved.budgetChars));
+  assert.equal(requests, 2);
+
   await agent.submit("three");
   assert.equal(ui.events.filter(([name]) => name === "contextWindow").at(-1)[1], null);
+  const third = agent.contextSnapshot();
+  await agent.submit("/context window clear");
+  await agent.submit("/context");
+  assert.match(messages(ui, "CONTEXT").at(-1), /^Context window unknown for unknown-window-model; assuming 32,000 tokens[\s\S]*Next request:/);
+  const cleared = agent.contextSnapshot();
+  assert.deepEqual([cleared.window, cleared.source, cleared.budgetChars], [32_000, "unknown", 95_200]);
+  assert.deepEqual(cleared.request.parts, third.request.parts);
+  assert.equal(cleared.request.percent, Math.round(100 * third.request.chars / cleared.budgetChars));
+  assert.equal(requests, 3);
 });
 
 test("/context window saves this chat's model window, and /context names it as the source", async () => {

@@ -462,30 +462,90 @@ test('Claude gets the instructions as its system prompt and a 1h breakpoint afte
     { type: 'text', text: 'A\n\n', cache_control: { type: 'ephemeral', ttl: '1h' } }, { type: 'text', text: 'TAIL' }]);
 });
 
-test('Claude Code refusing the breakpoint gets the request again without it, and from then on', async () => {
-  const refused = { type: 'assistant', error: 'unknown', message: { content: [{ type: 'text', text: "API Error: 400 messages.1.content.0.cache_control.ttl: a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block." }] } };
-  const prompts = [];
-  let calls = 0;
-  const state = { refused: false };
-  const dependencies = { executable: FAKE_CLAUDE, breakpointState: state, query(args) {
+const refused = { type: 'assistant', error: 'unknown', message: { content: [{ type: 'text', text: "API Error: 400 messages.1.content.0.cache_control.ttl: a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block." }] } };
+function breakpointFixture(firstAttempt) {
+  const prompts = [], queries = [];
+  const dependencies = { executable: FAKE_CLAUDE, breakpointState: { refused: false }, query(args) {
+    const mock = fakeClaude(prompts.length ? [delta('Done'), success('Done')] : firstAttempt);
     prompts.push(promptOf(args));
-    const events = calls++ === 0 ? [refused] : [delta('Done'), success('Done')];
-    const stream = (async function* () { yield* events; })();
-    stream.close = () => {};
-    return stream;
+    queries.push(mock);
+    return mock.query(args);
   } };
+  return { prompts, queries, dependencies };
+}
+
+test('Claude Code refusing the breakpoint gets the request again without it, and from then on', async () => {
+  const { prompts, dependencies } = breakpointFixture([refused]);
   assert.equal((await claudeReply(blockInput, options(), dependencies)).text, 'Done');
-  assert.equal(calls, 2);
+  assert.equal(prompts.length, 2);
   assert.ok((await prompts[0])[0].cache_control);
   assert.equal((await prompts[1])[0].cache_control, undefined);
-  assert.equal(state.refused, true);
+  assert.equal(dependencies.breakpointState.refused, true);
   await claudeReply(blockInput, options(), dependencies);
-  assert.equal(calls, 3, 'one request, already without the breakpoint');
+  assert.equal(prompts.length, 3, 'one request, already without the breakpoint');
   assert.equal((await prompts[2])[0].cache_control, undefined);
   // Any other failure is not retried.
   const other = { executable: FAKE_CLAUDE, breakpointState: { refused: false }, query: fakeClaude([{ ...refused, message: { content: [{ type: 'text', text: 'API Error: 500' }] } }]).query };
   await assert.rejects(claudeReply(blockInput, options(), other), /Claude request failed/);
 });
+
+test('Claude pings and empty or nested deltas still allow the unmarked retry', async () => {
+  const { prompts, queries, dependencies } = breakpointFixture([
+    { type: 'stream_event', event: { type: 'ping' } }, delta(''), { ...delta('nested'), parent_tool_use_id: 'child' }, refused,
+  ]);
+  const texts = [];
+  let activity = 0;
+  const reply = await claudeReply(blockInput, { ...options(), onText: text => texts.push(text), onActivity: () => activity++ }, dependencies);
+  assert.equal(reply.text, 'Done');
+  assert.deepEqual(texts, ['Done']);
+  assert.ok(activity > 0);
+  assert.equal(prompts.length, 2);
+  assert.ok((await prompts[0])[0].cache_control);
+  assert.equal((await prompts[1])[0].cache_control, undefined);
+  assert.ok(queries.every(query => query.closed));
+});
+
+test('an SDK cache error before output permits only one retry, even if the error repeats', async () => {
+  const prompts = [];
+  const dependencies = { executable: FAKE_CLAUDE, breakpointState: { refused: false }, query(args) {
+    prompts.push(promptOf(args));
+    throw new Error('cache_control rejected');
+  } };
+  await assert.rejects(claudeReply(blockInput, options(), dependencies), /cache_control rejected/);
+  assert.equal(prompts.length, 2);
+  assert.ok((await prompts[0])[0].cache_control);
+  assert.equal((await prompts[1])[0].cache_control, undefined);
+  await assert.rejects(claudeReply(blockInput, options(), dependencies), /cache_control rejected/);
+  assert.equal(prompts.length, 3);
+});
+
+const thought = { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'partial' } } };
+for (const [name, output, failure] of [
+  ['text', delta('partial'), refused],
+  ['reasoning', thought, { type: 'result', is_error: true, result: 'cache_control rejected' }],
+  ['text before an SDK error', delta('partial'), new Error('cache_control rejected')],
+  ['a result without deltas', success('partial'), new Error('cache_control rejected')],
+]) {
+  test(`Claude refuses to replay a cache breakpoint failure after forwarding ${name}`, async () => {
+    async function* firstAttempt() {
+      yield output;
+      if (failure instanceof Error) throw failure;
+      yield failure;
+    }
+    const { prompts, queries, dependencies } = breakpointFixture(firstAttempt());
+    const texts = [], reasoning = [];
+    await assert.rejects(claudeReply(blockInput, { ...options(), onText: text => texts.push(text), onReasoning: text => reasoning.push(text) },
+      dependencies), error => failure instanceof Error ? error === failure : error.breakpointRefused === true);
+    assert.equal(prompts.length, 1);
+    assert.ok(queries[0].closed);
+    assert.deepEqual(texts, output === thought ? [] : ['partial']);
+    assert.deepEqual(reasoning, output === thought ? ['partial'] : []);
+    assert.equal(dependencies.breakpointState.refused, true);
+    assert.equal((await claudeReply(blockInput, options(), dependencies)).text, 'Done');
+    assert.equal(prompts.length, 2, 'the next request goes through once without a breakpoint');
+    assert.equal((await prompts[1])[0].cache_control, undefined);
+  });
+}
 
 test('Codex gets the instructions as base instructions and the transcript as one text', async () => {
   const mock = fakeCodex((message, send) => {
