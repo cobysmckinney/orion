@@ -61,11 +61,12 @@ function reader(connection, expected, send, job, guard) {
     const beforeRequest = () => check(args);
     beforeRequest();
     let offline = false;
-    const result = await send(args, { session, expectedAccount: account, forReview: true, signal, beforeRequest,
+    const result = await send(args, { session, expectedAccount: account, forReview: true, forWatch: !!job, signal, beforeRequest,
       onRequest: ({ status }) => { offline = status === 0; } });
     if (result.sign_in_required || result.sign_in_expired || result.status === 401 ||
         !sameGraphAccount(account, session.status().account)) throw new Error(accountGap);
-    if (offline || result.status === 0 || result.status === 408 || result.status === 429 || result.status >= 500) throw new InboxUnavailable();
+    if (result.renewal_unavailable || offline || result.status === 0 || result.status === 408 ||
+        result.status === 429 || result.status >= 500) throw new InboxUnavailable();
     if (result.error || result.status !== 200 || result.truncated) throw new Error(incomplete);
     return result;
   }
