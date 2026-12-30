@@ -535,17 +535,62 @@ test("only fresh task results of the selected bot and outcome qualify, with no t
   result(2, "Finished");
   assert.equal(eventReady(review, readJobs(), null, Date.now()), true);
   assert.equal((await runJobHere(review.id)).quiet, true);
-  assert.match((await runJobHere(success.id)).reply, /Intake/);
+  const earlier = await runJobHere(success.id);
+  assert.match(earlier.reply, /Intake/);
+  const renamed = await jobActionFromDesktop(task.id, "edit", {
+    name: "Quarterly finance", schedule: task.schedule, prompt: task.prompt,
+  });
+  const details = renamed.jobs.find(job => job.id === review.id).event;
+  assert.equal(details.label, "Quarterly finance", "the desktop reflects the rename before the next check");
+  assert.doesNotMatch(JSON.stringify(details), /binding|ownerCreated|seen/);
+  const replacement = addJob({ name: "Intake", botId: owner.id, prompt: "New intake.", schedule: "every 1h" });
   result(3, "Finished", { approval: { refused: 1, mode: "ask" } });
   result(4, "Failed");
   const match = await runJobHere(review.id);
   assert.match(match.reply, /2 task results need review/);
-  assert.doesNotMatch(match.reply, /Secret/);
+  assert.equal(match.reply.match(/Quarterly finance/g)?.length, 2);
+  assert.doesNotMatch(match.reply, /Secret|Intake/);
+  assert.equal(findJob(review.id).event.label, "Quarterly finance");
   assert.equal((await runJobHere(success.id)).quiet, true);
+  assert.equal(findJob(success.id).event.label, "Quarterly finance");
+  assert.equal(lastRun(success.id).report, earlier.reply, "the earlier report keeps the name at the time");
   assert.equal((await runJobHere(review.id)).quiet, true);
   removeJob(task.id);
   assert.equal((await runJobHere(review.id)).outcome, "Partial");
   assert.equal(findJob(review.id).enabled, false);
+  assert.equal(findJob(replacement.id).name, "Intake");
+  assert.equal(findJob(review.id).event.binding.id, task.id);
+  assert.match(scheduleView().jobs.find(job => job.id === review.id).event.label, /unavailable/i);
+});
+
+test("a task trigger uses the name verified when saving, resuming and claiming a result", async () => {
+  const task = addJob({ name: "Intake", prompt: "Check.", schedule: "every 1h" });
+  const target = eventTarget({ source: "task", taskId: task.id });
+  const arming = armEventTask(eventDefinition(target, { name: "Follow up", source: "task", condition: "success",
+    action: "run", prompt: "Summarize the result." }, "ask"));
+  updateJob(task.id, { name: "Logistics" });
+  const watch = await arming;
+  assert.equal(findJob(watch.id).event.label, "Logistics");
+  const resuming = resumeEventTask(setJobEnabled(watch.id, false));
+  updateJob(task.id, { name: "Deliveries" });
+  const resumed = await resuming;
+  assert.equal(resumed.event.label, "Deliveries");
+
+  const started = new Date().toISOString();
+  writeRunRecord(task, { started, finished: started, outcome: "Finished", reply: "Ready." });
+  edit(task, { last_run_at: started, last_status: "Finished" });
+  const checking = checkEventTask(resumed);
+  updateJob(task.id, { name: "Distribution" });
+  const match = await checking;
+  assert.match(match.report, /Distribution/);
+  assert.equal(findJob(watch.id).event.label, "Distribution");
+  assert.doesNotThrow(match.beforeSubmit);
+
+  // A different creation time means the id was reused. Its name is private.
+  edit(task, { name: "Replacement", created_at: new Date(Date.parse(task.created_at) + 1).toISOString() });
+  const view = scheduleView().jobs.find(job => job.id === watch.id);
+  assert.doesNotMatch(view.event.label, /Replacement/);
+  assert.throws(match.beforeSubmit, /original task/);
 });
 
 test("quitting before a match is claimed leaves an active watch and no phantom report", async () => {

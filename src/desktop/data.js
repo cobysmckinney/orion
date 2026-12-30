@@ -159,7 +159,7 @@ export function jobTimingView(job, policy = machinePolicy()) {
     waitingForNetwork: !paused && isWaitingForNetwork(job), ...(paused ? { runsDisabled: true } : {}) };
 }
 
-function jobView(job, history) {
+function jobView(job, history, jobs) {
   const { names, recent, lastSession } = history;
   return {
     id: job.id, name: job.name, schedule: job.schedule, prompt: job.prompt, workspace: job.workspace,
@@ -171,14 +171,14 @@ function jobView(job, history) {
     lastStatus: job.last_status, lastError: typeof job.last_error === 'string' ? job.last_error : null, lastSession, runs: job.runs ?? 0,
     lastReport: (recent.get(names[0])?.report ?? '').slice(0, 1_500), recentRuns: [...recent.values()],
     ...taskHistory(history), createdAt: job.created_at ?? null,
-    ...jobModeView(job), ...(job.kind ? directJobView(job) : {}),
+    ...jobModeView(job), ...(job.kind ? directJobView(job, jobs) : {}),
   };
 }
 
 // A direct (model-free) job: its kind and what that kind's feature shows of
 // it (jobKinds[kind].view, src/features/index.js).
-function directJobView(job) {
-  if (isEventTask(job)) return { kind: job.kind, event: eventView(job) };
+function directJobView(job, jobs) {
+  if (isEventTask(job)) return { kind: job.kind, event: eventView(job, jobs) };
   let extra = {};
   try { extra = featureJobKind(job.kind)?.view?.(job) ?? {}; } catch { /* the job still lists */ }
   return { ...(extra && typeof extra === 'object' ? extra : {}), kind: job.kind };
@@ -188,9 +188,10 @@ function directJobView(job) {
 // message for the renderer, rather than a rejected request.
 function readJobViews(prepared) {
   try {
-    const jobs = readJobs().filter(job => !isBotJob(job));
-    const history = reportHistory(jobs, prepared);
-    return { jobs: jobs.map(job => jobView(job, history.get(job.id))) };
+    const jobs = readJobs();
+    const tasks = jobs.filter(job => !isBotJob(job));
+    const history = reportHistory(tasks, prepared);
+    return { jobs: tasks.map(job => jobView(job, history.get(job.id), jobs)) };
   }
   catch (error) { return { jobs: [], error: error.message }; }
 }
