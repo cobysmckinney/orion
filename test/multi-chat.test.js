@@ -540,6 +540,36 @@ test("typed /resume and History reopen work with its owner and leave the source 
   assert.equal(requests, 3, "changing bots never replays a request");
 });
 
+test("typed /resume uses the empty chat or specialist it was typed in, though the window still counts the command as a draft", async t => {
+  const { createBot, deleteBot } = await import("../src/bots.js");
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const bot = createBot({ name: "Filer", mission: "Organize my work." });
+  const { manager, first } = await managerWith(async () => final("Done."), { bots: botChatDirectory });
+  t.after(async () => { await manager.quitAll({ timeoutMs: 2000 }); deleteBot(bot.id); });
+  const talk = async (id, text) => { await manager.whenStarted(id); await manager.submit(id, text).done; };
+  const says = (id, text) => manager.get(id).agent.conversation.some(entry => entry.content === text);
+  await talk(first, "Earlier work");
+  const blank = await newChat(manager);
+  const saved = (await manager.close(first)).sessionId;
+  const count = manager.list().chats.length;
+  manager.setDraft(blank, true);
+  await manager.submitDraft(blank, `/resume ${saved}`);
+  assert.equal(manager.list().chats.length, count);
+  assert.equal(manager.activeChatId, blank);
+  assert.ok(says(blank, "Earlier work"));
+
+  const specialist = manager.openBot(bot.id).id;
+  await talk(specialist, "First report");
+  const report = manager.get(specialist).agent.recoveryId;
+  await manager.freshConversation(specialist);
+  await talk(specialist, "Second report");
+  manager.setDraft(specialist, true);
+  await assert.rejects(manager.openSession(report), /staged messages/, "History still protects an unsent message");
+  await manager.submitDraft(specialist, `/resume ${report}`);
+  assert.equal(manager.activeChatId, specialist);
+  assert.ok(says(specialist, "First report"));
+});
+
 test("clearing a specialist starts fresh in place, even when another chat occupies the last task slot", async t => {
   const { createBot, deleteBot } = await import("../src/bots.js");
   const { botChatDirectory } = await import("../src/desktop/bots-data.js");

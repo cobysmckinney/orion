@@ -728,10 +728,11 @@ export function createChatManager(options) {
     }
   }
 
-  function saveBeforeSwitch(chat) {
+  // typed: the only composer text is the /resume being sent.
+  function saveBeforeSwitch(chat, typed = false) {
     if (chat.closing || chat.opening || chat.starting || chat.background || isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
     checkReplacement(chat);
-    if (hasDraft(chat)) throw new Error("Finish the queue and send or clear staged messages before switching conversations.");
+    if (typed ? hasHeldWork(chat) : hasDraft(chat)) throw new Error("Finish the queue and send or clear staged messages before switching conversations.");
     if (chat.agent.conversation.length && !chat.agent.persistConversation({ unsavedOnly: true })) throw new Error("Save the current conversation before switching.");
   }
 
@@ -912,10 +913,11 @@ export function createChatManager(options) {
       }
       if (command === "/resume") {
         const { sessionId, here } = parseResume(argument);
-        // Preserve the current bot, work and draft exactly as History does.
-        if (chat.agent.conversation.length || hasDraft(chat) || chat.customTitle) {
-          await openSession(sessionId, { here });
-        } else await resumeInto(chatId, sessionId, { here });
+        // Preserve the current bot, work and files exactly as History does.
+        // The window counts the command itself as a draft until it is sent.
+        if (chat.agent.conversation.length || hasHeldWork(chat) || chat.customTitle) {
+          await openSession(sessionId, { here, typedIn: chat });
+        } else await resumeInto(chatId, sessionId, { here, typedIn: chat });
         return;
       }
       submit(chatId, text, [], null, board);
@@ -1487,7 +1489,7 @@ export function createChatManager(options) {
 
   // Opens a saved conversation in a new chat, or focuses the chat that
   // already has it open.
-  async function openSession(sessionId, { here = false, expectedBot } = {}) {
+  async function openSession(sessionId, { here = false, expectedBot, typedIn } = {}) {
     checkSessionRequest(sessionId, here);
     if (quitting) throw new Error("Gizmo is closing.");
     if (!configured) throw new Error("Finish setup first.");
@@ -1504,7 +1506,7 @@ export function createChatManager(options) {
       await whenStarted(specialist.id);
       if (specialist.opening?.sessionId === sessionId) return showSession(specialist, saved, here);
       if (saved.conversationId && specialist.agent.conversationId === saved.conversationId) return showSession(specialist, saved, here);
-      saveBeforeSwitch(specialist);
+      saveBeforeSwitch(specialist, specialist === typedIn);
       const pending = startResume(specialist, sessionId, saved, { here });
       openingToShow = specialist.id;
       return pending;
@@ -1553,10 +1555,10 @@ export function createChatManager(options) {
   // Resumes a saved session into a chat, replacing its conversation; a
   // session open in another chat activates that chat instead. Resolves
   // { chatId }: the chat that shows it.
-  async function resumeInto(chatId, sessionId, { here = false } = {}) {
+  async function resumeInto(chatId, sessionId, { here = false, typedIn } = {}) {
     const chat = getForInput(chatId);
     // A specialist always keeps its own role, messages and working folder.
-    if (chat.botId || chat.workspaceMismatch) return { chatId: (await openSession(sessionId, { here })).id };
+    if (chat.botId || chat.workspaceMismatch) return { chatId: (await openSession(sessionId, { here, typedIn })).id };
     checkSessionRequest(sessionId, here);
     if (!configured) throw new Error("Finish setup first.");
     const saved = loadForResume(sessionId);
