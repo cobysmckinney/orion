@@ -14,7 +14,7 @@ export default [
       arg('offset', v.integer({ min: 0 }), { default: 0 }),
       arg('scope', v.string({ nonBlank: true, max: 8 }), { default: 'current' }), date('from'), date('through')],
     invalid: 'Invalid history search.', returns: '`{ items, next, incomplete }`',
-    notes: 'Desktop only. Scope is current, all, main or a bot id. Dates are inclusive local YYYY-MM-DD days. An empty query shows recent work. Each item identifies its owner. Use next as the offset for older items.',
+    notes: 'Desktop only. Scope is current, all, main or a bot id. Dates are inclusive local YYYY-MM-DD days. An empty query shows recent work. Each item identifies its owner. An empty page with next is a paused search. Pass next unchanged as the offset to continue. The incomplete flag includes any skipped records on earlier pages of the same search.',
   }),
   history('cancelHistory', 'history:cancel', {
     params: [chat()], returns: '`true`', notes: 'Stop outstanding reads for this visit and forget its result references.',
@@ -30,7 +30,12 @@ export default [
   }),
   history('revealHistoryFile', 'history:reveal', {
     params: [chat(), session(), arg('id', v.string({ pattern: 'HISTORY_FILE_ID' })), reference()], invalid: 'Invalid file.', returns: '`true`',
-    notes: 'Show a saved document or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id.',
+    notes: 'Show a saved document, output or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id.',
+  }),
+  history('stageHistoryAttachment', 'history:stage-attachment', {
+    params: [chat(), session(), arg('id', v.string({ pattern: 'HISTORY_ATTACHMENT_ID' })), arg('choose', v.boolean(), { default: false })],
+    invalid: 'Invalid attachment.', returns: 'a staged attachment, `null` if unavailable or `false` on picker cancellation',
+    notes: 'Add a fresh copy from the active bot’s current results to its draft. With choose, main asks for a replacement file. No path or other bot’s reference is accepted.',
   }),
   history('historyStorage', 'sessions:storage', {
     returns: '`{ conversations, kept, bytes, unreadable: { count, folder }, limits: { conversations, bytes } }`',
@@ -39,7 +44,7 @@ export default [
   // The window's own preferences, including portable avatar choices.
   history('preferences', 'preferences:get', {
     returns: '`{ autoDoneDays, showUsage, modelDone, theme, botLooks, animateBots, botGroups, pinnedBots, automaticFollowUps, mutedFollowUps, automaticActions, mutedActions }`',
-    notes: 'The window\'s own preferences, from `{dataDir}/desktop-preferences.json` (not the config, which 6.4 reads). `autoDoneDays`: a chat idle this many days becomes Done by itself, checked hourly (0: never; one of 0, 1, 3, 7, 14, 30; default 7). Never a chat that is working, waiting on the user, has an unread result, is pinned, is a bot\'s or is shown. `showUsage`: tokens and cost under replies and in the chat\'s menu; off for a new install, on for one used before. `theme`: `system`, `light` or `dark` (Settings, General, Appearance), applied by main through `nativeTheme.themeSource` before the window opens, so every page that follows `prefers-color-scheme` (the splash too) has it.',
+    notes: 'The window\'s own preferences, from `{dataDir}/desktop-preferences.json` (not the config, which 6.4 reads). `modelDone` permits a Finish suggestion only. `autoDoneDays`: a chat idle this many days becomes Done by itself, checked hourly (0: never; one of 0, 1, 3, 7, 14, 30; default 7). Never a chat that is working, waiting on the user, has an unread result, is kept in History, is a bot\'s or is shown. `showUsage`: tokens and cost under replies and in the chat\'s menu; off for a new install, on for one used before. `theme`: `system`, `light` or `dark` (Settings, General, Appearance), applied by main through `nativeTheme.themeSource` before the window opens, so every page that follows `prefers-color-scheme` (the splash too) has it.',
   }),
   history('setPreferences', 'preferences:set', {
     params: [arg('changes', v.plainObject(), { shape: ['copy'] })],

@@ -540,6 +540,36 @@ test("typed /resume and History reopen work with its owner and leave the source 
   assert.equal(requests, 3, "changing bots never replays a request");
 });
 
+test("typed /resume uses the empty chat or specialist it was typed in, though the window still counts the command as a draft", async t => {
+  const { createBot, deleteBot } = await import("../src/bots.js");
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const bot = createBot({ name: "Filer", mission: "Organize my work." });
+  const { manager, first } = await managerWith(async () => final("Done."), { bots: botChatDirectory });
+  t.after(async () => { await manager.quitAll({ timeoutMs: 2000 }); deleteBot(bot.id); });
+  const talk = async (id, text) => { await manager.whenStarted(id); await manager.submit(id, text).done; };
+  const says = (id, text) => manager.get(id).agent.conversation.some(entry => entry.content === text);
+  await talk(first, "Earlier work");
+  const blank = await newChat(manager);
+  const saved = (await manager.close(first)).sessionId;
+  const count = manager.list().chats.length;
+  manager.setDraft(blank, true);
+  await manager.submitDraft(blank, `/resume ${saved}`);
+  assert.equal(manager.list().chats.length, count);
+  assert.equal(manager.activeChatId, blank);
+  assert.ok(says(blank, "Earlier work"));
+
+  const specialist = manager.openBot(bot.id).id;
+  await talk(specialist, "First report");
+  const report = manager.get(specialist).agent.recoveryId;
+  await manager.freshConversation(specialist);
+  await talk(specialist, "Second report");
+  manager.setDraft(specialist, true);
+  await assert.rejects(manager.openSession(report), /staged messages/, "History still protects an unsent message");
+  await manager.submitDraft(specialist, `/resume ${report}`);
+  assert.equal(manager.activeChatId, specialist);
+  assert.ok(says(specialist, "First report"));
+});
+
 test("clearing a specialist starts fresh in place, even when another chat occupies the last task slot", async t => {
   const { createBot, deleteBot } = await import("../src/bots.js");
   const { botChatDirectory } = await import("../src/desktop/bots-data.js");
@@ -617,8 +647,14 @@ test("clearing can discard unsaved work and browser notes only after a current c
   await manager.submit(first, "Original request").done;
   const { agent } = manager.get(first);
   await manager.handBackNote(first, "First note");
+  const previous = agent.conversationId;
+  confirmClear.mock.mockImplementationOnce(() => false);
+  assert.deepEqual(await manager.submitDraft(first, "/new"), { cleared: false });
+  assert.equal(agent.conversationId, previous);
+  assert.deepEqual(manager.get(first).heldNotes, ["First note"]);
+  assert.ok(userSaid(agent.conversation, "Original request"));
   const clearing = manager.submitDraft(first, "/new");
-  await until(() => confirmClear.mock.callCount() === 1);
+  await until(() => confirmClear.mock.callCount() === 2);
   assert.deepEqual(confirmClear.mock.calls[0].arguments, [{ unsaved: false, queued: true }]);
   await manager.handBackNote(first, "Later note");
   pending.resolve(true);
@@ -626,8 +662,9 @@ test("clearing can discard unsaved work and browser notes only after a current c
   assert.ok(userSaid(agent.conversation, "Original request"));
   assert.equal(manager.get(first).heldNotes.length, 2);
   t.mock.method(agent, "persistConversation", () => null);
-  await manager.submitDraft(first, "/new");
-  assert.deepEqual(confirmClear.mock.calls[1].arguments, [{ unsaved: true, queued: true }]);
+  assert.deepEqual(await manager.submitDraft(first, "/new"), { cleared: true });
+  assert.deepEqual(confirmClear.mock.calls[2].arguments, [{ unsaved: true, queued: true }]);
+  assert.notEqual(agent.conversationId, previous);
   await until(() => statusOf(manager, first) === "idle");
   assert.deepEqual(agent.conversation, []);
   assert.deepEqual(manager.get(first).heldNotes, []);
@@ -1195,6 +1232,134 @@ test("/exit asks the app to close and leaves the chat working when the close is 
   assert.deepEqual([ui.closed, closes], [true, 1]);
 });
 
+test("thirty New conversations reuse one untouched blank in the same working folder", async t => {
+  const { manager, first } = await managerWith(async () => final("done"));
+  t.after(() => manager.quitAll());
+  const folder = join(fixture, "first folder");
+  const other = join(fixture, "second folder");
+  for (const path of [folder, other]) mkdirSync(path);
+  for (let i = 0; i < 30; i++) assert.equal((await manager.freshConversation(first)).id, first);
+  assert.equal(manager.list().chats.length, 1);
+  manager.setDirectory(first, folder);
+  const second = await newChat(manager);
+  manager.setDirectory(second, other);
+  manager.rename(second, "A named workspace");
+  const third = (await manager.freshConversation(second)).id;
+  assert.ok(![first, second].includes(third));
+  assert.equal((await manager.freshConversation(third)).id, third, "a fresh chat can still be starting");
+  await manager.whenStarted(third);
+  assert.equal(manager.get(third).agent.directory, other);
+  manager.setDirectory(third, folder);
+  manager.setDraft(third, true);
+  assert.equal((await manager.freshConversation(third)).id, first, "the matching earlier blank comes back");
+  assert.equal(manager.get(third).composerDraft, true);
+  assert.equal(manager.get(second).title, "A named workspace");
+  assert.equal(manager.list().chats.length, 3);
+});
+
+test("a matching blank wins at capacity before eviction. Text-only drafts and ordinary tabs rule it out", async t => {
+  const { MAX_OPEN_CHATS } = await import("../src/desktop/chats/chat-list-store.js");
+  const tabs = new Set(), ended = [];
+  const { manager, first } = await managerWith(async () => final("done"), {
+    browserHasTabs: id => tabs.has(id), onChatEnd: id => ended.push(id),
+  });
+  t.after(() => manager.quitAll());
+  await manager.submit(first, "work to finish").done;
+  manager.settle(first);
+  ended.length = 0;
+  const blank = manager.activeChatId;
+  await manager.whenStarted(blank);
+  const source = manager.create({ title: "Keep me" }).id;
+  await manager.whenStarted(source);
+  while (manager.list().chats.length < MAX_OPEN_CHATS) manager.create({ title: "Named", activate: false });
+  const ids = () => manager.list().chats.map(chat => chat.id);
+  const before = ids();
+  assert.equal((await manager.freshConversation(source)).id, blank);
+  assert.deepEqual(ids(), before, "even Done stays open");
+  manager.activate(source);
+  tabs.add(first); // A closed-out conversation can have a new tab.
+  manager.setDraft(blank, true);
+  await assert.rejects(manager.freshConversation(source), /History/);
+  assert.equal(manager.get(blank).composerDraft, true);
+  manager.setDraft(blank, false);
+  tabs.add(blank);
+  await assert.rejects(manager.freshConversation(source), /History/);
+  assert.equal(manager.activeChatId, source);
+  assert.deepEqual(ids(), before);
+  assert.deepEqual(ended, []);
+  tabs.delete(first);
+  const opened = await manager.freshConversation(source);
+  assert.notEqual(opened.id, blank);
+  assert.ok(ids().includes(blank) && !ids().includes(first), "only an eligible Done makes room");
+  assert.equal(ids().length, MAX_OPEN_CHATS);
+});
+
+test("New and Close protect empty chats with pending work, files, questions and browser decisions", async t => {
+  const waits = new Set();
+  const { manager, first } = await managerWith(async () => final("done"), { browserWaiting: () => [...waits] });
+  t.after(() => manager.quitAll());
+  const { ui, staged } = manager.get(first);
+  const protectedChat = async label => {
+    manager.activate(first);
+    const next = await manager.freshConversation(first);
+    assert.notEqual(next.id, first, label);
+    assert.throws(() => manager.closeIdle(first, ""), /open|send|finish|review|wait/i, label);
+    assert.ok(manager.get(first), label);
+  };
+  waits.add(first);
+  await protectedChat("browser decision without a tab visible to this window");
+  waits.clear();
+  const question = ui.askUser({ question: "Which?" });
+  await protectedChat("a question");
+  assert.ok(ui.prompting);
+  ui.cancelModal();
+  await question;
+  ui.sideAnswer({ id: 5, type: "start", question: "More?" });
+  await protectedChat("a side answer");
+  ui.sideAnswer({ id: 5, type: "done" });
+  const gate = Promise.withResolvers();
+  const picking = manager.pickAttachments(first, () => gate.promise);
+  await protectedChat("a native file picker");
+  gate.resolve({ canceled: true });
+  await picking;
+  const { stageAttachmentFromBytes, unstageAttachment } = await import("../src/attachments.js");
+  const file = stageAttachmentFromBytes(staged, "review.txt", Buffer.from("Check this"));
+  await protectedChat("a staged file without text");
+  assert.ok(staged.has(file.id));
+  unstageAttachment(staged, file.id);
+  await manager.handBackNote(first, "Please wait");
+  await protectedChat("a browser note");
+  assert.deepEqual(manager.get(first).heldNotes, ["Please wait"]);
+});
+
+test("History closes a named blank or saves an idle conversation, with a final check before releasing it", async t => {
+  const ended = [];
+  const { manager, first } = await managerWith(async () => final("done"), { onChatEnd: id => ended.push(id) });
+  t.after(() => manager.quitAll());
+  manager.rename(first, "Reports");
+  const second = await newChat(manager);
+  manager.setDraft(first, true);
+  assert.throws(() => manager.closeIdle(first, ""), /send|draft/i);
+  manager.setDraft(first, false);
+  assert.ok((await manager.closeIdle(first, "")).closed);
+  assert.deepEqual(ended, [first]);
+  const agent = manager.get(second).agent;
+  await manager.submit(second, "Keep this").done;
+  assert.throws(() => manager.closeIdle(second, ""), /changed/i);
+  const session = agent.recoveryId;
+  const save = t.mock.method(agent, "persistConversation", () => null);
+  assert.throws(() => manager.closeIdle(second, session), /save/i);
+  assert.equal(manager.activeChatId, second);
+  assert.deepEqual(ended, [first]);
+  save.mock.restore();
+  const closed = await manager.closeIdle(second, session);
+  assert.ok(closed.sessionId);
+  assert.notEqual(closed.activeChatId, second);
+  assert.deepEqual(ended, [first, second]);
+  const { loadSession } = await import("../src/sessions.js");
+  assert.equal(loadSession(closed.sessionId).messages[0].content, "Keep this");
+});
+
 test("there is no Clear: at the limit the chat made Done longest ago closes to make room (#748)", async () => {
   const { MAX_OPEN_CHATS } = await import("../src/desktop/chats/chat-list-store.js");
   const { manager, first } = await managerWith(async () => final("done"));
@@ -1216,7 +1381,7 @@ test("there is no Clear: at the limit the chat made Done longest ago closes to m
   await until(() => { try { manager.get(first); return false; } catch { return true; } }, "the Done chat closed");
   // With every chat in Chats and none Done, a new chat is refused.
   manager.settle(second, false);
-  assert.throws(() => manager.create({ activate: false }), /Mark one Done first/);
+  assert.throws(() => manager.create({ activate: false }), /History.*close/i);
   await manager.quitAll({ timeoutMs: 2000 });
 });
 

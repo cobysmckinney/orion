@@ -1,0 +1,1 @@
+Adding a file to a correction keeps it addressed to the original task. Send just the correction and leave the file ready, or queue both together. If the task ends during the upload, Gizmo keeps the draft until you choose where to send it.

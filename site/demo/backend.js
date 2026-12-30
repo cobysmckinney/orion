@@ -10,6 +10,7 @@ import { OPTIONAL_SKILL_NAMES } from '../../src/optional-skills/catalog.js';
 import { activeWorkflows } from '../../src/optional-skills/workflows.js';
 import { nextRunAfter, parseSchedule } from '../../src/schedule-spec.js';
 import { briefExpiry } from '../../src/daily-brief.js';
+import { CHAT_LIMIT, MAX_OPEN_CHATS } from '../../src/desktop/chat-capacity.js';
 
 const ISO_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
 // Pauses between recorded events are stretched so a run can be followed, and
@@ -198,6 +199,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     outcome: chat.outcome, unseen: chat.unseen, active: chat.id === activeChatId, createdAt: chat.createdAt, lastActivity: chat.lastActivity,
     sessionId: chat.events.some(event => event.type === 'message') ? `demo-${chat.id}` : null, ready: true, admin: false,
     settled: chat.settled, settledAt: chat.settledAt, settledAuto: false, kept: false, selection: chat.selection, botId: chat.botId,
+    ...(chat.hasDraft && { hasDraft: true }),
   });
   const view = () => {
     const list = [...chats.values()].sort((a, b) => b.createdAt - a.createdAt).map(summary);
@@ -322,6 +324,12 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       chat.sideId = (chat.sideId ?? 0) + 1;
       emit(chat, { type: 'reset' });
       deliver({ type: 'focus', chatId, seq: ++chat.seq });
+      emitStatus();
+      return { cleared: true };
+    }
+    if (/^\/task\s+new$/i.test(request)) {
+      emit(chat, { type: 'continuation', continuation: null });
+      emit(chat, { type: 'message', entry: { id: ++chat.idBase, role: 'SYSTEM', text: 'Your next message starts a new task.' } });
       return emitStatus();
     }
     if (/^\/schedule$/i.test(request)) return deliver({ type: 'open-schedule', chatId });
@@ -448,11 +456,21 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       }),
       newConversation: guarded(chatId => {
         if (chatId !== activeChatId || find(chatId).botId) return refuse();
+        const general = [...chats.values()].filter(chat => !chat.botId);
+        const untouched = chat => !chat.customTitle && !chat.settled && !chat.play && !chat.hasDraft && !summary(chat).sessionId;
+        const blank = untouched(find(chatId)) ? find(chatId) : general.find(untouched);
+        if (blank) { activate(blank.id); return summary(blank); }
+        if (general.length >= MAX_OPEN_CHATS) throw new Error(CHAT_LIMIT);
         return api.chats.create();
       }),
       close: guarded(close),
+      closeIdle: guarded((chatId, sessionId) => {
+        const chat = find(chatId);
+        if (chat.play || chat.hasDraft || chat.unseen || (summary(chat).sessionId ?? '') !== sessionId) return refuse();
+        return close(chatId);
+      }),
       rename: guarded((chatId, title) => { const chat = find(chatId); chat.customTitle = String(title).slice(0, 80); chat.title = chat.customTitle; emitStatus(); return summary(chat); }),
-      // Whether the chat view is showing (Done by Gizmo): nothing to do here.
+      setDraft: guarded((chatId, occupied) => { find(chatId).hasDraft = occupied; emitStatus(); return occupied; }),
       inView: guarded(() => true),
       // Done leaves Gizmo ready for another request.
       settle: guarded((chatId, settled = true) => {
@@ -482,6 +500,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       taskState: guarded(chatId => { const chat = find(chatId); return { taskId: chat.play ? `demo-${chat.id}` : null, status: chat.play ? 'running' : 'idle' }; }),
       updateTask: refuse,
       sideQuestion: guarded(sideQuestion),
+      listSides: value(() => []),
       // Closing the panel stops the answer still streaming into it.
       dismissSide: guarded((chatId, id) => { const chat = find(chatId); if (chat.sideId !== id) return false; chat.sideId = id + 1; return true; }),
       attachDialog: refuse, attachFiles: refuse, attachData: refuse,
@@ -582,14 +601,15 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
 // test/desktop-ipc-parity.test.js fails on
 // one that is neither (#772).
 export const DEMO_REFUSES = Object.freeze([
-  'historyDetail', 'revealHistoryFile', 'openHistoryChat',
+  'historyDetail', 'revealHistoryFile', 'openHistoryChat', 'stageHistoryAttachment',
   'chats.openDirectory', 'chats.revealFile', 'chats.keep', 'chats.reply', 'chats.revealSource',
-  'chats.controlPlan', 'chats.taskQueue', 'chats.enqueue', 'chats.editQueue',
+  'chats.stopHelper', 'chats.pauseTask', 'chats.controlPlan', 'chats.taskQueue', 'chats.enqueue', 'chats.editQueue',
+  'chats.openSide', 'chats.keepSide', 'chats.continueSide', 'chats.forgetSide',
   'chats.correction', 'chats.decideCorrection', 'chats.undoLearning', 'chats.workflow', 'chats.prepareWorkflow',
   ...['open', 'navigate', 'back', 'forward', 'reload', 'stop', 'close', 'activate', 'reloadFresh', 'zoom', 'historyMenu', 'tabMenu',
     'reopen', 'find', 'stopFind', 'answerDialog', 'chooseCertificate', 'handoff', 'takeOver', 'handBack', 'clearData', 'showDownload',
     'cancelDownload', 'addBookmark', 'updateBookmark', 'importBookmarks', 'removeBookmark', 'openBookmark'].map(name => `browser.${name}`),
-  ...['show', 'reload', 'stage', 'saveAs', 'open', 'reveal'].map(name => `artifacts.${name}`),
+  ...['show', 'reload', 'review', 'stage', 'saveComparison', 'refreshComparison', 'saveAs', 'open', 'reveal'].map(name => `artifacts.${name}`),
   'saveSettings', 'saveProvider', 'deleteProvider', 'enableProvider', 'setModelWindow', 'setBalancing', 'setQuotaFallback', 'refreshProviderCatalogs',
   'addPermission', 'removePermission', 'removeScopedPermission', 'movePermission', 'subagents.save', 'subagents.create', 'subagents.remove',
   'saveMemory', 'deleteMemory', 'undoMemory', 'setMemoryRecall',

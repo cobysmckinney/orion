@@ -1,0 +1,1 @@
+Choose **Stop this helper** beside a delegated job to leave that part unfinished while the other helpers continue. Earlier changes stay in place. Open the stopped step to see what ran and which outcomes are uncertain.

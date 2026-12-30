@@ -147,6 +147,13 @@ test("a new or resumed conversation takes over the shown chat only when it is em
   const store = (shown, listed = {}) => ({ chats: { [A]: shown }, list: [{ id: A, ...listed }], selectedChatId: A });
   assert.equal(reusableChat(store(chat())).id, A);
   assert.equal(reusableChat(store(chat()), { text: "Draft" }), null);
+  assert.equal(reusableChat(store(chat()), { text: " " }), null);
+  assert.equal(reusableChat(store(chat()), { text: "", sending: true }), null);
+  assert.equal(reusableChat(store(chat()), { text: "", failedCount: 1 }), null);
+  for (const field of ["hasTabs", "browserWait", "browserPaused", "hasDraft", "pending", "answering", "settled", "unseen", "admin"]) {
+    assert.equal(reusableChat(store(chat(), { [field]: true })), null, field);
+  }
+  assert.equal(reusableChat(store(chat({ artifacts: [{ id: "a1" }] }))), null);
   assert.equal(reusableChat(store(chat()), { attachments: [{ id: "img-1" }] }), null);
   assert.equal(reusableChat(store(chat()), { staging: {} }), null, "waiting for the first file id");
   assert.equal(reusableChat(store(chat({ restoreInput: { text: "Unsent" } }))), null);

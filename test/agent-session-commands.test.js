@@ -220,18 +220,30 @@ test("quitting mid-request discards the next draft and keeps the files already a
   }
 });
 
-for (const pinned of [false, true]) test(`a failed /save leaves the conversation ${pinned ? "pinned" : "unpinned"}`, async t => {
+test("/save keeps a conversation and /sessions labels it consistently with History", async () => {
+  const { agent, ui, sent } = await start();
+  await agent.submit("Receipt totals");
+  await agent.submit("/save");
+  const id = agent.reopenSessionId;
+  assert.equal(loadSession(id).kept, true);
+  await agent.submit("/sessions");
+  assert.ok(ui.events.at(-1)[2].includes(id + " [kept]"));
+  assert.doesNotMatch(ui.events.at(-1)[2], /\[pinned\]/);
+  assert.equal(sent.length, 1, "both commands stay local");
+});
+
+for (const kept of [false, true]) test(`a failed /save leaves the conversation ${kept ? "kept" : "eligible for cleanup"}`, async t => {
   const { agent, ui } = await start();
   await agent.submit("A conversation");
-  if (pinned) await agent.submit("/save");
+  if (kept) await agent.submit("/save");
   const before = agent.reopenSessionId;
-  assert.equal(agent.kept, pinned);
-  assert.equal(loadSession(before).kept, pinned);
+  assert.equal(agent.kept, kept);
+  assert.equal(loadSession(before).kept, kept);
   const { spy, restore } = spyOnFs(t, "fsyncSync");
   spy.mock.mockImplementationOnce(() => { throw new Error("fixture disk full"); });
   try { await agent.submit("/save"); } finally { restore(); }
   assert.match(ui.events.at(-1)[2], /fixture disk full/);
-  assert.equal(agent.kept, pinned);
+  assert.equal(agent.kept, kept);
   assert.equal(agent.reopenSessionId, before);
-  assert.equal(loadSession(agent.persistConversation()).kept, pinned);
+  assert.equal(loadSession(agent.persistConversation()).kept, kept);
 });

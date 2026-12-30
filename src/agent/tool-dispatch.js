@@ -715,8 +715,10 @@ export function installToolDispatch(ctx) {
         }
         if (actionIds.get(tool)?.startsWith('running:')) {
           if (turn.taskEvidence.stillReturning?.(actionIds.get(tool).slice('running:'.length))) {
+            // A stopped call is also an unknown effect. A sibling that
+            // claims success for this retry must still report the gap.
             return { error: 'Not executed: the same change was stopped earlier and has not returned yet, so it may still be taking effect. '
-              + 'Look at its target once it has finished instead of repeating it.', not_executed: true, blocked_by_running: true };
+              + 'Look at its target once it has finished instead of repeating it.', not_executed: true, blocked_by_running: true, blocked_by_unknown: true };
           }
           return { error: 'Not executed: the same change is running now in another subagent. Check its result once it finishes instead of repeating it.',
             not_executed: true, blocked_by_running: true };

@@ -5,7 +5,7 @@ import { workspaceDirectory, workspaceConversation } from "./workspace.js";
 import { botKnowledge } from "./bot-knowledge.js";
 import {
   CONFIG_PATH, CONFIG_DIR, LEGACY_NOTES_PATH, AGENTS_FILENAME, SESSION_DIR, SCRATCH_DIR, PROVIDERS_PATH, BROWSER_PROFILE_DIR,
-  CRASH_DIR, TOOL_RESULTS_DIR, TASK_QUEUES_DIR, SESSION_ID_PATTERN, MEMORY_DIR, SKILLS_DIR, BOTS_DIR, FILE_UNDO_DIR,
+  CRASH_DIR, TOOL_RESULTS_DIR, TASK_QUEUES_DIR, SIDE_QUESTIONS_DIR, SESSION_ID_PATTERN, MEMORY_DIR, SKILLS_DIR, BOTS_DIR, FILE_UNDO_DIR,
   SCHEDULE_PATH, SCHEDULE_RUNS_DIR, BOT_GRANTS_PATH, BRIEF_DECISIONS_PATH,
 } from "./constants.js";
 import { dataDirCandidates, LEGACY_DATA_FOLDER_NAME } from "./data-dir.js";
@@ -192,7 +192,7 @@ const privateFiles = () => inEveryDataFolder([CONFIG_PATH, PROVIDERS_PATH, LEGAC
 // Storage and saved form data are signed-in sessions on the user's sites.
 // Task recaps and reports can contain several bots' private work. Only the
 // scoped history and task tools may retrieve it for a model.
-const privateRecords = [SESSION_DIR, MEMORY_DIR, FILE_UNDO_DIR, TASK_QUEUES_DIR, SCHEDULE_RUNS_DIR,
+const privateRecords = [SESSION_DIR, MEMORY_DIR, FILE_UNDO_DIR, TASK_QUEUES_DIR, SIDE_QUESTIONS_DIR, SCHEDULE_RUNS_DIR,
   join(CONFIG_DIR, "learning"), join(CONFIG_DIR, "index")];
 const privateFolders = () => inEveryDataFolder([...privateRecords, join(CONFIG_DIR, "graph"), join(CONFIG_DIR, "apps"), join(CONFIG_DIR, "keys"),
   join(CONFIG_DIR, "credentials"), CRASH_DIR, BROWSER_PROFILE_DIR]);

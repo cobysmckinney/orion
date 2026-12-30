@@ -23,8 +23,9 @@ export const CHAT_ID = /^chat-[0-9a-f]{12}$/;
 export const BOT_ID = /^[a-f0-9]{8}$/;
 export const TAB_ID = /^t[1-9][0-9]{0,5}$/;
 export const ARTIFACT_ID = /^a[1-9][0-9]{0,5}$/;
-// An artifact or the opaque reference of a saved attachment copy.
-export const HISTORY_FILE_ID = /^(?:a[1-9][0-9]{0,5}|h[0-9a-f]{64})$/;
+// An artifact id, a saved attachment copy (h) or a saved output (o).
+export const HISTORY_FILE_ID = /^(?:a[1-9][0-9]{0,5}|[ho][0-9a-f]{64})$/;
+export const HISTORY_ATTACHMENT_ID = /^h[0-9a-f]{64}$/;
 export const BOOKMARK_ID = /^b[1-9][0-9]{0,8}$/;
 export const DOWNLOAD_ID = /^d[1-9][0-9]{0,8}$/;
 export const CERTIFICATE_REQUEST_ID = /^c[1-9][0-9]{0,8}$/;
@@ -33,7 +34,7 @@ export const PERMISSION_RULE_ID = /^[0-9a-f]{16}$/;
 export const ERROR_AREA = /^[a-z][a-z-]{0,29}$/;
 export const ID_PATTERNS = Object.freeze({
   REPLY_ID: /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/,
-  CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, HISTORY_FILE_ID, BOOKMARK_ID, DOWNLOAD_ID,
+  CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, HISTORY_FILE_ID, HISTORY_ATTACHMENT_ID, BOOKMARK_ID, DOWNLOAD_ID,
   CERTIFICATE_REQUEST_ID, HELP_TOPIC_ID, PERMISSION_RULE_ID,
 });
 
@@ -49,6 +50,7 @@ export const SIGN_IN_METHODS = ['browser', 'device_code'];
 // What Restart hands the next window: the open chat and its message box's
 // text, at most this long (src/desktop/restart-restore-store.js).
 export const MAX_RESTORE_TEXT = 100_000;
+export const MAX_REPLY_QUOTE = 4000;
 
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -68,6 +70,26 @@ const validFrames = list => Array.isArray(list) && list.length <= 25 && list.eve
 
 // check name -> (value, options) => boolean
 export const CHECKS = Object.freeze({
+  fileNote: (value, limits) => {
+    if (!isPlainObject(value) || !CHECKS.string(value.key, { pattern: 'REPLY_ID' })) return false;
+    const { action, id, section, comment } = value;
+    if (!['add', 'edit', 'resolve', 'reopen'].includes(action)) return false;
+    const fields = ['key', 'action'];
+    if (action !== 'add') {
+      if (!CHECKS.string(id, { pattern: 'REPLY_ID' })) return false;
+      fields.push('id');
+    }
+    if (action === 'add' || action === 'edit') {
+      if (!CHECKS.string(section, { nonBlank: true, max: limits.section }) ||
+          !CHECKS.string(comment, { nonBlank: true, max: limits.comment })) return false;
+      fields.push('section', 'comment');
+    }
+    return Object.keys(value).every(key => fields.includes(key));
+  },
+  fileNotes: (value, max) => isPlainObject(value) && Object.keys(value).every(key => key === 'key' || key === 'ids') &&
+    CHECKS.string(value.key, { pattern: 'REPLY_ID' }) && Array.isArray(value.ids) && value.ids.length > 0 &&
+    value.ids.length <= max && new Set(value.ids).size === value.ids.length &&
+    [...value.ids].every(id => CHECKS.string(id, { pattern: 'REPLY_ID' })),
   reviewEdit: value => isPlainObject(value) && typeof value.name === 'string' && value.name.trim().length > 0 &&
     value.name.length <= 100 && !/[\\/:\0]/.test(value.name) && Object.keys(value).every(key => key === 'name' || key === 'text') &&
     (!Object.hasOwn(value, 'text') || typeof value.text === 'string' && value.text.length <= 700 && !!value.text.trim()),
@@ -106,6 +128,13 @@ export const CHECKS = Object.freeze({
   errorReport: value => Boolean(value) && typeof value === 'object' && RENDERER_ERROR_KINDS.includes(value.kind)
     && typeof value.area === 'string' && ERROR_AREA.test(value.area)
     && typeof value.name === 'string' && value.name.length <= 40 && validFrames(value.frames) && validFrames(value.components),
+  replyQuote: value => isPlainObject(value) &&
+    Object.keys(value).every(key => ['conversationId', 'replyId', 'digest', 'start', 'text'].includes(key)) &&
+    CHECKS.string(value.conversationId, { nonBlank: true, max: 160 }) &&
+    CHECKS.string(value.replyId, { pattern: 'REPLY_ID' }) &&
+    typeof value.digest === 'string' && /^[0-9a-f]{64}$/.test(value.digest) &&
+    CHECKS.integer(value.start, { min: 0 }) && CHECKS.string(value.text, { nonBlank: true, max: MAX_REPLY_QUOTE }) &&
+    value.text.isWellFormed(),
   botInvites: (ids, max) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length
     && ids.every(id => id === 'main' || (typeof id === 'string' && BOT_ID.test(id))),
   botHandoff: (value, max) => value === 'solo' || (isPlainObject(value) &&

@@ -22,6 +22,7 @@ function initialState() {
   return {
     conversation: [],
     replyRecords: [],
+    outputFiles: [],
     botHandoff: null,
     knowledgeHolds: [],
     // The single background review, if any. Its lifetime can span /new.
@@ -103,11 +104,14 @@ function createSerialPrompts(ctx, ui) {
     const release = ctx.operation?.deadline?.hold() ?? (() => {});
     const answer = promptQueue.then(async () => {
       signal?.throwIfAborted();
+      if (ctx.operation?.pauseRequested) return null;
       return await show();
     });
     const settled = signal ? awaitWithSignal(answer, signal) : answer;
-    promptQueue = settled.catch(() => {});
-    settled.then(release, release);
+    // A cancelled waiter releases its own hold immediately. The next
+    // prompt must still wait for whoever was ahead of it in the queue.
+    const released = settled.then(release, release);
+    promptQueue = promptQueue.then(() => released);
     return settled;
   }
   const confirmSerially = (tool, options) => promptSerially(() => ui.confirmTool(tool, options), options);
@@ -209,8 +213,9 @@ function installCoreHelpers(ctx) {
   // before its next step ("applied"), or "cancelled" when the task stops
   // first. A UI with a followUp method shows it in place; others get one
   // short line when it is queued.
-  function followUp(status, text) {
-    if (typeof ui.followUp === "function") return ui.followUp({ status, text });
+  function followUp(status, text, quote) {
+    if (typeof ui.followUp === "function") return ui.followUp({ status, text, ...(quote && { quote }),
+      ...(status === "queued" && ctx.operation?.pauseRequested && { pausing: true }) });
     if (status === "queued") return display("Task", "Follow-up queued. Gizmo reads it before its next step.");
     return undefined;
   }

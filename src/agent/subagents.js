@@ -18,6 +18,7 @@
 // (its run_shell calls are one-off processes), or further delegation.
 //
 // Only the child's report (src/subagents/report.js) enters the conversation.
+import { randomUUID } from "node:crypto";
 import { isReadOnlyTool, readOnlyCheck, TOOL_DEFINITIONS } from "../tool-definitions.js";
 import { createAgentToolHandlers } from "../agent-tools.js";
 import { buildRequestMessages, toolResultMessage } from "../protocol.js";
@@ -430,21 +431,45 @@ export function installSubagents(ctx) {
     return runChild(boardProfile(parent, "@" + member.handle), {}, parent, parentTool, boardMessage, signal);
   }
 
+  // A profile, call id or request number can recur (even after /new).
+  // Only a live delegation in this chat's current request owns this id.
+  function stopHelper(requestId, helperId) {
+    const current = ctx.operation;
+    if (!current || current.id !== requestId || !ctx.isCurrent(current) || current.controller.signal.aborted) return false;
+    const controller = current.helpers?.get(helperId);
+    if (!controller || controller.signal.aborted) return false;
+    controller.abort();
+    return true;
+  }
+
   async function runChild(profile, args, parent, parentTool, boardMessage, requestSignal = parent.signal) {
     const controller = new AbortController();
     const signal = AbortSignal.any([parent.signal, requestSignal, controller.signal]);
     const child = createChildTurn(profile, args, parent, parentTool, signal, boardMessage);
     const started = Date.now();
-    if (!boardMessage) child.sink.activity(`Started: ${String(args.task).replace(/\s+/g, " ").slice(0, 120)}`);
+    const helperId = boardMessage ? null : randomUUID();
+    const task = helperId && String(args.task).replace(/\s+/g, " ").trim().slice(0, 300);
     let outcome;
     try {
+      if (helperId) {
+        (parent.current.helpers ??= new Map()).set(helperId, controller);
+        ui.helperStarted?.(parentTool, parent.current.id, helperId);
+        child.sink.activity(`Started: ${task.slice(0, 120)}`);
+      }
       if (child.apiOverrides?.selection) await ctx.refreshContextBudget(child, child.apiOverrides.selection);
       const result = await ctx.runRounds(child);
+      signal.throwIfAborted();
       outcome = result ?? { failed: "The subagent ended without a result." };
     } catch (error) {
-      if (signal.aborted || !ctx.isCurrent(parent.current)) throw error;
-      outcome = error?.subagentStop ? { stopped: error.message } : { failed: error?.message ?? String(error) };
+      // A simultaneous request stop wins. A helper-only stop still goes
+      // through buildReport with the host's completed and uncertain effects.
+      if (parent.signal.aborted || requestSignal.aborted || !ctx.isCurrent(parent.current)) throw error;
+      if (controller.signal.aborted) {
+        outcome = { stopped: `The user left this assignment incomplete (${task}). Earlier changes were not undone. ` +
+          "Report the unfinished part and do not repeat it unless the user asks again." };
+      } else outcome = error?.subagentStop ? { stopped: error.message } : { failed: error?.message ?? String(error) };
     } finally {
+      if (helperId) parent.current.helpers.delete(helperId);
       controller.abort();
       child.taskEvidence.close();
     }
@@ -457,5 +482,5 @@ export function installSubagents(ctx) {
     return report;
   }
 
-  return { runSubagent, runBoardMember, boardBriefLimit };
+  return { runSubagent, stopHelper, runBoardMember, boardBriefLimit };
 }

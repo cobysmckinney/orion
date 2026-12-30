@@ -1,0 +1,1 @@
+Use the pencil for New conversation. The Conversation actions menu lets you start a new task here or finish a conversation. Each preview explains what happens to your working folder, draft and browser tabs. Canceling a reset keeps your draft and browser notes.

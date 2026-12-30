@@ -3,18 +3,19 @@
 // agent and in the desktop's UI contract, store and IPC boundary.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
 import { approvingUi } from "./helpers/agent-ui.js";
 
 agentFixture("followups");
-const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
+const { CONFIG_PATH, CONFIG_DIR, SIDE_QUESTIONS_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { callsWith, final } = await import("./helpers/model-replies.js");
 const { toolResultMessage } = await import("../src/protocol.js");
 const sessions = await import("../src/sessions.js");
 const { historyEntries, interruptedOperations, replyProse, restoredMessages, resumeSummary, showHistory } = await import("../src/agent/history-view.js");
-const { sideQuestionMessage, MAX_SIDE_QUESTION_CHARS } = await import("../src/agent/side-question.js");
+const { sideQuestionMessage, sideContext, MAX_SIDE_QUESTION_CHARS } = await import("../src/agent/side-question.js");
+const { listSideQuestions, MAX_SIDE_CONTEXT_CHARS } = await import("../src/side-questions.js");
 const { createDesktopUI, APPEND_FLUSH_MS } = await import("../src/desktop/ui.js");
 const { createChatManager, createReplayBuffer } = await import("../src/desktop/chats.js");
 const { combineFollowUps, validateSideQuestion, validateTaskCorrection } = await import("../src/desktop/task-update.js");
@@ -61,6 +62,7 @@ test("a resumed history shows what was said and answered, not the host's own mes
   ]);
   // Host results, client notes and the summary text stay diagnostic detail.
   assert.equal(entries.filter((entry) => entry.role === "TOOL HISTORY").length, 3);
+  assert.equal(sideContext(conversation, true), "User: List the invoices\nGizmo: Let me look.\nGizmo: There are three invoices.");
 
   const native = historyEntries([
     { role: "user", content: "fixture task" },
@@ -88,6 +90,7 @@ test("a restored attachment shows the original prompt and filenames without the 
   assert.deepEqual(historyEntries([message]), [{ role: "HISTORY", text: prompt + "\n\n📎 meeting.txt\n📎 notes.pdf",
     prompt, attachmentNames: ["meeting.txt", "notes.pdf"] }]);
   assert.equal(message.content, prompt + appendix);
+  assert.equal(sideContext([message]), "User: " + prompt + "\n\n📎 meeting.txt\n📎 notes.pdf");
   assert.equal(historyEntries([{ role: "user", content: message.content }])[0].text, prompt + appendix, "a typed example has no attachment metadata");
 });
 
@@ -279,6 +282,19 @@ for (const command of ["/task new", "/learn how to file reports", "/author-skill
 
 // --- /btw ----------------------------------------------------------------------
 
+test("the excerpt is bounded, recent and free of hidden results and recognized secrets", () => {
+  const history = [
+    { role: "user", content: "Oldest question" },
+    ...Array.from({ length: 30 }, () => ({ role: "assistant", content: "Long reply. ".repeat(800) })),
+    { role: "tool", content: "Private tool output" },
+    { role: "user", content: "Check Q1 and Q2. password=fixture-secret-value" },
+  ];
+  const context = sideContext(history);
+  assert.ok(context.length <= MAX_SIDE_CONTEXT_CHARS);
+  assert.match(context, /Check Q1 and Q2\. password=<redacted>$/);
+  assert.doesNotMatch(context, /Oldest question|Private tool output|fixture-secret-value/);
+});
+
 for (const mode of ["native", "bridge"]) {
   test(`${mode} /btw sees a pending result only for the live call, even beside an earlier interruption (#1280)`, async (t) => {
     process.env.TOOL_MODE = mode;
@@ -343,7 +359,7 @@ for (const mode of ["native", "bridge"]) {
       }
       entered.resolve(); await release.promise;
       return final("task finished");
-    }, ui);
+    }, ui, { persistFirstMessage: true });
     const run = agent.submit("Check the invoices"); await entered.promise;
     const before = structuredClone(agent.conversation);
     const taskId = agent.sessionSnapshot().taskEvidence.taskId;
@@ -362,10 +378,26 @@ for (const mode of ["native", "bridge"]) {
     if (mode === "native") assert.equal(sideRequest.options.toolChoice, "none");
     else assert.deepEqual(sideRequest.options.tools, []);
     assert.equal(sideRequest.options.runtimeSession, undefined, "never the running task's runtime session");
+    await agent.keepSide(1);
+    assert.equal(agent.busy, true, "keeping the answer leaves the task running");
     release.resolve(); await run;
     assert.equal(agent.conversation.at(-1).content, "task finished");
     assert(!JSON.stringify(agent.conversation).includes("What are you doing?"));
     assert.deepEqual(messagesOf(ui, "YOU"), ["Check the invoices"]);
+    const [saved] = agent.listSides();
+    assert.equal(agent.continueSide(1, "Which invoices?"), true);
+    await until(() => side.at(-1).type === "done" && side.at(-1).id === 2, "follow-up answer");
+    assert.equal(sideRequest.options.mode, mode);
+    if (mode === "native") assert.equal(sideRequest.options.toolChoice, "none");
+    else assert.deepEqual(sideRequest.options.tools, []);
+    assert.equal(sideRequest.options.runtimeSession, undefined);
+    assert.match(JSON.stringify(sideRequest.messages), /It is checking invoices\./);
+    assert.doesNotMatch(JSON.stringify(sideRequest.messages), /list_files|task finished/);
+    agent.openSide(saved.id);
+    assert.deepEqual(side.at(-1).turns, [
+      { question: "What are you doing?", answer: "It is checking invoices." },
+      { question: "Which invoices?", answer: "It is checking invoices." },
+    ]);
     agent.quit();
   });
 }
@@ -475,6 +507,8 @@ test("closing the side answer stops its request; a failure is reported in the pa
   await until(() => side.some((event) => event.type === "error"), "side error");
   assert.match(side.at(-1).text, /could not be answered: fixture outage/);
   assert.equal(side.at(-1).id, 2);
+  assert.equal(side.at(-1).canKeep, undefined);
+  await assert.rejects(agent.keepSide(2), /completed answer/);
   agent.quit();
 });
 
@@ -623,29 +657,38 @@ test("follow-ups sent before the task reads them are combined, within the limit"
 
 // --- A desktop chat ------------------------------------------------------------------
 
-test("a desktop chat refuses an early side question and answers once there is work to ask about", async () => {
+test("a desktop chat refuses an early side question, then keeps the original point after the main task finishes and the app restarts", async t => {
+  const records = () => existsSync(SIDE_QUESTIONS_DIR) ? readdirSync(SIDE_QUESTIONS_DIR) : [];
+  const original = records();
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
-  const events = [];
-  let calls = 0;
-  const manager = createChatManager({
-    createAgent, send: (event) => events.push(event),
-    agentDependencies: { loadCustomTools: async () => [], executeLlmCall: async (messages, onText) => {
-      calls++;
-      if (isSide(messages)) { onText("Still working."); return final("Still working."); }
+  const events = [], requests = [];
+  let saved;
+  const store = { load: () => structuredClone(saved), save: view => { saved = structuredClone(view); } };
+  const start = () => createChatManager({
+    createAgent, store, send: (event) => events.push(event),
+    agentDependencies: { loadCustomTools: async () => [], executeLlmCall: async (messages, onText, signal, options) => {
+      requests.push({ messages, options });
+      if (isSide(messages)) {
+        const answer = JSON.stringify(messages).includes("Which quarters") ? "Q1 and Q2." : "Still working.";
+        onText(answer);
+        return { ...final(answer), usage: { prompt_tokens: 33, completion_tokens: 4 } };
+      }
       entered.resolve(); await release.promise;
-      return final("finished");
+      return final("finished with the Q3 figure");
     } },
   });
+  let manager = start();
+  t.after(() => { release.resolve(); return manager.quitAll({ timeoutMs: 2000 }); });
   const chatId = manager.start();
   await until(() => manager.configured && manager.get(chatId).agent.ready, "chat start");
   const side = () => events.filter((event) => event.chatId === chatId && event.type === "side");
   const statusOf = () => manager.list().chats.find((chat) => chat.id === chatId).status;
   await assert.rejects(async () => manager.sideQuestion(chatId, "What is this?"), /no conversation to ask about/);
-  assert.equal(calls, 0);
+  assert.equal(requests.length, 0);
   assert.equal(statusOf(), "idle");
   assert.deepEqual(side(), []);
   assert.ok(!events.some(event => /no conversation to ask about/.test(event.text)), "the rejection is the only notice");
-  const { done } = manager.submit(chatId, "Do the long thing");
+  const { done } = manager.submit(chatId, "Compare Q1 with Q2");
   await entered.promise;
   assert.equal(statusOf(), "working");
   assert.throws(() => manager.submit(chatId, "/btw now?"), /Finish or stop the current task/, "a normal submit stays refused while working");
@@ -655,20 +698,66 @@ test("a desktop chat refuses an early side question and answers once there is wo
   assert.equal(side()[1].text, "Still working.");
   assert.equal(statusOf(), "working");
   assert(!manager.snapshot(chatId).events.some((event) => event.type === "side"), "not replayed with the chat");
-  assert.equal(manager.dismissSide(chatId, side()[0].id), false, "already answered");
+  assert.equal(side().at(-1).canKeep, true);
+  assert.deepEqual(manager.listSides(chatId), []);
+  assert.deepEqual(records(), original, "no retained excerpt until Keep");
   assert.throws(() => manager.dismissSide(chatId, "1"), /Invalid side question/);
   release.resolve(); await done;
   assert.equal(statusOf(), "idle");
+  const first = side()[0].id;
+  const saving = manager.keepSide(chatId, first);
+  await assert.rejects(manager.keepSide(chatId, first), /no longer open/);
+  await saving;
+  const [kept] = manager.listSides(chatId);
+  assert.equal(manager.listSides(chatId).length, 1);
+  assert.deepEqual(kept, { id: kept.id, title: "How far along?", count: 1 });
+  assert.equal(manager.dismissSide(chatId, first), false, "already answered");
+  await assert.rejects(manager.keepSide(chatId, first), /no longer open/);
+  assert.equal(manager.get(chatId).agent.usageSnapshot().session.input, 33);
+  await manager.quitAll({ timeoutMs: 2000 });
+  events.length = 0;
+  manager = start();
+  assert.equal(manager.start(), chatId);
+  await until(() => manager.configured && !manager.get(chatId).starting, "restart and restore");
+  assert.equal(side().length, 0, "no automatic replay on restart");
+  assert.deepEqual(manager.listSides(chatId), [kept]);
+  assert.equal(manager.openSide(chatId, kept.id), true);
+  assert.deepEqual(side()[0].turns, [{ question: "How far along?", answer: "Still working." }]);
+  assert.equal(requests.length, 2, "restoring and opening are local reads");
+  const before = structuredClone(manager.get(chatId).agent.sessionSnapshot());
+  manager.continueSide(chatId, side()[0].id, "Which quarters were we comparing?");
+  await until(() => side().at(-1).phase === "done", "saved continuation");
+  const request = requests.at(-1);
+  assert.equal(request.options.toolChoice, "none");
+  assert.equal(request.options.runtimeSession, undefined);
+  const content = JSON.stringify(request.messages);
+  assert.match(content, /Compare Q1 with Q2.*How far along.*Still working\..*Which quarters/);
+  assert.doesNotMatch(content, /finished|Q3/);
+  assert.equal(manager.get(chatId).agent.usageSnapshot().session.input, 33);
+  assert.deepEqual(manager.get(chatId).agent.sessionSnapshot(), before, "no task, plan, evidence or learning changes");
+  assert.equal(manager.listSides(chatId)[0].count, 2);
+  assert(!manager.snapshot(chatId).events.some(event => event.type === "side"));
+  assert.doesNotMatch(JSON.stringify(manager.snapshot(chatId)), /How far along|Still working|Which quarters/);
   // Idle chats answer too, and stay idle.
   assert.equal(await manager.sideQuestion(chatId, "And now?"), true);
   await until(() => side().filter((event) => event.phase === "done").length === 2, "second side answer");
   assert.equal(statusOf(), "idle");
   assert.equal(manager.get(chatId).agent.conversation.length, 2);
+  const dismissed = side().at(-1).id;
+  manager.dismissSide(chatId, dismissed);
+  await assert.rejects(manager.keepSide(chatId, dismissed), /no longer open/);
+  assert.deepEqual(manager.listSides(chatId), [{ ...kept, count: 2 }]);
+  await manager.submit(chatId, "Show the report").done;
+  const main = JSON.stringify(requests.at(-1).messages);
+  assert.match(main, /finished with the Q3 figure/);
+  assert.doesNotMatch(main, /How far along|Still working|Which quarters|And now/);
   // A manager pre-check alone would pass here. Hold the dispatch until
   // the conversation has actually been cleared, then run the real command.
   const agent = manager.get(chatId).agent;
   const { submit } = agent;
   const dispatch = Promise.withResolvers();
+  const counts = () => [requests.length, side().filter(event => event.phase === "start").length];
+  const asked = counts();
   agent.submit = (...args) => dispatch.promise.then(() => submit(...args));
   const delayed = manager.sideQuestion(chatId, "Can I ask one more?");
   agent.submit = submit;
@@ -676,7 +765,110 @@ test("a desktop chat refuses an early side question and answers once there is wo
   assert.equal(agent.conversation.length, 0);
   dispatch.resolve();
   await assert.rejects(delayed, /no conversation to ask about/);
-  assert.equal(calls, 3, "only one turn and two accepted questions reached the model");
-  assert.equal(side().filter(event => event.phase === "start").length, 2);
-  await manager.quitAll({ timeoutMs: 2000 });
+  assert.deepEqual(counts(), asked, "the refused question never reached the model or the panel");
+});
+
+test("kept side questions are independent across exchanges, bots and new conversations", async t => {
+  const botId = "1234abcd";
+  const events = [], requests = [], slow = Promise.withResolvers();
+  const manager = createChatManager({
+    createAgent, send: event => events.push(event),
+    bots: { ids: () => new Set([botId]), find: id => ({ id, name: "Accounts" }) },
+    agentDependencies: { loadCustomTools: async () => [], executeLlmCall: async messages => {
+      requests.push(JSON.stringify(messages));
+      if (messages.at(-1).content.includes("Slow question")) await slow.promise;
+      return final(isSide(messages) ? "Definition of " + messages.at(-1).content.split("Question: ").at(-1).split("\n")[0] : "Report ready");
+    } },
+  });
+  t.after(() => manager.quitAll({ timeoutMs: 2000 }));
+  const main = manager.start();
+  await until(() => manager.configured && manager.get(main).agent.ready);
+  await manager.submit(main, "Compare quarterly reports").done;
+  const panel = id => events.findLast(event => event.type === "side" && event.chatId === id);
+  async function keep(id, question) {
+    const before = panel(id);
+    manager.sideQuestion(id, question);
+    await until(() => panel(id) !== before && panel(id)?.phase === "done", question);
+    await manager.keepSide(id, panel(id).id);
+    const [saved] = manager.listSides(id);
+    assert.equal(saved.title, question);
+    return saved;
+  }
+  const retention = await keep(main, "retention");
+  const attrition = await keep(main, "attrition");
+  assert.deepEqual(manager.listSides(main), [attrition, retention]);
+  const { id: accounts } = manager.openBot(botId);
+  await manager.whenStarted(accounts);
+  await manager.submit(accounts, "Audit annual accounts").done;
+  assert.deepEqual(manager.listSides(accounts), []);
+  assert.throws(() => manager.openSide(accounts, retention.id), /Reopen/);
+  const margin = await keep(accounts, "operating margin");
+  assert.deepEqual(listSideQuestions({ conversationId: manager.get(accounts).agent.sessionSnapshot().conversationId, botId: null }), []);
+  manager.activate(main);
+  assert.throws(() => manager.openSide(main, margin.id), /Reopen/);
+  // Opening a kept answer replaces the question in flight, and the chat
+  // no longer counts as answering.
+  const answering = () => manager.list().chats.find(chat => chat.id === main).answering === true;
+  await manager.sideQuestion(main, "Slow question");
+  assert.equal(answering(), true);
+  manager.openSide(main, retention.id);
+  assert.equal(answering(), false);
+  slow.resolve();
+  const openId = panel(main).id;
+  manager.continueSide(main, openId, "Can you give an example?");
+  await until(() => panel(main).phase === "done", "continued first question");
+  assert.match(requests.at(-1), /Compare quarterly reports.*Definition of retention/);
+  assert.doesNotMatch(requests.at(-1), /attrition|operating margin|annual accounts/);
+  await assert.rejects(manager.forgetSide(main, openId), /no longer open/);
+  await manager.forgetSide(main, panel(main).id);
+  assert.deepEqual(manager.listSides(main), [attrition]);
+  assert.throws(() => manager.openSide(main, retention.id), /Reopen/);
+  manager.activate(accounts);
+  assert.deepEqual(manager.listSides(accounts), [margin]);
+  manager.openSide(accounts, margin.id);
+  const prior = panel(accounts);
+  assert.deepEqual(prior.turns, [{ question: "operating margin", answer: "Definition of operating margin" }]);
+  await manager.submit(accounts, "/new").done;
+  assert.deepEqual(manager.listSides(accounts), []);
+  assert.throws(() => manager.continueSide(accounts, prior.id, "Another example?"), /no longer open/);
+  assert.deepEqual(manager.listSides(main), [attrition]);
+});
+
+test("a dismissed continuation can finish late without saving its answer or interrupting the main task", async t => {
+  const main = Promise.withResolvers(), aside = Promise.withResolvers();
+  const events = [];
+  let parentSignal, sideSignal;
+  const { agent } = await agentWith(async (messages, onText, signal) => {
+    if (!isSide(messages)) {
+      if (!messages.at(-1).content.includes("Finish the report")) return final("Starting");
+      parentSignal = signal;
+      return main.promise;
+    }
+    if (!messages.at(-1).content.includes("Second question")) return final("First answer");
+    sideSignal = signal;
+    onText("Partial answer");
+    return aside.promise;
+  }, mockUi({ sideAnswer: event => events.push(event) }));
+  t.after(() => { main.resolve(final("Finished")); aside.resolve(final("Late")); agent.quit(); });
+  await agent.submit("Start report");
+  await agent.submit("/btw First question");
+  await until(() => events.at(-1)?.type === "done");
+  await agent.keepSide(1);
+  const [saved] = agent.listSides();
+  const run = agent.submit("Finish the report");
+  await until(() => parentSignal, "main request");
+  agent.continueSide(1, "Second question");
+  await until(() => sideSignal, "side request");
+  assert.equal(agent.cancelSideQuestion(2), true);
+  assert.equal(sideSignal.aborted, true);
+  assert.equal(parentSignal.aborted, false);
+  aside.resolve(final("Late answer"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(agent.busy, true);
+  main.resolve(final("Report finished"));
+  await run;
+  assert.equal(agent.conversation.at(-1).content, "Report finished");
+  assert.deepEqual(agent.listSides(), [saved]);
+  agent.openSide(saved.id);
+  assert.deepEqual(events.at(-1).turns, [{ question: "First question", answer: "First answer" }]);
 });

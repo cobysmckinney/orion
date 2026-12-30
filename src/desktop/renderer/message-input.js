@@ -321,6 +321,12 @@ if (globalThis.customElements && !customElements.get('message-input')) {
       return true;
     }
 
+    // A view choice finishes an open path label without changing the
+    // underlying text, selection or undo history.
+    finishPathEdit() {
+      this.#typedRange = null;
+      this.#expanded = null;
+    }
     #collapse() {
       this.#typedRange = null;
       if (this.#composition || this.#chips.length === this.#ranges.length || this.value !== this.#composedText) return;

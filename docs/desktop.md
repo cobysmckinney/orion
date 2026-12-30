@@ -13,7 +13,7 @@ Start by messaging **Gizmo**. You can use this one bot for everything. If you wa
 - Select a bot to go straight to its messages. You can keep typing where you left off. **Find a bot** (Ctrl+Shift+K) matches bot and group names, @handles and bot instructions, even with the sidebar hidden. Enter opens the first match. Use ↑ and ↓ to choose a different bot.
 - Choose **New group** in the expanded sidebar. Select up to four bots or drag them into the group. In a message, type **@** and choose the group to [invite its members](bots-and-schedules.md#group-bots-in-the-sidebar) to work together.
 - Select the bot’s name above the conversation to open its details. Choose a model here. In **Activity**, select a scheduled task to read its reports. You can also ask the bot about a result and open the report it checked from the link under its answer. **Library** opens memory, skills, files and apps. Press Escape or click outside to close the menu.
-- Open **⋯** on a bot and choose **Pin bot** to keep it at the top of the sidebar. You can pin up to three bots, including Gizmo. They stay in the order you pin them. Choose **Unpin bot** to put one back in the list. A pinned bot stays in its group for invitations. Pinning leaves conversation history unchanged.
+- Open **⋯** on a bot and choose **Pin bot** to keep it at the top of the sidebar. You can pin up to three bots, including Gizmo. They stay in the order you pin them. Choose **Unpin bot** to put one back in the list. A pinned bot stays in its group for invitations. Pinning or unpinning a bot leaves its conversations unchanged.
 - An unavailable bot keeps its pin. If all three spots are taken and you pin another bot, it replaces the last unavailable pin. If all three pinned bots are visible, unpin one first.
 - Ctrl+1 through Ctrl+9 switch to bots in sidebar order, starting with your pins. Ctrl+Tab and Ctrl+Shift+Tab move forward and back. **Compact bot list** leaves just the avatars.
 - Right-click a bot or point to it and select **⋯**. Open **Bot settings**, **Scheduled tasks**, [Skills](skills-and-subagents.md), [Memory](web-and-memory.md) or **Computer** for that bot. Specialists also have **Notebook**, **Duplicate bot** and **Delete**.
@@ -44,9 +44,11 @@ An empty message area shows the bot's face, a message box and a few ways to star
 
 The header puts **History** on the left and **Browser** and **Files** on the right. Open **⋯** in the header to copy messages, manage the conversation or check **Activity and diagnostics**. **Stop** interrupts a running task. A specialist’s messages, notebook and reports stay with it when you end a session.
 
-Between tasks, select the green checkmark beside **⋯** to start a fresh conversation with the same bot. Your draft stays in the message box. The bot keeps its settings and working folder. You can read the previous conversation in that bot’s **History**. Gizmo asks before discarding any messages it couldn’t save or browser notes still waiting to be sent.
+Select the pencil (**New conversation**) to start fresh with the same bot and working folder. Gizmo opens a blank conversation. Your earlier messages, draft, browser tabs and running or queued work stay together in **History → Open conversations**. A specialist saves its previous messages in History and starts fresh in its own chat, keeping its tabs. Finish or set aside its current task and handle any draft, files, browser notes or queued work first.
 
-Choose **New conversation** in the header or **⋯** to start fresh with the same bot. **New bot** creates a separate specialist. Earlier messages stay in History. A specialist keeps its own instructions, memory and skills. Finish or save unfinished work and review pending tasks before replacing a specialist conversation.
+Open **⋯ (Conversation actions)** and choose **Start a new task in this conversation** to keep your messages, draft, working folder and tabs while ending the earlier task’s permissions. Your next message starts a new task. **Finish** saves eligible conversations and closes their tabs. **New bot** in the roster (Ctrl+N or Cmd+N) creates a separate specialist.
+
+You can still type `/task new` to start another task here, or `/new` to reset this chat in place. The reset keeps the working folder, tabs and staged files. Gizmo asks before discarding unsaved messages or browser notes. Cancel keeps the conversation, notes and draft intact.
 
 Open **Browser** or **Files** beside the bot’s messages. Use the switch at the top of the panel to change views. **Expand** fills the window, and the back arrow returns to the bot. If a request needs an answer, the panel offers a way back to it.
 
@@ -56,9 +58,15 @@ Closing the panel with × or Ctrl+W keeps the pages open. Switching bots shows t
 
 Choose **History** in the bot’s header or press Ctrl+K. History starts with this bot. In **Bot**, choose another bot or **All bots** to search across them. Each result names its owner. Searches stay on this computer and don’t give any bot access to another bot’s work.
 
-Use **From** and **Through** to include whole days in your local time. Try words from a conversation or report, a task name or a date such as `2026-02-03`. **Files** searches document titles and filenames. Narrow it to **Documents** or **Attachments**. **Memories** and **Skills** search the bot’s own library. Use **Search older items** to continue, even if the current page has no matches. If some items couldn’t be checked, choose **Refresh history** to try again.
+**Open conversations** lists live work, drafts and working folders first. Choose a row to return to it. **New conversation** reuses an untouched blank in the same folder. At the limit of 24 general conversations, you can return to an open one or choose **Close** on an idle row. Closing saves messages in History and closes the tabs. Empty conversations have no saved messages. Review waiting requests and send or clear drafts before closing.
+
+Use **From** and **Through** to include whole days in your local time. Try words from a conversation or report, a task name or a date such as `2026-02-03`. **Files** searches document titles and filenames. Narrow it to **Documents** or **Attachments**. **Memories** and **Skills** search the bot’s own library.
+
+History keeps checking older items until it finds a match or finishes. If the search takes more than a couple of seconds, it can pause between batches. Choose **Continue search** to pick up where it stopped. After a page of results, choose **Search older items** to look for more. If some items couldn’t be checked, choose **Refresh history** to try again from the start.
 
 Use ↑ and ↓ to move between matches. Enter in the search field opens the first result. Escape clears the field, then returns to the bot. You can read a saved conversation without replacing your draft, view a report or open a document in Files or its folder. Tasks, memories and skills open in the owning bot’s settings or library.
+
+In **Files → Attachments**, check the bot, date and conversation, then choose **Use in draft** to add a fresh copy to the current bot’s message. Your text and other attachments stay in place. Nothing is sent until you send the message. Removing the new copy leaves the earlier attachment alone. If the saved copy has expired or changed, use **Choose file** to pick the right file yourself.
 
 After inspecting a task, memory or skill, choose **Back to results** to return to the same search and filters. The result you opened gets keyboard focus again if it’s still available.
 
@@ -82,7 +90,11 @@ Choose **Action history** under a reply to inspect what happened during that res
 
 If a resumed task confirms an earlier file edit, the original action shows when it was checked. For Word and Excel files, Gizmo checks the saved contents. For pages, presentations and PDFs up to 8 MiB, it can compare the saved bytes with what it wrote. Review the layout separately before sharing a document.
 
-Gizmo saves progress automatically. For conversations with Gizmo, use **Pin** in the chat’s **⋯** menu to protect messages from cleanup. **Rename conversation** changes the title. **Mark done** saves the conversation and opens a fresh one. **Delete conversation** removes the saved conversation after confirmation. Files you saved in your folders stay there. See [Automatic recovery](context-and-recovery.md#automatic-recovery).
+Gizmo saves progress automatically. For conversations with Gizmo, choose **⋯ → Keep in History** to protect a conversation from automatic cleanup. Find it under **History → Kept**. Keeping a conversation uses no sidebar slot. If you choose **Stop keeping in History**, the conversation stays saved but automatic cleanup can remove it when History reaches its limit for conversation count or storage space.
+
+**Rename conversation** changes the title. **Finish** saves the conversation in History and closes its browser tabs. Undo brings the conversation back without its tabs. A **Finish this conversation** suggestion under a reply does the same thing if you confirm. Opening another chat, History, Settings or Usage leaves the conversation open. **Delete conversation** removes the saved conversation after confirmation. Files you saved in your folders stay there. See [Automatic recovery](context-and-recovery.md#automatic-recovery).
+
+In **Settings → Behavior**, you can turn off Finish suggestions and choose when idle conversations move to Done. The default is seven days. Choose **Never** to disable idle cleanup. Gizmo skips the current chat, specialists, kept conversations, drafts, unread replies, active requests and chats waiting on you.
 
 Help (at the foot of the sidebar, or `/help` and `/docs`) opens on a home page: a search box, six "How do I…" cards (ask for research, use a website, check my inbox each morning, teach it a procedure, undo something, what it can and cannot see), the other short guides, then Reference (commands, keyboard shortcuts and this manual by topic) and, folded at the end, the pages for administrators and developers. Type to narrow the topics and headings; **Help home** brings the home page back. The guides are the files in [docs/guide](guide/README.md).
 
@@ -106,6 +118,8 @@ For steps that need your approval, a card appears above the message box. Select 
 
 ## Working in a folder
 
+Typing a filename or a path leaves it as ordinary text. Choose **Collapse paths** in a draft or a message to shorten long paths just there. **Expand paths** restores the full spelling. In a draft, click a shortened label to edit the original path. Sending and copying keep the full paths either way. Only files you attach appear as attachments. Typing a paperclip and a filename adds text, and Up recalls that text along with your message.
+
 Choose **Work in a folder…** from the **+** menu. The folder appears under the message box. Relative paths and shell commands then start there. Use **×** to return to the bot’s usual working folder.
 
 The folder stays with the saved conversation across restarts and `/new`. You can only change it while the bot is idle. Changing it ends the current shell session, so the next command starts in the new folder. Open (the folder's name, or Open Gizmo's workspace without a chosen folder) in the **+** menu shows that folder in the file manager.
@@ -117,8 +131,14 @@ Each reply shows the work as it happens: one row per tool call with its status, 
 Choose where a message goes while the bot works.
 
 - **Update current task** sends instructions before the next action. Unread updates are combined. An update the task never read goes back to the composer.
-- **Queue next task** keeps a separate request and its files with this conversation. Open **Task queue** to edit, replace attachments, move or remove pending tasks. **Pause queue** leaves the current task running. Queued work starts in order after successful completion, when a worker is available.
+- **Queue next task** keeps a separate request and its files with this conversation. Open **Task queue** to edit, replace attachments, move or remove pending tasks. **Pause queue** keeps later requests from starting and lets the current task finish. Queued work starts in order after successful completion, when a worker is available.
 - **Ask a side question** opens a separate answer without adding it to the conversation. Escape closes the answer and cancels an unfinished question. If there’s no conversation yet, the question stays above the message box. Choose **Send normally** to start the conversation with just the question, or **Edit as message** to change it first. Files already in the box stay there.
+
+If you attach a file while writing a correction, **Send correction now** sends only your text and leaves the file in the message box. To send both as a separate request, choose **Move text and file to queue**, then **Queue**. If the original task ends while the file is being added, choose a destination before sending.
+
+Side answers are temporary by default. Choose **Keep and continue** to save the exchange and a short excerpt from when you asked on this computer. Use **Ask here** in the side panel to follow up. Each completed exchange is saved with it. The bot uses the original excerpt and earlier side replies, without tools or later chat messages. Usage counts as usual.
+
+Open **Kept side questions** above the message box in the original conversation to return to an exchange. **Forget** removes that exchange and its excerpt. Deleting the last saved copy of the conversation also removes its side questions.
 
 While a question or approval is open, **Queue next task** lets you set aside another request without answering the card. If the original task finishes while you’re typing a follow-up, Gizmo keeps the draft and asks you to choose where it should go.
 
@@ -126,13 +146,19 @@ After a failure or interruption, resolve the earlier task before choosing **Resu
 
 If the original folder is gone, open **Task queue** and compare the previous and current folders. Check any paths in your instructions and make sure the attachments are still right. Confirm **Use current folder for these tasks** only when the new location is suitable. This leaves the queue paused until you resume it.
 
-Open a step on the checklist to inspect its status, result or reason for waiting. For a pending step, suggest skipping it, move it or add instructions. **Pause before step** stops before the next action, which can be earlier than the selected step. It cannot take back work already in progress. Use **Resume task** when ready. Plan changes are requests to the bot. All normal checks and approvals still apply.
+Choose **Pause after current action** beside the running reply to pause this task. Actions already running can finish. Gizmo closes pending approvals and waits before starting another action. Choose **Resume task** when ready. A saved research comparison has no pause, only **Stop**. A queue you paused stays paused until you choose **Resume queue**.
+
+Open a step on the checklist to inspect its status, result or reason for waiting. For a pending step, suggest skipping it, move it or add instructions. Plan changes are requests to the bot. All normal checks and approvals still apply.
 
 If Gizmo needs information, it asks in the chat and marks the bot as waiting for you. Answer the card above the message box. You can switch chats and finish an answer when you return. The window keeps it in memory only while that question is open. Password and credential fields clear when you switch away. Skipping a question lets the bot continue with a stated assumption. Choose **Allow once** for a single action. Where **Allow for longer…** is available, review who can use the [permission](approvals.md#approval-rules), what it covers and how long it lasts.
 
 Stop cancels a task. Cancelling does not undo an action already sent, or prove it did not happen: check uncertain effects.
 
-A reply whose tools created, changed, moved, copied or downloaded files lists them under the answer, with Show in folder, which selects the file in the file manager (it never opens it). Copy under a reply, a run report or your own message copies its Markdown. **⋯ → Copy messages** in the chat header copies the conversation as Markdown, leaving out work steps. Right-click in the window for Cut, Copy, Paste and Select all, spelling suggestions on a misspelled word in the message box, and Copy link address on a link.
+Select a passage in a completed answer, then choose **Quote in reply** above the message box. With the keyboard, focus the answer, select with Shift and the arrow keys, then press Tab and Enter. **Go to source** selects the same passage. **Remove quote** leaves your draft and files in place. Send a message or a follow-up with a quote of up to 4,000 characters. Invited bots receive the question without the quote. If the reply changed or the chat started a new conversation, remove the quote or select a passage again before sending.
+
+A reply whose tools created, changed, moved, copied or downloaded files lists them under the answer. Choose **Preview** or **Show in folder** beside a file.
+
+Copy under a reply, a run report or your own message copies its Markdown. **⋯ → Copy messages** in the chat header copies the conversation as Markdown, leaving out work steps. Right-click in the window for Cut, Copy, Paste and Select all, spelling suggestions on a misspelled word in the message box, and Copy link address on a link.
 
 ## Activity and usage
 
@@ -152,7 +178,7 @@ Open **Browser** in the selected bot’s header to browse beside your messages. 
 - **Manage sign-ins.** Click the bot’s name at the top of Browser. New specialists start with separate profiles. **Computer settings** lets a specialist use the shared profile instead. **Clear browsing data** signs out of sites and clears history for every bot using the selected profile.
 - **Save a page.** Press the star to bookmark the current page or edit its name, note and folder. A new tab shows the four most recently saved pages. Search all bookmarks in the address bar or choose **Bookmarks** to filter by folder or by **Saved by a bot**. **Library** also holds tabs, history and downloads. The **Bot** label marks bookmarks saved by a bot. Check the site beneath each title. Bookmarks survive clearing a profile. A bot with its own folder keeps downloads in its Downloads subfolder. Other downloads go to your usual Downloads folder.
 
-Each bot sees its own tabs. Popups stay with their opener. Each session can have eight bot-created tabs plus the ones you open. After 24 loaded pages, Gizmo can unload idle background tabs. A tab with work, a request for help or an active download stays loaded. Unloaded tabs keep their address and title, but reloading can lose unsaved entries. Finishing a task with **⋯ → Mark done**, ending a session, deleting it or restarting Gizmo closes its tabs.
+Each bot sees its own tabs. Popups stay with their opener. Each session can have eight bot-created tabs plus the ones you open. After 24 loaded pages, Gizmo can unload idle background tabs. A tab with work, a request for help or an active download stays loaded. Unloaded tabs keep their address and title, but reloading can lose unsaved entries. Finishing a task with **⋯ → Finish**, ending a session, deleting it or restarting Gizmo closes its tabs.
 
 Scheduled tasks use their bot’s sign-ins in fresh tabs when the open desktop app runs them. These tabs close when the run ends. The terminal and scheduler daemon have no browser. See [Tools](tools.md#browser).
 
@@ -186,21 +212,31 @@ To leave a page less to attack, Gizmo's browser tabs and artifact pages go witho
 
 Saving a file and opening its preview are separate steps. If a preview takes a while or fails, Gizmo gives you the file path. Use **Reload from the file** to try the preview again without repeating the save. Switching files or closing the panel cancels a preview that is still loading.
 
-Gizmo makes documents for you as real files (artifacts) and shows them beside the messages in the Files panel: an HTML page, a PDF, a PowerPoint presentation, or an Excel workbook. Ask for a report, a one-pager or a slide deck; the reply that made one shows a card for it, and the document opens in the panel's Files, beside the messages when there is room (the Files button in the bot header, which appears once the bot has documents and counts them, or the panel's switch). A row at the top of Files lists the documents for the current session. A workbook Gizmo saves with `write_document` opens there too.
+**Files** under a reply lists the files its tools reported writing. **Files** in the header counts distinct outputs in this conversation. Two files with the same name in different folders count separately. Replacing a file or previewing a workbook that was just saved does not count it twice.
+
+For a large batch, look in the panel for files beyond the first 20 listed under the reply. A saved conversation keeps up to 500 output references and 50 previews. The panel also lists the latest 100 incoming attachments.
+
+Choose **Preview** for a page, PDF, presentation or workbook. For a Word document, CSV or other file without a preview, **Show in folder** selects it in the file manager. Files you attached and existing files opened only for preview appear separately. **All files from this bot** opens History with the current bot and Files selected. You can filter by documents or attachments.
 
 A page is shown live, a PDF in the built-in PDF viewer, and a presentation or workbook as a preview drawn from the file: slides with their text, tables, charts and pictures, or sheets as a grid with number formats and the results stored for formulas. The preview is simplified; Open shows a presentation, workbook or PDF in PowerPoint, Excel or your PDF reader; a page is shown only in the panel, never opened in another program. The panel also reloads the file, saves a copy where you choose, shows it in its folder, and lists every artifact of this session. Ask Gizmo to change a document and the panel shows the new version.
 
 Select **Ask about this file** or **Summarize** to attach a copy to an editable message in the same chat. Finish or clear any existing draft first. Nothing is sent until you send the message. If the original changes while it’s open, choose **Reload from the file** before trying again.
 
+Use **Review notes** to collect changes as you read. Choose **Add note**, enter a page, slide, heading, cell range or excerpt, and describe the change. **Save note** keeps it locally with this bot’s conversation and file version. You can edit, resolve or reopen a note. Select the open notes you want and choose **Create a revised version** or one of the workbook options below. Preparing a draft leaves the notes open. If the file changes, reload it and add fresh notes after reviewing it again. Earlier notes stay visible for reference.
+
 Under **More**, use **Explain this section** to type a heading, page number or cell range, or paste a short passage. **Suggest improvements** asks for advice. **Create a revised version** asks the bot to save a new file and keep the original unchanged. **Compare with another file** lets you choose a second file on this computer and attaches copies of both. Cancelling the picker leaves your draft alone.
+
+For workbooks, **Review suggested edits** asks for advice without changing the file. **Export a values-only copy** explains what the built-in writer can keep before you choose **Draft export request**. The draft asks for a separate workbook with stored values. Formula results may be missing or out of date. The export drops formulas, charts and original formatting and won’t recalculate. To keep the workbook exactly as it is, use **Save a copy** in the file header.
 
 The panel's page is offline and separate from the app: it cannot load anything from the internet, reach Gizmo or leave for another address. A link it follows is offered to you to open in Gizmo's browser. Use the switch at the top of the panel to return to Browser or Files.
 
-Files are saved in `~/.orion/artifacts` unless you name a place or the bot works in a folder you chose, and they stay there after the session ends. The terminal and scheduled runs create the same files and say where they are. A resumed conversation lists its artifacts again in the panel, without their cards. What the tools take is in [Tools](tools.md#artifacts).
+Files are saved in `~/.orion/artifacts` unless you name a place or the bot works in a folder you chose, and they stay there after the session ends. The terminal and scheduled runs create the same files and say where they are. Reopening a conversation restores its recorded outputs to Files and the replies that produced them. Earlier conversations may only have preview records. If a file has moved, Gizmo tells you when you try to use its old location. What the tools take is in [Tools](tools.md#artifacts).
 
 ## How replies are shown
 
-Replies render basic Markdown as safe text: headings, emphasis, links, lists, inline code and fenced code. It is a lightweight renderer, not a full Markdown engine. Each request describes its limits so the model writes for it: short paragraphs and one-level lists, no Markdown tables, wide layouts, ASCII diagrams or emoji, headings and emphasis used sparingly, exact code and commands in code blocks, concise answers with only the detail that is needed. Unless you ask for a longer explanation, the model is asked to stay well under about 30 lines and to write long findings to a file instead.
+Replies support headings, emphasis, links, lists, compact Markdown tables, inline code and fenced code. Gizmo usually keeps answers short and writes longer findings to a file.
+
+When a comparison finishes, click a column heading or focus its sort button and press Enter. Each press cycles through ascending, descending and original order. Ties keep their original order and blank cells stay last. **Copy rows** copies the headers and displayed rows as tab-separated text for a spreadsheet. Formula-like cells paste as text. A warning appears if a row has more cells than the header or a table exceeds 40 columns. Sorting leaves the saved answer and **Copy as Markdown** unchanged.
 
 Model reasoning (streamed by providers that expose it) is shown for inspection only, hidden by default, and never treated as a tool request.
 

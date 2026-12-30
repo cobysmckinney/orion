@@ -1,61 +1,120 @@
-// The files a reply created, changed, moved, copied or saved, as its tools
-// reported them. The chat's UI collects them while a run works and sends them
-// with the run as plain display data (name, folder, kind and an id). The
-// paths stay here: "Show in folder" names a file by its id, and the main
-// process reveals only a file this record holds (never a path from the page).
-import { basename, dirname, isAbsolute } from "node:path";
-import { isToolFailure } from "../tool-results.js";
+// Opaque, chat-local ids are minted in main. A saved reply holds no id
+// that the renderer can use to reveal a file after a reset or restart.
+import { randomInt } from "node:crypto";
+import { basename, dirname } from "node:path";
+import { filesFromResult, outputKey, usableOutputPath } from "../conversation-files.js";
+import { MAX_ARTIFACTS, MAX_OUTPUT_FILES, MAX_TURN_FILES } from "../file-lists.js";
+import { listArtifacts } from "../artifacts/store.js";
 
-const MAX_TURN_FILES = 20;
-// Files a chat remembers for "Show in folder"; the oldest are forgotten first.
-const MAX_RECORDED_FILES = 500;
-const MAX_PATH_CHARS = 4096;
+export { filesFromResult };
 
-const usablePath = (value) => typeof value === "string" && value.length > 0 && value.length <= MAX_PATH_CHARS && isAbsolute(value) && !value.includes("\0");
-
-// What one tool result says it wrote: [{ path, kind }]. kind: created,
-// changed, moved, copied or saved (a downloaded document).
-export function filesFromResult(result) {
-  if (!result || typeof result !== "object" || isToolFailure(result)) return [];
-  const found = [];
-  const add = (path, kind) => { if (usablePath(path)) found.push({ path, kind }); };
-  if (result.action === "file_created") add(result.path, "created");
-  else if (result.action === "modified") add(result.path, "changed");
-  else if (result.action === "moved") add(result.destination, "moved");
-  else if (result.action === "copied") add(result.destination, "copied");
-  if (typeof result.saved_path === "string") add(result.saved_path, "saved");
-  return found;
+// Live and saved-only History must choose the same action for each file.
+// Both inputs hold { path, view } pairs, with the newest writes first.
+// Keep the parent folder's name only when the user needs it to tell two
+// equally named results apart. No path from this index goes to the page.
+export function historyFileViews(previews, outputs) {
+  const rows = new Map(), counts = new Map();
+  for (const { path, view } of [...previews, ...outputs]) {
+    const key = path ? outputKey(path) : view.id;
+    const prior = rows.get(key);
+    if (prior) {
+      if (!view.id) delete prior.view.shown;
+      continue;
+    }
+    const name = String(view.name ?? "").toLowerCase();
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+    rows.set(key, { path, name, view: { ...view } });
+  }
+  return [...rows.values()].map(({ path, name, view }) => {
+    if (path && counts.get(name) > 1) view.location = basename(dirname(path)).slice(0, 255);
+    return view;
+  });
 }
 
-// One chat's record. startRun() begins a reply; add(result) takes a tool's
-// result; finishRun() returns the reply's files as display data, or [] when
-// it wrote none; pathOf(id) is the path behind an id (null when unknown).
-export function createFileRecord({ maxPerRun = MAX_TURN_FILES, maxRecorded = MAX_RECORDED_FILES } = {}) {
-  const paths = new Map();
-  let serial = 0, run = new Map(), more = 0;
+export function createFileRecord({ maxPerRun = MAX_TURN_FILES, maxRecorded = MAX_OUTPUT_FILES } = {}) {
+  const paths = new Map(), ids = new Map(), previews = new Map();
+  let serial = randomInt(2 ** 40), run = new Map(), more = 0;
+
+  function forget(key) {
+    if (!previews.has(key) && !paths.has(ids.get(key))) ids.delete(key);
+  }
+
+  function idFor(key) {
+    if (!ids.has(key)) ids.set(key, ++serial);
+    return ids.get(key);
+  }
+
+  // Associate a card and a receipt only by their full paths here. A
+  // preview by itself never grants the ability to reveal a written file.
+  function preview(path, view) {
+    if (!usableOutputPath(path)) return view;
+    const key = outputKey(path);
+    const linked = { ...view, fileId: idFor(key) };
+    previews.set(key, linked);
+    if (previews.size > MAX_ARTIFACTS) {
+      const oldest = previews.keys().next().value;
+      previews.delete(oldest);
+      forget(oldest);
+    }
+    return linked;
+  }
+
+  function display(id, path, kind) {
+    // Preview records stay path-free, even when the file also has a
+    // write receipt. Ordinary files keep the folder shown in the reply.
+    const folder = previews.has(outputKey(path)) ? "" : dirname(path).slice(0, 1024);
+    return { id, name: basename(path).slice(0, 255), folder, kind };
+  }
+
+  function remember({ path, kind, updatedAt }) {
+    const key = outputKey(path), id = idFor(key);
+    paths.delete(id);
+    paths.set(id, { path, kind, updatedAt });
+    if (paths.size > maxRecorded) {
+      const [oldest, item] = paths.entries().next().value;
+      paths.delete(oldest);
+      forget(outputKey(item.path));
+    }
+    return display(id, path, kind);
+  }
+
+  function recorded() {
+    return [...paths].map(([id, { path, kind, updatedAt }]) => ({ ...display(id, path, kind), updatedAt }));
+  }
+
   return {
+    preview, recorded,
     startRun() { run = new Map(); more = 0; },
-    add(result) {
-      for (const { path, kind } of filesFromResult(result)) {
-        const key = process.platform === "win32" ? path.toLowerCase() : path;
-        // The first report says what the reply did: created, then changed, is created.
+    add(result, tool) {
+      for (const { path, kind } of filesFromResult(result, tool)) {
+        const key = outputKey(path);
         if (run.has(key)) continue;
-        if (run.size >= maxPerRun) { more++; continue; }
-        run.set(key, { path, kind });
+        if (run.size >= maxRecorded) { more++; continue; }
+        run.set(key, { path, kind, updatedAt: Date.now() });
       }
     },
     finishRun() {
-      const files = [...run.values()].map(({ path, kind }) => {
-        const id = ++serial;
-        paths.set(id, path);
-        if (paths.size > maxRecorded) paths.delete(paths.keys().next().value);
-        return { id, name: basename(path).slice(0, 255), folder: dirname(path).slice(0, 1024), kind };
-      });
-      const view = { files, more };
+      const all = [...run.values()].map(remember);
+      const view = { files: all.slice(0, maxPerRun), more: more + Math.max(0, all.length - maxPerRun) };
       run = new Map(); more = 0;
       return view;
     },
-    pathOf: (id) => (Number.isSafeInteger(id) ? paths.get(id) ?? null : null),
-    clear() { paths.clear(); run = new Map(); more = 0; },
+    restore(outputs, artifacts) {
+      const byReply = new Map();
+      const views = listArtifacts({ items: artifacts ?? [] });
+      views.forEach((view, index) => preview(artifacts[index].path, view));
+      for (const output of outputs) {
+        const file = remember(output);
+        const artifact = previews.get(outputKey(output.path));
+        if (artifact) file.artifact = artifact;
+        const reply = byReply.get(output.replyId) ?? { files: [], more: 0 };
+        if (reply.files.length < maxPerRun) reply.files.push(file);
+        else reply.more++;
+        byReply.set(output.replyId, reply);
+      }
+      return byReply;
+    },
+    pathOf: id => Number.isSafeInteger(id) ? paths.get(id)?.path ?? null : null,
+    clear() { paths.clear(); ids.clear(); previews.clear(); run = new Map(); more = 0; },
   };
 }

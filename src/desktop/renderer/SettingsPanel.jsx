@@ -119,6 +119,8 @@ function TextSetting({ value, onCommit, secret = false, ...input }) {
     onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur(); } }} />;
 }
 
+const IDLE_CHOICES = [[0, 'Never'], [1, 'After 1 day'], [3, 'After 3 days'], [7, 'After 7 days'], [14, 'After 14 days'], [30, 'After 30 days']];
+
 function BehaviorSettings({ values, commit, preferences, onPreferences }) {
   const follows = !values.runsDisabled && values.schedulerEnabled && preferences?.automaticFollowUps !== false;
   return <>
@@ -142,6 +144,14 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
         description="How many requests your bots can work on at once."
         value={values.maxWorkingChats} onChange={count => commit({ maxWorkingChats: Number(count) })} choices={MAX_WORKING_CHOICES} />}
     </SettingsGroup>
+    {preferences && onPreferences && <SettingsGroup title="Conversations">
+      <Toggle id="suggest-finish-setting" label="Suggest Finish after a reply"
+        description="Gizmo can offer to finish a conversation. You decide whether to close it."
+        checked={preferences.modelDone} onChange={modelDone => onPreferences({ modelDone })} />
+      <SettingSelect id="idle-cleanup" label="Move idle conversations to Done"
+        description="Closes their tabs. Skips the current chat, drafts, kept conversations, specialists and work that needs you."
+        value={preferences.autoDoneDays} onChange={days => onPreferences({ autoDoneDays: Number(days) })} choices={IDLE_CHOICES} />
+    </SettingsGroup>}
     <SettingsGroup title="Replies">
       {preferences && onPreferences &&
         <Toggle id="show-usage" label="Show usage and cost" description="Show totals under replies and in the conversation menu."
@@ -384,8 +394,8 @@ function HistoryBudget() {
   const { conversations, kept, bytes, limits } = data;
   const notice = unreadableSessionsText(data.unreadable);
   return <p id="history-budget" className="settings-empty">
-    Saved conversations use {byteLabel(bytes)} of {byteLabel(limits.bytes)} and {conversations.toLocaleString()} of {limits.conversations.toLocaleString()} entries ({kept.toLocaleString()} pinned).
-    {' '}At either limit, Gizmo clears the oldest eligible entries first. Active bot messages and pinned conversations stay.
+    Saved conversations use {byteLabel(bytes)} of {byteLabel(limits.bytes)} and {conversations.toLocaleString()} of {limits.conversations.toLocaleString()} entries ({kept.toLocaleString()} kept).
+    {' '}At either limit, Gizmo clears the oldest eligible entries first. Kept conversations and active bot messages stay.
     {notice && <><br />{notice}.</>}
   </p>;
 }

@@ -666,3 +666,54 @@ test("in ask mode the approval shows the destination and outline, and a denial w
   assert.match(refused.result.error, /already exists/);
   assert.equal(texts(path)[0], "Vendor review");
 });
+
+test("a scripted values-only export keeps numeric zero and text IDs and flags a missing cache without changing the source", async () => {
+  const { filePrompt } = await import("../src/desktop/renderer/file-draft.js");
+  const { storeAttachmentFromPath } = await import("../src/attachments.js");
+  // A charted XlsxWriter workbook with D2's cached result removed.
+  const bytes = readFileSync(join(import.meta.dirname, "fixtures/budget-with-chart.xlsx"));
+  const source = target(".xlsx"), output = target(".xlsx");
+  writeFileSync(source, bytes);
+  const attachment = storeAttachmentFromPath(source);
+  const preview = parseWorkbook(bytes);
+  assert.deepEqual(preview.sheets[0].rows[1].cells.map(cell => cell.text), ["00123", "42", "0", "=SUM(B2:C2)"]);
+  assert.ok(zipParts(bytes, () => {}).names.includes("xl/charts/chart1.xml"));
+  mkdirSync(CONFIG_DIR, { recursive: true });
+  writeFileSync(CONFIG_PATH, "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\nLEARNING=off\n");
+  await askBefore("write_document");
+  let results = [];
+  const ui = mockUi(), approvals = [];
+  ui.confirmTool = async tool => { approvals.push(formatToolApproval(tool)); return true; };
+  // Drive the same extract and write tools a user-approved request can use.
+  // This models the requested conversion, not a promise about a live model.
+  const api = async messages => {
+    results = toolResults(messages);
+    if (!results.length) return toolCall("extract_document", { path: attachment.path });
+    if (results.length === 1 && results[0].items) {
+      const [head, body] = results[0].items;
+      const { A, B, C, D } = body.cells;
+      const cached = cell => cell.cached_value === null ? null : Number(cell.cached_value);
+      return toolCall("write_document", { path: output, sheets: [{ name: body.sheet, header: true,
+        rows: [Object.values(head.cells), [A, Number(B), cached(C), cached(D)]] }] });
+    }
+    return finishReply({ role: "assistant", content: "D2 had no stored result and was left blank." }, "stop");
+  };
+  const agent = quitAfter(createAgent(ui, { executeLlmCall: api, loadCustomTools: async () => [] }));
+  await agent.start();
+  await agent.submit(filePrompt("export", "", "xlsx"), { attachments: [attachment] });
+  await agent.quit();
+  const [extracted, written] = results;
+  assert.deepEqual(extracted.items[1].cells, { A: "00123", B: "42",
+    C: { formula: "B2-42", cached_value: "0" }, D: { formula: "SUM(B2:C2)", cached_value: null } });
+  assert.ok(extracted.warnings.some(text => text.includes("no cached value")));
+  assert.ok(extracted.warnings.some(text => text.includes("xl/charts/chart1.xml")));
+  assert.ok(approvals.some(text => /write_document.*Save an Excel workbook/s.test(text)));
+  assert.equal(written.action, "document_created");
+  const copy = readFileSync(output), zip = zipParts(copy, () => {});
+  assert.deepEqual(parseXlsx(copy, () => {}).items.filter(cell => cell.row === 2).map(cell => [cell.address, cell.kind, cell.value]),
+    [["A2", "text", "00123"], ["B2", "number", "42"], ["C2", "number", "0"]]);
+  assert.doesNotMatch(zip.read("xl/worksheets/sheet1.xml"), /<f[\s>]|<c r="D2"/);
+  assert.equal(zip.names.some(name => name.startsWith("xl/charts/")), false);
+  assert.deepEqual(readFileSync(source), bytes);
+  assert.deepEqual(readFileSync(attachment.path), bytes);
+});

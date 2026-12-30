@@ -17,7 +17,7 @@ import { COMMANDS, HELP_TEXT } from "./command-catalog.js";
 import { endsWithPost } from "./host-posts.js";
 import { runFeatureAction } from "../features/index.js";
 import { acceptPlanRequest, planRequest } from "./plan-controls.js";
-import { MAX_TASK_TEXT_CHARS, parseInput, combineFollowUps } from "../message-input.js";
+import { MAX_TASK_TEXT_CHARS, TASK_PAUSE_TEXT, parseInput, combineFollowUps } from "../message-input.js";
 
 // A task id as Gizmo makes them (randomUUID).
 const TASK_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -42,7 +42,7 @@ export function installCommands(ctx) {
   // A correction to the running task, applied before its next action. Only
   // a task turn (a message, /continue, /author-skill or /learn) applies
   // one; /models, /tools test or /skills curate would leave it queued.
-  function updateCommand(argument) {
+  function updateCommand(argument, { offered }) {
     const { message, error } = activeTaskMessage(argument);
     if (ctx.operation?.finishing && message && !error) {
       if (typeof ui.followUp === "function") return ctx.followUp("cancelled", message);
@@ -52,7 +52,7 @@ export function installCommands(ctx) {
         ctx.operation.controller.signal.aborted) {
       return display('Task', 'Update requires a running task and a message of at most 50000 characters: /update <message>. Nothing queued.');
     }
-    if (!queueUpdate(message)) return display('Task', 'Your follow-up was not saved, so it was not queued. Try again.');
+    if (!queueUpdate(message, { quote: offered.quote })) return display('Task', 'Your follow-up was not saved, so it was not queued. Try again.');
   }
 
   function controlPlan(revision, index, action, text = "") {
@@ -63,17 +63,41 @@ export function installCommands(ctx) {
     return true;
   }
 
-  function queueUpdate(message) {
+  function pauseTask(pauseId) {
+    const current = ctx.operation;
+    if (!current?.turn || !current.pauseId || current.pauseId !== pauseId || !ctx.isCurrent(current) ||
+        current.finishing || current.review || current.controller.signal.aborted || current.turn.taskEvidence !== ctx.activeTaskEvidence) {
+      throw new Error("That task is no longer running. Check the current task.");
+    }
+    if (current.pauseRequested) return true;
+    // An unread instruction already provides the durable update. Keep it
+    // and its quote intact, even if there is no room left to append a
+    // generated note.
+    const { text: message = TASK_PAUSE_TEXT, quote } = current.pendingUpdate ?? {};
+    if (!queueUpdate(message, { quote, pause: true })) throw new Error("The pause could not be saved. The task is still running.");
+    // The proposal was superseded, so closing its prompt cannot record a
+    // denial or grant permission. Already dispatched actions keep running.
+    ui.cancelModal();
+    return true;
+  }
+
+  function queueUpdate(message, { quote, pause = false } = {}) {
     const taskId = ctx.activeTaskEvidence.taskId;
     const previousUpdate = ctx.latestTaskUpdate;
     const previousPending = ctx.operation.pendingUpdate;
+    // Desktop and plan updates can combine several unread messages. Keep
+    // the original reference with them instead of silently replacing it.
+    if (previousPending?.quote && message.startsWith(previousPending.text + "\n\n")) {
+      if (quote) throw new Error("Wait for Gizmo to read the previous quote before sending another.");
+      quote = previousPending.quote;
+    }
     const previousRevision = ctx.operation.steeringRevision;
     const priorHolds = ctx.knowledgeHolds;
     const priorDirection = ctx.operation.turn.reviewedDirection;
     guardUnreadDirection(ctx, ctx.operation.turn, message);
     ctx.operation.steeringRevision = (previousRevision ?? 0) + 1;
-    ctx.operation.pendingUpdate = { taskId, text: message, status: 'received' };
-    ctx.latestTaskUpdate = { taskId, text: message, status: 'received' };
+    ctx.operation.pendingUpdate = { taskId, text: message, status: 'received', ...(quote && { quote }) };
+    ctx.latestTaskUpdate = { ...ctx.operation.pendingUpdate };
     if (!ctx.checkpoint()) {
       ctx.knowledgeHolds = priorHolds;
       ctx.operation.turn.reviewedDirection = priorDirection;
@@ -82,8 +106,11 @@ export function installCommands(ctx) {
       ctx.latestTaskUpdate = previousUpdate;
       return false;
     }
+    if (pause) ctx.operation.pauseRequested = true;
     ui.activity(`Follow-up queued for task ${taskId}: applied before another action or the final reply. Effects already dispatched are not undone.`);
-    ctx.followUp('queued', message);
+    // Only the user's unread text belongs in the waiting card or back
+    // in the composer if Stop wins before the pause takes effect.
+    ctx.followUp('queued', pause && !previousPending ? "" : message, quote);
     return true;
   }
 
@@ -185,7 +212,7 @@ export function installCommands(ctx) {
       if (ctx.closed || ctx.generation !== generation) return;
       if (!accepted) {
         // A draft with attachments stays with its host until accepted.
-        if (offered.draft && !offered.attachments.length) ui.restoreInput(offered.draft);
+        if (offered.draft && !offered.attachments.length && !offered.quote) ui.restoreInput(offered.draft);
         return;
       }
     }
@@ -223,7 +250,7 @@ export function installCommands(ctx) {
   function startTurn(text, offered, { linkedTaskId = null, userMessage, direction = userMessage }) {
     return startMessage(offered, {
       kind: "turn", state: "Thinking", taskTurn: true, checkpointAfter: true, userMessage, linkedTaskId,
-      run: (current, files) => ctx.runTurn(text, current, { ...files, board: offered.board,
+      run: (current, files) => ctx.runTurn(text, current, { ...files, board: offered.board, quote: offered.quote,
         direction: direction && !offered.automatic }, linkedTaskId),
     });
   }
@@ -474,7 +501,7 @@ export function installCommands(ctx) {
     const attachments = Array.isArray(options.attachments) ? options.attachments : [];
     const input = raw.trim() || (attachments.length ? "Please look at the attached files." : "");
     if (!input || ctx.closed) return;
-    const offered = { draft: options.draft ?? raw, attachments, onMessageAccepted: options.onMessageAccepted, automatic: options.automatic === true };
+    const offered = { draft: options.draft ?? raw, attachments, quote: options.quote, onMessageAccepted: options.onMessageAccepted, automatic: options.automatic === true };
 
     // A browser note prefixed to plain text can start with a slash. Only
     // the command the user actually typed in the composer is a command.
@@ -501,5 +528,6 @@ export function installCommands(ctx) {
   return {
     submit: (raw, options) => ctx.inWorkspace(() => submit(raw, options)),
     controlPlan: (...args) => ctx.inWorkspace(() => controlPlan(...args)),
+    pauseTask: pauseId => ctx.inWorkspace(() => pauseTask(pauseId)),
   };
 }

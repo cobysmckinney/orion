@@ -13,13 +13,13 @@ import { conversationMarkdown, hasConversationMessages } from './copy-markdown.j
 export function ChatMenu(props) {
   const { open, setOpen, root, trigger, act } = useMenu();
   return <div className="chat-menu-root" ref={root}>
-    <IconButton ref={trigger} id="chat-menu-toggle" icon="more" size={18} label="More conversation actions"
+    <IconButton ref={trigger} id="chat-menu-toggle" icon="more" size={18} label="Conversation actions"
       aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)} />
     {open && <ConversationActions {...props} act={act} />}
   </div>;
 }
 
-export function ConversationActions({ chat, bot, summary, busy, activityOpen, onRename, onDelete, onError, act }) {
+export function ConversationActions({ chat, bot, summary, busy, activityOpen, onNewTask, onFinish, onRename, onDelete, onError, act }) {
   const actions = useChatActions();
   const { showUsage } = usePreferences();
   const [copied, setCopied] = useCopied();
@@ -35,23 +35,29 @@ export function ConversationActions({ chat, bot, summary, busy, activityOpen, on
   // messages or a named conversation that hasn't received a reply yet.
   const canManage = !bot && (canCopy || summary?.sessionId || summary?.customTitle);
   const kept = summary?.kept === true;
+  const keepAction = kept ? 'Stop keeping in History' : 'Keep in History';
   const instructions = bot?.mission?.trim();
   const canRun = instructions && instructions !== DEFAULT_MISSION && !bot.runsDisabled;
   const unavailable = canRun && runNowUnavailable(bot);
   return <div ref={menu} className="header-menu" role="menu" aria-label="Conversation actions" onKeyDown={onMenuKeys}>
-    {(!bot || canCopy || summary?.sessionId) && <MenuItem id="new-conversation" disabled={!summary || !!bot && (busy || !!summary.pending || summary.workspaceMismatch)}
-      onClick={act(() => actions.newConversation(chat.id))}>
-      <Icon name="chat" size={16} /><span>New conversation<small>Keep this chat in history</small></span>
+    {(!bot || canCopy || summary?.sessionId || chat.continuation) && <MenuItem id="new-chat-task" disabled={!summary || summary.ready === false || busy || summary.workspaceMismatch ||
+      summary.answering || chat.side?.status === 'answering'} onClick={act(onNewTask)}>
+      <Icon name="chat" size={16} /><span>Start a new task in this conversation…<small>Keep messages, draft and tabs</small></span>
     </MenuItem>}
     {canCopy && <MenuItem id="copy-conversation" onClick={copy}>
       <Icon name={copied ? 'check' : 'copy'} size={16} />
       <span>{copied ? 'Copied' : chat.entries?.[0]?.id === 'truncated' ? 'Copy recent messages' : 'Copy messages'}</span></MenuItem>}
     {canManage && <>
-      {!busy && !summary?.pending && canSettle(summary) && <MenuItem id="settle-chat" onClick={act(() => actions.settle(chat.id, true))}
-        title="Finish this task and save the conversation"><Icon name="check" size={16} />Mark done</MenuItem>}
+      {!busy && chat.side?.status !== 'answering' && canSettle(summary) && <MenuItem id="settle-chat" onClick={act(onFinish)}>
+        <Icon name="check" size={16} /><span>Finish…<small>Save in History and close tabs</small></span></MenuItem>}
       {summary?.sessionId && <MenuItem id="keep-conversation" role="menuitemcheckbox" aria-checked={kept}
+        aria-label={keepAction} aria-describedby="keep-conversation-hint"
         disabled={busy || summary.workspaceMismatch} onClick={act(() => actions.keep(chat.id, !kept))}>
-        <Icon name="pin" size={16} /><span>{kept ? 'Unpin' : 'Pin'}<small>{kept ? 'Allow automatic cleanup' : 'Protect from automatic cleanup'}</small></span></MenuItem>}
+        <Icon name="bookmarks" size={16} /><span>{keepAction}<small id="keep-conversation-hint">
+          {kept ? 'Automatic cleanup can remove this conversation when History reaches either limit.'
+            : 'Protect this conversation from automatic cleanup.'}
+        </small></span>
+      </MenuItem>}
       <MenuItem id="rename-chat" onClick={act(onRename)}>
         <Icon name="pencil" size={16} /><span>Rename conversation</span></MenuItem>
     </>}

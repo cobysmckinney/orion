@@ -117,7 +117,7 @@ const scopeKey = ({ run = null, chat = null } = {}) => (run ? `run:${run}` : typ
 // then the user's message in that chat (src/desktop/chats.js handBackNote).
 export function createBrowserManager({ profilePath, send = () => {}, screenshots = createScreenshotStore(), onHandoff = () => {}, handoffLimitMs = HANDOFF_LIMIT_MS,
   bookmarks = createBookmarkStore(), chatWorking = () => false, maxChatTabs = MAX_CHAT_TABS, maxLoadedTabs = MAX_LOADED_TABS, restoreTimeoutMs, visits = createVisitStore(),
-  onHandBackNote = () => {}, computerForChat = () => null } = {}) {
+  onHandBackNote = () => {}, computerForChat = () => null, onTabsChanged = () => {} } = {}) {
   const tabs = new Map();
   const downloads = [];
   let nextFinishOrder = 1;
@@ -685,6 +685,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       takenOver: null };
     connect(tab, viewInstance, { fromPage });
     tabs.set(tab.id, tab);
+    if (!run) queueMicrotask(onTabsChanged);
     // A run's tab never becomes the panel's: nobody asked to watch it.
     if (activate || (!activeIn(scope) && !run)) activeTabs.set(scope, tab.id);
     placeAll();
@@ -968,6 +969,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // A tab is gone: closed here, or by its own page (a sign-in popup).
   function forget(tab) {
     if (!tabs.delete(tab.id)) return;
+    if (!disposed && !tab.run) queueMicrotask(onTabsChanged);
     tab.reloading?.loaded.resolve();
     detachView(tab);
     tab.handoff?.answer?.("closed");
@@ -1815,6 +1817,11 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
 
   return {
     user, run, describe, pageSite, view, waitingChats, pausedChats, showChat, attachWindow,
+    // Include background and unloaded tabs. A tab needn't be waiting for
+    // input to belong to a conversation the user wants to return to.
+    hasTabs: chat => tabsIn(scopeKey({ chat })).length > 0,
+    downloadingChats: () => downloads.filter(entry => entry.scope.startsWith("chat:") && entry.state === "progressing")
+      .map(entry => entry.scope.slice(5)),
     clearBotProfile: profiles.clearBot,
     // A run ended (src/browser/run-channel.js): the tabs it opened close.
     endRun(run) {

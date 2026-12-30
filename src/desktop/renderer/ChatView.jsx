@@ -16,14 +16,14 @@ import { Turn, Spinner } from './Turn.jsx';
 import { restoredRequest } from './turns.js';
 import { ChatReferences, copyMessageSelection, Markdown } from './Markdown.jsx';
 import { invitationPeers } from '../../bot-mentions.js';
-import { SidePanel, SIDE_CLOSE_MS } from './SidePanel.jsx';
+import { KeptSides, SidePanel, SIDE_CLOSE_MS } from './SidePanel.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { BRAND } from './brand.js';
-import { chatActivity, chatStatusView, chatTitle, pendingRestore, livePhase } from './chat-store.js';
+import { canSettle, chatActivity, chatStatusView, chatTitle, pendingRestore, livePhase } from './chat-store.js';
 import { mayTakeFocus } from './focus-policy.js';
 import { sentMessages } from './composer-input.js';
-import { Button, useChange, useLatest, RenameField } from './ui.jsx';
-import { DeleteChatPrompt } from './Dialogs.jsx';
+import { Button, useChange, useLatest, usePreferences, RenameField } from './ui.jsx';
+import { Confirmation, DeleteChatPrompt } from './Dialogs.jsx';
 import { useChatActions } from './chat-actions.js';
 import { withShortcut } from '../shortcuts.js';
 import { IS_MAC } from './app-shortcuts.js';
@@ -180,6 +180,7 @@ function QueuedFollowUp({ followUp, reader = BRAND }) {
       {followUp.next
         ? <p className="queued-label hstack" role="status">Queued · {reader} reads this with your next message</p>
         : <p className="queued-label hstack" role="status"><Spinner />Queued · {reader} reads this before its next step</p>}
+      {followUp.quote && <blockquote className="quoted-passage">{followUp.quote.text}</blockquote>}
       {followUp.next ? <div className="message-content queued-note">{followUp.text}</div> : <Markdown text={followUp.text} />}
     </article>
   </div>;
@@ -206,10 +207,42 @@ function focusChatMenu() {
   document.getElementById('chat-menu-toggle')?.focus();
 }
 
+function WorkingFolder({ directory }) {
+  return <span className="conversation-folder">Working folder <strong>{directory || 'Default workspace'}</strong></span>;
+}
+
+// A specialist resets its own conversation in place. Gizmo opens another
+// one, so pending work and tabs can stay with the earlier conversation.
+function StartPrompt({ task, chat, summary, profile, directory, specialist, changed, busy, onCancel, onConfirm }) {
+  const actions = useChatActions();
+  const blocked = [];
+  if (changed || !summary) blocked.push('The conversation changed. Close this preview and check it again.');
+  else if (task || specialist) {
+    if (busy || !summary.ready || summary.answering || chat.side?.status === 'answering') blocked.push('Wait for this bot to finish first.');
+    if (!task) {
+      if (chat.continuation) blocked.push('Finish the earlier task or choose “Start a new task in this conversation” first.');
+      if (summary.pending) blocked.push('Finish or remove the queued tasks first.');
+      if (summary.browserWait || summary.browserPaused) blocked.push('Finish the pending browser decision first.');
+      if (actions.hasDraft(chat.id) || summary.hasDraft && !summary.pending) blocked.push('Send or clear this bot’s draft, files and browser notes first.');
+    }
+  }
+  const id = task ? 'task-start' : 'conversation-start';
+  return <Confirmation id={id} title={task ? 'Start a new task in this conversation?' : `New conversation with ${profile.name}?`}
+    onCancel={onCancel} action={<Button id={`${id}-confirm`} variant="primary" disabled={!!blocked.length} onClick={onConfirm}>
+      {task ? 'Start new task' : 'New conversation'}
+    </Button>}>
+    {task ? 'Your next message starts a new task. Messages, your draft, queued work and open tabs stay here. Task permissions end.'
+      : specialist ? 'This bot saves earlier messages in History and starts with an empty message box. Its open tabs stay here.'
+        : 'Start with an empty message box and no tabs. Your draft, open tabs and any work in progress stay in this conversation. Find it in History.'}
+    <WorkingFolder directory={directory} />
+    {blocked.map(reason => <span className="conversation-block" key={reason}>{reason}</span>)}
+  </Confirmation>;
+}
+
 // Keep the bot centered between History and the workspace controls.
 // Stop stays directly available throughout a run.
 function ChatHeader({ chat, title, summary, bot, profile, presence, busy, activityOpen, browserOpen, artifacts, artifactOpen, detailsOpen, onDetails,
-  onClear, onRename, onDelete, onToggleBrowser, onToggleArtifacts, onStop, onCloseAdmin, onError }) {
+  onNewConversation, onNewTask, onFinish, onRename, onDelete, onToggleBrowser, onToggleArtifacts, onStop, onCloseAdmin, onError }) {
   const status = chatStatusView(summary);
   const actions = useChatActions();
   const subtitle = presence.tone !== 'idle' ? presence.sub : bot ? bot.profileStatus
@@ -228,9 +261,9 @@ function ChatHeader({ chat, title, summary, bot, profile, presence, busy, activi
     <div className="chat-leading hstack">
       <SidebarOpener />
       <IconButton id="start-conversation" icon="pencil" size={18} label="New conversation"
-        disabled={!summary || !!bot && (busy || !!summary.pending || summary.workspaceMismatch)}
-        title={bot && (busy || summary?.pending) ? 'Finish this bot’s tasks before starting a new conversation' : 'New conversation'}
-        onClick={() => actions.newConversation(summary.id)} />
+        disabled={!summary || !!bot && (busy || summary.workspaceMismatch)}
+        title={bot && busy ? 'Finish this bot’s tasks before starting a new conversation' : 'New conversation'}
+        onClick={onNewConversation} />
       <IconButton id="history-toggle" icon="history" size={19} onClick={() => actions.navigate('bot-history')}
         label={`History for ${profile.name}`} title={withShortcut('History', 'find-history', { mac: IS_MAC })} />
     </div>
@@ -260,13 +293,11 @@ function ChatHeader({ chat, title, summary, bot, profile, presence, busy, activi
           aria-label="Browser" title={withShortcut('Browser', 'toggle-browser', { mac: IS_MAC })}>
           <Icon name="globe" size={18} /></button>
         <button id="artifact-toggle" type="button" className="header-button artifact-toggle" onClick={onToggleArtifacts} aria-pressed={artifactOpen === true}
-          aria-label={artifacts ? `Files (${artifacts})` : 'Files'} title="Files from this bot">
+          aria-label={artifacts ? `Files, ${artifacts}` : 'Files'} title="Outputs in this conversation">
           <Icon name="folder" size={18} />{artifacts > 0 && <span className="artifact-count" aria-hidden="true">{artifacts}</span>}</button>
       </div>
-      <IconButton id="clear-chat" icon="check" size={21} label="Clear chat and start a new task"
-        disabled={!onClear || busy || !summary?.ready || status.status !== 'idle'} onClick={onClear} />
       <ChatMenu chat={chat} bot={bot} summary={summary} busy={busy} activityOpen={activityOpen}
-        onRename={() => setRenaming(true)} onDelete={onDelete} onError={onError} />
+        onNewTask={onNewTask} onFinish={onFinish} onRename={() => setRenaming(true)} onDelete={onDelete} onError={onError} />
       <button id="stop" type="button" className="stop-button inline-row" onClick={onStop} hidden={!busy} title={withShortcut('Stop the task', 'stop', { mac: IS_MAC })}><Icon name="stop" size={14} /> Stop</button>
     </div>
   </header>;
@@ -275,7 +306,7 @@ function ChatHeader({ chat, title, summary, bot, profile, presence, busy, activi
 // bot: set when this is the chat with one of the user's bots (bots view entry).
 // Its controls act through the window's chat actions (chat-actions.js).
 export const ChatView = memo(function ChatView({ chat, summary, chats, bot = null, profiles, botGroups, mainBot = orion, overview, setupRequired, onGuidedSetup, tourOffer = null, activityOpen, browserOpen, artifactOpen, savedDraft, savedScroll, detailsOpen, onDetails, covered,
-  composeRequest, attachRequest, unfinished, onResumeWork }) {
+  composeRequest, attachRequest, unfinished, onResumeWork, fileCount }) {
   const actions = useChatActions();
   const conversation = useRef(null);
   const input = useRef(null);
@@ -326,13 +357,13 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   // path, so its retries are the only ones (no second retry budget).
   const retry = useCallback(() => actions.submit(chat.id, '/continue', []).catch(error => actions.report(error, chat.id)), [chat.id]);
   const onHelp = useCallback(topic => actions.showHelp?.(topic), []);
-  // The side answer (/btw) slides away, then is discarded.
+  // Dismiss the live request now, even while the panel slides away.
   const [closingSide, setClosingSide] = useState(null);
   const sideId = chat.side?.id ?? null;
   const closeSide = useCallback(() => {
     if (sideId === null) return;
     setClosingSide(sideId);
-    setTimeout(() => actions.dismissSide(chat.id, sideId), SIDE_CLOSE_MS);
+    actions.dismissSide(chat.id, sideId, SIDE_CLOSE_MS);
   }, [chat.id, sideId]);
 
   // Layout may have changed since the last scroll event. Record the actual
@@ -394,7 +425,6 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   };
   const jumpToLatest = () => { following.current = true; setAtBottom(true); pinToBottom(); };
   const submit = (...args) => { following.current = true; setAtBottom(true); return actions.submit(chat.id, ...args); };
-  const canClear = !workspaceMismatch && !summary?.pending && (chat.entries.length || chat.side || chat.followUp) && chat.side?.status !== 'answering';
   const start = text => setStarter({ text, starter: true });
   // Up-arrow recall reads sent messages only when the key is pressed.
   const entries = useRef(chat.entries);
@@ -408,8 +438,36 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   const phaseText = phase === 'Ready' ? '' : phase;
   // Delete in the "⋯" menu asks first.
   const [deleting, setDeleting] = useState(false);
+  const [starting, setStarting] = useState(null);
+  const previewStart = (task, trigger) => setStarting({ task, trigger, conversation: chat.conversation });
+  const newConversation = event => {
+    // Main still checks tab ownership and any pending work for a chat that
+    // looks untouched in the window.
+    if (!bot && actions.isBlank(chat.id)) {
+      input.current?.focus();
+      actions.newConversation(chat.id);
+      return;
+    }
+    previewStart(false, event.currentTarget);
+  };
+  const startConfirmed = () => {
+    setStarting(null);
+    if (starting.task) {
+      input.current?.focus();
+      actions.submit(chat.id, '/task new', []).catch(report);
+    } else actions.newConversation(chat.id);
+  };
+  const [finishing, setFinishing] = useState(null);
+  const { modelDone } = usePreferences();
+  const canFinish = !busy && !waiting && chat.side?.status !== 'answering' && canSettle(summary);
+  const suggestion = canFinish && modelDone !== false && summary.finishSuggestion;
+  const finish = () => {
+    setFinishing(null);
+    actions.settle(chat.id, true, finishing.suggestion);
+  };
   const settled = summary?.settled === true;
   const profile = bot ?? mainBot;
+  const directory = summary?.directory ?? chat.meta?.directory;
   const ping = latestEventPing(profile);
   const presence = botPresence(profile, summary);
   const { color } = useBotProfiles().lookFor(profile.id);
@@ -423,11 +481,23 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
     <ErrorBoundary area="chat-header">
     <ChatHeader chat={chat} title={title} summary={summary} bot={bot} profile={profile} presence={presence} busy={busy || Boolean(chat.prompt)}
       activityOpen={activityOpen} browserOpen={browserOpen} detailsOpen={detailsOpen} onDetails={onDetails}
-      artifacts={chat.artifacts.length} artifactOpen={artifactOpen} onToggleArtifacts={() => actions.toggleArtifacts?.(chat.id)}
-      onClear={canClear ? () => submit('/new', []).catch(report) : null}
+      artifacts={fileCount} artifactOpen={artifactOpen} onToggleArtifacts={() => actions.toggleArtifacts?.(chat.id)}
+      onNewConversation={newConversation} onNewTask={() => previewStart(true, document.getElementById('chat-menu-toggle'))}
+      onFinish={() => setFinishing({ conversation: chat.conversation })}
       onRename={value => actions.rename(chat.id, value)} onDelete={() => setDeleting(true)} onToggleBrowser={actions.toggleBrowser}
       onStop={() => actions.stop(chat.id)} onCloseAdmin={() => actions.closeAdmin(chat.id)} onError={report} />
     </ErrorBoundary>
+    {starting && <StartPrompt task={starting.task} chat={chat} summary={summary} profile={profile} directory={directory}
+      specialist={Boolean(bot)} changed={starting.conversation !== chat.conversation} busy={busy || waiting}
+      onCancel={() => { setStarting(null); (starting.trigger?.isConnected ? starting.trigger : input.current)?.focus(); }}
+      onConfirm={startConfirmed} />}
+    {finishing && <Confirmation id="finish-chat" title={`Finish “${title}”?`}
+      onCancel={() => { setFinishing(null); (document.getElementById(finishing.suggestion ? 'suggest-finish' : 'chat-menu-toggle') ?? input.current)?.focus(); }}
+      action={<Button id="finish-confirm" variant="primary" disabled={!canFinish || finishing.conversation !== chat.conversation ||
+        Boolean(finishing.suggestion && finishing.suggestion !== suggestion)} onClick={finish}>Finish</Button>}>
+      This saves the conversation in History and closes all its browser tabs. Undo brings back the conversation only. Closed tabs can’t be reopened.
+      <WorkingFolder directory={directory} />
+    </Confirmation>}
     {deleting && <DeleteChatPrompt title={title} onCancel={() => { setDeleting(false); focusChatMenu(); }}
       onDelete={() => { setDeleting(false); actions.deleteChat(chat.id); }} />}
     <div className={empty ? 'chat-body landing' : 'chat-body'} data-prompt={chat.prompt ? 'open' : undefined} data-side={chat.side ? 'open' : undefined}>
@@ -465,6 +535,8 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
         </ReplyChat.Provider>
         </SpeakingBot.Provider>
         </ErrorBoundary>
+        {suggestion && <Button id="suggest-finish" variant="text" small
+          onClick={() => setFinishing({ conversation: chat.conversation, suggestion })}>Finish this conversation…</Button>}
         <QueuedFollowUp followUp={chat.followUp} reader={bot?.name} />
         </ChatReferences.Provider>
         {chat.prompt && <ErrorBoundary area="prompt"><PromptCard prompt={chat.prompt} onAnswer={value => actions.answer(chat.id, chat.prompt.id, value)}
@@ -472,11 +544,14 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
           onCredential={value => actions.answerCredential(chat.id, chat.prompt.id, value)} /></ErrorBoundary>}
       </div>
     </div>
-    <SidePanel key={sideId ?? 'none'} side={chat.side} closing={closingSide !== null && closingSide === sideId} onClose={closeSide} author={bot?.name} />
+    <SidePanel key={sideId ?? 'none'} chatId={chat.id} side={chat.side} usage={chat.sessionUsage} closing={closingSide !== null && closingSide === sideId} onClose={closeSide} author={bot?.name} />
     <footer className="chat-footer">
       {!atBottom && <button type="button" className="jump-latest inline-row" onClick={jumpToLatest}><Icon name="chevron" size={14} /> Jump to latest</button>}
+      {!chat.side && summary?.ready && summary.conversationId && !backgroundWork && !workspaceMismatch &&
+        <KeptSides key={summary.conversationId} chatId={chat.id} />}
       <TaskQueue chatId={chat.id} pending={summary?.pending} />
-      <PlanPanel chatId={chat.id} control={chat.planControl} plan={chat.plan} busy={busy} waiting={waiting} />
+      <PlanPanel chatId={chat.id} control={chat.planControl} plan={chat.plan} busy={busy} waiting={waiting}
+        pausing={chat.turns[chat.currentTurn]?.pausing} />
       <StuckStop phase={chat.phase} busy={busy} onForceQuit={actions.forceQuit} />
       {/* Not a live region: the window's one (Announcer.jsx) says when a reply starts, needs an answer, ends or fails (#759). */}
       <div id="status" className={activeTurn || !phaseText ? 'sr-only' : 'status-line truncate'} aria-hidden={activeTurn ? 'true' : undefined}>{phaseText}</div>
@@ -485,7 +560,8 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
         <button type="button" className="link-button" disabled={summary.status === 'working'}
           onClick={() => actions.resumeHere(summary.sessionId)}>Continue here</button>
       </div>}
-      {!busy && !waiting && <ContinuingChip continuation={chat.continuation} onResume={() => actions.submit(chat.id, '/continue', []).catch(report)} onNewTask={() => actions.submit(chat.id, '/task new', []).catch(report)} />}
+      {!busy && !waiting && <ContinuingChip continuation={chat.continuation} onResume={() => actions.submit(chat.id, '/continue', []).catch(report)}
+        onNewTask={event => previewStart(true, event.currentTarget)} />}
       <div className="event-ping" aria-live="polite" aria-atomic="true">
         {ping && <button type="button" className="hstack" onClick={event => actions.openResult(ping, event.currentTarget, chat.id)}>
           <Icon name="bell" size={18} />
@@ -502,7 +578,8 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
           onFailed={payload => actions.sendFailed(chat.id, payload)} onResolve={(...args) => actions.resolveSend(chat.id, ...args)}
           onRestored={(nonce, occupied) => actions.inputRestored(chat.id, nonce, occupied)}
           onRules={() => actions.navigate('settings', 'permissions')}
-          onDraft={value => actions.saveDraft(chat.id, value)} onSubmit={submit} onUpdate={(text, turn) => actions.updateTask(chat.id, text, turn)}
+          onDraft={value => actions.saveDraft(chat.id, value)} onSending={() => actions.sending(chat.id)}
+          onSubmit={submit} onUpdate={(text, turn, quote) => actions.updateTask(chat.id, text, turn, quote)}
           onSide={question => actions.sideQuestion(chat.id, question)} sideOpen={sideId !== null} onCloseSide={closeSide}
           onStop={() => actions.stop(chat.id)} onError={report} draft={draft} attachRequest={attachRequest} inputRef={input}
           recipient={bot?.qualifiedName ? `@${bot.handle}` : bot?.name} botId={summary?.botId} profiles={profiles} groups={botGroups} done={settled}

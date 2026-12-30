@@ -1,0 +1,1 @@
+Choose **Keep in History** to protect a conversation from automatic cleanup and find it under **History → Kept**. Your previously kept conversations stay protected. **Pin bot** and **Unpin bot** only change the sidebar.

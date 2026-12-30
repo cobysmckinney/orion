@@ -15,6 +15,8 @@ import { toolResultState } from "../tool-results.js";
 import { partialSource, unavailableSource } from "../source-coverage.js";
 import { MAX_REPLY_ITEMS, displayName, documentFormat, sourceUrl, savedReplies, replySummary } from "../reply-records.js";
 import { resolveAbsPath, isPrivateConfigFile } from "../paths.js";
+import { addOutputs, filesFromResult } from "../conversation-files.js";
+import { comparisonSources } from "../artifacts/comparison.js";
 
 const skip = new Set(["update_plan", "load_tools", "task_notes", "mark_done", "ask_user"]);
 const documents = new Set(["read_file", "extract_document", "read_document_excerpt", "search_document", "file_info", "view_image"]);
@@ -61,6 +63,9 @@ function addSource(record, kind, title, access, { at, helper, incomplete, url, p
 
 function webSource(record, href, access, fields) {
   const url = sourceUrl(href);
+  // A redacted link is useful for display, but revisiting a site's home
+  // page in place of the original source could silently change the answer.
+  if (!url || new URL(href).href.split("#", 1)[0] !== url) record.redactedWebSource = true;
   addSource(record, "web", url ? new URL(url).host : "Website", access, { ...fields, url: url || undefined });
 }
 
@@ -143,6 +148,8 @@ function actionState(tool, result, failed, readOnly) {
     return /rule|policy|administrator/i.test(result.error) ? "blocked" : "skipped";
   }
   if (result.not_executed) return "skipped";
+  // A stopped helper is incomplete, not failed, whatever it left undone.
+  if (result.action === "agent_report" && result.status === "stopped") return "partial";
   if (failed || result.status === "failed") return "failed";
   if (result.action === "unchanged") return "unchanged";
   if (result.status === "partial" || result.status === "blocked") return "partial";
@@ -178,6 +185,7 @@ export function observeCall(ctx, turn, tool, result, failed, readOnly) {
   if (!record || !result || skip.has(tool.name) || turn.agent?.name?.startsWith("@")) return;
   failed ||= readOnly && unavailableSource(result);
   const fields = { at: new Date().toISOString(), ...(turn.agent && { helper: true }) };
+  if (!failed) ctx.outputFiles = addOutputs(ctx.outputFiles, filesFromResult(result, tool.name ?? ""), record.id, Date.parse(fields.at));
   if (!result.not_executed && !result.denied) sourceFromCall(record, tool, result, failed, fields, readOnly);
   const id = ctx.actionIds.get(tool);
   if (!readOnly || failed || ["delegate_task", "browser", "save_skill"].includes(tool.name) || result.saved_path) {
@@ -344,6 +352,10 @@ export function finishReplyRecord(ctx, current, outcome) {
   }
   const changed = laterChecks(ctx, record, seen);
   record.outcome = outcome;
+  if (!current.comparison && !record.redactedWebSource && comparisonSources(record)) {
+    record.comparisonOwner = ctx.featureStates?.bots?.botId ?? null;
+    record.comparisonConversationId = ctx.conversationId;
+  }
   try {
     for (const disputed of offerCorrection(ctx, current.turn, record) ?? []) changed.add(disputed);
   }

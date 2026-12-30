@@ -1,0 +1,1 @@
+Select a passage in a completed answer and choose **Quote in reply** to ask about it. You can return to that exact passage or remove it without losing your question or files. If the answer changes or the conversation has moved on, Gizmo keeps the message unsent so you can correct it.

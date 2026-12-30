@@ -2,14 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter, getEventListeners } from "node:events";
-import { closeSync, constants, openSync, renameSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, constants, openSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureHome } from "./helpers/fixture-home.js";
 import { standInBrowser } from "./helpers/browser-stand-in.js";
-import { scaleBounds, MIN_ZOOM_LEVEL } from "../src/desktop/zoom.js";
-import { createPreviewReader, readPreview } from "../src/artifacts/preview.js";
 
 const { home } = fixtureHome("artifact-view");
+// The attachment worker finds the data folder by itself. Read ours only
+// once the fixture has set the home both of them use.
+const { createPreviewReader, readPreview } = await import("../src/artifacts/preview.js");
+const { scaleBounds, MIN_ZOOM_LEVEL } = await import("../src/desktop/zoom.js");
 const browser = await standInBrowser();
 const { createArtifactManager } = browser.skip ? {} : await import("../src/desktop/artifact-view.js");
 const { skip } = browser;
@@ -413,4 +415,114 @@ test("a closed preview cannot report errors or links over the next one", { skip 
   assert.deepEqual(events, []);
   browser.created.at(-1).openHandler({ url: "https://example.com/" });
   assert.deepEqual(events, [{ type: "artifact-link", url: "https://example.com/" }]);
+});
+
+test("two review notes survive restart and a same-length replacement cannot inherit them", { skip }, async t => {
+  const { createArtifactReview, createArtifactStager } = await import("../src/desktop/artifact-actions.js");
+  const { default: feature } = await import("../src/features/artifacts.js");
+  const { registerArtifact, validateSavedArtifacts } = await import("../src/artifacts/store.js");
+  const { discardStagedAttachments } = await import("../src/attachments.js");
+  const { saveSession, loadSession, makeSessionId } = await import("../src/sessions.js");
+  const { prepareFileDraft } = await import("../src/desktop/renderer/file-draft.js");
+  const { methodForChannel } = await import("../src/desktop/ipc/index.js");
+  const { checkArguments } = await import("../src/desktop/ipc/contract.js");
+  const chatId = "chat-000000000001", conversationId = makeSessionId();
+  const file = { kind: "html", path: join(home, "quarterly.html") };
+  const original = "<p>Overview 2</p><p>Overview 8</p>";
+  writeFileSync(file.path, original);
+  let state = feature.createState(), savedId;
+  for (const at of [100, 200, 300]) registerArtifact(state, file, at);
+  const messages = [{ role: "user", content: "Make my report" }];
+  const agent = { ready: true, conversationId, featureAction: (name, ...args) => feature.actions[name](state, ...args),
+    persistConversation() {
+      savedId = saveSession({ conversationId, messages, botChat: chat.botId, artifacts: feature.session.save(state) }).id;
+      return savedId;
+    } };
+  const chat = { agent, botId: "aabbccdd", staged: new Map() };
+  const chats = { activeChatId: chatId, get: () => chat, busy: () => false };
+  const lookup = () => ({ ...agent.featureAction("artifactRecord", "a1"), botId: chat.botId, conversationId: agent.conversationId });
+  const { manager, user } = panel(t, lookup);
+  const host = { chats, lookup, displayed: manager.displayed };
+  const review = createArtifactReview(host), stage = createArtifactStager(host);
+  const ref = [chatId, conversationId, "a1", 3, 300];
+  const notes = change => review(...checkArguments(methodForChannel("artifacts:review"), [...ref, change]));
+  const attach = selection => stage(...checkArguments(methodForChannel("artifacts:stage"), [...ref, false, selection]));
+  t.after(() => discardStagedAttachments(chat.staged));
+  await user.show(chatId, "a1");
+  const initial = await notes();
+  const first = await notes({ action: "add", key: initial.key, section: "Slide 2, Overview", comment: "Update heading" });
+  await assert.rejects(notes({ action: "add", key: initial.key, section: "Slide 8", comment: "Late edit" }), /changed/);
+  const both = await notes({ action: "add", key: first.key, section: "Slide 8, Overview", comment: "Change 42 to 47" });
+  const ids = both.notes.map(note => note.id);
+  assert.notEqual(ids[0], ids[1]);
+  assert.deepEqual(Object.keys(both.notes[0]).sort(), ["comment", "id", "resolved", "section", "stale", "version"]);
+  assert.ok(!JSON.stringify(agent.featureAction("artifacts")).includes("Update heading"));
+  const edited = await notes({ action: "edit", key: both.key, id: ids[0], section: "Slide 2, Overview", comment: "Quarterly results" });
+  const closed = await notes({ action: "resolve", key: edited.key, id: ids[0] });
+  assert.equal(closed.notes[0].resolved, true);
+  await assert.rejects(attach({ key: closed.key, ids }), /changed/);
+  await notes({ action: "reopen", key: closed.key, id: ids[0] });
+  // Discard every in-memory review, including the displayed preview.
+  user.clear();
+  state = feature.createState();
+  const saved = loadSession(savedId);
+  feature.session.restore(state, saved.artifacts);
+  const [record] = saved.artifacts;
+  const [one] = record.notes;
+  assert.deepEqual(saved.messages, messages);
+  const malformed = [null, { ...one, identity: "" }, { ...one, revision: "old" }, { ...one, section: [] },
+    { ...one, version: 0 }, { ...one, comment: " " }, { ...one, resolved: "yes" }, { ...one, extra: file.path }, one];
+  assert.deepEqual(validateSavedArtifacts([{ ...record, notes: malformed }])[0].notes, [one]);
+  await user.show(chatId, "a1");
+  const restored = await notes();
+  assert.deepEqual(restored.notes, edited.notes);
+  await assert.rejects(attach({ key: edited.key, ids }), /changed/);
+  const drafts = [];
+  const draft = () => prepareFileDraft({ chatId, conversationId, artifact: agent.featureAction("artifacts")[0],
+    action: "review", current: () => true, review: restored }, {
+    api: { artifacts: { stage } }, compose: (...args) => drafts.push(args), savedDraft: () => ({}), input: () => ({}),
+    state: () => ({ selectedChatId: chatId, list: [{ id: chatId, conversationId, ready: true }],
+      chats: { [chatId]: { hydrated: true, artifacts: agent.featureAction("artifacts") } } }),
+  });
+  assert.equal(await draft(), true);
+  assert.equal(drafts.length, 1);
+  assert.match(drafts[0][0], /version 3.*\n\n> Slide 2, Overview — Quarterly results\n> Slide 8, Overview — Change 42 to 47/);
+  assert.equal(drafts[0][1].attachments.length, 1);
+  assert.equal(chat.staged.size, 1);
+  discardStagedAttachments(chat.staged);
+  assert.deepEqual(await notes(), restored);
+  assert.equal(readFileSync(file.path, "utf8"), original);
+
+  const persist = agent.persistConversation;
+  agent.persistConversation = () => null;
+  await assert.rejects(notes({ action: "resolve", id: ids[0], key: restored.key }), /could not be saved/);
+  agent.persistConversation = persist;
+  assert.deepEqual(await notes(), restored, "a failed checkpoint rolls back the edit");
+  chat.botId = "abcddcba";
+  await assert.rejects(notes(), /changed/);
+  await user.reload();
+  assert.deepEqual((await notes()).notes, []);
+  chat.botId = "aabbccdd";
+  agent.conversationId = makeSessionId();
+  await user.reload();
+  assert.deepEqual((await review(chatId, agent.conversationId, "a1", 3, 300)).notes, []);
+  agent.conversationId = conversationId;
+  await user.reload();
+  const before = await notes();
+  const replacement = join(home, "new-report.html");
+  writeFileSync(replacement, original.replace("8", "9"));
+  renameSync(replacement, file.path);
+  await assert.rejects(attach({ key: before.key, ids }), /changed/);
+  await assert.rejects(notes({ action: "add", key: before.key, section: "Old", comment: "Wrong file" }), /changed/);
+  await user.reload();
+  const stale = await notes();
+  assert.deepEqual(stale.notes.map(note => note.stale), [true, true]);
+  await assert.rejects(attach({ key: stale.key, ids }), /changed/);
+  await assert.rejects(notes({ action: "edit", key: stale.key, id: ids[0], section: "New", comment: "Carry over" }), /changed/);
+  const fresh = await notes({ action: "add", key: stale.key, section: "Slide 9", comment: "New feedback" });
+  await assert.rejects(attach({ key: fresh.key, ids: [ids[0], fresh.notes[2].id] }), /changed/);
+  assert.equal(chat.staged.size, 0);
+  registerArtifact(state, file, 400);
+  await user.reload();
+  assert.ok((await review(chatId, conversationId, "a1", 4, 400)).notes.every(note => note.stale));
 });

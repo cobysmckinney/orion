@@ -2,7 +2,8 @@
 // Keep file paths and system error details in the main process.
 import { copyFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
-import { sameFile } from "../paths.js";
+import { isPrivateConfigFile, sameFile } from "../paths.js";
+import { usableOutputPath } from "../conversation-files.js";
 
 export async function requireArtifactFile(path) {
   let info;
@@ -12,6 +13,14 @@ export async function requireArtifactFile(path) {
     throw new Error("The file could not be accessed. Check its permissions and try again.");
   }
   if (!info.isFile()) throw new Error("The document is no longer a file.");
+}
+
+// An output reference can outlive the process that wrote it. Check what
+// it points to now, even if the session file came from an older version.
+export async function requireOutputFile(path) {
+  if (!usableOutputPath(path)) throw new Error("Invalid file.");
+  await requireArtifactFile(path);
+  if (isPrivateConfigFile(path)) throw new Error("This file is private to the app.");
 }
 
 export async function saveArtifactCopy(source, destination) {

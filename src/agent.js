@@ -51,6 +51,7 @@ import { installRequests } from "./agent/request.js";
 import { installCommands } from "./agent/commands.js";
 import { installLifecycle } from "./agent/lifecycle.js";
 import { startReviewAction } from "./agent/review-action.js";
+import { startComparison } from "./agent/research-comparison.js";
 import { installLearningHook } from "./agent/learning-hook.js";
 import { installSideQuestion } from "./agent/side-question.js";
 import { installAgentModules } from "./agent/agent-contract.js";
@@ -144,7 +145,10 @@ export function createAgent(ui, dependencies = {}) {
   return {
     submit: ctx.submit,
     controlPlan: ctx.controlPlan,
+    pauseTask: ctx.pauseTask,
+    stopHelper: ctx.stopHelper,
     reviewAction: request => ctx.inWorkspace(() => startReviewAction(ctx, request)),
+    compareResearch: request => ctx.inWorkspace(() => startComparison(ctx, request)),
     cancel: ctx.cancel,
     quit: ctx.quit,
     // Unattended runs, before quit(): waits up to timeoutMs for background
@@ -197,6 +201,11 @@ export function createAgent(ui, dependencies = {}) {
     // Stops the /btw side question in flight (its panel was closed). With an
     // id, only that question. Returns whether one was stopped.
     cancelSideQuestion: (id) => ctx.cancelSideQuestion(id),
+    listSides: () => ctx.inWorkspace(ctx.listSides),
+    openSide: id => ctx.inWorkspace(() => ctx.openSide(id)),
+    keepSide: id => ctx.inWorkspace(() => ctx.keepSide(id)),
+    continueSide: (id, text) => ctx.inWorkspace(() => ctx.continueSide(id, text)),
+    forgetSide: id => ctx.inWorkspace(() => ctx.forgetSide(id)),
     // Ends this chat's elevated (Administrator) session, if any.
     // (Only the Windows admin pack has one; elsewhere nothing is running.)
     closeAdminSession: async () => (await runFeatureAction(ctx.featureStates, "closeAdminSession")) ?? { closed: false },

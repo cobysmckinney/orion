@@ -201,9 +201,12 @@ window.a11yDemo = {
   // The picker can finish after another chat is on screen. No real dialog,
   // file or message is used.
   enableAttachments() {
-    const { attachDialog, submit, enqueue, taskState, attachFiles, attachData, removeAttachment } = api.chats;
+    const { attachDialog, submit, enqueue, taskState, attachFiles, attachData, removeAttachment, setDraft } = api.chats;
     const files = window.a11yDemo.files = { opened: false, picker: Promise.withResolvers(), sent: [], queued: [], updates: [],
-      reads: 0, copies: {}, removed: [] };
+      reads: 0, copies: {}, removed: [], drafts: {} };
+    // This check supplies its own status and conversation id for a running
+    // task. Keep draft changes with that task until the demo takes over.
+    api.chats.setDraft = async (id, occupied) => (files.drafts[id] = occupied);
     api.chats.attachDialog = () => { files.opened = true; return files.picker.promise; };
     api.chats.submit = async (id, text, ids) => { files.sent.push({ id, text, ids }); };
     api.chats.enqueue = async (id, conversation, _request, text, ids) => { files.queued.push({ id, conversation, text, ids }); };
@@ -225,7 +228,10 @@ window.a11yDemo = {
       } });
       document.getElementById('input').dispatchEvent(event);
     };
-    files.restore = () => { Object.assign(api.chats, { attachDialog, submit, enqueue, taskState, attachFiles, attachData, removeAttachment }); };
+    files.restore = () => {
+      Object.assign(api.chats, { attachDialog, submit, enqueue, taskState, attachFiles, attachData, removeAttachment, setDraft });
+      return Promise.all(Object.entries(files.drafts).map(([id, occupied]) => setDraft(id, occupied)));
+    };
   },
   // Exercise the built composer without granting microphone permission or
   // loading the speech model. The test decides when each pending step ends.

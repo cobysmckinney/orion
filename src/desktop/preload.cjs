@@ -36,8 +36,9 @@ const CHAT_ID = /^chat-[0-9a-f]{12}$/;
 const BOT_ID = /^[a-f0-9]{8}$/;
 const TAB_ID = /^t[1-9][0-9]{0,5}$/;
 const ARTIFACT_ID = /^a[1-9][0-9]{0,5}$/;
-// An artifact or the opaque reference of a saved attachment copy.
-const HISTORY_FILE_ID = /^(?:a[1-9][0-9]{0,5}|h[0-9a-f]{64})$/;
+// An artifact id, a saved attachment copy (h) or a saved output (o).
+const HISTORY_FILE_ID = /^(?:a[1-9][0-9]{0,5}|[ho][0-9a-f]{64})$/;
+const HISTORY_ATTACHMENT_ID = /^h[0-9a-f]{64}$/;
 const BOOKMARK_ID = /^b[1-9][0-9]{0,8}$/;
 const DOWNLOAD_ID = /^d[1-9][0-9]{0,8}$/;
 const CERTIFICATE_REQUEST_ID = /^c[1-9][0-9]{0,8}$/;
@@ -46,7 +47,7 @@ const PERMISSION_RULE_ID = /^[0-9a-f]{16}$/;
 const ERROR_AREA = /^[a-z][a-z-]{0,29}$/;
 const ID_PATTERNS = Object.freeze({
   REPLY_ID: /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/,
-  CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, HISTORY_FILE_ID, BOOKMARK_ID, DOWNLOAD_ID,
+  CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, HISTORY_FILE_ID, HISTORY_ATTACHMENT_ID, BOOKMARK_ID, DOWNLOAD_ID,
   CERTIFICATE_REQUEST_ID, HELP_TOPIC_ID, PERMISSION_RULE_ID,
 });
 
@@ -62,6 +63,7 @@ const SIGN_IN_METHODS = ['browser', 'device_code'];
 // What Restart hands the next window: the open chat and its message box's
 // text, at most this long (src/desktop/restart-restore-store.js).
 const MAX_RESTORE_TEXT = 100_000;
+const MAX_REPLY_QUOTE = 4000;
 
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -81,6 +83,26 @@ const validFrames = list => Array.isArray(list) && list.length <= 25 && list.eve
 
 // check name -> (value, options) => boolean
 const CHECKS = Object.freeze({
+  fileNote: (value, limits) => {
+    if (!isPlainObject(value) || !CHECKS.string(value.key, { pattern: 'REPLY_ID' })) return false;
+    const { action, id, section, comment } = value;
+    if (!['add', 'edit', 'resolve', 'reopen'].includes(action)) return false;
+    const fields = ['key', 'action'];
+    if (action !== 'add') {
+      if (!CHECKS.string(id, { pattern: 'REPLY_ID' })) return false;
+      fields.push('id');
+    }
+    if (action === 'add' || action === 'edit') {
+      if (!CHECKS.string(section, { nonBlank: true, max: limits.section }) ||
+          !CHECKS.string(comment, { nonBlank: true, max: limits.comment })) return false;
+      fields.push('section', 'comment');
+    }
+    return Object.keys(value).every(key => fields.includes(key));
+  },
+  fileNotes: (value, max) => isPlainObject(value) && Object.keys(value).every(key => key === 'key' || key === 'ids') &&
+    CHECKS.string(value.key, { pattern: 'REPLY_ID' }) && Array.isArray(value.ids) && value.ids.length > 0 &&
+    value.ids.length <= max && new Set(value.ids).size === value.ids.length &&
+    [...value.ids].every(id => CHECKS.string(id, { pattern: 'REPLY_ID' })),
   reviewEdit: value => isPlainObject(value) && typeof value.name === 'string' && value.name.trim().length > 0 &&
     value.name.length <= 100 && !/[\\/:\0]/.test(value.name) && Object.keys(value).every(key => key === 'name' || key === 'text') &&
     (!Object.hasOwn(value, 'text') || typeof value.text === 'string' && value.text.length <= 700 && !!value.text.trim()),
@@ -119,6 +141,13 @@ const CHECKS = Object.freeze({
   errorReport: value => Boolean(value) && typeof value === 'object' && RENDERER_ERROR_KINDS.includes(value.kind)
     && typeof value.area === 'string' && ERROR_AREA.test(value.area)
     && typeof value.name === 'string' && value.name.length <= 40 && validFrames(value.frames) && validFrames(value.components),
+  replyQuote: value => isPlainObject(value) &&
+    Object.keys(value).every(key => ['conversationId', 'replyId', 'digest', 'start', 'text'].includes(key)) &&
+    CHECKS.string(value.conversationId, { nonBlank: true, max: 160 }) &&
+    CHECKS.string(value.replyId, { pattern: 'REPLY_ID' }) &&
+    typeof value.digest === 'string' && /^[0-9a-f]{64}$/.test(value.digest) &&
+    CHECKS.integer(value.start, { min: 0 }) && CHECKS.string(value.text, { nonBlank: true, max: MAX_REPLY_QUOTE }) &&
+    value.text.isWellFormed(),
   botInvites: (ids, max) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length
     && ids.every(id => id === 'main' || (typeof id === 'string' && BOT_ID.test(id))),
   botHandoff: (value, max) => value === 'solo' || (isPlainObject(value) &&
@@ -265,8 +294,10 @@ const METHODS = [
   {"path":"chats.list","channel":"chats:list","params":[]},
   {"path":"chats.create","channel":"chats:create","params":[{"name":"options","default":{}}]},
   {"path":"chats.close","channel":"chats:close","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
+  {"path":"chats.closeIdle","channel":"chats:close-idle","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"sessionId","check":["string",{"max":160}]}],"invalid":"Invalid conversation."},
   {"path":"chats.rename","channel":"chats:rename","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"title"}]},
-  {"path":"chats.settle","channel":"chats:settle","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"settled","check":["boolean"],"default":true}],"invalid":"Invalid settle request."},
+  {"path":"chats.setDraft","channel":"chats:set-draft","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"occupied","check":["boolean"]}],"invalid":"Invalid draft state."},
+  {"path":"chats.settle","channel":"chats:settle","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"settled","check":["boolean"],"default":true},{"name":"suggestion","check":["integer",{"min":1}],"optional":true}],"invalid":"Invalid settle request."},
   {"path":"chats.inView","channel":"chats:in-view","params":[{"name":"showing","check":["boolean"]}],"invalid":"Invalid view state."},
   {"path":"chats.delete","channel":"chats:delete","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.activate","channel":"chats:activate","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
@@ -276,8 +307,9 @@ const METHODS = [
   {"path":"chats.taskQueue","channel":"chats:task-queue","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.enqueue","channel":"chats:enqueue","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"conversationId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"REPLY_ID"}]},{"name":"text","check":["string",{"max":50000}]},{"name":"attachmentIds","check":["attachmentIds"],"default":[]}],"invalid":"Check this request and its attachments."},
   {"path":"chats.editQueue","channel":"chats:edit-queue","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"revision","check":["string",{"pattern":"REPLY_ID"}]},{"name":"action","check":["oneOf",["pause","resume","remove","up","down","edit","files","use-folder"]]},{"name":"id","check":["nullOr",["string",{"pattern":"REPLY_ID"}]],"default":null},{"name":"text","check":["string",{"max":50000}],"default":""},{"name":"attachmentIds","check":["attachmentIds"],"default":[]}],"invalid":"Check this queue change."},
-  {"path":"chats.submit","channel":"chats:submit","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"text"},{"name":"attachmentIds","default":[]},{"name":"invitees","check":["botInvites",40],"optional":true,"message":"Check the bots mentioned in your message."},{"name":"handoff","check":["botHandoff",4],"optional":true,"message":"Check who should continue this work."}]},
+  {"path":"chats.submit","channel":"chats:submit","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"text"},{"name":"attachmentIds","default":[]},{"name":"invitees","check":["botInvites",40],"optional":true,"message":"Check the bots mentioned in your message."},{"name":"handoff","check":["botHandoff",4],"optional":true,"message":"Check who should continue this work."},{"name":"quote","check":["replyQuote"],"optional":true,"message":"Select a passage of up to 4,000 characters in one completed reply."}]},
   {"path":"chats.cancel","channel":"chats:cancel","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
+  {"path":"chats.stopHelper","channel":"chats:stop-helper","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"requestId","check":["integer",{"min":1}]},{"name":"helperId","check":["string",{"pattern":"REPLY_ID"}]}],"invalid":"Invalid helper."},
   {"path":"chats.setReasoning","channel":"chats:set-reasoning","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"visible","check":["boolean"]}],"invalid":"Invalid reasoning setting."},
   {"path":"chats.pickDirectory","channel":"chats:pick-directory","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.clearDirectory","channel":"chats:clear-directory","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
@@ -287,10 +319,16 @@ const METHODS = [
   {"path":"chats.answer","channel":"chats:answer","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"requestId"},{"name":"value"}]},
   {"path":"chats.answerCredential","channel":"chats:answer-credential","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"requestId"},{"name":"value","check":["credential"],"shape":["credential"]}],"invalid":"Invalid credential answer."},
   {"path":"chats.taskState","channel":"chats:task-state","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
-  {"path":"chats.controlPlan","channel":"chats:control-plan","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"revision","check":["string",{"pattern":"REPLY_ID"}]},{"name":"index","check":["integer",{"min":0,"max":29}]},{"name":"action","check":["oneOf",["instruct","skip","pause","up","down"]]},{"name":"text","check":["string",{"max":2000}],"default":""}],"invalid":"Invalid plan change."},
-  {"path":"chats.updateTask","channel":"chats:task-update","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"taskId"},{"name":"text"}]},
+  {"path":"chats.controlPlan","channel":"chats:control-plan","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"revision","check":["string",{"pattern":"REPLY_ID"}]},{"name":"index","check":["integer",{"min":0,"max":29}]},{"name":"action","check":["oneOf",["instruct","skip","up","down"]]},{"name":"text","check":["string",{"max":2000}],"default":""}],"invalid":"Invalid plan change."},
+  {"path":"chats.pauseTask","channel":"chats:pause-task","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"pauseId","check":["string",{"pattern":"REPLY_ID"}]}],"invalid":"Invalid pause request."},
+  {"path":"chats.updateTask","channel":"chats:task-update","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"taskId"},{"name":"text"},{"name":"quote","check":["replyQuote"],"optional":true,"message":"Select a passage of up to 4,000 characters in one completed reply."}]},
   {"path":"chats.sideQuestion","channel":"chats:side-question","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"text","check":["string",{"nonBlank":true,"max":4000}]}],"invalid":"Type a question of at most 4,000 characters after /btw."},
   {"path":"chats.dismissSide","channel":"chats:side-dismiss","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"id","check":["integer"]}],"invalid":"Invalid side question."},
+  {"path":"chats.listSides","channel":"chats:side-list","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
+  {"path":"chats.openSide","channel":"chats:side-open","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"threadId","check":["string",{"pattern":"REPLY_ID"}]}],"invalid":"Invalid kept side question."},
+  {"path":"chats.keepSide","channel":"chats:side-keep","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"id","check":["integer",{"min":1}]}],"invalid":"Invalid side question."},
+  {"path":"chats.continueSide","channel":"chats:side-continue","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"id","check":["integer",{"min":1}]},{"name":"text","check":["string",{"nonBlank":true,"max":4000}]}],"invalid":"Invalid side question or follow-up."},
+  {"path":"chats.forgetSide","channel":"chats:side-forget","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"id","check":["integer",{"min":1}]}],"invalid":"Invalid side question."},
   {"path":"chats.attachDialog","channel":"chats:attach-dialog","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.attachFiles","channel":"chats:attach-paths","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"files","prepare":"filePaths"}]},
   {"path":"chats.attachData","channel":"chats:attach-data","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"name"},{"name":"bytes"}]},
@@ -306,6 +344,7 @@ const METHODS = [
   {"path":"historyDetail","channel":"history:detail","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"sessionId","check":["string",{"nonBlank":true,"max":160}]},{"name":"page","check":["integer",{"min":0}],"default":0},{"name":"reference","check":["string",{"min":32,"max":32}],"optional":true}],"invalid":"Invalid conversation."},
   {"path":"openHistoryChat","channel":"history:open-chat","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"sessionId","check":["string",{"nonBlank":true,"max":160}]},{"name":"reference","check":["string",{"min":32,"max":32}],"optional":true}],"invalid":"Invalid conversation."},
   {"path":"revealHistoryFile","channel":"history:reveal","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"sessionId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"HISTORY_FILE_ID"}]},{"name":"reference","check":["string",{"min":32,"max":32}],"optional":true}],"invalid":"Invalid file."},
+  {"path":"stageHistoryAttachment","channel":"history:stage-attachment","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"sessionId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"HISTORY_ATTACHMENT_ID"}]},{"name":"choose","check":["boolean"],"default":false}],"invalid":"Invalid attachment."},
   {"path":"historyStorage","channel":"sessions:storage","params":[]},
   {"path":"preferences","channel":"preferences:get","params":[]},
   {"path":"setPreferences","channel":"preferences:set","params":[{"name":"changes","check":["plainObject"],"shape":["copy"]}],"invalid":"Invalid preferences."},
@@ -345,7 +384,10 @@ const METHODS = [
   {"path":"browser.openBookmark","channel":"browser:bookmark-open","params":[{"name":"bookmarkId","check":["string",{"pattern":"BOOKMARK_ID"}]},{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true,"optional":true}],"invalid":"Invalid bookmark."},
   {"path":"artifacts.show","channel":"artifacts:show","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"id","check":["string",{"pattern":"ARTIFACT_ID"}],"message":"Invalid artifact."}]},
   {"path":"artifacts.reload","channel":"artifacts:reload","params":[]},
-  {"path":"artifacts.stage","channel":"artifacts:stage","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"conversationId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"ARTIFACT_ID"}],"message":"Invalid artifact."},{"name":"version","check":["integer",{"min":1}]},{"name":"updatedAt","check":["integer",{"min":0}]},{"name":"compare","check":["boolean"],"default":false}],"invalid":"Invalid file reference."},
+  {"path":"artifacts.review","channel":"artifacts:review","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"conversationId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"ARTIFACT_ID"}],"message":"Invalid artifact."},{"name":"version","check":["integer",{"min":1}]},{"name":"updatedAt","check":["integer",{"min":0}]},{"name":"change","check":["fileNote",{"notes":50,"section":500,"comment":1500}],"optional":true}],"invalid":"Invalid file review."},
+  {"path":"artifacts.stage","channel":"artifacts:stage","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"conversationId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"ARTIFACT_ID"}],"message":"Invalid artifact."},{"name":"version","check":["integer",{"min":1}]},{"name":"updatedAt","check":["integer",{"min":0}]},{"name":"compare","check":["boolean"],"default":false},{"name":"selection","check":["fileNotes",50],"optional":true}],"invalid":"Invalid file reference."},
+  {"path":"artifacts.saveComparison","channel":"artifacts:save-comparison","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]}],"invalid":"Invalid research answer."},
+  {"path":"artifacts.refreshComparison","channel":"artifacts:refresh-comparison","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"conversationId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"ARTIFACT_ID"}],"message":"Invalid artifact."},{"name":"version","check":["integer",{"min":1}]},{"name":"updatedAt","check":["integer",{"min":0}]}],"invalid":"Invalid report reference."},
   {"path":"artifacts.clear","channel":"artifacts:clear","params":[]},
   {"path":"artifacts.setBounds","channel":"artifacts:bounds","params":[{"name":"bounds","check":["bounds"],"shape":["bounds"]}],"invalid":"Invalid artifact bounds."},
   {"path":"artifacts.saveAs","channel":"artifacts:save-as","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"id","check":["string",{"pattern":"ARTIFACT_ID"}],"message":"Invalid artifact."}]},

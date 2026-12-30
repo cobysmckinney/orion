@@ -1,14 +1,13 @@
 // mark_done: the model's signal that the user's request is finished, so the
-// desktop may move the chat to Done once the user has seen the reply and
-// left the chat (src/desktop/chats/model-done.js decides; #748). It is a tool
+// desktop can suggest Finish. Only the user can accept that suggestion
+// (src/desktop/chats/model-done.js, #1343). It is a tool
 // of the one engine, never a second loop, and it changes nothing: read-only,
 // no approval, `evidence: false` keeps it out of the task's record.
 //
 // Who gets it:
 //   a desktop chat        when the host offers it (dependencies.chatDone,
 //                         src/desktop/chats.js): not a bot's chat, and not
-//                         while Settings has "Gizmo may mark finished chats
-//                         Done" off
+//                         while Settings has "Suggest Finish after a reply" off
 //   a subagent            never (subagents: false)
 //   an unattended run     never (scheduled task, bot run, headless host)
 //   the terminal          never: it has no Done list, so it offers none

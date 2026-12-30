@@ -6,10 +6,9 @@ import { EditorDialog, useSubmission } from './EditorForm.jsx';
 
 const marks = { pending: '○', in_progress: '◐', done: '✓', blocked: '!' };
 const states = { pending: 'Pending', in_progress: 'In progress', done: 'Done', blocked: 'Blocked' };
-const requests = { skip: 'Skip requested', up: 'Earlier priority requested', down: 'Later priority requested',
-  pause: 'Pausing after current actions', instruct: 'Instructions sent' };
+const requests = { skip: 'Skip requested', up: 'Earlier priority requested', down: 'Later priority requested', instruct: 'Instructions sent' };
 
-function StepDetails({ chatId, selected, revision, plan, busy, close }) {
+function StepDetails({ chatId, selected, revision, plan, busy, pausing, close }) {
   // Keep the original version open so a plan change cannot move an
   // instruction being typed to a different step with the same number.
   const { item, index } = selected;
@@ -38,7 +37,8 @@ function StepDetails({ chatId, selected, revision, plan, busy, close }) {
       <p className="caption">For verification and undo, check the action history under the reply.</p>
     </>}
     {pending && !busy && <p>There’s no running task to update. Continue the conversation to work on this step.</p>}
-    {pending && busy && <form className="editor" aria-busy={change.saving} onSubmit={event => {
+    {pending && pausing && <p>The task is pausing. Resume it before changing a step.</p>}
+    {pending && busy && !pausing && <form className="editor" aria-busy={change.saving} onSubmit={event => {
       event.preventDefault();
       if (current && text.trim()) change.run('instruct');
     }}>
@@ -56,22 +56,20 @@ function StepDetails({ chatId, selected, revision, plan, busy, close }) {
           <Button small disabled={!before} onClick={() => change.run('up')}>Move up</Button>
           <Button small disabled={!after} onClick={() => change.run('down')}>Move down</Button>
           <Button small onClick={() => change.run('skip')}>Request skip</Button>
-          <Button small onClick={() => change.run('pause')}><Icon name="pause" size={13} />Pause before step</Button>
         </div>
       </fieldset>
-      <p className="caption">A pause stops before the next action, even if that’s earlier than this step. Choose Resume task to continue.</p>
       {change.error && <p role="alert">{change.error}</p>}
     </form>}
   </EditorDialog>;
 }
 
-export function PlanPanel({ chatId, plan, control, busy, waiting }) {
+export function PlanPanel({ chatId, plan, control, busy, pausing, waiting }) {
   const [expanded, setExpanded] = useState(null);
   const [selected, setSelected] = useState(null);
   if (!plan.length && !selected) return null;
   const done = plan.filter(item => item.status === 'done').length;
   const open = expanded ?? (!waiting && (busy || done !== plan.length));
-  const revision = busy && control?.revision;
+  const revision = busy && !pausing && control?.revision;
   return <section id="plan" aria-label="Plan">
     <button type="button" className="plan-head hstack" aria-expanded={open} onClick={() => setExpanded(!open)}>
       <Icon name="chevron" size={14} /> Plan <span>{done} of {plan.length} done</span>
@@ -79,8 +77,8 @@ export function PlanPanel({ chatId, plan, control, busy, waiting }) {
     {open && <ol className="plan-items">
       {plan.map((item, index) => {
         const request = revision && control.requests?.find(entry => entry.index === index);
-        const label = request ? requests[request.action] : item.status === 'pending' && revision ? 'Change' :
-          item.status === 'done' ? 'Result' : item.status === 'blocked' ? 'Why?' : states[item.status];
+        const label = requests[request?.action] ?? (item.status === 'pending' && revision ? 'Change' :
+          item.status === 'done' ? 'Result' : item.status === 'blocked' ? 'Why?' : states[item.status]);
         return <li key={index} className={'plan-item subtext plan-' + item.status}>
           <button type="button" aria-haspopup="dialog" onClick={() => setSelected({ item, index, revision })}>
             <span className="plan-mark" aria-label={states[item.status]}>{marks[item.status] ?? '•'}</span>
@@ -90,6 +88,6 @@ export function PlanPanel({ chatId, plan, control, busy, waiting }) {
         </li>;
       })}
     </ol>}
-    {selected && <StepDetails chatId={chatId} selected={selected} revision={revision} plan={plan} busy={busy} close={() => setSelected(null)} />}
+    {selected && <StepDetails chatId={chatId} selected={selected} revision={revision} plan={plan} busy={busy} pausing={pausing} close={() => setSelected(null)} />}
   </section>;
 }

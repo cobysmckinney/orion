@@ -2,6 +2,7 @@
 // view after a switch or a renderer reload. Independent of Electron.
 import { sourceChars } from "../../task-sources.js";
 import { appendTail } from "../step-progress.js";
+import { MAX_ARTIFACTS, MAX_INPUT_FILES, mergeFileViews } from "../../file-lists.js";
 
 // Replay buffer per chat: enough to rebuild the view after a switch or a
 // renderer reload, bounded so a long-running chat cannot grow without limit.
@@ -13,10 +14,11 @@ export const isTransientEvent = event => TRANSIENT_EVENTS.has(event.type);
 
 // Rough size of an event for the replay budget.
 const receiptSize = item => item.receipt ? JSON.stringify(item.receipt).length : 0;
+const filesSize = item => item.files ? JSON.stringify(item.files).length : 0;
 // Charge both the display text and any separate prompt and filenames
 // against the history batch and replay limits.
 export function messageChars(entry) {
-  return entry.text.length + sourceChars(entry.sources) + receiptSize(entry) +
+  return entry.text.length + sourceChars(entry.sources) + receiptSize(entry) + filesSize(entry) +
     (entry.prompt?.length ?? 0) + (entry.attachmentNames?.length ? JSON.stringify(entry.attachmentNames).length : 0);
 }
 export const entrySize = entry => messageChars(entry) + 64;
@@ -26,7 +28,7 @@ function eventSize(event) {
   if (event.type === "message") return entrySize(event.entry);
   if (event.type === "step-finish") return String(event.detail ?? "").length + String(event.summary ?? "").length + (event.source ? sourceChars([event.source]) : 0) + 64;
   if (event.type === "step-start") return String(event.target ?? "").length + 128;
-  return 128 + receiptSize(event) + (typeof event.text === "string" ? event.text.length : 0);
+  return 128 + receiptSize(event) + filesSize(event) + (event.quote ? JSON.stringify(event.quote).length : 0) + (typeof event.text === "string" ? event.text.length : 0);
 }
 
 // What the events trimmed from a replay buffer left in effect, so a trimmed
@@ -41,10 +43,31 @@ function createCarriedState(live) {
   const kept = new Map();
   const stepKeys = () => [...kept.keys()].filter((key) => key.startsWith("step:"));
   const forget = (keys) => { for (const key of keys) kept.delete(key); };
+  const forgetStep = id => forget([`step:${id}`, `helper:${id}`]);
   return {
     // An event left the buffer: it may replace or end what is kept.
     trimmed(event) {
       switch (event.type) {
+        // Trimming a reply must not change this conversation's Files
+        // count on a renderer reload. Carry the lists, never old cards
+        // or a request to open the panel.
+        case "artifact": {
+          kept.set("artifact:" + event.artifact.id, { ...event, show: false, card: false });
+          const ids = [...kept.keys()].filter(key => key.startsWith("artifact:"));
+          if (ids.length > MAX_ARTIFACTS) kept.delete(ids[0]);
+          break;
+        }
+        case "conversation-files": kept.set(event.type, event); break;
+        case "turn-files": {
+          const files = mergeFileViews(kept.get("conversation-files")?.files ?? [], event.files);
+          kept.set("conversation-files", { ...event, type: "conversation-files", files });
+          break;
+        }
+        case "incoming-files": {
+          const files = [...(kept.get(event.type)?.files ?? []), ...event.files].slice(-MAX_INPUT_FILES);
+          kept.set(event.type, { ...event, files });
+          break;
+        }
         case "run-start": case "prompt": kept.set(event.type, event); break;
         case "dismiss-prompt": if (kept.get("prompt")?.id === event.id) kept.delete("prompt"); break;
         case "follow-up":
@@ -55,14 +78,18 @@ function createCarriedState(live) {
           kept.set(`step:${event.id}`, event);
           for (const key of stepKeys().slice(0, -MAX_CARRIED_STEPS)) {
             live.delete(kept.get(key).id);
-            kept.delete(key);
+            forgetStep(kept.get(key).id);
           }
           break;
-        case "step-finish": kept.delete(`step:${event.id}`); break;
+        case "step-helper":
+          if (kept.has(`step:${event.id}`)) kept.set(`helper:${event.id}`, event);
+          break;
+        case "step-finish": forgetStep(event.id); break;
         case "finished":
-          // The run is over: its start and steps are history. A paused task
-          // continues by itself. A note for the next message outlives this run.
-          forget(["run-start", ...stepKeys()]);
+          // A quota pause can keep an unread follow-up for automatic
+          // continuation. A note for the next message outlives this run.
+          kept.delete("run-start");
+          for (const key of stepKeys()) forgetStep(kept.get(key).id);
           if (event.outcome !== "Paused" && !kept.get("follow-up")?.next) kept.delete("follow-up");
           break;
         default: if (STATE_EVENTS.has(event.type)) kept.set(event.type, event);

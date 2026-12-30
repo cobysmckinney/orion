@@ -41,6 +41,7 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
   const [botFocus, setBotFocus] = useState(null); // { target, section, taskId, nonce }
   const [memoryFocus, setMemoryFocus] = useState(null); // { name, nonce }: the Memory page, on one memory
   const [helpRequest, setHelpRequest] = useState(null); // { topic, query, nonce }: the Help page, on a topic or search
+  const [historyFilter, setHistoryFilter] = useState('all');
 
   // navigate(place) opens a place in the main area (useWorkspaceLayout).
   // navigate('settings', tab, anchor) opens a Settings section; without one, the last
@@ -52,6 +53,7 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
       showBots(owner, target === 'schedule' ? 'tasks' : target === 'bots' ? 'profile' : target);
       return;
     }
+    if (target === 'bot-history') setHistoryFilter(tab === 'files' ? 'files' : 'all');
     openPage(target);
     closeSidebarIfNarrow();
     if (target !== 'settings') return;
@@ -158,6 +160,6 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
     navigate, loads, displayed, settingsError, settingsSaved, configWarnings, saving: pendingSettings.length > 0,
     settingsTarget, setSettingsTab, saveSettings, savePreferences, setTextSize, chooseTextSize,
     composeRequest, compose, consumeCompose, attachRequest, requestAttach,
-    botFocus, showBots, memoryFocus, showMemory, helpRequest, showHelp,
+    botFocus, showBots, memoryFocus, showMemory, helpRequest, showHelp, historyFilter,
   };
 }

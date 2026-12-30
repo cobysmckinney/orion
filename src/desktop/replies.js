@@ -14,9 +14,11 @@ import { requireArtifactFile } from "./artifact-files.js";
 import { forBot } from "./data.js";
 import { listMemories, memoryRevision } from "../memory.js";
 
-export function activeReply(chats, chatId, id) {
+// shown: false is for work that already started there and can go on while
+// the user looks at another conversation.
+export function activeReply(chats, chatId, id, { shown = true } = {}) {
   const chat = chats.get(chatId);
-  if (chats.activeChatId !== chatId || !chat.agent?.ready || chat.closing) throw new Error("Reopen this conversation to see its details.");
+  if ((shown && chats.activeChatId !== chatId) || !chat.agent?.ready || chat.closing) throw new Error("Reopen this conversation to see its details.");
   const state = chat.agent.sessionSnapshot();
   const reply = state.replyRecords?.find(item => item.id === id);
   if (!reply) throw new Error("Details for this reply are no longer available.");

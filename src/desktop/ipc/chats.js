@@ -5,7 +5,9 @@ import { MAX_INVITES } from '../../bot-mentions.js';
 import { MAX_BOTS } from '../../bot-tasks.js';
 
 const chats = methodsFor('chats');
+const quote = arg('quote', v.replyQuote(), { optional: true, message: 'Select a passage of up to 4,000 characters in one completed reply.' });
 const replyId = arg('replyId', v.string({ min: 36, max: 36, pattern: 'REPLY_ID' }));
+const sideId = arg('id', v.integer({ min: 1 }));
 
 export default [
   chats('reply', 'chats:reply', {
@@ -61,25 +63,34 @@ export default [
     returns: '`{ closed, sessionId, activeChatId }`',
     notes: 'End session keeps a specialist open while busy, with staged files or browser notes, or if its messages and reports could not be saved. The window checks drafts and failed sends first. Closing a general chat cancels work (bounded, 5 s) and saves a checkpoint. Closing the active chat activates the most recently used remaining chat (open ones first). Closing the last chat opens a new one.',
   }),
+  chats('closeIdle', 'chats:close-idle', {
+    params: [chat(), arg('sessionId', v.string({ max: 160 }))], invalid: 'Invalid conversation.',
+    returns: '`{ closed, sessionId, activeChatId }`',
+    notes: 'Close the reviewed item in History only while still idle. The session id is empty for a blank chat. Recheck drafts and browser decisions and save any messages before closing tabs.',
+  }),
   chats('rename', 'chats:rename', {
     params: [chat(), arg('title')],
     returns: '`ChatSummary`',
     notes: 'Sets a custom title (kept across restarts).',
   }),
+  chats('setDraft', 'chats:set-draft', {
+    params: [chat(), arg('occupied', v.boolean())], invalid: 'Invalid draft state.',
+    returns: 'boolean', notes: 'Whether the composer has unsent work, including pending attachments or failed sends. In memory only. No text or file details.',
+  }),
   // Done: marks a chat's work complete (true), or brings it back to Chats
   // (false).
   chats('settle', 'chats:settle', {
-    params: [chat(), arg('settled', v.boolean(), { default: true })],
+    params: [chat(), arg('settled', v.boolean(), { default: true }), arg('suggestion', v.integer({ min: 1 }), { optional: true })],
     invalid: 'Invalid settle request.',
     returns: '`{ settled, activeChatId }`',
-    notes: 'Marks the work Done or, with `false`, brings it back (Undo). Completing the active session opens an empty one with Gizmo. Rejects for a specialist, while the session is busy or when it has no conversation. Sending a message in a finished session brings it back. When Gizmo needs room for more work, the oldest finished session closes if it is idle and off screen.',
+    notes: 'Finish saves the conversation, marks it Done and closes its tabs. Undo (`false`) brings back the conversation only. A `suggestion` must still match the visible chat’s latest eligible reply. Rejects for a specialist, empty chat, kept conversation, draft, pending browser decision or active work. Sending a message in a finished session brings it back.',
   }),
   // A page or a whole-window panel can cover the selected chat.
   chats('inView', 'chats:in-view', {
     params: [arg('showing', v.boolean())],
     invalid: 'Invalid view state.',
     returns: '`showing`',
-    notes: 'Whether the window shows the chat (`true`) or a page or whole-window panel covers it (`false`). Covering the chat counts as leaving it, which may let Gizmo mark it Done (see Done by Gizmo).',
+    notes: 'Whether the window shows the chat (`true`) or a page or whole-window panel covers it (`false`). Changing pages never finishes work.',
   }),
   // Delete in the chat's menu, once the user has confirmed: closes the chat and deletes its
   // conversation.
@@ -105,7 +116,7 @@ export default [
   }),
   chats('newConversation', 'chats:new-conversation', {
     params: [chat()], returns: 'ChatSummary',
-    notes: 'Start a separate general chat or save an idle specialist conversation and begin a fresh one with the same owner.',
+    notes: 'Reuse an untouched general conversation in the same working folder before allocating another one. Its predecessor keeps its draft, work and tabs. Save an idle specialist conversation and begin a fresh one with the same owner, folder and tabs. Refuse if unfinished work or a draft would be lost.',
   }),
   chats('taskQueue', 'chats:task-queue', {
     params: [chat()], returns: 'Task queue',
@@ -128,14 +139,19 @@ export default [
   chats('submit', 'chats:submit', {
     params: [chat(), arg('text'), arg('attachmentIds', null, { default: [] }),
       arg('invitees', v.botInvites(MAX_BOTS), { optional: true, message: 'Check the bots mentioned in your message.' }),
-      arg('handoff', v.botHandoff(MAX_INVITES), { optional: true, message: 'Check who should continue this work.' })],
-    returns: '`undefined`',
-    notes: 'Starts a turn or slash command and resolves on acceptance. Watch events for completion. Optional invitees must match the @mentions in a plain message in order, expanding groups and skipping the lead and repeated bots. Only the built-in All group can exceed four invitees. The main process checks the full list against the current roster. The handoff is "solo" or {chatId, replyId, botIds} from an open chat’s latest handoff. With explicit mentions only a subset of those invitees from this chat may return. Main rechecks the selection and gives each returning bot only its own prior work and shared assignment. Manual `/continue` with no argument or files may resume a failed revision with only its existing contributors. The lead or a guest can propose another bot with a leading @handle. Main checks the invitation rule, asks when needed and rechecks the bot’s identity before sharing. An explicit Always allow saves the ask_bot invite operation only after a successful guest reply. Plain messages including queued browser notes allow 50,000 characters. Send attachment ids only with messages, `/continue`, `/learn`, `/skills run` or `/author-skill`. A refusal leaves files staged. Rejects when the chat is busy or awaiting an answer. The `maxWorking` limit allows `/new` to start fresh in the same chat. It saves the conversation in History and asks before discarding unsaved messages or queued browser notes.',
+      arg('handoff', v.botHandoff(MAX_INVITES), { optional: true, message: 'Check who should continue this work.' }), quote],
+    returns: '`{ cleared: boolean }` for `/new` (false on Cancel), otherwise `undefined`',
+    notes: 'Starts a turn or slash command and resolves on acceptance. A plain message may carry a separate quote (conversationId, replyId, digest, start, text). Main rechecks the completed answer and rendered passage before accepting files. Only the message is parsed for commands and invitations. Watch events for completion. Optional invitees must match the @mentions in a plain message in order, expanding groups and skipping the lead and repeated bots. Only the built-in All group can exceed four invitees. The main process checks the full list against the current roster. The handoff is "solo" or {chatId, replyId, botIds} from an open chat’s latest handoff. With explicit mentions only a subset of those invitees from this chat may return. Main rechecks the selection and gives each returning bot only its own prior work and shared assignment. Manual `/continue` with no argument or files may resume a failed revision with only its existing contributors. The lead or a guest can propose another bot with a leading @handle. Main checks the invitation rule, asks when needed and rechecks the bot’s identity before sharing. An explicit Always allow saves the ask_bot invite operation only after a successful guest reply. Plain messages including queued browser notes allow 50,000 characters. Send attachment ids only with messages, `/continue`, `/learn`, `/skills run` or `/author-skill`. A refusal leaves files staged. Rejects when the chat is busy or awaiting an answer. The `maxWorking` limit allows `/new` to start fresh in the same chat. It saves the conversation in History and asks before discarding unsaved messages or queued browser notes.',
   }),
   chats('cancel', 'chats:cancel', {
     params: [chat()],
     returns: '`true`',
     notes: 'Stop button: dismisses that chat\'s prompt and cancels its request only.',
+  }),
+  chats('stopHelper', 'chats:stop-helper', {
+    params: [chat(), arg('requestId', v.integer({ min: 1 })), arg('helperId', v.string({ pattern: 'REPLY_ID' }))],
+    invalid: 'Invalid helper.', returns: 'boolean',
+    notes: 'Stop just the live helper from this chat’s step-helper event. Returns false for a stale request, another chat or a helper already stopped or finished. Earlier changes remain.',
   }),
   // "Show reasoning in replies": true or false; the chat's `reasoning-visible` event follows.
   chats('setReasoning', 'chats:set-reasoning', {
@@ -168,7 +184,7 @@ export default [
     params: [chat(), arg('fileId', v.integer({ min: 1 }))],
     invalid: 'Invalid file.',
     returns: '`true`',
-    notes: '"Show in folder" for a file a reply wrote: selects it in the file manager (`shell.showItemInFolder`), never opens it. `fileId` is an id from that chat\'s `turn-files` events; main looks the path up in the chat\'s own record. Rejects any id the chat did not record (`That file is not one this chat recorded.`) and a file that is gone.',
+    notes: 'Show in folder selects a file in the file manager without opening it. Main resolves a chat-local id from turn-files, conversation-files or restored history. Unknown ids, missing files and private app files are refused.',
   }),
   // Ends that chat's elevated (Administrator) session.
   chats('closeAdmin', 'chats:close-admin', {
@@ -196,14 +212,19 @@ export default [
   }),
   chats('controlPlan', 'chats:control-plan', {
     params: [chat(), arg('revision', v.string({ pattern: 'REPLY_ID' })), arg('index', v.integer({ min: 0, max: 29 })),
-      arg('action', v.oneOf('instruct', 'skip', 'pause', 'up', 'down')), arg('text', v.string({ max: 2000 }), { default: '' })],
+      arg('action', v.oneOf('instruct', 'skip', 'up', 'down')), arg('text', v.string({ max: 2000 }), { default: '' })],
     returns: 'boolean', invalid: 'Invalid plan change.',
-    notes: 'Only pending steps in the displayed revision of the active task. A pause stops at the next safe boundary. Resume through the normal continuation.',
+    notes: 'Change instructions, priority or request a skip for pending steps in the displayed revision of the active task.',
+  }),
+  chats('pauseTask', 'chats:pause-task', {
+    params: [chat(), arg('pauseId', v.string({ pattern: 'REPLY_ID' }))],
+    returns: 'boolean', invalid: 'Invalid pause request.',
+    notes: 'Pause this run before the next action. Use its run-start pauseId. Started actions can finish. Resume through the ordinary task continuation.',
   }),
   chats('updateTask', 'chats:task-update', {
-    params: [chat(), arg('taskId'), arg('text')],
+    params: [chat(), arg('taskId'), arg('text'), quote],
     returns: '`boolean`',
-    notes: 'A follow-up for the running task (`/update`): text of at most 50,000 characters, no attachments. `true` once it is queued; the chat then gets `follow-up` events (see Events). The agent keeps one unread follow-up per task, so one sent while an earlier one is still unread is combined with it (earlier text, blank line, new text) and neither is lost.',
+    notes: 'A follow-up for the running task (`/update`): text of at most 50,000 characters, no attachments. A separate quote has the same checks as in submit. An unread follow-up can carry one quote. A second quoted message waits in the composer for correction or retry. `true` once it is queued; the chat then gets `follow-up` events (see Events). The agent keeps one unread follow-up per task, so one sent while an earlier one is still unread is combined with it (earlier text, blank line, new text) and neither is lost.',
   }),
   // A side question (/btw), answered in 'side' events while the task runs; dismissSide stops the
   // question whose panel was closed.
@@ -218,6 +239,26 @@ export default [
     invalid: 'Invalid side question.',
     returns: '`boolean`',
     notes: 'The side answer\'s panel was closed: stops question `id` if it is still being answered (`true` when it was).',
+  }),
+  chats('listSides', 'chats:side-list', {
+    params: [chat()], returns: '`[{ id, title, count }]`',
+    notes: 'Kept side questions for this conversation and bot. No answers or original context.',
+  }),
+  chats('openSide', 'chats:side-open', {
+    params: [chat(), arg('threadId', v.string({ pattern: 'REPLY_ID' }))], invalid: 'Invalid kept side question.',
+    returns: '`true`', notes: 'Show a kept exchange in a new side panel without a model request.',
+  }),
+  chats('keepSide', 'chats:side-keep', {
+    params: [chat(), sideId], invalid: 'Invalid side question.',
+    returns: '`true`', notes: 'Keep the completed answer in the displayed panel with a local excerpt captured when the question began.',
+  }),
+  chats('continueSide', 'chats:side-continue', {
+    params: [chat(), sideId, arg('text', v.string({ nonBlank: true, max: 4000 }))], invalid: 'Invalid side question or follow-up.',
+    returns: '`true`', notes: 'Answer in the open kept exchange only. Saves the question and visible reply together on completion.',
+  }),
+  chats('forgetSide', 'chats:side-forget', {
+    params: [chat(), sideId], invalid: 'Invalid side question.',
+    returns: '`true`', notes: 'Delete only the open kept exchange and its excerpt.',
   }),
   chats('attachDialog', 'chats:attach-dialog', {
     params: [chat()],
@@ -240,7 +281,7 @@ export default [
     params: [chat(), arg('kept', v.boolean())],
     invalid: 'Invalid keep request.',
     returns: '`ChatSummary`',
-    notes: 'Pin (in the chat\'s menu): `true` exempts the chat\'s conversation from the conversation storage limit, `false` lets it go again (clearing every record of it). Saves the idle conversation at once; a running task\'s next checkpoint carries it. Rejects for a chat with no conversation.',
+    notes: 'Keep in History protects the conversation from automatic cleanup. Passing `false` clears the kept flag on all saves of this conversation. It can then be removed at either storage limit. Saves the idle conversation at once. A running task\'s next checkpoint carries the change. Rejects for a chat with no conversation.',
   }),
   chats('resume', 'chats:resume', {
     params: [chat(), arg('sessionId'), arg('here', null, { default: false })],

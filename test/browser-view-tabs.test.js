@@ -88,6 +88,10 @@ test("unloading a tab before its first document is ready keeps its address for t
     const other = browser.user.open("https://other.example/");
     await settle(2);
     assert.equal(page.isDestroyed(), true);
+    assert.deepEqual(browser.waitingChats(), [], "neither tab has to be waiting");
+    assert.equal(browser.hasTabs("chat-aaaaaaaaaaaa"), true, "an unloaded tab still belongs to its chat");
+    assert.equal(browser.hasTabs("chat-bbbbbbbbbbbb"), true);
+    assert.equal(browser.hasTabs("chat-cccccccccccc"), false);
     assert.equal(downloadFrom(page, "late.csv").prevented, true);
     browser.showChat("chat-aaaaaaaaaaaa");
     browser.user.activate(first);
@@ -97,6 +101,8 @@ test("unloading a tab before its first document is ready keeps its address for t
     browser.showChat("chat-bbbbbbbbbbbb");
     await settle(2);
     browser.endChat("chat-aaaaaaaaaaaa");
+    assert.equal(browser.hasTabs("chat-aaaaaaaaaaaa"), false);
+    assert.equal(browser.hasTabs("chat-bbbbbbbbbbbb"), true);
     assert.equal(browser.view().activeTabId, other);
     assert.equal(browser.view().tabs[0].url, "https://other.example/");
   } finally { browser.dispose(); }
@@ -883,6 +889,7 @@ test("closing a chat or ending a run stops only its unfinished downloads, includ
     const first = await start("first", { chat: "a" });
     const second = await start("second", { chat: "b" });
     const run = await start("run", { run: "work" });
+    assert.deepEqual(browser.downloadingChats().sort(), ["a", "b"]);
     const source = contentsOf("https://run.example/file");
     browser.endRun("work");
     assert.deepEqual([first.cancels, second.cancels, run.cancels], [0, 0, 1]);
@@ -892,6 +899,7 @@ test("closing a chat or ending a run stops only its unfinished downloads, includ
     browser.endChat("a", { closed: false });
     assert.equal(first.cancels, 0, "Done chats can reopen");
     browser.endChat("a");
+    assert.deepEqual(browser.downloadingChats(), ["b"]);
     assert.deepEqual([first.cancels, second.cancels, finished.cancels], [1, 0, 0]);
     assert.deepEqual((await browser.run("downloads", {}, { chat: "a" })).downloads, [], "a new profile starts with an empty list");
     assert.equal(downloadFrom(undefined, "unowned.pdf").prevented, true);

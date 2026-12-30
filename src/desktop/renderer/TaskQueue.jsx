@@ -10,7 +10,7 @@ const holds = {
   interrupted: 'A task may have started in another session. Check its results, then remove that entry. Gizmo won’t run it again.',
   failed: 'The earlier task needs attention. Finish it or choose Start a new task instead, then resume the queue.',
   unavailable: 'Gizmo couldn’t start the next task. Check this conversation before resuming.',
-  user: 'Paused. The current task can finish.',
+  user: 'Queue paused. The current task can finish. Later requests wait until you resume the queue.',
   files: 'An attachment changed or is missing. Replace the files on that task before resuming.',
   folder: 'This chat opened in a different folder. Check the tasks and attachments before using it. You can also remove them.',
 };
@@ -74,14 +74,14 @@ function QueueDialog({ chatId, pending, close }) {
         </div>
         <LoadError request={request} label="queued tasks" loading />
         {queue && (queue.items.length ? <>
-          <p className="subtext" role="status">{holds[queue.paused] || 'Each task starts after the previous one succeeds. They share this conversation.'}</p>
+          <p className="subtext" role="status" id="queue-status">{holds[queue.paused] || 'Each task starts after the previous one succeeds. Pause queue keeps later requests from starting. The current task can finish.'}</p>
           {queue.review ? <div className="queue-folder">
             <p>Previous folder <bdi>{queue.review.from}</bdi></p>
             <p>Current folder <bdi>{queue.review.to}</bdi></p>
             <ConfirmButton key={queue.review.check} className="small-button" confirmLabel="Confirm folder change" disabled={saving}
               onConfirm={() => run('use-folder', null, queue.review.check)}>Use current folder for these tasks</ConfirmButton>
             <p className="caption">You’ll still need to resume the queue. Paths in your instructions stay the same.</p>
-          </div> : <Button small disabled={saving || ['interrupted', 'folder'].includes(queue.paused)}
+          </div> : <Button small aria-describedby="queue-status" disabled={saving || ['interrupted', 'folder'].includes(queue.paused)}
             onClick={() => run(queue.paused ? 'resume' : 'pause')}>
             <Icon name={queue.paused ? 'play' : 'pause'} size={14} />{queue.paused ? 'Resume queue' : 'Pause queue'}
           </Button>}

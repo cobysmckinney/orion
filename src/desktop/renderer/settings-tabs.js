@@ -43,6 +43,8 @@ const destinations = [
   ['behavior', 'automatic-follow-ups', 'Let bots message me first', 'proactive automatic follow ups follow-up reach out initiate mute pings check in'],
   ['behavior', 'automatic-actions', 'Let bots take action on their own', 'proactive automatic actions autonomy unattended draft checklist assignment work without triggers'],
   ['behavior', 'MAX_WORKING_CHATS', 'Concurrent tasks', 'max working chats parallel simultaneous requests bots limit'],
+  ['behavior', 'suggest-finish-setting', 'Suggest Finish after a reply', 'done mark complete suggestions conversation'],
+  ['behavior', 'idle-cleanup', 'Move idle conversations to Done', 'automatic cleanup inactive chats tabs finish days never'],
   ['behavior', 'show-usage', 'Show usage under replies', 'cost display totals conversation menu messages'],
   ['models', 'providers', 'AI model and providers', 'add edit api key token model server connect endpoint api url codex claude openai routing load balance balancing across provider quota fallback'],
   ['models', 'context-window', 'Context window', 'context window tokens size'],

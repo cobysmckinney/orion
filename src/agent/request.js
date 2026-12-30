@@ -1,13 +1,19 @@
 // The lifecycle of one request (a user turn, /continue, /author-skill,
 // /models or /tools test): the operation record, its whole-request
 // deadline, telemetry and usage, error reporting, and the final checkpoint.
+import { randomUUID } from "node:crypto";
 import { readTunables } from "../config.js";
-import { PlanPaused } from "./plan-controls.js";
 import { finishReplyRecord } from "./reply-record.js";
 import { taskOutcome } from "../task-evidence.js";
 import { reportIncident } from "../incidents.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { partialOutcome, isSuccess } from "../outcomes.js";
+
+export class TaskPaused extends Error {
+  constructor() {
+    super("Task paused. Actions already started may have taken effect. Resume when you’re ready.");
+  }
+}
 
 // How long a step may still run once the deadline has passed before the
 // request is aborted (a tool or model call that never returns).
@@ -199,7 +205,11 @@ export function installRequests(ctx) {
       typeof ui.followUp === "function" && ctx.cancelUnreadFollowUp();
     const current = beginOperation();
     const { controller } = current;
-    ui.beginRun?.();
+    // A continuation reuses the task id, but only this run may accept a
+    // pause from the window. Reviews and maintenance commands cannot pause.
+    // Nor can a saved comparison: an ordinary reply couldn't pick it up.
+    if (request.taskTurn && !["review", "comparison"].includes(request.kind) && !ctx.isHeadless()) current.pauseId = randomUUID();
+    ui.beginRun?.({ pauseId: current.pauseId });
     let outcome = "Finished";
     let receipt;
     let failure;
@@ -219,16 +229,15 @@ export function installRequests(ctx) {
         ui.activity(`Request ${current.id} finished in ${((Date.now() - current.startedAt) / 1000).toFixed(1)}s`);
       }
     } catch (err) {
-      // Out of quota everywhere with a known reset: the task pauses and
-      // continues by itself then, instead of needing attention.
-      if (err instanceof PlanPaused && current.planPause != null && !controller.signal.aborted && isCurrent(current)) {
+      if (err instanceof TaskPaused && current.pauseRequested && !controller.signal.aborted && isCurrent(current)) {
         // A deliberate pause releases the live request. Only a user can
         // start the next turn. Recovery keeps the same task and evidence.
         outcome = "Paused";
         ui.message("SYSTEM", err.message);
         return;
       }
-      if (current.planPause == null && !controller.signal.aborted && isCurrent(current)) quotaPause = ctx.pauseForQuota(err, request);
+      // Only a quota pause with a known reset may continue by itself.
+      if (!current.pauseRequested && !controller.signal.aborted && isCurrent(current)) quotaPause = ctx.pauseForQuota(err, request);
       outcome = controller.signal.aborted && !endedByDeadline(controller.signal) ? "Stopped" : quotaPause ? "Paused" : "Needs attention";
       failure = err;
       if (isCurrent(current)) await reportFailure(current, err, request, quotaPause?.at);

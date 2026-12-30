@@ -70,7 +70,7 @@ export function createPreviewReader(startWorker = startPreview) {
         if (outline && result.outline) return finish({ ...result.outline });
         if (result.problem) return finish({ problem: result.problem });
         // A caller can mutate or transfer its bytes. Keep the cached copy private.
-        finish({ body: recent?.result === result ? result.body.slice() : result.body, note: result.note });
+        finish({ body: recent?.result === result ? result.body.slice() : result.body, note: result.note, revision: result.revision });
       }
       function cancel() { leave?.(); finish(null); }
       const timer = setTimeout(() => {

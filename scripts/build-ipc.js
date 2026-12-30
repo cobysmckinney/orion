@@ -117,7 +117,8 @@ export function tableMarkdown(id, methods = IPC_METHODS) {
 const PATTERN_NAMES = {
   CHAT_ID: 'a chat id', BOT_ID: 'a bot id', TAB_ID: 'a tab id',
   ARTIFACT_ID: 'an artifact id', BOOKMARK_ID: 'a bookmark id', DOWNLOAD_ID: 'a download id',
-  HISTORY_FILE_ID: 'a saved document or attachment id',
+  HISTORY_FILE_ID: 'a saved document, output or attachment id',
+  HISTORY_ATTACHMENT_ID: 'a saved attachment id',
   CERTIFICATE_REQUEST_ID: 'a certificate request id', HELP_TOPIC_ID: 'a Help topic id',
   PERMISSION_RULE_ID: 'a rule id', REPLY_ID: 'a UUID',
 };
@@ -145,6 +146,9 @@ export function describeCheck([check, options = {}]) {
     case 'oneOf': return either(options.map((choice) => code(literal(choice))));
     case 'nullOr': return `${code('null')} or ${describeCheck(options)}`;
     case 'attachmentIds': return 'up to 10 distinct staged attachment IDs';
+    case 'replyQuote': return 'conversation ID, completed reply ID, SHA-256 digest, visible text offset and selected passage (up to 4,000 characters)';
+    case 'fileNote': return `a review key and an add, edit, resolve or reopen action with a note ID for existing notes and section and comment text (up to ${options.section} and ${options.comment} characters) for add and edit`;
+    case 'fileNotes': return `a review key and 1 to ${options} distinct note IDs`;
     case 'botHandoff': return `"solo" or a chat ID, reply ID and 1 to ${options} distinct contributor IDs`;
     case 'reviewEdit': return 'a single new name (up to 100 characters) and, only for a plain text note, text up to 700 characters';
     case 'appScopes': return 'a list of 1 to 20 distinct app permission IDs';

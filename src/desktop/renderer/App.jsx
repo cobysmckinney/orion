@@ -13,6 +13,7 @@ import { ActivityDrawer } from './ActivityDrawer.jsx';
 import { BrowserPanel } from './BrowserPanel.jsx';
 import { ManagedNotice } from './ManagedNotice.jsx';
 import { FilesPanel } from './ArtifactPanel.jsx';
+import { conversationFiles } from './artifact-view.js';
 import { EMPTY_BROWSER_VIEW, browserViewOf, bookmarksOf } from './browser-panel-view.js';
 import { Splash } from './Splash.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
@@ -142,7 +143,7 @@ function DoneNotice({ notice, onUndo, onDismiss }) {
   if (!notice) return null;
   return <div className="toast done-toast" role="status">
     <span>{notice.byOrion ? <>Gizmo marked "{notice.title}" Done.</> : <>"{notice.title}" is Done.</>}</span>
-    <Button id="done-undo" variant="text" small onClick={onUndo}>Undo</Button>
+    <Button id="done-undo" variant="text" small title="Undo Done. Closed tabs stay closed." onClick={onUndo}>Undo</Button>
     <CloseButton label="Dismiss" onClick={onDismiss} />
   </div>;
 }
@@ -250,7 +251,7 @@ export function App() {
   // Keep only the committed draft, without an invitation or dictation preview.
   const prepareRestart = useCallback(() => {
     const chatId = storeRef.current.selectedChatId;
-    if (!handlers.canRestart(chatId)) throw new Error('Wait for chats and files to finish loading. Resolve unsent messages and drafts in other chats before restarting.');
+    if (!handlers.canRestart(chatId)) throw new Error('Wait for chats and files to finish loading. Send or remove a quoted reply, and resolve unsent messages and drafts in other chats, before restarting.');
     return saveRestartRestore({ ...handlers.savedDraft(chatId), chatId });
   }, []);
   useEffect(() => {
@@ -358,7 +359,9 @@ export function App() {
   const browserSolo = solo;
   const { browserShown, filesShown, panelShown } = layout;
   const { toggleWide, closeBrowser, pickArtifact, switchPanel, showChatInView, openLink: openArtifactLink } = layout;
-  const artifactCount = chat?.artifacts.length ?? 0;
+  const files = useMemo(() => conversationFiles(chat?.artifacts, chat?.outputs), [chat?.artifacts, chat?.outputs]);
+  const artifactCount = files.count;
+  const allFiles = useCallback(() => navigate('bot-history', 'files'), [navigate]);
   // The panel's head: one object per change, so the memoized panels keep still.
   const botName = shownBot?.name ?? (botId === orion.id ? orion.name : 'Bot');
   const bound = browser.view.chatId === selectedId ? browser.view.ownBrowser : undefined;
@@ -449,7 +452,7 @@ export function App() {
           <UncleanExitBar notice={unclean.notice} onDetails={unclean.details} onDismiss={unclean.dismiss} />
           {showChat && (chat
             ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} chats={list} bot={shownBot} profiles={directory.profiles} botGroups={roster.groups} mainBot={mainBot} overview={overview}
-              unfinished={unfinished} onResumeWork={openWaiting}
+              unfinished={unfinished} onResumeWork={openWaiting} fileCount={files.count}
               setupRequired={store.setupRequired} onGuidedSetup={firstRun.resumeGuided} tourOffer={tourOffer} activityOpen={store.drawerOpen} browserOpen={browserShown} artifactOpen={filesShown}
               detailsOpen={detail.open} onDetails={detail.toggle} covered={covered || browserSolo || Boolean(handlers.removingBot)}
               savedDraft={handlers.composerDraft(chat.id)} savedScroll={handlers.savedScroll(chat.id)}
@@ -478,7 +481,8 @@ export function App() {
           revealTab={tabRequest?.tab} shortcut={browser.shortcut} findResult={browser.findResult} onAsk={askOrion} onError={report} /></ErrorBoundary>}
         {filesShown && <ErrorBoundary key={chat ? `${chat.id}:${chat.conversation}` : 'none'} area="artifact"><FilesPanel chatId={chat?.id ?? null} conversation={chat?.conversation ?? 0}
           conversationId={summary?.conversationId} onDraft={handlers.chatActions.fileDraft}
-          artifact={layout.artifact} artifacts={chat?.artifacts ?? EMPTY_LIST} head={panelHead} onPick={pickArtifact}
+          artifact={layout.artifact} files={files} inputs={chat?.inputs ?? EMPTY_LIST} head={panelHead} onPick={pickArtifact}
+          onReveal={handlers.chatActions.revealFile} onHistory={allFiles}
           onOpenLink={openArtifactLink} onError={report} /></ErrorBoundary>}
       </div>
     </div>

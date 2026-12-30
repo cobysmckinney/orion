@@ -92,37 +92,45 @@ function link(parent, label, url) {
 // ("*.js and *.ts", "2 * 3 * 4"). A bare URL may contain balanced
 // parentheses (https://en.wikipedia.org/wiki/Foo_(bar)).
 const INLINE = /(`[^`\n]+`|\*\*(?=\S)[^*\n]+(?<=\S)\*\*|\*(?=\S)[^*\n]+(?<=\S)\*|\[[^\]\n]{1,500}\]\((?:[^()\s]|\([^()\s]*\))+\)|https?:\/\/(?:[^\s<>()`]|\([^\s<>()`]*\))*(?:[^\s<>()`.,;:!?'"*]|\([^\s<>()`]*\)))/g;
-function inline(parent, text, references, offset) {
-  // Keep source positions through table escapes, emphasis and links.
-  // Only unescape a table's literal pipes when emitting the visible text.
-  const table = parent.tagName === 'TH' || parent.tagName === 'TD';
+// Keep source positions through emphasis, links and table escapes. The
+// main process uses the same tokens to check the visible text of a quote.
+function* inlineParts(text, table) {
   const display = value => table ? value.replace(/\\\|/g, '|') : value;
-  const renderText = references?.inline?.(text, offset);
-  const plain = (node, from, to) => {
-    const value = text.slice(from, to);
-    const append = part => node.append(document.createTextNode(display(part)));
-    if (value && !renderText?.(node, value, from, append)) append(value);
-  };
   let start = 0;
   for (const match of text.matchAll(INLINE)) {
-    plain(parent, start, match.index);
+    if (match.index > start) yield { value: text.slice(start, match.index), from: start };
     const token = match[0];
     start = match.index + token.length;
     if (token[0] === '[') {
       const split = token.indexOf('](');
-      const label = display(token.slice(1, split)), url = display(token.slice(split + 2, -1));
-      if (!references?.localLink(parent, label, url)) link(parent, label, url);
+      yield { value: display(token.slice(1, split)), url: display(token.slice(split + 2, -1)) };
+    } else if (/^https?:/i.test(token)) {
+      yield { value: display(token), url: display(token) };
+    } else {
+      const marker = token.startsWith('**') ? 2 : 1;
+      const tag = token[0] === '`' ? 'code' : marker === 2 ? 'strong' : 'em';
+      yield { value: token.slice(marker, -marker), from: match.index + marker, tag };
+    }
+  }
+  if (start < text.length) yield { value: text.slice(start), from: start };
+}
+
+function inline(parent, text, references, offset) {
+  const table = parent.tagName === 'TH' || parent.tagName === 'TD';
+  const display = value => table ? value.replace(/\\\|/g, '|') : value;
+  const renderText = references?.inline?.(text, offset);
+  for (const { value, from, tag, url } of inlineParts(text, table)) {
+    if (url !== undefined) {
+      if (!references?.localLink(parent, value, url)) link(parent, value, url);
       continue;
     }
-    if (/^https?:/i.test(token)) { link(parent, display(token), display(token)); continue; }
-    const marker = token.startsWith('**') ? 2 : 1;
-    const element = document.createElement(token[0] === '`' ? 'code' : marker === 2 ? 'strong' : 'em');
-    if (token[0] === '`') element.textContent = display(token.slice(1, -1));
-    else plain(element, match.index + marker, start - marker);
-    parent.append(element);
+    const node = tag ? document.createElement(tag) : parent;
+    const append = part => node.append(document.createTextNode(display(part)));
+    if (tag === 'code' || !renderText?.(node, value, from, append)) append(value);
+    if (tag) parent.append(node);
   }
-  plain(parent, start, text.length);
 }
+
 // Use the same delimiters as the composer. A shorter or different marker
 // inside a fence is code, so references in it stay literal.
 const fenceMarker = line => /^\s*(\x60{3,}|~{3,})/.exec(line)?.[1];
@@ -138,10 +146,16 @@ function isTableSeparator(line) {
   return cells.every((cell) => SEPARATOR_CELL.test(cell.trim()));
 }
 const MAX_TABLE_COLUMNS = 40;
+// Capture once while the rendered label still belongs to the answer. A
+// reference chip can temporarily show copy feedback instead. Removed tail
+// rows are collectible without a cleanup pass through a streaming table.
+const renderedRows = new WeakMap();
+export const tableRowData = row => renderedRows.get(row);
 
 function tableCells(line, offset = 0) {
   let start = offset + line.indexOf('|') + 1;
-  return line.trim().slice(1, -1).split(/(?<!\\)\|/).slice(0, MAX_TABLE_COLUMNS).map(raw => {
+  // One extra cell tells the completed view whether any were omitted.
+  return line.trim().slice(1, -1).split(/(?<!\\)\|/, MAX_TABLE_COLUMNS + 1).map(raw => {
     const text = raw.trim();
     const cell = { text, offset: start + raw.indexOf(text) };
     start += raw.length + 1;
@@ -155,12 +169,15 @@ function tableAlignments(separator) {
 
 function tableRow(section, cells, tag, alignments, columns, references) {
   const row = document.createElement('tr');
+  const values = [];
   for (let index = 0; index < columns; index++) {
     const cell = document.createElement(tag);
     if (alignments[index]) cell.setAttribute('align', alignments[index]);
     if (cells[index]) inline(cell, cells[index].text, references, cells[index].offset);
     row.append(cell);
+    values.push(cell.textContent);
   }
+  renderedRows.set(row, { values, omitted: cells.length > columns });
   section.append(row);
   return row;
 }
@@ -173,15 +190,15 @@ function createTable(header, separator, references, offset) {
   const body = document.createElement('tbody');
   const headings = tableCells(header, offset);
   const alignments = tableAlignments(separator);
-  tableRow(head, headings, 'th', alignments, headings.length, references);
+  const columns = Math.min(headings.length, MAX_TABLE_COLUMNS);
+  tableRow(head, headings, 'th', alignments, columns, references);
   table.append(head, body);
   wrapper.append(table);
-  return { element: wrapper, addRow: (line, from) => tableRow(body, tableCells(line, from), 'td', alignments, headings.length, references) };
+  return { element: wrapper, addRow: (line, from) => tableRow(body, tableCells(line, from), 'td', alignments, columns, references) };
 }
 
-function renderFragment(text, references, offset = 0) {
-  const fragment = document.createDocumentFragment();
-  let code = null, fence = '', list = null, paragraph = null, table = null;
+function* markdownLines(text, offset = 0) {
+  let fence = '', table = false;
   // CRLF text (a notebook or report written on Windows) has the same lines.
   const lines = String(text).split('\n');
   for (let index = 0; index < lines.length; index++) {
@@ -189,45 +206,87 @@ function renderFragment(text, references, offset = 0) {
     const line = lines[index].replace(/\r$/, '');
     offset += lines[index].length + 1;
     const marker = fenceMarker(line);
-    if (marker && (!code || marker.startsWith(fence))) {
-      paragraph = list = table = null;
-      if (code) { code = null; continue; }
-      fence = marker;
-      const pre = document.createElement('pre'); code = document.createElement('code'); pre.append(code); fragment.append(pre); continue;
-    }
-    if (code) { code.append(document.createTextNode(line + '\n')); continue; }
-    if (table && TABLE_ROW.test(line)) { table.addRow(line, from); continue; }
-    table = null;
-    if (TABLE_ROW.test(line) && isTableSeparator(lines[index + 1] ?? '')) {
-      paragraph = list = null;
-      table = createTable(line, lines[index + 1], references, from);
-      fragment.append(table.element);
+    if (marker && (!fence || marker.startsWith(fence))) {
+      table = false;
+      fence = fence ? '' : marker;
+      yield { kind: fence ? 'fence' : 'break' };
+    } else if (fence) yield { kind: 'code', line };
+    else if (table && TABLE_ROW.test(line)) yield { kind: 'row', line, from };
+    else if (TABLE_ROW.test(line) && isTableSeparator(lines[index + 1] ?? '')) {
+      table = true;
+      yield { kind: 'header', line, from, separator: lines[index + 1] };
       offset += lines[++index].length + 1;
-      continue;
+    } else {
+      table = false;
+      const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+      const item = /^\s*(?:([-*+])|(\d{1,9})\.)\s+(.+)$/.exec(line);
+      if (heading) yield { kind: 'heading', line: heading[2], from: from + line.length - heading[2].length, level: heading[1].length };
+      else if (item) yield { kind: 'item', line: item[3], from: from + line.length - item[3].length, number: item[2] };
+      else yield { kind: line.trim() ? 'paragraph' : 'break', line, from };
     }
-    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
-    const item = /^\s*(?:([-*+])|(\d{1,9})\.)\s+(.+)$/.exec(line);
-    if (heading) {
-      paragraph = list = null;
-      const node = document.createElement(`h${Math.min(heading[1].length + 1, 4)}`);
-      inline(node, heading[2], references, from + line.length - heading[2].length);
+  }
+}
+
+// Text coordinates are independent of DOM layout, copy controls and the
+// order in which rows are displayed. Links contribute their visible labels,
+// including the disclosed address when a label names a different site.
+export function renderedMarkdown(text) {
+  const lines = [];
+  let columns = 0;
+  function visible(line, table = false) {
+    let result = '';
+    for (const { value, url } of inlineParts(line, table)) {
+      if (url === undefined) result += table ? value.replace(/\\\|/g, '|') : value;
+      else {
+        const href = safeLinkUrl(url);
+        result += href && namesAnotherSite(value, href) ? `${value} (${href})` : value;
+      }
+    }
+    return result;
+  }
+  for (const { kind, line } of markdownLines(text)) {
+    if (kind === 'break' || kind === 'fence') continue;
+    if (kind === 'header' || kind === 'row') {
+      const cells = tableCells(line);
+      if (kind === 'header') columns = Math.min(cells.length, MAX_TABLE_COLUMNS);
+      lines.push(Array.from({ length: columns }, (_, i) => visible(cells[i]?.text ?? '', true)).join('\t'));
+    } else lines.push(kind === 'code' ? line : visible(line));
+  }
+  return lines.join('\n');
+}
+
+function renderFragment(text, references, offset = 0) {
+  const fragment = document.createDocumentFragment();
+  let code, list, paragraph, table;
+  for (const { kind, line, from, separator, level, number } of markdownLines(text, offset)) {
+    if (kind !== 'paragraph') paragraph = null;
+    if (kind !== 'item') list = null;
+    if (kind === 'fence') {
+      const pre = document.createElement('pre');
+      code = document.createElement('code');
+      pre.append(code);
+      fragment.append(pre);
+    } else if (kind === 'code') code.append(document.createTextNode(line + '\n'));
+    else if (kind === 'header') {
+      table = createTable(line, separator, references, from);
+      fragment.append(table.element);
+    } else if (kind === 'row') table.addRow(line, from);
+    else if (kind === 'heading') {
+      const node = document.createElement(`h${Math.min(level + 1, 4)}`);
+      inline(node, line, references, from);
       fragment.append(node);
-    } else if (item) {
-      paragraph = null;
-      const tag = item[1] ? 'UL' : 'OL';
+    } else if (kind === 'item') {
+      const tag = number ? 'OL' : 'UL';
       if (!list || list.tagName !== tag) {
         list = document.createElement(tag);
-        // A blank line or a nested bullet ends a list, so numbered steps
-        // written apart continue from their own number, not from 1 again.
-        if (item[2] && Number(item[2]) !== 1) list.setAttribute('start', String(Number(item[2])));
+        // Numbered steps written apart continue from their own number.
+        if (number && Number(number) !== 1) list.setAttribute('start', String(Number(number)));
         fragment.append(list);
       }
       const li = document.createElement('li');
-      inline(li, item[3], references, from + line.length - item[3].length);
+      inline(li, line, references, from);
       list.append(li);
-    } else if (!line.trim()) { paragraph = list = null; }
-    else {
-      list = null;
+    } else if (kind === 'paragraph') {
       if (!paragraph) { paragraph = document.createElement('p'); fragment.append(paragraph); }
       else paragraph.append(document.createTextNode('\n'));
       inline(paragraph, line, references, from);

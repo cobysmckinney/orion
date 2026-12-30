@@ -609,11 +609,45 @@ async function checkInlineReferences() {
     data.setData('text/html', '<b>Ignore the rich clipboard format</b>');
     ${field}.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
   })()`);
+  const collapse = async () => {
+    await until("document.getElementById('draft-paths')?.textContent === 'Collapse paths'", 'path display choice');
+    await click('#draft-paths');
+    await until("document.getElementById('draft-paths')?.textContent === 'Expand paths' && document.getElementById('draft-paths').ariaExpanded === 'false'", 'shortened draft paths');
+  };
+  await compose('Please do not create notes.md yet');
+  assert.equal(await js("!!document.querySelector('#input .reference-chip, #draft-paths')"), false);
   await compose('Review ');
   await paste(path);
+  assert.equal(await js(field + '.textContent'), draft, 'a pasted path is ordinary text');
+  assert.equal(await js("!!document.querySelector('#input .reference-chip')"), false);
+  await press('ArrowLeft', 37, 8);
+  assert.deepEqual(await js(`[${field}.selectionStart, ${field}.selectionEnd]`), [draft.length - 1, draft.length]);
+  await press('ArrowRight', 39);
+  await js("document.getElementById('draft-paths').focus()");
+  await press(' ', 32);
   await until("document.querySelector('#input [data-kind=file]')?.dataset.label === 'Sales figures.xlsx'", 'pasted file chip');
   assert.equal(await js(field + '.value'), draft);
   assert.equal(await js("document.querySelector('#input [data-kind=file]').title"), path);
+  assert.equal(await js("document.querySelector('#input [data-kind=file]').getAttribute('aria-label')"), path);
+  const size = window.getContentSize();
+  try {
+    window.setContentSize(680, 860);
+    await zoomTo(2);
+    const longPath = 'C:\\Team Files\\' + 'Regional forecasts '.repeat(7) + 'Q4.xlsx';
+    await compose('Inspect "' + longPath + '"');
+    await check('chat: shortened path at 200%', { keys: false });
+    assert.deepEqual(await js(`(() => {
+      const field = ${field}, label = field.querySelector('.reference-chip');
+      return [label.title, label.getAttribute('aria-label'), field.scrollWidth <= field.clientWidth + 1];
+    })()`), [longPath, longPath, true]);
+    await click('#draft-paths');
+    assert.equal(await js(field + '.textContent'), 'Inspect "' + longPath + '"', 'the full quoted spelling is editable at 200%');
+    await compose(draft);
+    await collapse();
+  } finally {
+    window.setContentSize(...size);
+    await zoomTo(1);
+  }
   await press('ArrowLeft', 37, 8);
   assert.deepEqual(await js(`[${field}.selectionStart, ${field}.selectionEnd]`), [7, draft.length]);
   assert.equal(await js(`(() => {
@@ -644,6 +678,7 @@ async function checkInlineReferences() {
     const first = 'See ' + folder + words;
     await compose('');
     await paste(first + file);
+    await collapse();
     assert.deepEqual(await js("[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.raw)"),
       [folder, file]);
     await press('Backspace', 8);
@@ -654,6 +689,9 @@ async function checkInlineReferences() {
   const zip = 'Zip C:\\Reports excluding backups.zip';
   await compose('');
   await paste(zip);
+  assert.equal(await js(field + '.textContent'), zip);
+  assert.equal(await js("document.querySelectorAll('#input .reference-chip').length"), 0);
+  await collapse();
   assert.deepEqual(await js("[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.raw)"), ['C:\\Reports']);
   await press('Backspace', 8);
   assert.equal(await js(field + '.value'), zip.slice(0, -1), 'the bare name and connecting words are ordinary editable text');
@@ -691,7 +729,8 @@ async function checkInlineReferences() {
     if (typed === 'notes.txt') assert.equal(await js(field + '.textContent'), 'open notes.txt ', 'a bare name stays plain after a delimiter');
     else assert.equal(await js("document.querySelector('#input .reference-chip')?.dataset.raw"), typed, 'a delimiter finishes the chip');
   }
-  await compose('');
+  await compose('./start');
+  await js(`${field}.setSelectionRange(0, 7)`);
   for (const character of './notes.') await window.webContents.insertText(character);
   assert.equal(await js(field + '.textContent'), './notes.', 'the dot before an extension stays editable');
   await press('Backspace', 8);
@@ -735,8 +774,22 @@ async function checkSentReferences() {
   const text = 'Please do not create notes.md yet.\nCompare ./a/notes.txt and **./b/notes.txt**.\nSee ./a/notes.txt';
   await js(`a11yDemo.deliver({ type: 'message', chatId: '${chatId}', entry: { id: 901, role: 'YOU', text: ${JSON.stringify(text)} } })`);
   await until("!!document.querySelector('#messages .message-user strong')", 'a sent message with formatted paths');
-  assert.deepEqual(await js("[...document.querySelectorAll('#messages .message-user .reference-chip')].map(chip => [chip.textContent, chip.dataset.raw])"),
+  const content = "document.querySelector('#messages .message-user .message-content')";
+  assert.equal(await js(content + '.textContent'), text.replaceAll('**', ''));
+  assert.equal(await js(content + ".querySelectorAll('button, .reference-chip, .compact-path').length"), 0);
+  await click('#messages .message-user .message-paths');
+  assert.deepEqual(await js("[...document.querySelectorAll('#messages .message-user .compact-path')].map(chip => [chip.textContent, chip.dataset.raw])"),
     [['a/notes.txt', './a/notes.txt'], ['b/notes.txt', './b/notes.txt'], ['a/notes.txt', './a/notes.txt']]);
+  assert.equal(await js(content + ".querySelector('.compact-path').getAttribute('aria-label')"), './a/notes.txt');
+  assert.equal(await js(`(() => {
+    const selection = getSelection(), clipboardData = new DataTransfer();
+    selection.selectAllChildren(${content});
+    ${content}.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData }));
+    selection.removeAllRanges();
+    return clipboardData.getData('text/plain');
+  })()`), text.replaceAll('**', ''));
+  await click('#messages .message-user .message-paths');
+  assert.equal(await js(content + '.textContent'), text.replaceAll('**', ''));
   await js(`a11yDemo.deliver({ type: 'reset', chatId: '${chatId}' })`);
   await until("!document.querySelector('#messages .message-user')", 'the sample message is gone');
 }
@@ -1009,7 +1062,7 @@ async function checkNewChat() {
     for (const [button, popup, target, selection] of [
       ['#attach', '.attach-menu', '#attach-files'],
       ['.model-trigger', '.model-menu', 'input[type=search]', '.model-option[aria-selected=true]'],
-      ['#chat-menu-toggle', '.header-menu', '#new-conversation'],
+      ['#chat-menu-toggle', '.header-menu', '#new-chat-task'],
     ]) {
       if (button === '.model-trigger') {
         await js("document.getElementById('bot-panel-toggle').focus()");
@@ -1269,10 +1322,11 @@ async function checkHistoryRefresh(kind, event) {
 // long names, detail, keyboard order and reflow in the same check.
 async function checkBotHistory() {
   await js(`(() => {
-    const { searchHistory, historyDetail } = orion;
+    const { searchHistory, historyDetail, stageHistoryAttachment } = orion;
     const { detail } = orion.review;
     const slow = a11yDemo.history = Promise.withResolvers();
-    slow.restore = () => { Object.assign(orion, { searchHistory, historyDetail }); orion.review.detail = detail; };
+    slow.restore = () => { Object.assign(orion, { searchHistory, historyDetail, stageHistoryAttachment }); orion.review.detail = detail; };
+    const copy = { type: 'file', status: 'Attachment', title: 'lease.pdf', name: 'lease.pdf', sessionId: 'archive', at: 1700000000000 };
     orion.searchHistory = async (chat, query) => {
       if (!query) return slow.promise;
       if (slow.refresh) slow.refresh.started = true;
@@ -1281,23 +1335,44 @@ async function checkBotHistory() {
         { type: 'chat', owner: 'main', bot: 'Gizmo', title: 'Travel quotes', sessionId: 'archive', pinned: true, at: 1700000000000, snippet },
         { type: 'report', owner: 'main', bot: 'Gizmo', title: 'Weekly quotes', reportId: 'main/quotes/run' },
         { type: 'file', owner: 'main', bot: 'Gizmo', title: 'Supplier quote', name: 'A'.repeat(220) + '.pdf', sessionId: 'archive', artifactId: 'a1' },
+        { ...copy, owner: 'main', bot: 'Gizmo', attachmentId: 'h1', retained: true, snippet: 'March quotes' },
+        { ...copy, owner: '00000000', bot: 'Books', attachmentId: 'h2', snippet: 'June quotes' },
       ] };
     };
     const part = (title, page) => ({ report: title + ' part ' + (page + 1) + (page === 2 ? '\\nMore quotes'.repeat(80) : ''),
       pageCount: 3, truncated: true, errors: [] });
     orion.historyDetail = async (chat, id, page) => part('Earlier conversation', page);
     orion.review.detail = async (id, page) => part('Weekly report', page);
+    orion.stageHistoryAttachment = async () => null;
   })()`);
   try {
     await shortcut('k');
     await until("document.activeElement.id === 'history-search' && document.querySelector('.history-status')?.textContent.includes('Searching')", 'bot history opens in search');
+    await press('ArrowDown', 40);
+    await until("document.activeElement.matches('[data-live-chat] .history-hit')", 'open conversations are available before saved results');
+    await press('ArrowUp', 38);
+    await until("document.activeElement.id === 'history-search'", 'up returns to History search');
+    await check('open conversations', { keys: false, required: ['[data-live-chat] .history-hit', '[data-live-chat] button[aria-label^=Close]'] });
+    await click('[data-live-chat] button[aria-label^=Close]');
+    await until("document.activeElement.textContent === 'Cancel'", 'closing a conversation starts on Cancel');
+    await check('close conversation', { keys: false, required: ['#close-conversation-confirm'] });
+    await press('Escape', 27);
+    await until("document.activeElement.matches('[data-live-chat] button[aria-label^=Close]')", 'Cancel returns to Close');
+    await shortcut('k');
+    await until("document.activeElement.id === 'history-search'", 'history search is still available');
     await window.webContents.insertText('quotes');
-    await until("document.querySelectorAll('.history-hit').length === 3", 'search matches');
+    await until("document.querySelectorAll('.history-hit').length === 5", 'search matches');
     await js("a11yDemo.history.resolve({ items: [], next: null })");
     await nextPaint();
     await press('Enter', 13);
     await until("document.activeElement.matches('.history-hit') && document.querySelector('.history-body')?.textContent.includes('Earlier conversation')", 'the newest results remain and Enter shows the saved conversation');
-    await check('bot history', { from: 'place-back', required: ['#history-search', '#history-scope', '#history-from', '#history-through', '[data-filter=pinned]', '.history-hit', '.history-body button'] });
+    await check('bot history', { from: 'place-back', required: ['#history-search', '#history-scope', '#history-from', '#history-through', '[data-filter=pinned]', '.history-hit', '.history-body button', '.history-attachment button'] });
+    assert.deepEqual(await js(`[...document.querySelectorAll('.history-attachment button')].map(button =>
+      [button.textContent, document.getElementById(button.getAttribute('aria-describedby')).textContent.includes('March quotes')])`),
+      [['Use in draft', true]], 'only this bot’s copy has an action, described by its own result');
+    await js("document.querySelector('.history-attachment button').focus()");
+    await press(' ', 32);
+    await until("document.activeElement.textContent === 'Choose file' && !!document.querySelector('.history-attachment [role=status]')", 'a missing copy offers a picker in place');
     await checkHistoryRefresh('chat', { type: 'schedule-changed' });
     await click('.history-item[data-kind=report] .history-hit');
     await until("document.querySelector('.history-body')?.textContent.includes('Weekly report')", 'the saved report opens');
@@ -1310,6 +1385,36 @@ async function checkBotHistory() {
     await js("a11yDemo.history.refresh.resolve('Other results')");
     await press('Escape', 27);
     await until("document.activeElement.id === 'history-search' && !document.activeElement.value", 'Escape clears the query first');
+    await js(`(() => {
+      const slow = a11yDemo.history;
+      slow.resume = Promise.withResolvers();
+      slow.offsets = [];
+      orion.searchHistory = async (chat, query, filter, offset) => {
+        if (query !== 'rare') return { items: [], next: null, incomplete: query === 'partial' };
+        slow.offsets.push(offset);
+        return offset ? slow.resume.promise : { items: [], next: 120003, incomplete: true };
+      };
+    })()`);
+    await window.webContents.insertText('rare');
+    await until("document.querySelector('.history-status')?.textContent.includes('paused')", 'a paused search reports more work');
+    assert.deepEqual(await js("[...document.querySelectorAll('.history-page .row-actions button')].map(button => button.textContent)"), ['Continue search']);
+    assert.equal(await js("!!document.querySelector('.history-page .empty')"), false);
+    await check('paused history', { from: 'place-back', required: ['#history-search', '.history-page .row-actions button'] });
+    await js("document.querySelector('.history-page .row-actions button').focus()");
+    await press(' ', 32);
+    await until("document.activeElement.id === 'history-search' && document.querySelector('.history-status')?.textContent.includes('Checking older items') && a11yDemo.history.offsets.length === 2", 'resume announces the older scan and returns focus');
+    assert.deepEqual(await js("a11yDemo.history.offsets"), [0, 120003]);
+    await js(`a11yDemo.history.resume.resolve({ items: [{ type: 'chat', owner: 'main', bot: 'Gizmo', title: 'Oldest bluebell', sessionId: 'rare' }],
+      next: null, incomplete: true })`);
+    await until("document.querySelector('.history-hit')?.textContent.includes('Oldest bluebell') && document.querySelector('.history-page .page-note')?.textContent.includes('couldn’t be checked')", 'a rare match keeps the warning');
+    assert.equal(await js("!!document.querySelector('.history-page .row-actions')"), false, 'no back button to an empty batch');
+    await press('Escape', 27);
+    await window.webContents.insertText('partial');
+    await until("document.querySelector('.history-page .empty')?.textContent.includes('items checked')", 'an incomplete search cannot rule out matches');
+    await press('Escape', 27);
+    await window.webContents.insertText('absent');
+    await until("document.querySelector('.history-page .empty')?.textContent.includes('No matches')", 'only a completed search rules out matches');
+    await press('Escape', 27);
     await press('Escape', 27);
     await until("document.activeElement.id === 'input'", 'Escape goes back to the message box');
   } finally { await js('a11yDemo.history.restore(); true'); }
@@ -1750,6 +1855,104 @@ async function checkAttachments() {
   await checkPendingAttachments(select, original, other);
   await checkReturnedFollowUps(select, original, other);
   await checkRecoveredAttachments();
+  await checkReplyQuote(select, original, other);
+}
+
+// Exercise a restored reply, including the exact occurrence of a repeated
+// link label, a rejected send and a conversation change in the same tab.
+async function checkReplyQuote(select, original, other) {
+  const chat = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  const id = '53531332-0000-0000-0000-000000000001';
+  const answer = '# **Options**\n\n[Source](https://one.example)\n\n[Source](https://two.example)\n\n/stop @Inbox report.pdf' +
+    '\n\nCompare "./old/notes.md" and ./new/notes.md.\n\n| Model | Price |\n| --- | --- |\n| Birch | 2 |\n| Alder | 10 |\n| Cedar | 2 |\n| Drift | |';
+  const source = `document.querySelector('[data-reply-id="${id}"]')`;
+  const text = "document.querySelector('.reply-quote blockquote')?.textContent";
+  const input = "document.getElementById('input')";
+  const file = "document.querySelector('.attachment-chip')?.textContent.includes('note.txt')";
+  const question = 'Which source supports this?';
+  const keep = `${input}.value === '${question}' && ${file}`;
+  const status = conversation => js(`orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view,
+    chats: view.chats.map(item => item.id === '${chat}' ? { ...item, conversationId: '${conversation}' } : item) }))`);
+  await js(`(() => {
+    const { submit, attachDialog, removeAttachment, setDraft } = orion.chats;
+    const fixture = a11yDemo.quotes = { sent: [] };
+    fixture.restore = () => Object.assign(orion.chats, { submit, attachDialog, removeAttachment, setDraft });
+    orion.chats.attachDialog = async () => [{ id: 'same-file', name: 'note.txt', size: 6, kind: 'text' }];
+    orion.chats.removeAttachment = async () => {};
+    // The demo's status after a draft change would drop the conversation id set below.
+    orion.chats.setDraft = async (_id, occupied) => occupied;
+    orion.chats.submit = async (...args) => {
+      fixture.sent.push(args);
+      throw new Error('The quoted reply changed. Remove the quote or select the passage again.');
+    };
+    a11yDemo.deliver({ type: 'history', chatId: '${chat}', entries: [{ id: 'sample-reply', role: 'GIZMO',
+      text: ${JSON.stringify(answer)}, receipt: { id: '${id}', outcome: 'Finished', actions: 0, sources: 0 } }] });
+  })()`);
+  try {
+    await status('current');
+    await until(`!!${source}?.querySelector('h2 strong')`, 'the formatted source reply');
+    await compose(question);
+    await click('#attach');
+    await click('#attach-files');
+    await until(keep, 'a question and an attachment');
+    await settle();
+    await js(`${source}.focus()`);
+    await press('Home', 36);
+    await press('ArrowDown', 40);
+    await press('ArrowDown', 40);
+    await press('Home', 36);
+    await press('End', 35, 8);
+    await until("!!document.getElementById('quote-selection')", 'Quote in reply for a keyboard selection');
+    assert.equal(await js("getSelection().toString().trim()"), 'Source');
+    await press('Tab');
+    assert.equal(await js('document.activeElement.textContent'), 'Quote in reply');
+    // A button needs the Enter character as well as the raw key press.
+    await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+    await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await until(`${text} === 'Source' && ${keep}`, 'the second label is quoted without a hidden URL');
+    await js(`${source}.querySelector('th:last-child button').focus()`);
+    await press(' ', 32);
+    await until(`${source}.querySelector('th:last-child')?.getAttribute('aria-sort') === 'ascending'`, 'sorted comparison with a quote');
+    const display = `${source}.parentElement.querySelector('.message-paths')`;
+    assert.equal(await js(`${source}.querySelectorAll('.reference-chip, .compact-path').length`), 0, 'ordinary reply filenames and paths have no file actions');
+    await js(`${display}.click()`);
+    await until(`${source}.querySelectorAll('.compact-path').length === 2`, 'opt-in reply path labels');
+    assert.deepEqual(await js(`[...${source}.querySelectorAll('.compact-path')].map(node => [node.textContent, node.title])`),
+      [['old/notes.md', './old/notes.md'], ['new/notes.md', './new/notes.md']]);
+    await check('chat: quote in reply, shortened paths and sorted comparison', { keys: false });
+    await js(`${display}.click()`);
+    assert.equal(await js(`${source}.querySelector('th:last-child').getAttribute('aria-sort')`), 'ascending');
+    assert.equal(await js(`${source}.textContent.includes('Compare "./old/notes.md" and ./new/notes.md.')`), true);
+    assert.equal(await js(text), 'Source', 'view changes keep the excerpt');
+    await select(other);
+    assert.ok(await js("!document.querySelector('.reply-quote, #quote-selection, .attachment-chip')"));
+    await select(original);
+    await status('current');
+    await until(`${text} === 'Source' && ${keep}`, 'the quote belongs to the original chat');
+    await click('.reply-quote button:first-child');
+    await until(`getSelection().anchorNode === ${source}.querySelectorAll('a')[1].firstChild`, 'return to the second occurrence');
+    await click('.reply-quote button:last-child');
+    await until(`!${text} && ${keep}`, 'Remove quote preserves the attached question');
+    await js(`getSelection().selectAllChildren(${source}.querySelector('h2'))`);
+    await click('#quote-selection');
+    await until(`${text} === 'Options'`, 'the heading is quoted as rendered text');
+    await click('#send');
+    await until(`a11yDemo.quotes.sent.length === 1 && ${text} === 'Options' && ${keep} &&
+      [...document.querySelectorAll('#messages .message-error[role=alert]')].at(-1)?.textContent.includes('quoted reply changed')`, 'a failed quote restores the whole draft');
+    const sent = await js('a11yDemo.quotes.sent[0]');
+    assert.deepEqual(sent.slice(0, 3), [chat, question, ['same-file']]);
+    assert.deepEqual([sent[5].replyId, sent[5].start, sent[5].text], [id, 0, 'Options']);
+    await status('new');
+    await until(`${keep} && document.getElementById('send').disabled &&
+      document.querySelector('.reply-quote [role=alert]')?.textContent.includes('another conversation')`, 'a reused tab cannot send a stale quote');
+    await js("document.getElementById('composer').requestSubmit()");
+    assert.equal(await js('a11yDemo.quotes.sent.length'), 1);
+    await click('.reply-quote button:last-child');
+    await click('.attachment-chip button');
+    await compose('');
+  } finally {
+    await js("a11yDemo.quotes.restore(); orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))");
+  }
 }
 
 // A stopped task may hand back instructions while its chat is hidden.
@@ -1975,24 +2178,61 @@ async function checkPendingAttachments(select, original, other) {
       'cancelling the picker keeps the old destination');
     await click('#attach');
     await click('#attach-files');
-    await until(`${files}.opened && ${input}.getAttribute('aria-label') === 'Next task'`, 'adding files selects the queue immediately');
+    await until(`${files}.opened && ${input}.getAttribute('aria-label') === 'Follow up on the running task'`, 'the picker keeps the existing follow-up addressed');
     await send('Queue the notes');
     await click('.composer-destinations button:first-child');
     await enter();
     assert.ok(await js(`document.getElementById('update-task').disabled && !${files}.updates.length && !${files}.queued.length &&
       ${input}.value === 'Queue the notes'`), 'the pending request cannot be split or redirected to the current task');
     await js(`${files}.picker.resolve([{ id: 'notes', name: 'notes.txt' }])`);
+    await until(`${chips} === 1 && document.getElementById('update-task').matches('[aria-label="Send correction now"]:enabled') &&
+      document.querySelector('.composer-destinations button[aria-pressed=true]')?.textContent === 'Update current task'`,
+      'a ready file cannot turn the correction into another task');
+    assert.equal(await js(`${input}.value`), 'Queue the notes');
+    await check('chat: correction with a file', { keys: false });
+    await click('.composer-destinations button:nth-child(2)');
     await until(`${chips} === 1 && document.getElementById('update-task').matches('[aria-label="Add to task queue"]:enabled')`, 'ready for the queue');
     await enter();
     await until(`${files}.queued.length === 1 && !${input}.value && ${chips} === 0`, 'the queue took the complete request');
     assert.deepEqual(await js(`${files}.queued`), [{ id: chatId, conversation: 'active', text: 'Queue the notes', ids: ['notes'] }]);
     assert.deepEqual(await js(`${files}.updates`), []);
     await checkStagedFollowUps(chatId, drop);
+
+    // An update can be refused after the file is ready. It must only
+    // retry the original turn, even when restored after the turn ends.
+    await js(`a11yDemo.deliver({ type: 'run-start', chatId: '${chatId}' })`);
+    await nextPaint();
+    await compose('Use the revised prices');
+    await drop();
+    await js(`${files}.drop.resolve([{ id: 'prices', name: 'prices.csv' }])`);
+    await until(`${chips} === 1 && document.getElementById('update-task').matches('[aria-label="Send correction now"]:enabled')`,
+      'an update can send just the text');
+    await enter();
+    await until(`${files}.updates.length === 1 && document.querySelector('.failed-send-text')?.textContent === 'Use the revised prices' &&
+      ${chips} === 1 && !${input}.value`, 'the refused correction stays separate from its staged file');
+    await until("document.querySelector('.toast[role=alert]')?.textContent.includes('Your follow-up did not reach the task')",
+      'the user sees that the task did not receive the correction');
+    await click('.toast [aria-label=Dismiss]');
+    await js(`a11yDemo.deliver({ type: 'finished', outcome: 'Stopped', chatId: '${chatId}' })`);
+    await until(`${idle} && document.querySelector('.failed-send-actions button').disabled`, 'Retry cannot address a finished task');
+    await click('.attachment-chip button');
+    await until("document.querySelector('.failed-send-actions button:nth-child(2)')?.disabled === false", 'the emptied draft can accept the correction');
+    await click('.failed-send-actions button:nth-child(2)');
+    await until(`${input}.value === 'Use the revised prices' && !!document.querySelector('.changed-task') &&
+      document.getElementById('send').disabled`, 'restoring the correction still requires an explicit destination');
+    await enter();
+    assert.equal(await js(`${files}.updates.length`), 1);
+    assert.equal(await js(`${files}.queued.length`), 2);
+    assert.equal(await js(`${input}.value`), 'Use the revised prices');
+    assert.deepEqual(await js(`${files}.removed`), [[chatId, 'old'], [chatId, 'prices']]);
+    await compose('');
+    await js(`a11yDemo.deliver({ type: 'state', busy: true, phase: 'Working', chatId: '${chatId}' })`);
+    await until("!document.getElementById('update-task').hidden", 'the next task starts');
     await drop();
     await js("orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))");
     await until(`!document.querySelector('#composer .attachment-note')`, 'the old conversation no longer owns this composer');
     await js(`${files}.drop.resolve([{ id: 'stale', name: 'stale.txt' }])`);
-    await until(`${files}.removed.length === 2 && ${chips} === 0`, 'a late queue copy cannot reach a different conversation in the same chat');
+    await until(`${files}.removed.length === 3 && ${chips} === 0`, 'a late queue copy cannot reach a different conversation in the same chat');
     assert.deepEqual(await js(`${files}.removed.at(-1)`), [chatId, 'stale']);
   } finally {
     await js(`${files}.restore(); a11yDemo.deliver({ type: 'state', busy: false, phase: 'Ready', chatId: '${chatId}' });
@@ -2068,6 +2308,7 @@ async function checkStagedFollowUps(chatId, drop) {
       await until(`${files}.opened`, 'picker is waiting');
     } else await drop();
     await until("!!document.querySelector('#composer .attachment-note[role=status]')", 'files are pending');
+    assert.equal(await js(`${files}.drafts['${chatId}']`), true, 'a file request protects the chat even when the text is empty');
     await js(`a11yDemo.deliver({ type: 'follow-up', status: 'cancelled', chatId: '${chatId}' })`);
     await until(`document.querySelector('.failed-send-text')?.textContent === '${text}' &&
       !${input}.value && document.querySelector('${restore}').disabled`, 'an unread follow-up stays separate from pending files');
@@ -2155,7 +2396,32 @@ async function checkRejectedMessages(select, original, other) {
     await until("!!document.querySelector('.invited-bots') && document.querySelector('.attachment-chip')?.textContent.includes('file-1.txt')", 'restore recovers the original invitation and document');
     await click('#send');
     await until(`${sent}.length === 5 && JSON.stringify(${sent}[0].args) === JSON.stringify(${sent}[4].args)`, 'restored message keeps its exact original payload');
+    // A specialist must also decline replacement for a rejected file-only
+    // message, even before the desktop learns that the draft is occupied.
+    await select(other);
+    const prior = await js("document.getElementById('input').value");
+    await compose('');
+    await until("orion.chats.list().then(view => !view.chats.find(item => item.active).hasDraft)", 'no earlier draft');
+    await js(`a11yDemo.held.setDraft = orion.chats.setDraft;
+      orion.chats.setDraft = async (_id, occupied) => occupied;
+      orion.chats.submit = async () => { throw new Error('File refused'); }; true`);
+    await attach(4);
+    await click('#send');
+    await until("document.querySelector('.failed-send')?.textContent.includes('file-4.txt') && !document.getElementById('input').value", 'only a failed file remains');
+    await click('#start-conversation');
+    await until(`document.activeElement?.textContent === 'Cancel' && document.querySelector('#conversation-start-confirm:disabled') &&
+      document.getElementById('conversation-start-text').textContent.includes('draft')`, 'the unsent file protects the specialist');
+    await check('specialist with an unsent file', { keys: false, required: ['#conversation-start-confirm'] });
+    await press('Escape', 27);
+    await until("document.activeElement?.id === 'start-conversation' && !!document.querySelector('.failed-send')", 'Cancel keeps the file');
+    await click('.failed-send-actions button:nth-child(2)');
+    await until("document.querySelector('.attachment-chip')?.textContent.includes('file-4.txt')", 'the file can still be restored');
+    await click('.attachment-chip button');
+    await js("orion.chats.setDraft = a11yDemo.held.setDraft; true");
+    await compose(prior);
+    await select(original);
   } finally {
+    await js("if (a11yDemo.held.setDraft) orion.chats.setDraft = a11yDemo.held.setDraft; true");
     await js("a11yDemo.held.restore(); true");
   }
 }
@@ -3209,7 +3475,16 @@ async function run() {
   // The chat, with a finished reply.
   await send("Remember that I prefer morning meetings and never before 9:00.");
   await until(`${idle} && !!document.querySelector('#messages .turn .answer')`, 'a finished reply');
-  await check('chat', { required: ['#clear-chat', '#chat-menu-toggle'] });
+  await check('chat', { required: ['#start-conversation', '#chat-menu-toggle'] });
+  for (const [trigger, button, screen] of [['start-conversation', 'conversation-start-confirm', 'New conversation'],
+    ['chat-menu-toggle', 'task-start-confirm', 'Start a new task']]) {
+    await click('#' + trigger);
+    if (trigger === 'chat-menu-toggle') await click('#new-chat-task');
+    await until("document.activeElement?.textContent === 'Cancel'", screen + ' starts on Cancel');
+    await check(screen, { keys: false, required: ['#' + button] });
+    await press('Escape', 27);
+    await until(`document.activeElement?.id === '${trigger}' && !document.getElementById('${button}')`, screen + ' returns focus');
+  }
   await checkComposition();
   const summary = "document.querySelector('.turn .message-author button.work-summary')";
   await js(`${summary}.focus(); true`);
@@ -3248,6 +3523,9 @@ async function run() {
   // Finish this work before asking Gizmo for something else.
   await click('#chat-menu-toggle');
   await click('#settle-chat');
+  await until("document.activeElement?.textContent === 'Cancel'", 'Finish starts on Cancel');
+  await check('confirm Finish', { keys: false, required: ['#finish-confirm'] });
+  await click('#finish-confirm');
   await until("!!document.getElementById('input') && !document.querySelector('#messages .turn')", 'Gizmo is ready again');
   await until("!!document.getElementById('done-undo')", 'Undo appears');
   await check('finished work', { from: 'settings', required: ['#done-undo', '.done-toast [aria-label=Dismiss]'] });

@@ -30,7 +30,7 @@ function placeContent({ page, review, chatId, list, owner, refresh, requests, ha
       onEdit={handlers.manageBot} onCancel={onBack} onError={onError} onChat={handlers.openBot} onOpenSession={handlers.openSession} />;
     case 'skills': return <SkillsPage key={owner.id} owner={owner} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} focus={requests.botFocus?.skillName} onError={onError} onCompose={handlers.composeForBot} />;
     case 'review': return <ReviewPage review={review} handlers={handlers} />;
-    case 'bot-history': return <HistoryPage key={chatId + owner.id} chatId={chatId} owner={owner} list={list} previous={previous} rememberSearch={rememberSearch}
+    case 'bot-history': return <HistoryPage key={chatId + owner.id} chatId={chatId} owner={owner} list={list} previous={previous} rememberSearch={rememberSearch} initialFilter={requests.historyFilter}
       profiles={directory.profiles} handlers={handlers} onManage={requests.showBots} onMemory={requests.showMemory} refresh={refresh} />;
     case 'action-history': return <ChangesPage key={chatId} chatId={chatId} refresh={refresh} />;
     case 'usage': return <main className="page" aria-label="Usage"><UsageSettings refresh={refresh} /></main>;

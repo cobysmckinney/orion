@@ -1,16 +1,19 @@
-import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { isCompleted } from '../../outcomes.js';
 import { botExpression } from './bot-appearance.js';
 import { BRAND } from './brand.js';
 import { BotAvatar } from './BotAvatar.jsx';
 import { Icon } from './Icons.jsx';
-import { ReplyDetails } from './ReplyDetails.jsx';
+import { ReplyChat, ReplyDetails } from './ReplyDetails.jsx';
+import { api } from './chat-actions.js';
+import { useSubmission } from './EditorForm.jsx';
 import { Author, MessageActions, TaskSources } from './Message.jsx';
 import { Button, CopyButton, useClock, usePreferences } from './ui.jsx';
 import { Markdown, ReplyReferences } from './Markdown.jsx';
 import { Briefing } from './Briefing.jsx';
 import { replyMarkdown } from './copy-markdown.js';
 import { childSteps, formatElapsed, formatStepDuration, replyFlow, splitTurn, thinkingDuration } from './turns.js';
-import { ArtifactCard } from './ArtifactPanel.jsx';
+import { ReplyFiles } from './FileRows.jsx';
 import { artifactCards } from './artifact-view.js';
 import { foldSummary, liveLabel, outcomeView, outputPreview, stepParts } from './chat-store.js';
 
@@ -64,6 +67,35 @@ function LiveOutput({ text, id }) {
   </div>;
 }
 
+function PauseTask({ turn }) {
+  const chatId = useContext(ReplyChat);
+  const { run, saving, error } = useSubmission(() => api.chats.pauseTask(chatId, turn.pauseId));
+  return <>
+    <Button className="task-pause" small icon="pause" disabled={saving || turn.pausing} onClick={() => run()}
+      title="Actions already started can finish. Resume this task when you’re ready.">
+      {saving || turn.pausing ? 'Pausing after current action…' : 'Pause after current action'}
+    </Button>
+    {error && <span role="alert" className="form-error">{error}</span>}
+  </>;
+}
+
+function StopHelper({ helper, job }) {
+  const chatId = useContext(ReplyChat);
+  const [stopping, setStopping] = useState(false);
+  const { run, saving, error } = useSubmission(async () => {
+    if (!await api.chats.stopHelper(chatId, helper.requestId, helper.helperId)) {
+      throw new Error('This helper is no longer running in the active chat.');
+    }
+    setStopping(true);
+  });
+  const label = saving || stopping ? 'Stopping…' : 'Stop this helper';
+  return <>
+    <Button small className="helper-stop" disabled={saving || stopping} onClick={() => run()}
+      aria-label={`${label} · ${job}`} title={`${job}\nEarlier changes won’t be undone.`}>{label}</Button>
+    {error && <span role="alert" className="form-error">{error}</span>}
+  </>;
+}
+
 // nested: a subagent's own steps, listed under its row. They show while it
 // works and fold with the row's details once it has finished. A running
 // step expands to its live output; once it finishes, the result replaces it.
@@ -74,6 +106,8 @@ const StepRow = memo(function StepRow({ entry, nested = [], elapsed, revealBoard
   const { action, target } = stepParts(entry.label);
   const suffix = entry.speaker && target.endsWith('~' + entry.speaker) ? '~' + entry.speaker : '';
   const running = entry.status === 'running';
+  const stopped = entry.status === 'stopped';
+  const summary = stopped ? entry.summary?.replace(/^stopped(?: · |$)/i, '') : entry.summary;
   const detailId = `${entry.id}-detail`;
   const agent = Boolean(entry.speaker) || nested.length > 0 || String(entry.label ?? '').startsWith('Subagent ');
   // A running subagent shows its own steps below instead of output.
@@ -82,7 +116,7 @@ const StepRow = memo(function StepRow({ entry, nested = [], elapsed, revealBoard
   return <li className={`step step-${entry.status}${agent ? ' step-agent' : ''}`}>
     <button type="button" className="step-head" aria-expanded={expandable ? open : undefined} aria-controls={expandable ? detailId : undefined}
       disabled={!expandable} onClick={() => setOpen(value => !value)}>
-      <span className="step-icon" role="img" aria-label={STEP_STATES[entry.status] ?? entry.status}>
+      <span className="step-icon" role="img" aria-hidden={stopped || undefined} aria-label={STEP_STATES[entry.status] ?? entry.status}>
         {entry.speaker ? <BotAvatar id={entry.speaker} size={20} state={running ? 'working' : 'still'} />
           : running ? <Spinner /> : STEP_ICONS[entry.status] ?? '•'}
       </span>
@@ -91,17 +125,19 @@ const StepRow = memo(function StepRow({ entry, nested = [], elapsed, revealBoard
         {suffix && <span className="main-label">{suffix}</span>}
       </> : <span className="step-action">{action}</span>}
       {!entry.speaker && target && <span className="step-target" title={entry.target || undefined}>{target}</span>}
-      {entry.summary && !running && !(entry.speaker && open && entry.summary === 'Posted') && <span className="step-summary truncate">{entry.summary}</span>}
+      {stopped && <span className="step-stop-status">Stopped</span>}
+      {summary && !running && !(entry.speaker && open && summary === 'Posted') && <span className="step-summary truncate">{summary}</span>}
       {liveLine && <span className="step-summary truncate step-live-line">{liveLine}</span>}
       <span className={elapsed ? 'step-duration live-time' : 'step-duration'}>{running ? elapsed : formatStepDuration(entry.duration_ms)}</span>
     </button>
+    {running && entry.helper && <StopHelper helper={entry.helper} job={entry.target || target || action} />}
     {open && running && expandable && <LiveOutput text={entry.live ?? ''} id={detailId} />}
     {open && !running && entry.speaker && <div className="board-post" id={detailId}>{entry.detail || entry.summary}</div>}
     {open && !running && !entry.speaker && <div className="step-detail" id={detailId}>
       <dl className="step-facts">
         <dt>Action</dt><dd>{action}</dd>
         {target && <><dt>Target</dt><dd>{entry.target || target}</dd></>}
-        <dt>Result</dt><dd>{STEP_STATES[entry.status]}{entry.summary ? ` · ${entry.summary}` : ''}</dd>
+        <dt>Result</dt><dd>{STEP_STATES[entry.status]}{summary ? ` · ${summary}` : ''}</dd>
       </dl>
       {entry.detail ? <StepOutput text={entry.detail} /> : null}
     </div>}
@@ -146,42 +182,10 @@ function WorkList({ work, entries, endAt, active, showReasoning, status, since }
   </div>;
 }
 
-function Answer({ entries, active }) {
+function Answer({ entries, active, receipt, outcome }) {
   if (!entries.length) return null;
-  return <div className="answer">{entries.map(entry => <Briefing key={entry.id} entry={entry} text={entry.text} active={active} />)}</div>;
-}
-
-// The documents this reply created: one card each, opening it in the panel.
-function Artifacts({ entries, onOpen }) {
-  const cards = artifactCards(entries);
-  if (!cards.length) return null;
-  return <div className="artifact-cards vstack" aria-label="Files">
-    {cards.map(artifact => <ArtifactCard key={artifact.id} artifact={artifact} onOpen={onOpen} />)}
-  </div>;
-}
-
-const FILE_KINDS = { created: 'Created', changed: 'Changed', moved: 'Moved here', copied: 'Copied here', saved: 'Downloaded' };
-
-// The files a finished reply wrote, each with "Show in folder" (which only
-// selects it in the file manager; nothing is opened).
-function ReplyFiles({ files, onReveal }) {
-  if (!files?.files?.length) return null;
-  const Row = onReveal ? 'button' : 'div';
-  return <section className="reply-files" aria-label="Files from this reply">
-    <h2 className="reply-files-head hstack"><Icon name="folder" size={14} /> Files</h2>
-    <ul>
-      {files.files.map(file => <li key={file.id}>
-        <Row className="reply-file hstack" title={file.folder ? `${file.name} in ${file.folder}` : file.name}
-          type={onReveal ? 'button' : undefined} onClick={onReveal && (() => onReveal(file.id))}>
-          <span className="reference-chip" data-kind="file"><span className="reply-file-name truncate">{file.name}</span></span>
-          <span className="reply-file-kind caption">{FILE_KINDS[file.kind] ?? ''}</span>
-          {file.folder && <span className="reply-file-folder truncate caption">{file.folder}</span>}
-          {onReveal && <span className="reply-file-reveal caption">Show in folder</span>}
-        </Row>
-      </li>)}
-    </ul>
-    {files.more > 0 && <p className="reply-files-more caption">and {files.more} more</p>}
-  </section>;
+  return <div className="answer">{entries.map(entry => <Briefing key={entry.id} entry={entry} text={entry.text} active={active} completed={!active && isCompleted(outcome)}
+    receipt={!active && entry === entries.at(-1) ? receipt : undefined} />)}</div>;
 }
 
 // Memoized: only the active turn receives the changing phase, so a finished
@@ -223,6 +227,7 @@ export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, 
   return <article className={`turn turn-${tone}`} aria-label={`${author} reply${active ? ', in progress' : ''}`} aria-busy={active || undefined}>
     <Author label={author} state={face}>
       {turn.provider && <span className="turn-provider">via {turn.provider}</span>}
+      {active && turn.pauseId && phase !== 'Stopping' && <PauseTask turn={turn} />}
       {outcome && <span className={`outcome outcome-${tone}`}>{outcome.label}</span>}
       {summary && (listed ? <button type="button" className={summaryClass} aria-expanded={open} onClick={() => setOpen(value => !value)}>
         <Disclosure open={open} />
@@ -236,11 +241,10 @@ export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, 
     </Author>
     {(active || (open && listed)) && <WorkList work={listed ? work : []} entries={entries} endAt={endAt} active={active}
       showReasoning={showReasoning} status={status} since={Math.max(phaseSince ?? 0, turn.startedAt)} />}
-    <ReplyReferences.Provider value={references}><Answer entries={answer} active={active} /></ReplyReferences.Provider>
+    <ReplyReferences.Provider value={references}><Answer entries={answer} active={active} receipt={turn.receipt} outcome={turn.outcome} /></ReplyReferences.Provider>
     {!active && answer.length > 0 && turn.sources?.length > 0 && <TaskSources sources={turn.sources} />}
-    <Artifacts entries={all} onOpen={onOpenArtifact} />
+    <ReplyFiles artifacts={artifactCards(all)} files={turn.files} onOpen={onOpenArtifact} onReveal={onRevealFile} />
     {!active && all.length > 0 && <>
-      <ReplyFiles files={turn.files} onReveal={onRevealFile} />
       {turn.receipt && <ReplyDetails receipt={turn.receipt} />}
       {onHistory && !turn.receipt?.actions && <Button small variant="text" className="turn-history" icon="undo" onClick={onHistory}>Action history</Button>}
       <MessageActions text={replyMarkdown(entries)} receipt={turn.receipt} request={['Finished', 'Verified'].includes(turn.outcome) && turn.request} />

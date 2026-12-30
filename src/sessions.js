@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sessionText } from "./session-encoding.js";
 import { hasPendingTasks, forgetTaskQueue } from "./task-queue.js";
+import { removeSideQuestions } from "./side-questions.js";
 import { retryWhileBusy, withStoreLock } from "./store-file.js";
 import { fileRevision, readFileRevision, writeExclusiveFile } from "./file-writes.js";
 import { defineStore, jsonObjectParser } from "./core/store.js";
@@ -26,6 +27,7 @@ import { endsWithPost, validPostId } from './agent/host-posts.js';
 // Per-task feature state (the batch ledger's taskBatch, for example).
 import { stepNote, stepActivity } from "./plan-details.js";
 import { MAX_REPLY_ITEMS, savedReplies } from "./reply-records.js";
+import { savedOutputs } from "./conversation-files.js";
 import { validateFeatureSessionFields, featureSessionKeepKey, featureSessionKeepFields } from './features/session-fields.js';
 import { processAlive, PROCESS_STARTED_AT } from './process-owner.js';
 import { normalizeTaskNotes } from './task-notes.js';
@@ -207,6 +209,19 @@ function validToolGroupIds(ids) {
   return Array.isArray(ids) ? [...new Set(ids.filter((id) => typeof id === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(id)))].slice(0, 32) : [];
 }
 
+function pendingReplyQuote(quote, update, conversationId) {
+  if (quote == null || update?.status !== "received") return {};
+  if (!record(quote) || quote.conversationId !== conversationId ||
+      typeof quote.replyId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(quote.replyId) ||
+      typeof quote.digest !== "string" || !/^[0-9a-f]{64}$/.test(quote.digest) ||
+      !Number.isSafeInteger(quote.start) || quote.start < 0 ||
+      typeof quote.text !== "string" || !quote.text.trim() || quote.text.length > 4000 || !quote.text.isWellFormed()) {
+    throw new Error("Invalid task update quote.");
+  }
+  const { replyId, digest, start, text } = quote;
+  return { pendingQuote: { conversationId, replyId, digest, start, text } };
+}
+
 function validTaskUpdate(update, taskEvidence) {
   if (update == null) return null;
   if (!record(update) || !taskEvidence || update.taskId !== taskEvidence.taskId ||
@@ -279,6 +294,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
   const evidence = validTaskEvidence(taskEvidence);
   const taskStart = validTaskStart(rest.taskStart, evidence?.taskId, safeMessages);
   const replies = savedReplies(rest.replyRecords);
+  const outputs = savedOutputs(rest.outputFiles);
   const holds = savedKnowledgeHolds(rest.knowledgeHolds, replies, evidence);
   // Said as what it is, not as a fault of the workspace bound to the record.
   if (!evidence && taskEvidence != null && taskWorkspace != null) throw new Error('Invalid task evidence metadata: the task record cannot be saved.');
@@ -297,6 +313,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
     activeSkills: bound ? bound.methods.map(method => method.name) : (evidence ? [] : validSkillNames(activeSkills)),
     taskEvidence: evidence, taskUpdate: validTaskUpdate(taskUpdate, evidence), taskWorkspace: bound, ...featureFields,
     ...(taskStart && { taskStart }),
+    ...pendingReplyQuote(rest.pendingQuote, taskUpdate, conversationId),
     ...(validPostId(rest.lastPostId) ? { lastPostId: rest.lastPostId } : {}),
     // The unfinished task a plain message continues (src/agent/continuation.js).
     ...(validOpenTask(openTask, evidence?.taskId) ? { openTask: validOpenTask(openTask, evidence.taskId) } : {}),
@@ -305,6 +322,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
     // worked in `workspace`, the directory Gizmo was started from.
     ...(normalizeDirectory(directory) ? { directory: normalizeDirectory(directory) } : {}),
     ...(replies.length && { replyRecords: replies }),
+    ...(outputs.length && { outputFiles: outputs }),
     ...(botHandoff && { botHandoff }),
     ...(holds.length || rest.knowledgeHolds !== undefined ? { knowledgeHolds: holds } : {}),
     taskNotes: normalizeTaskNotes(taskNotes), messages: safeMessages,
@@ -618,6 +636,7 @@ function dropStoredResults(conversations) {
   for (const id of gone) {
     removeConversationResults(id);
     forgetTaskQueue(id);
+    removeSideQuestions(id);
   }
   if (gone.size) pruneFileChanges({ conversations: gone });
 }

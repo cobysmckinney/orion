@@ -23,6 +23,7 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `bot-permissions.json` | Permissions for individual bots on this computer. Task permissions last only while the original task is live. Neither goes into the shared rules or a data export. |
 | `desktop-preferences.json` | Desktop preferences including bot shapes, colors and animation. Open the updated app once before exporting to bring over choices saved by older versions. |
 | `sessions/` | [Saved conversations and recovery checkpoints](context-and-recovery.md) in private plain text. Recent replies can include a bounded list of sources and actions. |
+| `side-questions/` | Side questions you chose to keep, their replies and short excerpts of the original chat. These private plain-text files stay out of conversation exports and search. |
 | `task-queues/` | Pending messages in plain text, references to their files and a record of which requests have started. Queues stay on this computer. |
 | `brief-decisions.json` | Local dismissal, resolution and snooze decisions with item fingerprints and expiration times. |
 | `file-undo/` | [File change history](guide/undo-something.md#undo-a-file-change) and private, unencrypted restore copies, kept locally for up to seven days. Scheduled runs by specialists skip file undo. Copies stay out of exports and diagnostics. |

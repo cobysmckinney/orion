@@ -28,7 +28,9 @@ If the active checkpoint changes elsewhere or disappears, Gizmo saves the open c
 
 Gizmo keeps up to 1,000 conversations and 1 GB of session files. Check your current totals in **Settings → Data and transfer → Storage**. At either limit Gizmo removes the oldest eligible conversations first, one whole conversation at a time.
 
-The latest conversation with each specialist is protected, as are messages needed to reopen a desktop chat and records held by a running or unknown process. To protect another conversation, choose **Pin** from the chat’s **⋯** menu where available, or use `/save` in the terminal. Saves made before pinning was available also stay.
+The latest conversation with each specialist is protected, as are messages needed to reopen a desktop chat and records held by a running or unknown process. To protect another conversation, choose **Keep in History** from the chat’s **⋯** menu where available, or use `/save` in the terminal. Earlier manual saves stay protected too. Find the conversations you keep under **History → Kept**.
+
+**Stop keeping in History** lets automatic cleanup remove the conversation when History reaches either limit. Unpinning a bot only changes its place in the sidebar.
 
 To find earlier work, open the bot you worked with and ask it to recall the topic. Including a date, file name or phrase can help narrow the search.
 
