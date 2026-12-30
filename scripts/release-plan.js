@@ -109,6 +109,10 @@ async function main() {
   const plan = planRelease({ event: EVENT, refName: REF_NAME, commit: SHA, manifests, betaHistory, today: pacificDate(), tagTaken });
   console.log(plan.reason);
   const lines = [`tag=${plan.tag}`, `sha=${SHA}`, `channel=${plan.channel}`, `publish=${plan.publish}`];
+  if (STATE_DIR && plan.publish) {
+    const { publicationBase } = await import("./release-state.js");
+    lines.push(`publication_base=${publicationBase(STATE_DIR, plan.channel)}`);
+  }
   if (GITHUB_OUTPUT) appendFileSync(GITHUB_OUTPUT, lines.join("\n") + "\n");
   else console.log(lines.join("\n"));
 }

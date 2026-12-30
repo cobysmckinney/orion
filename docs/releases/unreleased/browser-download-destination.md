@@ -1,0 +1,1 @@
+Gizmo now reports when a browser download cannot be saved, even after other files fill the Downloads list. Waiting for a file follows the newest download started by that action or popup. Only successful downloads show a file path.

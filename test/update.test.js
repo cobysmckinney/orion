@@ -7,16 +7,20 @@ import { createHash } from "node:crypto";
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import childProcess, { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { spyOnFs, temporaryFolder } from "./helpers/fixture-home.js";
+import { launcherEnv, spyOnFs, temporaryFolder } from "./helpers/fixture-home.js";
 import { join, resolve } from "node:path";
 import { downloadBuffer } from "../src/update/transport.js";
 import { generateReleaseKeyPair, signRelease, verifyRelease } from "../src/update/signing.js";
 import { RELEASE_PUBLIC_KEYS } from "../src/update/release-key.js";
 import { currentRelease, isNewer, parseChannelManifest, safeReleasePath, sameCommit } from "../src/update/release.js";
 import { activateVersion, channelManifest, checkChannel, downloadRelease, extractZip, hashFile, installBlocker, lockFingerprint, pruneVersions, removeTree, selectChannel, stageVersion } from "../src/update/updater.js";
-import { activeVersionEntry, channelCommit, folderId, homeTag, installRoot, lockStaging, readActive, registerRunningVersion, registerThisRelease, releaseCommitOf, runningCommits, versionPath, writeActive } from "../src/update/versions.js";
+import { activeVersionEntry, activeVersionRoot, channelCommit, folderId, homeTag, installRoot, lockStaging, readActive, registerRunningVersion, registerThisRelease, releaseCommitOf, runningCommits, versionPath, writeActive } from "../src/update/versions.js";
 import { runningPointerText } from "../src/update/running-folder.js";
-import { createUpdateController } from "../src/desktop/updates.js";
+import { createUpdateController, updateDownloads } from "../src/desktop/updates.js";
+import { installRelease } from "../src/update/install-release.js";
+import { parseUpdateArguments } from "../src/update/update-cli.js";
+import { beginLaunch, readFallback, readLaunchRecord, takeUncleanExit } from "../src/update/boot-guard.js";
+import { createHostCheck, IDLE_RESTART_AFTER_MS } from "../src/desktop/tray-host.js";
 import { zipFiles } from "../scripts/zip.js";
 
 test("desktop startup reads a checkout's commit and date with a single Git call", t => {
@@ -975,30 +979,68 @@ test("running records are read, written and removed only in the folder itself, a
   assert.deepEqual(JSON.parse(readFileSync(join(running, "888.json"), "utf8")), { pid: 888, commit: "abcdef123456", home: homeTag() });
 });
 
-test("the launcher starts the active release, and the install folder's copy when it cannot load", (t) => {
-  const root = temporaryFolder("orion launcher ", t);
+// Only the launcher and guard are real. No desktop or updater runs.
+function copyLauncher(root) {
   mkdirSync(join(root, "src", "update"), { recursive: true });
-  cpSync(new URL("../src/main.js", import.meta.url), join(root, "src", "main.js"));
-  cpSync(new URL("../src/entry-point.js", import.meta.url), join(root, "src", "entry-point.js"));
-  cpSync(new URL("../src/update/versions.js", import.meta.url), join(root, "src", "update", "versions.js"));
-  cpSync(new URL("../src/update/boot-guard.js", import.meta.url), join(root, "src", "update", "boot-guard.js"));
-  cpSync(new URL("../src/data-dir.js", import.meta.url), join(root, "src", "data-dir.js"));
+  for (const file of ["main.js", "entry-point.js", "data-dir.js", "update/versions.js", "update/boot-guard.js"]) {
+    cpSync(new URL(`../src/${file}`, import.meta.url), join(root, "src", file));
+  }
+}
+
+// The pre-#1123 launcher calls the previous release's run(argv) on an
+// import error, with no handover flag or fallback decision. Keep that
+// path frozen here so the test still exercises an installed launcher.
+const OLD_LAUNCHER = `import { resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { activeVersionEntry, registerRunningVersion, releaseCommitOf } from "./update/versions.js";
+import { fallbackTarget } from "./update/boot-guard.js";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const entry = activeVersionEntry(root);
+let commit = releaseCommitOf(resolve(entry, "..", ".."));
+let release;
+try { release = await import(pathToFileURL(entry).href); }
+catch (error) {
+  console.error(error.message);
+  const target = fallbackTarget(root, commit);
+  release = await import(pathToFileURL(target.entry).href);
+  commit = target.commit;
+}
+registerRunningVersion(root, commit);
+await release.run(process.argv);
+`;
+
+function launcherFixture(t, { oldLauncher = false } = {}) {
+  const root = temporaryFolder("orion launcher ", t);
+  const home = temporaryFolder("gizmo-launcher-home-", t);
+  const dataDir = join(home, "data");
+  const env = { ...launcherEnv(), HOME: home, USERPROFILE: home, GIZMO_HOME: dataDir };
+  copyLauncher(root);
+  if (oldLauncher) writeFileSync(join(root, "src", "main.js"), OLD_LAUNCHER);
   writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module" }));
   writeFileSync(join(root, "src", "cli.js"), "export function runCli(argv) { console.log(`install folder ${argv[2]}`); }\n");
-  const run = () => spawnSync(process.execPath, [join(root, "src", "main.js"), "desktop"], { encoding: "utf8" });
+  const launch = (directory, ...args) => spawnSync(process.execPath, [join(directory, "src", "main.js"), ...args],
+    { env, encoding: "utf8", windowsHide: true, timeout: 60_000 });
   writeFileSync(join(root, "release.json"), JSON.stringify({ version: "5.2.0", commit: "abcdef123456", releasedAt: "2026-11-25T00:00:00Z" }));
-  assert.equal(run().stdout.trim(), "install folder desktop");
+  return { root, dataDir, launch, run: (...args) => launch(root, ...args) };
+}
+
+test("the launcher starts the active release, and the install folder's copy when it cannot load", (t) => {
+  const { root, dataDir, run } = launcherFixture(t);
+  assert.equal(run("desktop").stdout.trim(), "install folder desktop");
   const releaseDir = join(root, "versions", "abcdef123456");
   mkdirSync(join(releaseDir, "src"), { recursive: true });
   writeFileSync(join(releaseDir, "package.json"), JSON.stringify({ type: "module" }));
   writeFileSync(join(releaseDir, "src", "main.js"), "export function run(argv) { console.log(`release ${argv[2]}`); }\n");
   writeFileSync(join(releaseDir, ".complete"), "");
   writeFileSync(join(root, "versions", "active.json"), JSON.stringify({ channel: "stable", stable: "abcdef123456", beta: null }));
-  assert.equal(run().stdout.trim(), "release desktop");
+  assert.equal(run("desktop").stdout.trim(), "release desktop");
   writeFileSync(join(releaseDir, "src", "main.js"), "export function run( {\n");
-  const broken = run();
+  const broken = run("desktop");
   assert.equal(broken.stdout.trim(), "install folder desktop");
   assert.match(broken.stderr, /could not load/);
+  const original = readFallback({ dataDir });
+  assert.equal(original.to.commit, null);
   // With a release before it on disk, that one runs instead of the install folder's copy.
   const previousDir = join(root, "versions", "0123456789ab");
   mkdirSync(join(previousDir, "src"), { recursive: true });
@@ -1007,11 +1049,130 @@ test("the launcher starts the active release, and the install folder's copy when
   writeFileSync(join(previousDir, "src", "main.js"), "export function run(argv) { console.log(`previous ${argv.slice(2).join(' ')}`); }\n");
   writeFileSync(join(previousDir, ".complete"), "");
   writeFileSync(join(root, "versions", "active.json"), JSON.stringify({ channel: "stable", stable: "abcdef123456", beta: null, previous: { stable: "0123456789ab" } }));
-  const fellBack = run();
+  const update = run("update", "--channel", "stable", "--future-flag", "1");
+  assert.equal(update.stdout.trim(), "previous update --channel stable", "an older release gets only the update options it knows");
+  assert.deepEqual(readFallback({ dataDir }), original, "an elevated role leaves the user's fallback alone");
+  const fellBack = run("desktop");
   assert.equal(fellBack.stdout.trim(), "previous desktop");
   assert.match(fellBack.stderr, /could not load .*; starting Gizmo 5\.1\.0\./);
-  const update = spawnSync(process.execPath, [join(root, "src", "main.js"), "update", "--channel", "stable", "--future-flag", "1"], { encoding: "utf8" });
-  assert.equal(update.stdout.trim(), "previous update --channel stable", "an older release gets only the update options it knows");
+  assert.equal(readFallback({ dataDir }).to.commit, "0123456789ab");
+});
+
+for (const { brokenPrevious, oldLauncher } of [{}, { brokenPrevious: true }, { oldLauncher: true }]) {
+  const destination = brokenPrevious ? "install copy" : "previous release";
+  test(`a missing import leaves the hidden host on the ${destination} without restarting (${oldLauncher ? "old" : "new"} launcher)`, t => {
+    const { root, run, dataDir } = launcherFixture(t, { oldLauncher });
+    const bad = "bbbbbbbbbbbb", previous = "aaaaaaaaaaaa";
+    const missing = 'import "./missing.js";\n';
+    const activeDir = completeRelease(root, bad), previousDir = completeRelease(root, previous);
+    writeFileSync(join(activeDir, "src", "main.js"), missing);
+    writeFileSync(join(activeDir, "release.json"), JSON.stringify({ ...stamp, version: "5.4.0", commit: bad }));
+    copyLauncher(previousDir);
+    if (brokenPrevious) writeFileSync(join(previousDir, "src", "main.js"), missing);
+    writeFileSync(join(previousDir, "src", "cli.js"), 'export function runCli() { console.log("previous"); }\n');
+    writeFileSync(join(previousDir, "release.json"), JSON.stringify({ ...stamp, version: "5.3.0", commit: previous }));
+    writeActive(root, { channel: "stable", stable: bad, previous: { stable: previous } });
+
+    const from = { commit: bad, version: "5.4.0" };
+    const to = brokenPrevious ? { commit: null, version: "5.2.0" } : { commit: previous, version: "5.3.0" };
+    const update = run("update");
+    assert.equal(update.status, 0, update.stderr);
+    assert.equal(readFallback({ dataDir }), null, "an elevated role leaves no decision");
+    assert.equal(readLaunchRecord("desktop", { dataDir }), null);
+    const last = beginLaunch("desktop", { install: root, ...to, dataDir, pid: 999_999_999, now: new Date(0) });
+    const started = run("desktop", "--hidden");
+    assert.equal(started.status, 0, started.stderr);
+    assert.equal(started.stdout.trim(), brokenPrevious ? "install folder desktop" : "previous");
+    assert.match(started.stderr, /missing\.js/);
+    const record = readLaunchRecord("desktop", { dataDir });
+    assert.deepEqual([record.commit, record.pid, record.attempts], [to.commit, started.pid, 2]);
+    const owner = { install: root, commit: to.commit, dataDir, pid: started.pid };
+    assert.equal(takeUncleanExit("desktop", owner)?.started, last.started, "the previous unclean exit is still reported");
+    assert.equal(takeUncleanExit("desktop", owner), null, "only once");
+    const decision = readFallback({ dataDir });
+    assert.deepEqual([decision?.from, decision?.to, decision?.role, decision?.reason], [from, to, "desktop", "start_failed"]);
+    assert.equal(readActive(root).stable, bad);
+
+    let time = 0, restarts = 0;
+    const updates = createUpdateController({ packageRoot: brokenPrevious ? root : previousDir, bootRecords: dataDir,
+      env: { GIZMO_NODE: process.execPath }, restart: () => { restarts++; } });
+    t.after(() => updates.dispose());
+    assert.deepEqual(updates.view().fallback, { from, notice: true });
+    assert.equal(updates.view().ready, null);
+    const host = createHostCheck({ hidden: () => true, chatsWorking: () => false, runInFlight: () => false,
+      updateReady: () => Boolean(updates.view().ready), restart: updates.restart, now: () => time });
+    for (let check = 0; check < 4; check++) {
+      assert.equal(host.check(), null);
+      time += IDLE_RESTART_AFTER_MS;
+    }
+    assert.equal(restarts, 0);
+    const reopened = run("desktop", "--hidden");
+    assert.equal(reopened.status, 0, reopened.stderr);
+    assert.equal(reopened.stdout, started.stdout, "the fallback does not hand back to the broken release");
+    assert.equal(readLaunchRecord("desktop", { dataDir }).attempts, 3);
+    assert.equal(readFallback({ dataDir }).noticeShown, true, "reopening keeps the same decision and its dismissed notice");
+
+    if (brokenPrevious || oldLauncher) {
+      assert.equal(updates.retryRelease().ready.commit, bad);
+      assert.equal(readFallback({ dataDir }), null);
+    } else {
+      const newer = "cccccccccccc";
+      writeFileSync(join(completeRelease(root, newer), "release.json"), JSON.stringify({ ...stamp, version: "5.5.0", commit: newer }));
+      writeActive(root, { channel: "stable", stable: newer, previous: { stable: bad } });
+      assert.equal(updates.view().ready.commit, newer);
+      assert.equal(host.check(), null);
+      time += IDLE_RESTART_AFTER_MS;
+      assert.equal(host.check(), "restart");
+    }
+    assert.equal(restarts, 1);
+  });
+}
+
+test("a fix only in the unloadable entry cannot run under an old launcher and old previous release", t => {
+  const { root, run, dataDir } = launcherFixture(t, { oldLauncher: true });
+  const previous = "aaaaaaaaaaaa", bad = "bbbbbbbbbbbb";
+  const activeDir = completeRelease(root, bad), previousDir = completeRelease(root, previous);
+  copyLauncher(activeDir);
+  unlinkSync(join(activeDir, "src", "data-dir.js"));
+  writeFileSync(join(previousDir, "src", "main.js"), 'export function run() { console.log("old previous"); }\n');
+  writeActive(root, { channel: "stable", stable: bad, previous: { stable: previous } });
+  const started = run("desktop");
+  assert.equal(started.status, 0, started.stderr);
+  assert.match(started.stderr, /data-dir\.js/);
+  assert.equal(started.stdout.trim(), "old previous");
+  assert.equal(readFallback({ dataDir }), null, "neither copy that ran contains the fix");
+});
+
+test("starting a release directly or activating a working update during launch leaves no fallback", t => {
+  const { root, launch, run, dataDir } = launcherFixture(t, { oldLauncher: true });
+  const previous = "aaaaaaaaaaaa", newer = "bbbbbbbbbbbb";
+  const previousDir = completeRelease(root, previous), newerDir = completeRelease(root, newer);
+  copyLauncher(previousDir);
+  writeFileSync(join(previousDir, "src", "cli.js"), 'export function runCli() { console.log("previous"); }\n');
+  const selection = { channel: "stable", stable: newer, previous: { stable: previous } };
+  writeActive(root, selection);
+  writeFileSync(join(newerDir, "src", "main.js"), 'import "./missing.js";\n');
+  const direct = launch(previousDir, "desktop");
+  assert.equal(direct.status, 0, direct.stderr);
+  assert.equal(direct.stdout.trim(), "previous");
+  assert.equal(readFallback({ dataDir }), null, "the install launcher was never involved");
+
+  // Activate a good update after the launcher chose its entry but before
+  // the chosen release reaches its guard.
+  writeActive(root, { channel: "stable", stable: previous });
+  writeFileSync(join(newerDir, "src", "main.js"), 'export function run() { throw new Error("must not run yet"); }\n');
+  writeFileSync(join(previousDir, "src", "data-folder-move.js"), `
+    import { installRoot, writeActive } from "./update/versions.js";
+    export const MOVE_ROLES = new Set();
+    export function settleDataFolderAtStart({ packageRoot }) {
+      writeActive(installRoot(packageRoot), ${JSON.stringify(selection)});
+    }
+  `);
+  const started = run("desktop");
+  assert.equal(started.status, 0, started.stderr);
+  assert.equal(started.stdout.trim(), "previous");
+  assert.equal(readActive(root).stable, newer);
+  assert.equal(readFallback({ dataDir }), null, "the new release imports successfully");
 });
 
 test("a failed release selection leaves the previous destination alone and no partial file", (t) => {
@@ -1028,10 +1189,10 @@ test("the Updates controller checks, downloads in the background, switches chann
   const releases = { stable: { commit: "aaaaaaaaaaaa", channel: "stable", version: "5.2.0", releasedAt: "2026-11-25T00:00:00Z", notes: "n", files: [] },
     beta: { commit: "bbbbbbbbbbbb", channel: "beta", version: "5.3.0-beta.1", releasedAt: "2026-11-26T00:00:00Z", notes: "b", files: [] } };
   const staged = [], phases = [];
-  let restarts = 0;
+  let restarts = 0, canSave = false;
   const controller = createUpdateController({
     packageRoot: root, root, env: { EDITH_NODE: process.execPath },
-    restart: () => { restarts++; },
+    restart: () => { if (!canSave) throw new Error("save failed"); restarts++; },
     onChange: (view) => phases.push(view.phase),
     check: async (_root, channel) => ({ latest: releases[channel], installed: currentRelease(root), available: true }),
     stage: async (manifest, { onProgress }) => {
@@ -1074,6 +1235,9 @@ test("the Updates controller checks, downloads in the background, switches chann
   assert.equal(controller.view().ready.commit, "aaaaaaaaaaaa");
   assert.deepEqual(staged, ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "aaaaaaaaaaaa"]);
   assert.ok(existsSync(versionPath(root, "bbbbbbbbbbbb")), "beta stays on disk after switching back");
+  assert.throws(() => controller.restart(), /save failed/);
+  assert.equal(controller.view().ready.commit, "aaaaaaaaaaaa", "a refused restart leaves the staged update available");
+  canSave = true;
   controller.restart();
   assert.equal(restarts, 1);
   await assert.rejects(controller.setChannel("nightly"), /stable or beta/);
@@ -1126,6 +1290,69 @@ test("the desktop reports a damaged selection before checking the wrong release 
   assert.deepEqual(checks, []);
   assert.deepEqual(staged, []);
   assert.equal(readFileSync(selection, "utf8"), "{");
+});
+
+async function betaOnlyInstall(t) {
+  const root = temporaryFolder("gizmo-switch-", t);
+  const beta = { channel: "beta", version: "27.2.0-beta.20261208", commit: "bbbbbbbbbbbb", releasedAt: "2026-12-08T00:00:00Z" };
+  const stable = { channel: "stable", version: "27.1.0", commit: "aaaaaaaaaaaa", releasedAt: "2026-12-01T00:00:00Z",
+    expires: "2099-01-01T00:00:00Z", minimumNode: 24 };
+  installedCopy(root, { files: { "release.json": JSON.stringify(beta) } });
+  writeActive(root, { channel: "beta", stable: null, beta: null });
+  const server = await releaseServer(t, published(channelRelease({ "src/main.js": "// stable" }, stable)));
+  return { root, beta, stable, server };
+}
+
+test("the desktop can retry Stable from a beta root after a Node compatibility hold", { timeout: 30_000 }, async t => {
+  const { root, beta, stable, server } = await betaOnlyInstall(t);
+  const done = Promise.withResolvers();
+  const desktop = version => createUpdateController({
+    packageRoot: root, platform: "linux", downloads: updateDownloads({ curl: null }),
+    env: { GIZMO_NODE: process.execPath, GIZMO_UPDATE_URL: server.baseUrl, GIZMO_LAUNCHER_NODE_VERSION: version },
+    check: (folder, channel, options) => checkChannel(folder, channel, { ...options, publicKeys: [keys.publicKey] }),
+    onChange: view => { if (view.ready || view.error) done.resolve(view); },
+  });
+  const older = desktop("22.13.0");
+  t.after(() => older.dispose());
+  const held = await older.setChannel("stable");
+  assert.equal(held.channel, "stable", "the desktop selects the channel before it checks");
+  assert.match(held.held, /needs Node\.js 24/);
+  assert.equal(held.available, false);
+  assert.equal(activeVersionRoot(root), root);
+  assert.equal(server.requests.some(path => path.startsWith("objects/")), false);
+  older.dispose();
+
+  const retry = desktop("24.0.0");
+  t.after(() => retry.dispose());
+  assert.equal((await retry.checkNow()).phase, "downloading");
+  const ready = await done.promise;
+  assert.equal(ready.error, "");
+  assert.equal(ready.current.commit, beta.commit);
+  assert.equal(ready.ready.commit, stable.commit);
+  assert.equal(activeVersionRoot(root), versionPath(root, stable.commit));
+  assert.equal((await retry.checkNow()).available, false);
+});
+
+test("a managed desktop switches from a beta root to the earlier Stable release through the installer", async t => {
+  const { root, beta, stable, server } = await betaOnlyInstall(t);
+  const machineRuntime = join(temporaryFolder("gizmo-machine-", t), "electron");
+  const controller = createUpdateController({ packageRoot: root, platform: "win32", canChange: () => false,
+    machineRuntime, env: { GIZMO_NODE: join(machineRuntime, "pin", "electron.exe") }, updateTask: noUpdateTask,
+    elevate: async ({ args }) => {
+      assert.equal(readActive(root).channel, "beta", "the administrator selects only after checking");
+      assert.deepEqual(args, [join(root, "src", "main.js"), "update", "--channel", "stable", "--runtime-dir", machineRuntime]);
+      const result = await installRelease({ ...parseUpdateArguments(args.slice(2)), directory: root, installed: true,
+        base: server.baseUrl, publicKeys: [keys.publicKey], prepareRuntime: null, resultPath: null, retainRollback: true });
+      assert.equal(result.commit, stable.commit);
+      return { approved: true, exitCode: 0 };
+    } });
+  t.after(() => controller.dispose());
+  const view = await controller.setChannel("stable");
+  assert.equal(view.error, "");
+  assert.equal(view.channel, "stable");
+  assert.equal(view.current.commit, beta.commit);
+  assert.equal(view.ready.commit, stable.commit);
+  assert.equal(activeVersionRoot(root), versionPath(root, stable.commit));
 });
 
 test("an update that cannot take the staging lock says why instead of failing silently", async (t) => {
