@@ -6,9 +6,8 @@
 // call stays a one-off bash process.
 //
 // Lifecycle: the session starts on the first run_shell call, restarts after
-// shell_session reset or a command that could not be stopped, is reset when
-// the conversation is reset (/new: a new conversation starts from a clean
-// shell), and is closed when the agent quits.
+// shell_session reset or a command that could not be stopped, and closes
+// when the conversation is replaced (/new or /resume) or the agent quits.
 import { chatPowerShellSession } from "../ps-session.js";
 import { runShellTool } from "../shell.js";
 import { toolDefinition } from "./tool-definition.js";
@@ -93,6 +92,9 @@ export default {
     "For long run_shell output, page full_output_path with read_file or search_files instead of re-running. If full_output_truncated is true, that file is incomplete.",
   createState: () => ({ session: null }),
   resetState: closeSession,
+  // A successful /resume can keep the same folder. Detach the old shell
+  // immediately, even though the restore notification doesn't await cleanup.
+  conversationRestored: (state) => closeSession(state).catch(() => {}),
   // The next run_shell call starts a session in the chat's new folder.
   workspaceChanged: closeSession,
   disposeState: closeSession,
