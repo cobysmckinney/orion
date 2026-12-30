@@ -10,7 +10,7 @@ import { scheduledChild } from "./helpers/scheduler-child.js";
 
 const { workspace } = agentFixture("event-triggers");
 const { CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
-const { readTunables, saveConfigAsync, schedulingRevision } = await import("../src/config.js");
+const { readTunables, saveConfig, saveConfigAsync, schedulingRevision } = await import("../src/config.js");
 const { eventTarget } = await import("../src/event-sources.js");
 const { armEventTask, checkEventTask, eventDefinition, eventReady, resumeEventTask } = await import("../src/event-triggers.js");
 const { checkEventOptions } = await import("../src/event-task.js");
@@ -290,6 +290,48 @@ test("Linear compares one status across restarts, alerts once on concurrent entr
   assert.doesNotMatch(JSON.stringify([view, listScheduledTasksTool()]), /saved-linear|stable-linear-issue|state-done|seen|binding/);
 });
 
+for (const choice of ["now", "include"]) {
+  test("Linear reviews a transition only on the last resume and never repeats it after restart · " + choice, async () => {
+    const box = linearFixture();
+    box.issue.state = box.states[0];
+    const job = await linearWatch(box, bot("Logistics").id);
+    setJobEnabled(job.id, false);
+    await pauseAll();
+    box.issue.state = box.states[1];
+    const offers = [];
+    const reviewMissed = view => { offers.push(view); return choice; };
+    await resumeEventTask(findJob(job.id), { ...box, reviewMissed });
+    assert.deepEqual(offers, []);
+    assert.equal((await checkEventTask(findJob(job.id), box)).quiet, true);
+    box.restart();
+    await saveConfigAsync({ SCHEDULER_ENABLED: "1" }, { eventSources: box, reviewMissed });
+    assert.deepEqual(offers, [{ name: job.name, label: "Delivery team", source: "linear", action: "notify",
+      count: 1, items: ["ENG-42 · Done"] }]);
+    const notices = [];
+    const poll = () => runJobHere(job.id, { createAgent: never, eventSources: box, notify: notice => notices.push(notice) });
+    await poll();
+    box.restart();
+    assert.equal((await poll()).quiet, true);
+    assert.equal(notices.length, Number(choice === "include"));
+    assert.equal(findJob(job.id).event.seen.length, 1);
+  });
+}
+
+test("a Linear status changed during missed-item review invalidates the choice and preserves the original cursor", async () => {
+  const box = linearFixture();
+  box.issue.state = box.states[0];
+  const job = await linearWatch(box);
+  setJobEnabled(job.id, false);
+  const paused = findJob(job.id);
+  box.issue.state = box.states[1];
+  await assert.rejects(resumeEventTask(paused, { ...box, reviewMissed: ({ items }) => {
+    assert.deepEqual(items, ["ENG-42 · Done"]);
+    box.issue.state = box.states[2];
+    return "include";
+  } }), /matches changed/);
+  assert.deepEqual(findJob(job.id), paused);
+});
+
 test("a partial or redirected Linear read pauses with the last verified stamp and Resume takes a fresh baseline", async () => {
   const box = linearFixture();
   const job = await linearWatch(box);
@@ -451,6 +493,27 @@ test("a restart after claiming a Linear action records one interruption for revi
     box.now = () => resumed.event.lastMatch + 15 * 60000;
     assert.equal((await runJobHere(job.id, { createAgent: never, eventSources: box })).quiet, true);
   } finally { await stop(scheduler); }
+});
+
+test("an event scan cannot claim its batch across a global pause, even if its own revision stayed put", async () => {
+  const job = await fileAction();
+  write("about-to-run.pdf");
+  assert.equal((await checkEventTask(job)).quiet, true);
+  const pending = findJob(job.id);
+  // A folder signal or saved pendingFiles wakes a check ahead of its timer.
+  assert.ok(Date.parse(pending.next_run_at) > Date.now());
+  assert.equal(eventReady(pending, readJobs(), { changed: () => false }, Date.now()), true);
+  const scan = checkEventTask(pending);
+  // A previous client can change the global revision without changing the rule.
+  saveConfig({ SCHEDULER_ENABLED: "0" });
+  saveConfig({ SCHEDULER_ENABLED: "1" });
+  assert.equal((await scan).quiet, true);
+  assert.deepEqual(findJob(job.id), pending);
+  const fresh = await checkEventTask(findJob(job.id));
+  assert.match(fresh.context, /about-to-run\.pdf/);
+  saveConfig({ SCHEDULER_ENABLED: "0" });
+  saveConfig({ SCHEDULER_ENABLED: "1" });
+  assert.throws(fresh.beforeSubmit, /changed/);
 });
 
 test("an event runs in the right bot with untrusted metadata, never on old files or an empty check", async () => {
@@ -669,7 +732,7 @@ async function pollTwice(job, provider, forcePoll = true) {
 
 const fileAction = () => trigger({ action: "run", prompt: "Process new deliveries." }, {}, "auto");
 const pauseAll = () => saveConfigAsync({ SCHEDULER_ENABLED: "0" });
-const resumeAll = chooseFiles => saveConfigAsync({ SCHEDULER_ENABLED: "1" }, { chooseFiles });
+const resumeAll = reviewMissed => saveConfigAsync({ SCHEDULER_ENABLED: "1" }, { reviewMissed });
 
 for (const scope of ["trigger", "scheduler", "restart"]) {
   test(`${scope} — only a deliberate pause skips waiting files, never an arrival after Resume`, async () => {
@@ -702,8 +765,8 @@ for (const scope of ["trigger", "scheduler", "restart"]) {
   });
 }
 
-for (const first of ["trigger", "scheduler"]) for (const choice of ["now", "include"]) {
-  test(`overlapping pauses — resume ${first} first, then ${choice}, with a restart between controls`, async () => {
+for (const first of ["trigger", "scheduler"]) for (const choice of ["now", "include"]) for (const pendingCopy of [false, true]) {
+  test(`overlapping pauses — resume ${first} first, then ${choice} a ${pendingCopy ? "pending" : "new"} file across restarts`, async () => {
     write("old.pdf");
     const job = await fileAction();
     const destination = join(folder, "approved-copy.pdf");
@@ -714,17 +777,25 @@ for (const first of ["trigger", "scheduler"]) for (const choice of ["now", "incl
       trigger: () => jobActionFromDesktop(job.id, "resume", null, decide),
       scheduler: () => resumeAll(decide),
     };
+    if (pendingCopy) {
+      write("approved.pdf");
+      assert.equal((await checkEventTask(job)).quiet, true);
+    }
+    const pending = findJob(job.id);
+    if (pendingCopy) assert.equal(pending.event.pendingFiles.length, 1);
     await jobActionFromDesktop(job.id, "pause");
     await pauseAll();
-    write("approved.pdf");
+    if (!pendingCopy) write("approved.pdf");
     await actions[first]();
+    assert.equal((await checkEventTask(pending)).quiet, true);
     await pollTwice(job, provider);
     assert.deepEqual(offers, []);
     assert.equal(provider.sent.length, 0);
     assert.equal(existsSync(destination), false);
     assert.deepEqual(listRuns(job.id), []);
     await actions[first === "trigger" ? "scheduler" : "trigger"]();
-    assert.deepEqual(offers, [{ name: job.name, folder, count: 1, files: ["approved.pdf"] }]);
+    assert.equal((await checkEventTask(pending)).quiet, true);
+    assert.deepEqual(offers, [{ name: job.name, label: folder, source: "file", action: "run", count: 1, items: ["approved.pdf"] }]);
     assert.equal(findJob(job.id).enabled, true);
     assert.equal(readTunables().tunables.schedulerEnabled, true);
     // Inclusion must make the first stability check due even without a
@@ -787,7 +858,7 @@ test("a global resume cannot partly reset active triggers or revive a 6.4 recove
   write("during-recovery.pdf");
   await resumeAll(never);
   assert.equal(findJob(action.id).enabled, false);
-  await resumeEventTask(findJob(action.id), { chooseFiles: never });
+  await resumeEventTask(findJob(action.id), { reviewMissed: never });
   assert.equal((await checkEventTask(findJob(action.id))).quiet, true);
   assert.equal(findJob(action.id).event.pendingFiles, undefined);
 });
@@ -800,7 +871,7 @@ test("approval uses the reviewed files and cursor, while Resume from now include
   assert.equal(before.event.pendingFiles.length, 1);
   await pauseAll();
   const revision = schedulingRevision();
-  const cancel = async ({ files }) => { assert.deepEqual(files, ["pending.pdf"]); return null; };
+  const cancel = async ({ items: files }) => { assert.deepEqual(files, ["pending.pdf"]); return null; };
   assert.equal(await resumeAll(cancel), false);
   assert.equal(schedulingRevision(), revision);
   assert.deepEqual(findJob(job.id), before);
@@ -812,7 +883,7 @@ test("approval uses the reviewed files and cursor, while Resume from now include
   assert.deepEqual(findJob(job.id), before);
   await assert.rejects(resumeAll(() => { write("surprise.pdf"); return "include"; }), /changed/);
   assert.equal(readTunables().tunables.schedulerEnabled, false);
-  await resumeAll(({ files }) => {
+  await resumeAll(({ items: files }) => {
     assert.deepEqual(files, ["pending.pdf", "surprise.pdf"]);
     write("during-dialog.pdf");
     return "now";
@@ -840,13 +911,13 @@ test("a stale review cannot reopen a trigger or a scheduler paused again by anot
   assert.equal(readTunables().tunables.schedulerEnabled, false);
   await resumeAll(never);
   const paused = findJob(job.id);
-  await assert.rejects(resumeEventTask(paused, { chooseFiles: async () => {
+  await assert.rejects(resumeEventTask(paused, { reviewMissed: async () => {
     await pauseAll();
     await resumeAll(never);
     return "include";
   } }), /changed/);
   assert.deepEqual(findJob(job.id), paused);
-  await assert.rejects(resumeEventTask(paused, { chooseFiles: () => {
+  await assert.rejects(resumeEventTask(paused, { reviewMissed: () => {
     setJobEnabled(job.id, false);
     return "include";
   } }), /changed/);
@@ -854,26 +925,42 @@ test("a stale review cannot reopen a trigger or a scheduler paused again by anot
   assert.notEqual(findJob(job.id).watch_revision, paused.watch_revision);
 });
 
-test("a burst above the action limit can only be skipped or left paused, never partly approved", async () => {
+for (const scope of ["trigger", "scheduler"]) test(`a burst above the action limit can only be skipped or left paused · ${scope}`, async () => {
   const job = await fileAction();
   const ping = await trigger();
-  await pauseAll();
+  const ids = [job.id, ping.id];
+  if (scope === "scheduler") await pauseAll();
+  else for (const id of ids) setJobEnabled(id, false);
   for (let i = 0; i < 21; i++) write(`batch-${i}.pdf`);
-  assert.equal(await resumeAll(({ count, files }) => {
+  const resume = async reviewMissed => {
+    if (scope === "scheduler") return resumeAll(reviewMissed);
+    for (const id of ids) await resumeEventTask(findJob(id), { reviewMissed });
+    return ids.every(id => findJob(id).enabled);
+  };
+  const paused = findJob(job.id);
+  assert.equal(await resume(({ count, items: files }) => {
     assert.equal(count, 21);
     assert.equal(files, null);
     return "include";
   }), false);
-  assert.equal(readTunables().tunables.schedulerEnabled, false);
-  assert.deepEqual(findJob(job.id), job);
-  await resumeAll(() => "now");
-  for (const id of [job.id, ping.id]) {
+  assert.equal(readTunables().tunables.schedulerEnabled, scope !== "scheduler");
+  assert.deepEqual(findJob(job.id), paused);
+  assert.equal(await resume(() => "now"), true);
+  const provider = recordingProvider(final("Delivered."));
+  await pollTwice(job, provider);
+  assert.equal(provider.sent.length, 0);
+  for (const id of ids) {
     assert.equal(findJob(id).event.seen.length, 21);
     assert.equal((await checkEventTask(findJob(id))).quiet, true);
     assert.equal(findJob(id).enabled, true);
   }
   write("next.pdf");
   assert.match((await checkEventTask(findJob(ping.id))).reply, /next\.pdf/);
+  await pollTwice(job, provider);
+  await pollTwice(job, provider);
+  assert.equal(provider.sent.length, 1);
+  const sent = provider.sent[0].messages.find(message => message.role === "user").content;
+  assert.deepEqual(sent.match(/[\w-]+\.pdf/g), ["next.pdf"]);
 });
 
 test("the terminal waits for both resume commands and an extra Resume preserves new work", async t => {

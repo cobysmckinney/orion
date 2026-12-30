@@ -8,7 +8,7 @@ import { eventPicker } from './event-picker.js';
 import { resetTaskHistory, taskHistory } from '../task-continuity.js';
 import { createBriefDecisions } from '../brief-decisions.js';
 
-export function installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile, openWorkingFolder, chooseEventFolder, chooseFiles, withBackground }) {
+export function installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile, openWorkingFolder, chooseEventFolder, reviewMissed, withBackground }) {
   const outlook = outlookPicker();
   const gmail = gmailPicker();
   const events = eventPicker({ chooseFolder: chooseEventFolder });
@@ -40,7 +40,7 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
   handle('task-history-reset', resetTaskHistory);
   handle('schedule-create', async fields => withBackground(await data.createJobFromDesktop(fields, process.cwd())));
   handle('schedule-action', async (id, action, payload = null) => {
-    const view = await data.jobActionFromDesktop(id, action, payload, chooseFiles);
+    const view = await data.jobActionFromDesktop(id, action, payload, reviewMissed);
     if (view.bot) specialties.saved(view.bot);
     return withBackground(view);
   });

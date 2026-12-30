@@ -220,7 +220,8 @@ function SettingText({ label, description }) {
 export function Toggle({ label, description, checked, onChange, id, disabled = false, setting, hideLabel = false, title }) {
   return <label className={hideLabel ? 'setting-toggle spread switch-only' : 'setting-toggle spread'} htmlFor={id} data-setting={setting} title={title}>
     {!hideLabel && <SettingText label={label} description={description} />}
-    <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} aria-label={hideLabel ? label : undefined} />
+    <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)}
+      aria-label={hideLabel ? label : undefined} aria-description={hideLabel ? description : undefined} />
     <span className="toggle-track" aria-hidden="true" />
   </label>;
 }

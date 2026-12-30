@@ -137,7 +137,7 @@ test("the shared schedule controls keep mission timing, run reports and administ
   assert.match(running, /No reports yet/);
   assert.doesNotMatch(running, /Delete bot|Delete task/, "removing a mission schedule must keep the bot");
   assert.match(running, /<button [^>]*disabled=""[^>]*><svg[^]*? Run now<\/button>/);
-  assert.match(running, /title="Pause schedule"><input type="checkbox" aria-label="Schedule for Scout" checked=""/);
+  assert.match(running, /title="Pause schedule"><input type="checkbox" aria-label="Schedule for Scout" aria-description="Resume sets the next run\. Missed runs don’t queue up\." checked=""/);
   assert.match(running, /aria-label="Edit Scout"[^]*>Remove schedule<\/button>/);
   const task = controls({ job });
   assert.match(task, /<div class="report"><div class="message-content /, "a task with no run list still offers its saved report");

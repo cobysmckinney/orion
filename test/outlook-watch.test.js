@@ -315,6 +315,31 @@ test('ten unchanged checks make no reports, a new incoming reply alerts once acr
   assert.equal(findJob(job.id), null);
 });
 
+test('a global pause during an Outlook check leaves the original deadline and reply unclaimed', async () => {
+  const { saveConfig, saveConfigAsync } = await import('../src/config.js');
+  const box = mailbox();
+  const job = await box.create({ until: 7 });
+  box.messages.push(mail('reply', box.start + minute));
+  box.now += 5 * minute;
+  const result = await checkOutlook(job, { ...box.deps, update: change => {
+    saveConfig({ SCHEDULER_ENABLED: '0' });
+    return updateJobs(change);
+  } });
+  assert.equal(result.quiet, true);
+  assert.deepEqual(findJob(job.id), job);
+  const reads = box.reads.length;
+  assert.equal((await box.check(job.id, 6)).quiet, true);
+  await saveConfigAsync({ SCHEDULER_ENABLED: '1' }, { reviewMissed: ({ replies }) => {
+    assert.equal(replies[0].deadline, job.outlook.deadline);
+    return 'now';
+  } });
+  assert.equal((await box.check(job.id, 7, job)).quiet, true);
+  assert.equal(box.reads.length, reads);
+  assert.match((await box.check(job.id, 7)).reply, /reply arrived/);
+  assert.equal((await box.check(job.id, 8)).quiet, true);
+  assert.equal(box.alerts.length, 1);
+});
+
 test('Outlook checks the live watch before each page, credential request and mailbox read', async () => {
   const failures = [];
   for (const step of ['before', 'opening', 'paginating', 'renewing', 'redirect']) {

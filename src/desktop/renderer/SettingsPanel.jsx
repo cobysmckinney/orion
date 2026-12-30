@@ -136,7 +136,7 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
         onChange={automaticActions => onPreferences({ automaticActions })} />}
       <Toggle setting="SCHEDULER_ENABLED" label="Run scheduled tasks" disabled={values.runsDisabled}
         description={values.runsDisabled ? 'Paused by your administrator. Your schedule is saved.'
-          : 'Turn off to pause new runs. On resume, folder triggers skip waiting files unless you include them. Other schedules may catch up. You can still message your bots.'}
+          : 'You can still message your bots. Running tasks can finish. Resume from now skips missed runs and events by default. Review missed items to include them. Reply watches keep their deadlines. Automatic folder checks start fresh.'}
         checked={!values.runsDisabled && values.schedulerEnabled} onChange={value => commit({ schedulerEnabled: value })} />
       {values.maxWorkingChats !== undefined && <SettingSelect setting="MAX_WORKING_CHATS" label="Concurrent tasks"
         description="How many requests your bots can work on at once."

@@ -234,7 +234,7 @@ Give the trigger a name you’re comfortable seeing in notifications. Choose how
 
 Choose **Start watching**. Gizmo first records what’s already there. Only new matches produce reports, and checks without matches don’t use a model. Leave [scheduling on](#when-tasks-run) and Gizmo or its background scheduler running. A check can miss a short-lived file or a message that leaves the Inbox between checks. Desktop notifications depend on your system settings.
 
-For Linear, saving or resuming records the current status silently. If ENG-42 is already Done, a title edit won’t trigger a ping. Once a check sees another status, the next check that sees Done triggers one ping. Changes between checks can be missed. Gizmo saves the selected account, issue and target, plus a fingerprint of the last verified state. An incomplete read pauses the watch and leaves that fingerprint intact. Check the issue before resuming. A different sign-in needs a new trigger.
+For Linear, saving or choosing **Resume from now** records the current status silently. If ENG-42 is already Done, a title edit won’t trigger a ping. Once a check sees another status, the next check that sees Done triggers one ping. Changes between checks can be missed. Gizmo saves the selected account, issue and target, plus a fingerprint of the last verified state. An incomplete read pauses the watch and leaves that fingerprint intact. Check the issue before resuming. A different sign-in needs a new trigger.
 
 For a file trigger, **Ping me** can alert you on the first check, even for an empty file. **Run a task** waits until the file contains data and has the same size and file times across two checks, usually about 30 seconds apart. Other ready files can run while an empty file waits. For long transfers, use a temporary filename ending in `.part` and rename it when the transfer finishes.
 
@@ -246,12 +246,13 @@ If Gizmo quits while checking a source, it can keep watching when it restarts. I
 
 In **Tasks**, expand the trigger to see **Last checked**, **Last match** and any files waiting at the last check. **Pause** stops future checks. A run already under way can finish. To change the source or instructions, create a new trigger. Deleting the old trigger removes its saved reports. There’s no **Run now** for a trigger.
 
-Pausing a file trigger and turning off all scheduling have the same effect on waiting files. If both are paused, the last switch you turn back on decides what happens. Closing Gizmo without pausing still lets it pick up new files when it restarts.
+Pausing a trigger in **Tasks** and pausing all scheduling in **Settings → Behavior** or the tray give you the same choice when you resume. If both are paused, the last switch you turn back on decides what happens. Closing Gizmo without pausing still lets it pick up new matches when it restarts.
 
-- **Resume from now** skips files already waiting, including files still copying and files that arrived during the pause. Files that arrive after you confirm count even before the next check. **Ping me** and the terminal commands `/schedule resume` and `/config SCHEDULER_ENABLED 1` always resume this way.
-- For a **Run a task** trigger, the desktop app also lets you **Include listed files** when you resume in Tasks, Settings or the tray. Check the folder and names first. The task may create or change files. **Cancel** leaves work paused. If more than 20 files are waiting, review the folder before resuming. Gizmo won’t run a partial list.
+- **Resume from now** is the default. It skips matches already waiting, including files still copying. New arrivals after you confirm count even before the next check. The terminal commands `/schedule resume` and `/config SCHEDULER_ENABLED 1` also skip waiting matches.
+- **Review missed items** lists matching filenames, mail headers, Linear issue keys and statuses, or task outcomes before you include them. For example, if one invoice arrived, check its name and folder, then choose **Include listed files** to let the saved task process it once it finishes copying. The task may create or change files. **Ping me** gives an alert instead. **Cancel** leaves work paused.
+- If 21 invoices arrived, you can skip the batch or cancel and check the folder yourself. Gizmo won’t run a partial list. The same applies when Gizmo can’t check the full history. Triggers paused after a problem or recovered from an older version start fresh.
 
-If a folder is unavailable or its task is still writing files, pause that trigger in **Tasks** to resume other schedules. An individual email or task-result trigger starts fresh on resume. Turning off all schedules keeps those triggers’ previous checks, so they can catch up. Reply watches keep their deadlines.
+If a source is unavailable or a trigger is still writing files, pause that trigger in **Tasks** to resume other schedules. Reply watches keep their deadlines and still check for replies received during the pause.
 
 If the inbox is temporarily unavailable, Gizmo tries again at the next interval, starting from the last successful check. Three failures in a row pause the trigger. An incomplete result or a change of account or permissions pauses it immediately.
 
@@ -272,6 +273,8 @@ Version 6.4 can’t run tasks with a last day, event triggers, reply watches or 
 ### When tasks run
 
 The terminal and desktop app both run the scheduler. Turn off **Run scheduled tasks** in **Settings → Behavior** or set `SCHEDULER_ENABLED=0` to pause all schedules. **Run now** is unavailable while scheduling is off. You can still message your bots. After travel, calendar schedules follow your current time zone and skip any slot that has already run.
+
+When you turn scheduling back on, **Resume from now** skips overdue runs and queued **Run now** requests. A missed one-time task stays paused. To catch up, choose **Review missed items** in the desktop app. Check the names and due times, then choose **Run listed tasks once**. A task that missed several intervals runs just once. A missed automatic run still expires after **Last day**. An individually paused task stays paused until you resume it in **Tasks**. Choose a new time or **Run now** for a one-time task whose time has passed.
 
 Gizmo can check one reply watch or **Ping me** trigger while another task is running. Tasks that use a model, including **Run a task** triggers, still run one at a time. If a run starts at least 30 seconds after its scheduled time or **Run now** request, the activity log shows how long it waited. This includes time asleep or offline.
 

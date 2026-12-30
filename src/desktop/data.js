@@ -264,7 +264,7 @@ export async function createJobFromDesktop(fields, workspace) {
 // creation; a direct job, which runs without a model, takes name and
 // schedule only) | make-bot (the
 // task becomes a bot with the same id; the view's `bot` is its id).
-export async function jobActionFromDesktop(id, action, payload = null, chooseFiles) {
+export async function jobActionFromDesktop(id, action, payload = null, reviewMissed) {
   const job = shortText(id, 40) && findJob(id);
   if (!job || isBotJob(job)) throw new Error('That scheduled task no longer exists.');
   if (action === 'edit') {
@@ -283,7 +283,7 @@ export async function jobActionFromDesktop(id, action, payload = null, chooseFil
   if (action === 'make-bot') { await botFromScheduledTaskAsync(id); return { ...await scheduleViewAsync(), bot: id }; }
   if (action === 'seen') { await markResultsSeen(id, payload); return scheduleViewAsync(); }
   if (action === 'pause') await setJobEnabledAsync(id, false);
-  else if (action === 'resume' && isEventTask(job)) await resumeEventTask(job, { chooseFiles });
+  else if (action === 'resume' && isEventTask(job)) await resumeEventTask(job, { reviewMissed });
   else if (action === 'resume') await setJobEnabledAsync(id, true);
   // A run in progress is stopped with the task.
   else if (action === 'remove') await removeScheduledJobAsync(id, (_, current) => {

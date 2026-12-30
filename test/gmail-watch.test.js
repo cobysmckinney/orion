@@ -7,6 +7,7 @@ import { fixtureHome, removeTree } from './helpers/fixture-home.js';
 
 fixtureHome('gmail-watch', { workspace: true });
 const { CONFIG_DIR, SCHEDULE_PATH } = await import('../src/constants.js');
+const { readTunables, saveConfigAsync } = await import('../src/config.js');
 const { createAppService } = await import('../src/apps/service.js');
 const { createAppAccounts } = await import('../src/apps/accounts.js');
 const { GOOGLE_APP, googleAccess } = await import('../src/apps/google.js');
@@ -697,6 +698,48 @@ test('after a pause and resume a stale result is quiet and a later valid check c
   assert.equal(box.notices.length, 1);
 });
 
+for (const overlap of ['scheduler only', 'watch first', 'scheduler first']) {
+  test('a missed reply keeps its original deadline and alerts exactly once after a restart · ' + overlap, async () => {
+    const box = await mailbox();
+    const job = await box.create({ until: 7 });
+    const reviews = [];
+    const resume = () => saveConfigAsync({ SCHEDULER_ENABLED: '1' }, {
+      reviewMissed: preview => { reviews.push(preview); return 'now'; },
+    });
+    box.messages.push(message('new', box.start + 1));
+    box.beforeResponse = async () => {
+      box.beforeResponse = null;
+      await saveConfigAsync({ SCHEDULER_ENABLED: '0' });
+      if (overlap !== 'scheduler only') setJobEnabled(job.id, false);
+      if (overlap === 'watch first') setJobEnabled(job.id, true, undefined, box.now);
+      if (overlap === 'scheduler first') await resume();
+    };
+    assert.deepEqual(await box.run(job.id, 5), { outcome: 'Finished', quiet: true });
+    const reads = box.calls.length;
+    assert.equal((await box.run(job.id, 5)).quiet, true);
+    assert.equal(box.calls.length, reads, 'no inbox access while paused');
+    if (overlap === 'scheduler first') setJobEnabled(job.id, true, undefined, box.now);
+    else await resume();
+    assert.equal(readTunables().tunables.schedulerEnabled, true);
+    assert.equal(box.calls.length, reads, 'review only describes what will be checked');
+    assert.equal(reviews.length, Number(overlap !== 'scheduler first'));
+    if (reviews.length) {
+      assert.equal(reviews[0].replies[0].deadline, job.gmail.deadline);
+      assert.doesNotMatch(JSON.stringify(reviews), /private-thread|@gmail|private-credential|baseline|original/);
+    }
+    const restarted = findJob(job.id);
+    assert.equal(restarted.enabled, true);
+    assert.deepEqual(restarted.gmail, job.gmail);
+    assert.equal((await box.run(job.id, 7, job)).quiet, true);
+    assert.deepEqual(box.notices, []);
+    assert.match((await box.run(job.id, 7)).reply, /reply arrived/);
+    assert.equal((await box.run(job.id, 8, restarted)).quiet, true);
+    assert.equal((await box.run(job.id, 8)).quiet, true);
+    assert.equal(box.notices.length, 1);
+    assert.equal(listRunStems(job.id).length, 1);
+  });
+}
+
 test('cancel while reading leaves no watch, report, or alert for any owner', async () => {
   const box = await mailbox();
   const bot = createBot({ name: 'Work', mission: 'Check work.' });
@@ -973,6 +1016,50 @@ test('a Gmail event checks Inbox metadata only, filters literal subject and From
   assert.equal((await run()).quiet, true);
 });
 
+for (const scope of ['trigger', 'scheduler']) for (const choice of ['now', 'include']) {
+  test(`a paused inbox rule lists matching headers and claims only the reviewed messages · ${scope}, ${choice}`, async () => {
+    const { armEventTask, checkEventTask, eventDefinition, resumeEventTask } = await import('../src/event-triggers.js');
+    const { eventTarget } = await import('../src/event-sources.js');
+    const box = await mailbox();
+    const deps = { service: box.service, now: () => box.now };
+    const fields = { source: 'gmail', action: 'run', name: 'Billing', filter: 'Invoice', prompt: 'Record invoices.' };
+    const job = await armEventTask(eventDefinition(eventTarget({ source: 'gmail' }, deps), fields, 'ask'), deps);
+    if (scope === 'trigger') setJobEnabled(job.id, false);
+    else await saveConfigAsync({ SCHEDULER_ENABLED: '0' });
+    box.now += minute;
+    const ignored = message('other', box.now);
+    ignored.payload.headers[1].value = 'Other message';
+    box.messages.push(ignored, message('private-ref', box.now));
+    const paused = findJob(job.id);
+    const resume = reviewMissed => scope === 'trigger'
+      ? resumeEventTask(paused, { ...deps, reviewMissed })
+      : saveConfigAsync({ SCHEDULER_ENABLED: '1' }, { eventSources: deps, reviewMissed });
+    await assert.rejects(resume(() => {
+      box.messages.push(message('later', box.now));
+      return 'include';
+    }), /changed/);
+    assert.deepEqual(findJob(job.id), paused);
+    box.messages.pop();
+    const previews = [];
+    await resume(preview => { previews.push(preview); return choice; });
+    assert.equal(previews.length, 1);
+    assert.equal(previews[0].count, 1);
+    assert.match(previews[0].items[0], /sales@example.org.*New invoice/);
+    assert.doesNotMatch(JSON.stringify(previews), /private-ref|private-thread|private-credential|Other message|Record invoices/);
+    const poll = () => checkEventTask(findJob(job.id), deps);
+    const match = await poll();
+    if (choice === 'include') assert.match(match.context, /private-ref/);
+    else assert.equal(match.quiet, true);
+    box.now += 5 * minute;
+    assert.equal((await poll()).quiet, true);
+    box.messages.push(message('new-after', box.now));
+    const fresh = await poll();
+    assert.match(fresh.context, /new-after/);
+    assert.doesNotMatch(fresh.context, /private-ref|other/);
+    assert.doesNotMatch(readFileSync(SCHEDULE_PATH, 'utf8'), /New invoice|private-ref|new-after/);
+  });
+}
+
 test('only the Gmail inbox check has a 51-request allowance, still enforced by the transport', async t => {
   const box = await mailbox();
   const account = box.service.gmailAccount();
@@ -1015,6 +1102,34 @@ async function inboxBatch(count, matches = 1) {
   };
   return { box, job, run };
 }
+
+test('an incomplete inbox review cannot include partial matches or resume without a fresh baseline', async () => {
+  const { resumeEventTask } = await import('../src/event-triggers.js');
+  const { reviewMissedItems } = await import('../src/desktop/missed-items.js');
+  const { box, job, run } = await inboxBatch(1);
+  box.now += 5 * minute;
+  box.listExtra = { incompleteSearch: true };
+  const paused = setJobEnabled(job.id, false);
+  const resume = reviewMissed => resumeEventTask(paused, { service: box.service, now: () => box.now, reviewMissed });
+  const invalid = await resume(preview => {
+    assert.equal(preview.items, null);
+    assert.equal(preview.count, null);
+    return 'include';
+  });
+  assert.deepEqual(invalid, paused);
+  await assert.rejects(resume(() => 'now'), /partial inbox/);
+  assert.deepEqual(findJob(job.id), paused);
+  await resume(preview => reviewMissedItems(preview, options => {
+    assert.deepEqual(options.buttons, ['Resume from now', 'Cancel']);
+    assert.match(options.detail, /couldn’t check the full history/);
+    assert.doesNotMatch(options.detail, /limit is 20|null items/);
+    box.listExtra = {};
+    return { response: 0 };
+  }));
+  assert.equal(findJob(job.id).enabled, true);
+  assert.equal((await run()).quiet, true);
+  assert.deepEqual(box.notices, []);
+});
 
 for (const count of [25, 26, 49, 50]) {
   test('a Gmail trigger finds the last of ' + count + ' messages exactly once across two polls', async () => {

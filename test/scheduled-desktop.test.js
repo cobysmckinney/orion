@@ -16,6 +16,7 @@ const { CONFIG_DIR } = await import("../src/constants.js");
 const { saveConfig, saveConfigAsync, readTunables, readSavedConfig } = await import("../src/config.js");
 const { desktopSettingsChanges, changesNeedIdleChats, orderedSettingsWriter } = await import("../src/desktop/settings.js");
 const { withSearchKeyOwner } = await import("../src/search-key.js");
+const { reviewMissedItems } = await import("../src/desktop/missed-items.js");
 const { installAutomationHandlers } = await import("../src/desktop/automation-handlers.js");
 const { eventTarget } = await import("../src/event-sources.js");
 const { armEventTask, checkEventTask, eventDefinition } = await import("../src/event-triggers.js");
@@ -48,7 +49,7 @@ for (const control of ["tray", "Settings", "Tasks"]) {
     const handlers = new Map(), prompts = [];
     const host = {
       handle: (channel, fn) => handlers.set(channel, fn), window: {}, inTray: control === "tray",
-      readTunables, saveConfigAsync, readSavedConfig, withSearchKeyOwner, orderedSettingsWriter, desktopSettingsChanges, changesNeedIdleChats,
+      readTunables, saveConfigAsync, readSavedConfig, reviewMissedItems, withSearchKeyOwner, orderedSettingsWriter, desktopSettingsChanges, changesNeedIdleChats,
       assertIdle() {}, settingsSnapshot: () => readTunables().tunables, chats: { afterSettingsChange() {} },
       sendEvent() {}, trayIcon: { refresh() {}, explain() {} }, recordDiagnostic: () => assert.fail("Tray error"),
       dialog: { showMessageBox: async (...args) => {
@@ -57,7 +58,8 @@ for (const control of ["tray", "Settings", "Tasks"]) {
         const options = args.at(-1);
         prompts.push(options);
         if (prompts.length === 1) return { response: options.cancelId };
-        if (prompts.length === 3) return { response: options.buttons.indexOf("Include listed files") };
+        if (prompts.length === 3) return { response: options.buttons.indexOf("Review missed items") };
+        if (prompts.length === 4) return { response: options.buttons.indexOf("Include listed files") };
         write("during-confirmation.pdf");
         return { response: options.defaultId };
       } },
@@ -67,7 +69,7 @@ for (const control of ["tray", "Settings", "Tasks"]) {
       between("async function togglePause()", "// Quit stops every chat"),
       between("handle('save-settings'", "// Providers, load balancing"),
     ].join("\n"), host);
-    installAutomationHandlers({ handle: host.handle, chooseFiles: host.chooseFiles, withBackground: view => view });
+    installAutomationHandlers({ handle: host.handle, reviewMissed: host.reviewMissed, withBackground: view => view });
     const toggle = enabled => control === "tray" ? host.togglePause()
       : control === "Settings" ? handlers.get("save-settings")({ schedulerEnabled: enabled })
         : handlers.get("schedule-action")(job.id, enabled ? "resume" : "pause");
@@ -78,9 +80,10 @@ for (const control of ["tray", "Settings", "Tasks"]) {
     await toggle(true);
     assert.equal(active(), false);
     assert.equal(prompts.length, 1);
-    assert.deepEqual(Array.from(prompts[0].buttons), ["Resume from now", "Include listed files", "Cancel"]);
+    assert.deepEqual(Array.from(prompts[0].buttons), ["Resume from now", "Review missed items", "Cancel"]);
     assert.equal(prompts[0].defaultId, 0);
-    assert.match(prompts[0].detail, /waiting\.pdf/);
+    assert.match(prompts[0].message, /Resume.*Intake/);
+    assert.match(prompts[0].detail, /1 file is waiting/);
     assert.doesNotMatch(prompts[0].detail, /private contents/);
     await toggle(true);
     assert.equal(active(), true);
@@ -94,8 +97,10 @@ for (const control of ["tray", "Settings", "Tasks"]) {
     await toggle(false);
     write("approved.pdf");
     await toggle(true);
-    assert.match(prompts[2].detail, /approved\.pdf/);
-    assert.doesNotMatch(prompts[2].detail, /after\.pdf|waiting\.pdf/);
+    assert.deepEqual(prompts[3].buttons, ["Resume from now", "Include listed files", "Cancel"]);
+    assert.match(prompts[3].message, /Review missed items.*Intake/);
+    assert.match(prompts[3].detail, /approved\.pdf/);
+    assert.doesNotMatch(prompts[3].detail, /after\.pdf|waiting\.pdf|private contents/);
     const afterCooldown = () => checkEventTask(findJob(job.id), { now: () => Date.now() + 300000 });
     assert.equal((await afterCooldown()).quiet, true);
     assert.match((await afterCooldown()).context, /approved\.pdf/);

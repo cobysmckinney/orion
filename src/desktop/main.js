@@ -27,6 +27,7 @@ import { stagedView } from './chats/draft-files.js';
 import { listSessions, groupSessionsByConversation } from '../sessions.js';
 import { createSpecialtyQueue } from './bot-specialties.js';
 import { installAutomationHandlers } from './automation-handlers.js';
+import { reviewMissedItems } from './missed-items.js';
 import { installReplyHandlers } from './replies.js';
 import { installHistoryHandlers } from './history.js';
 import { createPreferences } from './preferences.js';
@@ -715,7 +716,7 @@ function installSettingsHandlers() {
     if (changesNeedIdleChats(changes)) assertIdle({ requireReady: false });
     if (!Object.keys(changes).length) return settingsSnapshot();
     // Another process's lock on the settings file is waited for without holding up the window.
-    if (!await saveConfigAsync(withSearchKeyOwner(changes, readSavedConfig()), { chooseFiles })) return settingsSnapshot();
+    if (!await saveConfigAsync(withSearchKeyOwner(changes, readSavedConfig()), { reviewMissed })) return settingsSnapshot();
     if (changes.LEARNING) teamChats.cancel();
     if (changes.MODEL && chats.configured) await chats.command(settingsChat().id, `/model ${changes.MODEL}`);
     else if (changes.MODEL) process.env.MODEL = changes.MODEL;
@@ -1030,7 +1031,7 @@ function installDataHandlers(scheduler) {
     });
     return canceled ? null : filePaths[0];
   }
-  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, chooseEventFolder, chooseFiles, withBackground });
+  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, chooseEventFolder, reviewMissed, withBackground });
   handle('skills', data.forBot(data.skillsView));
   handle('optional-skills', data.forBot(data.optionalSkills));
   handle('optional-skill-set', data.forBot(data.changeOptionalSkill));
@@ -1275,21 +1276,10 @@ function enterTray({ explain = false } = {}) {
 // "Pause scheduling" in the tray menu is Settings' Scheduled tasks switch.
 const schedulingPaused = () => readTunables().tunables.schedulerEnabled === false;
 
-// Both controls ask in the main process. File names stay out of the
-// renderer, diagnostics and OS notifications. A hidden window can't parent
-// the dialog when the user resumes from the tray.
-async function chooseFiles({ name, folder, count, files }) {
-  const options = {
-    type: 'question', title: 'Gizmo', message: `Resume “${name}”?`,
-    detail: 'Resume from now skips waiting files, including arrivals during the pause. ' +
-      (files ? 'Including these files lets the saved task run on them and may create or change files.'
-        : `${count} files are waiting. The limit is 20. Cancel to review the folder first.`) +
-      '\n\n' + folder + (files ? '\n' + files.map(file => '• ' + JSON.stringify(file)).join('\n') : ''),
-    buttons: files ? ['Resume from now', 'Include listed files', 'Cancel'] : ['Resume from now', 'Cancel'],
-    defaultId: 0, cancelId: files ? 2 : 1, noLink: true,
-  };
-  const { response } = await (inTray ? dialog.showMessageBox(options) : dialog.showMessageBox(window, options));
-  return response === 0 ? 'now' : files && response === 1 ? 'include' : null;
+// The tray can resume with the main window hidden. Do not attach a
+// native question to an invisible parent or send source data over IPC.
+function reviewMissed(preview) {
+  return reviewMissedItems(preview, options => inTray ? dialog.showMessageBox(options) : dialog.showMessageBox(window, options));
 }
 
 // The tray icon, its menu and the hidden host's check (./tray-host.js).
@@ -1301,9 +1291,9 @@ function installTrayHost(scheduler) {
   async function togglePause() {
     try {
       const resume = schedulingPaused();
-      await saveConfigAsync({ SCHEDULER_ENABLED: resume ? '1' : '0' }, { chooseFiles });
+      await saveConfigAsync({ SCHEDULER_ENABLED: resume ? '1' : '0' }, { reviewMissed });
       if (!resume) trayIcon.explain({ title: 'Scheduling paused',
-        content: 'Running tasks can finish. On resume, folder triggers skip waiting files unless you include them. Other schedules may catch up.' });
+        content: 'Running tasks can finish. Resume skips missed runs and events unless you include them. Reply watches keep their deadlines.' });
     } catch (error) {
       recordDiagnostic('desktop_tray_failed', { phase: 'desktop', error });
       trayIcon.explain({ title: 'Scheduling could not be changed', content: 'Check your triggers in Tasks and try again.' });

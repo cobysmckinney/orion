@@ -2,7 +2,7 @@
 import React from 'react';
 import { ExpandableRow } from './ui.jsx';
 import { jobErrorText, isHealthJob, healthSummaryText, healthTagClass, healthChangeLines, healthOptionsText, newResultsText,
-  describeSchedule } from './schedule-view.js';
+  describeSchedule, resumeHint } from './schedule-view.js';
 import { RunControls, ScheduleFooter, useRunTime } from './ScheduleParts.jsx';
 import { botStatus } from './bots-view.js';
 import { WatchDetails } from './OutlookWatch.jsx';
@@ -34,9 +34,13 @@ export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession })
     sub={<><div className="row-sub">
       {job?.event ? eventLabel(job.event) + (job.event.action === 'run' ? ' · Run a task' : ' · Ping me') : describeSchedule(item.schedule)}
       {job?.lastDay && ` · Last day ${job.lastDay}`}
+      {!item.enabled && job?.event && ' · Skips missed items by default'}
+      {!item.enabled && job?.watch && !job.watch.closed && ' · Keeps replies and deadline'}
       {job?.notificationMode && ` · Alerts · ${NOTIFICATION_MODES[job.notificationMode]}`}
       {health && healthSummaryText(job) && ` · Last: ${healthSummaryText(job)}`}
     </div>{job?.recoveredPaused && <div className="row-error" role="status">Paused after an older version changed your schedule. Review before resuming.</div>}
+    {!item.enabled && item.schedule && !job?.event && !job?.watch && !item.completedOneOff && !item.ended &&
+      <div className="row-sub">{resumeHint(item)}</div>}
     {failure && <div className="row-error">{failure}</div>}</>}>
     {job?.event ? <EventDetails job={job} /> : job?.watch ? <WatchDetails watch={job.watch} checks={job.runs} /> :
       <p className="row-text">{bot ? bot.mission : health ? healthOptionsText(job) : job.prompt}</p>}

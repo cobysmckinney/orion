@@ -5,6 +5,7 @@ import { MAIN_BOT } from './bot-appearance.js';
 import { EditorDialog, EditorForm, useFields, useSubmission } from './EditorForm.jsx';
 import { Button, Field, FormError, Select, SettingsLink, Toggle, useLoader } from './ui.jsx';
 import { formatDate } from './date-format.js';
+import { resumeHint } from './schedule-view.js';
 
 // Notifications can appear on the lock screen. Keep mailbox filters out
 // of the suggested title, even if the sender or subject is very specific.
@@ -187,9 +188,6 @@ export function EventDetails({ job }) {
     {event.action === 'run' && <p className="row-text">{job.prompt}</p>}
     {event.retrying && <p className="page-warning">The inbox was unavailable. Gizmo will try again at the next check.</p>}
     {event.gap && <p className="page-warning">{event.gap}</p>}
-    {event.source === 'file' ? <p className="page-note">Pausing stops new checks. Resuming skips waiting files, including arrivals during the pause.
-      {event.action === 'run' && !event.gap && !job.recoveredPaused && job.lastStatus !== 'Interrupted' &&
-        ' When you resume, you can review and include up to 20 files.'}</p>
-      : !job.enabled && <p className="page-note">Resuming starts fresh. Items that arrived while paused are skipped.</p>}
+    <p className="page-note">Pause stops new checks. {resumeHint(job)}</p>
   </>;
 }

@@ -7,7 +7,7 @@ import { MAIN_BOT } from './bot-appearance.js';
 import { Button, ConfirmButton, Field, Toggle, useLoader, useMinute, whenLabel, LineDiff, SettingsLink, Select } from './ui.jsx';
 import { IconButton } from './Icons.jsx';
 import { MAX_INTERVAL_DAYS, MIN_INTERVAL_MINUTES, MINUTES_PER_UNIT } from '../../schedule-spec.js';
-import { schedulerNotice, DAYS, runNowUnavailable,
+import { schedulerNotice, DAYS, runNowUnavailable, resumeHint,
   scheduleFileNoticeText, scheduleFileNoticeDismissed, dismissScheduleFileNotice } from './schedule-view.js';
 import { outcomeTagClass } from './outcome-tags.js';
 import { SchedulePreview } from './SchedulePreview.jsx';
@@ -137,7 +137,8 @@ export function ScheduleSwitch({ item, onAction, disabled = false }) {
   const { id, enabled, runsDisabled } = item;
   if (item.ended || item.watch?.closed || (!item.schedule && enabled)) return null;
   const label = item.event ? 'trigger' : 'schedule';
-  return <Toggle hideLabel label={`${item.event ? 'Trigger' : 'Schedule'} for ${item.name}`} checked={enabled} disabled={disabled || (runsDisabled && !enabled)}
+  return <Toggle hideLabel label={`${item.event ? 'Trigger' : 'Schedule'} for ${item.name}`} description={resumeHint(item) || undefined}
+    checked={enabled} disabled={disabled || (runsDisabled && !enabled)}
     title={(enabled ? 'Pause ' : 'Resume ') + label} onChange={on => onAction(id, on ? 'resume' : 'pause')} />;
 }
 

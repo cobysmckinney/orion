@@ -13,6 +13,21 @@ export function runNowUnavailable(item) {
   return item.runNowDisabled || (phase === 'running' ? 'Already running.' : phase === 'queued' ? 'Already queued.' : '');
 }
 
+// The last switch to resume owns the catch-up decision. Keep the rule
+// next to the switch as well as in the expanded details.
+export function resumeHint({ schedule, event, watch, recoveredPaused, lastStatus }) {
+  if (watch) return 'Resuming checks for replies received during the pause and keeps the original deadline.';
+  if (!event) {
+    if (!schedule) return '';
+    if (ONE_TIME.test(schedule)) return 'A missed one-time task stays paused. Choose a new time or Run now.';
+    return 'Resume sets the next run. Missed runs don’t queue up.';
+  }
+  const noun = event.source === 'file' ? 'files' : 'items';
+  const skip = `Resume from now skips waiting ${noun}, including arrivals during the pause.`;
+  if (event.gap || recoveredPaused || lastStatus === 'Interrupted') return skip;
+  return skip + ` Choose Review missed items to include up to 20 ${noun}.`;
+}
+
 // --- A schedule's text and the When fields (the Bots page's editor) -------------
 
 export const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];

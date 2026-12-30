@@ -7,6 +7,7 @@ import { recordingUi } from "./helpers/agent-ui.js";
 
 const { workspace, quitAfter } = agentFixture("schedule-last-day");
 const { CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
+const { saveConfigAsync, schedulingState } = await import("../src/config.js");
 const { addJob, checkScheduleImport, convertJobToBot, describeJob, findJob, isRunNow, jobIdsForPruning, listScheduledTasksTool,
   queueJobRun, readJobs, removeJob, setJobEnabled, updateJob } = await import("../src/schedule.js");
 const { startScheduler } = await import("../src/scheduler.js");
@@ -149,6 +150,29 @@ test("sleep, a network timeout, restart and a clock rollback cannot spend a miss
   assert.deepEqual(after.starts, []);
   assert.equal(ended(job, 0).last_run_at, null);
   assert.equal(updateJob(job.id, { name: "Renamed" }).enabled, false);
+});
+
+test("global review crossing Last day cannot authorize a late catch-up or suppress a later Run now", async t => {
+  const job = add();
+  await saveConfigAsync({ SCHEDULER_ENABLED: "0" });
+  now = local(12, 23);
+  const resume = reviewMissed => saveConfigAsync({ SCHEDULER_ENABLED: "1" }, { reviewMissed });
+  await assert.rejects(resume(({ timers }) => {
+    assert.deepEqual(timers.map(row => row.name), [job.name]);
+    now = local(13);
+    return "include";
+  }), /schedule changed/);
+  assert.equal(schedulingState().enabled, false);
+  ended(job, 0);
+  await resume(() => assert.fail("No automatic run remains to review."));
+  const { starts, tick } = scheduler(t);
+  await tick(now);
+  assert.deepEqual(starts, []);
+  queueJobRun(job.id);
+  await tick(now);
+  await tick(now + 60000);
+  assert.deepEqual(starts, [[job.id, local(13)]]);
+  ended(job, 1);
 });
 
 test("a paused interval can resume through Friday, and a queued manual request survives the cutoff only once", async t => {

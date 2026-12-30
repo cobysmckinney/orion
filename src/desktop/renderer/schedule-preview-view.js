@@ -121,8 +121,9 @@ function missedFact(scheduler, background, direct, lastDay) {
     : 'Runs only while Gizmo is open. A time missed while it was closed runs once when Gizmo opens.';
   const network = direct ? '' : ` If the model provider can’t be reached, a run waits up to ${NETWORK_WAIT_MINUTES} minutes for the network, then runs and reports what failed.`;
   const tone = scheduler?.blocked && !scheduler.runsDisabled ? 'warning' : undefined;
-  if (lastDay) return { tone, text: 'Missed runs catch up once, only through Last day. A network wait cannot delay a start past that date. A run already in progress can finish.' };
-  return { tone, text: `${host} ${once}${network}` };
+  const pause = 'If you pause scheduling, overdue runs are skipped by default. Review missed items to run them once.';
+  if (lastDay) return { tone, text: `Missed runs catch up once, only through Last day. A network wait cannot delay a start past that date. A run already in progress can finish. ${pause}` };
+  return { tone, text: `${host} ${once} ${pause}${network}` };
 }
 
 // The facts under the times: [{ id, label, text, tone? }]. owner: the bot

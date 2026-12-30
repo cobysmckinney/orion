@@ -150,11 +150,27 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
     assert.doesNotMatch(await js(text(entry)), /Run now|Every 5 minutes/);
     await click(entry + ' .row-head');
     await until(`${text(entry)}?.includes('Last checked')`);
+    const toggle = entry + ' [title="Pause trigger"] input';
+    assert.equal(await js(`document.querySelector('${toggle}').getAttribute('aria-label')`), 'Trigger for ' + name);
+    assert.match(await js(`document.querySelector('${toggle}').getAttribute('aria-description')`), /Resume from now skips waiting files/);
     await click(entry + ' [title="Pause trigger"]');
     await until(present(entry + ' [title="Resume trigger"]'));
+    assert.match(await js(text(entry)), /Review missed items/);
     writeFileSync(join(dir, 'paused.pdf'), '');
-    await click(entry + ' [title="Resume trigger"]');
-    await until(present(entry + ' [title="Pause trigger"]'));
+    const ask = dialog.showMessageBox;
+    const prompts = [];
+    try {
+      dialog.showMessageBox = async (parent, options) => {
+        assert.equal(parent, window);
+        prompts.push(options);
+        return { response: prompts.length === 1 ? options.buttons.indexOf('Review missed items') : options.defaultId };
+      };
+      await click(entry + ' [title="Resume trigger"]');
+      await until(present(entry + ' [title="Pause trigger"]'));
+      assert.deepEqual(prompts[0].buttons, ['Resume from now', 'Review missed items', 'Cancel']);
+      assert.match(prompts[1].detail, /one alert without running a model[\s\S]*paused\.pdf/);
+      assert.doesNotMatch(prompts[1].detail, /earlier\.pdf/);
+    } finally { dialog.showMessageBox = ask; }
     await shot('trigger-settings');
     await click('#place-back');
     await until('!document.querySelector(".bots-page") && !!document.querySelector("#input")');

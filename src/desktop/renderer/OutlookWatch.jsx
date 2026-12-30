@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { localWatchTime, WATCH_MINUTES, watchDeadline, watchTiming } from '../../outlook-watch.js';
+import { resumeHint } from './schedule-view.js';
 import { MAIN_BOT } from './bot-appearance.js';
 import { EditorDialog, EditorForm } from './EditorForm.jsx';
 import { Field, Button, SearchField, SettingsLink, useLoader, useMinute, Select } from './ui.jsx';
@@ -128,6 +129,7 @@ export function WatchDetails({ watch, checks }) {
   return <div className="row-text">
     <p>{watch.account} · {watch.mode === 'both' ? 'Reply or deadline' : watch.mode === 'reply' ? 'Reply received' : 'Still waiting at deadline'}</p>
     <p>Last checked {when(watch.checked)} · Deadline {when(watch.deadline)}</p>
+    {!watch.closed && <p className="subtext">{resumeHint({ watch })}</p>}
     {checks > 0 && <p className="subtext">{checks} scheduled {checks === 1 ? 'check' : 'checks'}</p>}
     {watch.gap && <p className="page-warning">{watch.gap}</p>}
     {watch.link && <Button small onClick={() => window.orion.openExternal(watch.link)}>Open {watch.provider ?? 'Outlook'} thread</Button>}

@@ -90,12 +90,12 @@ function change(entry, value, config, env, { busy, onSaved }) {
   const after = describeValue(entry, saved, env);
   const override = after.origin.source === "environment" ? ` ${after.origin.name} in the environment still overrides it in this process.` : "";
   const message = `${entry.key} ${cleared ? "is back to its default" : "saved"}: ${after.text}.${override} ${SCOPE_NOTES[entry.scope] ?? ""}`.trim();
-  // A scheduler resume can take a fresh folder snapshot. The command
-  // always starts from now. Including waiting files requires desktop review.
+  // A scheduler resume can take fresh source snapshots. Including
+  // missed runs or matches requires desktop review.
   if (entry.key === "SCHEDULER_ENABLED") return saveConfigAsync(changes).then(() => {
     onSaved?.(entry);
-    if (!after.value) return message + " On resume, folder triggers skip waiting files unless you include them in the desktop app.";
-    return config.SCHEDULER_ENABLED === "0" ? message + " Folder triggers resume from now. Other schedules may catch up." : message;
+    if (!after.value) return message + " Resume commands skip waiting files, other events and missed runs. To review missed items, resume in the desktop app. Reply watches keep their deadlines.";
+    return config.SCHEDULER_ENABLED === "0" ? message + " Schedules resume from now. Reply watches still check for replies received during the pause." : message;
   }, error => `Not saved: ${error.message}`);
   try { saveConfig(withSearchKeyOwner(changes, config)); } catch (error) { return `Not saved: ${error.message}`; }
   onSaved?.(entry);

@@ -1,4 +1,5 @@
 import { decideApproval, loadApprovalRules } from '../approvals.js';
+import { schedulingGuard } from '../config.js';
 import { machinePolicy, SCHEDULE_BLOCKED, toolDisabled } from '../machine-policy.js';
 import { addJobAsync, findJob, updateJobsAsync } from '../schedule.js';
 import { WATCH_MODES } from '../outlook-watch.js';
@@ -215,7 +216,8 @@ export async function checkOutlook(job, { connection = sharedGraphConnection(), 
   update = updateJobsAsync, now = Date.now } = {}) {
   const watch = job.outlook;
   const quiet = { outcome: 'Finished', quiet: true };
-  if (!job.enabled || watch.closed || !sameWatch(findJob(job.id), job)) return quiet;
+  const stillScheduled = schedulingGuard();
+  if (!job.enabled || watch.closed || !stillScheduled() || !sameWatch(findJob(job.id), job)) return quiet;
   const start = now();
   let match, gap, unavailable, accessProblem;
   try {
@@ -223,7 +225,9 @@ export async function checkOutlook(job, { connection = sharedGraphConnection(), 
     if (!watch.id || !watch.sent || !watch.self?.length || !Array.isArray(watch.baseline) || !watch.baseline.length ||
         new Set(watch.baseline).size !== watch.baseline.length ||
         !Number.isSafeInteger(watch.started) || !Number.isSafeInteger(watch.deadline) || !WATCH_MODES.includes(watch.mode)) throw new Error(incomplete);
-    const { get, verifyAccess } = reader(connection, watch.account, send, job);
+    const { get, verifyAccess } = reader(connection, watch.account, send, job, () => {
+      if (!stillScheduled()) throw new Error(incomplete);
+    });
     accessProblem = () => {
       try { verifyAccess({ method: 'GET', path: '/me/messages' }); }
       catch (error) { return watchProblem(error); }
@@ -237,5 +241,5 @@ export async function checkOutlook(job, { connection = sharedGraphConnection(), 
     if (!unavailable) gap = watchProblem(error);
   }
   const link = outlookLink(match?.webLink) || outlookLink(watch.link);
-  return finishWatch(job, { start, checked: now(), match, gap, unavailable, link, label: 'Outlook', update, accessProblem });
+  return finishWatch(job, { start, checked: now(), match, gap, unavailable, link, label: 'Outlook', update, accessProblem, stillScheduled });
 }

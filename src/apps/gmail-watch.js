@@ -1,6 +1,7 @@
 // The desktop chooses a conversation from fresh mailbox data. A hint from
 // a brief may highlight one of those choices. It never supplies a request.
 import { decideApproval, loadApprovalRules } from '../approvals.js';
+import { schedulingGuard } from '../config.js';
 import { machinePolicy, SCHEDULE_BLOCKED, toolDisabled } from '../machine-policy.js';
 import { addJobAsync, findJob, updateJobsAsync } from '../schedule.js';
 import { WATCH_MINUTES, WATCH_MODES, watchTiming } from '../outlook-watch.js';
@@ -229,11 +230,12 @@ function validWatch(watch, start) {
 
 export async function checkGmail(job, { service = appService, now = Date.now, update = updateJobsAsync, policy = machinePolicy() } = {}) {
   const watch = job.gmail;
-  if (!job.enabled || watch.closed || !sameWatch(findJob(job.id), job)) return { outcome: 'Finished', quiet: true };
+  const stillScheduled = schedulingGuard();
+  if (!job.enabled || watch.closed || !stillScheduled() || !sameWatch(findJob(job.id), job)) return { outcome: 'Finished', quiet: true };
   const start = now();
   const check = () => {
     checkRules(policy);
-    if (!sameWatch(findJob(job.id), job)) throw new Error(incomplete);
+    if (!stillScheduled() || !sameWatch(findJob(job.id), job)) throw new Error(incomplete);
   };
   function accessProblem() {
     try { checkRules(policy); service.gmailAccount(watch.account); }
@@ -254,5 +256,5 @@ export async function checkGmail(job, { service = appService, now = Date.now, up
     unavailable = error instanceof InboxUnavailable;
     if (!unavailable) gap = problem(error);
   }
-  return finishWatch(job, { start, checked: now(), match, gap, unavailable, link: gmailLink(watch.id), label: 'Gmail', update, accessProblem });
+  return finishWatch(job, { start, checked: now(), match, gap, unavailable, link: gmailLink(watch.id), label: 'Gmail', update, accessProblem, stillScheduled });
 }

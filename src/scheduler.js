@@ -281,7 +281,7 @@ function markStarted(job, signals, automatic, policy) {
   let claimed = null;
   let unreadable = false;
   updateJobs((jobs) => jobs.map((entry) => {
-    if (entry.id !== job.id) return entry;
+    if (entry.id !== job.id || entry.watch_revision !== job.watch_revision) return entry;
     // A provider check, another job or even waiting for this file lock
     // can cross midnight. Sample the actual start under the lock.
     const now = Date.now();

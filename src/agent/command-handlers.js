@@ -26,6 +26,7 @@ import { SHELL_HEAD_CHARS, SHELL_TAIL_CHARS } from "../shell.js";
 import { readJobs, findJob, setJobEnabledAsync, queueJobRun, isBotJob, describeJob, scheduleFileNotice } from "../schedule.js";
 import { updateBot } from "../bots.js";
 import { ownerOf } from "../bot-tasks.js";
+import { isReplyWatch } from "../outlook-watch.js";
 import { botKnowledge, skillFolderLabel } from "../bot-knowledge.js";
 import { schedulerStatus, removeScheduledJob } from "../scheduler.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "../machine-policy.js";
@@ -187,10 +188,12 @@ export function installCommandHandlers(ctx) {
         const resume = action === "resume";
         const updated = await setJobEnabledAsync(id, resume);
         let note = "";
-        if (updated.event?.source === "file") {
-          if (!resume) note = " Resuming here skips waiting files, including arrivals during the pause.";
-          else if (!readTunables().tunables.schedulerEnabled) note = " Scheduling is still paused.";
-          else if (!job.enabled) note = " Waiting files are skipped.";
+        if (resume && !readTunables().tunables.schedulerEnabled) note = " Scheduling is still paused.";
+        else if (isReplyWatch(updated)) note = " The watch keeps its deadline and checks replies received during the pause.";
+        else if (updated.event) {
+          const noun = updated.event.source === "file" ? "files" : "items";
+          if (!resume) note = ` Resuming here skips waiting ${noun}. To review missed items, resume in Tasks.`;
+          else if (!job.enabled) note = ` Waiting ${noun} are skipped.`;
         }
         return display("Schedule", `${resume ? "Resumed" : "Paused"} ${updated.name}.${note}`);
       }
