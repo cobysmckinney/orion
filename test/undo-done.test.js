@@ -41,10 +41,12 @@ if (canStandIn) {
 const skip = !canStandIn && "needs module.registerHooks";
 
 const calls = [];
+const draftChanges = [];
 globalThis.window = {
   orion: {
     chats: {
       delete: async chatId => { calls.push(["delete", chatId]); },
+      setDraft: async (chatId, occupied) => { draftChanges.push([chatId, occupied]); },
       close: async chatId => { calls.push(["close", chatId]); },
       settle: async (chatId, settled) => { calls.push(["settle", chatId, settled]); return { settled }; },
       activate: async (chatId) => { calls.push(["activate", chatId]); },
@@ -215,6 +217,33 @@ test("View on a notebook suggestion opens the bot's Skills page until a change i
     await learnedAction("chat-a", { learned: { kind: "notebook", status, name: "b0b0b0b0" } }, "view");
   }
   assert.deepEqual(pages, [["b0b0b0b0", "skills"], ["b0b0b0b0", "notebook"]]);
+});
+
+test("Finish checks the latest renderer draft and only occupancy changes cross the bridge", { skip }, async () => {
+  const { store, toasts, render } = windowWithChats();
+  const id = store.current.selectedChatId;
+  const chat = store.current.chats[id] = { failedSends: [] };
+  const { chatActions } = render();
+  calls.length = draftChanges.length = 0;
+  for (const draft of [{ text: "Private note" }, { text: "Private note 2" }, { text: "", attachments: [{ id: "file" }] }, { text: "", staging: true }]) {
+    chatActions.saveDraft(id, draft);
+    chatActions.settle(id, true, 5);
+  }
+  chat.failedSends = [{ text: "", attachments: [{ id: "refused" }] }];
+  chatActions.saveDraft(id, { text: "" });
+  chatActions.settle(id, true, 5);
+  assert.equal(toasts.length, 5);
+  assert.deepEqual(calls, []);
+  chat.failedSends = [];
+  chatActions.saveDraft(id, { text: "" });
+  assert.deepEqual(draftChanges, [[id, true], [id, false]]);
+  store.current.selectedChatId = "chat-new";
+  chatActions.settle(id, true, 5);
+  assert.deepEqual(calls, [], "a stale click cannot finish a different chat");
+  store.current.selectedChatId = id;
+  chatActions.settle(id, true, 5);
+  await flush();
+  assert.deepEqual(calls, [["settle", id, true]]);
 });
 
 test("Undo after the user's own Done shows the chat and tells main, which had moved to a new chat", { skip }, async () => {

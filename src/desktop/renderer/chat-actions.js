@@ -40,6 +40,23 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     // contents to another composer or the restart draft.
     return chat?.failedSends.length ? { ...current, failedCount: chat.failedSends.length } : current;
   }, [store.draftRevision, fileRevision]);
+  // Main needs to protect every draft, including a failed send or a
+  // restored message whose composer isn't mounted. Never send its contents.
+  const occupiedDrafts = useRef(new Set());
+  const noteDraft = chatId => {
+    const occupied = Boolean(hasUnsent(savedDraft(chatId)));
+    const known = occupiedDrafts.current;
+    if (known.has(chatId) === occupied) return;
+    if (occupied) known.add(chatId);
+    else known.delete(chatId);
+    api.chats.setDraft(chatId, occupied).catch(error => {
+      if (storeRef.current.chats[chatId]) report(error, chatId);
+    });
+  };
+  useEffect(() => {
+    for (const { id } of store.list) noteDraft(id);
+    for (const id of occupiedDrafts.current) if (!store.chats[id]) occupiedDrafts.current.delete(id);
+  }, [store.list, savedDraft]);
   const [workspacePrompt, setWorkspacePrompt] = useState(null); // { sessionId }: resuming it asks first
   // Discard only after a confirmed close, including a removed specialist.
   useEffect(() => {
@@ -71,9 +88,15 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   }, [doneNotice]);
   // Done (settled true) saves the conversation and Gizmo shows a new
   // chat, which the main process picks; false brings it back.
-  const settle = useCallback((chatId, settled) => {
-    const summary = storeRef.current.list.find(item => item.id === chatId);
-    api.chats.settle(chatId, settled)
+  const settle = useCallback((chatId, settled, suggestion) => {
+    const state = storeRef.current;
+    const summary = state.list.find(item => item.id === chatId);
+    if (settled && (!summary || state.selectedChatId !== chatId)) return;
+    if (settled && hasUnsent(savedDraft(chatId))) {
+      setToast('Send or clear the draft before finishing this conversation.');
+      return;
+    }
+    api.chats.settle(chatId, settled, suggestion)
       .then(() => setDoneNotice(settled ? { chatId, title: chatTitle(summary) } : null))
       .catch(error => report(error, chatId));
   }, []);
@@ -90,6 +113,11 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   }, []);
   const doneNoticeRef = useRef(null);
   doneNoticeRef.current = doneNotice;
+  useEffect(() => {
+    // Continuing a Done chat from History also undoes it.
+    const notice = doneNoticeRef.current;
+    if (notice && !store.list.some(chat => chat.id === notice.chatId && chat.settled)) setDoneNotice(null);
+  }, [store.list]);
   const dismissDone = useCallback(() => setDoneNotice(null), []);
   // Gizmo marked a chat Done after the user had seen it and left it.
   const showDoneByOrion = useCallback(({ chatId, title }) => setDoneNotice({ chatId, title, byOrion: true }), []);
@@ -368,6 +396,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     saveDraft(chatId, value) {
       const previous = drafts.current.get(chatId);
       drafts.current.set(chatId, value);
+      noteDraft(chatId);
       // A cancelled picker or a failed copy can finish with no composer
       // mounted. Release only its own marker so the roster and End session
       // see the current draft. A successful batch still needs its composer.
@@ -377,6 +406,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
         const current = drafts.current.get(chatId);
         if (added.length || current?.staging !== staging) return;
         drafts.current.set(chatId, { ...current, staging: null });
+        noteDraft(chatId);
         setFileRevision(revision => revision + 1);
       });
     },

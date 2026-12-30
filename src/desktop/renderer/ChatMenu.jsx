@@ -19,7 +19,7 @@ export function ChatMenu(props) {
   </div>;
 }
 
-export function ConversationActions({ chat, bot, summary, busy, activityOpen, onRename, onDelete, onError, act }) {
+export function ConversationActions({ chat, bot, summary, busy, activityOpen, onFinish, onRename, onDelete, onError, act }) {
   const actions = useChatActions();
   const { showUsage } = usePreferences();
   const [copied, setCopied] = useCopied();
@@ -47,8 +47,8 @@ export function ConversationActions({ chat, bot, summary, busy, activityOpen, on
       <Icon name={copied ? 'check' : 'copy'} size={16} />
       <span>{copied ? 'Copied' : chat.entries?.[0]?.id === 'truncated' ? 'Copy recent messages' : 'Copy messages'}</span></MenuItem>}
     {canManage && <>
-      {!busy && !summary?.pending && canSettle(summary) && <MenuItem id="settle-chat" onClick={act(() => actions.settle(chat.id, true))}
-        title="Finish this task and save the conversation"><Icon name="check" size={16} />Mark done</MenuItem>}
+      {!busy && chat.side?.status !== 'answering' && canSettle(summary) && <MenuItem id="settle-chat" onClick={act(onFinish)}>
+        <Icon name="check" size={16} /><span>Finish…<small>Save in History and close tabs</small></span></MenuItem>}
       {summary?.sessionId && <MenuItem id="keep-conversation" role="menuitemcheckbox" aria-checked={kept}
         disabled={busy || summary.workspaceMismatch} onClick={act(() => actions.keep(chat.id, !kept))}>
         <Icon name="pin" size={16} /><span>{kept ? 'Unpin' : 'Pin'}<small>{kept ? 'Allow automatic cleanup' : 'Protect from automatic cleanup'}</small></span></MenuItem>}

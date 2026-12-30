@@ -66,20 +66,24 @@ export default [
     returns: '`ChatSummary`',
     notes: 'Sets a custom title (kept across restarts).',
   }),
+  chats('setDraft', 'chats:set-draft', {
+    params: [chat(), arg('occupied', v.boolean())], invalid: 'Invalid draft state.',
+    returns: 'boolean', notes: 'Whether the composer has unsent work, including pending attachments or failed sends. In memory only. No text or file details.',
+  }),
   // Done: marks a chat's work complete (true), or brings it back to Chats
   // (false).
   chats('settle', 'chats:settle', {
-    params: [chat(), arg('settled', v.boolean(), { default: true })],
+    params: [chat(), arg('settled', v.boolean(), { default: true }), arg('suggestion', v.integer({ min: 1 }), { optional: true })],
     invalid: 'Invalid settle request.',
     returns: '`{ settled, activeChatId }`',
-    notes: 'Marks the work Done or, with `false`, brings it back (Undo). Completing the active session opens an empty one with Gizmo. Rejects for a specialist, while the session is busy or when it has no conversation. Sending a message in a finished session brings it back. When Gizmo needs room for more work, the oldest finished session closes if it is idle and off screen.',
+    notes: 'Finish saves the conversation, marks it Done and closes its tabs. Undo (`false`) brings back the conversation only. A `suggestion` must still match the visible chat’s latest eligible reply. Rejects for a specialist, empty chat, pin, draft, pending browser decision or active work. Sending a message in a finished session brings it back.',
   }),
   // A page or a whole-window panel can cover the selected chat.
   chats('inView', 'chats:in-view', {
     params: [arg('showing', v.boolean())],
     invalid: 'Invalid view state.',
     returns: '`showing`',
-    notes: 'Whether the window shows the chat (`true`) or a page or whole-window panel covers it (`false`). Covering the chat counts as leaving it, which may let Gizmo mark it Done (see Done by Gizmo).',
+    notes: 'Whether the window shows the chat (`true`) or a page or whole-window panel covers it (`false`). Changing pages never finishes work.',
   }),
   // Delete in the chat's menu, once the user has confirmed: closes the chat and deletes its
   // conversation.

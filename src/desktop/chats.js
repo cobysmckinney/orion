@@ -99,7 +99,7 @@ async function waitUntil(condition, ms, interval = 25) {
 //   onChatEnd(chatId, { closed })  a chat was made Done (settled) or closed: what it
 //                                  kept open for itself (its browser tabs) closes
 //   resetBrowser(chatId)           a bot changed browser settings or its download folder
-//   modelDone()                    whether Gizmo may mark finished chats Done
+//   modelDone()                    whether Gizmo may suggest Finish
 //                                  (Settings, Behavior; ./chats/model-done.js)
 //   onScreen()                     whether the window is in front of the user
 //   browserWaiting()               ids of the chats whose browser waits on the user
@@ -128,16 +128,13 @@ export function createChatManager(options) {
   // older task, even if the most recently cleared one has since been deleted.
   const clearedThrough = new Map();
   let activeChatId = null, configured = false, quitting = false, restored = false, lastStatusKey = "";
-  // The chat the window showed at the last status: when another is shown,
-  // the user has left it (Done by Gizmo, ./chats/model-done.js).
-  let shownChatId = null;
   // Restoring a saved session takes time. A later selection, even of the
   // current bot, should win while that work finishes in the background.
   let openingToShow = null;
   // A selection can sit behind History or a whole-window Browser or Files
   // panel. It counts as read only when the window is also in front.
-  let chatInView = true;
-  const chatOnScreen = () => chatInView && onScreen() === true;
+  let chatInView = true, windowVisible = true;
+  const chatOnScreen = () => windowVisible && chatInView && onScreen() === true;
   const visibleChatId = () => chatOnScreen() ? activeChatId : null;
 
   function acknowledgeVisibleChat() {
@@ -155,7 +152,7 @@ export function createChatManager(options) {
   const maxWorking = () => knownMaxWorking ?? readMaxWorking();
   const isWorking = (chat) => Boolean(chat.agent?.busy || chat.submitting);
   const hasQueue = chat => Boolean(chat.pending?.count || chat.queueWrites || chat.claiming || chat.queuedRun);
-  const hasDraft = (chat) => hasQueue(chat) || chat.copying > 0 || chat.staged.size > 0 || chat.heldNotes.length > 0 || chat.postingNote;
+  const hasDraft = (chat) => chat.composerDraft || hasQueue(chat) || chat.copying > 0 || chat.staged.size > 0 || chat.heldNotes.length > 0 || chat.postingNote;
   const workingCount = () => [...chats.values()].filter(isWorking).length;
   // The chat's own listeners must not break the chat.
   const reportRun = (event) => { try { onRun(event); } catch { /* a notice is best effort */ } };
@@ -177,6 +174,18 @@ export function createChatManager(options) {
   function getForInput(chatId) {
     if (quitting) throw new Error("Gizmo is closing.");
     return get(chatId);
+  }
+
+  // The window alone has the unsent text, files being picked and failed
+  // sends. Only changes of occupancy cross IPC, never the draft itself.
+  function setDraft(chatId, occupied) {
+    if (typeof occupied !== "boolean") throw new Error("Invalid draft state.");
+    const chat = get(chatId);
+    if (chat.composerDraft !== occupied) {
+      chat.composerDraft = occupied;
+      emitStatus();
+    }
+    return occupied;
   }
 
   function statusOf(chat) {
@@ -204,6 +213,8 @@ export function createChatManager(options) {
       id: chat.id, title: titleOf(chat), customTitle: chat.customTitle, status: statusOf(chat),
       phase: chat.background ? BACKGROUND_PHASE : chat.phase, background: Boolean(chat.background), promptKind: chat.promptKind, outcome: chat.lastOutcome, unseen: chat.unseen,
       ...(chat.pending && { pending: chat.pending }),
+      ...(hasDraft(chat) && { hasDraft: true }),
+      ...(chat.doneSignal && !modelDoneBlocked(chat) && { finishSuggestion: chat.doneSignal }),
       active: chat.id === activeChatId, createdAt: chat.createdAt, lastActivity: chat.lastActivity,
       ...(chat.ui.prompting && { promptSince: chat.promptSince }),
       // A chat not opened yet (only the shown chat starts at launch) is not
@@ -216,7 +227,7 @@ export function createChatManager(options) {
       kept: chat.agent?.conversation.length ? Boolean(chat.agent.kept)
         : Boolean(chat.restoreSessionId && savedSessionInfo(chat.restoreSessionId)?.kept === true),
       // settled is Done; settledAuto: it became Done by itself (autoDone);
-      // settledByModel: Gizmo marked it Done (./chats/model-done.js).
+      // settledByModel: an older version marked it Done.
       admin: chat.admin === true, settled: chat.settled, settledAt: chat.settledAt, settledAuto: chat.settledAuto === true,
       settledByModel: chat.settledByModel === true,
       selection: chat.agent?.selection ?? chat.pendingSelection ?? null,
@@ -234,7 +245,6 @@ export function createChatManager(options) {
   }
 
   function emitStatus(force = false) {
-    noteShownChat();
     const view = list();
     const key = JSON.stringify(view.chats.map(({ lastActivity, ...rest }) => rest)) + view.activeChatId + view.maxWorking;
     if (!force && key === lastStatusKey) return view;
@@ -303,11 +313,18 @@ export function createChatManager(options) {
         break;
       case "dismiss-prompt": if (!chat.ui.prompting) chat.promptKind = null; break;
       case "admin-session": chat.admin = event.active === true; break;
+      case "side":
+        if (event.phase === "start") chat.sideRequest = event.id;
+        else if (event.phase !== "delta" && chat.sideRequest === event.id) chat.sideRequest = null;
+        else return;
+        break;
       // A new or resumed conversation drops queued notes. On /new, leave
       // the old title with the saved conversation and keep a specialist's name.
       case "reset":
         chat.attachmentController.abort();
         chat.attachmentController = new AbortController();
+        modelDoneRule.cancel(chat);
+        chat.sideRequest = null;
         chat.heldNotes = [];
         chat.pending = null;
         if (!chat.agent.conversation.length) {
@@ -343,7 +360,7 @@ export function createChatManager(options) {
         // Automatic continuations do not come through run().
         if (!chat.submitting) queueMicrotask(() => afterRun(chat));
         chat.unseen = chat.id !== visibleChatId();
-        // A chat finishing without a window cannot be seen: no Done by Gizmo.
+        // No suggestion for a chat finishing after the window has closed.
         modelDoneRule.finished(chat, event.done === true && !handoffs.drainingChat(chat.id));
         chat.lastActivity = now();
         persistList();
@@ -404,7 +421,7 @@ export function createChatManager(options) {
     if (!CHAT_ID_PATTERN.test(id) || chats.has(id)) throw new Error("Invalid chat.");
     const chat = {
       id, title, customTitle, restoreSessionId, settled, settledAt: settled ? settledAt ?? now() : null, settledAuto: settled && settledAuto === true,
-      settledByModel: settled && settledByModel === true, doneSignal: null,
+      settledByModel: settled && settledByModel === true, doneSignal: null, composerDraft: false,
       pendingSelection: selection, selectionWarning: null, seq: 0, phase: "Starting", promptKind: null,
       lastOutcome: null, unseen: false, submitting: false, starting: false, startError: null, startPromise: null, admin: false,
       // A chat restored from the open-chat list keeps its times; a list saved
@@ -860,7 +877,7 @@ export function createChatManager(options) {
       onAttachmentsTaken?.();
     };
     // Writing in a settled chat picks its work back up; a new message
-    // cancels a Done Gizmo marked and that is still to happen.
+    // cancels a previous suggestion to finish.
     if (chat.settled) { chat.settled = false; chat.settledAt = null; chat.settledAuto = false; chat.settledByModel = false; }
     modelDoneRule.cancel(chat);
     // Return only the typed draft on cancellation. The Continue button can
@@ -887,8 +904,7 @@ export function createChatManager(options) {
       throw Object.assign(new Error("The browser note queue is full. Send the queued notes in chat first, or hand back without a note."),
         { code: "NOTE_QUEUE_FULL" });
     }
-    // The note is the user's message: like a new one, it cancels a Done
-    // Gizmo marked and that is still to happen.
+    // A new note cancels the suggestion to finish, just like a new message.
     modelDoneRule.cancel(chat);
     chat.lastActivity = now();
     persistList();
@@ -902,6 +918,7 @@ export function createChatManager(options) {
     }
     chat.heldNotes.push(text);
     showHeldNotes(chat);
+    emitStatus();
     return "next-message";
   }
 
@@ -969,32 +986,43 @@ export function createChatManager(options) {
   // to History, the chat leaves Chats for History, and when it was the
   // shown chat Gizmo shows a new chat. Undoing it (settled false) or
   // sending a message in it brings it back to Chats.
-  // automatic: made Done by autoDone, which History says. byModel: made
-  // Done by Gizmo (./chats/model-done.js), which History says too.
-  function settle(chatId, settled = true, { automatic = false, byModel = false } = {}) {
+  // A suggested Finish is still the user's own choice. Only the separate
+  // idle cleanup rule marks new records automatic.
+  function settle(chatId, settled = true, { automatic = false, suggestion } = {}) {
     if (typeof settled !== "boolean") throw new Error("Invalid settle request.");
     const chat = get(chatId);
+    if (suggestion !== undefined) {
+      if (chat.id !== activeChatId || !chatInView || !windowVisible) throw new Error("Open this conversation first.");
+      if (!settled || !modelDoneRule.accepts(chat, suggestion)) throw new Error("This suggestion is no longer available. Check the conversation first.");
+    }
     if (chat.settled === settled) return { settled, activeChatId };
     if (settled) {
       if (chat.botId) throw new Error(BOT_CHAT_SETTLE);
       if (hasQueue(chat)) throw new Error("Finish or remove queued tasks before marking this conversation Done.");
       if (chat.background) throw new Error(BACKGROUND_BUSY);
-      if (isWorking(chat) || chat.ui.prompting || chat.starting) throw new Error("Finish or stop the task before marking it Done.");
+      if (isWorking(chat) || chat.ui.prompting || chat.starting || chat.opening || chat.sideRequest) throw new Error("Finish or stop the task before marking it Done.");
+      if (hasDraft(chat)) throw new Error("Send or clear the draft and browser notes before finishing.");
+      if (!automatic && browserWaiting().includes(chat.id)) throw new Error("Finish the pending browser decision first.");
       // A chat not opened since launch has its conversation saved already.
       const unopened = (!chat.agent.ready || chat.workspaceMismatch) && Boolean(chat.restoreSessionId);
+      if (chat.agent.kept || (unopened && savedSessionInfo(chat.restoreSessionId)?.kept)) {
+        throw new Error("Unpin this conversation before finishing.");
+      }
       if (!chat.agent?.conversation.length && !unopened) throw new Error("There’s no conversation to mark Done yet.");
-      try { chat.agent.persistConversation?.(); } catch { /* History is a convenience; settling still applies. */ }
+      if (!unopened && !chat.agent.persistConversation({ unsavedOnly: true })) {
+        throw new Error("Gizmo couldn’t save this conversation. It’s still open.");
+      }
     }
     chat.settled = settled;
     chat.settledAt = settled ? now() : null;
     chat.settledAuto = settled && automatic === true;
-    chat.settledByModel = settled && !chat.settledAuto && byModel === true;
+    chat.settledByModel = false;
     chat.doneSignal = null;
     chat.unseen = false;
     // Done: the tabs it opened close, and are not opened again if it is reopened.
     if (settled) endChat(chat, false);
     if (settled && activeChatId === chat.id) showNewChat(chat);
-    recordChat(settled ? (chat.settledAuto ? "auto_done" : chat.settledByModel ? "model_done" : "settle") : "unsettle");
+    recordChat(settled ? (chat.settledAuto ? "auto_done" : "settle") : "unsettle");
     persistList();
     emitStatus();
     return { settled, activeChatId };
@@ -1007,7 +1035,7 @@ export function createChatManager(options) {
   function idleEnough(chat, cutoff, browserWaits) {
     if (chat.closing || chat.opening || chat.settled || chat.botId || chat.background || chat.id === activeChatId) return false;
     if (browserWaits.has(chat.id) || hasDraft(chat)) return false;
-    if (isWorking(chat) || chat.ui.prompting || chat.starting || chat.unseen) return false;
+    if (isWorking(chat) || chat.ui.prompting || chat.starting || chat.sideRequest || chat.unseen) return false;
     if (!(chat.lastActivity < cutoff)) return false;
     if (chat.agent.conversation.length) return !chat.agent.kept;
     // A chat not opened since launch: its saved conversation says whether it is pinned.
@@ -1015,68 +1043,35 @@ export function createChatManager(options) {
     return savedSessionInfo(chat.restoreSessionId)?.kept !== true;
   }
 
-  // Done by Gizmo (./chats/model-done.js): what keeps a chat whose work
-  // the model marked finished in Chats when the user leaves it.
+  // Finish is a suggestion on the latest eligible reply, never a timer.
   const modelDoneOn = () => { try { return modelDone() === true; } catch { return false; } };
   function modelDoneBlocked(chat) {
     if (chat.closing || chat.opening || chat.settled || chat.botId || chat.background) return "gone";
-    if (isWorking(chat) || chat.starting || chat.ui.prompting) return "busy";
+    if (isWorking(chat) || chat.starting || chat.ui.prompting || chat.sideRequest) return "busy";
     if (chat.unseen) return "unread";
     // Notes and files for the next message still need this chat.
     if (hasDraft(chat)) return "queued";
     if (!chat.agent?.ready || !chat.agent.conversation.length || chat.agent.kept) return "pinned";
     return "";
   }
-  const modelDoneRule = createModelDone({
-    enabled: modelDoneOn, onScreen: chatOnScreen, browserWaiting, activeChatId: () => activeChatId, blocked: modelDoneBlocked,
-    settle: (chat) => {
-      settle(chat.id, true, { byModel: true });
-      // The window offers Undo, as for a Done the user chose.
-      // A global event: `id`, not chatId (PROTOCOL.md, done-by-orion).
-      send({ type: "done-by-orion", id: chat.id, title: titleOf(chat) });
-    },
-  });
+  const modelDoneRule = createModelDone({ enabled: modelDoneOn, browserWaiting, blocked: modelDoneBlocked });
 
-  // The chat shown changed since the last status: the user left the one
-  // before (it may move to Done) and sees the new one.
-  function noteShownChat() {
-    if (shownChatId === activeChatId) return;
-    const previous = shownChatId === null ? null : chats.get(shownChatId);
-    shownChatId = activeChatId;
-    if (previous) modelDoneRule.left(previous);
-    const shown = activeChatId === null ? null : chats.get(activeChatId);
-    if (shown) modelDoneRule.shown(shown);
-  }
-
-  // The window came to the front: the shown chat is seen.
+  // Visibility only guards a stale Finish confirmation. Changing pages,
+  // chats or window state must never settle a conversation or end its tabs.
   function windowShown() {
-    noteShownChat();
-    const shown = activeChatId === null ? null : chats.get(activeChatId);
-    if (shown) modelDoneRule.shown(shown);
+    windowVisible = true;
     if (acknowledgeVisibleChat()) emitStatus();
   }
-
-  // The renderer shows the chat (true) or a page over it, such as Settings
-  // or History (false): opening a page leaves the chat.
+  function windowLeft() { windowVisible = false; }
   function setInView(showing) {
     if (typeof showing !== "boolean") throw new Error("Invalid view state.");
-    if (!showing && !chatInView) return false;
     chatInView = showing;
-    if (showing) windowShown();
-    else modelDoneRule.left(chats.get(activeChatId));
+    if (showing && acknowledgeVisibleChat()) emitStatus();
     return showing;
   }
 
-  // The window closed (or went to the tray): the user left the shown chat.
-  // Called before the chats quit, so a move is still saved.
-  function windowLeft() {
-    if (quitting) return false;
-    const shown = activeChatId === null ? null : chats.get(activeChatId);
-    return shown ? modelDoneRule.left(shown) : false;
-  }
-
   // Makes chats left idle `days` days Done (Settings, Behavior; 0: never).
-  // Uses the same browser waits as Done by Gizmo, including tabs the user
+  // Uses the same browser waits as Finish, including tabs the user
   // has taken over. A caller can supply the waiting ids directly.
   // Returns the ids of the chats it made Done.
   function autoDone(days, { browserWaiting: waiting } = {}) {
@@ -1159,7 +1154,9 @@ export function createChatManager(options) {
   function dismissSide(chatId, id) {
     const chat = get(chatId);
     if (!Number.isSafeInteger(id)) throw new Error("Invalid side question.");
-    return chat.agent.cancelSideQuestion?.(id) === true;
+    const stopped = chat.agent.cancelSideQuestion?.(id) === true;
+    if (chat.sideRequest === id) { chat.sideRequest = null; emitStatus(); }
+    return stopped;
   }
 
   function cancel(chatId, source = "Stop button") {
@@ -1811,7 +1808,7 @@ export function createChatManager(options) {
     // pin metadata for every chat waiting to restore, including other bots.
     historyChats: botId => [...chats.values()].filter(chat => !chat.closing && chat.botId === botId),
     outreachReady, prepareOutreach, postFollowUp,
-    pickAttachments, stageAttachments, removeAttachment, submitDraft, taskQueues, freshConversation, reviewAction,
+    pickAttachments, stageAttachments, removeAttachment, submitDraft, setDraft, taskQueues, freshConversation, reviewAction,
     list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
     openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, forgetMissingBots,
     botRunFinished: reports.botRunFinished, deliverBotReports: reports.deliverBotReports, anyWorking, anyTaskRunning, assertNoneWorking, providersInUse, settingsChat, afterSettingsChange, quitAll, debugState,

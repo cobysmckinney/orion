@@ -7,9 +7,8 @@
 //                 (0: never). Never a chat at work, waiting on the user, with
 //                 a result not yet seen, pinned, a bot's or waiting in its browser
 //                 (chats.js autoDone).
-//   modelDone     Gizmo may mark a chat whose work it finished Done, once
-//                 the user has seen the reply and left the chat (on unless
-//                 turned off; chats/model-done.js).
+//   modelDone     Gizmo may suggest Finish after a reply (on unless
+//                 turned off). Only the user can accept that suggestion.
 //   showUsage     tokens and cost under each reply and in the chat's menu.
 //                 New installs start with it off, an existing install keeps
 //                 the figures it always showed.

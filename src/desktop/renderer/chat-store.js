@@ -1065,5 +1065,7 @@ export function awaitingUserNotice(list, selectedChatId, bots = null) {
 // A chat can be marked Done once it has a conversation and is not working
 // (Done is "settle" in code and stored data).
 export function canSettle(summary) {
-  return Boolean(summary?.sessionId) && summary.settled !== true && !['working', 'awaiting_approval'].includes(summary.status);
+  return Boolean(summary?.sessionId) && !summary.botId && !summary.settled && !summary.kept && !summary.pending &&
+    !summary.hasDraft && !summary.workspaceMismatch && !summary.browserWait && !summary.browserPaused &&
+    !['working', 'awaiting_approval'].includes(summary.status);
 }

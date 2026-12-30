@@ -134,6 +134,9 @@ test("main checks every call with the same table before its handler runs", () =>
   const check = (channel, ...args) => () => contract.checkArguments(methodForChannel(channel), args);
   assert.throws(check("chats:settle", "chat-0123456789ab", "yes"), /^Error: Invalid settle request\.$/);
   assert.throws(check("chats:settle", "chat-x", "yes"), /^Error: Invalid settle request\.$/, "the chat is checked last");
+  assert.throws(check("chats:settle", "chat-0123456789ab", true, 0), /Invalid settle request/);
+  assert.throws(check("chats:set-draft", "chat-0123456789ab", "draft text"), /Invalid draft state/);
+  assert.throws(check("chats:set-draft", "other", true), /Invalid chat/);
   assert.throws(check("chats:settle", "chat-x"), /^Error: Invalid chat\.$/);
   assert.throws(check("browser:navigate", "t1", 5), /Invalid address\./);
   assert.throws(check("artifacts:show", "chat-x", "x1"), /Invalid artifact\./);

@@ -2015,6 +2015,7 @@ async function checkStagedFollowUps(chatId, drop) {
       await until(`${files}.opened`, 'picker is waiting');
     } else await drop();
     await until("!!document.querySelector('#composer .attachment-note[role=status]')", 'files are pending');
+    assert.equal(await js(`${files}.drafts['${chatId}']`), true, 'a file request protects the chat even when the text is empty');
     await js(`a11yDemo.deliver({ type: 'follow-up', status: 'cancelled', chatId: '${chatId}' })`);
     await until(`document.querySelector('.failed-send-text')?.textContent === '${text}' &&
       !${input}.value && document.querySelector('${restore}').disabled`, 'an unread follow-up stays separate from pending files');
@@ -3195,6 +3196,9 @@ async function run() {
   // Finish this work before asking Gizmo for something else.
   await click('#chat-menu-toggle');
   await click('#settle-chat');
+  await until("document.activeElement?.textContent === 'Cancel'", 'Finish starts on Cancel');
+  await check('confirm Finish', { keys: false, required: ['#finish-confirm'] });
+  await click('#finish-confirm');
   await until("!!document.getElementById('input') && !document.querySelector('#messages .turn')", 'Gizmo is ready again');
   await until("!!document.getElementById('done-undo')", 'Undo appears');
   await check('finished work', { from: 'settings', required: ['#done-undo', '.done-toast [aria-label=Dismiss]'] });

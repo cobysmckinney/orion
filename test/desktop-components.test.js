@@ -527,7 +527,7 @@ test("the header offers only useful conversation actions and keeps optional tota
   const groups = [{ entry: { role: "YOU", text: "Summarize this" } }];
   const unsaved = conversationMenu({ groups });
   assert.match(unsaved, /Copy messages/);
-  assert.doesNotMatch(unsaved, /Mark done|keep-conversation/);
+  assert.doesNotMatch(unsaved, /Finish…|keep-conversation/);
   const summary = { sessionId: "saved" };
   const sessionUsage = "1,200 tokens";
   const saved = conversationMenu({ summary, groups, sessionUsage });
@@ -535,15 +535,19 @@ test("the header offers only useful conversation actions and keeps optional tota
     ["new-conversation", "copy-conversation", "settle-chat", "keep-conversation", "rename-chat", "activity-toggle", "delete-chat"]);
   assert.doesNotMatch(saved, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|tokens|End session/);
   assert.match(saved, /Delete conversation…/);
+  assert.match(saved, /Finish…<small>Save in History and close tabs/);
+  for (const hold of [{ hasDraft: true }, { pending: { count: 1 } }, { kept: true }, { browserWait: "dialog" }, { browserPaused: true }]) {
+    assert.doesNotMatch(conversationMenu({ summary: { ...summary, ...hold }, groups }), /settle-chat/);
+  }
   const pinned = conversationMenu({ summary: { ...summary, kept: true, settled: true }, groups, sessionUsage, showUsage: true });
   assert.match(pinned, /aria-checked="true"[^]*Unpin/);
-  assert.doesNotMatch(pinned, /Mark done/);
+  assert.doesNotMatch(pinned, /Finish…/);
   assert.match(pinned, /Activity and diagnostics<small>1,200 tokens in this session/);
   const preview = conversationMenu({ summary: { ...summary, workspaceMismatch: true }, groups });
   assert.match(preview, /id="keep-conversation"[^>]*disabled/);
   assert.match(preview, /Copy messages/);
   const busy = conversationMenu({ summary, groups, busy: true });
-  assert.doesNotMatch(busy, /Mark done/);
+  assert.doesNotMatch(busy, /Finish…/);
   for (const id of ["keep-conversation", "delete-chat"]) assert.match(busy, new RegExp(`id="${id}"[^>]*disabled`));
 });
 
@@ -553,7 +557,7 @@ test("specialists keep their messages and only offer a background run for actual
   const bot = { id: "scout", mission: "Check the portal." };
   const menu = specialist(bot);
   assert.match(menu, /Copy messages[^]*Activity and diagnostics[^]*Run instructions now[^]*End session/);
-  assert.doesNotMatch(menu, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|Mark done|Pin|Rename|Delete/);
+  assert.doesNotMatch(menu, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|Finish…|Pin|Rename|Delete/);
   for (const mission of [undefined, "", "  ", DEFAULT_MISSION]) assert.doesNotMatch(specialist({ mission }), /Run instructions now/);
   assert.match(specialist({ ...bot, runNow: true }), /disabled="" title="Already queued\."/);
   assert.match(specialist({ ...bot, lastStatus: "running" }), /disabled="" title="Already running\."/);

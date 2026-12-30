@@ -1997,7 +1997,8 @@ try {
       throw new Error('The browser run did not finish.');
     };
     assert.equal(window.contentView.children.length, 0, 'no page is shown before the panel opens');
-    assert.deepEqual(await browserState(), { chatId: (await js('window.orion.chats.list()')).activeChatId,
+    // The Finish check already opened and closed a tab in this profile.
+    assert.deepEqual(await browserState(), { chatId: (await js('window.orion.chats.list()')).activeChatId, ownBrowser: false,
       tabs: [], activeTabId: null, downloads: [], maxAgentTabs: 8, waiting: [], waitingTabs: [], paused: [] });
     assert.match(await js("window.orion.browser.navigate('tab-1', 'x').then(() => 'accepted', error => error.message)"), /Invalid tab/);
     assert.match(await js("window.orion.browser.setBounds({ x: 0, y: 0, width: 999999, height: 600 }).then(() => 'accepted', error => error.message)"), /Invalid browser bounds/);
@@ -4824,7 +4825,10 @@ try {
   await checkPanelFault();
   // Done switches to a fresh conversation. Undo returns to the original.
   const settledChat = await selectedChat();
+  await js(`window.orion.chats.keep(${JSON.stringify(settledChat)}, false)`);
   await chooseInMenu('settle-chat');
+  await until("!!document.querySelector('#finish-confirm:enabled')");
+  await js("document.getElementById('finish-confirm').click()");
   await until(`!${chatItem(settledChat)} && !!document.querySelector('.done-toast') && document.querySelector('[data-chat-id].selected')?.dataset.chatId !== ${JSON.stringify(settledChat)}`);
   assert.equal(await js("document.querySelectorAll('#messages .turn, #messages .message-user').length"), 0, 'a new chat is shown');
   assert.equal(await js("!!document.querySelector('.settled-group, #settled-list')"), false, 'there is no Settled group');
@@ -4832,6 +4836,8 @@ try {
   await js("document.getElementById('done-undo').click()");
   await until(`!!${chatItem(settledChat)} && document.querySelector('[data-chat-id].selected')?.dataset.chatId === ${JSON.stringify(settledChat)} && !document.querySelector('.done-toast')`);
   await chooseInMenu('settle-chat');
+  await until("!!document.querySelector('#finish-confirm:enabled')");
+  await js("document.getElementById('finish-confirm').click()");
   await until(`!${chatItem(settledChat)} && !!document.querySelector('.done-toast')`);
   // A finished conversation opens from the current bot's History.
   await js("document.getElementById('history-toggle').click()");
@@ -4850,50 +4856,66 @@ try {
   await send('Back to this one');
   await until(`!!${chatItem(settledChat)} && !document.querySelector('.done-banner') &&
     document.querySelectorAll('#messages .answer').length > ${beforeReopen} && ${idle}`);
-  // Done by Gizmo (#748): a reply that marks the work finished leaves the
-  // shown chat in Chats; once the user has seen it and goes to another chat
-  // the notice offers Undo. Pinned work stays open, so
-  // this one is pinned, so it is unpinned first. Seen means shown while the
-  // window is focused (#825 round 5): the app's window answers as not
-  // focused at first, as with another program in front, whatever the
-  // operating system's focus is in this run.
-  await js(`window.orion.chats.keep(${JSON.stringify(settledChat)}, false)`);
-  const appWindowFocused = window.isFocused;
-  let appFocused = false;
-  window.isFocused = () => appFocused;
-  const pause = () => new Promise(resolve => setTimeout(resolve, 300));
-  let otherChat = null;
-  try {
-    await send('Finish the smoke errand');
-    await until(`${idle} && [...document.querySelectorAll('#messages .answer')].some(answer => answer.textContent.includes('The errand is finished.'))`);
-    await pause();
-    assert.ok(await js(workIsOpen(settledChat)), 'the chat stays while it is shown');
-    await js("document.querySelector('#bots-list [data-bot-id=b0b0b0b0] .chat-open').click()");
-    await until("!!document.querySelector('#bots-list [data-bot-id=b0b0b0b0].selected')");
-    otherChat = await selectedChat();
-    assert.notEqual(otherChat, settledChat);
-    await pause();
-    assert.ok(await js(workIsOpen(settledChat)), 'a reply that finished while the window was not focused was not seen');
-    await openEarlier(settledChat);
-    await until(selectedIs(settledChat));
-    await pause();
-    // The window gets focus: the chat on screen has been seen.
-    appFocused = true;
-    window.emit('focus');
-    await pause();
-    assert.ok(await js(workIsOpen(settledChat)), 'the chat stays while it is shown');
-    await openEarlier(otherChat);
-    await until(`!${chatItem(settledChat)} && (document.querySelector('.done-toast')?.textContent ?? '').includes('Gizmo marked')`);
-  } finally { window.isFocused = appWindowFocused; }
-  assert.equal((await js("window.orion.chats.list()")).chats.find(chat => chat.id === settledChat).settledByModel, true);
-  // Undo reopens the work and keeps the current specialist in view.
-  await js("document.getElementById('done-undo').click()");
-  await until(workIsOpen(settledChat));
-  await until("!document.querySelector('.done-toast')");
-  await pause();
-  assert.ok(await js(selectedIs(otherChat)), 'Undo after Done by Gizmo does not show the chat');
+  // A model-marked reply suggests Finish. Navigation and Cancel are inert,
+  // including when a draft or an ordinary browser tab belongs to this chat.
+  await send('Finish the smoke errand');
+  await until(`${idle} && !!document.getElementById('suggest-finish')`);
+  assert.deepEqual(await browserState(), { chatId: settledChat,
+    tabs: [], activeTabId: null, downloads: [], maxAgentTabs: 8, waiting: [], waitingTabs: [], paused: [] });
+  const finishTab = await js("window.orion.browser.open('')");
+  const ownsTab = `${browserTabs}.then(ids => ids.split(',').includes(${JSON.stringify(finishTab)}))`;
+  await until(ownsTab);
+  for (const link of ['history-toggle', 'settings', 'nav-usage']) {
+    await js(`document.getElementById('${link}').click()`);
+    await until("!!document.getElementById('place-back')");
+    assert.ok(await js(workIsOpen(settledChat)));
+    await js("document.getElementById('place-back').click()");
+    await until(`${selectedIs(settledChat)} && !!document.getElementById('suggest-finish')`);
+    assert.ok(await js(ownsTab));
+    assert.equal(await js("!!document.querySelector('.done-toast')"), false);
+  }
+  await fill('#input', 'An unsent question');
+  await until("!document.getElementById('suggest-finish')");
+  await js("document.getElementById('settings').click()");
+  await until("!!document.getElementById('settings-tab-behavior')");
+  await js("document.getElementById('settings-tab-behavior').click()");
+  await until("document.getElementById('idle-cleanup')?.value === '7'");
+  for (const enabled of [false, true]) {
+    await js("document.getElementById('suggest-finish-setting').click()");
+    await until(`window.orion.preferences().then(settings => settings.modelDone === ${enabled} && settings.autoDoneDays === 7)`);
+  }
+  await js("document.getElementById('idle-cleanup').value = '0'; document.getElementById('idle-cleanup').dispatchEvent(new Event('change', { bubbles: true }))");
+  await until("window.orion.preferences().then(settings => settings.autoDoneDays === 0)");
+  await js("document.getElementById('place-back').click()");
+  await until("document.getElementById('input')?.value === 'An unsent question'");
+  await js("document.querySelector('#bots-list [data-bot-id=b0b0b0b0] .chat-open').click()");
+  await until("!!document.querySelector('#bots-list [data-bot-id=b0b0b0b0].selected')");
+  const otherChat = await selectedChat();
+  assert.notEqual(otherChat, settledChat);
+  assert.ok(await js(workIsOpen(settledChat)));
   await openEarlier(settledChat);
+  await until("document.getElementById('input')?.value === 'An unsent question'");
+  await fill('#input', '');
+  await until("!!document.getElementById('suggest-finish')");
+  await js("document.getElementById('suggest-finish').click()");
+  await until("document.activeElement?.textContent === 'Cancel'");
+  await shot('finish-confirm');
+  assert.match(await js("document.getElementById('finish-chat-text').textContent"), /closes all its browser tabs.*Undo.*conversation only/);
+  await js("document.activeElement.click()");
+  await until("document.activeElement?.id === 'suggest-finish'");
+  assert.ok(await js(ownsTab));
+  await js("document.getElementById('suggest-finish').click()");
+  await until("!!document.querySelector('#finish-confirm:enabled')");
+  await js("document.getElementById('finish-confirm').click()");
+  await until("!!document.getElementById('done-undo')");
+  const finishedChats = (await js("window.orion.chats.list()")).chats;
+  assert.ok(finishedChats.find(chat => chat.id === settledChat).settled);
+  assert.ok(!finishedChats.find(chat => chat.id === otherChat).settled);
+  await js("document.getElementById('done-undo').click()");
   await until(selectedIs(settledChat));
+  assert.ok(await js(workIsOpen(settledChat)));
+  assert.equal(await js(ownsTab), false);
+  assert.equal(await js("window.orion.browser.reopen()"), null, "Undo does not restore the chat’s closed tabs");
   await js(`window.orion.chats.keep(${JSON.stringify(settledChat)}, true)`);
   // Usage limit: the only provider switched off for the day fails a message
   // at once with the reason; Settings shows it and Re-enable restores it.

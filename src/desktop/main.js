@@ -459,10 +459,7 @@ function createChats() {
     // A chat made Done (settled) or closed: its browser tabs close (#810).
     onChatEnd: (chatId, options) => browser?.endChat(chatId, options),
     resetBrowser: chatId => browser?.endChat(chatId),
-    // Done by Gizmo (./chats/model-done.js): the setting, whether the
-    // window is on screen (visible, not minimized, and focused), and the
-    // chats whose browser waits on the user:
-    // a hand-off, a dialog or certificate, or a tab the user has taken over.
+    // A suggestion can never bypass a pending browser decision.
     modelDone: () => preferences.read().modelDone,
     onScreen: () => windowInFront(window),
     browserWaiting: () => browser ? [...browser.waitingChats().map(entry => entry.chat), ...browser.pausedChats()] : [],
@@ -557,7 +554,8 @@ function installChatHandlers() {
   handle('chats:rename', (chatId, title) => chats.rename(chatId, title));
   // Which providers this chat's requests use (balancing, usage limits). No keys.
   handle('chats:routing', chatId => routingView(chats.get(chatId).agent.selection));
-  handle('chats:settle', (chatId, settled = true) => chats.settle(chatId, settled));
+  handle('chats:set-draft', (chatId, occupied) => chats.setDraft(chatId, occupied));
+  handle('chats:settle', (chatId, settled = true, suggestion) => chats.settle(chatId, settled, { suggestion }));
   // The renderer shows the chat (true) or a page over it (false).
   handle('chats:in-view', showing => {
     if (typeof showing !== 'boolean') throw new Error('Invalid view state.');
@@ -1404,7 +1402,7 @@ app.whenReady().then(async () => {
   window.webContents.session.setPermissionRequestHandler(permissions.request);
   window.webContents.session.setPermissionCheckHandler(permissions.check);
   window.on('focus', () => { window.flashFrame(false); attention.focused(); chats?.windowShown(); });
-  // Back on screen: the shown chat's finished reply is seen (Done by Gizmo).
+  // Only the visible chat can accept a suggestion to finish.
   for (const name of ['show', 'restore']) window.on(name, () => chats?.windowShown());
   // A sign-in start can quit from the tray without ever restoring the
   // saved placement. Don't replace it with the hidden window's bounds.
@@ -1583,9 +1581,7 @@ app.whenReady().then(async () => {
   // choice: "background" keeps chats with a task working without the
   // window (in the tray where there is one); "stop" stops them and quits.
   const closeWindow = choice => {
-    // The user left the shown chat: Gizmo may mark it Done now, before
-    // the chats quit (./chats/model-done.js).
-    try { chats.windowLeft(); } catch { /* best effort */ }
+    chats.windowLeft();
     // Only a task goes on without the window; an open picker or setup prompt does not.
     const outcome = closeOutcome({ tray: TRAY && !quitRequests.asked(), choice: stopEverything ? 'stop' : choice, relaunching: relaunchRequested,
       tasksRunning: chats.anyTaskRunning(), runInFlight: scheduler.runInFlight, scheduledWork: scheduledWorkExists() });

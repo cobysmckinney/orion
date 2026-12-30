@@ -198,6 +198,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     outcome: chat.outcome, unseen: chat.unseen, active: chat.id === activeChatId, createdAt: chat.createdAt, lastActivity: chat.lastActivity,
     sessionId: chat.events.some(event => event.type === 'message') ? `demo-${chat.id}` : null, ready: true, admin: false,
     settled: chat.settled, settledAt: chat.settledAt, settledAuto: false, kept: false, selection: chat.selection, botId: chat.botId,
+    ...(chat.hasDraft && { hasDraft: true }),
   });
   const view = () => {
     const list = [...chats.values()].sort((a, b) => b.createdAt - a.createdAt).map(summary);
@@ -452,7 +453,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       }),
       close: guarded(close),
       rename: guarded((chatId, title) => { const chat = find(chatId); chat.customTitle = String(title).slice(0, 80); chat.title = chat.customTitle; emitStatus(); return summary(chat); }),
-      // Whether the chat view is showing (Done by Gizmo): nothing to do here.
+      setDraft: guarded((chatId, occupied) => { find(chatId).hasDraft = occupied; emitStatus(); return occupied; }),
       inView: guarded(() => true),
       // Done leaves Gizmo ready for another request.
       settle: guarded((chatId, settled = true) => {

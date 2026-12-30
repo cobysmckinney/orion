@@ -142,7 +142,7 @@ function DoneNotice({ notice, onUndo, onDismiss }) {
   if (!notice) return null;
   return <div className="toast done-toast" role="status">
     <span>{notice.byOrion ? <>Gizmo marked "{notice.title}" Done.</> : <>"{notice.title}" is Done.</>}</span>
-    <Button id="done-undo" variant="text" small onClick={onUndo}>Undo</Button>
+    <Button id="done-undo" variant="text" small title="Undo Done. Closed tabs stay closed." onClick={onUndo}>Undo</Button>
     <CloseButton label="Dismiss" onClick={onDismiss} />
   </div>;
 }

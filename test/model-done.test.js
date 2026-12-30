@@ -1,8 +1,5 @@
-// Done by Gizmo (#748): a chat whose work the model marked finished moves
-// to Done only after the user has seen the reply and left the chat, never
-// when it is pinned, a bot's, waiting, working or unread
-// (src/desktop/chats/model-done.js, src/desktop/chats.js). Real agents and
-// the real chat manager, with a scripted model.
+// A successful mark_done reply may suggest Finish. Only a person can
+// accept it. Real agents and the real chat manager, with a scripted model.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -68,32 +65,51 @@ async function newChat(manager, { activate = true } = {}) {
 const summaryOf = (manager, id) => manager.list().chats.find((chat) => chat.id === id);
 const doneEvents = (events) => events.filter((event) => event.type === "done-by-orion");
 
-test("a chat Gizmo marked done moves only after it was seen and left, with Undo", async () => {
-  const { manager, events, offered, saved, first } = await managerWith();
+test("a marked reply survives pages, chat switches and window close. Only explicit Finish ends its tabs", async t => {
+  const ended = [];
+  const { manager, events, offered, saved, first } = await managerWith({ onChatEnd: (id, options) => ended.push([id, options]) });
+  t.after(() => manager.quitAll({ timeoutMs: 2000 }));
   await manager.submit(first, "Please finish the report").done;
   assert.deepEqual(offered, [true], "one request: the signal came with the final reply");
-  assert.equal(summaryOf(manager, first).settled, false, "the chat stays while it is shown");
+  const suggestion = summaryOf(manager, first).finishSuggestion;
+  assert.ok(Number.isSafeInteger(suggestion));
+  const finish = () => manager.settle(first, true, { suggestion });
+  for (const page of ["History", "Settings", "Usage"]) {
+    manager.setInView(false);
+    assert.throws(finish, /open this conversation/i, page);
+    manager.setInView(true);
+    assert.equal(manager.activeChatId, first, page);
+    assert.equal(summaryOf(manager, first).finishSuggestion, suggestion, page);
+    assert.equal(summaryOf(manager, first).settled, false, page);
+  }
+  assert.throws(() => manager.setInView("no"), /Invalid view state/);
   const second = await newChat(manager);
+  assert.throws(finish, /open this conversation/i, "cannot accept in a different chat");
+  manager.activate(first);
+  manager.windowLeft();
+  assert.throws(finish, /open this conversation/i);
+  manager.windowShown();
+  assert.deepEqual(ended, []);
+  assert.deepEqual(doneEvents(events), []);
+  assert.equal(saved.at(-1).chats.find(chat => chat.id === first).settled, false);
+  assert.equal(finish().activeChatId, second);
+  assert.deepEqual(ended, [[first, { closed: false }]]);
+  assert.equal(summaryOf(manager, second).settled, false);
   const moved = summaryOf(manager, first);
-  assert.equal(moved.settled, true, "leaving the chat moves it to Done");
-  assert.equal(moved.settledByModel, true);
+  assert.equal(moved.settled, true);
   assert.equal(moved.settledAuto, false);
-  assert.equal(manager.list().activeChatId, second);
-  assert.deepEqual(doneEvents(events).map(({ id }) => id), [first], "the window is told, to offer Undo");
-  assert.equal(saved.at(-1).chats.find((chat) => chat.id === first).settledByModel, true, "saved with the open-chat list");
-  // Undo: back in Chats, no longer marked.
+  assert.equal(moved.settledByModel, false, "the person chose Finish");
+  assert.deepEqual(doneEvents(events), []);
+  assert.equal(saved.at(-1).chats.find(chat => chat.id === first).settled, true);
   manager.settle(first, false);
   assert.equal(summaryOf(manager, first).settled, false);
-  assert.equal(summaryOf(manager, first).settledByModel, false);
-  assert.equal(saved.at(-1).chats.find((chat) => chat.id === first).settledByModel, undefined);
-  // The signal was used: leaving again does not move it.
+  assert.equal(summaryOf(manager, first).finishSuggestion, undefined);
   manager.activate(first);
-  manager.activate(second);
-  assert.equal(summaryOf(manager, first).settled, false);
-  await manager.quitAll({ timeoutMs: 2000 });
+  assert.throws(finish, /suggestion/);
+  assert.deepEqual(ended, [[first, { closed: false }]], "Undo changes only the Done state");
 });
 
-test("automatic Done leaves a draft attachment and a browser tab in the user's hands alone", async t => {
+test("eight days idle is a separate rule. Drafts and browser decisions keep the chat open", async t => {
   let clock = Date.now(), waiting = [];
   const { manager, first } = await managerWith({ now: () => clock, browserWaiting: () => waiting });
   t.after(() => manager.quitAll({ timeoutMs: 2000 }));
@@ -101,58 +117,71 @@ test("automatic Done leaves a draft attachment and a browser tab in the user's h
   const { staged } = manager.get(first);
   const file = stageAttachmentFromBytes(staged, "draft.txt", Buffer.from("new work"));
   await newChat(manager);
-  assert.equal(summaryOf(manager, first).settled, false, "an attached file prevents Done by Gizmo");
+  assert.equal(summaryOf(manager, first).settled, false);
   clock += 8 * 24 * 60 * 60 * 1000;
-  assert.deepEqual(manager.autoDone(7), [], "the same applies to the idle rule");
+  assert.deepEqual(manager.autoDone(7), []);
   unstageAttachment(staged, file.id);
+  manager.setDraft(first, true);
+  assert.deepEqual(manager.autoDone(7), [], "an unsent text-only draft");
+  manager.setDraft(first, false);
   waiting = [first];
-  assert.deepEqual(manager.autoDone(7), [], "both rules use the browser's waiting list");
+  assert.deepEqual(manager.autoDone(7), []);
   waiting = [];
+  assert.deepEqual(manager.autoDone(0), [], "Never disables idle cleanup");
   assert.deepEqual(manager.autoDone(7), [first]);
+  assert.equal(summaryOf(manager, first).settledAuto, true);
 });
 
-test("a reply finished while the chat was not shown waits until it is seen", async () => {
+test("a reply finished in the background offers Finish once read and never acts on leaving", async t => {
   const { manager, first } = await managerWith();
+  t.after(() => manager.quitAll({ timeoutMs: 2000 }));
   const second = await newChat(manager, { activate: false });
   await manager.submit(second, "finish this in the background").done;
   assert.equal(summaryOf(manager, second).unseen, true);
-  manager.activate(first);
-  assert.equal(summaryOf(manager, second).settled, false, "unread: not moved");
+  assert.equal(summaryOf(manager, second).finishSuggestion, undefined);
   manager.activate(second);
-  assert.equal(summaryOf(manager, second).settled, false, "seen now, still shown");
+  assert.ok(summaryOf(manager, second).finishSuggestion);
   manager.activate(first);
-  assert.equal(summaryOf(manager, second).settled, true, "seen, then left");
-  assert.equal(summaryOf(manager, second).settledByModel, true);
-  await manager.quitAll({ timeoutMs: 2000 });
+  assert.equal(summaryOf(manager, second).settled, false);
 });
 
-test("off screen when the reply finished: seen once the window is back", async () => {
-  let front = false;
-  const { manager, first } = await managerWith({ onScreen: () => front });
+test("Finish rechecks the current reply, drafts, pinned work, browser decisions and preference at confirmation", async t => {
+  let enabled = true, waiting = [];
+  const ended = [];
+  const { manager, first, offered } = await managerWith({ onChatEnd: id => ended.push(id),
+    modelDone: () => enabled, browserWaiting: () => waiting });
+  t.after(() => manager.quitAll({ timeoutMs: 2000 }));
   await manager.submit(first, "finish it").done;
-  await newChat(manager);
-  assert.equal(summaryOf(manager, first).settled, false, "never on screen: not seen");
-
-  const { manager: other, first: chat } = await managerWith({ onScreen: () => front });
-  await other.submit(chat, "finish it").done;
-  front = true;
-  other.windowShown();
-  assert.equal(other.windowLeft(), true, "closing the window after seeing it moves it");
-  assert.equal(summaryOf(other, chat).settled, true);
-  await manager.quitAll({ timeoutMs: 2000 });
-  await other.quitAll({ timeoutMs: 2000 });
-});
-
-test("opening a page over the chat leaves it; coming back sees it", async () => {
-  const { manager, first } = await managerWith();
-  manager.setInView(false);
+  const suggestion = summaryOf(manager, first).finishSuggestion;
+  const finish = () => manager.settle(first, true, { suggestion });
+  const chat = manager.get(first);
+  const file = stageAttachmentFromBytes(chat.staged, "draft.txt", Buffer.from("new work"));
+  assert.throws(finish, /draft|suggestion/i);
+  unstageAttachment(chat.staged, file.id);
+  manager.setDraft(first, true);
+  assert.throws(finish, /draft|suggestion/i);
+  assert.throws(() => manager.settle(first), /draft/i, "the menu cannot finish a draft either");
+  manager.setDraft(first, false);
+  assert.throws(() => manager.setDraft(first, "no"), /draft/i);
+  manager.keep(first, true);
+  assert.throws(finish, /pin|suggestion/i);
+  manager.keep(first, false);
+  waiting = [first];
+  assert.throws(finish, /browser|suggestion/i);
+  assert.throws(() => manager.settle(first), /browser/i);
+  waiting = [];
+  enabled = false;
+  assert.throws(finish, /suggestion/i);
+  enabled = true;
+  await manager.submit(first, "finish it again").done;
+  assert.notEqual(summaryOf(manager, first).finishSuggestion, suggestion);
+  assert.throws(finish, /suggestion/i, "a stale confirmation must not finish a newer reply");
+  await manager.submit(first, "and then one more thing").done;
+  assert.equal(summaryOf(manager, first).finishSuggestion, undefined);
+  enabled = false;
   await manager.submit(first, "finish it").done;
-  manager.setInView(true);
-  assert.equal(summaryOf(manager, first).settled, false);
-  manager.setInView(false);
-  assert.equal(summaryOf(manager, first).settled, true);
-  assert.throws(() => manager.setInView("no"), /Invalid view state/);
-  await manager.quitAll({ timeoutMs: 2000 });
+  assert.deepEqual(offered, [true, true, true, false]);
+  assert.deepEqual(ended, []);
 });
 
 test("a blocked task behind History stays unread until the chat is visible and focused, in either order (#1158)", async t => {
@@ -212,58 +241,43 @@ test("neither automatic nor explicit selection reads a hidden chat (#1158)", asy
   assert.equal(summaryOf(manager, first).unseen, false);
 });
 
-test("a new message before the move cancels it", async () => {
-  const { manager, first } = await managerWith();
+test("Finish cannot interrupt a side answer, discard a prompt or end a chat that failed to save", async t => {
+  const ended = [];
+  const { manager, first } = await managerWith({ onChatEnd: id => ended.push(id) });
+  t.after(() => manager.quitAll({ timeoutMs: 2000 }));
   await manager.submit(first, "finish it").done;
-  await manager.submit(first, "and then one more thing").done;
+  const suggestion = summaryOf(manager, first).finishSuggestion;
+  const { ui, agent } = manager.get(first);
+  const finish = () => manager.settle(first, true, { suggestion });
+  ui.sideAnswer({ id: 1, type: "start", question: "One detail?" });
+  assert.throws(finish, /suggestion/);
+  assert.throws(() => manager.settle(first), /task/);
+  ui.sideAnswer({ id: 1, type: "done" });
+  assert.equal(summaryOf(manager, first).finishSuggestion, suggestion);
+  const question = ui.askUser({ question: "Which folder?" });
+  assert.throws(finish, /suggestion/);
+  assert.throws(() => manager.settle(first), /task/);
+  assert.equal(ui.prompting, true);
+  ui.cancelModal();
+  await question;
+  assert.throws(finish, /suggestion/, "a prompt cancels an old suggestion");
+  t.mock.method(agent, "persistConversation", () => false);
+  assert.throws(() => manager.settle(first), /save/);
+  assert.equal(summaryOf(manager, first).settled, false);
+  assert.deepEqual(ended, []);
+});
+
+test("a browser hand-back note cancels a suggestion and protects the chat while queued", async t => {
+  const { manager, events, first } = await managerWith();
+  t.after(() => manager.quitAll({ timeoutMs: 2000 }));
+  await manager.submit(first, "finish it").done;
+  const suggestion = summaryOf(manager, first).finishSuggestion;
+  assert.equal(await manager.handBackNote(first, "I signed in, carry on"), "next-message");
+  assert.throws(() => manager.settle(first, true, { suggestion }), /draft|suggestion/i);
+  assert.equal(summaryOf(manager, first).finishSuggestion, undefined);
   await newChat(manager);
   assert.equal(summaryOf(manager, first).settled, false);
-  await manager.quitAll({ timeoutMs: 2000 });
-});
-
-test("a browser hand-back note is the user's message: it cancels a pending Done and holds the chat while queued", async () => {
-  const { manager, events, first } = await managerWith();
-  await manager.submit(first, "finish it").done;
-  // The user took the tab over and handed it back with a note while the chat was idle.
-  assert.equal(await manager.handBackNote(first, "I signed in, carry on"), "next-message");
-  const second = await newChat(manager);
-  assert.equal(summaryOf(manager, first).settled, false, "the note cancelled the pending Done");
-  assert.equal(doneEvents(events).length, 0);
-
-  // A seen signal is held back while a note queued for the next message waits in the chat.
-  const { manager: other, first: chat } = await managerWith();
-  await other.submit(chat, "finish it").done;
-  other.get(chat).heldNotes = ["a note queued before the signal"];
-  await newChat(other);
-  assert.equal(summaryOf(other, chat).settled, false, "a queued note keeps the chat in Chats");
-  manager.activate(second);
-  for (const each of [manager, other]) await each.quitAll({ timeoutMs: 2000 });
-});
-
-test("never a pinned chat, one whose browser waits on the user, or with the setting off", async () => {
-  const { manager, first } = await managerWith();
-  await manager.submit(first, "finish it").done;
-  manager.keep(first, true);
-  await newChat(manager);
-  assert.equal(summaryOf(manager, first).settled, false, "pinned after the signal");
-
-  let waiting = [];
-  const { manager: browser, first: browsing } = await managerWith({ browserWaiting: () => waiting });
-  await browser.submit(browsing, "finish it").done;
-  waiting = [browsing];
-  await newChat(browser);
-  assert.equal(summaryOf(browser, browsing).settled, false, "its browser waits on the user (a hand-off, or a tab the user took over)");
-
-  let enabled = true;
-  const { manager: setting, first: chat, offered } = await managerWith({ modelDone: () => enabled });
-  await setting.submit(chat, "finish it").done;
-  enabled = false;
-  await newChat(setting);
-  assert.equal(summaryOf(setting, chat).settled, false, "turned off after the signal");
-  setting.activate(chat);
-  await setting.submit(chat, "finish it again").done;
-  assert.deepEqual(offered, [true, false], "not offered while the setting is off");
-  for (const each of [manager, browser, setting]) await each.quitAll({ timeoutMs: 2000 });
+  assert.deepEqual(doneEvents(events), []);
 });
 
 test("a bot's chat is not offered mark_done", async () => {
@@ -275,31 +289,29 @@ test("a bot's chat is not offered mark_done", async () => {
   await manager.quitAll({ timeoutMs: 2000 });
 });
 
-test("the rule: waiting, working or unread chats keep a seen signal from moving them", () => {
-  const settled = [];
-  let blockedBy = "";
-  const rule = createModelDone({ enabled: () => true, onScreen: () => true, activeChatId: () => "chat-a", browserWaiting: () => [],
-    blocked: () => blockedBy, settle: (chat) => settled.push(chat.id) });
-  const chat = { id: "chat-a", agent: { kept: false }, botId: null, doneSignal: null };
+test("the rule refuses busy, unread, pinned, missing and cancelled suggestions and fails closed on a browser error", () => {
+  let blockedBy = "", fail = false;
+  const rule = createModelDone({ enabled: () => true, blocked: () => blockedBy,
+    browserWaiting: () => { if (fail) throw new Error("gone"); return []; } });
+  const chat = { id: "chat-a", seq: 17, agent: { kept: false }, botId: null, doneSignal: null };
+  rule.finished(chat, true);
+  assert.equal(rule.accepts(chat, 17), true);
   for (const reason of ["busy", "unread", "pinned", "gone"]) {
-    rule.finished(chat, true);
     blockedBy = reason;
-    assert.equal(rule.left(chat), false, reason);
-    assert.equal(chat.doneSignal, null, `${reason}: the signal is dropped`);
+    assert.equal(rule.accepts(chat, 17), false, reason);
   }
   blockedBy = "";
-  rule.finished(chat, true);
+  fail = true;
+  assert.equal(rule.accepts(chat, 17), false);
+  fail = false;
   rule.cancel(chat);
-  assert.equal(rule.left(chat), false, "a prompt or a new run cancelled it");
-  rule.finished({ ...chat, botId: "bot-x" }, true);
+  assert.equal(rule.accepts(chat, 17), false);
   const bot = { ...chat, botId: "bot-x" };
   rule.finished(bot, true);
-  assert.equal(bot.doneSignal, null, "a bot's chat gets no signal");
-  rule.finished(chat, false);
-  assert.equal(chat.doneSignal, null, "a reply without the signal");
+  assert.equal(bot.doneSignal, null);
   rule.finished(chat, true);
-  assert.equal(rule.left(chat), true);
-  assert.deepEqual(settled, ["chat-a"]);
+  rule.finished(chat, false);
+  assert.equal(chat.doneSignal, null);
 });
 
 test("stored data: an additive marker that the list reads back and 6.4 ignores", () => {
@@ -340,22 +352,6 @@ test("on screen means the window is visible, not minimized and focused", () => {
   assert.equal(windowInFront(fake({ isDestroyed: () => true })), false);
   assert.equal(windowInFront(null), false);
   assert.equal(windowInFront(fake({ isFocused: () => { throw new Error("gone"); } })), false);
-});
-
-test("a reply that finished while the window was not focused is seen once it gets focus", () => {
-  const settled = [];
-  let focused = false;
-  const rule = createModelDone({ enabled: () => true, onScreen: () => focused, activeChatId: () => "chat-a", browserWaiting: () => [],
-    blocked: () => "", settle: (chat) => settled.push(chat.id) });
-  const chat = { id: "chat-a", agent: { kept: false }, botId: null, doneSignal: null };
-  rule.finished(chat, true);
-  rule.shown(chat);
-  assert.equal(rule.left(chat), false, "shown, but behind another window: not seen, so it stays");
-  assert.ok(chat.doneSignal, "the unseen signal waits");
-  focused = true;
-  rule.shown(chat);
-  assert.equal(rule.left(chat), true, "seen once focused, then left: it moves");
-  assert.deepEqual(settled, ["chat-a"]);
 });
 
 test("Undo shows the chat after the user's own Done, not after Done by Gizmo", () => {

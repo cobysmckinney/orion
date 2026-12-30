@@ -55,8 +55,9 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `create({ title?, activate? = true })` | `ChatSummary` | Starts the agent once Gizmo is configured. Up to 24 general sessions can be open, plus one for each specialist. |
 | `close(chatId)` | `{ closed, sessionId, activeChatId }` | End session keeps a specialist open while busy, with staged files or browser notes, or if its messages and reports could not be saved. The window checks drafts and failed sends first. Closing a general chat cancels work (bounded, 5 s) and saves a checkpoint. Closing the active chat activates the most recently used remaining chat (open ones first). Closing the last chat opens a new one. |
 | `rename(chatId, title)` | `ChatSummary` | Sets a custom title (kept across restarts). |
-| `settle(chatId, settled = true)` | `{ settled, activeChatId }` | Marks the work Done or, with `false`, brings it back (Undo). Completing the active session opens an empty one with Gizmo. Rejects for a specialist, while the session is busy or when it has no conversation. Sending a message in a finished session brings it back. When Gizmo needs room for more work, the oldest finished session closes if it is idle and off screen. |
-| `inView(showing)` | `showing` | Whether the window shows the chat (`true`) or a page or whole-window panel covers it (`false`). Covering the chat counts as leaving it, which may let Gizmo mark it Done (see Done by Gizmo). |
+| `setDraft(chatId, occupied)` | boolean | Whether the composer has unsent work, including pending attachments or failed sends. In memory only. No text or file details. |
+| `settle(chatId, settled = true, suggestion?)` | `{ settled, activeChatId }` | Finish saves the conversation, marks it Done and closes its tabs. Undo (`false`) brings back the conversation only. A `suggestion` must still match the visible chat’s latest eligible reply. Rejects for a specialist, empty chat, pin, draft, pending browser decision or active work. Sending a message in a finished session brings it back. |
+| `inView(showing)` | `showing` | Whether the window shows the chat (`true`) or a page or whole-window panel covers it (`false`). Changing pages never finishes work. |
 | `delete(chatId)` | `{ deleted, activeChatId }` | Delete in the chat's menu, after the renderer has asked the user: closes the chat without saving it and deletes every saved record of its conversation. The active chat is replaced by a new chat first. Rejects for a bot's chat or while the chat works; rejects after closing when a record could not be deleted. |
 | `activate(chatId)` | `{ chatId }` | Selects the chat. Clears unseen results only when the chat is visible in a focused window. |
 | `snapshot(chatId)` | `Snapshot` | Without changing the active chat. |
@@ -245,7 +246,7 @@ Conversation storage and window preferences (`window.orion`)
 | `openHistoryChat(chatId, sessionId, reference?)` | ChatSummary | Open a saved specialist conversation in its owning bot. Uses the same scoped reference as the preview. |
 | `revealHistoryFile(chatId, sessionId, id, reference?)` | `true` | Show a saved document or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id. |
 | `historyStorage()` | `{ conversations, kept, bytes, unreadable: { count, folder }, limits: { conversations, bytes } }` | Conversation storage and limits in Settings, Data and transfer. Scheduled results also count toward storage. |
-| `preferences()` | `{ autoDoneDays, showUsage, modelDone, theme, botLooks, animateBots, botGroups, pinnedBots, automaticFollowUps, mutedFollowUps, automaticActions, mutedActions }` | The window's own preferences, from `~/.orion/desktop-preferences.json` (not the config, which 6.4 reads). `autoDoneDays`: a chat idle this many days becomes Done by itself, checked hourly (0: never; one of 0, 1, 3, 7, 14, 30; default 7). Never a chat that is working, waiting on the user, has an unread result, is pinned, is a bot's or is shown. `showUsage`: tokens and cost under replies and in the chat's menu; off for a new install, on for one used before. `theme`: `system`, `light` or `dark` (Settings, General, Appearance), applied by main through `nativeTheme.themeSource` before the window opens, so every page that follows `prefers-color-scheme` (the splash too) has it. |
+| `preferences()` | `{ autoDoneDays, showUsage, modelDone, theme, botLooks, animateBots, botGroups, pinnedBots, automaticFollowUps, mutedFollowUps, automaticActions, mutedActions }` | The window's own preferences, from `~/.orion/desktop-preferences.json` (not the config, which 6.4 reads). `modelDone` permits a Finish suggestion only. `autoDoneDays`: a chat idle this many days becomes Done by itself, checked hourly (0: never; one of 0, 1, 3, 7, 14, 30; default 7). Never a chat that is working, waiting on the user, has an unread result, is pinned, is a bot's or is shown. `showUsage`: tokens and cost under replies and in the chat's menu; off for a new install, on for one used before. `theme`: `system`, `light` or `dark` (Settings, General, Appearance), applied by main through `nativeTheme.themeSource` before the window opens, so every page that follows `prefers-color-scheme` (the splash too) has it. |
 | `setPreferences(changes)` | the same view | Saves `{ autoDoneDays?, showUsage?, modelDone?, theme?, botLooks?, animateBots?, botGroups?, pinnedBots?, automaticFollowUps?, mutedFollowUps?, automaticActions?, mutedActions? }` after checking every value. Avatar choices in `botLooks` map a bot id or `main` to a shape and color. Motion uses a boolean. A read returns null for either field until set, so this window can migrate older choices. Each sidebar group has `{ id, name, botIds }`. Each bot can belong to one group. `pinnedBots` holds up to three distinct bot ids, including `main` if chosen, in sidebar order. It defaults to an empty list. Automatic follow-ups and actions default to on. `mutedFollowUps` excludes a bot from both. `mutedActions` allows messages only. Both lists accept `main`. |
 <!-- END GENERATED ipc -->
 
@@ -836,18 +837,11 @@ batched per chat). Events without `chatId` are global.
 
 ### Global
 
-- `done-by-orion` -> `{ id, title }`: Gizmo marked that chat Done (it is
-  `settled` with `settledByModel` in the next `chats:status`). The window
-  shows the Done notice with Undo (`settle(id, false)`). Done by Gizmo: the
-  model calls `mark_done` with its final reply (src/agent/mark-done.js; only
-  desktop chats that are not a bot's are offered it, and only while
-  Settings has "Gizmo may mark finished chats Done" on). The chat moves
-  only after the reply was on screen (the chat shown, the window visible
-  and not minimized, no page over it) and the user then left it (another
-  chat or page shown, or the window closed); never while it is pinned,
-  working, waiting on the user (a prompt, its browser), unread or a bot's.
-  A new message or any run in the chat before then cancels it, and so does
-  a prompt after the signal. Pending signals are kept in memory only.
+- A successful `mark_done` reply can add `finishSuggestion` to the chat
+  summary. It is an in-memory reply sequence, cancelled by a new message,
+  prompt, run or reset. Switching chats or pages and closing the window
+  never accepts it. Only an explicit, confirmed Finish closes the tabs.
+  The older `done-by-orion` notice is still understood by the window.
 - `chats:status` -> `ChatsView`, sent whenever a chat's status, phase, title,
   prompt kind or the active chat changes:
   ```
@@ -856,7 +850,9 @@ batched per chat). Events without `chatId` are global.
                   createdAt, lastActivity, sessionId, conversationId, ready, admin,
                   settled, settledAt, // Done (and when); the sidebar leaves it out of Chats
                   settledAuto,  // it became Done by itself after days idle
-                  settledByModel, // Gizmo marked it Done (see Done by Gizmo)
+                  settledByModel, // an older version marked it Done
+                  finishSuggestion?, // reply sequence for a suggested Finish
+                  hasDraft?,    // unsent input, staged files, notes or pending tasks
                   kept,         // pinned and exempt from automatic conversation pruning
                   background,   // true while another Gizmo process finishes this chat's task
                   workspaceMismatch?, // true while showing a saved conversation for reading only
@@ -1119,7 +1115,8 @@ in main.
 | `chats.create({ title?, activate? = true })` | `chats:create` | none | |
 | `chats.close(chatId)` | `chats:close` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.rename(chatId, title)` | `chats:rename` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
-| `chats.settle(chatId, settled = true)` | `chats:settle` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `settled`: a boolean (default `true`) | Invalid settle request. |
+| `chats.setDraft(chatId, occupied)` | `chats:set-draft` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `occupied`: a boolean | Invalid draft state. |
+| `chats.settle(chatId, settled = true, suggestion?)` | `chats:settle` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `settled`: a boolean (default `true`); `suggestion`: a safe integer, at least 1 (optional) | Invalid settle request. |
 | `chats.inView(showing)` | `chats:in-view` | `showing`: a boolean | Invalid view state. |
 | `chats.delete(chatId)` | `chats:delete` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.activate(chatId)` | `chats:activate` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |

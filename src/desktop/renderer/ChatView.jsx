@@ -19,11 +19,11 @@ import { invitationPeers } from '../../bot-mentions.js';
 import { SidePanel, SIDE_CLOSE_MS } from './SidePanel.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { BRAND } from './brand.js';
-import { chatActivity, chatStatusView, chatTitle, pendingRestore, livePhase } from './chat-store.js';
+import { canSettle, chatActivity, chatStatusView, chatTitle, pendingRestore, livePhase } from './chat-store.js';
 import { mayTakeFocus } from './focus-policy.js';
 import { sentMessages } from './composer-input.js';
-import { Button, useChange, useLatest, RenameField } from './ui.jsx';
-import { DeleteChatPrompt } from './Dialogs.jsx';
+import { Button, useChange, useLatest, usePreferences, RenameField } from './ui.jsx';
+import { Confirmation, DeleteChatPrompt } from './Dialogs.jsx';
 import { useChatActions } from './chat-actions.js';
 import { withShortcut } from '../shortcuts.js';
 import { IS_MAC } from './app-shortcuts.js';
@@ -209,7 +209,7 @@ function focusChatMenu() {
 // Keep the bot centered between History and the workspace controls.
 // Stop stays directly available throughout a run.
 function ChatHeader({ chat, title, summary, bot, profile, presence, busy, activityOpen, browserOpen, artifacts, artifactOpen, detailsOpen, onDetails,
-  onClear, onRename, onDelete, onToggleBrowser, onToggleArtifacts, onStop, onCloseAdmin, onError }) {
+  onClear, onFinish, onRename, onDelete, onToggleBrowser, onToggleArtifacts, onStop, onCloseAdmin, onError }) {
   const status = chatStatusView(summary);
   const actions = useChatActions();
   const subtitle = presence.tone !== 'idle' ? presence.sub : bot ? bot.profileStatus
@@ -266,7 +266,7 @@ function ChatHeader({ chat, title, summary, bot, profile, presence, busy, activi
       <IconButton id="clear-chat" icon="check" size={21} label="Clear chat and start a new task"
         disabled={!onClear || busy || !summary?.ready || status.status !== 'idle'} onClick={onClear} />
       <ChatMenu chat={chat} bot={bot} summary={summary} busy={busy} activityOpen={activityOpen}
-        onRename={() => setRenaming(true)} onDelete={onDelete} onError={onError} />
+        onFinish={onFinish} onRename={() => setRenaming(true)} onDelete={onDelete} onError={onError} />
       <button id="stop" type="button" className="stop-button inline-row" onClick={onStop} hidden={!busy} title={withShortcut('Stop the task', 'stop', { mac: IS_MAC })}><Icon name="stop" size={14} /> Stop</button>
     </div>
   </header>;
@@ -408,6 +408,14 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   const phaseText = phase === 'Ready' ? '' : phase;
   // Delete in the "⋯" menu asks first.
   const [deleting, setDeleting] = useState(false);
+  const [finishing, setFinishing] = useState(null);
+  const { modelDone } = usePreferences();
+  const canFinish = !busy && !waiting && chat.side?.status !== 'answering' && canSettle(summary);
+  const suggestion = canFinish && modelDone !== false && summary.finishSuggestion;
+  const finish = () => {
+    setFinishing(null);
+    actions.settle(chat.id, true, finishing.suggestion);
+  };
   const settled = summary?.settled === true;
   const profile = bot ?? mainBot;
   const ping = latestEventPing(profile);
@@ -425,9 +433,16 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
       activityOpen={activityOpen} browserOpen={browserOpen} detailsOpen={detailsOpen} onDetails={onDetails}
       artifacts={chat.artifacts.length} artifactOpen={artifactOpen} onToggleArtifacts={() => actions.toggleArtifacts?.(chat.id)}
       onClear={canClear ? () => submit('/new', []).catch(report) : null}
+      onFinish={() => setFinishing({ conversation: chat.conversation })}
       onRename={value => actions.rename(chat.id, value)} onDelete={() => setDeleting(true)} onToggleBrowser={actions.toggleBrowser}
       onStop={() => actions.stop(chat.id)} onCloseAdmin={() => actions.closeAdmin(chat.id)} onError={report} />
     </ErrorBoundary>
+    {finishing && <Confirmation id="finish-chat" title={`Finish “${title}”?`}
+      onCancel={() => { setFinishing(null); (document.getElementById(finishing.suggestion ? 'suggest-finish' : 'chat-menu-toggle') ?? input.current)?.focus(); }}
+      action={<Button id="finish-confirm" variant="primary" disabled={!canFinish || finishing.conversation !== chat.conversation ||
+        Boolean(finishing.suggestion && finishing.suggestion !== suggestion)} onClick={finish}>Finish</Button>}>
+      This saves the conversation in History and closes all its browser tabs. Undo brings back the conversation only. Closed tabs can’t be reopened.
+    </Confirmation>}
     {deleting && <DeleteChatPrompt title={title} onCancel={() => { setDeleting(false); focusChatMenu(); }}
       onDelete={() => { setDeleting(false); actions.deleteChat(chat.id); }} />}
     <div className={empty ? 'chat-body landing' : 'chat-body'} data-prompt={chat.prompt ? 'open' : undefined} data-side={chat.side ? 'open' : undefined}>
@@ -465,6 +480,8 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
         </ReplyChat.Provider>
         </SpeakingBot.Provider>
         </ErrorBoundary>
+        {suggestion && <Button id="suggest-finish" variant="text" small
+          onClick={() => setFinishing({ conversation: chat.conversation, suggestion })}>Finish this conversation…</Button>}
         <QueuedFollowUp followUp={chat.followUp} reader={bot?.name} />
         </ChatReferences.Provider>
         {chat.prompt && <ErrorBoundary area="prompt"><PromptCard prompt={chat.prompt} onAnswer={value => actions.answer(chat.id, chat.prompt.id, value)}

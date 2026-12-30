@@ -1,0 +1,1 @@
+Switching chats or opening a page now leaves your conversation and its tabs open. Gizmo can suggest Finish after a reply. Confirm to save the conversation and close its tabs. Undo brings back the conversation only. You can change suggestions and idle cleanup separately in Settings, Behavior.
