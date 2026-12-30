@@ -60,6 +60,7 @@ export const MAX_CHAT_TABS = 8;
 // out of view are unloaded, least recently used first (#810).
 export const MAX_LOADED_TABS = 24;
 const MAX_FINISHED_DOWNLOADS = 20;
+const MAX_ACTION_DOWNLOADS = 20;
 // Closed tabs the user can open again (Ctrl+Shift+T), newest last.
 const MAX_CLOSED_TABS = 10;
 // The longest text find in page looks for.
@@ -119,6 +120,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   const tabs = new Map();
   const downloads = [];
   let nextFinishOrder = 1;
+  // A scope ends when its chat closes, its profile changes or its run ends.
+  // Within it, results live only as long as the action or source tab.
+  const downloadResults = new Map();
   // The downloads still in progress, by id: what Cancel stops.
   const downloadItems = new Map();
   // Addresses of the tabs closed lately, for reopen: { url, scope }.
@@ -179,6 +183,28 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     Promise.race([tab.connecting, limit]).then(() => { clearTimeout(timer); proceed({}); });
   }
 
+  // The panel's history can roll over while an action or wait is still
+  // running. Keep references to the same transfers so later progress and
+  // completion reach the caller without changing which file started last.
+  function downloadResultsIn(scope) {
+    if (!downloadResults.has(scope)) downloadResults.set(scope, { active: new WeakMap(), latest: new WeakMap() });
+    return downloadResults.get(scope);
+  }
+
+  function rememberStartedDownload(from, entry) {
+    const { active, latest } = downloadResultsIn(from.scope);
+    // The opener follows the action across all of its popups. Each popup
+    // and each manual tab has its own, narrower view of the same files.
+    latest.set(from, entry);
+    if (!entry.action) return;
+    latest.set(entry.action, entry);
+    const started = active.get(entry.action);
+    if (started) {
+      started.unshift(entry);
+      if (started.length > MAX_ACTION_DOWNLOADS) started.pop();
+    }
+  }
+
   // A slow transfer can be the oldest in the list when it finishes.
   // Give its result the same lifetime as a newly refused destination.
   function rememberFinishedDownload(entry) {
@@ -216,6 +242,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       entry.error = "Gizmo could not set the download destination. Check that the Downloads folder is available and writable.";
     }
     downloads.unshift(entry);
+    rememberStartedDownload(from, entry);
     from.driver.navigationEvent("download");
     if (entry.state === "progressing") {
       downloadItems.set(entry.id, item);
@@ -847,6 +874,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   const LOADED_LIMIT = `All ${maxLoadedTabs} browser pages are in use. Close a tab first.`;
 
   function stopDownloads(scope) {
+    downloadResults.delete(scope);
     for (let index = downloads.length - 1; index >= 0; index--) {
       const entry = downloads[index];
       if (entry.scope !== scope) continue;
@@ -1498,7 +1526,10 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       // Object identity distinguishes even two identical actions in this
       // tab. Assign it only when the action actually starts in the queue.
       const action = acts ? { tab: tab.id } : null;
-      if (action) tab.downloadAction = action;
+      if (action) {
+        tab.downloadAction = action;
+        downloadResultsIn(tab.scope).active.set(action, []);
+      }
       const controller = new AbortController();
       const control = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
       tab.running = { controller, acts };
@@ -1524,6 +1555,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
         if (paused && error && typeof error === "object") error.handedBack = paused;
         throw error;
       } finally {
+        if (action) downloadResults.get(tab.scope)?.active.delete(action);
         if (!controller.signal.aborted) {
           tab.running = null;
           if (acts) tab.actedAt = Date.now();
@@ -1565,7 +1597,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // in this same chat at the same time. Reporting never assigns ownership.
   function withActionResults(scope, action, result) {
     const opened = agentTabs(scope).filter(tab => tab.openedBy === action).map(describeTab);
-    const started = downloads.filter(entry => entry.scope === scope && entry.action === action);
+    const started = downloadResults.get(scope)?.active.get(action) ?? [];
     const note = downloadNote(started);
     return { ...result, ...(opened.length ? { opened_tabs: opened } : {}),
       ...(started.length ? { downloads: started.map(agentDownload) } : {}), ...(note ? { downloads_note: note } : {}) };
@@ -1581,8 +1613,11 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // The latest action can also have started a file in a popup. A wait in
     // the popup itself only sees its own files, never a sibling's.
     const action = tab.downloadAction?.interrupted ?? tab.downloadAction;
-    const newest = () => downloads.find(entry => entry.scope === tab.scope && entry.action === action &&
-      (entry.tab === tab.id || action?.tab === tab.id));
+    const owner = action?.tab === tab.id ? action : tab;
+    const newest = () => {
+      const entry = downloadResults.get(tab.scope)?.latest.get(owner);
+      return entry?.action === action ? entry : undefined;
+    };
     const where = () => (livePage(tab, view) ? tab.driver.location() : { tab_closed: true });
     for (;;) {
       const entry = newest();
@@ -1810,6 +1845,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     dispose() {
       if (disposed) return;
       disposed = true;
+      downloadResults.clear();
       attachWindow(null);
       clearTimeout(pruneTimer);
       for (const item of downloadItems.values()) {
