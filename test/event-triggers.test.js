@@ -2,6 +2,7 @@
 // temporary folders, the normal run process and a scripted agent backend.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { recordingUi } from "./helpers/agent-ui.js";
 import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, removeTree } from "./helpers/fixture-home.js";
@@ -13,7 +14,8 @@ const { armEventTask, checkEventTask, eventDefinition, eventReady, resumeEventTa
 const { checkEventOptions } = await import("../src/event-task.js");
 const { addJob, updateJobs, findJob, queueJobRun, setJobEnabled, setJobEnabledAsync, updateJob, removeJob,
   readJobs, listScheduledTasksTool, jobRunMode } = await import("../src/schedule.js");
-const { createBot, deleteBot } = await import("../src/bots.js");
+const { createBot, deleteBot, recordChatExchange, pendingChat } = await import("../src/bots.js");
+const { saveConfig } = await import("../src/config.js");
 const { startScheduler, runJobHere } = await import("../src/scheduler.js");
 const { writeRunRecord, listRuns, lastRun } = await import("../src/run-records.js");
 const { addApprovalRule } = await import("../src/approvals.js");
@@ -272,6 +274,61 @@ test("an event runs in the right bot with untrusted metadata, never on old files
   assert.doesNotMatch(received[0].message, /Private|ignore/);
   assert.equal((await run()).quiet, true);
   assert.equal(received.length, 1);
+});
+
+test("scheduled and triggered runs see the final applied preference, never stopped or single-use instructions, even with learning off", async t => {
+  saveConfig({ LEARNING: "off" });
+  const owner = bot("Deliveries");
+  const existing = recordChatExchange(owner.id, { user: "Sort delivery dates newest first." });
+  const scheduled = addJob({ botId: owner.id, name: "Daily list", prompt: "List deliveries.", schedule: "every 1d", workspace });
+  const watch = await trigger({ action: "run", prompt: "Prepare the delivery log." }, { botId: owner.id });
+  const started = Promise.withResolvers(), response = Promise.withResolvers();
+  const outcomes = [];
+  let round = 0;
+  const chat = createAgent(recordingUi({ endRun: outcome => outcomes.push(outcome) }), {
+    processHooks: false, loadCustomTools: async () => [],
+    executeLlmCall: async () => {
+      switch (++round) {
+        case 1: started.resolve(); return response.promise;
+        case 2: return final("Replaced the orange cover with green.");
+        case 3: chat.cancel(); return final("Interrupted.");
+        default: return final("Done.");
+      }
+    },
+  });
+  t.after(() => chat.quit());
+  await chat.start();
+  chat.featureAction("bindBotChat", owner.id);
+  const run = chat.submit("Actually, always use an orange cover for delivery logs.");
+  await started.promise;
+  await chat.submit("/update Always use a green cover for delivery logs.");
+  response.resolve(final("Old orange answer."));
+  await run;
+  assert.equal(chat.sessionSnapshot().taskUpdate.status, "applied");
+  assert.deepEqual(pendingChat(owner.id).map(entry => entry.user), [existing[0].user, "Always use a green cover for delivery logs."]);
+  const corrected = pendingChat(owner.id);
+  await chat.submit("Use a purple cover for all reports.");
+  assert.deepEqual(outcomes, ["Finished", "Stopped"]);
+  assert.deepEqual(pendingChat(owner.id), corrected);
+  await chat.submit("/task new");
+  await chat.submit("Send a copy to the warehouse.");
+  await chat.submit("Only this time, use a yellow cover.");
+  assert.deepEqual(outcomes, ["Finished", "Stopped", "Finished", "Finished"]);
+
+  const provider = recordingProvider(final("Reviewed."));
+  const options = { createAgent: (ui, deps) => createAgent(ui, { ...deps, processHooks: false,
+    executeLlmCall: provider.api, loadCustomTools: async () => [] }), notify: () => {} };
+  assert.equal((await runJobHere(scheduled.id, options)).outcome, "Finished");
+  write("new-delivery.pdf");
+  assert.equal((await runJobHere(watch.id, options)).quiet, true);
+  assert.equal((await runJobHere(watch.id, options)).outcome, "Finished");
+  assert.equal(provider.sent.length, 2);
+  for (const request of provider.sent) {
+    const prompt = JSON.stringify(request.messages);
+    assert.match(prompt, /Sort delivery dates newest first/);
+    assert.match(prompt, /Always use a green cover/);
+    assert.doesNotMatch(prompt, /orange cover|purple cover|yellow cover|copy to the warehouse/i);
+  }
 });
 
 test("actions wait for a stable file across checks, even after a restart or a rename during a copy", async () => {

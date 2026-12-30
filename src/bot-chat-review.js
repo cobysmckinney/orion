@@ -1,6 +1,6 @@
 // How a bot learns from its chat. The bot is told to save lessons to its
-// notebook as they come up, but nothing guarantees it does. So every exchange
-// in a bot's chat is queued (src/bots.js: recordChatExchange) and, once the
+// notebook as they come up, but nothing guarantees it does. Eligible exchanges
+// in a bot's chat are queued (src/bots.js: recordChatExchange) and, once the
 // chat has been quiet for a while, ONE background model call reads the queue
 // against the notebook and returns either "NO CHANGE" or the complete updated
 // notebook. Suggest mode puts the validated change in the bot's review
@@ -8,8 +8,8 @@
 //
 // A review never overlaps a turn of its chat (it is paused when one starts),
 // never overwrites a notebook that changed while it ran, and is skipped when
-// learning is off (LEARNING=off). Whatever stays queued is shown to the bot's
-// next unattended run instead (botRunPrompt).
+// learning is off (LEARNING=off). Unattended runs still see queued standing
+// preferences (botRunPrompt).
 import { findBot, notebookInfo, notebookVersion, validateNotebook, writeNotebook, pendingChat, clearPendingChat, markChatReviewed, chatExchangeLines, MAX_NOTEBOOK_CHARS } from "./bots.js";
 import { withBotKnowledge } from "./bot-knowledge.js";
 import { readLearningConfig, takeReflectionSlot, queueSuggestion } from "./learning/state.js";

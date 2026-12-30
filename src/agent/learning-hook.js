@@ -53,6 +53,9 @@ export function installLearningHook(ctx) {
     // Found by identity: a compaction during the turn moves every index.
     const start = turn.history.indexOf(turn.userMessage);
     return { userText: turn.userText, toolLog: turn.toolLog, corrections, usedSkills,
+      // The digest's correction cues can include the original request.
+      // A specialist needs the last instruction actually applied instead.
+      appliedUpdate: current.lastUpdate,
       replyId: turn.replyRecord?.id, feedback: turn.feedback,
       reviewCorrection: !!turn.reviewedDirection || !!current.knowledgeDeclined || ctx.knowledgeHolds.length > 0,
       finalText: finalReply(turn.history, Math.max(0, start)) };

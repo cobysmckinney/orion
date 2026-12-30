@@ -1,0 +1,1 @@
+Scheduled and event-triggered tasks use the final preference you gave a specialist during a successful chat. Stopping or pausing a task leaves earlier preferences alone. Questions and one-time requests stay out of later runs, even with learning turned off.
