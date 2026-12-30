@@ -248,6 +248,37 @@ test("the idle queue yields to foreground work, coalesces and does not recurse",
   assert.equal(teamworkView().pairs[0].conversations, 1);
 });
 
+test("foreground work stops a dialogue without losing the completed board's counts", async t => {
+  const f = fixture(t);
+  for (let i = 0; i < 3; i++) await recordTeamTask(board(), () => true);
+  let busy = false;
+  f.offer({ board: { ids: [a, b], partial: true, followUps: [[a, b]] },
+    canRecord: () => true, current: () => !busy });
+  busy = true;
+  assert.equal(await f.flush(), "skipped");
+  busy = false;
+  f.resume();
+  assert.equal(await f.flush(), undefined);
+  const [pair] = teamworkView().pairs;
+  assert.deepEqual([pair.tasks, pair.partial, pair.followUps], [4, 1, 1]);
+  assert.equal(f.changes.length, 1);
+  assert.equal(f.calls.length, 0);
+  assert.equal(JSON.parse(stored()).attempts, undefined);
+});
+
+test("a withdrawn reply or disabled learning still blocks a pending history write", async t => {
+  const f = fixture(t);
+  let valid = true;
+  f.offer({ canRecord: () => valid });
+  valid = false;
+  assert.equal(await f.flush(), "skipped");
+  f.offer({ canRecord: () => true });
+  saveConfig({ LEARNING: "off" });
+  assert.equal(await f.flush(), "skipped");
+  assert.deepEqual(teamworkView().pairs, []);
+  assert.equal(f.calls.length, 0);
+});
+
 test("closed chats, policy restrictions, disabled learning and a low daily limit prevent exchanges", async t => {
   const f = fixture(t);
   for (const key of ["disabledTools", "requireApproval"]) {
