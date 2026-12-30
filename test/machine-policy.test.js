@@ -59,6 +59,22 @@ test("an invalid, linked, oversized or unreadable policy pauses managed capabili
   }
 });
 
+// Accepted before Labs ships, so a policy that names it can be deployed (#1536).
+test("disableLabs is accepted, keeps the other restrictions and must be a boolean", () => {
+  const { disableLabs, ...others } = parseMachinePolicy({ ...profile, disableLabs: true });
+  const { disableLabs: unset, ...before } = restricted;
+  assert.equal(disableLabs, true);
+  assert.equal(unset, false);
+  assert.deepEqual(others, before);
+  assert.equal(others.invalid, undefined);
+  assert.equal(parseMachinePolicy({ version: 1, disableLabs: false }).disableLabs, false);
+  for (const value of ["true", 1, null, []]) {
+    const broken = parseMachinePolicy({ ...profile, disableLabs: value });
+    assert.ok(broken.invalid && broken.disableLabs && broken.disableScheduledRuns, JSON.stringify(value));
+  }
+  assert.equal(parseMachinePolicy({ version: 1, disablelabs: true }).invalid, true, "an unknown key still fails closed");
+});
+
 test("disabled extensions never execute module initialization", async () => {
   mkdirSync(TOOLS_DIR, { recursive: true });
   const marker = join(fixture.root, "loaded");

@@ -6,15 +6,21 @@ import { join } from "node:path";
 import { TOOL_NAME_PATTERN } from "./constants.js";
 import { knownMachineFolders } from "./windows-system.js";
 
-const FLAGS = ["disableCustomTools", "disableScheduledRuns"];
+// disableLabs is accepted ahead of Labs (#1537) and has no effect yet (#1536).
+const FLAGS = ["disableCustomTools", "disableScheduledRuns", "disableLabs"];
 const LISTS = ["disabledTools", "requireApproval"];
-// Older administrator policies still include this retired switch.
+// Any other key makes the whole policy invalid, on purpose (#1536). It may be
+// a misspelled restriction or one only a newer build knows, and running on
+// without it would lift a restriction the administrator believes is in force.
+// So a build must accept a new key before a release needs it, and
+// docs/deploying.md names the oldest version that does.
+// Older administrator policies still include the retired disableRemoteDesktop.
 const KEYS = new Set(["version", "disableRemoteDesktop", ...FLAGS, ...LISTS]);
 const MAX_BYTES = 32 * 1024;
 const NONE = Object.freeze([]);
 const UNMANAGED = Object.freeze({ managed: false, disabledTools: NONE, requireApproval: NONE });
 const INVALID = Object.freeze({ ...UNMANAGED, managed: true, invalid: true,
-  disableCustomTools: true, disableScheduledRuns: true });
+  disableCustomTools: true, disableScheduledRuns: true, disableLabs: true });
 export const SCHEDULE_BLOCKED = "Scheduled tasks and bot runs are disabled by your administrator.";
 
 export function parseMachinePolicy(value) {

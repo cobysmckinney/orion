@@ -1,0 +1,1 @@
+Administrators can add "disableLabs" to the Windows policy file ahead of Labs, the experimental features a later release adds. It has no effect yet. Gizmo 27.2 and earlier 27.3 betas reject a policy that names it, so update every computer first.
