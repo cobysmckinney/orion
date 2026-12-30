@@ -114,6 +114,8 @@ The manual is `README.md` and `docs/*.md`. The desktop Help page and the termina
 
 GitHub Actions builds, signs and publishes GitHub Releases. The [website Worker](../site/README.md#deploying-the-site) serves `letgizmo.work` and `agent.ascii.computer` and streams update files from GitHub Pages. Copies from 27.1 read `https://agent.ascii.computer/releases/<channel>.json`. Copies up to 6.4 read `/content/`, a copy of the [release tree](#the-release-tree-and-manifests) that Pages serves as a bridge. See [Publishing a release](../site/README.md#publishing-a-release).
 
+After deploying the website, run `node scripts/verify-site.js` from the deployed revision. Both live hosts must pass the [site release gate](../site/README.md#site-release-gate) before sharing the site or announcing the release.
+
 ### Branches
 
 - `next` is the default branch. Pull requests go to it once the suite and the desktop smoke test pass, including changes still waiting to be tried on real hardware. The nightly beta is cut from it.

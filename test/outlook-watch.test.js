@@ -156,6 +156,82 @@ test('a malformed Outlook continuation cannot turn a partial check into a no-rep
   assert.equal(findJob(job.id).outlook.closed, 'Check failed');
 });
 
+function messagePages(...pages) {
+  return query => {
+    const index = Number(query.get('$skiptoken'));
+    const next = 'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=' + (index + 1);
+    return { value: pages[index], ...(index + 1 < pages.length && { '@odata.nextLink': next }) };
+  };
+}
+
+test('a duplicate ID across Outlook pages or a far-future timestamp cannot seed a watch', async () => {
+  const box = mailbox();
+  const { rows } = await box.picker.threads();
+  const save = () => box.picker.watch(rows[0].choice, null, 'reply', 5, box.start + 60 * minute);
+  box.page = messagePages(box.messages, box.messages);
+  await assert.rejects(save(), /whole Outlook thread/);
+  box.page = messagePages([...box.messages, mail('future', box.now + 90_001)]);
+  await assert.rejects(save(), /whole Outlook thread/);
+  assert.deepEqual(readJobs(), []);
+});
+
+test('a watch saved with an earlier duplicate Outlook baseline cannot claim a result', async () => {
+  const box = mailbox();
+  const job = await box.create();
+  const reads = box.reads.length;
+  updateJobs(jobs => jobs.map(entry => ({ ...entry, outlook: { ...entry.outlook,
+    baseline: [...entry.outlook.baseline, ...entry.outlook.baseline] } })));
+  assert.equal((await box.check(job.id, 62)).outcome, 'Partial');
+  assert.equal(box.reads.length, reads);
+  assert.equal(findJob(job.id).outlook.closed, 'Check failed');
+});
+
+for (const issue of ['missing baseline', 'missing baseline with reply', 'duplicate across pages', 'future receipt']) {
+  test('an inconsistent Outlook thread pauses before expiry and fails at the deadline · ' + issue, async () => {
+    const box = mailbox();
+    box.messages.push(mail('second', box.start - 1));
+    const job = await box.create({ mode: 'both' });
+    const [first, second] = box.messages;
+    for (const elapsed of [5, 62]) {
+      if (issue === 'missing baseline') box.page = messagePages([first]);
+      if (issue === 'missing baseline with reply') box.page = messagePages([first, mail('new', box.start + 1)]);
+      if (issue === 'duplicate across pages') box.page = messagePages([first], [first], [second]);
+      if (issue === 'future receipt') box.page = messagePages([first, second, mail('future', box.start + (elapsed + 35) * minute)]);
+      const result = await box.check(job.id, elapsed);
+      assert.equal(result.outcome, 'Partial');
+      assert.doesNotMatch(result.reply, /No incoming|reply arrived|https:/);
+      const saved = findJob(job.id);
+      assert.equal(saved.enabled, false);
+      assert.equal(saved.next_run_at, null);
+      assert.equal(saved.outlook.checked, job.outlook.checked);
+      assert.deepEqual(saved.outlook.baseline, job.outlook.baseline);
+      assert.equal(saved.outlook.closed, elapsed === 5 ? null : 'Check failed');
+      if (elapsed === 5) setJobEnabled(job.id, true, undefined, box.now);
+    }
+  });
+}
+
+test('Outlook accepts reordered pages and small clock differences without moving the deadline', async () => {
+  const box = mailbox();
+  box.messages.push(mail('second', box.start + 90_000));
+  const job = await box.create({ mode: 'both' });
+  const [first, second] = box.messages;
+  box.page = messagePages([second], [first]);
+  assert.equal((await box.check(job.id, 5)).quiet, true);
+  assert.equal(findJob(job.id).outlook.checked, box.now);
+  box.page = messagePages([second], [first, mail('too-late', job.outlook.deadline + 1)]);
+  assert.match((await box.check(job.id, 62)).reply, /No incoming reply/);
+  assert.equal(findJob(job.id).outlook.closed, 'Deadline reached');
+});
+
+test('an Outlook reply up to 90 seconds ahead of the poll can still match before the deadline', async () => {
+  const box = mailbox();
+  const job = await box.create();
+  box.messages.push(mail('reply', box.start + 5 * minute + 90_000));
+  assert.match((await box.check(job.id, 5)).reply, /reply arrived/);
+  assert.equal(findJob(job.id).outlook.closed, 'Reply received');
+});
+
 test('ten unchanged checks make no reports, a new incoming reply alerts once across restarts', async () => {
   const box = mailbox();
   const bot = createBot({ name: 'Inbox', mission: 'Review messages' });

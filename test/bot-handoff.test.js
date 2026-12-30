@@ -393,6 +393,128 @@ test("a failed team revision retries the whole assignment from its last complete
   }
 });
 
+for (const retry of ["Try again.", "/continue"]) {
+  test("a returning editor skipped after a profile change can rejoin through " + retry + " after restore", async t => {
+    const writer = make("Writer"), editor = make("Editor");
+    const ids = [writer.id, editor.id];
+    const { main, manager, requests, events, send, target, summary } = await setup(t, [writer, editor], (_bot, _text, i) => {
+      if (i === 4) updateBot(editor.id, { name: "Unavailable" });
+      return ["Original opening.", "Original closing.", "Both sections ready.", "Tentative opening.",
+        "Editor wasn't available.", "Revised opening.", "Revised closing.", "Updated."][i - 1];
+    });
+    await send(main, "@Writer and @Editor draft this together.", ids);
+    const original = summary(main).handoff.replyId;
+    await send(main, "Shorten the opening and closing.");
+    assert.deepEqual(requests.map(request => request.bot), ["Writer", "Editor", null, "Writer", null]);
+    assert.match(requests[4].text, /no longer available/);
+    const agent = manager.get(main).agent;
+    const saved = loadSession(agent.recoveryId);
+    assert.equal(saved.replyRecords.at(-1).outcome, "Partial");
+    assert.equal(saved.botHandoff?.replyId, original);
+    assert.deepEqual(saved.botHandoff.members.map(member => member.work), ["Original opening.", "Original closing."]);
+    assert.equal(saved.botHandoff.members[0].retryRequest, "Shorten the opening and closing.");
+    assert.equal(saved.botHandoff.members[1].retryRequest, undefined, "the editor never received the requested change");
+    const copy = saveSession(saved);
+    await send(main, "/new");
+    updateBot(editor.id, { name: "Editor" });
+    await send(main, "/resume " + copy.id);
+    assert.equal(summary(main).handoff.replyId, original);
+    assert.deepEqual(target(main, "Try again.").handoff.botIds, ids);
+    if (retry === "/continue") {
+      await manager.submitDraft(main, retry);
+      await until(() => summary(main).status === "awaiting_approval" || requests.length > 5);
+      assert.equal(requests.length, 5);
+      const prompt = events.find(event => event.type === "prompt");
+      assert.match(prompt.effect.what, /@Writer, @Editor/);
+      manager.answer(main, prompt.id, "approve");
+      await until(() => summary(main).status === "idle");
+    } else await send(main, retry);
+    assert.deepEqual(requests.slice(5).map(request => request.bot), ["Writer", "Editor", null]);
+    assert.match(requests[5].text, /Original opening/);
+    assert.match(requests[5].text, /Shorten the opening and closing/);
+    assert.match(requests[6].text, /Original closing/);
+    assert.doesNotMatch(requests[6].text, /Shorten the opening and closing|Original opening/);
+    for (const request of requests.slice(5, 7)) assert.doesNotMatch(request.text, /Tentative opening|wasn't available/);
+    const revised = loadSession(agent.recoveryId).botHandoff;
+    assert.notEqual(revised.replyId, original);
+    assert.deepEqual(revised.members.map(member => member.work), ["Revised opening.", "Revised closing."]);
+    assert.equal(revised.retryAfter, undefined);
+  });
+}
+
+for (const mode of ["native", "bridge"]) {
+  test("lookups during a failed single-author edit keep only that author selected after /resume in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const writer = make("Writer"), editor = make("Editor"), profiles = [writer, editor];
+    const { main, manager, requests, send, target, summary, choices } = await setup(t, profiles, (_bot, _text, i) => {
+      if (i === 4) throw new Error("Writer unavailable.");
+      if (i === 5 || i === 6) {
+        const name = i === 5 ? "list_files" : "file_info";
+        return mode === "native" ? callsWith(name, { path: "." }) : `gizmo: ${name}({"path":"."})`;
+      }
+      return ["Complete opening.", "Complete closing.", "Both sections ready.", "", "", "",
+        "Writer couldn't finish.", "New opening.", "Updated."][i - 1];
+    });
+    await send(main, "@Writer and @Editor draft this together.", [writer.id, editor.id]);
+    const original = summary(main).handoff.replyId;
+    const text = "@Writer, shorten the opening.";
+    const { handoff } = mentionedFollowUp(choices(main), botMentions(text, botRosterHandles(profiles)), text);
+    await manager.submitDraft(main, text, [], [writer.id], handoff);
+    await until(() => summary(main).status === "idle");
+    const agent = manager.get(main).agent;
+    const saved = loadSession(agent.recoveryId);
+    assert.equal(saved.replyRecords.at(-1).outcome, "Partial");
+    assert.equal(saved.replyRecords.at(-1).sources.at(-1)?.access, "metadata");
+    assert.equal(agent.botHandoff?.replyId, original);
+    assert.equal(saved.botHandoff?.replyId, original);
+    assert.deepEqual(saved.botHandoff.members.map(member => member.work), ["Complete opening.", "Complete closing."]);
+    const copy = saveSession(saved);
+    await send(main, "/new");
+    await send(main, "/resume " + copy.id);
+    assert.deepEqual(target(main, "Make it warmer.").handoff.botIds, [writer.id, editor.id]);
+    assert.deepEqual(target(main, "Try again.").handoff.botIds, [writer.id]);
+    await send(main, "Try again.");
+    assert.deepEqual(requests.slice(7).map(request => request.bot), ["Writer", null]);
+    assert.match(requests[7].text, /Complete opening/);
+    assert.match(requests[7].text, /shorten the opening/);
+    assert.doesNotMatch(requests[7].text, /Complete closing|Writer couldn't finish|Requested operation/);
+  });
+}
+
+for (const changed of [false, true]) {
+  test("a lead failure after a lookup " + (changed ? "retires the draft after a change" : "keeps the delivered draft"), async t => {
+    const writer = make("Writer");
+    let writes = 0;
+    const name = "change_setting";
+    const change = { name, execute: () => ({ writes: ++writes }), definition: { type: "function", effect: "mutating",
+      function: { name, description: "Fixture change", parameters: { type: "object", properties: {} } } } };
+    addApprovalRule({ tool: name, decision: "allow" });
+    const { main, manager, send, requests, summary } = await setup(t, [writer], (_bot, _text, i) => {
+      if (i === 4 && changed) return callsWith(name, {});
+      if (i === 4 + Number(changed)) return callsWith("list_files", { path: "." });
+      if (i === 5 + Number(changed)) throw new Error("Lead unavailable.");
+      return ["Delivered.", "Ready.", "Unpublished."][i - 1];
+    }, { loadCustomTools: async () => [change] });
+    await send(main, "@Writer draft an invitation.", [writer.id]);
+    const original = summary(main).handoff.replyId;
+    await send(main, "Make it warmer.");
+    const agent = manager.get(main).agent;
+    const saved = loadSession(agent.recoveryId);
+    assert.equal(requests.length, 5 + Number(changed));
+    assert.equal(writes, Number(changed));
+    assert.equal(saved.replyRecords.at(-1).outcome, "Needs attention");
+    assert.equal(agent.botHandoff?.replyId, changed ? undefined : original);
+    assert.equal(saved.botHandoff?.replyId, changed ? undefined : original);
+    if (!changed) {
+      assert.equal(saved.botHandoff.members[0].work, "Delivered.");
+      const receipt = saved.replyRecords.at(-1);
+      const action = { at: receipt.sentAt, tool: name, label: "Change setting", state: "submitted" };
+      const replyRecords = saved.replyRecords.with(-1, { ...receipt, actions: [action] });
+      assert.equal(serializeSession({ ...saved, replyRecords }).botHandoff, undefined);
+    }
+  });
+}
+
 test("no retry or unattended reuse of a stale, replaced, ineligible or explicitly dismissed handoff", async t => {
   const writer = make("Writer"), other = make("Other");
   const { main, requests, send, target, manager, summary } = await setup(t, [writer, other], bot => bot ? "Private draft." : "Ready.");

@@ -49,9 +49,10 @@ async function mailbox({ remember = true, scheduled = true, granted = ['gmail'] 
     const path = parsed.pathname.split('/');
     box.calls.push({ url: parsed, options });
     await box.beforeResponse?.();
-    if (box.failure) return Response.json({ error: { message: 'private failure details' } }, { status: box.failure });
+    const status = typeof box.failure === 'function' ? box.failure(parsed) : box.failure;
+    if (status) return Response.json({ error: { message: 'private failure details' } }, { status });
     if (path.at(-1) === 'messages') {
-      return Response.json({ messages: box.messages.map(({ id, threadId }) => ({ id, threadId })) });
+      return Response.json({ messages: box.messages.map(({ id, threadId }) => ({ id, threadId })), ...box.listExtra });
     }
     if (path.at(-2) === 'messages') return Response.json(box.messages.find(row => row.id === path.at(-1)));
     if (path.at(-2) !== 'threads' || path.at(-1) !== threadId) throw new Error('wrong endpoint');
@@ -570,6 +571,117 @@ test('a Gmail event checks Inbox metadata only, filters literal subject and From
   assert.equal(findJob(job.id).enabled, false);
   assert.equal(box.calls.length, calls);
   assert.equal((await run()).quiet, true);
+});
+
+test('only the Gmail inbox check has a 51-request allowance, still enforced by the transport', async t => {
+  const box = await mailbox();
+  const account = box.service.gmailAccount();
+  // Simulate an adapter that tries to exceed its allowance, independent
+  // of the limits that the real adapter applies to the list response.
+  async function overread(request) {
+    for (let i = 0; i < 52; i++) await request({ url: 'https://gmail.googleapis.com/gmail/v1/users/me/messages' });
+  }
+  t.mock.method(GOOGLE_APP, 'gmailHeaders', overread);
+  for (const [selection, allowance] of [[{ inboxSince: 0 }, 51], [{ threadId }, 26], [{ subject: title }, 26]]) {
+    box.calls.length = 0;
+    await assert.rejects(box.service.gmailHeaders(account, selection), { reason: 'invalid' });
+    assert.equal(box.calls.length, allowance);
+  }
+  t.mock.method(GOOGLE_APP.actions.gmail_search, 'run', (_, request) => overread(request));
+  box.calls.length = 0;
+  const args = { app: 'google', action: 'gmail_search', query: 'in:inbox' };
+  assert.equal((await box.service.read({ ...args, gmailInbox: true })).reason, 'invalid');
+  assert.equal(box.calls.length, 0);
+  assert.equal((await box.service.read(args, { unattended: true })).reason, 'invalid');
+  assert.equal(box.calls.length, 26);
+});
+
+async function inboxBatch(count, matches = 1) {
+  const { armEventTask, eventDefinition } = await import('../src/event-triggers.js');
+  const { eventTarget } = await import('../src/event-sources.js');
+  const { runJobHere } = await import('../src/scheduler.js');
+  const box = await mailbox();
+  const deps = { service: box.service, now: () => box.now };
+  const job = await armEventTask(eventDefinition(eventTarget({ source: 'gmail' }, deps),
+    { name: 'Billing', source: 'gmail', action: 'notify', sender: 'sales@example.org' }), deps);
+  box.calls.length = 0;
+  // Replace the setup row. Only the last messages match, and the next poll
+  // sees them again in the overlap window.
+  box.messages = Array.from({ length: count }, (_, i) => message('mail-' + i, box.start + 5 * minute,
+    i < count - matches ? 'other@example.org' : 'sales@example.org'));
+  const run = () => {
+    box.now += 5 * minute;
+    return runJobHere(job.id, { eventSources: deps, notify: notice => box.notices.push(notice) });
+  };
+  return { box, job, run };
+}
+
+for (const count of [25, 26, 49, 50]) {
+  test('a Gmail trigger finds the last of ' + count + ' messages exactly once across two polls', async () => {
+    const { messageStamp } = await import('../src/reply-watch.js');
+    const { box, job, run } = await inboxBatch(count);
+    const result = await run();
+    assert.equal(result.outcome, 'Finished');
+    assert.equal(result.notice.message, 'A new Gmail message matched.');
+    assert.equal(box.calls[0].url.searchParams.get('maxResults'), '50');
+    assert.equal(box.calls.length, count + 1);
+    const saved = findJob(job.id);
+    assert.equal(saved.enabled, true);
+    assert.ok(saved.next_run_at);
+    assert.equal(saved.event.checked, box.now);
+    assert.deepEqual(saved.event.seen, [messageStamp(box.messages.at(-1).id)]);
+    assert.equal((await run()).quiet, true);
+    assert.equal(box.calls.length, 2 * (count + 1));
+    assert.equal(box.notices.length, 1);
+    assert.equal(findJob(job.id).event.checked, box.now);
+    assert.deepEqual(findJob(job.id).event.seen, saved.event.seen);
+  });
+}
+
+for (const [reason, count, matches, extra] of [
+  ['51 messages', 51, 1],
+  ['a continuation token', 1, 1, { nextPageToken: 'unread' }],
+  ['a truncated page', 1, 1, { truncated: true }],
+  ['an incomplete search', 1, 1, { incompleteSearch: true }],
+  ['21 matches', 21, 21],
+]) {
+  test('a Gmail trigger pauses without claiming mail for ' + reason, async () => {
+    const { box, job, run } = await inboxBatch(count, matches);
+    box.listExtra = extra;
+    const result = await run();
+    assert.equal(result.outcome, 'Partial');
+    assert.match(result.reply, matches > 20 ? /More than 20 matches/ : /partial inbox|50 messages/i);
+    assert.equal(box.calls.length, matches > 20 ? count + 1 : 1);
+    const saved = findJob(job.id);
+    assert.equal(saved.enabled, false);
+    assert.equal(saved.next_run_at, null);
+    assert.equal(saved.event.checked, job.event.checked);
+    assert.deepEqual(saved.event.seen, job.event.seen);
+    assert.equal((await run()).quiet, true);
+    assert.equal(box.notices.length, 1);
+    assert.match(box.notices[0].message, /paused/);
+  });
+}
+
+test('a late rate limit in a full Gmail inbox check preserves the window and delivers pending mail once', async () => {
+  const { box, job, run } = await inboxBatch(50, 20);
+  box.failure = url => url.pathname.endsWith('/mail-49') && 429;
+  assert.equal((await run()).quiet, true);
+  assert.equal(box.calls.length, 51);
+  const pending = findJob(job.id);
+  assert.equal(pending.enabled, true);
+  assert.equal(pending.event.failures, 1);
+  assert.equal(pending.event.checked, job.event.checked);
+  assert.deepEqual(pending.event.seen, job.event.seen);
+  assert.equal(box.notices.length, 0);
+  box.failure = null;
+  assert.equal((await run()).notice.message, '20 new Gmail messages matched.');
+  assert.equal(box.calls[51].url.href, box.calls[0].url.href);
+  assert.equal(findJob(job.id).event.failures, undefined);
+  assert.equal(findJob(job.id).event.checked, box.now);
+  assert.equal(findJob(job.id).event.seen.length, 20);
+  assert.equal((await run()).quiet, true);
+  assert.equal(box.notices.length, 1);
 });
 
 test('Gmail triggers require a saved account with scheduled access, and stale results cannot undo a pause', async () => {
