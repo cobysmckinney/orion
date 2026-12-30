@@ -17,7 +17,7 @@ import { assertPublicUrl } from "./web-guard.js";
 import { documentExtension, saveDocument } from "./web-downloads.js";
 import { MAX_DOCUMENT_BYTES } from "./constants.js";
 import { DATA_DIR_LABEL } from "./data-dir.js";
-import { rankDocuments, tokenize } from "./search-terms.js";
+import { firstTermCenter, rankDocuments, tokenize } from "./search-terms.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
 
 const FETCH_TIMEOUT_MS = 20_000;
@@ -197,6 +197,7 @@ function mainRegion(html) {
 }
 
 const BLOCK_TAGS = "p|div|section|article|header|ul|ol|table|tr|blockquote|pre|dl|dt|dd";
+const BLOCK_END = new RegExp(`</(${BLOCK_TAGS}|h[1-6])\\s*>`, "gi");
 
 // A small, dependency-free HTML to Markdown-ish text conversion: headings,
 // paragraphs, list items, links and table cells survive; scripts, styles
@@ -212,16 +213,26 @@ export function htmlToText(html, baseUrl = "") {
   // Keep form content (ASP.NET WebForms wraps the whole page in <form>);
   // drop only the controls.
   text = replaceOpeningTags(text, "input|select|textarea|button", "");
-  text = replaceElements(text, "h[1-6]", ({ name, inner }) => `\n\n${"#".repeat(Number(name[1]))} ${stripTags(inner).trim()}\n\n`);
-  text = replaceElements(text, "a", ({ attributes, inner }) => {
+  const formatLink = ({ attributes, inner }) => {
     const label = stripTags(inner).replace(/\s+/g, " ").trim();
-    const href = absoluteUrl(attribute(attributes, "href"), baseUrl);
+    const target = attribute(attributes, "href").trim();
+    const href = target.startsWith("#") ? "" : absoluteUrl(target, baseUrl);
     return label && href && !href.startsWith(`${baseUrl}#`) ? `[${label}](${href})` : label;
+  };
+  // Format links inside a heading before removing its other tags. Keep the
+  // whole label on the same line as the # marks so pagePassages sees it.
+  text = replaceElements(text, "h[1-6]", ({ name, inner }) => {
+    let label = inner;
+    if (inner.includes("<")) {
+      const inline = replaceOpeningTags(inner, `br|${BLOCK_TAGS}`, " ").replace(BLOCK_END, " ");
+      label = stripTags(replaceElements(inline, "a", formatLink));
+    }
+    return `\n\n${"#".repeat(Number(name[1]))} ${label.replace(/\s+/g, " ").trim()}\n\n`;
   });
+  text = replaceElements(text, "a", formatLink);
   text = replaceOpeningTags(text, "li", "\n- ");
   text = replaceOpeningTags(text, "td|th", " | ");
-  text = text.replace(/<br\s*\/?>/gi, "\n")
-    .replace(new RegExp(`</(${BLOCK_TAGS}|h[1-6])\\s*>`, "gi"), "\n");
+  text = text.replace(/<br\s*\/?>/gi, "\n").replace(BLOCK_END, "\n");
   text = stripTags(replaceOpeningTags(text, BLOCK_TAGS, "\n"));
   text = decodeEntities(text)
     .replace(/[ \t\f\v\u00a0]+/g, " ")
@@ -521,6 +532,29 @@ export function pagePassages(text) {
   return passages;
 }
 
+function passageExcerpt({ start, end, text, heading }, query, maxChars = Infinity) {
+  const header = (from, to) => `[characters ${from}-${to}${heading ? `, under "${heading}"` : ""}]\n`;
+  const body = text.trim();
+  start += text.indexOf(body);
+  const whole = header(start, start + body.length) + body;
+  if (whole.length <= maxChars) return whole;
+
+  // Both offsets may gain digits as the window moves. Reserve enough for either.
+  const width = Math.floor(maxChars) - header(end, end).length;
+  if (width <= 0) return null;
+  // If only the heading matched, show the beginning of the passage.
+  const center = firstTermCenter(body, tokenize(query));
+  let left = Math.max(0, Math.min(Math.floor(center - width / 2), body.length - width));
+  let right = left + width;
+  // Narrow either edge that would split a surrogate pair.
+  if ((body.charCodeAt(left) & 0xfc00) === 0xdc00) left++;
+  if ((body.charCodeAt(right - 1) & 0xfc00) === 0xd800) right--;
+  const window = body.slice(left, right);
+  const shown = window.trim();
+  const from = start + left + window.indexOf(shown);
+  return header(from, from + shown.length) + shown;
+}
+
 // The passages that match query best, best first, within maxChars, each
 // headed by where it is on the page. null when nothing matches.
 // matched: how many passages contain any of its words.
@@ -532,8 +566,9 @@ export function matchingPassages(text, query, maxChars) {
   let used = 0;
   const close = ranked.filter((entry) => entry.score >= ranked[0].score * PASSAGE_MIN_SHARE).slice(0, MAX_PASSAGES);
   for (const { item } of close) {
-    const part = `[characters ${item.start}-${item.end}${item.heading ? `, under "${item.heading}"` : ""}]\n${item.text.trim()}`;
-    if (used + part.length > maxChars) { if (parts.length) break; parts.push(part.slice(0, maxChars)); break; }
+    // Shorten only the best passage. Include subsequent ones if they fit whole.
+    const part = passageExcerpt(item, query, parts.length ? Infinity : maxChars);
+    if (!part || used + part.length > maxChars) break;
     parts.push(part);
     used += part.length + 2;
   }

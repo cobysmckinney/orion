@@ -38,6 +38,20 @@ test("htmlToText keeps headings, lists and absolute links and drops scripts and 
   assert.doesNotMatch(page.text, /steal|Copyright|Home|\.x\{\}/);
 });
 
+test("htmlToText keeps links in headings and only the label of a local anchor", () => {
+  const html = '<h2><em>Permit</em> <a href="/fees"><strong>fees</strong></a> and <a href="#local">details</a></h2>';
+  assert.equal(htmlToText(html, "https://example.test/guide#top").text, "## Permit [fees](https://example.test/fees) and details");
+});
+
+test("blocks and breaks inside a heading keep its marker, text and links on one line", () => {
+  const html = '<h2><div>Block heading</div></h2><p>First paragraph.</p>' +
+    '<h3>Permit<br><div><a href="/fees">fees<br/>and rates</a></div><a href="#local">details</a></h3><p>Second paragraph.</p>';
+  const { text } = htmlToText(html, "https://example.test/guide");
+  const heading = "Permit [fees and rates](https://example.test/fees) details";
+  assert.equal(text, `## Block heading\n\nFirst paragraph.\n\n### ${heading}\n\nSecond paragraph.`);
+  assert.deepEqual(pagePassages(text).map(passage => passage.heading), ["Block heading", heading]);
+});
+
 test("an end tag with white space before its \">\" still ends the element", () => {
   const between = htmlToText("<script>var a = 1;</script ><p>Important content.</p><script>var b = 2;</script><p>After.</p>");
   assert.equal(between.text, "Important content.\n\nAfter.");
@@ -127,6 +141,37 @@ test("web_fetch with a query returns the page's matching passages and where each
     assert.match(none.query_note, /No passage matches/);
     assert.ok(none.content.startsWith("# Handbook"));
     assert.equal((await webFetchTool({ url: "https://example.test/handbook", query: 7 }, { lookup: publicLookup })).not_executed, true);
+  });
+});
+
+test("web_fetch includes a late match and reports exactly the characters shown, even after trimming", async () => {
+  const text = "Intro\r\n\r\n" + "plain ".repeat(200) + "permit  \r\n\r\nEnd";
+  const url = "https://example.test/permits";
+  await withFetch(async () => new Response(text), async () => {
+    for (const max_chars of [500, 10_000]) {
+      const found = await webFetchTool({ url, query: "permits", max_chars }, { lookup: publicLookup });
+      assert.equal(found.passages_shown, 1);
+      assert.ok(found.content.length <= max_chars);
+      const [, from, to, body] = /^\[characters (\d+)-(\d+)\]\n([\s\S]*)$/.exec(found.content);
+      assert.match(body, /permit$/);
+      assert.equal(body, text.slice(Number(from), Number(to)));
+      if (max_chars === 10_000) assert.equal(Number(from), text.indexOf("plain"));
+    }
+  });
+});
+
+test("a short web_fetch excerpt centers a matching prefix in the original text and budgets for its heading", async () => {
+  const heading = "Application information";
+  // The initial substring is not a word match. Each ligature expands during normalization.
+  const text = `## ${heading}\r\n\r\nprerestart ` + "ﬁle ".repeat(200) + "📌".repeat(150) + "RESTARTING" + "📌".repeat(150);
+  await withFetch(async () => new Response(text), async () => {
+    const found = await webFetchTool({ url: "https://example.test/restart", query: "restart", max_chars: 500 }, { lookup: publicLookup });
+    assert.ok(found.content.length <= 500);
+    const [, from, to, label, body] = /^\[characters (\d+)-(\d+), under "([^"]+)"\]\n([\s\S]*)$/.exec(found.content);
+    assert.equal(label, heading);
+    assert.equal(body, text.slice(Number(from), Number(to)));
+    assert.ok(body.isWellFormed(), "neither edge splits a surrogate pair");
+    assert.ok(body.indexOf("RESTARTING") > 150 && body.indexOf("RESTARTING") < body.length - 150);
   });
 });
 
