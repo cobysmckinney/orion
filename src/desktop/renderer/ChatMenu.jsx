@@ -56,7 +56,7 @@ export function ConversationActions({ chat, bot, summary, busy, activityOpen, on
         <Icon name="pencil" size={16} /><span>Rename conversation</span></MenuItem>
     </>}
     <MenuItem id="activity-toggle" aria-controls="activity" aria-expanded={activityOpen} onClick={act(() => actions.toggleActivity())}>
-      <Icon name="pulse" size={16} /><span>Activity and diagnostics{showUsage && chat.sessionUsage && <small>{chat.sessionUsage} in this session</small>}</span></MenuItem>
+      <Icon name="pulse" size={16} /><span>Run details{showUsage && chat.sessionUsage && <small>{chat.sessionUsage} in this session</small>}</span></MenuItem>
     {canRun && <MenuItem disabled={Boolean(unavailable)} title={unavailable || 'Run once in the background'}
       onClick={act(() => actions.runBot(bot.id))}><Icon name="play" size={16} />Run instructions now</MenuItem>}
     {(bot || canManage) && <span className="header-menu-sep" role="separator" />}

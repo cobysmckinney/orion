@@ -42,7 +42,7 @@ Restart (here or in Settings, Updates) brings back the selected bot, the text in
 
 An empty message area shows the bot's face, a message box and a few ways to start. Gizmo shows unfinished work, the next scheduled task and a count of new results when available. To view or edit a specialist’s instructions, open **Bot settings → Profile**. Pick a suggestion to fill the message box, then edit it before sending. **Summarize a file** also opens the file picker. The optional tour covers messaging, watching work, answering questions and switching bots. In Settings, open Updates and choose **Take the tour** to replay it or **Feature guide** to explore individual topics.
 
-The header puts **History** on the left and **Browser** and **Files** on the right. Open **⋯** in the header to copy messages, manage the conversation or check **Activity and diagnostics**. **Stop** interrupts a running task. A specialist’s messages, notebook and reports stay with it when you end a session.
+The header puts **History** on the left and **Browser** and **Files** on the right. Open **⋯** in the header to copy messages, manage the conversation or check **Run details**. **Stop** interrupts a running task. A specialist’s messages, notebook and reports stay with it when you end a session.
 
 Between tasks, select the green checkmark beside **⋯** to start a fresh conversation with the same bot. Your draft stays in the message box. The bot keeps its settings and working folder. You can read the previous conversation in that bot’s **History**. Gizmo asks before discarding any messages it couldn’t save or browser notes still waiting to be sent.
 
@@ -134,11 +134,11 @@ Stop cancels a task. Cancelling does not undo an action already sent, or prove i
 
 A reply whose tools created, changed, moved, copied or downloaded files lists them under the answer, with Show in folder, which selects the file in the file manager (it never opens it). Copy under a reply, a run report or your own message copies its Markdown. **⋯ → Copy messages** in the chat header copies the conversation as Markdown, leaving out work steps. Right-click in the window for Cut, Copy, Paste and Select all, spelling suggestions on a misspelled word in the message box, and Copy link address on a link.
 
-## Activity and usage
+## Run details and usage
 
-Open **⋯ → Activity and diagnostics** in the chat header for the live log, context window, token usage and debug packs. "Show reasoning in replies" there (or `/thinking`) opens reasoning by default. Debug packs save themselves when something fails. Save snapshot adds one now and Open shows `~/.orion/debug` (see [Troubleshooting](troubleshooting.md)).
+Open **⋯ → Run details** in the chat header for the live log, context window, token usage and debug packs. "Show reasoning in replies" there (or `/thinking`) opens reasoning by default. Debug packs save themselves when something fails. Save snapshot adds one now and Open shows `~/.orion/debug` (see [Troubleshooting](troubleshooting.md)).
 
-Choose **Usage** in the sidebar for totals across your work. Turn on **Show usage and cost** in **Settings → Advanced → Behavior → Replies** to see token counts under replies and a session total below **Activity and diagnostics** in the chat menu. This setting starts off.
+Choose **Usage** in the sidebar for totals across your work. Turn on **Show usage and cost** in **Settings → Advanced → Behavior → Replies** to see token counts under replies and a session total below **Run details** in the chat menu. This setting starts off.
 
 Add token prices in **Settings → Advanced → Model details** for estimates. A dash means some requests in the total had no prices. A complete estimate of zero shows $0.00. The `/usage` command shows tokens for the last request, the conversation, today and the last 7 and 30 days, including the cached share. Daily totals are kept in `~/.orion/usage.json`.
 

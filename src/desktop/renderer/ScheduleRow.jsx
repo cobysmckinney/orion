@@ -12,7 +12,7 @@ import { ScheduleHistory } from './ScheduleHistory.jsx';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { isDailyBrief, MAIL_ONLY, requiredBriefSources } from '../../daily-brief.js';
 
-// Opening one task never marks the rest of the bot's results seen.
+// Expanding the task or editing its schedule never opens a report.
 export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession }) {
   const { type, item } = entry;
   const bot = type === 'bot' ? item : null;
@@ -23,8 +23,7 @@ export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession })
   const failure = bot ? status?.error : jobErrorText(job);
   const health = isHealthJob(job);
   const changes = healthChangeLines(job);
-  const opened = () => { if (item.newResults > 0 && item.runStarts?.length) onAction(item.id, 'seen', item.runStarts[0]); };
-  return <ExpandableRow onOpen={opened} focused={focused} data-task-id={item.id} meta={meta}
+  return <ExpandableRow focused={focused} data-task-id={item.id} meta={meta}
     controls={<div className="row-controls">
       {!job?.watch?.closed && <RunControls item={item} onAction={onAction} onEdit={job?.watch || job?.event ? null : onEdit} />}
     </div>}

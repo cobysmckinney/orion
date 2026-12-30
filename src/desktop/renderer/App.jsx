@@ -3,6 +3,7 @@ import { CloseButton } from './Icons.jsx';
 import { BotProfiles } from './BotAvatar.jsx';
 import { AutomaticWorkNotice } from './AutomaticWork.jsx';
 import { BotPanel, useBotPanel } from './BotPanel.jsx';
+import { ReportDirectory } from './RunReport.jsx';
 import { BotRemoval, botEditorTarget } from './BotsPage.jsx';
 import { BotGroupEditor } from './BotGroupEditor.jsx';
 import { botForShortcut, botForSummary, orion, groupedRoster, welcomeWork } from './bots-view.js';
@@ -167,6 +168,7 @@ export function App() {
   const { toast, toastKind, setToast, dismissToast, report, shownRef } = useProblems(storeRef, dispatch);
   const refresh = store.scheduleVersion + store.runsFinished;
   const { bots: sidebarBots, mainBot, reloadBots, changeSchedule, directory, timetable } = useBots(refresh);
+  const reports = useMemo(() => ({ profiles: directory.profiles, onSchedule: changeSchedule }), [directory.profiles, changeSchedule]);
   // The chats, each with what its browser waits on the user for (#809): a
   // chat out of view whose page needs the user is marked Needs you; the
   // panel stays with the chat in view. A working chat whose tab the user
@@ -419,6 +421,7 @@ export function App() {
   const [skipTarget, skipText] = chat?.prompt ? ['#prompt', 'Skip to request']
     : summary?.background ? ['#conversation', 'Skip to conversation'] : ['#input', 'Skip to message box'];
   return <BotProfiles preferences={requests.displayed.preferences} saved={requests.loads.appearance.data} onPreferences={requests.savePreferences}>
+    <ReportDirectory.Provider value={reports}>
     <NavigationContext.Provider value={navigate}><PreferencesContext.Provider value={requests.displayed.preferences}><ChatActionsContext.Provider value={handlers.chatActions}><SidebarOpenerContext.Provider value={sidebarOpener}><WhatsNewContext.Provider value={whatsNew}>
     <MinuteClock><div className={`app-shell${collapsed ? ' sidebar-collapsed' : ''}${panelShown ? ' browser-open' : ''}${browserSolo ? ' browser-solo' : ''}`}>
     {!sidebarOverlay && page === 'chat' && chat && <a className="skip-link" href={skipTarget}
@@ -497,6 +500,7 @@ export function App() {
       onResumeHere={() => handlers.resume(handlers.workspacePrompt.sessionId, true)} />}
     {tour && page === 'chat' && <ErrorBoundary area="tour" overlay><Tour tour={tour} onStep={tourStep} onClose={closeTour} /></ErrorBoundary>}
   </div></MinuteClock></WhatsNewContext.Provider></SidebarOpenerContext.Provider></ChatActionsContext.Provider></PreferencesContext.Provider></NavigationContext.Provider>
+    </ReportDirectory.Provider>
   </BotProfiles>;
 }
 

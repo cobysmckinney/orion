@@ -2,7 +2,7 @@
 
 ## The request budget
 
-Each request has a budget that covers the runtime instructions, guidance, skills, tool definitions and the conversation. It follows the model's context window, or `MAX_CONTEXT_CHARS` and `CONTEXT_TOKENS` when you set them (see [Configuration](configuration.md#requests-and-context)). `/context` shows the window and where it comes from, how much of the budget the conversation uses (instructions and tools, conversation, tool results), and how often older turns were compacted; the desktop shows the same in Activity.
+Each request has a budget that covers the runtime instructions, guidance, skills, tool definitions and the conversation. It follows the model's context window, or `MAX_CONTEXT_CHARS` and `CONTEXT_TOKENS` when you set them (see [Configuration](configuration.md#requests-and-context)). `/context` shows the window and where it comes from, how much of the budget the conversation uses (instructions and tools, conversation, tool results), and how often older turns were compacted; the desktop shows the same in **Run details**.
 
 Completed older turns may be compacted at whole user-turn boundaries, keeping paired native calls and results, earlier summaries, your requirements and the assistant's task state. `COMPACTION` chooses a model-written summary or only a factual record. The current task is never silently dropped. If the fixed context, the active turn or the kept summary cannot fit, Gizmo says so; raise the budget or use `/new` with a short task. Image attachments count as a fixed allowance.
 

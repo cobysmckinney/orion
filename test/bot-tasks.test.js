@@ -36,15 +36,16 @@ const { toolResultMessage } = await import("../src/protocol.js");
 const { reviewDetail } = await import("../src/desktop/run-review.js");
 const { markResultsSeen, runNotificationEvent } = await import("../src/desktop/run-summaries.js");
 const { REPORT_PAGE_CHARS } = await import("../src/run-report-text.js");
+const { saveTaskRun, taskHistory } = await import("../src/task-continuity.js");
 
 beforeEach(() => removeTree(CONFIG_DIR));
 const make = (name, extra) => bots.createBot({ name, mission: "Prefer sources with dates.", ...extra });
 const fields = (name, botId) => ({ name, botId, schedule: "every 2h", prompt: "Summarize the daily news.", approvalMode: "ask" });
 const task = (bot, name = "Digest") => schedule.addJob(fields(name, bot.id));
 const readResult = feature.handlers.read_scheduled_result;
-function savedRun(job, minute, reply = String(minute)) {
+function savedRun(job, minute, reply = String(minute), outcome = "Finished") {
   const started = new Date(Date.UTC(2026, 2, 12, 9, minute)).toISOString();
-  writeRunRecord(job, { started, finished: started, outcome: "Finished", reply });
+  writeRunRecord(job, { started, finished: started, outcome, reply });
   return started;
 }
 
@@ -435,6 +436,69 @@ test("task read positions preserve old timestamps, serialize concurrent visits a
   await markResultsSeen(job.id, next);
   assert.equal(readFileSync(marker, "utf8"), next + "\n");
   assert.ok(fs.readdirSync(dir).some(name => name.startsWith(".seen.unreadable-")));
+});
+
+test("only displaying the latest saved report clears New, without acknowledging a failure", async () => {
+  const { reviewList } = await import("../src/desktop/run-review.js");
+  const bot = make("Research"), job = task(bot);
+  const first = savedRun(job, 1, "First");
+  for (let i = 2; i < 4; i++) savedRun(job, i);
+  const checked = new Date(Date.UTC(2026, 2, 12, 9, 4)).toISOString();
+  await saveTaskRun(job, { started: checked, finished: checked, outcome: "Finished", reply: "Checked." },
+    { checks: [{ key: "file", hash: "one", label: "File" }] }, [], writeRunRecord);
+  const before = taskHistory(job.id);
+  assert.equal(before.verified.at, checked);
+  const latest = savedRun(job, 5, "Unresolved", "Failed");
+  const id = started => [bot.id, job.id, runStem(started)].join("/");
+  const marker = join(SCHEDULE_RUNS_DIR, job.id, ".seen");
+  const unread = () => {
+    assert.equal(desktop.newResultCount(job.id), 1);
+    assert.equal(fs.existsSync(marker), false);
+  };
+  const displayed = async (started, owner = bot.id) => {
+    const view = await desktop.jobActionFromDesktop(job.id, "seen", { owner, started });
+    return view.jobs.find(row => row.id === job.id).newResults;
+  };
+  const outstanding = async () => assert.deepEqual((await reviewList()).items.map(row => row.id), [id(latest)]);
+  unread();
+  await outstanding();
+  assert.equal((await reviewDetail(id(first))).report, "First");
+  assert.equal(await displayed(first), 1);
+  unread();
+  await assert.rejects(reviewDetail(id(latest), 1), /Invalid report page/);
+  unread();
+  assert.equal((await reviewDetail(id(latest))).report, "Unresolved");
+  unread(); // Loading a record alone is not a display.
+  assert.equal(await displayed(latest, "main"), 1);
+  unread();
+  assert.equal(await displayed(latest), 0);
+  assert.equal(readFileSync(marker, "utf8"), latest + "\n");
+  await outstanding();
+  assert.deepEqual(taskHistory(job.id), before);
+  assert.equal(fs.existsSync(join(CONFIG_DIR, "reviewed-runs.json")), false);
+});
+
+test("a stale display cannot mark another owner's result, an on-demand mission or a newer run seen", async () => {
+  const bot = make("Research"), job = task(bot), main = schedule.addJob(fields("Digest"));
+  const manual = savedRun(bot, 1);
+  await profiles.botActionFromDesktop(bot.id, "seen", { owner: bot.id, started: manual });
+  assert.equal(fs.existsSync(join(SCHEDULE_RUNS_DIR, bot.id, ".seen")), false);
+  const started = savedRun(job, 1);
+  const also = savedRun(main, 1);
+  assert.equal(started, also);
+  await reviewDetail([bot.id, job.id, runStem(started)].join("/"));
+  savedRun(job, 2);
+  await desktop.jobActionFromDesktop(job.id, "seen", { owner: bot.id, started });
+  await desktop.jobActionFromDesktop(main.id, "seen", { owner: bot.id, started });
+  for (const id of [job.id, main.id]) assert.equal(fs.existsSync(join(SCHEDULE_RUNS_DIR, id, ".seen")), false);
+  await desktop.jobActionFromDesktop(main.id, "seen", { owner: "main", started });
+  assert.equal(desktop.newResultCount(main.id), 0);
+  assert.equal(desktop.newResultCount(job.id), 1);
+  bots.updateBot(bot.id, { schedule: "every 1h" });
+  const mission = savedRun(bot, 3);
+  await profiles.botActionFromDesktop(bot.id, "seen", { owner: bot.id, started: mission });
+  assert.equal(desktop.newResultCount(bot.id), 0);
+  assert.equal(desktop.newResultCount(job.id), 1);
 });
 
 test("only an on-demand mission reports in chat, including when a named task ran more recently", () => {

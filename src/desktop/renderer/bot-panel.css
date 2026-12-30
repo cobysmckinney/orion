@@ -90,7 +90,6 @@ dialog.bot-panel::backdrop { background: color-mix(in srgb, var(--scrim) 65%, tr
 .thread-body { font-size: var(--t-ui); }
 .thread-body .message-content :is(h2,h3,h4) { font-size: var(--t-body); }
 .thread-body .row-actions { flex-wrap: wrap; }
-.thread-body .result-error { margin: 6px 0 0; color: var(--danger); }
 .result-outcome { display: block; margin-bottom: 4px; font-size: var(--t-small); }
 .result-pager button { padding: 5px 4px; font-size: var(--t-small); border-radius: 8px; }
 .result-pager button:first-child svg { transform: rotate(90deg); }

@@ -1,0 +1,1 @@
+A task stays marked New until you see its latest report in Activity, History, a notification or the task’s settings. Reading a report leaves failures in Needs review. The conversation menu now calls the log and diagnostics panel Run details.

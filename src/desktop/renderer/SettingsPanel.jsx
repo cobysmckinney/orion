@@ -218,7 +218,7 @@ function ContextSettings({ values, commit }) {
           onCommit={value => commit({ contextTokens: value })} placeholder="200000" aria-label="Context window" />
       </SettingRow>
     </SettingsGroup>
-    <SettingsGroup id="settings-prices" title="Usage and cost" description="Only used for the totals and estimates in Activity and Usage.">
+    <SettingsGroup id="settings-prices" title="Usage and cost" description="Only used for the totals and estimates in Run details and Usage.">
       <Toggle setting="STREAM_USAGE" label="Ask for token counts" description="Needed for usage totals on most providers. Turn off if your gateway rejects stream_options."
         checked={values.streamUsage} onChange={value => commit({ streamUsage: value })} />
       <SettingRow setting="PRICE_INPUT_PER_MTOK PRICE_CACHED_INPUT_PER_MTOK PRICE_OUTPUT_PER_MTOK" label="Prices" description="Dollars per million tokens: input, cached input, output.">

@@ -120,7 +120,6 @@ function RunDetail({ item, handlers, next, disabled }) {
         {run.review.steps.map(({ status, kind }, index) => <li key={index}>{REVIEW_KINDS[kind]} · {states[status]}</li>)}
       </ul>}
       <Receipts actions={run.actions} />
-      {run.errors.length > 0 && <p>{run.errors.join('\n')}</p>}
       {body}
       {item.owner !== MAIN_BOT ? <Button small onClick={() => handlers.openBot(item.owner)}>Open bot conversation</Button>
         : run.sessionId && <Button small onClick={() => handlers.openSession(run.sessionId)}>Open saved run</Button>}

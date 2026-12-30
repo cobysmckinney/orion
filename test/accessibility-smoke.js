@@ -3230,7 +3230,7 @@ async function run() {
   await until(`${summary}.getAttribute('aria-expanded') === 'true' && !!document.querySelector('.turn .work-list')`, 'the step summary opens');
   await press(' ', 32);
   await until(`document.activeElement === ${summary} && !document.querySelector('.turn .work-list')`, 'folding the steps keeps focus');
-  // The chat's menus open over it, and the Activity drawer beside it.
+  // The chat's menus open over it, and the Run details drawer beside it.
   for (const [toggle, item, screen] of [['chat-menu-toggle', 'copy-conversation', 'chat: its menu'], ['attach', 'folder-pick', 'chat: the attach menu']]) {
     await js(`document.getElementById('${toggle}').click()`);
     await until(`!!document.getElementById('${item}')`, screen);
@@ -3246,13 +3246,13 @@ async function run() {
   await js("document.getElementById('chat-menu-toggle').click()");
   await until("!!document.getElementById('activity-toggle')", 'the menu');
   await js("document.getElementById('activity-toggle').click()");
-  await until("document.getElementById('activity')?.hidden === false", 'the Activity drawer');
+  await until("document.getElementById('activity')?.hidden === false", 'the Run details drawer');
   await check('activity', { keys: false });
   await js("document.getElementById('input').focus()");
   await press('Escape', 27);
-  assert.equal(await js("document.getElementById('activity').hidden"), false, 'Escape in the composer leaves Activity open');
-  await js("document.querySelector('#activity [aria-label=\"Close activity\"]').click()");
-  await until("document.getElementById('activity')?.hidden !== false", 'the Activity drawer closes');
+  assert.equal(await js("document.getElementById('activity').hidden"), false, 'Escape in the composer leaves Run details open');
+  await js("document.querySelector('#activity [aria-label=\"Close run details\"]').click()");
+  await until("document.getElementById('activity')?.hidden !== false", 'the Run details drawer closes');
 
   await checkDictation();
   await checkAttachments();

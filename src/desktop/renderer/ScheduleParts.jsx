@@ -2,7 +2,7 @@
 // schedule controls, the scheduler line and a run in a run list.
 import React, { useState } from 'react';
 import { Briefing } from './Briefing.jsx';
-import { RunReport } from './RunReport.jsx';
+import { reportId, RunReport } from './RunReport.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
 import { Button, ConfirmButton, Field, Toggle, useLoader, useMinute, whenLabel, LineDiff, SettingsLink, Select } from './ui.jsx';
 import { IconButton } from './Icons.jsx';
@@ -11,8 +11,6 @@ import { schedulerNotice, DAYS, runNowUnavailable, resumeHint,
   scheduleFileNoticeText, scheduleFileNoticeDismissed, dismissScheduleFileNotice } from './schedule-view.js';
 import { outcomeTagClass } from './outcome-tags.js';
 import { SchedulePreview } from './SchedulePreview.jsx';
-import { refusedStepsLine } from '../../approval-wording.js';
-import { executionLine } from '../../run-outcome.js';
 
 const api = window.orion;
 
@@ -174,7 +172,8 @@ export function ScheduleReports({ bot, job, onOpenSession }) {
     {bot || hasRuns ? <section className="bot-section">
       <h3>Recent reports</h3>
       {hasRuns
-        ? <ul className="bot-runs">{recentRuns.map((run, index) => <RunItem key={`${run.taskId ?? item.id}-${run.started ?? index}`} run={run} bot={bot} owner={bot?.id ?? job?.botId} onOpenSession={onOpenSession} />)}</ul>
+        ? <ul className="bot-runs">{recentRuns.map((run, index) => <RunItem key={`${run.taskId ?? item.id}-${run.started ?? index}`} run={run}
+          bot={bot} taskId={item.id} owner={bot?.id ?? job?.botId} onOpenSession={onOpenSession} />)}</ul>
         : <p className="row-text">No reports yet.</p>}
     </section> : job.lastReport && <div className="report"><Briefing text={job.lastReport} entry={job} owner={job.botId ?? MAIN_BOT} /></div>}
   </>;
@@ -198,27 +197,20 @@ export function ScheduleFooter({ bot, job, onAction, onOpenSession }) {
 
 // bot: the bot whose run this is, for the notebook change it made (a
 // scheduled task's runs have none).
-export function RunItem({ run, bot = null, owner = bot?.id ?? MAIN_BOT, onOpenSession, latest = false }) {
+export function RunItem({ run, bot = null, taskId = bot?.id, owner = bot?.id ?? MAIN_BOT, onOpenSession, latest = false }) {
   const [open, setOpen] = useState(false);
   const [changes, setChanges] = useState(false);
   const changed = Boolean(bot) && Number.isSafeInteger(run.notebookVersion);
-  const errors = Array.isArray(run.errors) ? run.errors.filter(error => typeof error === 'string' && error) : [];
-  // Steps refused for want of an approval, with the mode the run worked in.
-  const refused = refusedStepsLine(run.approval);
-  const activity = executionLine(run);
+  // Even a run with no written report can have an outcome or errors.
+  const available = run.started || run.report || run.session || changed;
   return <li className="bot-run">
-    <button type="button" className="bot-run-head hstack subtext" aria-expanded={open} onClick={() => setOpen(value => !value)} disabled={!run.report && !run.session && !changed && !errors.length && !refused && !activity}>
+    <button type="button" className="bot-run-head hstack subtext" aria-expanded={open} onClick={() => setOpen(value => !value)} disabled={!available}>
       <span className={outcomeTagClass(run.outcome)}>{run.outcome}</span>
       <span>{run.taskName && `${run.taskName} · `}{latest && 'Last report · '}{run.started ? whenLabel(run.started) : 'Unknown time'}</span>
       {changed && <span className="tag tag-sage">Notebook changed</span>}
     </button>
     {open && <div className="bot-run-body">
-      {activity && <p className="caption">{activity}</p>}
-      {run.report && <div className="report">{run.truncated
-        ? <RunReport key={run.reportKey} id={`${owner ?? MAIN_BOT}/${run.reportKey}`} entry={run} owner={owner} />
-        : <Briefing text={run.report} entry={run} owner={owner} />}</div>}
-      {refused && <p className="row-text">{refused}</p>}
-      {errors.length > 0 && <div className="bot-run-errors"><h4>Errors</h4><ul>{errors.map((error, index) => <li key={index}>{error}</li>)}</ul></div>}
+      <div className="report"><RunReport id={reportId(owner ?? MAIN_BOT, run.taskId ?? taskId, run.started)} entry={run} /></div>
       {changed && (changes
         ? <RunNotebookChange bot={bot} version={run.notebookVersion} />
         : <Button small onClick={() => setChanges(true)}>View notebook changes</Button>)}

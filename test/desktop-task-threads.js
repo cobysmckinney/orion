@@ -1,4 +1,5 @@
 // Runs in the isolated desktop smoke fixture (--threads or --review).
+import { readFile, rename } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -7,7 +8,7 @@ import { createBot } from '../src/bots.js';
 import { SCHEDULE_RUNS_DIR } from '../src/constants.js';
 import { newResultCount, runNotificationEvent } from '../src/desktop/run-summaries.js';
 import { addJob, updateJob } from '../src/schedule.js';
-import { writeRunRecord } from '../src/run-records.js';
+import { runStem, writeRunRecord } from '../src/run-records.js';
 
 export async function checkTaskThreads({ window, js, until, click, fill, send, shot }) {
   const bot = createBot({ name: 'Research', mission: 'Check current prices and compare suppliers.' });
@@ -134,4 +135,88 @@ export async function checkTaskThreads({ window, js, until, click, fill, send, s
   assert.doesNotMatch(await js(text('#messages')), /A separate digest|Unrelated weekly notes/);
   await click(close);
   nativeTheme.themeSource = 'system';
+  await until("!document.querySelector('.bot-panel')");
+  await checkReportVisits({ window, bot, click, fill, js, until, notify, refresh, shot });
+}
+
+async function checkReportVisits({ window, bot, click, fill, js, until, notify, refresh, shot }) {
+  const job = addJob({ name: 'Stock audit', prompt: 'Check inventory.', schedule: '0 8 * * *', botId: bot.id });
+  const dir = join(SCHEDULE_RUNS_DIR, job.id);
+  const marker = join(dir, '.seen');
+  const unread = () => {
+    assert.equal(newResultCount(job.id), 1);
+    assert.equal(existsSync(marker), false, 'only displaying the newest report writes the first read position');
+  };
+  const records = Array.from({ length: 5 }, (_, i) => {
+    const started = new Date(Date.UTC(2026, 2, i + 1, 8)).toISOString();
+    const reply = i === 4 ? 'Inventory check. '.repeat(720) + 'Depot unavailable.' : 'Counted batch ' + (i + 1);
+    const runRecord = writeRunRecord(job, { started, finished: started, outcome: i === 4 ? 'Failed' : 'Finished', reply });
+    return runNotificationEvent(job, { runRecord });
+  });
+  window.setContentSize(1200, 800);
+  refresh();
+  // From Gizmo, inspect the task owned by Research. The focused row opens automatically.
+  await click('#history-toggle');
+  await fill('#history-scope', 'all');
+  await click('[data-filter=tasks]');
+  await fill('#history-search', 'Stock audit');
+  const hit = `.history-item[data-owner="${bot.id}"] .history-hit`;
+  await until(`document.querySelector('${hit}')?.textContent.includes('Stock audit')`);
+  await click(hit);
+  const row = `.row[data-task-id="${job.id}"]`;
+  await until(`document.querySelectorAll('${row} .bot-run-head').length === 5`);
+  unread();
+  await click(row + ' .bot-run:last-child .bot-run-head');
+  await until(`document.querySelector('${row} .report')?.textContent.includes('Counted batch 1')`);
+  unread();
+  assert.match(await js(`document.querySelector('${row} .row-head').textContent`), /New result/);
+  await click('#place-back');
+  await until("!!document.getElementById('input')");
+  notify(records[0]);
+  await until("document.querySelector('.result-copy')?.textContent.includes('Counted batch 1')");
+  assert.equal(await js("document.querySelector('.result-copy time').dateTime"), records[0].started);
+  assert.match(await js("document.querySelector('.result-pager').textContent"), /1 of 5/);
+  unread();
+  await click('.bot-panel [aria-label="Close task results"]');
+  await until("!document.querySelector('.bot-panel')");
+  await click('#bots-list [data-bot-id=main] .chat-open');
+  await until("document.getElementById('chat-title')?.textContent === 'Gizmo'");
+  await click('#history-toggle');
+  await fill('#history-scope', 'all');
+  await click('[data-filter=reports]');
+  await fill('#history-search', 'Depot unavailable');
+  await until(`document.querySelector('${hit}')?.textContent.includes('Depot unavailable')`);
+  const newest = records.at(-1).started;
+  const files = ['.json', '.md'].map(extension => join(dir, runStem(newest) + extension));
+  // The search found the report but both copies are temporarily unavailable.
+  try {
+    for (const file of files) await rename(file, file + '.held');
+    await click(hit);
+    await until("!!document.querySelector('.history-body [aria-label=\"Retry loading report\"]')");
+    unread();
+  } finally {
+    for (const file of files) if (existsSync(file + '.held')) await rename(file + '.held', file);
+  }
+  await click('.history-body [aria-label="Retry loading report"]');
+  await until("document.querySelector('.history-body .report-page')?.textContent.includes('Depot unavailable.')");
+  assert.match(await js("document.querySelector('.history-body').textContent"), /Report page 2 of 2/);
+  await shot('history-retry');
+  await click('#place-back');
+  await until("document.getElementById('chat-title')?.textContent === 'Gizmo'");
+  await click(`#bots-list [data-bot-id="${bot.id}"] .chat-open`);
+  await until("document.getElementById('chat-title')?.textContent === 'Research'");
+  await click('#bot-panel-toggle');
+  const task = `[data-thread="${job.id}"]`;
+  await until(`!!document.querySelector('${task}') && !document.querySelector('${task} .thread-new')`);
+  assert.equal((await readFile(marker, 'utf8')).trim(), newest);
+  assert.equal(newResultCount(job.id), 0);
+  await click('.bot-panel [aria-label="Close bot details"]');
+  await click('#nav-review');
+  await until("[...document.querySelectorAll('.review-row')].some(row => row.textContent.includes('Stock audit') && row.textContent.includes('Failed'))");
+  await click('#place-back');
+  await click('#chat-menu-toggle');
+  assert.match(await js("document.querySelector('#activity-toggle').textContent"), /Run details/);
+  await click('#activity-toggle');
+  await until("document.querySelector('#activity[aria-label=\"Run details\"] h2')?.textContent === 'Run details'");
+  await click('#activity [aria-label="Close run details"]');
 }

@@ -385,7 +385,9 @@ To start a fresh conversation with the same specialist, select the green checkma
 
 ### Finding earlier work
 
-Select the bot’s name above the conversation. In **Activity → Scheduled tasks**, select a task to read its results, newest first. Choose **Show older results** for earlier runs. Gizmo keeps the last 50 reports per task. The gear opens the task’s settings. A notification opens the task for you.
+Select the bot’s name above the conversation. In **Activity → Scheduled tasks**, select a task to read its results, newest first. Choose **Show older results** for earlier runs. Gizmo keeps the last 50 reports per task. The gear opens the task’s settings. A notification opens the report it came from. You can also find it under **History → Reports**.
+
+The **New** badge clears when the latest report appears. Opening task settings, reading an older report or failing to load a report leaves the badge alone. A failure stays in **Needs review** until you acknowledge it. Reading a report leaves the task’s comparison history unchanged.
 
 Scheduled reports stay out of the conversation. You can ask the same bot, “Which supplier had the lowest price last Thursday?” When it checks a saved report, select the task name under its answer to see the original. **Older** and **Newer** move through that task’s reports. Your draft stays in the conversation.
 

@@ -569,7 +569,7 @@ test("a windowed conversation offers earlier pages beside the live messages and 
 
 test("the header offers only useful conversation actions and keeps optional totals with diagnostics", () => {
   const empty = conversationMenu({ summary: {}, groups: [{ entry: { role: "SYSTEM", text: "Welcome" } }] });
-  assert.match(empty, /Activity and diagnostics/);
+  assert.match(empty, /Run details/);
   assert.match(empty, /id="new-conversation"/);
   assert.equal(empty.match(/<button /g).length, 2);
   assert.doesNotMatch(empty, /separator/);
@@ -587,7 +587,7 @@ test("the header offers only useful conversation actions and keeps optional tota
   const pinned = conversationMenu({ summary: { ...summary, kept: true, settled: true }, groups, sessionUsage, showUsage: true });
   assert.match(pinned, /aria-checked="true"[^]*Unpin/);
   assert.doesNotMatch(pinned, /Mark done/);
-  assert.match(pinned, /Activity and diagnostics<small>1,200 tokens in this session/);
+  assert.match(pinned, /Run details<small>1,200 tokens in this session/);
   const preview = conversationMenu({ summary: { ...summary, workspaceMismatch: true }, groups });
   assert.match(preview, /id="keep-conversation"[^>]*disabled/);
   assert.match(preview, /Copy messages/);
@@ -601,7 +601,7 @@ test("specialists keep their messages and only offer a background run for actual
     groups: [{ entry: { role: "RUN REPORT", text: "Done" } }] });
   const bot = { id: "scout", mission: "Check the portal." };
   const menu = specialist(bot);
-  assert.match(menu, /Copy messages[^]*Activity and diagnostics[^]*Run instructions now[^]*End session/);
+  assert.match(menu, /Copy messages[^]*Run details[^]*Run instructions now[^]*End session/);
   assert.doesNotMatch(menu, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|Mark done|Pin|Rename|Delete/);
   for (const mission of [undefined, "", "  ", DEFAULT_MISSION]) assert.doesNotMatch(specialist({ mission }), /Run instructions now/);
   assert.match(specialist({ ...bot, runNow: true }), /disabled="" title="Already queued\."/);

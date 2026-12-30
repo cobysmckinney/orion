@@ -227,9 +227,11 @@ Each scheduled task, including a timed mission, has one history under its
 stable job id. Opening a chat or loading the directory delivers no scheduled
 messages. The task's `runStarts` lists up to 50 retained ISO start times,
 newest first. Activity uses these and the task's own previews. The owner,
-job id and run stem identify a full report for `review.detail`. Opening the
-task marks results seen through the newest displayed start time. This leaves
-the other tasks and Needs review unchanged.
+job id and run stem identify a full report for `review.detail`. Activity,
+History, Needs review and expanded reports in task settings use one reader.
+Only a displayed newest report clears New. Opening an editor, searching,
+reading an older report or a failed read leaves the marker alone. This
+does not acknowledge failures or change saved comparisons.
 
 A successful `read_scheduled_result` adds a `source` to its `step-finish`
 event with `{ owner, taskId, task, started }`. The renderer links the answer
@@ -263,8 +265,9 @@ Conversation storage and window preferences (`window.orion`)
 Also on `orion.bots`: `view()` (bots with mission, notebook, recent runs and
 `unreadReports`), `create(fields)`, `action(id, action, payload)`,
 `notebookHistory(id)`. `unreadReports` counts unread results across this bot's
-tasks and any pending on-demand reports. `bots.action(id, 'seen', started)`
-marks the mission's own reports seen through a retained start time.
+tasks and any pending on-demand reports. `bots.action(id, 'seen', { owner, started })`
+marks a scheduled mission's own reports seen after displaying its newest report.
+The host rechecks the owner and start time before writing the read position.
 
 A specialist drafted from instructions uses the same `workMode` as any new
 bot. `manual` is the default, so idle checks cannot start its work.
@@ -300,8 +303,8 @@ with a line saying the notebook changed, with its version.
 `scheduleAction(id, action, payload)` takes `edit` (payload `{ name,
 schedule, prompt }`, checked as on creation; a health check
 takes `{ name, schedule }`; the id, run count and runs stay, and an
-unchanged schedule keeps the next run), `seen` (the optional payload is the
-latest start time shown in this task) and `make-bot` (the task becomes a bot with the same
+unchanged schedule keeps the next run), `seen` (the displayed report's
+`{ owner, started }`, as for a mission) and `make-bot` (the task becomes a bot with the same
 id, runs and saved reports. The view has `bot` with
 its id). Health checks cannot become bots. The `schedule()` and bots views
 also have `background`: `{ supported, enabled, running, current?,

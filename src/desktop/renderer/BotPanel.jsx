@@ -171,7 +171,7 @@ export const BotPanel = memo(function BotPanel({ bot, notices, onClose, onOpenPa
   if (thread && ready) return <EditorDialog className="bot-panel" label={label} onCancel={onClose} dismissOnBackdrop>
     {notices}
     <TaskThread key={thread.taskId + (thread.started ?? '')} bot={bot} thread={thread}
-      onClose={onClose} onBack={back} onTask={onTask} onSchedule={onSchedule} />
+      onClose={onClose} onBack={back} onTask={onTask} />
   </EditorDialog>;
   return <EditorDialog className="bot-panel" label={label} onCancel={onClose} dismissOnBackdrop>
     <div className="bot-panel-actions spread">
