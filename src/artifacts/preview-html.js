@@ -4,6 +4,7 @@
 // Every value from a file is escaped as text, or checked (colors, numbers)
 // before it reaches a style.
 import { formatGeneral } from "./number-formats.js";
+import { sliceProblem } from "./chart-values.js";
 import { luminance } from "./office-colors.js";
 import { columnLetters } from "../cell-reference.js";
 
@@ -233,6 +234,26 @@ function axisScale(ticks) {
   return (value) => (value - low) / (high - low || 1);
 }
 
+// A category's positive and negative segments together span 100%. Divide
+// by the largest magnitude first so even a sum above Number.MAX_VALUE fits.
+function shares(values) {
+  const peak = largest(values.map(Math.abs), 0);
+  if (!peak) return values;
+  const total = values.reduce((sum, value) => sum + Math.abs(value) / peak, 0);
+  return values.map(value => value === null ? null : value / peak / total);
+}
+
+// Both the axis and the drawing use these shares. The outline still uses
+// the source series, so a preview must never change them in place.
+function percentChart(chart) {
+  const series = chart.series.map(item => ({ ...item, values: [] }));
+  for (let at = 0; at < chart.categories.length; at++) {
+    const category = shares(chart.series.map(item => item.values[at] ?? null));
+    category.forEach((value, index) => series[index].values.push(value));
+  }
+  return { ...chart, series };
+}
+
 // Positive and negative stacks grow away from zero independently. Use the
 // same running totals to size the axis and to position the bars or areas.
 function stackValues(count) {
@@ -253,6 +274,7 @@ function valueTicks(chart, stacked) {
     low = Math.min(low, shown);
     high = Math.max(high, shown);
   });
+  if (chart.grouping === "percentStacked") return ticksFor(low < 0 ? -1 : 0, high > 0 || low === 0 ? 1 : 0);
   return ticksFor(low, high);
 }
 
@@ -304,12 +326,16 @@ function legendSvg(entries, x, y, width, ink) {
 // of the drawing's own coordinate space; it scales to its box.
 export function chartSvg(chart, width = 640, height = 400) {
   const ink = "#374151", grid = "#E5E7EB";
+  const svg = content => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet">${content}</svg>`;
   const colorAt = (index, given) => hex(given) ?? `#${CHART_COLORS[index % CHART_COLORS.length]}`;
   let top = 12;
   let body = "";
   if (chart.title) { body += `<text x="${width / 2}" y="24" font-size="14" font-weight="600" text-anchor="middle" fill="${ink}">${escapeHtml(clip(chart.title, 80))}</text>`; top = 40; }
-  if (chart.warning) {
-    body += `<text x="${width / 2}" y="${top + 10}" font-size="12" text-anchor="middle" fill="${ink}">${escapeHtml(chart.warning)}</text>`;
+  const problem = sliceProblem(chart.kind, chart.series);
+  const warning = problem || chart.warning;
+  if (warning) {
+    body += `<text x="${width / 2}" y="${top + 10}" font-size="12" text-anchor="middle" fill="${ink}">${escapeHtml(warning)}</text>`;
+    if (problem) return svg(body);
     top += 24;
   }
   const round = chart.kind === "pie" || chart.kind === "doughnut";
@@ -324,14 +350,13 @@ export function chartSvg(chart, width = 640, height = 400) {
     bottom = height - needed - 8;
   }
   if (round) {
-    const values = chart.series[0].values.map((value) => Math.max(0, value ?? 0));
-    const total = values.reduce((sum, value) => sum + value, 0);
+    const values = shares(chart.series[0].values);
     const cx = width / 2, cy = (top + bottom) / 2, radius = Math.max(10, Math.min(width / 2 - 20, (bottom - top) / 2 - 4));
     const inner = chart.kind === "doughnut" ? radius * Math.min(0.9, Math.max(0.1, (chart.hole || 50) / 100)) : 0;
     let angle = -Math.PI / 2;
-    values.forEach((value, index) => {
-      if (!total || !value) return;
-      const sweep = (value / total) * Math.PI * 2, end = angle + sweep, large = sweep > Math.PI ? 1 : 0;
+    values.forEach((share, index) => {
+      if (!share) return;
+      const sweep = share * Math.PI * 2, end = angle + sweep, large = sweep > Math.PI ? 1 : 0;
       const point = (r, a) => `${number(cx + r * Math.cos(a))} ${number(cy + r * Math.sin(a))}`;
       // A full circle cannot be drawn as one arc.
       const slice = sweep >= Math.PI * 2 - 1e-9
@@ -339,31 +364,33 @@ export function chartSvg(chart, width = 640, height = 400) {
         : `<path d="M ${point(radius, angle)} A ${number(radius)} ${number(radius)} 0 ${large} 1 ${point(radius, end)} ` +
           `${inner ? `L ${point(inner, end)} A ${number(inner)} ${number(inner)} 0 ${large} 0 ${point(inner, angle)}` : `L ${cx} ${cy}`} Z" fill="${entries[index].color}" stroke="#fff" stroke-width="1"/>`;
       body += slice;
-      const share = value / total;
       if (share >= 0.05) {
         const middle = angle + sweep / 2, labelRadius = inner ? (radius + inner) / 2 : radius * 0.65;
         body += `<text x="${number(cx + labelRadius * Math.cos(middle))}" y="${number(cy + labelRadius * Math.sin(middle) + 4)}" font-size="11" text-anchor="middle" fill="#fff">${Math.round(share * 100)}%</text>`;
       }
       angle = end;
     });
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet">${body}</svg>`;
+    return svg(body);
   }
 
   const count = chart.categories.length;
-  const stacked = chart.stacked && chart.kind !== "line" && chart.kind !== "scatter";
+  const percent = chart.grouping === "percentStacked";
+  if (percent) chart = percentChart(chart);
+  const stacked = (percent || chart.stacked) && chart.kind !== "scatter";
   const ticks = valueTicks(chart, stacked);
+  const tickLabel = tick => percent ? `${shortNumber(tick * 100)}%` : shortNumber(tick);
   const horizontal = chart.kind === "bar" && chart.horizontal;
-  const labelWidth = horizontal ? Math.min(160, largest(chart.categories.map((label) => label.length), 3) * 6.4 + 12) : Math.max(...ticks.map((tick) => shortNumber(tick).length)) * 6.6 + 14;
+  const labelWidth = horizontal ? Math.min(160, largest(chart.categories.map((label) => label.length), 3) * 6.4 + 12) : Math.max(...ticks.map((tick) => tickLabel(tick).length)) * 6.6 + 14;
   const plot = { left: 12 + labelWidth, right: width - 16, top, bottom: bottom - (horizontal ? 20 : 24) };
   const plotWidth = Math.max(10, plot.right - plot.left), plotHeight = Math.max(10, plot.bottom - plot.top);
   const scale = axisScale(ticks);
   for (const tick of ticks) {
     if (horizontal) {
       const x = plot.left + scale(tick) * plotWidth;
-      body += `<line x1="${number(x)}" y1="${plot.top}" x2="${number(x)}" y2="${plot.bottom}" stroke="${grid}"/><text x="${number(x)}" y="${plot.bottom + 15}" font-size="11" text-anchor="middle" fill="${ink}">${escapeHtml(shortNumber(tick))}</text>`;
+      body += `<line x1="${number(x)}" y1="${plot.top}" x2="${number(x)}" y2="${plot.bottom}" stroke="${grid}"/><text x="${number(x)}" y="${plot.bottom + 15}" font-size="11" text-anchor="middle" fill="${ink}">${escapeHtml(tickLabel(tick))}</text>`;
     } else {
       const y = plot.bottom - scale(tick) * plotHeight;
-      body += `<line x1="${plot.left}" y1="${number(y)}" x2="${plot.right}" y2="${number(y)}" stroke="${grid}"/><text x="${plot.left - 6}" y="${number(y + 4)}" font-size="11" text-anchor="end" fill="${ink}">${escapeHtml(shortNumber(tick))}</text>`;
+      body += `<line x1="${plot.left}" y1="${number(y)}" x2="${plot.right}" y2="${number(y)}" stroke="${grid}"/><text x="${plot.left - 6}" y="${number(y + 4)}" font-size="11" text-anchor="end" fill="${ink}">${escapeHtml(tickLabel(tick))}</text>`;
     }
   }
   const band = (horizontal ? plotHeight : plotWidth) / Math.max(count, 1);
@@ -420,7 +447,7 @@ export function chartSvg(chart, width = 640, height = 400) {
   const axis = horizontal
     ? `<line x1="${number(plot.left + zero * plotWidth)}" y1="${plot.top}" x2="${number(plot.left + zero * plotWidth)}" y2="${plot.bottom}" stroke="${ink}" stroke-opacity="0.5"/>`
     : `<line x1="${plot.left}" y1="${number(plot.bottom - zero * plotHeight)}" x2="${plot.right}" y2="${number(plot.bottom - zero * plotHeight)}" stroke="${ink}" stroke-opacity="0.5"/>`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet">${body}${axis}</svg>`;
+  return svg(body + axis);
 }
 
 // --- Presentation ---------------------------------------------------------------

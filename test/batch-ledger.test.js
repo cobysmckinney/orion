@@ -17,6 +17,7 @@ const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
 const { final } = await import("./helpers/model-replies.js");
 const { TOOL_DEFINITIONS, isReadOnlyTool } = await import("../src/tool-definitions.js");
+const { collectCsvBatch } = await import("../src/document-extraction.js");
 const features = await import("../src/features/index.js");
 const { accountBatch, validateBatch, createBatch } = await import("../src/features/batch-accounting.js");
 const ledgerFeature = (await import("../src/features/batch-ledger.js")).default;
@@ -149,6 +150,40 @@ for (const first of ["batch_export", "batch_report", "batch_read"]) for (const m
     assert.equal(exported.action, "batch_exported");
     assert.deepEqual(exported.counts, counts);
     assert.deepEqual(csvLines(readFileSync(output, "utf8")), [["id", "decision", "label", "effect"], ["a", "propose", "write", state]]);
+  });
+}
+
+for (const [idColumn, expected] of [
+  ["decision", ["decision", "result_decision", "label", "effect"]],
+  ["label", ["label", "decision", "result_label", "effect"]],
+  ["effect", ["effect", "decision", "label", "result_effect"]],
+  ["Decision", ["Decision", "decision", "label", "effect"]],
+]) {
+  test(`a results CSV can start a new batch using the original ID column ${idColumn}`, async () => {
+    const path = join(workspace, `headers-${expected.join("-")}.csv`);
+    const output = join(workspace, `results-${expected.join("-")}.csv`);
+    writeFileSync(path, `${idColumn},name\np1,A\np2,B\np3,C\n`);
+    const base = { path, id_column: idColumn, method_version: "enter-v1", parameters: "{}" };
+    const context = { taskId: "task-headers", signal: new AbortController().signal, state: ledgerFeature.createState() };
+    const { handlers } = ledgerFeature;
+    const { revision } = handlers.batch_begin(base, context);
+    const result = handlers.batch_interpret({ revision, max_items: 3, results: [
+      { id: "p1", decision: "propose", label: "enter" }, { id: "p2", decision: "propose", label: "enter" }, { id: "p3", decision: "defer" },
+    ] }, context);
+    assert.equal(result.action, "batch_interpreted");
+    const exported = await handlers.batch_export({ revision, output_path: output }, context);
+    assert.equal(exported.action, "batch_exported");
+    assert.deepEqual(exported.counts, result.counts);
+    const input = { ...base, path: output };
+    const { header, source } = collectCsvBatch(input);
+    assert.deepEqual(header, expected);
+    assert.deepEqual(source.map(row => row.id), ["p1", "p2", "p3"]);
+    assert.deepEqual(source.map(row => JSON.parse(row.content)), [
+      ["p1", "propose", "enter", ""], ["p2", "propose", "enter", ""], ["p3", "defer", "", ""],
+    ]);
+    const imported = handlers.batch_begin(input, { ...context, taskId: "task-import", state: ledgerFeature.createState() });
+    assert.equal(imported.action, "batch_started");
+    assert.deepEqual(imported.next_ids, ["p1", "p2", "p3"]);
   });
 }
 

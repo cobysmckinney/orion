@@ -6,6 +6,7 @@
 import test from "node:test";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
 import { pdfFixture } from "./fixtures/pdf-package.js";
+import { xlsxZip } from "./fixtures/xlsx-package.js";
 import assert from "node:assert/strict";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +23,7 @@ const { buildXlsx, normalizeSheets } = await import("../src/documents/xlsx-write
 const { validateDeckSpec, writeDeck } = await import("../src/artifacts/pptx-writer.js");
 const { imageInfo } = await import("../src/artifacts/package.js");
 const { parseWorkbook } = await import("../src/artifacts/xlsx-preview.js");
+const { parseXlsx } = await import("../src/xlsx-extraction.js");
 const { parsePresentation, presentationOutline, chartOf } = await import("../src/artifacts/pptx-preview.js");
 const { renderWorkbookHtml, renderPresentationHtml, renderMessageHtml, chartSvg, escapeHtml, MAX_PREVIEW_CELLS, MAX_PREVIEW_GRID_CHARS } = await import("../src/artifacts/preview-html.js");
 const { checkCreateRequest, checkShowRequest, describeCreateRequest, externalReferences, fileNameFor, resolveTarget, ArtifactRefusal } = await import("../src/artifacts/create.js");
@@ -422,6 +424,35 @@ test("a workbook preview distinguishes an empty cached string from a missing res
   assert.match(renderWorkbookHtml(book), /A_x0042_ &amp; &lt;C&gt;/);
 });
 
+test("an uncalculated shared formula stays visible even when its source row is hidden", () => {
+  for (const [type, cache, expected] of [
+    ["n", "", null], ["n", "<v/>", null], ["str", "", null],
+    ["n", "<v>0</v>", "0"], ["str", "<v/>", ""], ["b", "<v>0</v>", false],
+  ]) {
+    const bytes = xlsxZip([
+      '<row r="1" hidden="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">A1*2</f><v>12</v></c></row>' +
+      `<row r="2"><c r="B2" t="${type}"><f t="shared" si="0"/>${cache}</c></row>`,
+    ]);
+    const follower = parseXlsx(bytes, () => {}).items.find(cell => cell.address === "B2");
+    assert.match(follower.formula, /B1: A1\*2/);
+    assert.equal(follower.cached_value, expected);
+
+    const book = parseWorkbook(bytes);
+    const html = renderWorkbookHtml(book);
+    assert.doesNotMatch(html, /A1\*2|>12<|<th class="n">1<\/th>/);
+    if (expected === null) {
+      assert.equal(book.sheets[0].lastRow, 2);
+      assert.doesNotMatch(html, /This sheet is empty/);
+      assert.match(html, /<th class="n">2<\/th><td><\/td><td class="f"[^>]*>\[Uncalculated\]<\/td>/);
+      assert.match(html, /shared formulas have no saved result/i);
+    } else {
+      assert.doesNotMatch(html, /Uncalculated|no saved result/i);
+      if (expected === "") assert.deepEqual(book.sheets[0].rows, []);
+      else assert.ok(html.includes(`>${expected === false ? "FALSE" : expected}</td>`));
+    }
+  }
+});
+
 test("a workbook preview tells the user when only part of a value or none of a populated sheet fits", async () => {
   const long = "x".repeat(1_998) + "😀end";
   const inline = parseWorkbook(buildXlsx(normalizeSheets([{ rows: [[long]] }])));
@@ -723,6 +754,88 @@ test("the series limit applies across plots and a partial outline says so (#1217
   assert.doesNotMatch(outline.text, /Extra/);
   assert.match(outline.text, /some chart series/i);
   assert.match(chartSvg(chart), /Partial chart preview/);
+});
+
+test("percentage stacks use each category's shares while ordinary stacks keep their totals (#1218)", () => {
+  const lengths = (horizontal, grouping, first, second) => {
+    const plot = `<c:barChart><c:barDir val="${horizontal ? "bar" : "col"}"/><c:grouping val="${grouping}"/>` +
+      chartSeries("First", first) + chartSeries("Second", second) + "</c:barChart>";
+    const chart = chartOf(chartXml(plot), {});
+    const svg = chartSvg(chart);
+    assert.equal(chart.grouping, grouping);
+    assert.deepEqual(chart.series.map(s => s.values), [first, second], "the outline keeps the original values");
+    assert.doesNotMatch(svg, /NaN|Infinity|undefined/);
+    if (grouping === "percentStacked") assert.match(svg, />100%<\/text>/);
+    else assert.doesNotMatch(svg, /%<\/text>/);
+    return [...svg.matchAll(/<rect [^>]*width="([\d.]+)" height="([\d.]+)"/g)].map(match => Number(match[horizontal ? 1 : 2]));
+  };
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 0.01, `${actual} near ${expected}`);
+  for (const horizontal of [false, true]) {
+    const [a, b, c, d] = lengths(horizontal, "percentStacked", [1, 30], [3, 10]);
+    assert.ok(a > 0 && b > 0);
+    near(a + c, b + d);
+    near(a * 3, c);
+    near(b, d * 3);
+    const [e, f, g, h] = lengths(horizontal, "stacked", [1, 30], [3, 10]);
+    near((e + g) * 10, f + h);
+    const [small, big, empty, other, same, zero] = lengths(horizontal, "percentStacked", [1, 1e308, 0], [1, 1e308, 0]);
+    near(small, big);
+    near(other, same);
+    near(small, other);
+    assert.ok(small > 0);
+    assert.deepEqual([empty, zero], [0, 0]);
+  }
+});
+
+test("mixed-sign percentage stacks diverge from zero and missing values stay missing (#1218)", () => {
+  const plot = '<c:barChart><c:grouping val="percentStacked"/>' +
+    chartSeries("A", [1, -5, null]) + chartSeries("B", [-3, 5, 8]) + "</c:barChart>";
+  const chart = chartOf(chartXml(plot), {});
+  const svg = chartSvg(chart);
+  const bars = [...svg.matchAll(/<rect x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="([\d.]+)"/g)].map(match => match.slice(1).map(Number));
+  assert.equal(bars.length, 5);
+  const [[y1, h1], [y2, h2], [y3, h3], [y4, h4], [, h5]] = bars;
+  assert.ok(h1 > 0 && h2 > 0);
+  assert.equal(y1 + h1, y3);
+  assert.equal(y4 + h4, y2);
+  assert.equal(h1 * 3, h3);
+  assert.equal(h2, h4);
+  assert.equal(h1 + h3, h5);
+  assert.match(svg, />-100%<\/text>/);
+  assert.match(presentationOutline({ slides: [{ elements: [{ type: "chart", chart }] }] }).text, /A: 1, -5, \n  B: -3, 5, 8/);
+});
+
+test("100% stacked area and line charts use the same cumulative shares as bars (#1218)", () => {
+  for (const kind of ["area", "line"]) {
+    const plot = `<c:${kind}Chart><c:grouping val="percentStacked"/>` +
+      chartSeries("A", [1, 30]) + chartSeries("B", [3, 10]) + `</c:${kind}Chart>`;
+    const svg = chartSvg(chartOf(chartXml(plot), {}));
+    const lines = [...svg.matchAll(/<polyline points="([^"]+)"/g)].map(match => match[1].split(" ").map(point => Number(point.split(",")[1])));
+    const [[first, second], [top, end]] = lines;
+    assert.equal(top, end, "the cumulative series stays at 100%");
+    assert.ok(second > top && first > second);
+    assert.equal(first - top, 3 * (second - top));
+  }
+});
+
+test("pies and doughnuts refuse invalid slices and flag them in imported files without inventing shares (#1218)", async () => {
+  for (const type of ["pie", "doughnut"]) {
+    const deckSpec = (values) => ({ slides: [{ chart: { type, categories: ["A", "B"], series: [{ name: "Mix", values }] } }] });
+    for (const [values, problem] of [[[10, -10], /negative values/i], [[0, 0], /positive value/i]]) {
+      assert.throws(() => validateDeckSpec(deckSpec(values)), problem);
+      const deck = await presentationWithChart(`<c:${type}Chart>${chartSeries("Mix", values)}</c:${type}Chart>`);
+      assert.match(deck.warnings.join(" "), problem);
+      const svg = chartSvg(deck.slides[0].elements.find(element => element.type === "chart").chart);
+      assert.match(svg, problem);
+      assert.match(renderPresentationHtml(deck), problem);
+      assert.doesNotMatch(svg, /<circle |<path |%<\/text>/);
+      assert.ok(presentationOutline(deck).text.includes(`Mix: ${values.join(", ")}`));
+    }
+    const positive = parsePresentation((await writeDeck(validateDeckSpec(deckSpec([0, 5])))).bytes);
+    assert.deepEqual(positive.warnings, []);
+    assert.match(renderPresentationHtml(positive), />100%<\/text>/);
+  }
+  assert.doesNotThrow(() => validateDeckSpec({ slides: [{ chart: { type: "bar", categories: ["A", "B"], series: [{ values: [10, -10] }] } }] }));
 });
 
 test("a chart's point indexes are read only within its cache and a fixed limit (#384)", () => {

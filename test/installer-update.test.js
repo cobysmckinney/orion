@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateReleaseKeyPair, signRelease } from "../src/update/signing.js";
 import { currentRelease } from "../src/update/release.js";
-import { checkChannel, LAST_UPDATE_PATH, lockFingerprint, pruneVersions } from "../src/update/updater.js";
+import { checkChannel, LAST_UPDATE_PATH, lockFingerprint, pruneVersions, selectChannel } from "../src/update/updater.js";
 import { activeVersionEntry, activeVersionRoot, lockStaging, readActive, versionPath } from "../src/update/versions.js";
 import { install, installOptions, reportResult, silentReporter, DEFAULT_BASE, NOTHING_TO_DO } from "../site/public/install.mjs";
 import { installerSources, releaseFiles } from "./installer-release.js";
@@ -247,6 +247,36 @@ test("an installed copy keeps the channel it follows unless one is asked for", a
   assert.deepEqual(readActive(target), { channel: "stable", stable: THREE, beta: THREE, previous: { stable: null, beta: null } });
   assert.equal(site.requests.some((path) => path.startsWith("objects/") || path.startsWith("modules/")), false);
   await assert.rejects(install({ directory: target, channel: "nightly", base: site.base, ...options }), /--channel must be stable or beta/);
+});
+
+test("a fresh beta copy starts a republished earlier beta and does not offer it again", async t => {
+  const options = quietOptions(t);
+  const stable = release("27.1.0", ONE, "2026-12-01T10:00:00.000Z");
+  const beta = release("27.2.0-beta.20261208", TWO, "2026-12-08T10:00:00.000Z", { channel: "beta" });
+  const { site, target } = await installed(t, { ...options, channel: "beta" }, { ...stable, ...beta });
+  assert.equal(currentRelease(target).commit, TWO);
+  assert.equal(readActive(target).stable, null);
+  const check = () => checkChannel(target, "beta", { baseUrl: site.base, publicKeys: options.publicKeys });
+  const setup = () => install({ directory: target, base: site.base, ...options });
+  site.publish(release("27.2.0-beta.20261207", THREE, "2026-12-09T10:00:00.000Z", { channel: "beta" }));
+  assert.equal((await check()).available, true);
+  const rollback = await setup();
+  assert.deepEqual([rollback.status, rollback.channel, rollback.commit], ["updated", "beta", THREE]);
+  const expected = versionPath(target, THREE);
+  assert.equal(activeVersionRoot(target), expected);
+  assert.equal(currentRelease(expected).commit, THREE);
+  assert.equal(currentRelease(target).commit, TWO, "the original beta remains in the install folder");
+
+  // Read the selection in a fresh process, using the installed launcher.
+  const restart = spawnSync(process.execPath, ["--input-type=module", "-e",
+    'import { activeVersionRoot } from "./src/update/versions.js"; process.stdout.write(activeVersionRoot(process.argv[1]));', target],
+  { cwd: target, env: launcherEnv(), encoding: "utf8", windowsHide: true, timeout: 30_000 });
+  assert.equal(restart.status, 0, restart.stderr);
+  assert.equal(restart.stdout, expected);
+  assert.equal((await check()).available, false);
+  selectChannel(target, "beta");
+  assert.equal((await setup()).status, "up-to-date");
+  assert.equal(activeVersionRoot(target), expected);
 });
 
 test("a beta release that stable has overtaken stops being beta's, as in the app's updater", async (t) => {
