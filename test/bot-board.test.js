@@ -11,6 +11,7 @@ const { workspace } = agentFixture("bot-board");
 const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { saveConfig } = await import("../src/config.js");
 const { createAgent } = await import("../src/agent.js");
+const { TOOL_REGISTRY } = await import("../src/tools.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { invitedBots, botChatDirectory } = await import("../src/desktop/bots-data.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
@@ -1866,7 +1867,7 @@ for (const mode of ["native", "bridge"]) {
     process.env.TOOL_MODE = mode;
     // Every question fits the board's usual share alone. Together they
     // exceed even the room in the guest's own request.
-    const [limit, senders] = mode === "native" ? [80_000, 5] : [48_000, 2];
+    const [limit, senders] = mode === "native" ? [80_000, 4] : [48_000, 2];
     const bots = Array.from({ length: senders + 1 }, (_, i) => make("Bot" + i));
     const text = "@All check the figures.";
     contextLimit(limit);
@@ -1907,6 +1908,29 @@ test("a long question uses the room a guest has beyond the board's usual share",
   assert.doesNotMatch(requests[3].text, /Unanswered/);
   assert.equal(events.findLast(event => event.type === "finished").outcome, "Finished");
 });
+
+for (const mode of ["native", "bridge"]) {
+  test("a guest with several long questions can still look something up in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const limit = 56_000;
+    const bots = ["Orders", "Buyer0", "Buyer1", "Buyer2", "Buyer3"].map(make);
+    contextLimit(limit);
+    t.mock.method(TOOL_REGISTRY, "web_fetch", () => ({ url: "https://example.com/", content: "In stock. ".repeat(1_000) }));
+    const text = "@All check the orders.";
+    const orders = JSON.stringify(Array.from({ length: 200 }, (_, i) => ({ id: String(1_000 + i), qty: "5" }))).slice(0, 5_500);
+    let visits = 0;
+    const { agent, requests } = await setup(t, ({ bot }) => {
+      if (!bot) return answer("Combined.");
+      if (bot !== "Orders") return answer("@Orders, are these in stock? " + orders + " Reply to " + bot + ".");
+      return [answer("Stock list ready."), callTool(mode, "web_fetch", { url: "https://example.com/" }),
+        answer("Everything is in stock.")][visits++];
+    });
+    await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+    assert.equal(visits, 3, "the lookup is followed by an answer");
+    assert.ok(requests.every(request => request.chars <= limit));
+    assert.match(requests.at(-1).text, /Everything is in stock/);
+  });
+}
 
 test("a guest keeps its reply when the only question for it cannot be shown whole", async t => {
   process.env.TOOL_MODE = "bridge";

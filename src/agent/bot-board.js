@@ -162,11 +162,12 @@ function questionLimits(posts, budget, questions, onOmitted) {
 }
 
 // The usual share of the window is there to protect the lead's history. A
-// guest starts with none, so questions can use the room it really has.
+// guest starts with none, so whole questions can use more of its request.
+// Excerpts of other posts never grow past the usual share.
 function questionSpace(posts, budget, questions) {
   if (!questions.length) return budget.guest;
-  const needed = sentLength(posts.map(post =>
-    postLine(post, questions.includes(post) ? MAX_BOT_POST : MIN_POST_SPACE)).join("\n"));
+  const limits = questionLimits(posts, Math.max(budget.guest, budget.guestRoom), questions, () => {});
+  const needed = sentLength(posts.map(post => postLine(post, limits.get(post) ?? MIN_POST_SPACE)).join("\n"));
   return Math.max(budget.guest, Math.min(budget.guestRoom, needed));
 }
 
@@ -287,7 +288,8 @@ async function boardBudget(ctx, turn, board, handler, invitation) {
   // Leave room for a deadline notice even when every guest has replied.
   const leadSpace = room - DEADLINE_SPACE;
   if (Math.min(leadSpace, guest) < minimum) return null;
-  return { lead: Math.min(leadSpace, target), guest: Math.min(guest, target), guestRoom: guest, followUps };
+  // A guest may look something up before it answers. Keep room for one result.
+  return { lead: Math.min(leadSpace, target), guest: Math.min(guest, target), guestRoom: guest - SENT_RESULT_CHARS, followUps };
 }
 
 // Only a request copy may abbreviate a question. Dispatch and recovery
