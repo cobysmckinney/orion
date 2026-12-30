@@ -971,10 +971,81 @@ async function checkDictation() {
   await nextPaint();
   await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(specialist)} .chat-open')`,
     'one Escape cancels deletion after dictation');
+  await checkDictationPanels();
   await js(`${mic}.restore()`);
   await selectWork(previous);
   await until("!!document.querySelector('#messages .turn')", 'back in the original chat');
   await compose('');
+}
+
+// A whole-window panel hides the composer without unmounting it. Cover
+// both an active microphone and one still waiting for its audio worklet.
+async function checkDictationPanels() {
+  const size = window.getContentSize();
+  const mic = 'a11yDemo.mic';
+  const input = "document.getElementById('input')";
+  const button = "document.getElementById('dictate')";
+  const text = JSON.stringify(await js(`${input}.value`));
+  const split = `!!${button}.offsetHeight && !${button}.disabled && !!document.getElementById('panel-wide')`;
+  const idle = `!${input}.readOnly && ${input}.value === ${text} && ${button}.getAttribute('aria-label') === 'Dictate' &&
+    ${button}.getAttribute('aria-pressed') === 'false' && !document.querySelector('.dictation-time')`;
+  const resources = () => js(`[${mic}.opens, ${mic}.stops, ${mic}.closes, ${mic}.connections]`);
+  await click('#browser-toggle');
+  try {
+    for (const automatic of [false, true]) {
+      if (automatic) await click('#panel-files');
+      const panel = automatic ? 'Files' : 'Browser';
+      await until(`${split} && !!document.getElementById('${automatic ? 'artifact' : 'browser'}-panel')`, `${panel} beside the composer`);
+      for (const starting of [false, true]) {
+        const [opened, stopped, closed, connected] = await resources();
+        const connections = connected + Number(!starting);
+        const released = [opened + 1, stopped + 1, closed + 1, connections];
+        await js(`${mic}.worklet = ${starting ? 'Promise.withResolvers()' : 'null'};
+          ${input}.setSelectionRange(6, 9); ${button}.click()`);
+        if (starting) {
+          await until(`${mic}.worklets === ${opened + 1} && ${input}.readOnly && ${button}.getAttribute('aria-label') === 'Cancel dictation'`,
+            'the microphone is open and the worklet is pending');
+        } else {
+          await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'recording in split view');
+          await js(`${mic}.speak()`);
+          await until(`${input}.value.includes('preview')`, 'dictation has uncommitted words');
+        }
+        if (automatic) {
+          window.setContentSize(1010, size[1]);
+          await until(`innerWidth < 1180 && !!document.querySelector('#sidebar.collapsed') && ${split}`, 'the sidebar makes room for both panes');
+          await nextPaint();
+          assert.deepEqual(await resources(), [opened + 1, stopped, closed, connections], 'resizing within split view keeps dictation');
+          window.setContentSize(780, size[1]);
+        } else await click('#panel-wide');
+        await until(`!!document.getElementById('panel-chat')?.offsetHeight && !${button}.offsetHeight`, `${panel} covers the composer`);
+        await nextPaint();
+        assert.deepEqual(await resources(), released, `${panel} releases the microphone and context without waiting for startup`);
+        await until(`${button}.disabled && ${idle}`, 'hiding the controls discards only the preview and stops the timer');
+        if (starting) await js(`${mic}.worklet.resolve()`);
+        if (automatic) window.setContentSize(...size);
+        else await click('#panel-chat');
+        await until(`innerWidth >= 1180 && ${split} && ${idle}`, `the original draft returns beside ${panel}`);
+        await nextPaint();
+        assert.deepEqual(await resources(), released, 'no late connection, second release or restart on return');
+      }
+    }
+    // When the device list itself is pending, the hidden chat must never
+    // request a stream, even if the list arrives after it comes back.
+    const before = await resources();
+    await js(`${mic}.devices = Promise.withResolvers(); ${button}.click()`);
+    await until(`${input}.readOnly && ${button}.getAttribute('aria-label') === 'Cancel dictation'`, 'waiting for the device list');
+    await click('#panel-wide');
+    await until(`${button}.disabled && ${idle}`, 'expanding Files cancels device selection');
+    await click('#panel-chat');
+    await until(`${split} && ${idle}`, 'back to chat before enumeration finishes');
+    await js(`${mic}.devices.resolve([])`);
+    await nextPaint();
+    assert.deepEqual(await resources(), before, 'a cancelled start never requests the microphone');
+    await click('#panel-close');
+  } finally {
+    window.setContentSize(...size);
+    await js(`${mic}.worklet?.resolve(); ${mic}.worklet = null`);
+  }
 }
 
 // A long range still takes one Tab stop. Use the same horizontal keys a

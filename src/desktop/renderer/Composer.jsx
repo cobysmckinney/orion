@@ -258,9 +258,16 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   // kept across chat switches and navigation.
   const [preview, setPreview] = useState(null);
   const dictationBase = useRef(null);
-  // The chat stays visible behind a dialog. Stop its microphone as we
-  // would when navigating away, leaving the unsent draft intact.
-  useLayoutEffect(() => { if (covered) dictationBase.current?.discard(); }, [covered]);
+  // A dialog or a whole-window panel can cover a still-mounted chat.
+  // Let the sidebar's layout effect make room for both panes first, then
+  // discard before the next paint if the controls are still hidden.
+  useLayoutEffect(() => {
+    const recording = dictationBase.current;
+    if (!covered || !recording) return;
+    let hidden = true;
+    queueMicrotask(() => { if (hidden && dictationBase.current === recording) recording.discard(); });
+    return () => { hidden = false; };
+  }, [covered]);
   const dictating = preview !== null;
   const displayedText = preview ?? text;
   const [attachments, setAttachments] = useState(saved?.attachments ?? []);
@@ -676,7 +683,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       <button id="mode-chip" type="button" className="mode-chip" title="Review which actions Gizmo can take and when it asks" onClick={onRules}><Icon name="shield" size={17} /><span className="sr-only">Review rules</span></button>
       <FolderChip folder={folder} locked={waiting || busy || hasQueue} preview={workspaceMismatch} />
       <div className={`composer-actions hstack${showFollowUp ? ' has-follow-up' : ''}`}>
-        <DictationButton disabled={blocked} field={input} onStart={dictation.start} onText={dictation.show} onEnd={dictation.end} onError={onError} />
+        <DictationButton disabled={blocked || covered} field={input} onStart={dictation.start} onText={dictation.show} onEnd={dictation.end} onError={onError} />
         <button id="send" className="send-button" type="submit" aria-label="Send message" hidden={busy || answering || showFollowUp} disabled={sendLocked || (!text.trim() && !attachments.length)}><Icon name="arrow" /></button>
         <button id="update-task" className="send-button update-button" type="submit" hidden={!showFollowUp} disabled={sendLocked || (!text.trim() && !(queue && attachments.length))}
           aria-label={aside ? 'Ask the side question' : queue ? 'Add to task queue' : 'Send follow-up'}

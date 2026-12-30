@@ -162,7 +162,8 @@ window.a11yDemo = {
   // Exercise the built composer without granting microphone permission or
   // loading the speech model. The test decides when each pending step ends.
   enableDictation() {
-    const mic = window.a11yDemo.mic = { devices: Promise.withResolvers(), words: Promise.withResolvers(), opens: 0, stops: 0 };
+    const mic = window.a11yDemo.mic = { devices: Promise.withResolvers(), words: Promise.withResolvers(),
+      opens: 0, stops: 0, worklets: 0, closes: 0, connections: 0 };
     const original = { ...api.dictation };
     const model = { name: 'Test speech model', license: 'Test license', size: 1024 };
     api.dictation.status = async () => ({ supported: true, installed: true, phase: 'idle', maxSeconds: 300, model });
@@ -177,13 +178,16 @@ window.a11yDemo = {
     }) });
     const { AudioContext, AudioWorkletNode } = window;
     window.AudioContext = class {
-      audioWorklet = { addModule: async () => {} };
+      audioWorklet = { addModule: async () => { mic.worklets++; await mic.worklet?.promise; } };
       createMediaStreamSource() { return { connect: node => node }; }
-      async close() {}
+      async close() { mic.closes++; }
     };
     window.AudioWorkletNode = class {
       port = { postMessage: () => this.port.onmessage({ data: { flushed: true, samples: new Float32Array() } }) };
-      connect() { mic.speak = () => this.port.onmessage({ data: { samples: new Float32Array(16000).fill(0.1), level: 0.1 } }); }
+      connect() {
+        mic.connections++;
+        mic.speak = () => this.port.onmessage({ data: { samples: new Float32Array(16000).fill(0.1), level: 0.1 } });
+      }
     };
     mic.restore = () => {
       Object.assign(api.dictation, original);
