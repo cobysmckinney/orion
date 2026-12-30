@@ -26,6 +26,7 @@ const { recalledMemoriesNote, skillHintsNote } = await import("../src/features/l
 const { lineDiff } = await import("../src/learning/skill-file.js");
 const { readUserSkills, readBuiltInSkills } = await import("../src/extensions.js");
 const { saveSession } = await import("../src/sessions.js");
+const { replySummary } = await import("../src/reply-records.js");
 const { saveMemory, readMemory, listMemories } = await import("../src/memory.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
@@ -1248,7 +1249,7 @@ test("a merge is written from the skills' full text, never from the excerpt that
   assert.equal(readSkillFile("clear-print-queue").meta.version, 2);
 });
 
-test("a group too long to send whole is merged for review only, never applied (#674)", async () => {
+function oversizedMergeGroup() {
   const names = ["print-queue-a", "print-queue-b", "print-queue-c", "print-queue-d", "print-queue-e"];
   for (const name of names) {
     applyProposal({ action: "create_skill", skill: skill({ name, description: `Clear the print queue (${name}).`, steps: longSteps(name, 140),
@@ -1258,6 +1259,11 @@ test("a group too long to send whole is merged for review only, never applied (#
   assert.ok(total > MAX_MERGE_SOURCE_CHARS, `${total} characters`);
   const merged = { description: "Clear the print queue.", steps: "1. Stop-Service Spooler\n2. Start-Service Spooler" };
   const model = curatorModel({ merges: [{ into: names[0], from: names.slice(1), reason: "same procedure" }], skill: merged });
+  return { names, model };
+}
+
+test("a group too long to send whole is merged for review only, never applied (#674)", async () => {
+  const { names, model } = oversizedMergeGroup();
   const result = await runCurator({ skills: readUserSkills(), mode: "auto", callModel: model.callModel });
   assert.deepEqual([result.merged, result.suggested, result.rejected], [[], 1, 0]);
   assert.match(result.text, /1 change queued for review on the Skills page/);
@@ -1272,6 +1278,19 @@ test("a group too long to send whole is merged for review only, never applied (#
   assert.equal(suggestion.kind, "merge");
   assert.deepEqual([suggestion.into, suggestion.from], [names[0], names.slice(1)]);
   assert.match(suggestion.reason, /^Written from the first part of each skill/);
+});
+
+test("a weekly review in auto mode reports a partial merge as queued", async () => {
+  const { model } = oversizedMergeGroup();
+  const notices = [];
+  const learner = createLearner({ readConfig: () => ({ ...learningConfig, mode: "auto", dailyLimit: 10, curateWeekly: true }) });
+  learner.onRequestFinished({ kind: "turn", outcome: "Finished", skills: readUserSkills(),
+    info: { userText: "fix it", toolLog: Array.from({ length: 5 }, () => call("run_shell")) },
+    callModel: prompt => prompt.startsWith("GIZMO LEARNING REVIEW") ? { text: '{"action":"none"}' } : model.callModel(prompt),
+    notify: notice => notices.push(notice) });
+  await learner.idle();
+  assert.deepEqual(listSuggestions().map(item => item.kind), ["merge"]);
+  assert.deepEqual(notices.map(item => [item.kind, item.status]), [["curator", "queued"]]);
 });
 
 test("a skill given a source by /learn after a merge or archive was proposed is never merged or archived (#412)", async () => {
@@ -1521,6 +1540,48 @@ for (const instruction of ["Cancel the pending save.", "I take back my request t
   });
 }
 
+for (const mode of ["suggest", "auto"]) for (const released of [false, true]) {
+  test(`weekly curation adds no save or workflow to a reply · ${mode} · ${released ? "after /new" : "active chat"}`, async () => {
+    const { loadSession } = await import("../src/sessions.js");
+    config(`LEARNING=${mode}\nLEARNING_CURATE_WEEKLY=1\n`);
+    const name = "old-report";
+    applyProposal({ action: "create_skill", skill: skill({ name, description: "Build the old report." }) }, { mode: "auto" });
+    const file = readSkillFile(name);
+    const old = new Date(Date.now() - 90 * 86_400_000).toISOString();
+    writeFileSync(file.path, file.raw.replace(/created: .*/, `created: ${old}`).replace(/updated: .*/, `updated: ${old}`));
+    const gate = Promise.withResolvers();
+    const { agent, ui } = scriptedAgent({ reflect: async () => {
+      await gate.promise;
+      return final('{"action":"none"}');
+    } });
+    await agent.start();
+    try {
+      await agent.submit("Is it ready?");
+      const id = agent.recoveryId;
+      const before = loadSession(id).replyRecords.at(-1);
+      assert.equal(before.outcome, "Finished");
+      assert.deepEqual(before.actions, []);
+      assert.equal(replySummary(before).workflow, undefined);
+      if (released) await agent.submit("/new");
+      gate.resolve();
+      await learningIdle();
+
+      const queued = mode === "suggest";
+      assert.deepEqual(listSuggestions().map(item => [item.kind, item.name]), queued ? [["archive", name]] : []);
+      assert.equal(!!readSkillFile(name), queued);
+      const receipt = loadSession(id).replyRecords.at(-1);
+      assert.deepEqual(receipt.actions, []);
+      assert.equal(replySummary(receipt).workflow, undefined);
+      const notices = ui.events.filter(([type]) => type === "learned").map(([, item]) => [item.kind, item.status]);
+      assert.deepEqual(notices, released ? [] : [["curator", queued ? "queued" : "applied"]]);
+      if (!released) assert.deepEqual(agent.sessionSnapshot().replyRecords.at(-1).actions, []);
+    } finally {
+      gate.resolve();
+      await agent.quit();
+    }
+  });
+}
+
 for (const route of ["fresh", "refused", "other", "disputed", "reopened", "deleted"]) {
   test("a delayed review belongs only to its original conversation after /new · " + route, async () => {
     const { loadSession, deleteSession, sessionExists } = await import("../src/sessions.js");
@@ -1567,6 +1628,7 @@ for (const route of ["fresh", "refused", "other", "disputed", "reopened", "delet
       } else {
         assert.equal(readMemory("spooler-scope").learned_from, original);
         assert.equal(saved?.name, "spooler-scope");
+        assert.deepEqual([saved.tool, saved.state], ["memory_save", "completed"]);
         assert.equal(saved.version, Date.parse(readMemory("spooler-scope").updated));
         const { undoLearnedMemory } = await import("../src/learning/memory-undo.js");
         assert.equal(undoLearnedMemory(saved.name, saved.version).action, "memory_deleted");
