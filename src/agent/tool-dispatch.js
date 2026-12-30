@@ -24,7 +24,7 @@ import { reportIncident } from "../incidents.js";
 import { toolStarted } from "../watchdog-state.js";
 import { captureUndo, observeCall } from "./reply-record.js";
 import { scopedApproval } from "../approval-scopes.js";
-import { BOOKKEEPING_TOOLS, refusalKeys, MAX_DENIALS } from "../task-evidence.js";
+import { refusalKeys, MAX_DENIALS } from "../task-evidence.js";
 import { workspaceDirectory } from "../workspace.js";
 import { featurePreflight, featureToolLocation, assessFeatureTool, prepareFeatureCall, bindFeatureCall, checkFeatureCall, notifyFeatureEvidence, featureResultImage,
   FEATURE_UNRECORDED_TOOLS, ownToolArgs } from "../features/index.js";
@@ -176,10 +176,6 @@ const userDenial = () => ({ error: "User denied this operation; nothing executed
 const UNRECORDED_TOOLS = new Set([...FEATURE_UNRECORDED_TOOLS, ...TOOL_DEFINITIONS
   .filter((definition) => definition.evidence === false).map((definition) => definition.function.name)]);
 const recordsEvidence = (tool) => !UNRECORDED_TOOLS.has(tool.name);
-// Whether a read-only call looks at something: a read can stand in for the
-// read-back of a change, notes and questions cannot. A read-only subagent
-// (researcher, verifier) counts as a look.
-const observes = (tool) => tool.name === DELEGATE_TOOL_NAME || (recordsEvidence(tool) && !BOOKKEEPING_TOOLS.has(tool.name));
 // A thrown value as an error message: a string, an object or an empty Error
 // is still a failure.
 function thrownMessage(err) {
@@ -780,12 +776,6 @@ export function installToolDispatch(ctx) {
     }
     trackVerification(turn, tool, result);
     recordActivity(turn, tool, result, failed);
-    // A read-only subagent (researcher, verifier) counts as an observation;
-    // one that can make changes counts as a mutation, like any other call.
-    // Keeping notes (update_plan, task_notes, ...) or asking the user looks
-    // at nothing, so it never stands in for reading a change back.
-    if (readOnly(turn, tool)) turn.observedSinceMutation ||= state === "submitted" && observes(tool);
-    else if (!result.blocked_by_verification) turn.observedSinceMutation = false;
     return state;
   }
 
