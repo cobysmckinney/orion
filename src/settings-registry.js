@@ -163,7 +163,7 @@ export const SETTINGS = Object.freeze([
   { key: "REQUEST_RETRIES", type: "integer", min: 0, max: MAX_REQUEST_RETRIES, default: DEFAULT_REQUEST_RETRIES, scope: "request",
     label: "Retries", description: "Retries of a model request after a transient failure.", safeForDiagnostics: true,
     group: "Requests and context",
-    docs: "Retries of a model call after a transient failure. The SDK's own retries are off, so this is the one budget, and Gizmo never replays a reply after showing its text or reasoning. Moving off a provider whose usage limit is used up does not count." },
+    docs: "Retries of a model call after a transient failure. A request for a [corrected Gemini tool call](providers.md#google-gemini-api) also uses one retry. The SDK's own retries are off, so this is the one budget, and Gizmo never replays a reply after showing its text or reasoning. Moving off a provider whose usage limit is used up does not count." },
   { key: "TEMPERATURE", type: "number", min: MIN_TEMPERATURE, max: MAX_TEMPERATURE, default: null, scope: "request",
     label: "Temperature", description: "Sent to the provider only when set.", safeForDiagnostics: true,
     group: "Model and provider",

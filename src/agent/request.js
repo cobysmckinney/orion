@@ -130,6 +130,12 @@ export function installRequests(ctx) {
     // The deadline and the model's idle timeout each say what ran out.
     if (err.name === "TimeoutError") return err.message || "The request exceeded its timeout.";
     if (err.name === "AbortError") return "The connection was interrupted.";
+    if (err.failureKind === "tool_call_rejected" && current.turn && !ctx.isHeadless()) {
+      const hint = current.turn.mode === "native"
+        ? "Send /tools bridge by itself, then send /continue."
+        : "The text bridge is already on. Try a smaller step or choose another model.";
+      return `${err.message} ${hint}`;
+    }
     return err.message;
   }
 
@@ -226,8 +232,13 @@ export function installRequests(ctx) {
         // A host with a follow-up composer hands unread text back when the
         // run ends. Other hosts keep it for /continue, as after a crash.
         if (outcome !== "Paused" && typeof ui.followUp === "function") ctx.cancelUnreadFollowUp(request.linkedTaskId);
-        try { receipt = finishReplyRecord(ctx, current, outcome); }
-        catch { ui.activity("Some reply details could not be saved.", "warning"); }
+        try {
+          receipt = finishReplyRecord(ctx, current, outcome);
+          const failed = Boolean(failure) && outcome === "Needs attention";
+          if (receipt && current.turn.finishBoard && (isSuccess(outcome) || outcome === "Partial" || failed)) {
+            ctx.botHandoff = current.turn.finishBoard(ctx.replyRecords.at(-1), failed);
+          }
+        } catch { ui.activity("Some reply details could not be saved.", "warning"); }
         if (request.checkpointAfter || returned) await checkpointAfter(current);
       }
       // A quit or /new during the final save owns the new UI state.
@@ -243,6 +254,7 @@ export function installRequests(ctx) {
           ...(hasActions && { hasActions: true }),
           ...(receipt && typeof ui.replyChanged === "function" && { receipt }),
         });
+        for (const notice of current.turn?.afterReplyNotices ?? []) ui.message("SYSTEM", notice);
         ui.focusInput();
       }
       // Background work after the request (the learning loop); never awaited.

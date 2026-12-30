@@ -64,6 +64,7 @@ const EFFECT_TITLES = Object.freeze({
   fill_form: "Gizmo wants to fill in a form",
   send_mail: "Gizmo wants to send email as you",
   answer_meeting: "Gizmo wants to answer a meeting invitation",
+  invite_bot: "Invite another bot?",
   share: "Gizmo wants to share something",
   delete_item: "Gizmo wants to delete something in Microsoft 365",
   change_account: "Gizmo wants to change your Microsoft 365 data",

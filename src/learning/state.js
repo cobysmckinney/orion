@@ -54,19 +54,23 @@ const queueStore = () => libraryStore({ name: "learning-suggestions", path: join
 
 const today = () => new Date().toISOString().slice(0, 10);
 
-// Counts one reflection against today's limit. Returns false (and counts
-// nothing) when the limit is reached.
+// Curation and suggestions belong to the bot. The daily model-call
+// limit belongs to the app, including its unattended work.
+function countReflections(state, limit, slots) {
+  const day = today();
+  const count = state.day === day ? Number(state.reflections) || 0 : 0;
+  if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(count) || count < 0 || count + slots > limit) return undefined;
+  return { ...state, day, reflections: count + slots };
+}
+
 export function takeReflectionSlot(limit) {
-  let taken = false;
-  // Curation and pending suggestions belong to the bot. Retain one daily
-  // model-call limit for the app, including its unattended work.
-  withBotKnowledge(null, () => stateStore().update((state) => {
-    const count = state.day === today() ? Number(state.reflections) || 0 : 0;
-    if (count >= limit) return undefined;
-    taken = true;
-    return { ...state, day: today(), reflections: count + 1 };
-  }));
-  return taken;
+  return withBotKnowledge(null, () => !!stateStore().update(state => countReflections(state, limit, 1)));
+}
+
+// Both speakers must fit before the first starts. Never hold a file
+// lock while waiting on a provider, or wait on the desktop thread.
+export async function reserveTeamDialogue(limit) {
+  return withBotKnowledge(null, async () => !!await stateStore().updateAsync(state => countReflections(state, limit, 2)));
 }
 
 // A state file that cannot be read now counts as no curation yet.

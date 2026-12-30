@@ -60,11 +60,12 @@ const destinations = [
   ['model-details', 'prices', 'Token prices', 'usage and cost estimates price input cached output stream counts mtok per ask'],
   ['subagents', 'subagents', 'Subagents', 'delegate delegation helper agent roles profiles tools use'],
   ['web', '', 'Web search', 'provider engine key api url brave tavily searxng duckduckgo address'],
-  ['permissions', '', 'Rules', 'permissions allow always block deny shell command approval tool saved'],
+  ['permissions', '', 'Rules', 'permissions allow always block deny shell command approval tool saved automatic bot invitations'],
   ['system', 'storage', 'Storage', 'local data folder location logs event diagnostics debug packs files downloads outputs reports history size'],
   ['system', 'transfer', 'Import and export', 'export import data backup restore transfer migrate include api keys'],
   ['subagents', 'custom-tools', 'Custom tools', 'personal extensions'],
   ['behavior', 'learning', 'Learning', 'learn memory skills auto suggest work mistakes stop'],
+  ['behavior', 'teamwork', 'Teamwork', 'bots pairs relationships background conversations chat collaborate shared tasks roles handoffs'],
 ];
 
 // Treat common phrases and configuration keys alike. Use the original

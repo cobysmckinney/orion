@@ -111,7 +111,7 @@ export function installTurnLoop(ctx) {
         const timing = { requestedAt, buildMs: requestedAt - buildingAt,
           startToModelMs: turn.depth === 0 && round === 0 ? requestedAt - current.startedAt : undefined };
         try {
-          reply = await requestReply(turn, request.messages, request.providerTools, view, thinking, timing);
+          reply = await requestReply(turn, request, view, thinking, timing, recordUsage);
         } catch (error) {
           // A provider that refuses Gizmo's system or developer message
           // gets the instructions as user text: built again, sent once more.
@@ -120,7 +120,7 @@ export function installTurnLoop(ctx) {
           const rebuildingAt = Date.now();
           request = await ctx.buildTurnRequest(turn);
           timing.buildMs += Date.now() - rebuildingAt;
-          reply = await requestReply(turn, request.messages, request.providerTools, view, thinking, timing);
+          reply = await requestReply(turn, request, view, thinking, timing, recordUsage);
         }
         // A subagent on another model must not calibrate the chat model's
         // characters-per-token ratio.
@@ -149,6 +149,21 @@ export function installTurnLoop(ctx) {
         checkTurn(turn);
         if (policy.interrupt?.(turn, round)) {
           view.discard();
+          continue;
+        }
+        // A short, tool-free reply can be a question for another frame.
+        // The policy held its text back. Do not publish or save it as an
+        // answer, or count the parent's work while the other frame runs.
+        const handoff = !tools.length && policy.takeReply?.(turn, reply, round);
+        if (handoff) {
+          // The policy owns this complete reply even if the handoff is
+          // cancelled. Never replay it as incomplete streamed text.
+          committed = true;
+          turn.protocolRetries = 0;
+          work.pause();
+          try { await handoff(); } finally { work.resume(); }
+          checkTurn(turn);
+          policy.interrupt?.(turn, round);
           continue;
         }
         view.finish(reply.text, tools.length > 0);
@@ -242,7 +257,7 @@ export function installTurnLoop(ctx) {
 
   // Streams one model reply into the frame's response and reasoning views.
   // Deltas that arrive after the request was replaced or cancelled are ignored.
-  function requestReply(turn, messages, providerTools, view, thinking, timing) {
+  function requestReply(turn, { messages, providerTools }, view, thinking, timing, recordUsage) {
     const { current, signal, sink } = turn;
     let receivedText = false;
     // What the status line says while the reply is heard from.
@@ -281,6 +296,8 @@ export function installTurnLoop(ctx) {
       ...(turn.lastRoundOptions ?? {}),
       mode: turn.mode,
       tools: providerTools,
+      // Only a completed reply calibrates the context window.
+      onRejectedUsage: (reported) => { if (recordUsage(reported)) publishUsage(); },
       onProvider: (label) => { if (isCurrent(current) && !signal.aborted) sink.processingProvider?.(label); },
       onSilence: silent,
       onReasoning: (delta) => {

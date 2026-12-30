@@ -22,6 +22,7 @@ function initialState() {
   return {
     conversation: [],
     replyRecords: [],
+    botHandoff: null,
     knowledgeHolds: [],
     // The single background review, if any. Its lifetime can span /new.
     learningReview: null,

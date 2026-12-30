@@ -13,6 +13,7 @@ import { readTunables } from "./config.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { defineStore, formatJson } from "./core/store.js";
 import { MAX_BOTS, isBotJob, isBotId, scheduledEntries, storedProfiles } from "./bot-tasks.js";
+import { checkSpecialty } from "./bot-profile.js";
 import { BRIEF_SCOPE, briefFields, isBriefFollowUp, withBriefScope } from "./daily-brief.js";
 import { WATCH_KINDS, isReplyWatch } from "./outlook-watch.js";
 import { isEventTask, eventLabel, checkEventOptions } from "./event-task.js";
@@ -339,10 +340,11 @@ export const jobModeFromChat = (chatMode) => (chatMode === "auto" ? "auto" : "as
 // shows: its name, when it runs, the mode its runs will work in (the chat's,
 // jobModeFromChat) and its instruction. The user's view only; the model
 // never reads it. A definition's approvalDetail (src/agent/tool-dispatch.js).
-export function newJobApproval({ name, schedule, instruction }, context = {}) {
+export function newJobApproval({ name, schedule, instruction, specialty }, context = {}) {
   const mode = jobModeFromChat(context.approvalMode?.());
   const when = typeof schedule === "string" && schedule.trim() ? oneLine(schedule, 120) : "only when it is run";
-  return { approval_text: [`Name: ${oneLine(String(name ?? ""), MAX_NAME_CHARS)}`, `When: ${when}`,
+  return { approval_text: [`Name: ${oneLine(String(name ?? ""), MAX_NAME_CHARS)}`,
+    ...(specialty ? [`Specialty shared with all bots: ${specialty}`] : []), `When: ${when}`,
     `Unattended runs: ${modeName(mode)}. ${UNATTENDED_MODE_NOTES[mode]}`, "", String(instruction ?? "").slice(0, MAX_PROMPT_CHARS)].join("\n") };
 }
 
@@ -357,6 +359,7 @@ function createJob(fields, now = Date.now()) {
   const { name, schedule, prompt, workspace = workspaceDirectory(), kind, approvalMode } = fields;
   const title = checkJobName(name);
   const instruction = checkJobPrompt(prompt);
+  const specialty = kind === "bot" && fields.specialty !== undefined ? checkSpecialty(fields.specialty) : "";
   if (kind !== undefined && (typeof kind !== "string" || !JOB_KIND.test(kind) || JOB_FIELDS.has(kind))) throw new Error(`Unknown job kind ${kind}.`);
   const options = isDirectKind(kind) || isEventTask(fields) ? fields[kind] : undefined;
   if (isDirectKind(kind) && (!options || typeof options !== "object" || Array.isArray(options))) throw new Error(`Jobs of kind ${kind} need their options.`);
@@ -381,6 +384,7 @@ function createJob(fields, now = Date.now()) {
   return withBriefScope({
     id: randomUUID().slice(0, 8), name: title, ...(kind ? { kind } : {}), ...(options ? { [kind]: options } : {}),
     ...(isEventTask(fields) && { watch_revision: randomUUID() }),
+    ...(specialty && { specialty }),
     ...(brief && { scope: brief.scope, briefSource: brief.briefSource }),
     ...(followUp && { scope: fields.scope }),
     ...(fields.notificationMode !== undefined && { notification_mode: checkNotificationMode(fields.notificationMode) }),
@@ -395,7 +399,7 @@ function createJob(fields, now = Date.now()) {
 // A job kind: "bot", "event" or a feature's direct job kind. Its options
 // are stored under its name, so it is never one of a job's own fields.
 const JOB_KIND = /^[a-z][a-z0-9-]{0,31}$/;
-const JOB_FIELDS = new Set(["id", "name", "kind", "schedule", "prompt", "scope", "workspace", "enabled", "runs", "continuity"]);
+const JOB_FIELDS = new Set(["id", "name", "kind", "schedule", "prompt", "specialty", "scope", "workspace", "enabled", "runs", "continuity"]);
 const isDirectKind = (kind) => kind !== undefined && kind !== "bot" && kind !== "event";
 
 // No schedule: a bot that runs only when asked.

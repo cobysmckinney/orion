@@ -24,6 +24,7 @@ const Disclosure = ({ open }) => <span className={`disclosure${open ? ' open' : 
 
 const STEP_ICONS = { done: '✓', failed: '✗', stopped: '■' };
 const STEP_STATES = { running: 'Running', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
+const MAX_BOARD_AVATARS = 4;
 
 // A step's output, collapsed to its first lines when long.
 function StepOutput({ text }) {
@@ -219,8 +220,11 @@ export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, 
       {outcome && <span className={`outcome outcome-${tone}`}>{outcome.label}</span>}
       {summary && (listed ? <button type="button" className={summaryClass} aria-expanded={open} onClick={() => setOpen(value => !value)}>
         <Disclosure open={open} />
-        {speakers.length > 0 && <span className="board-team"><span className="sr-only">Bot board</span>
-          {speakers.map(id => <BotAvatar key={id} id={id} size={17} />)}</span>}
+        {speakers.length > 0 && <span className="board-team">
+          <span className="sr-only">Bot board with {speakers.length === 1 ? '1 bot' : `${speakers.length} bots`}</span>
+          {speakers.slice(0, MAX_BOARD_AVATARS).map(id => <BotAvatar key={id} id={id} size={17} />)}
+          {speakers.length > MAX_BOARD_AVATARS && <span aria-hidden="true">+{speakers.length - MAX_BOARD_AVATARS}</span>}
+        </span>}
         <span>{summary.text}</span>
       </button> : <p className={summaryClass}>{summary.text}</p>)}
     </Author>

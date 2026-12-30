@@ -3,10 +3,10 @@
 // the same provider and model, and the notice path back to the chat.
 import { changeReply, learnedAction } from "./reply-record.js";
 import { releasedReplyWriter } from "../sessions.js";
-import { readTunables } from "../config.js";
 import { notifyRequestFinished } from "../features/index.js";
 import { isRoutineReply, looksLikeCorrection } from "../learning/digest.js";
-import { cappedTuning } from "./output-cap.js";
+import { isCompleted } from "../outcomes.js";
+import { sideRequest } from "./side-request.js";
 import { backgroundRoute, withBackgroundModel } from "./background-model.js";
 
 const MAX_TOOL_LOG = 200;
@@ -14,20 +14,7 @@ const MAX_TOOL_LOG = 200;
 export function installLearningHook(ctx) {
   const { ui } = ctx;
 
-  // One side request: no tools, nothing shown, output bounded where the
-  // endpoint accepts a bound (src/agent/output-cap.js). Uses the agent's own
-  // model client and runtime session (no second HTTP client).
-  async function callModel(prompt, signal, { maxTokens = 2_000 } = {}) {
-    const { tunables } = readTunables();
-    const recordUsage = ctx.usage.forRequest({ prices: tunables.prices, model: ctx.currentModel() });
-    const reply = await ctx.callApi([{ role: "user", content: prompt }], () => {}, signal, {
-      mode: "bridge", tools: [],
-      tuning: cappedTuning(tunables, maxTokens, ctx.selection),
-      timeoutMs: tunables.requestTimeoutMs, retries: tunables.requestRetries, runtimeSession: ctx.runtimeSessions,
-    });
-    if (recordUsage(reply?.usage)) ctx.publishUsage();
-    return reply;
-  }
+  const callModel = (prompt, signal, options) => sideRequest(prompt, signal, options, ctx);
 
   function notify(notice) {
     if (ctx.closed || ui.closed) return;
@@ -76,6 +63,20 @@ export function installLearningHook(ctx) {
       callModel, notify, activity: (text, level) => { if (!ctx.closed) ui.activity(text, level); } };
   }
 
+  // This side request gets its own two short prompts. Do not retain the
+  // turn, transcript, task digest or board posts in the idle timer.
+  function offerTeamChat(board, replyId) {
+    const { chatId, conversationId } = ctx;
+    const route = backgroundRoute(ctx);
+    ctx.dependencies.teamChats.offer({
+      chatId, board, policy: ctx.dependencies.machinePolicy,
+      current: () => !ctx.closed && !ctx.operation && ctx.conversationId === conversationId &&
+        !ctx.knowledgeHolds.length && ctx.replyRecords.some(reply => reply.id === replyId && !reply.feedback) &&
+        backgroundRoute(ctx).identity === route.identity,
+      withModel: (signal, run) => withBackgroundModel(ctx, route, signal, () => run(callModel)),
+    });
+  }
+
   function requestFinished(request, current, outcome) {
     // Scheduled reflection can update memories and skills. A read-only
     // task saves only its run records, independently of this hook.
@@ -122,6 +123,12 @@ export function installLearningHook(ctx) {
       // A manual curator pass and all foreground requests bypass this slot.
       callModel: (prompt, signal, options) => withBackgroundModel(ctx, backgroundRoute(ctx), signal,
         () => callModel(prompt, signal, options)) });
+    const { turn } = current;
+    if (ctx.dependencies.teamChats && ctx.chatId && request.userMessage && !event.headless && !turn.independent &&
+        !current.lastUpdate && !info.reviewCorrection && !info.feedback && isCompleted(outcome) &&
+        (!turn.boardNote || turn.teamTask)) {
+      offerTeamChat(turn.teamTask && { ...turn.teamTask, partial: outcome === "Partial" }, info.replyId);
+    }
   }
 
   return { requestFinished, recordToolCall, learningEvent: baseEvent };

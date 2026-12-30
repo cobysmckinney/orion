@@ -438,7 +438,7 @@ export function App() {
               label={bothFailed ? 'bots and tasks' : directory.error ? 'bots' : 'scheduled tasks'} />}
           <UncleanExitBar notice={unclean.notice} onDetails={unclean.details} onDismiss={unclean.dismiss} />
           {showChat && (chat
-            ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} botGroups={roster.groups} mainBot={mainBot} overview={overview}
+            ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} chats={list} bot={shownBot} profiles={directory.profiles} botGroups={roster.groups} mainBot={mainBot} overview={overview}
               unfinished={unfinished} onResumeWork={openWaiting}
               setupRequired={store.setupRequired} onGuidedSetup={firstRun.resumeGuided} tourOffer={tourOffer} activityOpen={store.drawerOpen} browserOpen={browserShown} artifactOpen={filesShown}
               detailsOpen={detail.open} onDetails={detail.toggle} covered={covered || Boolean(handlers.removingBot)}

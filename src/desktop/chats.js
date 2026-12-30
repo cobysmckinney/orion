@@ -16,6 +16,7 @@ import { CHAT_ID_PATTERN, SESSION_ID_PATTERN, BOT_ID_PATTERN } from "./ids.js";
 import { createReplayBuffer, REPLAY_LIMITS } from "./chats/replay-buffer.js";
 import { createChatListStore, validSelection, MAX_OPEN_CHATS, MAX_SAVED_CHATS, MAX_TITLE_CHARS, NEW_CHAT_TITLE } from "./chats/chat-list-store.js";
 import { createBotReports } from "./chats/bot-reports.js";
+import { draftBoard, handoffSummary } from "./chats/bot-handoffs.js";
 import { createBackgroundHandoff, BACKGROUND_NOTES } from "./chats/background-handoff.js";
 import { createTaskQueues } from "./chats/task-queue.js";
 import { hasPendingTasks } from "../task-queue.js";
@@ -119,6 +120,7 @@ export function createChatManager(options) {
     onChatEnd = () => {}, resetBrowser = () => {}, modelDone = () => true, onScreen = () => true, browserWaiting = () => [],
   } = options;
   const routeSession = loadSession === loadSavedSession ? prepareResume : loadSession;
+  const { teamChats } = agentDependencies;
   const chats = new Map();
   // An empty chat has no session file. End session must not bring back an
   // older task, even if the most recently cleared one has since been deleted.
@@ -186,6 +188,7 @@ export function createChatManager(options) {
 
   function summary(chat) {
     return {
+      ...handoffSummary(chat),
       id: chat.id, title: titleOf(chat), customTitle: chat.customTitle, status: statusOf(chat),
       phase: chat.background ? BACKGROUND_PHASE : chat.phase, background: Boolean(chat.background), promptKind: chat.promptKind, outcome: chat.lastOutcome, unseen: chat.unseen,
       ...(chat.pending && { pending: chat.pending }),
@@ -309,12 +312,22 @@ export function createChatManager(options) {
         return;
       // Saved now, so a chat whose first task is cut short (Gizmo killed,
       // a power cut) still opens again with what the task did (#774).
-      case "run-start": chat.finishedQueueTurn = false; chat.unseen = false; chat.lastOutcome = null; chat.lastActivity = now(); modelDoneRule.cancel(chat); persistList(); reportRun({ type: "start", chatId: chat.id }); break;
+      case "run-start":
+        // An automatic continuation starts on the agent, outside run().
+        if (!chat.submitting) teamChats?.pause();
+        chat.finishedQueueTurn = false;
+        chat.unseen = false;
+        chat.lastOutcome = null;
+        chat.lastActivity = now();
+        modelDoneRule.cancel(chat);
+        persistList();
+        reportRun({ type: "start", chatId: chat.id });
+        break;
       case "finished":
         chat.lastOutcome = event.outcome;
         chat.finishedQueueTurn = true;
         // Automatic continuations do not come through run().
-        if (!chat.submitting) queueMicrotask(() => taskQueues.finished(chat));
+        if (!chat.submitting) queueMicrotask(() => afterRun(chat));
         chat.unseen = chat.id !== activeChatId;
         // A chat finishing without a window cannot be seen: no Done by Gizmo.
         modelDoneRule.finished(chat, event.done === true && !handoffs.drainingChat(chat.id));
@@ -756,7 +769,7 @@ export function createChatManager(options) {
 
   // A command can reject its arguments after looking up a workflow. Keep
   // the staged files until a turn accepts them, without waiting for a reply.
-  async function submitDraft(chatId, text, attachmentIds = [], invitees) {
+  async function submitDraft(chatId, text, attachmentIds = [], invitees, handoff) {
     await whenStarted(chatId);
     const chat = getForInput(chatId);
     if (typeof text !== "string" || text.length > 100_000) throw new Error("Enter a message under 100,000 characters.");
@@ -764,7 +777,7 @@ export function createChatManager(options) {
         new Set(attachmentIds).size !== attachmentIds.length || attachmentIds.some(id => !chat.staged.has(id))) {
       throw new Error("An attachment is no longer available. Attach it again.");
     }
-    const board = invitees?.length ? bots.invitedBots(text, chat.botId, invitees) : null;
+    const board = draftBoard(chats, bots, chat, text, invitees, handoff, attachmentIds.length > 0);
     if (!attachmentIds.length) {
       if (!text.trim()) throw new Error("Enter a message.");
       const { command, argument } = parseInput(text.trim());
@@ -1041,7 +1054,13 @@ export function createChatManager(options) {
     return done;
   }
 
+  function afterRun(chat) {
+    taskQueues.finished(chat);
+    if (!quitting && !anyWorking()) teamChats?.resume();
+  }
+
   async function run(chat, work) {
+    teamChats?.pause();
     chat.submitting = true;
     chat.lastActivity = now();
     emitStatus();
@@ -1057,7 +1076,7 @@ export function createChatManager(options) {
       nameConversation(chat);
       persistList();
       emitStatus();
-      taskQueues.finished(chat);
+      afterRun(chat);
     }
   }
 
@@ -1170,6 +1189,7 @@ export function createChatManager(options) {
     // Marked before any work: agent.quit() closes the UI synchronously, and
     // that must not read as /exit.
     chat.closing = true;
+    teamChats?.cancel(chatId);
     // The next chat is chosen now: stopping a working chat can take seconds,
     // and until then the window would fall back to the oldest chat.
     if (activeChatId === chat.id) {
@@ -1676,6 +1696,7 @@ export function createChatManager(options) {
   // them. A second quit can retry cleanup, never those writes.
   let savedBeforeQuit = true;
   async function quitAll({ timeoutMs = 15_000 } = {}) {
+    teamChats?.cancel();
     if (!quitting) {
       const saved = keepIdleConversations();
       const listed = !restored || !store || persistList();
@@ -1709,7 +1730,8 @@ export function createChatManager(options) {
   const handoffs = createBackgroundHandoff({
     chats, background, pollMs: backgroundPollMs, now, loadSession, isWorking, hasTask, titleOf, reportRun, recordChat,
     persistList, emitStatus, keepIdleConversations, ensureStarted, run, restoreConversation,
-    isConfigured: () => configured, activeChatId: () => activeChatId, markQuitting: () => { quitting = true; },
+    isConfigured: () => configured, activeChatId: () => activeChatId,
+    markQuitting: () => { quitting = true; teamChats?.cancel(); },
   });
 
   return {
