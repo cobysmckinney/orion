@@ -1033,7 +1033,30 @@ test("an interface without a panel is told so, and a PDF comes from whichever Ch
     const failed = await createArtifactTool({ type: "pdf", title: "Slow", path: folder, html: "<h1>x</h1>" }, { state, ui: {} });
     assert.deepEqual([failed.error, failed.not_executed, existsSync(join(folder, "Slow.pdf"))], ["The page took too long to print.", undefined, false]);
   } finally { setArtifactHost(null); }
-  assert.equal(pdfPageCount(Buffer.from("no pages here")), 0);
+  assert.equal(await pdfPageCount(Buffer.from("no pages here")), 0);
+});
+
+test("PDF receipts use the validated page tree even for literal page markers and compressed objects", async t => {
+  const { Worker } = await import("node:worker_threads");
+  const post = t.mock.method(Worker.prototype, "postMessage");
+  const state = feature.createState({ ui: {} });
+  t.after(() => setArtifactHost(null));
+  // Created once from pdfFixture() with qpdf --deterministic-id --object-streams=generate.
+  const compressed = readFileSync(new URL("./fixtures/compressed-pages.pdf", import.meta.url));
+  assert.ok(compressed.includes("/ObjStm") && !compressed.includes("/Type /Page"));
+  const cases = [
+    ["Literal", pdfFixture({ pages: ["/Type /Page"] }), 1],
+    ["Compressed", compressed, 2],
+    ["Beyond the text extraction limit", pdfFixture({ pages: Array(102).fill("Page") }), 102],
+  ];
+  for (const [title, bytes, pages] of cases) {
+    setArtifactHost({ printPdf: async () => bytes });
+    const pdf = await createArtifactTool({ type: "pdf", title, path: fixture, html: "<p>x</p>" }, { state });
+    assert.equal(pdf.ok, true, pdf.error);
+    assert.equal(pdf.pages, pages, title);
+    assert.deepEqual(readFileSync(pdf.path), bytes);
+  }
+  assert.equal(post.mock.calls.filter(call => call.arguments[0]?.job).length, cases.length, "one parse per print");
 });
 
 test("a printer cannot replace a readable PDF with empty, incomplete or malformed output", async t => {
@@ -1060,6 +1083,7 @@ test("a printer cannot replace a readable PDF with empty, incomplete or malforme
     setArtifactHost({ printPdf: async () => bytes });
     const result = await createArtifactTool(request, { state });
     assert.equal(result.not_executed, true, name);
+    assert.equal(Object.hasOwn(result, "pages"), false, name);
     assert.match(result.error, /did not return a PDF/, name);
     assert.deepEqual(readFileSync(path), original, name);
     assert.equal(state.items.length, 0, name);
