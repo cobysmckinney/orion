@@ -16,7 +16,7 @@ const { parseReflection } = await import("../src/learning/reflect.js");
 const { parseMergeReply } = await import("../src/learning/curator.js");
 const { applyProposal } = await import("../src/learning/apply.js");
 const { listSuggestions, queueSuggestion } = await import("../src/learning/state.js");
-const { readSkillFile, skillHistory, undoSkillChange, HISTORY_DIR, ARCHIVE_DIR } = await import("../src/learning/skill-store.js");
+const { readSkillFile, skillHistory, skillSnapshot, undoSkillChange, HISTORY_DIR, ARCHIVE_DIR } = await import("../src/learning/skill-store.js");
 const { skillSource, editSkill, approveEditedSuggestion, SkillEditError } = await import("../src/learning/skill-edit.js");
 const { learningView, sourceFromDesktop, editFromDesktop, suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
 const { default: skillEditFeature } = await import("../src/features/skill-edit.js");
@@ -301,7 +301,8 @@ test("edit, then approve also covers new skills and merges, but not memories or 
 
   learn({ name: "mail-invoice", description: "Mail the invoice PDF to accounting." });
   const merged = { description: "Export and send the monthly invoice.", steps: "1. Export\n2. Send" };
-  const merge = queueSuggestion({ kind: "merge", into: "send-invoice", from: ["mail-invoice"], skill: merged, reason: "same procedure" });
+  const expected = Object.fromEntries(["send-invoice", "mail-invoice"].map(name => [name, skillSnapshot(readSkillFile(name))]));
+  const merge = queueSuggestion({ kind: "merge", into: "send-invoice", from: ["mail-invoice"], skill: merged, expected, reason: "same procedure" });
   const mergeView = learningView().suggestions.find((item) => item.id === merge.id);
   assert.equal(mergeView.editable, true);
   assert.match(mergeView.diff, /^\+ 1\. Export$/m);

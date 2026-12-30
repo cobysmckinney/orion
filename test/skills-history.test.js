@@ -64,6 +64,21 @@ test("an undo overtaken by an edit checks the notice's version again under the l
   assert.match(historyText("demo", 2), /second/);
 });
 
+test("a merge checks the other original again when the target becomes writable (#1364)", async (t) => {
+  const { applyMerge } = await import("../src/learning/apply.js");
+  const { curationSnapshot } = await import("../src/learning/skill-store.js");
+  create("1. original");
+  create("1. alternate", "alternate");
+  const expected = Object.fromEntries(["demo", "alternate"].map(name => [name, curationSnapshot(readSkillFile(name))]));
+  beforeNextSave(t, () => update("1. more recent correction", "alternate"));
+  const result = applyMerge({ into: "demo", from: ["alternate"], skill: skill("1. Combined."), expected });
+  assert.deepEqual(result.reasons, ["stale"]);
+  assert.match(readSkillFile("alternate").body, /recent correction/);
+  assert.match(readSkillFile("demo").body, /original/);
+  assert.deepEqual(historyVersions("demo"), []);
+  assert.deepEqual(listArchivedSkills(), []);
+});
+
 test("an edit checks its expected version again when the skill becomes writable", (t) => {
   create("1. original");
   beforeNextSave(t, () => update("1. saved in a second window"));

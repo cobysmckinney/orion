@@ -148,7 +148,7 @@ function sameReview(item, entry) {
     // So are two different last days for the same fact.
     return a.replaces === b.replaces && rewritesInPlace(a) === rewritesInPlace(b) && a.valid_through === b.valid_through && sameMemoryFact(a, b);
   }
-  if (entry.kind === "archive") return item.name === entry.name && item.expected?.revision === entry.expected?.revision &&
+  if (entry.kind === "archive") return item.name === entry.name && isDeepStrictEqual(item.expected, entry.expected) &&
     item.lastUsed === entry.lastUsed && item.lastActivity === entry.lastActivity;
   return entry.kind === "merge" && item.into === entry.into && isDeepStrictEqual(item.from, entry.from) &&
     isDeepStrictEqual(item.expected, entry.expected) && isDeepStrictEqual(item.skill, entry.skill);
@@ -156,10 +156,12 @@ function sameReview(item, entry) {
 
 // Decide under the queue lock so two chats cannot claim the last slot.
 // Even at capacity, an already pending decision is not deferred work.
-export function queueSuggestion(suggestion) {
+// when() rechecks there that the change still applies.
+export function queueSuggestion(suggestion, { when } = {}) {
   let result;
   changeSuggestions((queue) => {
     if (queue.some(item => sameReview(item, suggestion))) { result = { status: "duplicate" }; return; }
+    if (when && !when()) { result = { status: "outdated" }; return; }
     if (queue.length >= MAX_SUGGESTIONS) { result = { status: "deferred" }; return; }
     const entry = { id: `s-${randomUUID().slice(0, 12)}`, createdAt: new Date().toISOString(), ...suggestion };
     result = { status: "queued", id: entry.id };

@@ -90,11 +90,13 @@ After a finished task with at least five tool calls, a correction from you, a sk
 
 Learned skills carry their origin, version and usage counts in front matter. Earlier versions stay in `.history` in that bot’s skills folder. Gizmo rejects skills containing secrets, approval bypasses or Gizmo settings and keeps built-in skills unchanged. Use `/skills undo <name>` to restore a previous version.
 
-The `/skills curate` command checks all eligible learned skills for 60 days of inactivity and moves unused ones to `.archive`. It also compares up to 40 skills for near-duplicates, rotating through larger libraries on successive passes. If a proposed merge is too long for one pass, the bot queues it for review under **Skills**. In suggestion mode you review proposed merges and archives before they take effect.
+The `/skills curate` command and optional weekly review flag learned skills with more than 60 days of inactivity. They also compare up to 40 skills for near-duplicates, rotating through larger libraries on successive passes. Skills learned from a named source stay out of curation.
+
+Even in Auto, each merge or archive waits for your decision under **Skills**. Check the reason, usage dates and changes to each original. A merge keeps one name and archives the other skills. Use **Undo last change** on the merged skill or `/skills undo <name>` to restore the prior version and the copies that merge archived. You can also restore individual copies under **Archived skills**. If an original changes before approval, reject the outdated suggestion and run the review again.
 
 The inactivity check runs locally. With at least two eligible skills, a comparison uses one daily review for up to 6 model requests, one to find duplicates and up to 5 to write merges. The review counts when the first request starts. A completed pass covers the next 7 days of weekly curation, even if there were too few skills to compare.
 
-If the review stops or fails, Gizmo reports any changes already saved and leaves the same group due for review. Undo on a saved merge restores the previous version of the updated skill. Restore archived skills separately on the Skills page.
+If the review stops or fails, Gizmo reports any proposals already waiting for your decision and leaves the same group due for review.
 
 `LEARNING` and the `LEARNING_*` keys in [Configuration](configuration.md#learning) set how much the bots learn. They share a daily review limit. A [background conversation between bots](bots-and-schedules.md#how-bots-learn-to-work-together) reserves two of those reviews. The `session_search` tool refreshes a local keyword index in `~/.orion/index` and searches the current bot’s sessions. Deleting or pruning a session removes it from the index.
 

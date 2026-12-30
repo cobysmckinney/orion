@@ -59,15 +59,10 @@ function activeMemories(priorMemoryNames) {
 }
 
 // A cancelled command may only show "cancelled", and the weekly pass
-// otherwise has no reply. Keep each committed version available for Undo.
+// otherwise has no reply. Say what is already waiting for review.
 function reportPartialCuration(event, result) {
-  for (const { name, version, text } of result.updates ?? []) {
-    event.notify?.({ kind: "skill", status: "applied", action: "updated", name, version,
-      text: `The skill review stopped after ${result.requests} model requests. ${text} Undo restores ${name}. Restore archived skills separately on the Skills page.` });
-  }
-  if (result.archived.length || result.suggested) {
-    event.notify?.({ kind: "curator", status: result.archived.length ? "applied" : "queued", action: "curated",
-      name: "", version: null, text: result.text });
+  if (result.suggested) {
+    event.notify?.({ kind: "curator", status: "queued", action: "curated", name: "", version: null, text: result.text });
   } else if (result.deferred) event.activity?.(QUEUE_FULL);
 }
 
@@ -176,7 +171,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
         if (weekly) return null;
         throw new Error(`Today's learning limit (${config.dailyLimit} reviews, LEARNING_DAILY_LIMIT) is reached. Try again tomorrow.`);
       }
-      recordDiagnostic("learning_curator", { mode: config.mode, rounds: result.requests, count: result.merged.length, items: result.archived.length });
+      recordDiagnostic("learning_curator", { mode: config.mode, rounds: result.requests, count: result.suggested, items: result.unused.length });
       return result;
     } finally { curating.delete(owner); }
   }
@@ -187,11 +182,9 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     state.controller = controller;
     try {
       const result = await curate(event, config, controller.signal, true);
-      if (result && (result.merged.length || result.archived.length || result.suggested)) {
-        // A merge based on partial text can only be queued, even in automatic mode.
-        const applied = result.merged.length || result.archived.length;
-        event.notify?.({ kind: "curator", status: applied ? "applied" : "queued", action: "curated",
-          name: "", version: null, text: result.text });
+      if (result?.suggested) {
+        // Even automatic mode only proposes merges and archives.
+        event.notify?.({ kind: "curator", status: "queued", action: "curated", name: "", version: null, text: result.text });
       } else if (result?.deferred) event.activity?.(QUEUE_FULL);
       return result;
     } catch (error) {

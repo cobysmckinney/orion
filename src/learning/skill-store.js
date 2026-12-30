@@ -13,6 +13,7 @@ import { botKnowledge, knowledgeDirectory, knowledgeFile } from "../bot-knowledg
 import { parseLearnedSkill, formatLearnedSkill, formatSkillHeader, renderSkillBody, lineDiff } from "./skill-file.js";
 import { formatFrontMatter } from "./front-matter.js";
 import { holdsControlCharacters } from "../plain-text.js";
+import { SKILL_METADATA_MARKER } from "../skill-metadata.js";
 
 // Original Gizmo paths for callers inspecting the main bot on disk.
 export const HISTORY_DIR = join(SKILLS_DIR, ".history");
@@ -107,7 +108,7 @@ function removeSkillFile(path) {
 // A skill's Markdown file owns the lock for both extensions and its history.
 // Decide the change from the active text under that lock, including the
 // version it replaces. A move or removal returns no text to write.
-function changeSkill(name, change, asyncWrite = false) {
+function changeSkill(name, change, { asyncWrite = false, onSaved } = {}) {
   const path = skillPath(name);
   let result, converted;
   const apply = (raw) => {
@@ -123,9 +124,10 @@ function changeSkill(name, change, asyncWrite = false) {
     if (text !== undefined && original && original.path !== path) converted = original;
     return text;
   };
-  function afterWrite() {
+  function afterWrite(text) {
     // Only retire a .txt or archived original once the replacement is safely on disk.
     if (converted && readSkillText(converted.path) === converted.raw) removeSkillFile(converted.path);
+    onSaved?.(result, text);
   }
   if (asyncWrite) return skillFile(path).updateAsync(apply, { afterWrite }).then(() => result);
   skillFile(path).update(apply, { afterWrite });
@@ -147,6 +149,28 @@ export function readSkillFile(name) {
 // a merge or an archive was proposed.
 export function skillHasSource(name) {
   return Boolean(readSkillFile(name)?.meta?.source);
+}
+
+// A hand-written procedure, a structured skill with its own provenance,
+// and a document-backed skill are outside the curator's remit.
+export function canCurateSkill(file) {
+  return file?.meta?.origin === "learned" && !file.meta.source && !SKILL_METADATA_MARKER.test(file.body);
+}
+
+// A title, provenance or future field can be edited without bumping the
+// version. Preserve the ordinary revision for existing readers and editors.
+function curationHeader(file) {
+  return fileRevision(formatFrontMatter({ uses: undefined, successes: undefined, failures: undefined,
+    last_used: undefined, recent_successes: undefined }, file.raw));
+}
+
+export function curationSnapshot(file) {
+  return { ...skillSnapshot(file), header: curationHeader(file) };
+}
+
+export function matchesCuratedSkill(file, snapshot) {
+  return canCurateSkill(file) && !!snapshot?.revision && skillMatches(file, snapshot) &&
+    (snapshot.header === undefined || curationHeader(file) === snapshot.header);
 }
 
 const now = () => new Date().toISOString();
@@ -197,7 +221,7 @@ export async function saveSkillTextAsync(options, check) {
   return changeSkill(name, existing => {
     check();
     return nextSkill(existing, options);
-  }, true);
+  }, { asyncWrite: true });
 }
 
 function nextSkill(existing, { name, description, body, source = "", sessionId = "", mode = "create", expected = null }) {
@@ -272,7 +296,7 @@ export async function undoReplySkill(name, version, revision) {
   return changeSkill(name, current => {
     if (!revision || !skillMatches(current, { version, revision })) throw new Error("This skill changed after the reply. Review its history instead.");
     return undoVersion(name, version, current);
-  }, true);
+  }, { asyncWrite: true });
 }
 
 function undoVersion(name, version, current) {
@@ -286,7 +310,11 @@ function undoVersion(name, version, current) {
     throw new Error(`Version ${previousVersion} of ${name} is not in history. The current skill was kept.`);
   }
   const raw = previousVersion >= 1 ? readKeptSkill(historyPath(name, previousVersion)) : null;
+  const copies = mergeUndoCopies(current);
   keepInHistory(name, currentVersion, current.raw);
+  // Restore originals before reverting the target. If a write fails the
+  // merged procedure stays callable and the owner can safely retry Undo.
+  for (const copy of copies) restoreArchivedSkill(copy.id, copy);
   if (raw !== null) {
     const previous = parseLearnedSkill(raw);
     // A hand edit can be kept under a free number. Restore that number,
@@ -411,7 +439,7 @@ export function listArchivedSkills() {
 }
 
 // Brings an archived copy back under its skill name.
-export function restoreArchivedSkill(id) {
+export function restoreArchivedSkill(id, expected) {
   const name = typeof id === "string" ? ARCHIVED_SKILL_ID.exec(id)?.[1] : null;
   if (!name) throw new Error("Invalid skill name.");
   return changeSkill(name, (current) => {
@@ -420,6 +448,7 @@ export function restoreArchivedSkill(id) {
     const path = archivePath(id);
     // Match the store's handling of a byte-order mark on the active file.
     const raw = readKeptSkill(path).replace(/^\uFEFF/, "");
+    if (expected && fileRevision(raw) !== expected.digest) throw new Error(`The archived copy of ${name} has changed.`);
     const { meta, body } = parseLearnedSkill(raw);
     if (meta?.origin === "learned") {
       // Restoring starts a fresh inactivity period without inventing a use
@@ -428,6 +457,73 @@ export function restoreArchivedSkill(id) {
     }
     renameSync(path, skillPath(name));
     return { action: "unarchived", name };
+  });
+}
+
+// The receipt belongs to one target version, under the same lock as its
+// history. Older readers see only the numbered Markdown files. Store ids
+// and revisions, never a second copy of a procedure in the learning queue.
+const mergeReceipt = (name, version) => libraryStore({
+  name: "skill-merge", path: join(historyDir(name), `${version}.merge.json`),
+  parse: jsonObjectParser("Invalid skill merge record."), empty: () => null,
+});
+
+// Once the target is saved, a busy or changed original stays active and is
+// reported to the owner. Only successful moves belong to this version's Undo.
+export function saveSkillMerge({ into, from, skill, expected }, sessionId, text) {
+  const body = checkSkillText(text ?? renderSkillBody({ ...skill, name: into }));
+  const copies = [], unconfirmed = [];
+  let undoMissing = false;
+  const saved = changeSkill(into, current => {
+    if (!matchesCuratedSkill(current, expected[into]) ||
+        from.some(name => !matchesCuratedSkill(readSkillFile(name), expected[name]))) {
+      throw Object.assign(new Error("A skill changed during the merge."), { code: "ESTALESKILL" });
+    }
+    return nextSkill(current, { name: into, description: skill.description, body, sessionId, mode: "update", expected: expected[into] });
+  }, { onSaved(result, raw) {
+    for (const name of from) {
+      let digest;
+      try {
+        const moved = archiveSkill(name, { when: file => {
+          if (!matchesCuratedSkill(file, expected[name])) return false;
+          digest = fileRevision(file.raw);
+          return true;
+        } });
+        if (moved.action === "archived") {
+          copies.push({ name, id: moved.archivedAs, digest, revision: expected[name].revision });
+          continue;
+        }
+      } catch { /* report the original below */ }
+      unconfirmed.push(name);
+    }
+    if (copies.length) {
+      try {
+        const revision = skillRevision(parseLearnedSkill(raw));
+        mergeReceipt(into, result.version).update(previous => ({ ...previous, revision, copies }));
+      } catch { undoMissing = true; }
+    }
+  } });
+  return { ...saved, archived: copies.map(copy => copy.name), unconfirmed, undoMissing };
+}
+
+function mergeUndoCopies(current) {
+  const receipt = mergeReceipt(current.name, current.meta.version).read();
+  if (!receipt) return [];
+  if (!canCurateSkill(current) || skillRevision(current) !== receipt.revision || !Array.isArray(receipt.copies)) {
+    throw new Error(`${current.name} changed since the merge. Check its history and archived skills.`);
+  }
+  // Preflight the entire set. A name or archive id may have been reused
+  // since approval, or the owner may already have restored an original.
+  return receipt.copies.filter(copy => {
+    const name = typeof copy?.id === "string" && ARCHIVED_SKILL_ID.exec(copy.id)?.[1];
+    if (!name || name !== copy.name || name.toLowerCase() === current.name.toLowerCase()) throw new Error("Invalid skill merge record.");
+    const active = readSkillFile(name);
+    const path = archivePath(copy.id);
+    if (!existsSync(path) && canCurateSkill(active) && skillRevision(active) === copy.revision) return false;
+    if (active || !existsSync(path) || fileRevision(readKeptSkill(path).replace(/^\uFEFF/, "")) !== copy.digest) {
+      throw new Error(`Cannot restore ${name} from this merge. Check the active and archived copies first.`);
+    }
+    return true;
   });
 }
 

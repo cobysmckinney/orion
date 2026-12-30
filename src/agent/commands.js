@@ -269,8 +269,7 @@ export function installCommands(ctx) {
     return submit(`Use the ${skill.name} skill for this task:\n${task.trim()}`, offered);
   }
 
-  // The learning curator on demand: merge near-duplicate learned skills and
-  // retire unused ones (archived, never deleted). See src/learning/curator.js.
+  // The learning curator on demand proposes merges and archives for review.
   function curateSkillsCommand(raw) {
     const curate = runFeatureAction(ctx.featureStates, "skillCurator");
     if (!curate) return display("Skills", "The learning loop is not available.");

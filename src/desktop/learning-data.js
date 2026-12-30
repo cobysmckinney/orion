@@ -3,8 +3,9 @@
 import { readUserSkillFiles, skillLoadFailuresView } from '../extensions.js';
 import { readLearningConfig, listSuggestions } from '../learning/state.js';
 import { skillHistory, undoSkillChange, restoreSkillVersion, listArchivedSkills, restoreArchivedSkill, archiveSkill, SKILL_FILE_NAME, ARCHIVED_SKILL_ID } from '../learning/skill-store.js';
-import { approveSuggestion, rejectSuggestion } from '../learning/apply.js';
+import { approveSuggestion, rejectSuggestion, curationInputs } from '../learning/apply.js';
 import { renderSkillBody } from '../learning/skill-file.js';
+import { boundedDiff } from '../core/line-diff.js';
 import { skillSource, editSkill, suggestionProposal, approveEditedSuggestion } from '../learning/skill-edit.js';
 import { recordDiagnostic } from '../diagnostics.js';
 import { findBot } from '../bots.js';
@@ -42,6 +43,31 @@ const memoryScope = memory => ({
   ...(memory?.application && { application: memory.application }),
 });
 
+// Keep the tail of long procedures visible. Show both versions in full if
+// finding an exact match for every line would require too large a table.
+function curationDiff(before, after) {
+  return boundedDiff(before.split(/\r?\n/), after.split(/\r?\n/), 600 * 600, { showReplacement: true })
+    .map(step => step.join(' ')).join('\n');
+}
+
+function curationView(item, base) {
+  const merge = item.kind === 'merge';
+  const name = merge ? item.into : item.name;
+  const title = merge ? `Merge into ${name} and archive ${item.from.join(', ')}` : `Archive ${name}`;
+  const proposal = { ...base, name, title };
+  let files;
+  try { files = curationInputs(item); } catch { /* An unreadable original also blocks approval. */ }
+  if (!files) return { ...proposal, stale: true };
+  const preview = merge ? renderSkillBody({ ...item.skill, name }) : files[0].body;
+  const inputs = files.map(({ name, body, meta }, index) => ({
+    name, uses: meta.uses, lastUsed: meta.last_used, updated: meta.updated || meta.created,
+    ...(merge && index > 0 && { diff: curationDiff(body, preview) }),
+  }));
+  return { ...proposal, inputs, preview, ...(merge && {
+    editable: true, revision: item.expected[name].revision, diff: curationDiff(files[0].body, preview),
+  }) };
+}
+
 function suggestionView(item, memories) {
   const base = { id: item.id, kind: item.kind, createdAt: item.createdAt, reason: String(item.reason ?? '').slice(0, 300) };
   if (item.kind === 'notebook') return { ...base, name: findBot(item.botId)?.name ?? 'Notebook',
@@ -62,8 +88,7 @@ function suggestionView(item, memories) {
     return { ...(replaces === name && prior), ...proposal, replaces, revision,
       previous: { description: original.description, content: original.content, ...prior } };
   }
-  if (item.kind === 'archive') return { ...base, name: item.name, title: `Archive ${item.name}`, preview: '' };
-  if (item.kind === 'merge') return { ...base, name: item.into, title: `Merge ${item.from.join(', ')} into ${item.into}`, preview: renderSkillBody({ ...item.skill, name: item.into }), ...proposalFields(item) };
+  if (item.kind === 'archive' || item.kind === 'merge') return curationView(item, base);
   return { ...base, mode: item.mode, name: item.skill?.name ?? '', title: item.skill?.description ?? '', preview: item.skill ? renderSkillBody(item.skill) : '', ...proposalFields(item) };
 }
 

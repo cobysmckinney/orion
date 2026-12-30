@@ -5,7 +5,8 @@ import { saveMemory, listMemories, memoryRevision } from "../memory.js";
 import { validMemoryDate } from "../memory-validity.js";
 import { readBundledSkills } from "../extensions.js";
 import { checkSkillSafety, checkMemorySafety } from "./safety.js";
-import { saveLearnedSkill, readSkillFile, archiveSkill, skillMatches, skillSnapshot, lastActivity, SKILL_FILE_NAME } from "./skill-store.js";
+import { saveLearnedSkill, readSkillFile, archiveSkill, skillMatches, skillSnapshot, SKILL_FILE_NAME,
+  matchesCuratedSkill, lastActivity, saveSkillMerge } from "./skill-store.js";
 import { reflectedSkillText } from "./digest.js";
 import { queueSuggestion, findSuggestion, takeSuggestion, sameMemoryFact } from "./state.js";
 import { rememberLearnedMemory } from "./memory-undo.js";
@@ -240,19 +241,18 @@ function refused(kind, reason, error) {
   return { status: "rejected", kind, reasons: [reason], error };
 }
 
-function applyArchive({ name, expected, lastUsed, lastActivity: reviewedActivity, createdAt }) {
+function archiveMatches(file, { expected, lastUsed, lastActivity: activity, createdAt }) {
+  if (!matchesCuratedSkill(file, expected) || file.meta.last_used !== lastUsed) return false;
+  const latest = lastActivity(file.meta, file.path);
+  return activity === undefined ? latest < Date.parse(createdAt) : latest === activity;
+}
+
+function applyArchive(suggestion) {
+  const { name } = suggestion;
   const current = readSkillFile(name);
   if (!current) return refused("archive", "missing_skill", `The skill ${name} no longer exists.`);
   if (current.meta?.source) return refused("archive", "learned_from_source", "Skills learned from documents cannot be archived by the curator.");
-  // A restore changes activity without changing the procedure or counting
-  // as a use. For older suggestions activity must predate the suggestion.
-  const snapshot = expected ?? skillSnapshot(current);
-  const result = archiveSkill(name, { when: file => {
-    if (!skillMatches(file, snapshot) || file.meta?.origin !== "learned" || file.meta.source) return false;
-    if (lastUsed !== undefined && file.meta.last_used !== lastUsed) return false;
-    const activity = lastActivity(file.meta, file.path);
-    return reviewedActivity === undefined ? activity < Date.parse(createdAt) : activity === reviewedActivity;
-  } });
+  const result = archiveSkill(name, { when: file => archiveMatches(file, suggestion) });
   if (result.action !== "archived") return refused("archive", "stale", `${name} changed, was used or was restored since this was suggested.`);
   return { status: "applied", kind: "archive", action: "archived", name, text: `Archived the skill ${name}.` };
 }
@@ -282,42 +282,51 @@ function applyReviewedSkill(suggestion, revision) {
   return { ...result, reason: suggestion.reason || "", text: noticeText(result) };
 }
 
-// A merge replaces one procedure and archives several others. Check them
-// all before writing, then check each again with that skill's lock held.
-export function applyMerge({ into, from, skill, expected }, sessionId = "", { revision, text } = {}) {
-  if (text === undefined) {
-    const safety = checkSkillSafety({ ...skill, name: into }, { builtInNames: builtInNames() });
-    if (!safety.ok) return { status: "rejected", kind: "merge", reasons: safety.reasons };
+// Only display the originals the curator actually reviewed. A proposal
+// without revisions cannot safely be applied to the files on disk today.
+export function curationInputs(suggestion) {
+  if (suggestion.kind === "archive") {
+    const file = readSkillFile(suggestion.name);
+    return archiveMatches(file, suggestion) ? [file] : null;
   }
+  const review = reviewMerge(suggestion);
+  return review.files ?? null;
+}
+
+function reviewMerge({ into, from, expected }, revision) {
   const names = [into, ...from];
   const files = names.map(readSkillFile);
   if (files.some(file => !file)) return refused("merge", "missing_skill", "One of the skills to merge no longer exists.");
   if (files.some(file => file.meta?.source)) return refused("merge", "learned_from_source", "One of the skills to merge was learned from your documents (/learn).");
-  const snapshots = expected ?? Object.fromEntries(files.map(file => [file.name, skillSnapshot(file)]));
-  const stale = () => refused("merge", "stale", "A skill changed since this merge was proposed. Reject it and review a new merge.");
-  if (files.some(file => !Object.hasOwn(snapshots, file.name) || !skillMatches(file, snapshots[file.name])) ||
-      (revision !== undefined && revision !== snapshots[into].revision)) return stale();
+  if (!from.length || new Set(names.map(name => name.toLowerCase())).size !== names.length ||
+      files.some(file => !matchesCuratedSkill(file, expected?.[file.name])) ||
+      (revision !== undefined && revision !== expected[into].revision)) return staleMerge();
+  return { files };
+}
 
-  let saved;
+const staleMerge = () => refused("merge", "stale", "A skill changed since this merge was proposed. Reject it and review a new merge.");
+
+export function applyMerge(suggestion, sessionId = "", { revision, text } = {}) {
+  const { into, from, skill } = suggestion;
+  if (text === undefined) {
+    const safety = checkSkillSafety({ ...skill, name: into }, { builtInNames: builtInNames() });
+    if (!safety.ok) return { status: "rejected", kind: "merge", reasons: safety.reasons };
+  }
+  const review = reviewMerge(suggestion, revision);
+  if (!review.files) return review;
+  let result;
   try {
-    saved = saveLearnedSkill({ skill: { ...skill, name: into }, sessionId, mode: "update", expected: snapshots[into], text });
+    result = saveSkillMerge(suggestion, sessionId, text);
   } catch (error) {
-    if (error.code === "ESTALESKILL") return stale();
+    if (error.code === "ESTALESKILL") return staleMerge();
     throw error;
   }
-  // Saving the merged text commits the decision. Never offer to apply it
-  // a second time just because an original was busy or changed meanwhile.
-  const archived = [];
-  const unconfirmed = [];
-  for (const name of from) {
-    try {
-      const result = archiveSkill(name, { when: file => skillMatches(file, snapshots[name]) && !file.meta?.source });
-      if (result.action === "archived") { archived.push(name); continue; }
-    } catch { /* include this file in the warning below */ }
-    unconfirmed.push(name);
-  }
-  const warning = unconfirmed.length ? `Saved the merge into ${into}. Check the skill list because Gizmo could not confirm archiving ${unconfirmed.join(", ")}.` : "";
-  return { status: "applied", kind: "merge", ...saved, archived, ...(warning ? { warning } : {}),
+  const { unconfirmed, undoMissing, ...saved } = result;
+  const warning = [
+    unconfirmed.length ? `Saved the merge into ${into}. Check the skill list because Gizmo could not confirm archiving ${unconfirmed.join(", ")}.` : "",
+    undoMissing ? `Undo will only restore ${into}. Restore ${saved.archived.join(", ")} separately from Archived skills.` : "",
+  ].filter(Boolean).join(" ");
+  return { status: "applied", kind: "merge", ...saved, ...(warning ? { warning } : {}),
     text: warning || `Merged ${from.join(", ")} into ${into}.` };
 }
 

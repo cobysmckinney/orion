@@ -7,7 +7,7 @@ import { DirectoryPicker } from './DirectoryPicker.jsx';
 import { OptionalSkillRow } from './OptionalSkillRow.jsx';
 import { skillCategories, skillLibrary } from './skill-library.js';
 import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, NavigationContext, SearchField, SettingsLink, useLoader, LineDiff, Select, MenuItem, onMenuKeys, useMenu } from './ui.jsx';
-import { skillBadge, skillStatsText, skillSourceText, canEditSkill, suggestionChanges, skippedSkillFiles, LEARNING_MODE_LABELS,
+import { skillBadge, skillStatsText, skillSourceText, canEditSkill, suggestionChanges, curationActivity, skippedSkillFiles, LEARNING_MODE_LABELS,
   skillTitle, skillIdText, skillSummaryText } from './learning-view.js';
 
 const api = window.orion;
@@ -93,30 +93,46 @@ function SkillRow({ botId, skill, onUse, onChanged, onError, focused }) {
   </ExpandableRow>;
 }
 
-// A queued suggestion. An update or merge shows the lines it adds and removes
-// against the current skill; a suggested skill can be edited before approval.
+function CurationDetails({ item }) {
+  const merge = item.kind === 'merge';
+  return <>
+    {merge && <p className="page-note">Compare the proposed skill with each original. Undo on {item.name} also restores the copies archived by this merge.</p>}
+    {item.inputs.map(input => <React.Fragment key={input.name}>
+      <p className="page-note"><strong>{merge && input.name === item.name ? 'Update' : 'Archive'} {input.name}</strong> · {curationActivity(input)}</p>
+      {merge && <LineDiff diff={input.diff ?? item.diff} label={`Proposed merge compared with ${input.name}`} />}
+    </React.Fragment>)}
+    {!merge && <pre className="skill-diff">{item.preview}</pre>}
+  </>;
+}
+
+// A suggested skill can be edited before approval. A merge compares the
+// replacement against every input, including the ones that will be archived.
 function Suggestion({ item, onDecide, onError }) {
   // Keep the revision the editor opened, even if the list reloads while
   // the user is correcting the suggested procedure.
   const [editing, setEditing] = useState(null);
-  const changes = suggestionChanges(item);
-  const decide = decision => onDecide(item, decision).catch(onError);
+  const changes = item.inputs ? null : suggestionChanges(item);
+  const { run: decide, saving } = useSubmission(decision => onDecide(item, decision), onError);
   return <ExpandableRow
     title={<><span>{item.name}</span><span className="tag tag-brass">{item.kind === 'skill' ? (item.mode === 'update' ? 'Update' : 'New skill') : item.kind}</span></>}
     sub={<>
       <div className="row-sub">{item.title}</div>
       {item.reason && <div className="row-sub">{item.reason}</div>}
     </>}
-    footer={editing
+    footer={editing && !item.stale
       ? <SkillTextEditor initial={editing.preview} label={`Edit the suggestion for ${item.name}`} saveLabel="Approve edited"
         note="Your text is saved instead of the suggested one."
         onSave={text => onDecide(editing, 'approve', text)} onCancel={() => setEditing(null)} />
-      : <div className="row-actions">
-        <Button variant="primary" small onClick={() => decide('approve')}>Approve</Button>
-        {item.editable && <Button small onClick={() => setEditing(item)}>Edit, then approve</Button>}
-        <Button variant="text" small onClick={() => decide('reject')}>Reject</Button>
-      </div>}>
-    {!editing && changes.text && (changes.isDiff
+      : <>
+        {item.stale && <p className="form-error">This suggestion is out of date. Reject it and run /skills curate again to compare the current skills.</p>}
+        <div className="row-actions">
+          {!item.stale && <Button variant="primary" small disabled={saving} aria-label={`Approve ${item.title}`} onClick={() => decide('approve')}>Approve</Button>}
+          {item.editable && !item.stale && <Button small disabled={saving} onClick={() => setEditing(item)}>Edit, then approve</Button>}
+          <Button variant="text" small disabled={saving} aria-label={`Reject ${item.title}`} onClick={() => decide('reject')}>Reject</Button>
+        </div>
+      </>}>
+    {!editing && item.inputs && <CurationDetails item={item} />}
+    {!editing && changes?.text && (changes.isDiff
       ? <>
         <p className="page-note">Against the current skill: {changes.added} added, {changes.removed} removed.</p>
         <LineDiff diff={changes.text} label={`Changes suggested for ${item.name}`} />
