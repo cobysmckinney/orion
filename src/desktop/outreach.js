@@ -241,9 +241,9 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
         return claimAction(store, claim, decision, () => enabled() &&
           fingerprint(automaticMission(bot, reason.source, documents, policy())) === fingerprint(mission));
       });
-      // A different scheduler may hold the lease. A spent claim (even
-      // for an interrupted run) is already final and cannot be retried.
-      if (!started) await finishOpportunity(store, claim, null);
+      // Only a still-pending mission can be deferred. A successful
+      // reservation is final, even if the worker failed to start.
+      if (!started) await finishOpportunity(store, claim, decision);
       else if (!closed && permitted(choice, true) && chats.historyChats(bot.id).includes(chat)) {
         notify({ title: bot.name, body: "I have an update on my assignment.", chatId: chat.id });
       }
