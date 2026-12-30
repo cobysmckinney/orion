@@ -128,9 +128,9 @@ function evaluationError(details) {
 // setFiles(paths) } for a file field (setFiles gives the field its files);
 // saveTable(csv) stores a table read with save and returns its path;
 // connectTimeoutMs bounds setting up the tab's connection, loadTimeoutMs
-// the wait for a navigation to land.
+// the wait for a navigation and dialogTimeoutMs the wait for an answer receipt.
 export function createPageDriver(webContents, { isDisplayed = () => true, saveImage, saveTable, onDialogChange = () => {}, waitingForUser = () => false, onPageRequest = () => {},
-  connectTimeoutMs = CONNECT_TIMEOUT_MS, loadTimeoutMs = LOAD_TIMEOUT_MS, refSequence = { next: 1 } } = {}) {
+  connectTimeoutMs = CONNECT_TIMEOUT_MS, loadTimeoutMs = LOAD_TIMEOUT_MS, dialogTimeoutMs = COMMAND_TIMEOUT_MS, refSequence = { next: 1 } } = {}) {
   const debug = webContents.debugger;
   const dialogToken = randomBytes(12).toString("hex");
   // The page's own document: its frame id (once asked) and its isolated world.
@@ -312,14 +312,35 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     await debug.sendCommand("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }).catch(() => {});
   }
 
-  // Match and remove the question before yielding, so a second click cannot
-  // answer the next one even if it has the same wording.
-  async function answerDialog(id, accept, text) {
-    if (!heldDialogs.length || heldDialogs[0].id !== id) return false;
-    const held = heldDialogs.shift();
-    dialogsChanged();
+  // A debugger error can include details of the page or the answer.
+  async function deliverAnswer(held, accept, text) {
     try { await debug.sendCommand("Fetch.fulfillRequest", { requestId: held.requestId, ...dialogResponse(accept, text) }); }
-    catch { /* the page that asked went away */ }
+    catch { throw new Error("The browser could not confirm delivery of the dialog answer."); }
+  }
+
+  // Ignore a second click while waiting for delivery. A failed delivery
+  // leaves the question available if its document is still there.
+  async function answerDialog(id, accept, text, signal) {
+    const held = heldDialogs[0];
+    if (!held || held.id !== id || held.answering) return false;
+    const waiting = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+    waiting.throwIfAborted();
+    held.answering = true;
+    function confirmed() {
+      if (heldDialogs[0] !== held) return;
+      heldDialogs.shift();
+      dialogsChanged();
+    }
+    const delivery = deliverAnswer(held, accept, text);
+    try {
+      await withTimeout(delivery, dialogTimeoutMs, "The browser timed out sending the dialog answer.", waiting);
+    } catch (error) {
+      // A late acknowledgment after Stop or a timeout still clears its
+      // own question, never a following one or a new document's.
+      delivery.then(confirmed, () => {});
+      throw error;
+    } finally { held.answering = false; }
+    confirmed();
     return true;
   }
 
@@ -1013,7 +1034,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       const answered = { ...dialog };
       const before = location();
       dispatched = true;
-      await answerDialog(dialogId, accept, text);
+      if (!await answerDialog(dialogId, accept, text, signal)) throw new PageRefusal("The dialog is already being answered. No further answer was sent.");
       return afterAction(before, signal, { answered: { type: answered.type, accepted: accept } });
     },
   };

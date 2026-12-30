@@ -644,6 +644,34 @@ test("an action that fails once its input was sent is reported as of unknown eff
   } finally { browser.dispose(); }
 });
 
+test("a rejected dialog answer is uncertain to the agent and an error in the panel", { skip }, async () => {
+  const { DIALOG_PATH } = await import("../src/browser/page-dialogs.js");
+  const browser = createBrowserManager({ profilePath: join(fixture, "dialog-delivery") });
+  try {
+    const tab = browser.user.open("https://shop.example/");
+    const page = created.at(-1);
+    let token;
+    page.onCommand = async (method, params) => {
+      if (method === "Page.addScriptToEvaluateOnNewDocument") token = /"([a-f0-9]{24})"/.exec(params.source)[1];
+      if (method === "Fetch.fulfillRequest") throw new Error("private debugger details");
+      return {};
+    };
+    await settle(3);
+    const question = encodeURIComponent(JSON.stringify({ type: "prompt", message: "Name?" }));
+    const url = `https://shop.example${DIALOG_PATH}${token}?d=${question}`;
+    page.debugger.emit("message", {}, "Fetch.requestPaused", { requestId: "first", request: { url } });
+    const { id } = browser.view().tabs[0].dialog;
+    const result = await browser.run("dialog", { tab, accept: true, text: "private answer", snapshot: true }, { dialogId: id });
+    assert.equal(result.outcome_unknown, true);
+    assert.equal(result.ok, undefined);
+    assert.equal(result.answered, undefined);
+    assert.equal(result.page, undefined);
+    assert.doesNotMatch(JSON.stringify(result), /private/);
+    await assert.rejects(browser.user.answerDialog(tab, id, true), /dialog answer/i);
+    assert.equal(browser.view().tabs[0].dialog.id, id);
+  } finally { browser.dispose(); }
+});
+
 test("bookmarking a tab keeps the page's whole address, not the shortened one a result shows", { skip }, async () => {
   const { createBookmarkStore } = await import("../src/browser/bookmarks.js");
   const bookmarks = createBookmarkStore({ path: join(fixture, "bookmarks-long.json") });
