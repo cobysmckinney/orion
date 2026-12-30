@@ -119,6 +119,12 @@ test("Slack lists joined public channels and reads messages without attachments 
   })), /Invite the Slack app/);
 });
 
+test("private Slack conversations are refused before a channel read", async () => {
+  for (const parent of ["D123", "G456"]) {
+    await assert.rejects(apps.slack.actions.list_messages.run({ parent }, () => assert.fail("No request expected")), /public Slack channel/);
+  }
+});
+
 test("Notion finds renamed title fields, lists data source pages and reads one level of plain text", async () => {
   const page = {
     id: "pg-4", object: "page", url: "https://www.notion.so/pg-4?auth=" + privateText,

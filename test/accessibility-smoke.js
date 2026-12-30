@@ -2958,6 +2958,96 @@ async function checkProviderEdit() {
   } finally { await js(`${calls}.restore()`); }
 }
 
+// Exercise the real directory links and composer against local account
+// views. The file picker and submission never leave the fixture.
+async function checkSkillSources() {
+  const expense = '[data-optional-skill=expense-report]';
+  const inbox = '[data-optional-skill=mail-digest]';
+  const details = "document.querySelector('.skill-details')";
+  const related = "document.querySelector('.skill-details .related-apps')";
+  const library = async () => {
+    await click('#nav-apps');
+    await until(`document.querySelector('${expense} input')?.disabled === false`, 'the Skills library loads');
+  };
+  const close = async () => {
+    await click('.directory-dialog #place-back');
+    await until("!document.querySelector('.directory-dialog')", 'the library closes');
+  };
+  await press('Tab'); // The demo waits for user input before it permits focus.
+  await js("document.getElementById('nav-apps').focus()");
+  await press(' ', 32);
+  await until(`!!document.querySelector('${expense} .app-row')`, 'the signed-out library loads');
+  await click(expense + ' .app-row');
+  await until(`${related}?.textContent.includes('Find receipt names')`, 'receipt lookup is labeled before sign-in');
+  assert.match(await js(`${details}.textContent`), /Attach files in chat.*Dropbox.*Find receipt names/);
+  await nextPaint();
+  await js(`document.querySelector('${expense} .related-apps button:last-child').focus()`);
+  await press(' ', 32);
+  await until("document.activeElement.closest('#settings-connection-dropbox')?.textContent.includes('File contents stay in Dropbox')",
+    'name lookup opens the Dropbox permission preview');
+  await click('#settings-connection-dropbox .app-row');
+  for (const id of ['slack', 'dropbox']) {
+    const scope = `document.querySelector('#settings-connection-${id} .app-identity small')`;
+    assert.ok(await js(`${scope}.scrollWidth <= ${scope}.clientWidth + 1`), `${id} limits are visible before expanding`);
+  }
+  await js("document.querySelector('#settings-apps input[type=search]').focus()");
+  await window.webContents.insertText('Slack');
+  await until("document.querySelectorAll('#settings-apps .app-row').length === 1 && !!document.getElementById('settings-connection-slack')",
+    'Slack is found by name');
+  assert.match(await js("document.getElementById('settings-connection-slack').textContent"), /public channels the bot has joined/);
+  await click('#place-back');
+  await until("!document.getElementById('settings-apps')", 'Settings closes');
+  await library();
+  await js("document.querySelector('.apps-page .app-search input').focus()");
+  await window.webContents.insertText('Slack');
+  await until("!!document.querySelector('[data-optional-skill=project-update]') && !document.querySelector('[data-optional-skill=mail-digest]')",
+    'Slack search excludes Inbox catch-up');
+  await close();
+
+  await js(`(() => {
+    const { optionalSkills, connections: { apps } } = orion;
+    const { status } = apps;
+    a11yDemo.mailGrants = ['calendar'];
+    apps.status = async () => {
+      const data = await status();
+      data.apps.find(app => app.id === 'google').connection = { account: 'Sample', granted: a11yDemo.mailGrants };
+      return data;
+    };
+    orion.optionalSkills = async () => ({ enabled: ['expense-report'], conflicts: [] });
+    a11yDemo.restoreSkills = () => { apps.status = status; orion.optionalSkills = optionalSkills; };
+    a11yDemo.enableAttachments();
+  })()`);
+  try {
+    for (const gmail of [false, true]) {
+      if (gmail) await js("a11yDemo.mailGrants = ['gmail']");
+      await library();
+      await until(`document.querySelector('${expense} input').checked`, 'the sample skill loads');
+      await click(inbox + ' .app-row');
+      await until(`${related}?.textContent.includes('Outlook mail')`, 'mailbox suggestions open');
+      assert.equal(await js(`${details}.textContent.includes('Gmail')`), gmail);
+      assert.doesNotMatch(await js(`${details}.textContent`), /Slack|Sample/);
+      await click(expense + ' .app-row');
+      await until(`!!document.querySelector('${expense} .related-apps')`, 'expense sources open');
+      assert.equal(await js(`${details}.textContent.includes('Gmail')`), gmail);
+      if (!gmail) await close();
+    }
+    assert.match(await js(`${details}.textContent`), /Attach files in chat.*Start in chat.*Gmail.*Message text only.*Find receipt names/);
+    await check('receipt sources', { keys: false });
+    await click(expense + ' .skill-details > div:first-child button');
+    await until("document.getElementById('input')?.value.startsWith('/skills run expense-report Match the attached receipts')",
+      'the receipt draft opens in chat');
+    await click('#attach');
+    await click('#attach-files');
+    await until('a11yDemo.files.opened', 'the chat offers a file picker');
+    await js("a11yDemo.files.picker.resolve([{ id: 'scan', name: 'receipt.png' }, { id: 'card', name: 'statement.pdf' }])");
+    await until("document.querySelectorAll('.attachment-chip').length === 2 && !document.getElementById('send').disabled", 'both files are ready');
+    assert.equal(await js('a11yDemo.files.sent.length'), 0);
+    await click('#send');
+    await until("a11yDemo.files.sent.length === 1 && !document.getElementById('input').value", 'the draft is submitted only on request');
+    assert.deepEqual(await js('a11yDemo.files.sent[0].ids'), ['scan', 'card']);
+  } finally { await js('a11yDemo.files.restore(); a11yDemo.restoreSkills()'); }
+}
+
 async function checkSignedInAccounts() {
   const rows = '#settings-apps .app-row';
   await until(`document.querySelectorAll('${rows}').length === 39`, 'the demo loads the app directory');
@@ -3163,6 +3253,7 @@ async function run() {
   await media(false);
   await until("!!document.getElementById('input') && !document.getElementById('input').disabled && !document.querySelector('.splash')", 'the demo starts');
   await js(`${AXE}\n;true`);
+  await checkSkillSources();
   await checkQuestionDescriptions();
   await checkNewChat();
   await checkWelcomeCounts();

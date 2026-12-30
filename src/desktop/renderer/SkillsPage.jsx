@@ -6,6 +6,7 @@ import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
 import { DirectoryPicker } from './DirectoryPicker.jsx';
 import { OptionalSkillRow } from './OptionalSkillRow.jsx';
+import { readMailAccess } from './app-directory.js';
 import { skillCategories, skillLibrary } from './skill-library.js';
 import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, NavigationContext, SearchField, SettingsLink, useLoader, LineDiff, Select, MenuItem, onMenuKeys, useMenu } from './ui.jsx';
 import { skillBadge, skillStatsText, skillSourceText, canEditSkill, suggestionChanges, curationActivity, skippedSkillFiles, LEARNING_MODE_LABELS,
@@ -283,9 +284,10 @@ export const SkillsPage = memo(function SkillsPage({ owner, botId, refresh, onEr
     ...skillCategories.map(name => ({ id: name, name })),
   ];
   const searching = Boolean(query.trim() || filter);
-  const compose = (text, options) => onCompose(botId ?? MAIN_BOT, text, options);
+  const ownerId = botId ?? MAIN_BOT;
+  const compose = (text, options) => onCompose(ownerId, text, options);
   const library = {
-    disabled: saving || !optional.data, demo: optional.data?.demo, name: owner.qualifiedName ?? owner.name,
+    disabled: saving || !optional.data, demo: optional.data?.demo, owner: ownerId, mailAccess: apps => readMailAccess(api, ownerId, apps), name: owner.qualifiedName ?? owner.name,
     toggle: run, compose: (skill, example = '') => compose(`/skills run ${skill.name} ${example}`),
   };
   // Only a normal message can invite a bot. The user picks who to share it with.

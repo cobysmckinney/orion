@@ -8,7 +8,8 @@ import { appRequest } from "../src/apps/request.js";
 import { createAppService } from "../src/apps/service.js";
 import { APP_INFO, directoryEntry } from "../src/apps/directory.js";
 import { createAppConnections } from "../src/desktop/app-connections.js";
-import { matchingApps, sortedApps } from "../src/desktop/renderer/app-directory.js";
+import { matchingApps, readMailAccess, relatedApps, sortedApps } from "../src/desktop/renderer/app-directory.js";
+import { OPTIONAL_SKILLS } from "../src/optional-skills/catalog.js";
 
 const { root } = fixtureHome("connected-apps");
 const { createAppAccounts } = await import("../src/apps/accounts.js");
@@ -511,6 +512,64 @@ test("the public directory matches installed adapters and uses account permissio
   assert.match(calendarOnly.actions[0], /Calendar/);
   assert.deepEqual(directoryEntry(APP_INFO.google, []).actions, []);
   assert.deepEqual(matchingApps(entries, "", "public channels").map(app => app.id), ["slack"]);
+});
+
+test("Slack is its own public-channel catch-up, never a mailbox or a private conversation", () => {
+  const slack = directoryEntry(APP_INFO.slack);
+  const directory = [slack, ...OPTIONAL_SKILLS];
+  for (const query of ["Slack", "public channels"]) {
+    assert.deepEqual(matchingApps(directory, "", query), [slack]);
+  }
+  assert.deepEqual(matchingApps(directory, "", "private conversation"), []);
+  const mail = OPTIONAL_SKILLS.find(skill => skill.name === "mail-digest");
+  assert.deepEqual(relatedApps(mail, [slack]), []);
+  const project = OPTIONAL_SKILLS.find(skill => skill.name === "project-update");
+  assert.match(relatedApps(project, [slack])[0].label, /joined public channels only/i);
+});
+
+test("mail and expenses offer only granted mailboxes, and receipt lookup never implies file access", () => {
+  const google = granted => ({ ...directoryEntry(APP_INFO.google, granted), connection: { granted }, connected: true });
+  const calendar = google(["calendar"]);
+  const gmail = google(["gmail"]);
+  const setup = directoryEntry(APP_INFO.google);
+  const microsoft = { id: "microsoft", connected: true, permissions: ["Mail.ReadBasic"] };
+  assert.deepEqual(matchingApps([calendar, gmail, setup], "", "Gmail"), [gmail, setup]);
+  for (const name of ["mail-digest", "expense-report"]) {
+    const skill = OPTIONAL_SKILLS.find(skill => skill.name === name);
+    for (const account of [calendar, google([]), { ...gmail, connection: { removing: true, granted: ["gmail"] } }, microsoft]) {
+      assert.deepEqual(relatedApps(skill, [account]), []);
+    }
+    for (const account of [setup, gmail]) assert.match(relatedApps(skill, [account])[0].label, /Gmail.*message text only/i);
+    assert.match(relatedApps(skill, [{ ...microsoft, permissions: ["Mail.ReadWrite"] }])[0].label, /Outlook mail/);
+  }
+  const [expense] = matchingApps(OPTIONAL_SKILLS, "", "scanned receipt");
+  assert.match(expense.fileHint, /Attach files in chat/);
+  for (const connection of [null, { account: "Example" }]) {
+    const dropbox = { ...directoryEntry(APP_INFO.dropbox), connection };
+    assert.match(relatedApps(expense, [dropbox])[0].label, /Dropbox.*find receipt names/i);
+    assert.match(dropbox.description, /contents stay in Dropbox/);
+  }
+});
+
+test("an open mail skill learns only whether this bot can read each mailbox", async () => {
+  const skill = OPTIONAL_SKILLS.find(skill => skill.name === "mail-digest");
+  const apps = [directoryEntry(APP_INFO.google), { id: "microsoft", name: "Microsoft 365" }];
+  const labels = async (connection, microsoft, owner = "main") => {
+    const api = { connections: { status: async () => ({ microsoft }),
+      apps: { status: async () => ({ apps: [{ id: "google", connection }] }) } } };
+    const access = await readMailAccess(api, owner, apps);
+    assert.doesNotMatch(JSON.stringify(access), /private@example\.test/);
+    return relatedApps(skill, access).map(({ app }) => app.id);
+  };
+  const account = { username: "private@example.test", permissions: ["Mail.Read"] };
+  const google = { account: "private@example.test", granted: ["gmail"], botIds: ["aaaaaaaa"] };
+  assert.deepEqual(await labels(null, { signedIn: false, account: null }), ["google", "microsoft"], "both can still be set up");
+  assert.deepEqual(await labels(google, { signedIn: true, account }, "aaaaaaaa"), ["google", "microsoft"]);
+  assert.deepEqual(await labels(google, { signedIn: true, account }), ["microsoft"], "Google is shared only with another bot");
+  assert.deepEqual(await labels({ ...google, botIds: null }, { signedIn: false, account, problem: "Expired" }), ["google"]);
+  const failing = async () => { throw new Error("Unavailable"); };
+  const access = await readMailAccess({ connections: { status: failing, apps: { status: failing } } }, "main", apps);
+  assert.deepEqual(relatedApps(skill, access).map(({ app }) => app.id), ["google", "microsoft"]);
 });
 
 test("app IPC rejects unknown input shapes before use and app search stays local", () => {

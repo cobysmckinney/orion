@@ -94,10 +94,10 @@ export const OPTIONAL_SKILLS = [
   },
   {
     name: "mail-digest", title: "Inbox catch-up", category: "Productivity", icon: "chat",
-    summary: "Find unanswered messages, deadlines and promises, with replies drafted for review.",
-    aliases: "mail email inbox triage Gmail Outlook Slack messages waiting follow up",
+    summary: "Find unanswered email, deadlines and promises, with replies drafted for review.",
+    aliases: "mail email inbox triage Gmail Outlook messages waiting follow up",
     example: "Review my unread mail from the last two workdays. Link the threads that need me and draft replies here. Leave the mailbox unchanged.",
-    apps: ["google", "microsoft", "slack"],
+    apps: ["google", "microsoft"],
   },
   {
     name: "meeting-prep", title: "Meeting prep", category: "Productivity", icon: "clock",
@@ -144,8 +144,9 @@ export const OPTIONAL_SKILLS = [
   {
     name: "expense-report", title: "Expense reports", category: "Data", icon: "table",
     summary: "Match receipts to charges, total each currency and flag missing proof.",
-    aliases: "travel reimbursement transactions invoices card statements reconciliation receipts",
-    example: "Reconcile a $42 taxi receipt and a €16 lunch receipt with a statement showing two $42 taxi charges and one €16 lunch. Flag what needs review.",
+    aliases: "travel reimbursement transactions invoices card statements reconciliation receipts scans scanned attachments",
+    fileHint: "To read a scanned receipt, choose + → Attach files in chat and add the receipt and statement. Download email attachments first.",
+    example: "Match the attached receipts to my statement. Total each currency and flag missing receipts or duplicate charges.",
     apps: ["google", "microsoft", "dropbox"],
   },
   {
