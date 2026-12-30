@@ -1,7 +1,7 @@
 // Turns a validated reflection proposal into a change: dedupes against
 // existing skills, runs the safety checks, then writes the skill (auto mode)
 // or queues it for review (suggest mode).
-import { saveMemory, listMemories, memoryRevision } from "../memory.js";
+import { inheritedLastDay, saveMemory, listMemories, memoryRevision } from "../memory.js";
 import { validMemoryDate } from "../memory-validity.js";
 import { readBundledSkills } from "../extensions.js";
 import { checkSkillSafety, checkSkillText, checkMemorySafety } from "./safety.js";
@@ -116,7 +116,7 @@ function memoryToSave(proposed, { reviewedMemories, priorMemoryNames = reviewedM
   }
   const candidates = original ? [original] : stored;
   // An update can change only the last day. A repeat of the same fact cannot.
-  const lastDay = clearValidThrough ? undefined : memory.valid_through ?? (replaces === memory.name ? original?.valid_through : undefined);
+  const lastDay = clearValidThrough ? undefined : memory.valid_through ?? (replaces === memory.name ? inheritedLastDay(original, memory.content) : undefined);
   if (candidates.some(item => item.status === "active" && (!original || item.valid_through === lastDay) && sameMemoryFact(item, memory))) {
     return { rejected: "memory_duplicate" };
   }

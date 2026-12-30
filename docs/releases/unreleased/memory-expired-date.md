@@ -1,0 +1,1 @@
+Correcting a memory whose last day has passed no longer saves the new text as already expired. A last day that is still ahead stays, and Gizmo says so. You can also ask Gizmo in chat to remove a memory’s last day.

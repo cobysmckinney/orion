@@ -10,7 +10,7 @@ import { skillSource, editSkill, suggestionProposal, approveEditedSuggestion } f
 import { recordDiagnostic } from '../diagnostics.js';
 import { findBot, notebookInfo } from '../bots.js';
 import { botKnowledge } from '../bot-knowledge.js';
-import { listMemories, memoryRevision } from '../memory.js';
+import { inheritedLastDay, listMemories, memoryRevision } from '../memory.js';
 
 const checkName = name => {
   if (typeof name !== 'string' || !SKILL_FILE_NAME.test(name)) throw new Error('Invalid skill name.');
@@ -93,7 +93,9 @@ function suggestionView(item, memories) {
     // Read the full comparison from this bot's library. Never copy the
     // original into the queue or substitute a later edit into the preview.
     const prior = { ...memoryScope(original), ...(original.valid_through !== undefined && { validThrough: original.valid_through }) };
-    return { ...(replaces === name && prior), ...proposal, replaces, revision,
+    const kept = inheritedLastDay(original, preview);
+    const inherited = { ...memoryScope(original), ...(kept !== undefined && { validThrough: kept }) };
+    return { ...(replaces === name && inherited), ...proposal, replaces, revision,
       previous: { description: original.description, content: original.content, ...prior } };
   }
   if (item.kind === 'archive' || item.kind === 'merge') return curationView(item, base);

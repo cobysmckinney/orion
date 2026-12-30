@@ -297,6 +297,14 @@ function checkProvenance(provenance) {
   if (provenance !== undefined && !['user-explicit', 'inferred'].includes(provenance)) throw new Error('Invalid memory provenance; verified observation cannot be declared by a model.');
 }
 
+// The last day an edit without a date keeps. A day that has passed belongs to
+// the old wording: new wording must not be saved already expired. Repeating
+// the same wording is no evidence that it holds again, so its day stays.
+export function inheritedLastDay(existing, content) {
+  if (!existing || existing.valid_through === undefined) return undefined;
+  return memoryExpired(existing.valid_through) && oneLine(existing.content) !== oneLine(content) ? undefined : existing.valid_through;
+}
+
 // The proposed memory and the check to run under the file lock.
 function memoryToSave({ name, description, type = "fact", content, provenance, project, application, observed_at, valid_through, replaces, ...unsupported },
     { learnedFrom, expectedRevision, reviewedRevision, checkBeforeSave, keepPrevious = false, clearValidThrough = false } = {}) {
@@ -356,7 +364,7 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
   const memory = { name, description: oneLine(description, MAX_DESCRIPTION_CHARS), type, updated: new Date().toISOString(), content: content.trim(),
     provenance: provenance ?? existing?.provenance ?? 'inferred', ...nextScope,
     observed_at: observation, status: existing?.status ?? 'active', replaces: replaces ?? existing?.replaces,
-    valid_through: clearValidThrough ? undefined : valid_through ?? existing?.valid_through,
+    valid_through: clearValidThrough ? undefined : valid_through ?? inheritedLastDay(existing, content),
     ...(existing?.auto_recall === "off" && { auto_recall: "off" }),
     replaced_by: existing?.replaced_by, learned_from: learnedFrom ?? existing?.learned_from };
   if (!existing && memories.some(entry => retires(entry, memory)))
@@ -373,6 +381,7 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
     return keepPrevious && existing ? keepMemoryCopy(next, text, saved) : next;
   };
   const saved = { ...memory, path: memoryPath(name), created: !existing };
+  if (existing?.valid_through && !memory.valid_through) saved.removedLastDay = existing.valid_through;
   if (!replaced || alreadyReplacedByThis) return { saved, lockName: name, change };
   // Two proposals can use different new names for the same original.
   // Serialize them on that original and commit only the successor file.
@@ -741,11 +750,21 @@ export const memoryCreation = result => creations.get(result);
 // A required review covers only the version and library the user saw.
 // Reuse the same validation before showing the proposal and at dispatch.
 const memoryReviews = new WeakMap();
+
+// The tool's word for removing a last day. A stored date is only ever a day.
+const NO_LAST_DAY = "none";
+function lastDayChange(args) {
+  if (args.valid_through !== NO_LAST_DAY) return { memory: args, clearValidThrough: false };
+  const { valid_through, ...memory } = args;
+  return { memory, clearValidThrough: true };
+}
+
 function memoryApprovalDetail(args) {
   const existing = readMemory(args.name);
   const original = existing ?? (args.replaces ? readMemory(args.replaces) : null);
-  const check = { reviewedRevision: original ? memoryRevision(original) : null };
-  memoryToSave(args, check);
+  const { memory, clearValidThrough } = lastDayChange(args);
+  const check = { reviewedRevision: original ? memoryRevision(original) : null, clearValidThrough };
+  memoryToSave(memory, check);
   const owner = botKnowledge().id;
   memoryReviews.set(args, { owner, check });
   return { effect: {
@@ -767,8 +786,12 @@ function inferredMemory(args, mode, sessionId) {
   const safety = checkMemorySafety(args);
   if (!safety.ok) throw new Error(`Cannot remember this because ${safetyReasonText(safety.reasons)}.`);
   checkProvenance(args.provenance);
-  const memory = { ...args, provenance: "inferred" };
+  const change = lastDayChange(args);
+  const memory = { ...change.memory, provenance: "inferred" };
   const original = readMemory(args.replaces ?? args.name);
+  if (change.clearValidThrough && inheritedLastDay(original, memory.content)) {
+    throw new Error("Only the user can remove a memory’s last day. Ask them to confirm. Nothing was saved.");
+  }
   if (original) {
     for (const field of ["project", "application"]) {
       if (memory[field] !== undefined && memory[field] !== original[field]) throw staleMemory();
@@ -785,7 +808,7 @@ function inferredMemory(args, mode, sessionId) {
       const saved = saveMemory(memory, { ...options, checkBeforeSave() {
         if (mode() !== "auto") throw staleMemory();
       } });
-      return memoryResult(saved);
+      return memoryResult(saved, args);
     } catch (error) { if (mode() === "auto") throw error; }
   }
   if (mode() === "off") return skipped();
@@ -799,9 +822,19 @@ function inferredMemory(args, mode, sessionId) {
   return { action: "memory_suggested", name: memory.name, note: "Queued for review in Skills. The memory has not been saved." };
 }
 
-function memoryResult(saved) {
+// A day the call did not give is easy to overlook. Say what became of it.
+function lastDayNote({ valid_through: day, removedLastDay }, args) {
+  if (args.valid_through !== undefined) return {};
+  if (removedLastDay) return { note: `Its earlier last day, ${removedLastDay}, had passed and was removed. This memory now has no end date.` };
+  if (!day) return {};
+  return { note: memoryExpired(day)
+    ? `This memory expired after ${day} and is still not used. If it holds again, save it with a new valid_through or "none".`
+    : `It keeps its last day, ${day}. If that no longer applies, save it with a new valid_through or "none".` };
+}
+
+function memoryResult(saved, args) {
   const result = { action: saved.created ? "memory_created" : "memory_updated", name: saved.name,
-    ...(saved.valid_through && { valid_through: saved.valid_through }) };
+    ...(saved.valid_through && { valid_through: saved.valid_through }), ...lastDayNote(saved, args) };
   if (saved.created) creations.set(result, saved);
   return result;
 }
@@ -815,7 +848,8 @@ export function memorySaveTool(args = {}, { inference, conversationId, scheduled
       return { action: "memory_unchanged", note: "Put progress for this job in task_notes. No memory was saved." };
     }
     if (inference) return inferredMemory(args, inference, conversationId);
-    return memoryResult(saveMemory(args, reviewed?.check));
+    const { memory, clearValidThrough } = lastDayChange(args);
+    return memoryResult(saveMemory(memory, { ...reviewed?.check, clearValidThrough }), args);
   } catch (error) { return { error: error.message }; }
 }
 
@@ -880,7 +914,7 @@ export const MEMORY_TOOL_DEFINITIONS = [
       project: param.string("Optional project slug for a fact that holds only there; the index then counts it under that scope."),
       application: param.string("Optional application slug for a fact that holds only there; the index then counts it under that scope."),
       observed_at: param.string("Optional actual observation date in UTC ISO milliseconds; not a verification claim."),
-      valid_through: param.string("Explicit last local day for a temporary fact (YYYY-MM-DD). Never infer from age. Asks for confirmation."),
+      valid_through: param.string("Explicit last local day for a temporary fact (YYYY-MM-DD), or none to remove it. Never infer from age. Asks for confirmation."),
       replaces: param.string("Optional existing name to retire while keeping it inspectable/deletable."),
     }, ["name", "description", "type", "content"], {
       approval: args => args.valid_through === undefined ? "never" : "always",
