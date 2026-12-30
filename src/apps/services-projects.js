@@ -34,7 +34,8 @@ export const figma = {
         const file = await get(request, `${FIGMA}/v1/files/${segment(id)}`, { depth: 1 });
         const pages = list(file?.document?.children, limit, page => item(page.id, { name: page.name }));
         const details = item(id, { name: file.name, updated_at: file.lastModified, editor: file.editorType, url: fileUrl(id) });
-        return { items: [{ ...details, pages: pages.items }], more_pages: file.document.children.length > limit };
+        const morePages = file.document.children.length > limit;
+        return { items: [{ ...details, pages: pages.items }], more_pages: morePages, ...(morePages && { partial: true }) };
       }),
     list_comments: action("Read comments on the file with key parent.", ["parent"], [], async ({ parent, limit }, request) => {
       const page = await get(request, `${FIGMA}/v1/files/${segment(parent)}/comments`);
@@ -145,7 +146,8 @@ export const monday = {
       return list(data.items, 1, row => {
         const values = array(row.column_values).filter(value => value?.text);
         const columns = values.slice(0, limit).map(value => ({ name: text(value.column?.title), text: text(value.text) }));
-        return { ...mondayItem(row), columns, more_columns: values.length > limit };
+        const moreColumns = values.length > limit;
+        return { ...mondayItem(row), columns, more_columns: moreColumns, ...(moreColumns && { partial: true }) };
       });
     }),
   },

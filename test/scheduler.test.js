@@ -11,10 +11,12 @@ import { PassThrough } from 'node:stream';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { fixtureHome } from './helpers/fixture-home.js';
+import { scheduledChild } from './helpers/scheduler-child.js';
 const { root: fixture } = fixtureHome('scheduler', { env: { ORION_LOG: '1' } });
 const { CONFIG_DIR, SCHEDULE_PATH } = await import('../src/constants.js');
 const schedule = await import('../src/schedule.js');
 const scheduler = await import('../src/scheduler.js');
+const { trackChild } = await import('../src/scheduler-child.js');
 const { listRuns, writeRunRecord } = await import('../src/run-records.js');
 fs.mkdirSync(CONFIG_DIR, { recursive: true });
 const job = (id, overrides = {}) => ({ id, name: `Job ${id}`, schedule: 'every 1h', prompt: 'read only', enabled: true,
@@ -180,15 +182,15 @@ test('a holder that only stood still keeps its lock: stopped beats count on the 
 });
 
 test('a timed-out job whose kill fails is still reported, so the scheduler goes on', async () => {
-  let pid = null;
+  let handle = null;
   const stopped = [];
   try {
     const result = await scheduler.spawnJobProcess({ id: 'no-such-job', workspace: fixture },
-      { timeoutMs: 1, killGraceMs: 20, onSpawn: (value) => { pid = value; }, stop: async (child) => { stopped.push(child.pid); return false; } });
+      { timeoutMs: 1, killGraceMs: 20, onSpawn: (_pid, child) => { handle = child; }, stop: async (child) => { stopped.push(child.pid); return false; } });
     assert.equal(result.outcome, 'Timed out');
     assert.match(result.error, /did not exit/);
-    assert.deepEqual(stopped, [pid]);
-  } finally { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    assert.deepEqual(stopped, [handle.pid]);
+  } finally { handle?.kill('SIGKILL'); }
 });
 
 test('an unconfirmed stop holds only that job until its child actually exits', async () => {
@@ -235,6 +237,70 @@ test('an unconfirmed stop holds only that job until its child actually exits', a
   }
 });
 
+test('a stop is bound to the registered run and a late failure cannot signal a recycled PID', async t => {
+  const ready = Promise.withResolvers(), close = Promise.withResolvers(), pending = Promise.withResolvers();
+  const trees = [], handles = [], signals = [];
+  const child = Object.assign(new EventEmitter(), { pid: 4242, exitCode: null, signalCode: null, kill: signal => handles.push(signal) });
+  const realKill = process.kill;
+  t.mock.method(process, 'kill', (pid, signal) => signal === 0 ? realKill(pid, signal) : signals.push([pid, signal]));
+  schedule.updateJobs(() => [job('registered')]);
+  const loop = scheduler.startScheduler({ intervalMs: 60_000, killRun: pid => trees.push(pid),
+    runJob: async (_entry, { onSpawn }) => {
+      onSpawn(child.pid, child);
+      ready.resolve();
+      await close.promise;
+      return { outcome: 'Finished' };
+    } });
+  const tick = loop.tick();
+  try {
+    await ready.promise;
+    const saved = schedule.findJob('registered');
+    const kill = pid => { trees.push(pid); return pending.promise; };
+    for (const change of [{ id: 'different' }, { child_pid: 4243 }, { child_started: saved.child_started - 1 },
+      { child_identity: 'another process' }, { last_run_at: null }]) {
+      assert.equal(scheduler.stopJobRun({ ...saved, ...change }, { kill }), false);
+    }
+    assert.equal(scheduler.stopJobRun(saved, { kill: () => false }), true);
+    await Promise.resolve();
+    assert.deepEqual(handles, ['SIGKILL'], 'the fallback uses the live child handle');
+    assert.equal(scheduler.stopJobRun(saved, { kill }), true);
+    child.exitCode = 0;
+    child.emit('exit', 0); // A descendant still has the pipe open.
+    assert.equal(scheduler.stopJobRun(saved, { kill }), false);
+    loop.stop({ endRun: true });
+    pending.resolve(false);
+    await Promise.resolve();
+    assert.deepEqual(trees, [child.pid]);
+    assert.deepEqual(handles, ['SIGKILL']);
+    assert.deepEqual(signals, []);
+  } finally {
+    close.resolve();
+    loop.stop();
+    await tick;
+    await loop.idle();
+  }
+  assert.equal(schedule.findJob('registered').last_status, 'Finished');
+});
+
+test('a stale timeout registration cannot hold the next slot or erase the timeout report', async () => {
+  const waiting = job('stale-timeout', { last_status: 'Timed out', child_pid: process.pid, child_started: Date.now(),
+    next_run_at: new Date(Date.now() + 60_000).toISOString() });
+  schedule.updateJobs(() => [waiting]);
+  const ran = [];
+  const loop = scheduler.startScheduler({ runJob: async entry => { ran.push(entry.id); return { outcome: 'Finished' }; } });
+  try {
+    await loop.tick();
+    const restored = schedule.findJob(waiting.id);
+    assert.equal(restored.last_status, 'Timed out');
+    assert.equal(restored.child_pid, undefined);
+    assert.equal(restored.child_started, undefined);
+    assert.deepEqual(listRuns(waiting.id), []);
+    schedule.queueJobRun(waiting.id);
+    await loop.tick();
+    assert.deepEqual(ran, [waiting.id]);
+  } finally { loop.stop(); await loop.idle(); }
+});
+
 test('the scheduler reports active work immediately, including failed starts, and ignores idle checks', async () => {
   schedule.updateJobs(() => [job('wake')]);
   const events = [];
@@ -256,6 +322,78 @@ test('the scheduler reports active work immediately, including failed starts, an
     await loop.tick();
     assert.equal(events.length, 3, 'checking an idle schedule needs no wake lock');
   } finally { loop.stop(); await loop.idle(); }
+});
+
+test('a quit confirmation identifies one run even when the same job runs again', async () => {
+  schedule.updateJobs(() => [job('repeat')]);
+  const snapshots = [];
+  const loop = scheduler.startScheduler({ runJob: async () => {
+    snapshots.push(loop.runTokens);
+    return { outcome: 'Finished', quiet: true };
+  } });
+  try {
+    await loop.tick();
+    schedule.queueJobRun('repeat');
+    await loop.tick();
+    assert.deepEqual(snapshots.map(tokens => tokens.length), [1, 1]);
+    assert.notEqual(snapshots[0][0], snapshots[1][0]);
+    assert.deepEqual(loop.runTokens, []);
+  } finally { loop.stop(); await loop.idle(); }
+});
+
+test('only one alert overlaps a task and Quit stops and accounts for both children', async () => {
+  const trigger = (id, action) => job(id, { kind: 'event', event: { source: 'gmail', action } });
+  const prompt = job('long'), action = trigger('aaaaaaaa', 'run'), ping = trigger('bbbbbbbb', 'notify');
+  const second = trigger('cccccccc', 'notify');
+  schedule.updateJobs(() => [prompt, job('ordinary'), action, ping, second]);
+  const entered = Promise.withResolvers(), finishTask = Promise.withResolvers(), finishCheck = Promise.withResolvers();
+  const started = [], killed = [], states = [];
+  const loop = scheduler.startScheduler({ intervalMs: 3600000, onRunStateChange: busy => states.push(busy),
+    killRun(pid) { killed.push(pid); return true; },
+    async runJob(entry, { onSpawn }) {
+      const task = entry.id === prompt.id;
+      const exit = scheduledChild(task ? 4242 : 4243, onSpawn);
+      started.push(entry.id);
+      if (started.length === 2) entered.resolve();
+      await (task ? finishTask : finishCheck).promise;
+      exit();
+      return { outcome: 'Crashed' };
+    } });
+  const tick = loop.tick();
+  try {
+    await entered.promise;
+    assert.equal(loop.runCount, 2);
+    const shown = loop.runTokens;
+    assert.equal(new Set(shown).size, 2);
+    assert.deepEqual(started.slice().sort(), [ping.id, prompt.id]);
+    await loop.tick();
+    let reserved = false;
+    await loop.startMission({}, {}, () => { reserved = true; });
+    assert.equal(reserved, false);
+    assert.equal(started.length, 2);
+    assert.deepEqual(loop.runTokens, shown, 'the same active runs retain their identities across checks');
+    assert.equal(schedule.findJob(action.id).next_run_at, action.next_run_at);
+    assert.equal(schedule.findJob(second.id).next_run_at, second.next_run_at);
+    loop.stop({ endRun: true });
+    loop.stop({ endRun: true });
+    assert.deepEqual(killed.sort(), [4242, 4243]);
+    finishTask.resolve();
+    assert.equal(await loop.idle({ timeoutMs: 20 }), false);
+    assert.equal(loop.runInFlight, true);
+    assert.equal(scheduler.schedulerStatus().self, true);
+  } finally {
+    loop.stop();
+    finishCheck.resolve();
+    finishTask.resolve();
+    await tick;
+    await loop.idle();
+  }
+  assert.deepEqual(states, [true, false]);
+  assert.equal(scheduler.schedulerStatus().running, false);
+  assert.equal(schedule.findJob(prompt.id).last_status, 'Interrupted');
+  assert.equal(schedule.findJob(ping.id).last_status, null, 'a read-only poll was stopped before claiming a match');
+  assert.equal(schedule.findJob(ping.id).runs, 0);
+  assert.equal(started.length, 2);
 });
 
 test('a damaged schedule cannot be mistaken for deletion while a run finishes', async () => {
@@ -372,13 +510,14 @@ test('a scheduler stopped before the next poll retries an unsaved result before 
 });
 
 test('a missing scheduler lock cannot make a live child look interrupted', async () => {
-  const active = job('active-child', { child_pid: process.pid, child_started: Date.now(), last_status: 'running',
+  const active = job('active-child', { last_status: 'running',
     last_run_at: new Date(Date.now() - 120_000).toISOString() });
+  const exit = scheduledChild(4242, (_pid, child) => Object.assign(active, trackChild(active.id, active.last_run_at, child)));
   schedule.updateJobs(() => [active]);
   const events = [];
   const loop = scheduler.startScheduler({ onEvent: event => events.push(event.type),
     runJob: async () => ({ outcome: 'Finished' }) });
-  try { await loop.tick(); } finally { loop.stop(); await loop.idle(); }
+  try { await loop.tick(); } finally { exit(); loop.stop(); await loop.idle(); }
   assert.deepEqual(events, []);
   assert.deepEqual(schedule.findJob(active.id), active);
   assert.deepEqual(listRuns(active.id), []);
@@ -417,7 +556,11 @@ test('stop({ endRun }) ends the run in progress, records it as interrupted and r
   let spawned;
   const spawnedOnce = new Promise((resolve) => { spawned = resolve; });
   const loop = scheduler.startScheduler({ intervalMs: 60_000,
-    runJob: async (_entry, { onSpawn }) => { onSpawn(4242); spawned(); await ended; return { outcome: 'Crashed', error: 'killed' }; },
+    runJob: async (_entry, { onSpawn }) => {
+      const exit = scheduledChild(4242, onSpawn);
+      spawned(); await ended; exit();
+      return { outcome: 'Crashed', error: 'killed' };
+    },
     killRun: async (pid) => { killed.push(pid); endRun(); return true; } });
   const ticking = loop.tick();
   await spawnedOnce;
@@ -464,7 +607,11 @@ test('a plain stop() leaves the run in progress alone and releases the lock when
   const spawnedOnce = new Promise((resolve) => { spawned = resolve; });
   const killed = [];
   const loop = scheduler.startScheduler({ intervalMs: 60_000,
-    runJob: async (_entry, { onSpawn }) => { onSpawn(4243); spawned(); await ended; return { outcome: 'Finished' }; },
+    runJob: async (_entry, { onSpawn }) => {
+      const exit = scheduledChild(4243, onSpawn);
+      spawned(); await ended; exit();
+      return { outcome: 'Finished' };
+    },
     killRun: async (pid) => { killed.push(pid); return true; } });
   const ticking = loop.tick();
   await spawnedOnce;

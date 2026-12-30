@@ -631,13 +631,13 @@ function fakeStore() {
 
 // Stands in for login.microsoftonline.*: issues numbered tokens and records
 // every form it receives.
-function fakeIdentity({ scope = "https://graph.microsoft.us/Mail.ReadWrite https://graph.microsoft.us/User.Read openid profile" } = {}) {
+function fakeIdentity({ scope = "https://graph.microsoft.us/Mail.ReadWrite https://graph.microsoft.us/User.Read openid profile", tenantId = "tenant-guid" } = {}) {
   const requests = [];
   const state = { issued: 0, challenge: "", refreshError: null, pending: 0, delay: 0 };
   const tokens = () => {
     state.issued++;
     return { token_type: "Bearer", expires_in: 3600, scope, access_token: `access-${state.issued}`, refresh_token: `refresh-${state.issued}`,
-      id_token: idToken({ preferred_username: "ada@contoso.example", name: "Ada Lovelace", tid: "tenant-guid", oid: "object-guid" }) };
+      id_token: idToken({ preferred_username: "ada@contoso.example", name: "Ada Lovelace", tid: tenantId, oid: "object-guid" }) };
   };
   async function fetch(url, init) {
     // Tenant discovery: answers with state.graphHost, kept apart from the token requests.
@@ -940,6 +940,43 @@ test("adding a permission keeps the account: no account picker, the same tenant,
   await session.signIn({ cloud: "USGov", permissions: ["Chat.Read"] });
   assert.equal(asked().get("prompt"), "select_account");
   assert.deepEqual(scopes(), [...clouds.DEFAULT_PERMISSIONS, "Chat.Read"]);
+});
+
+test("a configured tenant starts a new sign-in but does not override the account when adding permissions", async () => {
+  const tenantId = "12345678-abcd-4321-abcd-123456789012";
+  for (const tenant of ["contoso.onmicrosoft.us", tenantId.toUpperCase()]) {
+    const { session, identity } = sessionWith({ identity: fakeIdentity({ tenantId }), defaults: () => ({ cloud: "USGov", tenant }) });
+    await session.signIn({ permissions: ["Files.ReadWrite.All"] });
+    assert.equal(identity.state.authorize.pathname, `/${tenant.toLowerCase()}/oauth2/v2.0/authorize`);
+    assert.equal(identity.state.authorize.searchParams.get("prompt"), "select_account");
+
+    await session.signIn({ permissions: ["Chat.Read"] });
+    const { pathname, searchParams } = identity.state.authorize;
+    assert.equal(pathname, `/${tenantId}/oauth2/v2.0/authorize`);
+    assert.equal(searchParams.get("login_hint"), "ada@contoso.example");
+    assert.equal(searchParams.has("prompt"), false);
+    assert.deepEqual(clouds.grantedPermissions(searchParams.get("scope")), [...clouds.DEFAULT_PERMISSIONS, "Files.ReadWrite.All", "Chat.Read"]);
+  }
+});
+
+test("chat adds to the desktop account's known grants even after signing in with only approved permissions", async () => {
+  for (const grantedOnly of [true, false]) {
+    const identity = fakeIdentity({ scope: "User.Read Files.ReadWrite.All" });
+    const { session } = sessionWith({ identity, defaults: () => ({ cloud: "Global" }) });
+    await session.signIn(signInOptions({ cloud: "USGov", grantedOnly }));
+    const first = identity.state.authorize.searchParams.get("scope");
+    assert.equal(first, grantedOnly ? clouds.grantedOnlyScope(USGOV) : clouds.scopeParameter(USGOV, clouds.DEFAULT_PERMISSIONS));
+
+    const feature = createGraphFeature({ connection: createGraphConnection({ session }) });
+    const result = await feature.handlers.graph_sign_in({ scopes: ["Chat.Read"] });
+    assert.equal(result.action, "graph_signed_in");
+    assert.deepEqual(result.permissions, ["User.Read", "Files.ReadWrite.All"], "the result lists only the actual grants");
+    assert.equal(result.cloud, "USGov", "the desktop account selects the cloud for the additional permission");
+    const { searchParams } = identity.state.authorize;
+    assert.equal(searchParams.get("login_hint"), "ada@contoso.example");
+    assert.equal(searchParams.get("scope"), clouds.scopeParameter(USGOV, [...clouds.DEFAULT_PERMISSIONS, "Files.ReadWrite.All", "Chat.Read"]));
+    assert.equal(identity.requests.at(-1).form.scope, searchParams.get("scope"));
+  }
 });
 
 test("adding permissions cannot replace the account when the sign-in returns a different user", async () => {
@@ -1855,13 +1892,82 @@ test("inspection of Graph changes requires the right resource and account", () =
 });
 
 test("a malformed next link cannot silently turn the first page into a complete read", async () => {
-  for (const next of [false, " ", { opaque: "private-continuation" }]) {
+  for (const next of [false, " ", { opaque: "private-continuation" }, "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=private-continuation",
+    "https://graph.microsoft.us/v1.0/$batch", "/me/messages#private-continuation"]) {
     const graph = fakeGraph(json({ "@odata.nextLink": next, value: [] }));
     const result = await sendGraphRequest({ path: "/me/messages" }, { session: fakeSession(), fetch: graph.fetch });
     assert.match(result.error, /next page/);
     assert.equal(result.items, undefined);
     assert.doesNotMatch(JSON.stringify(result), /private-continuation/);
   }
+});
+
+function continuationUrl(token, length) {
+  const suffix = "%2B%3D";
+  return `https://graph.microsoft.us/v1.0/me/messages?$${token}=private-continuation`.padEnd(length - suffix.length, "a") + suffix;
+}
+
+for (const [key, field, token] of [["@odata.nextLink", "next_link", "skiptoken"], ["@odata.deltaLink", "delta_link", "deltatoken"]]) {
+  test(`${field} round-trips at the path limit for chat and internal reads`, async () => {
+    const link = continuationUrl(token, 4_000);
+    for (const forReview of [false, true]) {
+      const graph = fakeGraph(json({ value: [], [key]: link }), json({ value: [{ id: "second" }] }));
+      const options = { session: fakeSession(), fetch: graph.fetch, forReview };
+      const page = await sendGraphRequest({ path: "/me/messages" }, options);
+      assert.equal(page[field], link);
+      const next = await sendGraphRequest({ path: page[field] }, options);
+      assert.deepEqual(next.items, [{ id: "second" }]);
+      assert.equal(graph.requests[1].url, link);
+    }
+  });
+
+  test(`an unusable ${field} fails explicitly before a page is returned or clipped`, async () => {
+    for (const forReview of [false, true]) {
+      for (const [link, content] of [[continuationUrl(token, 4_001), "small"], [continuationUrl(token, 6_556), "x".repeat(50_000)]]) {
+        const graph = fakeGraph(json({ value: [{ content }], [key]: link }));
+        const session = fakeSession();
+        const result = await sendGraphRequest({ path: "/me/messages" }, { session, fetch: graph.fetch, forReview,
+          saveOutput: () => assert.fail("an unusable page should be rejected before saving a preview") });
+        assert.match(result.error, /next page|delta/i);
+        assert.equal(result[field], undefined);
+        assert.equal(result.items, undefined);
+        assert.doesNotMatch(JSON.stringify(result), /private-continuation|more characters/);
+        assert.equal(graph.requests.length, 1);
+        assert.deepEqual(session.calls, [false]);
+      }
+    }
+  });
+}
+
+test("a bad continuation in a batch leaves the other responses and confirmed writes intact", async () => {
+  const args = { method: "POST", path: "/$batch", body: { requests: [
+    { id: "1", method: "GET", url: "/me/messages" },
+    { id: "2", method: "GET", url: "/me/events" },
+    { id: "3", method: "PATCH", url: "/me/messages/A", body: { isRead: true } },
+  ] } };
+  const other = { id: "2", status: 200, body: { value: [{ id: "event" }] } };
+  const write = { id: "3", status: 204 };
+  const graph = fakeGraph(json({ responses: [
+    { id: "1", status: 200, body: { value: [], "@odata.nextLink": continuationUrl("skiptoken", 4_001) } }, other, write,
+  ] }));
+  const result = await sendGraphRequest(args, { session: fakeSession(), fetch: graph.fetch });
+  assert.match(result.error, /next page.*Do not repeat the whole batch/);
+  assert.match(result.data.responses[0].body.error, /next page/);
+  assert.deepEqual(result.data.responses.slice(1), [other, write]);
+  assert.equal(result.outcome_unknown, undefined);
+  assert.doesNotMatch(JSON.stringify(result), /private-continuation/);
+});
+
+test("an unusable continuation after a successful write does not invite a retry", async () => {
+  const graph = fakeGraph(json({ value: [], "@odata.deltaLink": continuationUrl("deltatoken", 4_001) }, 201));
+  const result = await sendGraphRequest({ method: "POST", path: "/me/messages", body: { subject: "Draft" } },
+    { session: fakeSession(), fetch: graph.fetch });
+  assert.equal(result.status, 201);
+  assert.equal(result.truncated, true);
+  assert.match(result.note, /accepted.*delta link.*Do not repeat/);
+  assert.equal(result.not_executed, undefined);
+  assert.equal(result.outcome_unknown, undefined);
+  assert.doesNotMatch(JSON.stringify(result), /private-continuation/);
 });
 
 test("a list comes back as items with a next_link, marked as untrusted content", async () => {
@@ -2235,9 +2341,11 @@ test("a request that times out says so, not a numeric code", async () => {
 
 test("a large page is cut to fit, saved in full, and keeps its next_link", async () => {
   const value = Array.from({ length: 60 }, (_, index) => ({ id: `m${index}`, subject: `Message ${index}`, body: { content: "lorem ipsum ".repeat(900) } }));
-  const page = { "@odata.nextLink": "https://graph.microsoft.us/v1.0/me/messages?$skip=60", value };
+  const page = { "@odata.nextLink": continuationUrl("skiptoken", 4_000), value };
+  const graph = fakeGraph(json(page), json({ value: [] }));
+  const session = fakeSession();
   const saved = [];
-  const result = await sendGraphRequest({ path: "/me/messages" }, { session: fakeSession(), fetch: fakeGraph(json(page)).fetch,
+  const result = await sendGraphRequest({ path: "/me/messages" }, { session, fetch: graph.fetch,
     saveOutput: (file) => { saved.push(file); return { path: join(root, "full.json") }; } });
   assert.equal(result.truncated, true);
   assert.equal(result.full_output_path, join(root, "full.json"));
@@ -2249,6 +2357,9 @@ test("a large page is cut to fit, saved in full, and keeps its next_link", async
   assert.ok(JSON.stringify(result).length < 45_000);
   assert.deepEqual(JSON.parse(saved[0].text), page, "the file holds the whole response");
   assert.equal(saved[0].extension, "json");
+  const next = await sendGraphRequest({ path: result.next_link }, { session, fetch: graph.fetch });
+  assert.deepEqual(next.items, []);
+  assert.equal(graph.requests[1].url, page["@odata.nextLink"]);
 
   const huge = { id: "x", fields: Object.fromEntries(Array.from({ length: 2000 }, (_, index) => [`field${index}`, "y".repeat(40)])) };
   const single = await sendGraphRequest({ path: "/me/x" }, { session: fakeSession(), fetch: fakeGraph(json(huge)).fetch, saveOutput: () => ({ path: "full" }) });

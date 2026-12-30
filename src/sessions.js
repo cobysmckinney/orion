@@ -19,8 +19,8 @@ import {
 } from "./constants.js";
 import { isInternalUserMessage, isRealUserMessage } from "./context.js";
 import { savedKnowledgeHolds, validTaskEvidence } from './task-evidence.js';
-import { validOpenTask } from './agent/continuation.js';
-import { acknowledgesWork, savedBotHandoff } from './bot-handoff.js';
+import { validOpenTask, validTaskStart } from './agent/continuation.js';
+import { acknowledgesWork, beforeRevisionLookups, savedBotHandoff } from './bot-handoff.js';
 import { isSuccess } from './outcomes.js';
 import { endsWithPost, validPostId } from './agent/host-posts.js';
 // Per-task feature state (the batch ledger's taskBatch, for example).
@@ -237,7 +237,7 @@ function validTaskWorkspace(value, evidence) {
 
 // Tie the optional draft to a real exchange. A failed edit can be
 // unanswered or have a plain reply reporting a guest failure. Verify
-// every later message so a tool, cancellation or report ends the chain.
+// every later message so a change, cancellation or report ends the chain.
 function conversationHandoff(value, replies, messages, taskId, leadId) {
   const latest = replies.at(-1);
   if (!value || !latest || latest.taskId !== taskId) return null;
@@ -256,6 +256,7 @@ function conversationHandoff(value, replies, messages, taskId, leadId) {
         if (answer?.role !== "assistant" || answer.tool_calls?.length ||
             (!guestFailure(reply) && !acknowledgesWork(messages[end - 1]?.content))) return null;
       } else if (reply.outcome !== "Needs attention") return null;
+      if (!value.direct && !isSuccess(reply.outcome)) end = beforeRevisionLookups(messages, end, reply);
       const message = messages[--end];
       if (!message || !isRealUserMessage(message) || message.sent_at !== reply.sentAt) return null;
     }
@@ -276,6 +277,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
       !["bridge", "native"].includes(toolMode)) throw new Error("Invalid session metadata or tool mode.");
   const safeMessages = validateSessionMessages(messages);
   const evidence = validTaskEvidence(taskEvidence);
+  const taskStart = validTaskStart(rest.taskStart, evidence?.taskId, safeMessages);
   const replies = savedReplies(rest.replyRecords);
   const holds = savedKnowledgeHolds(rest.knowledgeHolds, replies, evidence);
   // Said as what it is, not as a fault of the workspace bound to the record.
@@ -294,6 +296,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
     model, workspace, toolMode, summary, conversationId, plan: bound?.plan ?? (evidence ? [] : validPlan(plan)),
     activeSkills: bound ? bound.methods.map(method => method.name) : (evidence ? [] : validSkillNames(activeSkills)),
     taskEvidence: evidence, taskUpdate: validTaskUpdate(taskUpdate, evidence), taskWorkspace: bound, ...featureFields,
+    ...(taskStart && { taskStart }),
     ...(validPostId(rest.lastPostId) ? { lastPostId: rest.lastPostId } : {}),
     // The unfinished task a plain message continues (src/agent/continuation.js).
     ...(validOpenTask(openTask, evidence?.taskId) ? { openTask: validOpenTask(openTask, evidence.taskId) } : {}),
