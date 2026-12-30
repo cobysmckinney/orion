@@ -448,7 +448,7 @@ BrowserView = { chatId, // selected conversation, null before selection. Ignore 
                 ownBrowser?, // once bound, true for a separate profile, false for shared. Clear requests can require this value to still match.
                 tabs: Tab[], activeTabId,
                 maxAgentTabs, // how many tabs Gizmo may have open in a chat (8); the user's do not count
-                downloads: [{ id, name, state, received, total, // this chat's, newest first (at most 20 in all chats)
+                downloads: [{ id, name, state, received, total, // this chat's, newest start first (all active and the last 20 to finish across chats and runs)
                               host,       // the site it came from, or ''
                               byAgent }],  // Gizmo's action started it
                 waiting: [{ chat, kind }], // every chat whose browser waits on the user: 'certificate', 'handoff' or 'dialog'
@@ -645,8 +645,8 @@ UpdateView = { phase: 'idle' | 'checking' | 'downloading' | 'installing' | 'upda
 | `setChannel(channel)` | `'stable'` or `'beta'`; anything else is rejected in the preload. Rejects while a check or download runs, or with `blocker`. A channel whose release is already on disk is `ready` at once. |
 | `install()` | Only while `available` and `needsAdmin` are set; rejects otherwise. Runs the install folder's `src/main.js update` as an administrator (Windows asks first; `phase: 'installing'`) and resolves when it ends: then `ready`, or `error` (also when nobody approved). |
 | `turnOnAutomatic()` | Only where installing needs an administrator (`automatic` is not null); rejects otherwise, or with `blocker`. Runs the install folder's `src/main.js update-task on` as an administrator (Windows asks once; `phase: 'installing'` with `progress: { phase: 'turning-on' }`) and resolves when it ends: `automatic` is then `'on'`, and a release already `available` is installed through the task (`phase: 'updating'`), or `error` (also when nobody approved). |
-| `restart(restore?)` | Rejects unless `ready` is set, and while a chat is working or waiting for the user. Otherwise closes this window as a user would (see Closing the window) and starts the new release. `restore`, `{ chatId, text }` or null, is what the next window gets once from `ready()`. |
-| `retry(restore?)` | Rejects unless `fallback` is set, and while a chat is working or waiting for the user. Otherwise forgets that the active release did not start, closes this window as `restart()` does and starts that release again, with `restore` as `restart()` takes it. |
+| `restart(restore?)` | Requires `ready`. Rejects while a chat or scheduled task is running, while a chat waits for the user, or if the final chat saves fail. Otherwise closes this window and starts the new release (see Closing the window). `restore`, `{ chatId, text }` or null, is what the next window gets once from `ready()`. |
+| `retry(restore?)` | Requires `fallback`. Uses the same work and save checks and `restore` as `restart()`. Only an accepted restart clears the fallback and tries the active release again. |
 | `dismissFallback()` | Closes the fallback notice (`fallback.notice` becomes false); Settings, Updates still offers `retry()`. |
 <!-- END GENERATED ipc -->
 
@@ -933,8 +933,8 @@ apply buffered events with `seq > snapshot.seq` (the renderer's chat store does 
   (`src/clipboard.js`); each call reads or writes at once.
 - `/exit` in any chat closes the window as its close button does (see Closing
   the window): the chat is not ended before that is decided, so it goes on
-  working when the question is answered Cancel. `forceQuit()` stops every chat
-  and exits.
+  working when the question is answered Cancel. An accepted `forceQuit()`
+  stops every chat and exits.
 
 ## Telling the user
 
@@ -959,9 +959,17 @@ Closing the window while a chat has a task running asks what to do (a native
 message box naming the chats that wait on an approval): keep them working in
 the background, stop them and quit, or cancel. "Don't ask again" saves the
 answer as `ON_CLOSE` (Settings, General). `ON_CLOSE=stop` takes the quit path
-below (no background record is written). `updates.restart()`, Ctrl+C or the
-launcher's quit, and `forceQuit()` never ask: a restart keeps tasks working,
-the others stop them. Otherwise closing the window does not stop work.
+below (no background record is written). Hiding the window in the tray keeps
+the chats running. A restart waits for active tasks.
+
+Before releasing the chats, Gizmo saves idle conversations and the list of
+open chats. A failed save keeps the window and chats usable. An interactive
+quit offers Retry, Cancel or Quit without saving. A restart, a setup import
+and an automatic tray exit all require a successful save. A refused restart
+leaves the update available and the draft in the current window. Once the
+chats start to quit, cleanup reuses the save result because another process
+may already own the recovery records. Ctrl+C and the launcher's quit still
+make a best effort to save before stopping everything.
 
 - No chat has a task running: every chat quits (bounded, 15 s) and the
   process exits. A chat that only shows a prompt outside a task

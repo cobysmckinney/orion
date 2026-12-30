@@ -27,6 +27,7 @@ const { BUILT_IN_SUBAGENTS } = await import("../src/subagents/profiles.js");
 const { normalizeQuestion, ASK_USER_NAME } = await import("../src/agent/ask-user.js");
 const { createRequestDeadline } = await import("../src/agent/request.js");
 const { createTaskEvidence, taskOutcome, openActions, uncheckedActions, describeAction } = await import("../src/task-evidence.js");
+const { canonicalPath } = await import("../src/paths.js");
 const { validOpenTask } = await import("../src/agent/continuation.js");
 const { isFailure } = await import("../src/outcomes.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
@@ -344,6 +345,58 @@ test("a different request through the same tool cannot erase a denial, even afte
     assert.equal(taskOutcome(restored), "Finished", tool);
   }
 });
+
+for (const name of ["move_path", "copy_path", "write_document", "create_artifact"]) {
+  test(`${name} on B leaves A open across resume until a retry on A (#1098)`, async t => {
+    config("CONFIRM_TOOLS=0\n");
+    const transfer = name === "move_path" || name === "copy_path";
+    const extension = transfer ? ".out" : name === "write_document" ? ".docx" : ".html";
+    const source = letter => `${name}-${letter}`;
+    const output = letter => join(workspace, source(letter) + extension);
+    const step = (letter, retry = false) => {
+      if (transfer) return call(name, { source: (retry ? "./" : "") + source(letter), destination: output(letter) });
+      // An extensionless artifact path and an explicit one name the same file.
+      const path = name === "create_artifact" && !retry ? source(letter) : output(letter);
+      const content = name === "write_document" ? { markdown: "Document" } : { type: "html", title: "Page", html: "<p>Page</p>" };
+      return call(name, { path, ...content, ...(retry && { overwrite: true }) });
+    };
+    if (transfer) writeFileSync(source("B"), "B");
+    else writeFileSync(output("A"), "Original");
+    const first = [step("A"), step("B"), final()];
+    const { agent, ui } = await agentWith(async () => first.shift() ?? final());
+    t.after(() => agent.quit());
+    await agent.submit("Work on files A and B");
+    assert.match(toolResult(agent, 0).error, transfer ? /source does not exist/i : /already exists/i);
+    assert.ok(existsSync(output("B")));
+    assert.deepEqual(endRuns(ui), ["Blocked"]);
+    const id = agent.persistConversation();
+    await agent.quit();
+
+    if (transfer) writeFileSync(source("C"), "C");
+    const next = [step("C"), final(), step("A", true), final()];
+    const resumed = await agentWith(async () => next.shift() ?? final());
+    t.after(() => resumed.agent.quit());
+    await resumed.agent.submit(`/resume ${id}`);
+    const saved = resumed.agent.sessionSnapshot().taskEvidence;
+    const open = openActions(createTaskEvidence(saved.taskId, saved));
+    assert.deepEqual(open.map(action => action.target), [canonicalPath(output("A"))]);
+    assert.equal(saved.actions[1].target, canonicalPath(output("B")));
+    await resumed.agent.submit("Do C too.");
+    assert.ok(existsSync(output("C")));
+    assert.deepEqual(endRuns(resumed.ui), ["Blocked"]);
+    if (transfer) writeFileSync(source("A"), "A");
+    else assert.equal(readFileSync(output("A"), "utf8"), "Original");
+    await resumed.agent.submit("Retry A now. Replace the existing output if necessary.");
+    const done = resumed.agent.sessionSnapshot().taskEvidence;
+    assert.equal(done.taskId, saved.taskId);
+    assert.equal(done.actions.length, 4);
+    assert.equal(done.actions.at(-1).target, canonicalPath(output("A")));
+    assert.equal(toolResult(resumed.agent).error, undefined);
+    assert.ok(existsSync(output("A")));
+    assert.deepEqual(openActions(createTaskEvidence(done.taskId, done)), []);
+    assert.deepEqual(endRuns(resumed.ui), ["Blocked", "Finished"]);
+  });
+}
 
 test("/task lists open actions by number, and /scope-drop takes a number or all", async () => {
   let round = 0;

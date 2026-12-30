@@ -151,11 +151,13 @@ function memoryEntries() {
   return entries;
 }
 
+const sameScope = (a, b) => a.project === b.project && a.application === b.application;
+
 // Whether `successor` is a stored record that retires `previous`.
 const retires = (successor, previous) => Boolean(successor) && successor.replaces === previous.name && successor.name !== previous.name &&
-  successor.project === previous.project && successor.application === previous.application;
+  sameScope(successor, previous);
 
-export function listMemories() {
+export function listMemories({ forSearch = false } = {}) {
   // Copies, because the reverse-link derivation below and callers mutate them.
   const memories = Array.from(memoryEntries().values(), ({ memory }) => ({ ...memory }));
   // The successor is the single commit record for a replacement. Derive the
@@ -174,6 +176,11 @@ export function listMemories() {
     const successor = retires(byName.get(memory.replaced_by), memory) ? memory.replaced_by : successorOf.get(memory.name);
     if (successor) { memory.status = 'replaced'; memory.replaced_by = successor; }
     else if (memory.replaced_by) { memory.status = 'active'; memory.replaced_by = undefined; }
+  }
+  // Keep the stored link for edits and revision checks, but never show a
+  // searcher the name of a predecessor from a different scope.
+  if (forSearch) for (const memory of memories) {
+    if (memory.replaces && byName.get(memory.replaces)?.replaced_by !== memory.name) memory.replaces = undefined;
   }
   return memories;
 }
@@ -256,15 +263,18 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
   if (provenance !== undefined && !['user-explicit', 'inferred'].includes(provenance)) throw new Error('Invalid memory provenance; verified observation cannot be declared by a model.');
   scope(project); scope(application); observedDate(observed_at);
   if (learnedFrom !== undefined && (typeof learnedFrom !== 'string' || !CONVERSATION_PATTERN.test(learnedFrom))) throw new Error('Invalid conversation id.');
-  const replaced = replaces === undefined ? null : memories.find((memory) => memory.name === replaces) ?? null;
-  const priorObservation = (existing ?? replaced)?.observed_at;
-  if (priorObservation && observed_at && observed_at < priorObservation)
-    throw new Error('Older memory observation cannot overwrite a newer record.');
+  const nextScope = { project: project ?? existing?.project, application: application ?? existing?.application };
+  const moving = existing && !sameScope(existing, nextScope);
+  // A plain edit preserves even a broken link from an older version.
+  // Moving the successor can activate that link, so validate it just
+  // like an explicit replacement and lock the predecessor if necessary.
+  const link = moving && replaces === undefined ? existing.replaces : replaces;
+  const replaced = link === undefined ? null : memories.find((memory) => memory.name === link) ?? null;
   if (existing?.provenance === 'user-explicit' && provenance !== 'user-explicit')
     throw new Error('Inferred memory cannot overwrite an explicit record.');
-  // Repeating the same replaces field edits the successor, not its
-  // predecessor. It must still be the active record at commit time.
-  const alreadyReplacedByThis = existing?.replaces === replaces && replaced?.replaced_by === name;
+  // Repeating a valid link edits the successor. It must still be the
+  // active record at commit time for a reviewed save.
+  const alreadyReplacedByThis = existing?.replaces === link && replaced?.replaced_by === name;
   // A review names the active fact it saw, or null for a new fact. An
   // update under a new name must still claim a free destination.
   if (reviewedRevision !== undefined) {
@@ -273,25 +283,34 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
     if ((original ? memoryRevision(original) : null) !== reviewedRevision) throw staleMemory();
   }
   if (replaces && existing && existing.replaces !== replaces) throw new Error('Replacement needs a new name.');
-  if (replaces !== undefined && (!NAME_PATTERN.test(replaces) || replaces === name || !replaced || (replaced.status !== 'active' && !alreadyReplacedByThis) ||
-      (project ?? existing?.project) !== replaced.project || (application ?? existing?.application) !== replaced.application))
+  // Check incoming links too, even if a mismatch hid the backlink.
+  if (moving && memories.some(entry => entry.replaces === name))
+    throw new Error("Linked memories must stay in the same scope. Use a new name for a different project or application.");
+  if (link !== undefined && (!NAME_PATTERN.test(link) || link === name || !replaced || !sameScope(nextScope, replaced) ||
+      (replaced.status !== 'active' && !alreadyReplacedByThis)))
     throw new Error('Replacement must name an active memory in the same scope.');
+  const observation = observed_at ?? existing?.observed_at;
+  if (observation && ((existing?.observed_at && observation < existing.observed_at) ||
+      (!alreadyReplacedByThis && replaced?.observed_at && observation < replaced.observed_at)))
+    throw new Error('Older memory observation cannot overwrite a newer record.');
   if (replaced?.provenance === 'user-explicit' && provenance !== 'user-explicit')
     throw new Error('Inferred memory cannot replace an explicit record.');
 
   if (!existing && memories.length >= MAX_MEMORIES) throw new Error(`Memory is full (${MAX_MEMORIES}). Delete outdated memories first.`);
   const memory = { name, description: oneLine(description, MAX_DESCRIPTION_CHARS), type, updated: new Date().toISOString(), content: content.trim(),
-    provenance: provenance ?? existing?.provenance ?? 'inferred', project: project ?? existing?.project, application: application ?? existing?.application,
-    observed_at: observed_at ?? existing?.observed_at, status: existing?.status ?? 'active', replaces: replaces ?? existing?.replaces,
+    provenance: provenance ?? existing?.provenance ?? 'inferred', ...nextScope,
+    observed_at: observation, status: existing?.status ?? 'active', replaces: replaces ?? existing?.replaces,
     ...(existing?.auto_recall === "off" && { auto_recall: "off" }),
     replaced_by: existing?.replaced_by, learned_from: learnedFrom ?? existing?.learned_from };
+  if (!existing && memories.some(entry => retires(entry, memory)))
+    throw new Error("That name is still linked to a replacement in this scope. Use a different name.");
   // Provenance and date checks apply to the record we just read. Another
   // writer can change it (or claim a free name) before we get the lock.
   const revision = expectedRevision === undefined ? (existing ? memoryRevision(existing) : null) : expectedRevision;
   const change = text => {
     checkBeforeSave?.();
     checkRevision(text, revision);
-    if (reviewedRevision && existing) checkSuccessor(existing);
+    if (existing && (reviewedRevision || moving)) checkSuccessor(existing);
     ensureMemoryDir();
     return formatMemory(memory, text);
   };
@@ -508,7 +527,7 @@ function searchCandidates(all, context, hasTerms) {
 
 function searchEntries(query, limit, context) {
   const hasTerms = tokenize(query).length > 0;
-  const memories = searchCandidates(listMemories(), context, hasTerms);
+  const memories = searchCandidates(listMemories({ forSearch: true }), context, hasTerms);
   if (!hasTerms) return memories.slice(0, limit).map(memory => ({ memory }));
   return rankMemories(query, memories).slice(0, limit);
 }
@@ -666,7 +685,7 @@ export function memorySaveTool(args = {}) {
 
 export function memorySearchTool(args = {}, { signal } = {}) {
   if (typeof args.name === "string" && args.name) {
-    const memory = readMemory(args.name);
+    const memory = listMemories({ forSearch: true }).find(entry => entry.name === args.name);
     return memory ? { count: 1, memories: [publicMemory(memory)] } : { count: 0, memories: [], note: `No memory named ${args.name}.` };
   }
   if (signal && args.query) return prepareMemorySearch(args.query, signal, { context: args }).then(() => {

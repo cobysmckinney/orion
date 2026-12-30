@@ -10,7 +10,8 @@ import { approvingUi } from "./helpers/agent-ui.js";
 agentFixture("followups");
 const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
-const { final } = await import("./helpers/model-replies.js");
+const { callsWith, final } = await import("./helpers/model-replies.js");
+const { toolResultMessage } = await import("../src/protocol.js");
 const sessions = await import("../src/sessions.js");
 const { historyEntries, interruptedOperations, replyProse, restoredMessages, resumeSummary, showHistory } = await import("../src/agent/history-view.js");
 const { sideQuestionMessage, MAX_SIDE_QUESTION_CHARS } = await import("../src/agent/side-question.js");
@@ -249,7 +250,10 @@ for (const command of ["/task new", "/learn how to file reports", "/author-skill
     release.resolve();
     await run;
     assert.equal(agent.sessionSnapshot().openTask.outcome, "Paused");
-    if (command === "/stop") await agent.submit("/task"); // cancels the timer, but the task is still paused
+    if (command === "/stop") {
+      await agent.submit("/tools bridge"); // the task stays paused after its timer is cancelled
+      assert.ok(ui.events.some(([name, text]) => name === "activity" && text === "Automatic continuation cancelled."));
+    }
     // Fail while preparing the linked turn, just before it takes ownership
     // of the saved follow-up. The desktop still returns the text on finish.
     if (command === "Failed continuation") {
@@ -275,6 +279,53 @@ for (const command of ["/task new", "/learn how to file reports", "/author-skill
 // --- /btw ----------------------------------------------------------------------
 
 for (const mode of ["native", "bridge"]) {
+  test(`${mode} /btw sees a pending result only for the live call, even beside an earlier interruption (#1280)`, async (t) => {
+    process.env.TOOL_MODE = mode;
+    config(`TOOL_MODE=${mode}\nRECOVERY_ENABLED=1\n`);
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const tool = { name: "slow_lookup", execute: async () => {
+      entered.resolve();
+      await release.promise;
+      return { result: "Lookup finished" };
+    }, definition: { type: "function", effect: "read-only", function: {
+      name: "slow_lookup", description: "Look up a record", parameters: { type: "object", properties: {} },
+    } } };
+    const call = mode === "native" ? callsWith(tool.name, {}) : final("gizmo: slow_lookup({})");
+    const interrupted = { error: "Operation interrupted while awaiting completion; outcome unknown. Inspect state before retrying.", interrupted: true };
+    const saved = sessions.saveSession({ model: "fixture", toolMode: mode, workspace: process.cwd(), messages: [
+      { role: "user", content: "Earlier lookup" }, call.message,
+      toolResultMessage({ name: tool.name, id: "id-0", args: {} }, interrupted, mode),
+      { role: "assistant", content: "The earlier operation was interrupted." },
+    ] });
+    const results = (messages) => mode === "native"
+      ? messages.filter(message => message.role === "tool").map(message => JSON.parse(message.content))
+      : messages.flatMap(message => [...String(message.content).matchAll(/Requested operation: slow_lookup\nArguments: .*\nResult: (.+)/g)]
+        .map(match => JSON.parse(match[1])));
+    let sideRequest, rounds = 0;
+    const { agent } = await agentWith(async (messages) => {
+      if (isSide(messages)) { sideRequest = messages; return final("Still waiting."); }
+      return rounds++ === 0 ? call : final("Done.");
+    }, mockUi(), { loadCustomTools: async () => [tool] });
+    await agent.submit(`/resume ${saved.id}`);
+    const run = agent.submit("Start a new lookup");
+    t.after(async () => { release.resolve(); await run; agent.quit(); });
+    await entered.promise;
+    const before = structuredClone(agent.conversation);
+    assert.deepEqual(results(before), [interrupted, interrupted]);
+    await agent.submit("/btw How far along?");
+    await until(() => sideRequest, "side request during lookup");
+    const [older, live] = results(sideRequest);
+    assert.deepEqual(older, interrupted);
+    assert.equal(live.pending, true);
+    assert.equal(live.error, undefined);
+    assert.equal(live.interrupted, undefined);
+    assert.deepEqual(agent.conversation, before);
+    assert.equal(results(sessions.loadSession(agent.recoveryId).messages).at(-1).outcome_unknown, true);
+    release.resolve();
+    await run;
+    assert.deepEqual(results(agent.conversation), [interrupted, { result: "Lookup finished" }]);
+  });
+
   test(`${mode} /btw answers beside a running task without touching the conversation or the task`, async () => {
     process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\n`);
     const entered = Promise.withResolvers(), release = Promise.withResolvers();

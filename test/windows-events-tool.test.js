@@ -9,6 +9,7 @@ fixtureHome("windows-events-tool");
 const events = await import("../src/windows-events.js");
 const { writeOutputFile, OUTPUT_DIR } = await import("../src/output-files.js");
 const memory = await import("../src/memory.js");
+const { isToolFailure } = await import("../src/tool-results.js");
 const feature = (await import("../src/features/windows-events.js")).default;
 
 const windows = process.platform === "win32";
@@ -189,6 +190,34 @@ test("queryEventLog groups, filters and writes the full events file (fake PowerS
   assert.equal(written.length, 3);
   assert.deepEqual(Object.keys(written[0]).sort(), ["id", "level", "log", "message", "provider", "record_id", "time"]);
   assert.equal(written[0].level, "error");
+});
+
+test("event queries distinguish no successful host from a partial collection and zero matches", async () => {
+  const { addHost } = await import("../src/hosts.js");
+  addHost({ name: "web01", address: "web01.example", tags: ["mixed"] });
+  addHost({ name: "lin01", address: "lin01.example", transport: "ssh", tags: ["mixed"] });
+  const query = (host, run) => feature.handlers.event_log_query({ log: "System", host }, { run });
+  const empty = eventReply({ status: "empty", count: 0 }, "");
+  const failed = await query("tag:mixed", eventReply({ status: "denied" }));
+  assert.equal(isToolFailure(failed), true);
+  assert.equal(failed.succeeded, 0);
+  assert.equal(failed.results[0].needs_admin, true);
+  assert.match(failed.results[1].error, /WinRM/);
+  const mixed = await query("tag:mixed", empty);
+  assert.equal(isToolFailure(mixed), false);
+  assert.equal(mixed.partial, true);
+  assert.equal(mixed.succeeded, 1);
+  assert.equal(mixed.results[0].matched, 0);
+  assert.match(mixed.results[1].error, /WinRM/);
+  const success = await query("web01", empty);
+  assert.equal(isToolFailure(success), false);
+  assert.equal(success.partial, undefined);
+  assert.equal(success.succeeded, 1);
+  assert.equal(success.results[0].matched, 0);
+  const thrown = await query("web01", async () => { throw new Error("offline"); });
+  assert.equal(isToolFailure(thrown), true);
+  assert.deepEqual(thrown.results, [{ host: "web01", error: "offline" }]);
+  await assert.rejects(query("web01", async () => { throw new DOMException("stopped", "AbortError"); }), { name: "AbortError" });
 });
 
 test("real query of the System log for the last 24 hours succeeds", { skip: !windows, timeout: 120_000 }, async () => {

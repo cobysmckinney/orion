@@ -125,7 +125,9 @@ A provider's usage limit (a daily credit or token quota, out of credit, HTTP 402
 
 A provider whose limit is used up is switched off until the reset time it gives. When it gives none, a daily, weekly or monthly cap keeps it off until the start of the next day, and anything else (out of credit, a quota that names no period) for an hour. Gizmo can use another provider only with [quota fallback](#quota-fallback) or [load balancing](#load-balancing) enabled. A move after a quota refusal does not use up `REQUEST_RETRIES`. If no permitted provider is available, Gizmo shows when the service comes back. **Re-enable** in Settings turns it back on early. Saving it with a new key or endpoint also clears the limit.
 
-When every provider for the model is out and one resets within 12 hours, the task pauses instead of failing: the reply shows Paused and when Gizmo will continue, and a minute after the reset it continues the same task by itself (as `/continue`, so recorded actions and unknown outcomes carry over and nothing that ran is replayed). A message, a command (including `/stop` or `/new`) or a new run report saved in this chat cancels the automatic continuation. After a report, use **Resume previous task** or `/continue` to pick it up. Gizmo automatically continues at most three times per task. Unattended scheduled runs never pause.
+When every provider for the model is out and one resets within 12 hours, the reply shows **Paused** and when Gizmo will continue. A minute after the reset Gizmo continues the same task with `/continue`. Recorded actions and unknown outcomes carry over and nothing that ran is replayed.
+
+You can check the task with `/status`, `/task` or `/usage` while you wait. A typo also leaves the retry in place. Sending a message, starting another request, changing the task or its tools, using `/stop` or `/new`, or saving a new run report in this chat cancels the automatic continuation. After a report, use **Resume previous task** or `/continue` to pick it up. Gizmo automatically continues at most three times per task. Unattended scheduled runs never pause.
 
 ## Spending fewer tokens
 

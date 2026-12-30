@@ -14,11 +14,13 @@ import { generateReleaseKeyPair, signRelease, verifyRelease } from "../src/updat
 import { RELEASE_PUBLIC_KEYS } from "../src/update/release-key.js";
 import { currentRelease, isNewer, parseChannelManifest, safeReleasePath, sameCommit } from "../src/update/release.js";
 import { activateVersion, channelManifest, checkChannel, downloadRelease, extractZip, hashFile, installBlocker, lockFingerprint, pruneVersions, removeTree, selectChannel, stageVersion } from "../src/update/updater.js";
-import { activeVersionEntry, channelCommit, folderId, homeTag, installRoot, lockStaging, readActive, registerRunningVersion, registerThisRelease, releaseCommitOf, runningCommits, versionPath, writeActive } from "../src/update/versions.js";
+import { activeVersionEntry, activeVersionRoot, channelCommit, folderId, homeTag, installRoot, lockStaging, readActive, registerRunningVersion, registerThisRelease, releaseCommitOf, runningCommits, versionPath, writeActive } from "../src/update/versions.js";
 import { runningPointerText } from "../src/update/running-folder.js";
+import { createUpdateController, updateDownloads } from "../src/desktop/updates.js";
+import { installRelease } from "../src/update/install-release.js";
+import { parseUpdateArguments } from "../src/update/update-cli.js";
 import { beginLaunch, readFallback, readLaunchRecord, takeUncleanExit } from "../src/update/boot-guard.js";
 import { createHostCheck, IDLE_RESTART_AFTER_MS } from "../src/desktop/tray-host.js";
-import { createUpdateController } from "../src/desktop/updates.js";
 import { zipFiles } from "../scripts/zip.js";
 
 test("desktop startup reads a checkout's commit and date with a single Git call", t => {
@@ -1187,10 +1189,10 @@ test("the Updates controller checks, downloads in the background, switches chann
   const releases = { stable: { commit: "aaaaaaaaaaaa", channel: "stable", version: "5.2.0", releasedAt: "2026-11-25T00:00:00Z", notes: "n", files: [] },
     beta: { commit: "bbbbbbbbbbbb", channel: "beta", version: "5.3.0-beta.1", releasedAt: "2026-11-26T00:00:00Z", notes: "b", files: [] } };
   const staged = [], phases = [];
-  let restarts = 0;
+  let restarts = 0, canSave = false;
   const controller = createUpdateController({
     packageRoot: root, root, env: { EDITH_NODE: process.execPath },
-    restart: () => { restarts++; },
+    restart: () => { if (!canSave) throw new Error("save failed"); restarts++; },
     onChange: (view) => phases.push(view.phase),
     check: async (_root, channel) => ({ latest: releases[channel], installed: currentRelease(root), available: true }),
     stage: async (manifest, { onProgress }) => {
@@ -1233,6 +1235,9 @@ test("the Updates controller checks, downloads in the background, switches chann
   assert.equal(controller.view().ready.commit, "aaaaaaaaaaaa");
   assert.deepEqual(staged, ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "aaaaaaaaaaaa"]);
   assert.ok(existsSync(versionPath(root, "bbbbbbbbbbbb")), "beta stays on disk after switching back");
+  assert.throws(() => controller.restart(), /save failed/);
+  assert.equal(controller.view().ready.commit, "aaaaaaaaaaaa", "a refused restart leaves the staged update available");
+  canSave = true;
   controller.restart();
   assert.equal(restarts, 1);
   await assert.rejects(controller.setChannel("nightly"), /stable or beta/);
@@ -1285,6 +1290,69 @@ test("the desktop reports a damaged selection before checking the wrong release 
   assert.deepEqual(checks, []);
   assert.deepEqual(staged, []);
   assert.equal(readFileSync(selection, "utf8"), "{");
+});
+
+async function betaOnlyInstall(t) {
+  const root = temporaryFolder("gizmo-switch-", t);
+  const beta = { channel: "beta", version: "27.2.0-beta.20261208", commit: "bbbbbbbbbbbb", releasedAt: "2026-12-08T00:00:00Z" };
+  const stable = { channel: "stable", version: "27.1.0", commit: "aaaaaaaaaaaa", releasedAt: "2026-12-01T00:00:00Z",
+    expires: "2099-01-01T00:00:00Z", minimumNode: 24 };
+  installedCopy(root, { files: { "release.json": JSON.stringify(beta) } });
+  writeActive(root, { channel: "beta", stable: null, beta: null });
+  const server = await releaseServer(t, published(channelRelease({ "src/main.js": "// stable" }, stable)));
+  return { root, beta, stable, server };
+}
+
+test("the desktop can retry Stable from a beta root after a Node compatibility hold", { timeout: 30_000 }, async t => {
+  const { root, beta, stable, server } = await betaOnlyInstall(t);
+  const done = Promise.withResolvers();
+  const desktop = version => createUpdateController({
+    packageRoot: root, platform: "linux", downloads: updateDownloads({ curl: null }),
+    env: { GIZMO_NODE: process.execPath, GIZMO_UPDATE_URL: server.baseUrl, GIZMO_LAUNCHER_NODE_VERSION: version },
+    check: (folder, channel, options) => checkChannel(folder, channel, { ...options, publicKeys: [keys.publicKey] }),
+    onChange: view => { if (view.ready || view.error) done.resolve(view); },
+  });
+  const older = desktop("22.13.0");
+  t.after(() => older.dispose());
+  const held = await older.setChannel("stable");
+  assert.equal(held.channel, "stable", "the desktop selects the channel before it checks");
+  assert.match(held.held, /needs Node\.js 24/);
+  assert.equal(held.available, false);
+  assert.equal(activeVersionRoot(root), root);
+  assert.equal(server.requests.some(path => path.startsWith("objects/")), false);
+  older.dispose();
+
+  const retry = desktop("24.0.0");
+  t.after(() => retry.dispose());
+  assert.equal((await retry.checkNow()).phase, "downloading");
+  const ready = await done.promise;
+  assert.equal(ready.error, "");
+  assert.equal(ready.current.commit, beta.commit);
+  assert.equal(ready.ready.commit, stable.commit);
+  assert.equal(activeVersionRoot(root), versionPath(root, stable.commit));
+  assert.equal((await retry.checkNow()).available, false);
+});
+
+test("a managed desktop switches from a beta root to the earlier Stable release through the installer", async t => {
+  const { root, beta, stable, server } = await betaOnlyInstall(t);
+  const machineRuntime = join(temporaryFolder("gizmo-machine-", t), "electron");
+  const controller = createUpdateController({ packageRoot: root, platform: "win32", canChange: () => false,
+    machineRuntime, env: { GIZMO_NODE: join(machineRuntime, "pin", "electron.exe") }, updateTask: noUpdateTask,
+    elevate: async ({ args }) => {
+      assert.equal(readActive(root).channel, "beta", "the administrator selects only after checking");
+      assert.deepEqual(args, [join(root, "src", "main.js"), "update", "--channel", "stable", "--runtime-dir", machineRuntime]);
+      const result = await installRelease({ ...parseUpdateArguments(args.slice(2)), directory: root, installed: true,
+        base: server.baseUrl, publicKeys: [keys.publicKey], prepareRuntime: null, resultPath: null, retainRollback: true });
+      assert.equal(result.commit, stable.commit);
+      return { approved: true, exitCode: 0 };
+    } });
+  t.after(() => controller.dispose());
+  const view = await controller.setChannel("stable");
+  assert.equal(view.error, "");
+  assert.equal(view.channel, "stable");
+  assert.equal(view.current.commit, beta.commit);
+  assert.equal(view.ready.commit, stable.commit);
+  assert.equal(activeVersionRoot(root), versionPath(root, stable.commit));
 });
 
 test("an update that cannot take the staging lock says why instead of failing silently", async (t) => {

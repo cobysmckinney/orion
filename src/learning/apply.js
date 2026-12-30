@@ -5,7 +5,7 @@ import { saveMemory, listMemories, memoryRevision } from "../memory.js";
 import { oneLine } from "../plain-text.js";
 import { readBundledSkills } from "../extensions.js";
 import { checkSkillSafety, checkMemorySafety } from "./safety.js";
-import { saveLearnedSkill, readSkillFile, archiveSkill, skillHasSource, skillMatches, skillSnapshot, SKILL_FILE_NAME } from "./skill-store.js";
+import { saveLearnedSkill, readSkillFile, archiveSkill, skillHasSource, skillMatches, skillSnapshot, lastActivity, SKILL_FILE_NAME } from "./skill-store.js";
 import { reflectedSkillText } from "./digest.js";
 import { queueSuggestion, findSuggestion, takeSuggestion } from "./state.js";
 import { rememberLearnedMemory } from "./memory-undo.js";
@@ -56,7 +56,9 @@ export function resolveTarget(proposal, skills, seenSkills = null) {
   if (!current) return { rejected: "missing_skill" };
   if (!prior || !seenSkills.some((seen) => seen.toLowerCase() === name) || prior.metadata ||
       reflectedSkillText(prior) !== prior.content) return { ...target, unseen: true };
-  const expected = { version: prior.learned?.version ?? 1, body: prior.content, source: "" };
+  // Pin the copy from before the model call, including a description edited
+  // only in the header. The store checks this same revision under the lock.
+  const expected = { ...skillSnapshot({ meta: prior.learned, body: prior.content }), source: "" };
   return skillMatches(current, expected) ? { ...target, expected } : { ...target, unseen: true };
 }
 
@@ -86,13 +88,13 @@ function noticeText(result) {
 // A learned memory may not reuse an existing name unless it says it replaces
 // that memory. replaces naming itself rewrites in place; another name retires
 // that memory (saveMemory checks it). Returns { memory, revision } or { rejected }.
-function memoryToSave(proposed, { reviewedMemories, expectedMemoryRevision }) {
+function memoryToSave(proposed, { reviewedMemories, priorMemoryNames = reviewedMemories, expectedMemoryRevision }) {
   const { replaces, ...memory } = proposed;
   const stored = listMemories();
   const destination = stored.find(item => item.name === memory.name);
   // Forget or Undo during a review must not free a name for that same
   // review to reuse, even when the proposal replaces a different fact.
-  if (!destination && reviewedMemories?.has(memory.name)) return { rejected: "stale" };
+  if (!destination && priorMemoryNames?.has(memory.name)) return { rejected: "stale" };
   if (destination && replaces !== memory.name) return { rejected: "memory_exists" };
   const original = replaces ? stored.find(item => item.name === replaces) : undefined;
   const revision = original && memoryRevision(original);
@@ -127,12 +129,13 @@ function writeSkill({ mode, skill, expected }, sessionId) {
 // reflection never saw (see resolveTarget), or of one learned with /learn, is
 // always queued for review.
 // Returns a result with a notice text, or { status: "rejected"|"skipped", reasons }.
-export function applyProposal(proposal, { mode, sessionId = "", skills = [], seenSkills = null, reviewedMemories, expectedMemoryRevision }) {
+export function applyProposal(proposal, { mode, sessionId = "", skills = [], seenSkills = null,
+  priorMemoryNames, reviewedMemories, expectedMemoryRevision }) {
   if (!proposal || proposal.action === "none") return { status: "skipped", reasons: ["none"] };
   if (proposal.action === "save_memory") {
     const safety = checkMemorySafety(proposal.memory);
     if (!safety.ok) return { status: "rejected", kind: "memory", reasons: safety.reasons };
-    const target = memoryToSave(proposal.memory, { reviewedMemories, expectedMemoryRevision });
+    const target = memoryToSave(proposal.memory, { priorMemoryNames, reviewedMemories, expectedMemoryRevision });
     if (target.rejected === "stale") return refused("memory", "stale", "This memory changed or is no longer active. Review the latest copy on the Memory page.");
     if (target.rejected) return { status: "rejected", kind: "memory", reasons: [target.rejected] };
     if (mode === "suggest") {
@@ -216,16 +219,20 @@ function refused(kind, reason, error) {
   return { status: "rejected", kind, reasons: [reason], error };
 }
 
-function applyArchive({ name, expected, lastUsed }) {
+function applyArchive({ name, expected, lastUsed, lastActivity: reviewedActivity, createdAt }) {
   const current = readSkillFile(name);
   if (!current) return refused("archive", "missing_skill", `The skill ${name} no longer exists.`);
   if (current.meta?.source) return refused("archive", "learned_from_source", "Skills learned from documents cannot be archived by the curator.");
-  // Older suggestions lack the snapshot. In either case check under the
-  // lock, including whether a supposedly unused skill was used again.
+  // A restore changes activity without changing the procedure or counting
+  // as a use. For older suggestions activity must predate the suggestion.
   const snapshot = expected ?? skillSnapshot(current);
-  const result = archiveSkill(name, { when: file => skillMatches(file, snapshot) && !file.meta?.source &&
-    (lastUsed === undefined || (file.meta?.last_used ?? "") === lastUsed) });
-  if (result.action !== "archived") return refused("archive", "stale", `${name} changed or was used since this was suggested.`);
+  const result = archiveSkill(name, { when: file => {
+    if (!skillMatches(file, snapshot) || file.meta?.origin !== "learned" || file.meta.source) return false;
+    if (lastUsed !== undefined && file.meta.last_used !== lastUsed) return false;
+    const activity = lastActivity(file.meta, file.path);
+    return reviewedActivity === undefined ? activity < Date.parse(createdAt) : activity === reviewedActivity;
+  } });
+  if (result.action !== "archived") return refused("archive", "stale", `${name} changed, was used or was restored since this was suggested.`);
   return { status: "applied", kind: "archive", action: "archived", name, text: `Archived the skill ${name}.` };
 }
 

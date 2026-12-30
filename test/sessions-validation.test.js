@@ -1,6 +1,7 @@
 import test, { beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
@@ -52,6 +53,51 @@ async function agentWith(api = async () => final(), tools = [], extra = {}) {
 }
 
 // Persistence tests use only isolated files; provider/TUI/tool adapters below are mocks.
+test("a saved task boundary names only a real request in the session's own task", () => {
+  const taskEvidence = { version: 1, taskId: "task-1", actions: [], observations: [] };
+  const messages = [...paired(), { role: "user", content: "GIZMO CLIENT NOTE\nReport" },
+    { role: "user", content: "Correction", follow_up: true }];
+  const taskStart = { taskId: taskEvidence.taskId, fromEnd: messages.length };
+  const snapshot = { ...state(messages), taskEvidence, taskStart: { ...taskStart, extra: "drop" } };
+  assert.deepEqual(sessions.loadSession(sessions.saveSession(snapshot).id).taskStart, taskStart);
+  for (const invalid of [{ ...taskStart, taskId: "another" },
+    ...[0, -1, 1.5, "6", 7, 5, 4, 2, 1].map(fromEnd => ({ ...taskStart, fromEnd }))]) {
+    const saved = sessions.serializeSession({ ...snapshot, taskStart: invalid });
+    assert.equal(saved.taskStart, undefined);
+    assert.equal(saved.messages.length, messages.length);
+  }
+  assert.equal(sessions.serializeSession({ ...snapshot, taskEvidence: null }).taskStart, undefined);
+});
+
+for (const receipts of [true, false]) {
+  test(`older saves recover a task's evidence ${receipts ? "across linked replies" : "without reply records"}`, async t => {
+    const taskId = randomUUID();
+    // Even different tasks can have the same prompt and timestamp.
+    const sentAt = "2026-04-06T12:00:00.000Z";
+    const user = { role: "user", content: "Check the file", sent_at: sentAt };
+    const read = id => [user, callMessage(id), { role: "tool", tool_call_id: id,
+      content: "a".repeat(4_000) + id + "z".repeat(4_000) }, { role: "assistant", content: "Checked." }];
+    const messages = [...read("previous"), ...read("active"),
+      ...(receipts ? [user, { role: "assistant", content: "Waiting." }] : []),
+      { ...user, content: "Correction", follow_up: true }, { role: "user", content: "GIZMO CLIENT NOTE\nStatus" }];
+    const saved = sessions.saveSession({ ...state(messages), summary: "Earlier conversation",
+      taskEvidence: { version: 1, taskId, actions: [], observations: [] }, openTask: { taskId, outcome: "Stopped" },
+      replyRecords: receipts ? [randomUUID(), taskId, taskId].map(id => ({ id: randomUUID(), taskId: id, sentAt })) : [] });
+    const sent = [];
+    const { agent } = await agentWith(async request => {
+      sent.push(...request.filter(message => message.role === "tool"));
+      return final("Done.");
+    });
+    t.after(() => agent.quit());
+    await agent.submit(`/resume ${saved.id}`);
+    await agent.submit("Keep going");
+    assert.equal(agent.sessionSnapshot().taskEvidence.taskId, taskId);
+    assert.equal(sent.length, 2);
+    assert.match(sent[0].content, /omitted to save tokens/);
+    assert.ok(sent[1].content.includes("active"), "only the earlier task's result was shortened");
+  });
+}
+
 test('batch ledger round-trips atomically with task evidence and rejects mismatched or corrupt progress', async () => {
   const { createBatch, interpretBatch, resumeBatch, accountBatch } = await import('../src/features/batch-accounting.js');
   const input = { taskId: 'task-1', methodVersion: 'triage-v1', parameters: { scope: 'inbox' },

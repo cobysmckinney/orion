@@ -1,0 +1,1 @@
+When Gizmo and its scheduler start together, they now move your data folder only once. Gizmo keeps recognizing the folder on later starts and when you uninstall. An interrupted move can also be retried without losing the marker that identifies your data.

@@ -7,12 +7,20 @@ const idValid = id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,1
 const digestValid = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const frozen = value => Object.freeze(value);
 const fingerprint = (ids, digests) => hash(JSON.stringify(ids.map((id, index) => [id, digests[index]])));
-const parametersHash = parameters => {
-  if (!object(parameters) || Object.keys(parameters).length > 20 ||
-      Object.entries(parameters).some(([key, value]) => !/^[a-z][a-z0-9_]{0,39}$/.test(key) || typeof value !== 'string' || value.length > 500)) {
+export const SOURCE_PARAMETER_KEYS = Object.freeze(['source_sha256', 'source_path_sha256', 'id_column']);
+const idColumnValid = id => typeof id === 'string' && id.length > 0 && id.length <= 100;
+const parametersValid = parameters => object(parameters) && Object.keys(parameters).length <= 20 &&
+  Object.entries(parameters).every(([key, value]) => !SOURCE_PARAMETER_KEYS.includes(key) && /^[a-z][a-z0-9_]{0,39}$/.test(key) &&
+    typeof value === 'string' && value.length <= 500);
+const sourceFieldsValid = fields => keys(fields, SOURCE_PARAMETER_KEYS) && digestValid(fields.source_sha256) &&
+  digestValid(fields.source_path_sha256) && idColumnValid(fields.id_column);
+const parametersHash = (parameters, sourceFields) => {
+  if (!parametersValid(parameters) || sourceFields !== undefined && !sourceFieldsValid(sourceFields)) {
     throw new Error('Invalid batch parameters schema.');
   }
-  return hash(JSON.stringify(Object.entries(parameters).sort(([a], [b]) => a.localeCompare(b))));
+  // The host fields cost no method keys, but older ledgers hashed the
+  // combined, sorted entries. Keep their revisions resumable.
+  return hash(JSON.stringify(Object.entries({ ...parameters, ...sourceFields }).sort(([a], [b]) => a.localeCompare(b))));
 };
 // The tools whose recorded outcome may mark a row (a batch_link on the call).
 export const LINKED_TOOLS = Object.freeze(['edit_file', 'browser', 'graph_request']);
@@ -22,8 +30,7 @@ export const LINKED_TOOLS = Object.freeze(['edit_file', 'browser', 'graph_reques
 // ledger's revisions decide whether it is the same source.
 const bindingValid = binding => keys(binding, ['path', 'idColumn', 'parameters']) &&
   typeof binding.path === 'string' && binding.path.length > 0 && binding.path.length <= 4096 && !/[\x00-\x1f\x7f]/.test(binding.path) &&
-  typeof binding.idColumn === 'string' && binding.idColumn.length > 0 && binding.idColumn.length <= 100 &&
-  (() => { try { parametersHash(binding.parameters); return true; } catch { return false; } })();
+  idColumnValid(binding.idColumn) && parametersValid(binding.parameters);
 const copyBinding = binding => frozen({ path: binding.path, idColumn: binding.idColumn, parameters: frozen({ ...binding.parameters }) });
 
 // Only immutable ledgers built here have an index. A saved ledger must pass
@@ -34,7 +41,7 @@ function indexedLedger(state, index = new Map()) {
   return frozen(state);
 }
 
-export function createBatch({ taskId, methodVersion, parameters, source }) {
+export function createBatch({ taskId, methodVersion, parameters, sourceFields, source }) {
   if (!idValid(taskId) || !idValid(methodVersion) || !Array.isArray(source) || source.length > 100 ||
       source.some(row => !keys(row, ['id', 'content']) || !idValid(row.id) || typeof row.content !== 'string' || row.content.length > 8000)) {
     throw new Error('Invalid batch source schema.');
@@ -42,7 +49,7 @@ export function createBatch({ taskId, methodVersion, parameters, source }) {
   const sourceIds = source.map(row => row.id);
   if (new Set(sourceIds).size !== sourceIds.length) throw new Error('Duplicate batch source ID.');
   const sourceDigests = source.map(row => hash(row.content));
-  return indexedLedger({ version: 1, batchId: randomUUID(), taskId, methodVersion, parametersRevision: parametersHash(parameters),
+  return indexedLedger({ version: 1, batchId: randomUUID(), taskId, methodVersion, parametersRevision: parametersHash(parameters, sourceFields),
     sourceIds: frozen(sourceIds), sourceDigests: frozen(sourceDigests), inputRevision: fingerprint(sourceIds, sourceDigests),
     cursor: 0, rows: frozen(sourceIds.map(id => frozen({ id, decision: 'untouched' }))) });
 }
@@ -126,8 +133,15 @@ function rowWithReceipt(taskId, row, action) {
       !LINKED_TOOLS.includes(action.name) || row.effect && row.effect.actionId !== action.id && row.effect.state !== 'not_executed') {
     throw new Error('Batch row/action receipt mismatch.');
   }
-  const next = action.state === 'verified' ? 'verified' : action.state === 'submitted' ? 'applied' : action.state === 'not_executed' ? 'not_executed' : 'unknown';
-  if (row.effect?.state === 'verified' && next !== 'verified' || row.effect?.state === 'applied' && !['applied', 'verified'].includes(next)) {
+  // The edit ran but wrote nothing. Older ledgers counted this same
+  // receipt as applied, so allow that correction without loosening retries
+  // for a different action or for a change that was actually verified.
+  const unchanged = action.name === 'edit_file' && action.state === 'submitted' && action.unchanged === true && action.expectedRevision == null;
+  const next = action.state === 'verified' ? 'verified'
+    : unchanged || action.state === 'not_executed' ? 'not_executed'
+    : action.state === 'submitted' ? 'applied' : 'unknown';
+  if (row.effect?.state === 'verified' && next !== 'verified' ||
+      row.effect?.state === 'applied' && !unchanged && !['applied', 'verified'].includes(next)) {
     throw new Error('Batch action receipt cannot regress.');
   }
   if (row.effect?.actionId === action.id && row.effect.state === next) return row;
