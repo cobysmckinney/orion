@@ -190,6 +190,58 @@ test("when saving fails the result is only shortened", () => {
   assert.equal(existsSync(join(TOOL_RESULTS_DIR, "..", "escape")), false);
 });
 
+test("an oversized set of operation receipts stays unknown but can be inspected if it was saved (#646, #1192)", () => {
+  const result = { ok: true, receipts: Array.from({ length: 500 }, (_, id) => ({ id, sent: true, info: "x".repeat(100) })) };
+  const sent = referenceLargeResult(result, { conversationId, tool: "send_invoices" });
+  assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
+  assert.equal(sent.outcome_unknown, true);
+  assert.deepEqual(JSON.parse(readFileSync(sent.full_output_path, "utf8")), result);
+
+  const root = join(CONFIG_DIR, "unavailable");
+  writeFileSync(root, "not a folder");
+  const unsaved = referenceLargeResult(result, { conversationId, tool: "send_invoices", root });
+  assert.equal(unsaved.outcome_unknown, true);
+  assert.equal(unsaved.full_output_path, undefined);
+  assert.equal(readFileSync(root, "utf8"), "not a folder");
+});
+
+test("a compact receipt keeps a tool's existing output path and incomplete coverage (#1192)", () => {
+  const path = join(CONFIG_DIR, "partial.txt");
+  writeFileSync(path, "partial file");
+  const receipt = { ok: true, complete: false, full_output_path: path, full_output_truncated: true };
+  const sent = referenceLargeResult({ ...receipt, data: { rows: Array(500).fill("x".repeat(100)) } }, { conversationId });
+  assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
+  assert.partialDeepStrictEqual(sent, receipt);
+  assert.equal(sent.error, undefined);
+  assert.equal(sent.full_output_note, undefined);
+  const unknown = referenceLargeResult({ ...receipt, receipts: Array(500).fill("x".repeat(100)) }, { conversationId });
+  assert.equal(unknown.outcome_unknown, true);
+  assert.equal(unknown.full_output_path, path);
+  assert.equal(unknown.full_output_truncated, true);
+  assert.equal(readFileSync(path, "utf8"), "partial file");
+});
+
+test("a long error and custom output are saved together without turning failure into uncertainty (#1192)", () => {
+  const result = { error: "Export failed " + "x".repeat(20_000) + " (disk full)", data: { rows: Array(500).fill("y".repeat(100)) } };
+  const sent = referenceLargeResult(result, { conversationId, tool: "export" });
+  assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
+  assert.match(sent.error, /^Export failed [\s\S]*\(disk full\)$/);
+  assert.equal(sent.outcome_unknown, undefined);
+  assert.deepEqual(JSON.parse(readFileSync(sent.full_output_path, "utf8")), result);
+});
+
+test("a saved export tries a shorter summary and rows before falling back to the receipt alone (#1191, #1192)", () => {
+  const result = { ok: true, full_output_path: "", summary: "Report ".repeat(3_000),
+    rows: Array.from({ length: 500 }, (_, id) => ({ id, value: "x".repeat(100) })) };
+  const sent = referenceLargeResult(result, { conversationId, tool: "export_rows" });
+  assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
+  assert.equal(sent.ok, true);
+  assert.match(sent.summary, /characters omitted/);
+  assert.ok(sent.rows.length > 0 && sent.rows.length < result.rows.length);
+  assert.deepEqual(sent.rows, result.rows.slice(0, sent.rows.length));
+  assert.deepEqual(JSON.parse(readFileSync(sent.full_output_path, "utf8")), result);
+});
+
 test("the outline lists headings and links within its bound", () => {
   const text = Array.from({ length: 300 }, (_, index) => `## Heading number ${index}\nbody [link ${index}](https://example.test/${index})`).join("\n");
   const outline = textOutline(text, 500);

@@ -191,7 +191,8 @@ export function toolResultData(result) {
   } catch { return null; }
 }
 
-const PAYLOAD_FIELDS = ["content", "stdout", "stderr", "text", "files", "matches", "results", "items", "item_json", "memories", "lines", "entries"];
+const PAYLOAD_FIELDS = ["content", "stdout", "stderr", "text", "files", "matches", "results", "rows", "items", "item_json", "memories", "lines", "entries"];
+
 // Always an object (or an array): a custom tool may return null or a plain
 // value, which is kept under `result` so callers can read fields safely.
 // A result that cannot be returned at all says nothing about what the call
@@ -218,8 +219,14 @@ export function boundToolResult(result, limit = MAX_TOOL_RESULT_CHARS) {
     }
   }
   if (JSON.stringify(bounded).length <= limit && typeof result === "object" && !Array.isArray(result)) return bounded;
-  return outcomeUnknown("Tool result omitted: required metadata or custom payload exceeds the result budget. The operation may have completed; do not repeat mutations blindly. Inspect state with a smaller read-only request.",
+  const omitted = outcomeUnknown("Tool result omitted: required metadata or custom payload exceeds the result budget. The operation may have completed; do not repeat mutations blindly. Inspect state with a smaller read-only request.",
     { result_omitted: true });
+  // A saved file remains inspectable even if the metadata itself is too
+  // large. The result store can still try a smaller preview (#1191, #1192).
+  if (typeof bounded.full_output_path !== "string" || !bounded.full_output_path) return omitted;
+  const linked = { ...omitted, full_output_path: bounded.full_output_path, full_output_chars: bounded.full_output_chars };
+  if (bounded.full_output_truncated) linked.full_output_truncated = true;
+  return JSON.stringify(linked).length <= limit ? linked : omitted;
 }
 
 // JSON with every object's keys sorted, so equal values give equal text.
