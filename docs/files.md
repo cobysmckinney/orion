@@ -31,7 +31,7 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `skills/` | Gizmo’s personal and learned skills. The `.history` folder keeps earlier versions and `.archive` holds retired skills. |
 | `learning/` | Gizmo’s suggestions, undo records and skill usage counts, plus the daily review count for all bots. |
 | `learning/teamwork.json` | [Earlier agreements](bots-and-schedules.md#earlier-agreements) and counts preserved for older versions. You can inspect or forget them in Data and transfer. |
-| `learning/group-duties.json` | [Group duties](bots-and-schedules.md#assign-duties-to-a-group) you chose to keep for this lead, with membership and profile revisions. |
+| `learning/group-duties.json` | [Group duties and reviewed workflows](bots-and-schedules.md#assign-duties-to-a-group) for this lead, with membership and profile revisions, source reply identifiers and choices about repeat suggestions. |
 | `tools/` | Custom JavaScript tools; see [Tools](tools.md#custom-tools). |
 | `subagents/` | Personal subagents and `settings.json`; see [Skills and subagents](skills-and-subagents.md#subagents). |
 | `schedule.json`, `schedule-runs/`, `scheduler.lock` | Scheduled tasks, bots, recurring task history, run reports, review decisions and the runner lock. Treat exports containing these as private. |

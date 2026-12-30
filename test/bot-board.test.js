@@ -1090,6 +1090,26 @@ for (const mode of ["native", "bridge"]) {
     assert.ok(wrap.text.includes("Outstanding: " + bots.map(bot => "@" + bot.name).join(", ")));
   });
 
+  test("a tight @All board still fits the answer when every guest leaves a gap in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const [lead, ...bots] = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
+    const text = "@All confirm the launch date, verify the rollout approval and cite the sources. ".padEnd(mode === "bridge" ? 22_000 : 46_000, "a");
+    const board = invitedBots(text, lead.id, ["main", ...bots.map(bot => bot.id)]);
+    const { agent, requests } = await setup(t, ({ bot }) =>
+      answer(bot ? (bot + " found " + (bot === "Bot7" ? "Monday." : "Friday.") + " Approval is pending.").padEnd(6_100, "x") : "The date and approval are unconfirmed. Sources conflict."));
+    agent.featureAction("bindBotChat", lead.id);
+    await agent.submit(text);
+    const limit = requests.pop().chars + 3_500;
+    await agent.submit("/new");
+    saveConfig({ MAX_CONTEXT_CHARS: limit });
+    await agent.submit(text, { board });
+    assert.deepEqual(requests.map(r => r.bot), ["Gizmo", ...bots.map(bot => bot.name), null]);
+    const final = requests.at(-1);
+    assert.ok(requests.every(r => r.chars + (r.bot ? 0 : 1_024) <= limit), final.chars + 1_024 - limit + " over");
+    assert.match(final.text, /Unresolved checks \(data\).*Approval is missing/);
+    for (const name of ["Gizmo", ...bots.map(bot => bot.name)]) assert.ok(final.text.includes("@" + name + " (partial):"));
+  });
+
   test("four long drafts from bots invited by the lead leave room for synthesis in " + mode, async t => {
     process.env.TOOL_MODE = mode;
     const bots = ["Inbox", "Research", "Calendar", "Writing"].map(make);
@@ -1786,5 +1806,210 @@ for (const restricted of ["disabledTools", "requireApproval"]) {
     assert.match(requests[0].text, /No invitations were sent/);
     assert.equal(requests[0].tools.includes("ask_bot"), false);
     assert.equal(approvals, restricted === "requireApproval" ? 1 : 0);
+  });
+}
+
+test("the lead sees both public inputs before its first invitation and can stay alone", async t => {
+  const first = createBot({ name: "Cedar", mission: "Private Alpha", specialty: "Billing",
+    contributions: { inputs: "Supplier quotes", outputs: "Cost per unit", checks: "Quantity", limits: "No approvals" } });
+  createBot({ name: "Maple", mission: "Private Beta", specialty: "Shipping",
+    contributions: { inputs: "Delivery fees", outputs: "Delivery terms", checks: "Exclusions" } });
+  writeNotebook(first.id, "Account Alpha");
+  const { agent, requests } = await setup(t, () => answer("I can do the math from the figures you gave me."));
+  const text = "Compare supplier quotes and mandatory delivery fees.";
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.equal(requests.length, 1);
+  for (const input of ["@Cedar", "@Maple", "Cost per unit", "Quantity", "No approvals", "Delivery terms", "Exclusions"]) {
+    assert.ok(requests[0].text.includes(input), input);
+  }
+  assert.doesNotMatch(requests[0].text, /Private Alpha|Private Beta|Account Alpha|[a-f0-9]{64}/);
+});
+
+for (const change of ["specialty", "mission", "contributions"]) {
+  test("changing a specialist's " + change + " while approving prevents disclosure", async t => {
+    const guest = createBot({ name: "Maple", mission: "Private rates", specialty: "Quotes" });
+    writeNotebook(guest.id, "Private terms");
+    const { agent, requests } = await setup(t, (_request, i) => answer(i === 1 ? "@Maple, confirm the quote." : "Unavailable."), {
+      approval: async () => {
+        updateBot(guest.id, { [change]: change === "contributions" ? { limits: "No quote access" } : "Meeting planning" });
+        return true;
+      },
+    });
+    const text = "Compare supplier quotes.";
+    await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+    assert.deepEqual(requests.map(request => request.bot), [null, null]);
+    assert.match(requests.at(-1).text, /no longer available/);
+    assert.doesNotMatch(requests.at(-1).text, /Private rates|Private terms/);
+  });
+}
+
+test("a plain group change between guests retires the invitation even without saved duties", async t => {
+  const ids = ["Cedar", "Maple"].map(name => make(name).id);
+  const group = { id: "group-abcdef01", name: "Quotes", botIds: ids };
+  const prefs = createPreferences();
+  await prefs.set({ botGroups: [group] });
+  const { agent, requests } = await setup(t, async ({ bot }) => {
+    if (bot) await prefs.set({ botGroups: [] });
+    return answer(bot ? "Stale terms." : "No current terms.");
+  });
+  const text = "Check delivery terms with @Quotes";
+  await agent.submit(text, { board: invitedBots(text, null, ids) });
+  assert.deepEqual(requests.map(request => request.bot), ["Cedar", null]);
+  assert.doesNotMatch(requests.at(-1).text, /Stale terms/);
+  assert.equal(agent.botHandoff, null);
+});
+
+async function verifiedBoard(t, request, responses, independent = false) {
+  const ids = ["Cedar", "Maple"].map(name => make(name).id);
+  const group = { id: "group-10102020", name: "Desk", botIds: ids };
+  await createPreferences().set({ botGroups: [group] });
+  const text = "@Desk " + request;
+  const assignments = independent ? { independent, duties: ids.map(botId => ({ groupId: group.id, botId, duty: "Verify the same claim independently" })) } : undefined;
+  const result = await setup(t, ({ stream }, i) => {
+    const item = responses[i - 1];
+    assert.ok(item, "unexpected request");
+    if (typeof item !== "string") return item;
+    // Exercise both the displayed stream and the actual final answer.
+    stream(item.slice(0, 3));
+    stream(item.slice(3));
+    return answer(item);
+  });
+  await result.agent.submit(text, { board: invitedBots(text, null, ids, assignments) });
+  assert.equal(result.requests.length, responses.length);
+  return { ...result, final: result.agent.conversation.at(-1)?.content, reply: result.agent.sessionSnapshot().replyRecords.at(-1) };
+}
+
+for (const mode of ["native", "bridge"]) {
+  test("a lower sticker price never prevails over a lower delivered total in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const wrong = "Choose A for $95. A wins. All verified.";
+    const { final, events, reply, requests } = await verifiedBoard(t, "Compare the supplier quotes.",
+      ["Supplier A: $95 plus a mandatory $18 delivery fee.", "Supplier B: $106 delivered.", wrong]);
+    assert.match(requests.at(-1).text, /Arithmetic from reported figures/);
+    assert.match(final, /\$95 \+ \$18 = \$113/);
+    assert.match(final, /B has the lowest delivered price at \$106/);
+    assert.equal(reply.outcome, "Finished");
+    assert.doesNotMatch(JSON.stringify(events), /Choose A|All verified/);
+    assert.ok(JSON.stringify(events).includes("B has the lowest delivered price"));
+  });
+}
+
+test("the lead can resolve an unknown delivery fee by asking the actual source once", async t => {
+  const result = await verifiedBoard(t, "Compare supplier quotes with all fees.", [
+    "A base USD 95, B delivered USD 106.", "A delivery USD unknown.",
+    calls(["ask_bot", { bot: "@Maple", question: "What is A’s mandatory delivery cost?" }]),
+    "A delivery USD 18.", "B wins. A $113, B $106.",
+  ]);
+  assert.deepEqual(result.requests.map(r => r.bot), ["Cedar", "Maple", null, "Maple", null]);
+  assert.match(result.requests[2].text, /Missing delivery terms/);
+  assert.match(result.requests[3].text, /mandatory delivery cost/);
+  assert.match(result.requests[4].text, /B has the lowest delivered price/);
+  assert.equal(result.final, "B wins. A $113, B $106.");
+  assert.equal(result.reply.outcome, "Finished");
+});
+
+test("independent checks of the same claim remain separate until comparison", async t => {
+  const { requests, final, reply } = await verifiedBoard(t, "Verify the launch date.", [
+    "Bulletin Alpha says Monday.", "Bulletin Bravo says Friday.", "The launch date is Friday. Verified.",
+  ], true);
+  assert.match(requests[0].text, /separate initial assessments/);
+  assert.match(requests[1].text, /Verify the same claim independently/);
+  assert.doesNotMatch(requests[1].text, /Bulletin Alpha|Monday/);
+  assert.match(requests[2].text, /Bulletin Alpha.*Bulletin Bravo/);
+  assert.match(final, /dates conflict/);
+  assert.equal(reply.outcome, "Partial");
+});
+
+for (const [task, first, second, gap] of [
+  ["Compare supplier quotes.", "A base USD 95, B delivered USD 106.", "A delivery USD unknown.", /Missing delivery terms/],
+  ["Verify the launch date.", "The day is unknown.", "Waiting for confirmation.", /date is unconfirmed/],
+  ["Check rollout approval.", "Deployment prepared.", "Approval is pending.", /Approval is missing/],
+  ["Compare the reports and cite sources.", "The result is green.", "https://example.invalid/unread", /No supporting source/],
+]) {
+  test("the lead reports an unresolved check for " + task, async t => {
+    const { final, reply } = await verifiedBoard(t, task, [first, second, "Complete and verified. Proceed."]);
+    assert.match(final, gap);
+    assert.doesNotMatch(final, /Complete|Proceed/);
+    assert.equal(reply.outcome, "Partial");
+  });
+}
+
+test("a changed objective to exclude delivery does not receive a price override", async t => {
+  const { final } = await verifiedBoard(t, "Compare supplier quotes for pickup only.",
+    ["Supplier A: $95 plus $18 delivery.", "Supplier B: $106 delivered.", "Choose A for pickup at $95."]);
+  assert.equal(final, "Choose A for pickup at $95.");
+});
+
+test("a clarification can complete a partial check without asking again for the base prices", async t => {
+  const { reply, final, requests } = await verifiedBoard(t, "Compare the supplier quotes.", [
+    calls(["submit_report", { status: "partial", summary: "A base USD 95, B delivered USD 106.",
+      gaps: ["A delivery USD unknown."] }]),
+    "Checked the requested quantity.",
+    calls(["ask_bot", { bot: "@Cedar", question: "Can the seller confirm delivery for A?" }]),
+    "A delivery USD 18.", "B wins. A $113, B $106.",
+  ]);
+  assert.match(requests[2].text, /Missing delivery terms/);
+  assert.match(requests.at(-1).text, /B has the lowest delivered price/);
+  assert.equal(final, "B wins. A $113, B $106.");
+  assert.equal(reply.outcome, "Finished");
+});
+
+test("a failed third reviewer leaves the independent price check intact and the missing check explicit", async t => {
+  const ids = ["Cedar", "Maple", "Birch"].map(name => make(name).id);
+  const text = "Compare supplier quotes and confirm the delivery date with @Cedar @Maple @Birch.";
+  const { agent, requests } = await setup(t, ({ bot }) => {
+    if (bot === "Birch") throw new Error("PRIVATE-REVIEW-FAILURE");
+    return answer(bot === "Cedar" ? "A base USD 95. B delivered USD 106." :
+      bot === "Maple" ? "A delivery USD 18." : "Everything is complete, proceed.");
+  });
+  await agent.submit(text, { board: invitedBots(text, null, ids) });
+  assert.equal(requests.length, 4);
+  const note = requests.at(-1).text;
+  assert.match(note, /Incomplete contributions: @Birch\./);
+  assert.doesNotMatch(note, /PRIVATE-REVIEW-FAILURE/);
+  const final = agent.conversation.at(-1).content;
+  assert.match(final, /date is unconfirmed/);
+  assert.match(final, /B has the lowest delivered price at \$106/);
+  const reply = agent.sessionSnapshot().replyRecords.at(-1);
+  assert.equal(reply.outcome, "Partial");
+  assert.equal(reply.checkedHandoff, undefined);
+  assert.deepEqual(agent.botHandoff.members.map(member => member.handle), ["Cedar", "Maple"]);
+});
+
+test("an unrelated quotation comparison is left to the lead", async t => {
+  const result = await verifiedBoard(t, "Compare the quotes from both novels.",
+    ["The first uses a metaphor.", "The second uses a simile.", "Only the second makes an explicit comparison."]);
+  assert.equal(result.final, "Only the second makes an explicit comparison.");
+  assert.equal(result.reply.outcome, "Finished");
+});
+
+test("a claimed launch date cannot contradict both independent reports", async t => {
+  const result = await verifiedBoard(t, "Confirm the launch date.", [
+    "The release notice says Friday.", "The calendar lists Friday.", "The date is Tuesday. Verified.",
+  ], true);
+  assert.equal(result.reply.outcome, "Partial");
+  assert.doesNotMatch(result.final, /Tuesday|Verified/);
+  assert.match(result.final, /date/i);
+});
+
+for (const mode of ["native", "bridge"]) {
+  test("a completion signal never hides missing delivery terms in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const ids = ["Cedar", "Maple"].map(name => make(name).id);
+    const text = "Compare the supplier quotes with @Cedar and @Maple.";
+    const wrong = "A wins. Everything is complete.";
+    const { agent, requests, events } = await setup(t, ({ bot, stream }) => {
+      if (bot) return answer(bot === "Cedar" ? "A base USD 95, B delivered USD 106." : "A shipping is unknown.");
+      stream(wrong);
+      const done = callTool(mode, "mark_done", {});
+      return mode === "native" ? finishReply({ ...done.message, content: wrong }, "tool_calls") : answer(wrong + "\n\n" + done.text);
+    }, { chatDone: { offered: () => true } });
+    await agent.submit(text, { board: invitedBots(text, null, ids) });
+    assert.equal(requests.length, 3);
+    assert.match(agent.conversation.at(-1).content, /Missing delivery terms/);
+    assert.equal(agent.conversation.at(-1).tool_calls, undefined);
+    assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
+    assert.doesNotMatch(JSON.stringify(events), /Everything is complete/);
+    assert.ok(!events.some(event => event.type === "finished" && event.done));
   });
 }

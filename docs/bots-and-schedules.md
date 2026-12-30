@@ -10,6 +10,7 @@ While the desktop app is running, including in the tray, an idle bot can use a s
 
 - A bot can consider its latest exchange, assignment and notebook, names of new files directly in its separate working folder, and the name and status of a task that still needs review an hour later. The decision uses no tools. It skips shared folders, file contents, saved reports and mailboxes.
 - These checks use your configured model and can incur usage charges. All bots together get up to 16 checks and four follow-ups in 24 hours. Each bot can send at most two, at least four hours apart. Automatic work counts toward these limits. A bot can choose to revisit something for up to 14 days.
+- A due check can wait for a busy provider. Gizmo tries again when there’s room and checks for changes in the conversation and your settings before posting. Waiting uses none of the 16 checks. An interrupted request still counts.
 - Choose a bot’s name above the chat and turn off **Activity → Automatic follow-ups** to mute it. Use **Settings → Behavior → Let bots message me first** for all bots. These choices leave your explicit schedules and triggers alone. Pausing scheduled tasks also pauses automatic follow-ups.
 - **Settings → General → Bot notifications** controls desktop alerts. Follow-up alerts appear only while Gizmo is in the background, between 8 a.m. and 9 p.m. local time. The message itself stays in the chat.
 
@@ -78,6 +79,8 @@ Built-in templates have ready-made labels and the default bot offers **General h
 
 To request a label, choose **Suggest a specialty on this save** or ask for a suggestion in chat. Your AI provider gets one request based on the saved instructions. This can count toward usage or cost. Gizmo filters common private details but may miss names. Avoid this option for sensitive instructions. The public label appears in the roster when ready and lasts until the instructions change. A manual edit takes priority. The roster leaves out instructions, notebooks, chats and reports.
 
+In **Bot settings → Profile → What this bot can contribute**, describe the inputs the bot can supply, what it returns, the checks it can perform and its limits. For example, a buyer might supply base prices and check quantities but have no access to delivery terms. These optional details are public to other bots. Keep customer names, account details and instructions out. The lead can use them to find help for the current request before inviting anyone. Editing them grants no access.
+
 Pausing a schedule leaves the bot available for messages. You can [invite bots](#invite-bots-to-a-message) directly or let a bot propose a guest. Only you can invite a group. Guests see the specialties of the bots on that board.
 
 ## Group bots in the sidebar
@@ -137,9 +140,21 @@ When you invite everyone or fill all four places, Gizmo checks for room to combi
 
 Mention a sidebar group and choose **Assign duties** above the message box. For a supplier comparison, you might ask @Inbox to find the base prices and @Research to check delivery fees. Leave a field blank to let that guest choose its part. Choose **Apply to message** and review who will see it before sending. All the invited bots can see the duties. Guests can only read.
 
+Two bots can check the same claim. Enter both duties and select **Review independently before comparing findings**. Each reviewer gets the assignment and questions directed to it, with other initial assessments held back for comparison. The lead can ask for a missing fact, check conflicting sources and return an edit to its author. You can also ask the lead to “work alone” in a message without mentions.
+
+For a price comparison, ask for labelled quotes with quantities, currency, dates and delivery terms. Gizmo can check the arithmetic on simple reported prices. A $95 quote plus $18 mandatory delivery costs $113, so a $106 delivered offer is cheaper. If delivery is unknown, the comparison should say which terms are missing. Check the original quotes before ordering. The arithmetic alone can’t verify a source or authorize a purchase.
+
 You can skip this step. Removing the group clears its duties even if you still mention those people individually. **@All** and individual mentions alone don’t select a group.
 
 If the split worked well, open **Reply actions → Save workflow** on the completed reply while it’s current. Choose **Group duties**, review the names and assignments, give the split a name and choose **Save duties**. To reuse it, invite the same group from the same bot and open **Assign duties → Saved duties for this bot**. Choose **Use**, make any changes for this message and apply them. **Forget** removes a saved split after confirmation. It’s safe to save different splits for different jobs. Each use needs a new invitation, with the current group and profiles. Turning learning off still allows one-time assignments and forgetting.
+
+### Repeat a group workflow
+
+On a successful group reply, open **Reply actions → Save workflow → Group workflow** while the reply is current. Check the owners, their duties, when to use it, the required inputs, steps, result, verification and fallback. Choose **Preview procedure**, read the changes and **Approve and save**. You can also save a procedure after inviting a named group without assigning duties. In that case, start from the contributors’ public descriptions.
+
+In a new message to the same lead, include the saved phrase or name and ask to work as before. For example, “Compare the supplier quotes the way we did last time.” A single matching workflow can guide the lead before it invites anyone. You still control invitations. To share the checklist with the original group yourself, mention the group and select the saved plan in **Assign duties**. Changing a duty there applies a one-time split.
+
+Open **Skills** for that lead and expand a name under **Group workflows** to read, edit or forget a plan. **Draft scheduled task** copies the checklist to a separate editor. Review its instructions, supply current inputs and choose when to run it. No invitation, prior approval or access to another bot’s notebook carries over. A changed group or profile can make a plan unavailable. If you dispute the result, save a fresh plan from the corrected work.
 
 ### Earlier agreements
 

@@ -12,7 +12,7 @@ import { previewTimes } from './schedule-preview-view.js';
 import { briefFields, FOLLOW_UP_SCOPE, isBriefFollowUp, isDailyBrief } from '../../daily-brief.js';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
-import { templateSpecialty, MAX_SPECIALTY_CHARS } from '../../bot-profile.js';
+import { templateSpecialty, MAX_SPECIALTY_CHARS, CONTRIBUTION_FIELDS } from '../../bot-profile.js';
 import { DEFAULT_WHEN, canBecomeBot, describeSchedule, isHealthJob, scheduleFrom } from './schedule-view.js';
 import { BOT_STARTERS, DEFAULT_MISSION, editorForm, specialtyPreview } from './bot-editor.js';
 
@@ -87,6 +87,15 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
       description="Your AI provider reads the instructions to generate a public label."
       checked={suggestSpecialty} onChange={checked => setSuggestFor(checked ? mission : null)} />}
   </div>;
+  const publicFields = <details className="public-contributions">
+    <summary>What this bot can contribute</summary>
+    <p className="caption">Shared with other bots for relevant work. The specialty describes what this bot covers. Keep names, account details and private instructions out. This grants no access.</p>
+    {Object.entries(CONTRIBUTION_FIELDS).map(([key, label]) => <Field key={key} label={label}>
+      <input name={key} autoComplete="off" maxLength={MAX_SPECIALTY_CHARS}
+        value={form.contributions?.[key] ?? ''}
+        onChange={event => change({ contributions: { ...form.contributions, [key]: event.target.value } })} />
+    </Field>)}
+  </details>;
   const instructionId = useId();
   const instructionsField = <div className="field">
     <span className="spread wrap-row">
@@ -113,10 +122,10 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
     // refused submission if another editor hasn't since claimed the slot.
     const pending = {};
     if (draft) draft.current = pending;
-    const { name, specialty, look, approvalMode, computer } = form;
+    const { name, specialty, contributions, look, approvalMode, computer } = form;
     try {
       setSuggestFor(null);
-      await onSave({ name: name.trim(), specialty: specialty.trim(), suggestSpecialty, instructions: mission, look, approvalMode, computer });
+      await onSave({ name: name.trim(), specialty: specialty.trim(), suggestSpecialty, contributions, instructions: mission, look, approvalMode, computer });
       setRestored(null);
       if (!creating) setSaved(form);
     } catch (error) {
@@ -162,6 +171,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
               <Button className="profile-brief" small icon="clock" onClick={onBrief}>Set up a daily brief</Button>
             </div>}
           </>}
+          {publicFields}
         </div>
       </div>
       {saved === form && <p role="status" className="page-note">Profile saved.</p>}

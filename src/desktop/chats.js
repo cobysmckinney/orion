@@ -432,6 +432,7 @@ export function createChatManager(options) {
       // follows the chat, through /new and /resume.
       chatId: id,
       persistFirstMessage: true,
+      disputeGroupWork: bots?.disputeGroupWork,
       onReopenSessionChanged: () => handoffs.reopenSessionChanged(chat), onSessionsDeleted: forgetDeletedPreviews,
       otherWorkActive: () => othersWorking(chat), onSettingsChanged: () => syncSettings(chat),
       // mark_done (src/agent/mark-done.js): never in a bot's chat, nor with

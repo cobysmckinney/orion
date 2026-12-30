@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { api, useChatActions } from './chat-actions.js';
 import { Button, Select, useLoader } from './ui.jsx';
 import { EditorDialog, useFields, useSubmission } from './EditorForm.jsx';
+import { ProcedureEditor } from './GroupWorkflows.jsx';
 import { LoadError } from './LoadError.jsx';
 
 const fields = [
@@ -28,10 +29,31 @@ export function WorkflowPreview({ instructions }) {
   </section>;
 }
 
+function SavedProcedure({ result, owner, close }) {
+  const [undone, setUndone] = useState(false);
+  const { run, saving, error } = useSubmission(async () => {
+    await api.learning.forgetGroupDuties(owner, result.id);
+    setUndone(true);
+  });
+  return <>
+    <p role="status">{undone ? 'Workflow removed.' : 'Saved “' + result.name + '”. Review or edit it under Skills for this bot.'}</p>
+    {error && <p role="alert">{error}</p>}
+    <div className="editor-actions">
+      {!undone && <Button disabled={saving} onClick={() => run()}>Undo</Button>}
+      <Button variant="primary" disabled={saving} onClick={close}>Done</Button>
+    </div>
+  </>;
+}
+
 function WorkflowForm({ chatId, id, data, close }) {
   const actions = useChatActions();
-  const choices = data.duties ? [['duties', 'Group duties', 'Save duties'], ...destinations] : destinations;
-  const [destination, setDestination] = useState(data.duties ? 'duties' : data.canSaveSkill ? 'skill' : 'schedule');
+  const choices = [
+    ...(data.duties ? [['duties', 'Group duties', 'Save duties']] : []),
+    ...(data.procedure ? [['procedure', 'Group workflow']] : []),
+    ...destinations,
+  ];
+  const suggested = data.procedure?.earlier ? 'procedure' : data.canSaveSkill || choices[0][0] !== 'skill' ? choices[0][0] : 'schedule';
+  const [destination, setDestination] = useState(suggested);
   const duties = destination === 'duties';
   const [result, setResult] = useState(null);
   const [preview, setPreview] = useState(null);
@@ -52,6 +74,20 @@ function WorkflowForm({ chatId, id, data, close }) {
     if (destination === 'schedule') actions.taskDraft(draft.owner, handoff);
     else actions.specialistDraft(handoff);
   });
+  const choose = <label className="field"><span>Save as</span>
+    <Select ref={first} value={destination} onChange={event => setDestination(event.target.value)}>
+      {choices.map(([value, label]) => <option key={value} value={value} disabled={value === 'skill' && !data.canSaveSkill}>{label}</option>)}
+    </Select>
+  </label>;
+  if (result?.procedure) return <SavedProcedure result={result} owner={data.owner} close={close} />;
+  if (result?.dismissed) return <>
+    <p role="status">Suggestion dismissed. You can still save a workflow yourself.</p>
+    <div className="editor-actions"><Button onClick={close}>Done</Button></div>
+  </>;
+  if (destination === 'procedure') {
+    const decide = async (decision, fields = {}) => setResult(await api.chats.prepareWorkflow(chatId, id, decision, fields));
+    return <ProcedureEditor initial={data.procedure} choose={choose} close={close} approve={edit => decide('procedure', edit)} dismiss={decide} />;
+  }
   if (result?.duties) return <>
     <p role="status">Saved “{result.name}”. Invite the group again and choose Assign duties to reuse it.</p>
     <div className="editor-actions"><Button variant="primary" onClick={close}>Done</Button></div>
@@ -69,11 +105,7 @@ function WorkflowForm({ chatId, id, data, close }) {
       role={preview ? 'region' : undefined} aria-label={preview ? 'Workflow instructions' : undefined}>
       {preview ? <WorkflowPreview instructions={preview.instructions} /> : <fieldset disabled={saving}>
       <p className="subtext">Review the steps from this task. Fill in the details and remove anything private.</p>
-      <label className="field"><span>Save as</span>
-        <Select ref={first} value={destination} onChange={event => setDestination(event.target.value)}>
-          {choices.map(([value, label]) => <option key={value} value={value} disabled={value === 'skill' && !data.canSaveSkill}>{label}</option>)}
-        </Select>
-      </label>
+      {choose}
       {!data.canSaveSkill && <p className="caption">Your administrator has disabled skill saving.</p>}
       {destination === 'schedule' && <p className="caption">Choose and confirm the actual schedule on the next screen. No task starts here.</p>}
       {destination === 'specialist' && <p className="caption">A new bot gets only these instructions. It starts with its own memory and no inherited approvals.</p>}

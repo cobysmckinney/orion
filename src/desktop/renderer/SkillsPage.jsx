@@ -1,5 +1,6 @@
 import React, { memo, useContext, useState } from 'react';
 import { MAIN_BOT } from './bot-appearance.js';
+import { GroupWorkflows } from './GroupWorkflows.jsx';
 import { Markdown } from './Markdown.jsx';
 import { SuggestedMemory } from './MemoryPage.jsx';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
@@ -320,6 +321,7 @@ export const SkillsPage = memo(function SkillsPage({ owner, botId, refresh, onEr
           <LearningMode mode={learning.mode} />
           <Learning botId={botId} view={learning} onChanged={changed} onError={onError} />
         </>}
+        {!filter && <GroupWorkflows key={ownerId} botId={botId} refresh={revision} query={query} />}
         {data && searching && !personal.length && !builtIn.length && !options.length && <Empty title="Nothing matches">Try other words or choose All categories.</Empty>}
         {data && (!searching || personal.length > 0) && <>
           <h2 className="section-title">Yours</h2>

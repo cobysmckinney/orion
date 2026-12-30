@@ -530,7 +530,8 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     optionalSkills: guarded(optionalSkills),
     setOptionalSkill: guarded(setOptionalSkill),
     learning: { view: guarded(botId => botId ? { ...data.learning, suggestions: [], memorySuggestions: [], archived: [], skillWarnings: [] } : data.learning),
-      history: value(() => []), legacyRoles: value(() => []), groupDuties: value(() => []) },
+      history: value(() => []), legacyRoles: value(() => []), groupDuties: value(() => []),
+      workflowSettings: value(() => ({ plans: [], suppressed: false })) },
     usageReport: guarded(period => data[`usage-${period}`] ?? data['usage-7d']),
     tour: { status: value(() => ({ version, seenVersion: version, notes: '' })), markSeen: value(() => ({ version, seenVersion: version, notes: '' })) },
     updates: {
@@ -602,7 +603,7 @@ export const DEMO_REFUSES = Object.freeze([
   'saveMemory', 'deleteMemory', 'undoMemory', 'setMemoryRecall',
   ...['read', 'choose', 'create', 'change', 'exportCsv'].map(name => `trackers.${name}`),
   ...['undo', 'restore', 'archive', 'unarchive', 'decide', 'source', 'edit', 'pstackCatalog', 'pstackPreview', 'pstackInstall',
-    'forgetLegacyRoles', 'forgetGroupDuties'].map(name => `learning.${name}`),
+    'forgetLegacyRoles', 'forgetGroupDuties', 'manageProcedure'].map(name => `learning.${name}`),
   'createScheduledTask', 'scheduleAction', 'events.source', 'events.linearStatuses', 'events.create',
   'outlook.threads', 'outlook.watch', 'gmail.threads', 'gmail.watch', 'debug', 'openFolder',
   ...['setChannel', 'install', 'turnOnAutomatic', 'restart', 'allowTrayRestart', 'retry', 'dismissFallback'].map(name => `updates.${name}`),

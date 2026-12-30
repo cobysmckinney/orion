@@ -166,6 +166,14 @@ export function installTurnLoop(ctx) {
           policy.interrupt?.(turn, round);
           continue;
         }
+        // A policy can hold a final answer to check it against evidence.
+        // Publish and save the same text. A replacement has no tool calls
+        // and cannot reuse a completion signal from the discarded draft.
+        const checked = policy.reviewAnswer?.(turn, reply, tools);
+        if (typeof checked === "string") {
+          reply = { ...reply, text: checked, message: { role: "assistant", content: checked } };
+          tools.length = 0;
+        }
         view.finish(reply.text, tools.length > 0);
         turn.history.push(storableAssistantMessage(reply.message));
         committed = true;
@@ -282,6 +290,7 @@ export function installTurnLoop(ctx) {
       if (!warned) sink.activity(text, "warning");
       warned = true;
     };
+    turn.policy.beforeRequest?.(turn);
     return callApi(messages, (delta) => {
       if (accept(delta, "Streaming")) {
         timing.firstTextMs ??= Date.now() - timing.requestedAt;

@@ -45,7 +45,7 @@ function retryBoard(chat, bots) {
   const board = previous.length ? bots.continuingBots(text, chat.botId, previous) : bots.invitationOptions(text, chat.botId);
   if (!board) return null;
   const candidates = previous.length ? [] : board.candidates.filter(bot => last.members.some(member =>
-    member.id === bot.id && member.name === bot.name && member.handle === bot.handle));
+    member.id === bot.id && member.name === bot.name && member.handle === bot.handle && (!member.revision || member.revision === bot.revision)));
   if (!last.direct && !previous.length && !candidates.length) return null;
   return { ...board, candidates, retryHandoff: last, resume: true, ...(!previous.length && { lastContributors: last }) };
 }
@@ -70,7 +70,7 @@ export function draftBoard(chats, bots, chat, text, invitees, selection, attache
   if (selection === "solo" && !ids.length && !text.trimStart().startsWith("/")) {
     // A private edit in the writer's own chat can still be retried.
     const last = available(chat);
-    const board = last?.direct && bots.invitationOptions(text, chat.botId);
+    const board = last?.direct && bots.invitationOptions(text, chat.botId, true);
     return board ? { ...board, candidates: [], lastContributors: last } : null;
   }
   if (selection === "named" && ids.length) return { ...bots.invitedBots(text, chat.botId, ids, assignments), candidates: [] };
@@ -91,7 +91,7 @@ export function draftBoard(chats, bots, chat, text, invitees, selection, attache
     // the contributions marked in the composer for this same chat.
     const board = bots.invitedBots(text, chat.botId, ids, assignments);
     if (previous.some(prior => !board.members.some(member => member.id === prior.id &&
-      member.handle === prior.handle && member.name === prior.name))) throw changed();
+      member.handle === prior.handle && member.name === prior.name && (!prior.revision || prior.revision === member.revision)))) throw changed();
     return { ...board, candidates: [], previous, retryHandoff: handoff };
   }
   if (handoff.direct) {
@@ -104,7 +104,10 @@ export function draftBoard(chats, bots, chat, text, invitees, selection, attache
   if (source === chat) board.retryHandoff = handoff;
   else {
     const resolve = board.approvedMember;
-    board.approvedMember = target => chats.get(source.id) === source && available(source) === handoff ? resolve(target) : null;
+    const stillAvailable = () => chats.get(source.id) === source && available(source) === handoff;
+    const current = board.memberCurrent;
+    board.approvedMember = target => stillAvailable() ? resolve(target) : null;
+    board.memberCurrent = target => stillAvailable() && (!current || current(target));
   }
   return board;
 }

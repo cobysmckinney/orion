@@ -174,18 +174,22 @@ Run `node eval/compare-boards.js` from a checkout containing commit
 `6aa87aa6fe4baf4a48ade0da7875b5d36f5df692`, with dependencies installed,
 Git and tar. The trial extracts the pre-removal engine from local Git
 history, runs it with scripted answers and removes the temporary copy.
-It never uses a configured provider. The plain and user-assigned conditions
-use the working tree. The dialogue condition runs the earlier exchange once
+It never uses a configured provider. The plain, assigned and reviewed
+conditions use the working tree. The dialogue condition runs the earlier exchange once
 after each job, one simulated day apart. Each condition starts with a new
 home, the same public specialties and one successful, unscored example.
-The assignment condition saves that example’s duties and selects them again
-on each later invitation.
+One condition assigns duties from the public specialties on every job.
+The reviewed condition saves the example’s workflow with those same duties
+and an edited verification step. Each new invitation explicitly selects
+it. The trial checks that only the owner sees its synthetic notebook marker
+and only the reviewed condition sees the approved step.
 
 Six held-out price comparisons include a tie, a missing delivery fee and
 a base price that loses after delivery. The same deterministic responder
 extracts both facts from the lead’s actual request. A success requires
-both contributors and the exact expected answer. The output contains
-counts only. Corrections count mismatched answers needing a correction,
+both contributors and the exact expected answer. A correct report of a
+missing fee counts as a correct answer. The host outcome is separate, so
+a partial comparison remains visible. The output contains counts only. Corrections count mismatched answers needing a correction,
 duplicate posts count repeated guest visits, and avoidable follow-ups
 count extra lead requests after the answer. The script measures real local
 engine time including any idle requests, excluding the simulated wait.

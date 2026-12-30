@@ -15,7 +15,7 @@ import { intactJobs } from "../schedule.js";
 import { unansweredPostsStart } from "../agent/host-posts.js";
 import { MINUTE, REVIEW_HORIZON, outreachDecision, outreachPrompt, recentExchange } from "../agent/outreach.js";
 import { assignmentReason, confirmFiles, conversationReason, fingerprint, inspectFiles, notebookReason, ownerKey, taskKey, unresolvedReason } from "./outreach-sources.js";
-import { actionAvailable, claimAction, claimOpportunity, deliverDraft, finishOpportunity, opportunity, outreachStore, saveFolders, withinLimits } from "./outreach-state.js";
+import { actionAvailable, claimAction, claimOpportunity, deliverDraft, finishOpportunity, opportunity, outreachStore, releaseUnsent, saveFolders, withinLimits } from "./outreach-state.js";
 import { canDraft, draftReceiptKey, prepareDraft, recoverDraft, saveDraft } from "./outreach-drafts.js";
 
 const idOf = bot => isBotJob(bot) ? bot.id : null;
@@ -59,6 +59,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
   const launched = now();
   let previousScan = atStartup(jobs);
   let controller = null;
+  let scanDone;
   let closed = false;
 
   function idle() {
@@ -290,20 +291,32 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     const ready = (action = false) => idle() && chats.outreachReady(chat) && contextOf(chat) === context && permitted(choice, action);
     const valid = async () => await current(choice, chat, context, notebook) && ready();
     if (!await valid()) return false;
-    const claim = await claimOpportunity(store, reason, chat.id, exchangeContext, now());
-    if (!claim) return false;
+    const request = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
     const { actions, mission } = offered(choice, notebook);
-    let decision;
+    let claim, decision, started = false;
+    const eligible = () => !request.aborted && ready();
+    const reserve = async () => {
+      if (!eligible() || !await valid()) return null;
+      claim = await claimOpportunity(store, reason, chat.id, exchangeContext, now(), eligible);
+      if (!claim || !await valid()) return null;
+      return () => { started = eligible(); return started; };
+    };
     try {
-      if (!await valid()) return true;
       const exchange = recentExchange(chat.agent.conversation);
       const prompt = outreachPrompt({ ...reason, name: bot.name, mission: bot.prompt, notebook: notebook.text, actions,
         exchange: exchange && now() - exchange.at <= REVIEW_HORIZON ? exchange : null, revisit: Boolean(previous) }, now());
-      const reply = await chat.agent.considerOutreach(prompt, AbortSignal.any([signal, AbortSignal.timeout(30_000)]), actions.includes("draft"));
+      const reply = await chat.agent.considerOutreach(prompt, request, actions.includes("draft"), reserve,
+        previous ? retryDue : undefined);
       // Malformed model output is a decision to stay quiet. Reserve the
       // single retry for an unavailable model or transport failure.
       if (reply) decision = outreachDecision(reply, reason.evidence, now(), { actions, mission: bot.prompt }) ?? { decision: "quiet" };
     } catch { /* No provider details, model text or user data in diagnostics. */ }
+    if (!started) {
+      if (claim) await releaseUnsent(store, claim);
+      // This provider was busy or this opportunity was withdrawn. Other
+      // bots may still have capacity. A fresh scan will recheck any due work.
+      return false;
+    }
     if (!signal.aborted && await valid()) {
       if (decision?.decision === "act") {
         await act({ choice, chat, claim, decision, mission, valid, ready, signal });
@@ -315,9 +328,18 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     return true;
   }
 
+  // A provider can be released while the first scan is still checking
+  // another bot. Coalesce that wake-up behind this scan, not a new timer.
+  async function retryDue() {
+    if (scanDone) await scanDone;
+    return tick();
+  }
+
   async function tick() {
     if (controller || !idle()) return;
     controller = new AbortController();
+    const { promise, resolve } = Promise.withResolvers();
+    scanDone = promise;
     try {
       const prefs = preferences.read();
       const rules = policy();
@@ -336,7 +358,11 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
         if (!idle() || await consider(choice, controller.signal)) break;
       }
     } catch { recordDiagnostic("bot_follow_up", { outcome: "failed" }); }
-    finally { controller = null; }
+    finally {
+      controller = null;
+      scanDone = null;
+      resolve();
+    }
   }
 
   const cancel = () => controller?.abort();

@@ -127,7 +127,8 @@ export const CHECKS = Object.freeze({
   botInvites: (ids, max) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length
     && ids.every(id => id === 'main' || (typeof id === 'string' && BOT_ID.test(id))),
   botDuties: (value, { max, length }) => isPlainObject(value) &&
-    Object.keys(value).every(key => key === 'duties' || key === 'savedId') &&
+    Object.keys(value).every(key => key === 'duties' || key === 'savedId' || key === 'independent') &&
+    (value.independent === undefined || value.independent === true && value.duties?.length > 1) &&
     (value.savedId === undefined || CHECKS.string(value.savedId, { pattern: 'REPLY_ID' })) &&
     Array.isArray(value.duties) && value.duties.length > 0 && value.duties.length <= max &&
     [...value.duties].every(row => isPlainObject(row) && Object.keys(row).length === 3 &&

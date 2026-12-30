@@ -852,6 +852,9 @@ button.reference-chip:hover, #input .reference-chip:hover, button.reply-file:hov
 .invited-bots { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; overflow: auto; max-height: 96px; padding: 2px; margin: 0; }
 .invited-bots li { flex: none; max-width: 100%; padding: 1px 1px 1px 5px; gap: 5px; border-radius: 16px; background: var(--hover); font-size: var(--t-small); }
 .invited-bots .icon-button { width: 24px; height: 24px; border-radius: 50%; }
+.public-contributions { font-size: var(--t-ui); }
+.public-contributions summary { cursor: pointer; color: var(--accent-ink); font-weight: 560; }
+.public-contributions > :not(summary) { margin-top: 10px; }
 .group-dialog .duty-editor { padding: clamp(14px, min(4vw, 3dvh), 24px); margin: 0; background: var(--ground); }
 .duty-editor > fieldset { display: grid; gap: 12px; }
 .duty-editor .field input { background: var(--panel); }
@@ -863,6 +866,12 @@ button.reference-chip:hover, #input .reference-chip:hover, button.reply-file:hov
 .duty-option { padding-block: 6px; gap: 6px; }
 .duty-option strong { flex: 1 1 120px; overflow-wrap: anywhere; }
 .duty-option p { flex-basis: 100%; }
+.duty-checklist { flex-basis: 100%; min-width: 0; }
+.procedure-review { gap: 10px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.procedure-review del { display: block; color: var(--muted); }
+.procedure-editor .independent-checks { margin-top: 12px; }
+.procedure-editor .caption { margin-block: 12px; }
+.procedure-editor .page-note { margin-bottom: 10px; }
 .workflow-duties { display: grid; gap: 8px; overflow-wrap: anywhere; }
 .follow-up-chip { min-width: 0; max-width: 100%; gap: 0; padding: 2px; border-radius: 16px; background: var(--hover); }
 .follow-up-chip .icon-button { flex: none; width: 24px; height: 24px; border-radius: 50%; }

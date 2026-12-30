@@ -145,7 +145,7 @@ export function describeCheck([check, options = {}]) {
     case 'oneOf': return either(options.map((choice) => code(literal(choice))));
     case 'nullOr': return `${code('null')} or ${describeCheck(options)}`;
     case 'attachmentIds': return 'up to 10 distinct staged attachment IDs';
-    case 'botDuties': return `1 to ${options.max} distinct group assignments of up to ${options.length} characters and an optional saved revision`;
+    case 'botDuties': return `1 to ${options.max} distinct group assignments of up to ${options.length} characters, an optional saved revision and optional independent review for two or more assignments`;
     case 'botHandoff': return `"solo", "named" or a chat ID, reply ID and 1 to ${options} distinct contributor IDs`;
     case 'reviewEdit': return 'a single new name (up to 100 characters) and, only for a plain text note, text up to 700 characters';
     case 'appScopes': return 'a list of 1 to 20 distinct app permission IDs';

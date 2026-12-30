@@ -140,7 +140,8 @@ const CHECKS = Object.freeze({
   botInvites: (ids, max) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length
     && ids.every(id => id === 'main' || (typeof id === 'string' && BOT_ID.test(id))),
   botDuties: (value, { max, length }) => isPlainObject(value) &&
-    Object.keys(value).every(key => key === 'duties' || key === 'savedId') &&
+    Object.keys(value).every(key => key === 'duties' || key === 'savedId' || key === 'independent') &&
+    (value.independent === undefined || value.independent === true && value.duties?.length > 1) &&
     (value.savedId === undefined || CHECKS.string(value.savedId, { pattern: 'REPLY_ID' })) &&
     Array.isArray(value.duties) && value.duties.length > 0 && value.duties.length <= max &&
     [...value.duties].every(row => isPlainObject(row) && Object.keys(row).length === 3 &&
@@ -281,7 +282,7 @@ function createBridge({ ipcRenderer, webUtils }, methods) {
 const METHODS = [
   {"path":"chats.reply","channel":"chats:reply","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]}],"invalid":"Invalid reply."},
   {"path":"chats.workflow","channel":"chats:workflow","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]}],"invalid":"Invalid reply."},
-  {"path":"chats.prepareWorkflow","channel":"chats:prepare-workflow","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]},{"name":"destination","check":["oneOf",["preview","skill","schedule","specialist","duties"]]},{"name":"fields","check":["plainObject"]}],"invalid":"Invalid workflow."},
+  {"path":"chats.prepareWorkflow","channel":"chats:prepare-workflow","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]},{"name":"destination","check":["oneOf",["preview","skill","schedule","specialist","duties","procedure","dismiss-procedure","suppress-procedures"]]},{"name":"fields","check":["plainObject"]}],"invalid":"Invalid workflow."},
   {"path":"chats.correction","channel":"chats:correction","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]}],"invalid":"Invalid correction."},
   {"path":"chats.decideCorrection","channel":"chats:decide-correction","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]},{"name":"choice","check":["oneOf",["dismiss","memory","skill"]]},{"name":"edit","check":["plainObject"]}],"invalid":"Invalid correction."},
   {"path":"chats.undoLearning","channel":"chats:undo-learning","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]},{"name":"index","check":["integer",{"min":0,"max":79}]},{"name":"version","check":["integer",{"min":1}]}],"invalid":"Invalid saved change."},
@@ -429,6 +430,8 @@ const METHODS = [
   {"path":"learning.view","channel":"learning","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."}]},
   {"path":"learning.groupDuties","channel":"group-duties","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."}]},
   {"path":"learning.forgetGroupDuties","channel":"forget-group-duties","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"id","check":["string",{"pattern":"REPLY_ID"}]}],"invalid":"Invalid group duties."},
+  {"path":"learning.workflowSettings","channel":"group-workflows","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."}]},
+  {"path":"learning.manageProcedure","channel":"manage-procedure","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"action","check":["oneOf",["edit","resume","task"]]},{"name":"fields","check":["plainObject"]}],"invalid":"Invalid group workflow."},
   {"path":"learning.legacyRoles","channel":"legacy-roles","params":[]},
   {"path":"learning.forgetLegacyRoles","channel":"forget-legacy-roles","params":[{"name":"id","check":["string",{"pattern":"REPLY_ID"}]}],"invalid":"Invalid pair."},
   {"path":"learning.history","channel":"learning-history","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"name","check":["string"]}],"invalid":"Invalid skill."},

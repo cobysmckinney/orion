@@ -3,6 +3,7 @@
 import { setImmediate as yieldToHost } from "node:timers/promises";
 import { prepareEmbeddingModel, embed, similarity } from "./memory-embedding.js";
 import { tokenize } from "./search-terms.js";
+import { savedSpecialty, savedContributions } from "./bot-profile.js";
 import { MAX_INVITES } from "./bot-mentions.js";
 
 const MAX_TERMS = 64;
@@ -64,16 +65,20 @@ function messageTopics(text) {
   return labels;
 }
 
-function roleMatch({ id, name, specialty, prompt }, words, query) {
-  // A saved public role takes precedence even when the name or old
-  // instructions suggest another job. Explicit handles are resolved separately.
-  const label = specialty?.trim();
-  const description = label || prompt;
-  const title = label ? [] : topics(name);
+function roleMatch(bot, words, query) {
+  const { id } = bot;
+  const fields = savedContributions(bot.contributions);
+  // An edited public scope outranks a misleading name or an old mission.
+  // Explicit handles are resolved separately. Limitations describe what a
+  // bot cannot do. Never route work by them.
+  const scope = [savedSpecialty(bot.specialty), fields?.inputs, fields?.outputs, fields?.checks].filter(Boolean).join(" ");
+  const name = scope ? "" : bot.name;
+  const description = scope || bot.prompt;
+  const title = topics(name);
   const role = [...new Set(topics(description))];
   const terms = new Set([...title, ...role]);
   const writer = words.includes("writing") &&
-    ((!label && writerTitle.test(name)) || writerTitle.test(description) || compose.test(description) || notesToMail.test(description));
+    (writerTitle.test(name) || writerTitle.test(description) || compose.test(description) || notesToMail.test(description));
   if (writer) terms.add("writing");
   const shared = words.filter(word => terms.has(word));
   const named = shared.some(word => title.includes(word));
@@ -84,11 +89,12 @@ function roleMatch({ id, name, specialty, prompt }, words, query) {
   const related = vector ? similarity(query, vector) : 0;
   // Require a closer paraphrase when there's no shared word. One shared
   // word in a long mission also needs some context to support it.
-  if (!writer && !named && shared.length < 2) {
+  const explicit = Boolean(scope && shared.length);
+  if (!writer && !named && !explicit && shared.length < 2) {
     if (!shared.length && related < (words.length === 1 ? 0.58 : 0.42)) return null;
     if (shared.length && vector && related < 0.3) return null;
   }
-  return { id, shared, score: related + 0.12 * shared.length + (named ? 0.2 : 0) + (writer ? 0.6 : 0) };
+  return { id, shared, score: related + (explicit ? 0.55 : 0) + 0.12 * shared.length + (named ? 0.2 : 0) + (writer ? 0.6 : 0) };
 }
 
 export async function matchSpecialists(text, bots, signal) {
@@ -101,6 +107,7 @@ export async function matchSpecialists(text, bots, signal) {
   const ranked = [];
   let started = performance.now();
   for (const bot of bots) {
+    if (bot.available === false || bot.folderUnavailable) continue;
     const match = roleMatch(bot, words, query);
     if (match) ranked.push(match);
     if (performance.now() - started >= 8) {

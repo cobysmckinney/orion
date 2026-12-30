@@ -221,6 +221,8 @@ test("provider failures back off once, while rejected decisions never prompt mor
   assert.equal(calls.length, 2);
   assert.deepEqual(notices, []);
   assert.doesNotMatch(JSON.stringify(store.read()), /private provider|quote not present/);
+  assert.equal(store.read().checks[0].failed, true);
+  assert.equal(store.read().checks[1].failed, undefined, "rejected output is a quiet decision");
 });
 
 test("a deferred review survives a restart, including in a restored, unselected conversation", async t => {
@@ -1671,4 +1673,152 @@ test("a claimed action with an unknown outcome is never dispatched again", async
   assert.equal(after.calls.length, 0);
   assert.equal(launches, 1);
   assert.equal(readJobs().find(row => row.id === bot.id).next_run_at, null);
+});
+
+// Use the same provider slot as a second chat's automatic review. No
+// alternative model client or provisional follow-up row in this fixture.
+async function holdProvider(t) {
+  const { installContextBudget } = await import("../src/agent/context-budget.js");
+  const { backgroundRoute, withBackgroundModel } = await import("../src/agent/background-model.js");
+  const ctx = { currentModel: () => process.env.MODEL };
+  Object.assign(ctx, installContextBudget(ctx));
+  const route = backgroundRoute(ctx);
+  const gate = Promise.withResolvers();
+  const review = work => withBackgroundModel(ctx, route, new AbortController().signal, work);
+  const holding = review(() => gate.promise);
+  const release = () => { gate.resolve(); return holding; };
+  t.after(release);
+  return { review, release };
+}
+
+async function venue(t) {
+  const request = "Our venue hold expires tomorrow and the guest count is still uncertain.";
+  const specialist = make("Research", DEFAULT_MISSION);
+  const env = await desktop(t, input => {
+    if (!input.evidence.includes("venue hold")) return quiet;
+    return input.reconsidering ? answer("venue hold", "Is the guest count ready for the venue hold?")
+      : later("venue hold", env.now() + 10 * MINUTE);
+  });
+  const { chats, first, tick, store, now } = env;
+  const at = now() - 60 * MINUTE;
+  await store.updateAsync(state => ({ ...state, checks: Array.from({ length: 14 }, (_, i) => ({
+    at, observed: at, owner: fingerprint("prior"), key: fingerprint("earlier", i), chat: fingerprint(i), context: fingerprint(i),
+  })) }));
+  await chats.submit(first, request).done;
+  await tick(6);
+  assert.equal(store.read().checks.length, 15);
+  assert.equal(store.read().checks.at(-1).next, now() + 10 * MINUTE);
+  await tick(8.5);
+  const { id } = chats.create();
+  await chats.whenStarted(id);
+  await chats.submitDraft(id, "Check a delivery with @Research", [], [specialist.id]);
+  await t.waitFor(() => assert.equal(chats.anyWorking(), false), { interval: 5 });
+  return env;
+}
+
+test("a busy provider leaves the venue revisit and slot 16 intact, then delivers once through restart", async t => {
+  const env = await venue(t);
+  const { calls, chats, first, tick, notices, store, service } = env;
+  const { release, review } = await holdProvider(t);
+  const before = store.read().checks;
+  await tick(1.5);
+  assert.equal(calls.length, 1, "a busy slot receives no request");
+  assert.equal(store.read().checks.length, 15, "even a pending claim would block the last slot");
+  assert.deepEqual(store.read().checks, before);
+  const order = [];
+  const queued = review(() => order.push(calls.length));
+  await release();
+  await queued;
+  await t.waitFor(() => assert.equal(notices.length, 1), { interval: 5 });
+  assert.deepEqual(order, [2], "the due check has priority over the next optional review");
+  assert.equal(calls[1].input.reconsidering, true);
+  assert.equal(store.read().checks.length, 16);
+  assert.ok(store.read().checks.at(-1).sent);
+  const posted = () => followUps(chats.get(first)).filter(text => text.includes("guest count ready"));
+  assert.equal(posted().length, 1);
+  await tick(45);
+  await tick(60);
+  assert.equal(calls.length, 2);
+  assert.equal(posted().length, 1);
+  service.close();
+  await chats.quitAll();
+  const after = await desktop(t, () => quiet);
+  await after.tick(1450);
+  assert.equal(after.calls.filter(call => call.input.evidence.includes("venue hold")).length, 0);
+  assert.deepEqual(after.notices, []);
+  assert.equal(after.store.read().checks.filter(item => item.sent).length, 1);
+});
+
+for (const interrupt of ["resolved", "muted", "closed"]) {
+  test(`a promised check revalidates after waiting for capacity when ${interrupt}`, async t => {
+    const { calls, chats, first, tick, notices, preferences, store, service } = await venue(t);
+    const { release } = await holdProvider(t);
+    await tick(1.5);
+    assert.equal(store.read().checks.length, 15);
+    if (interrupt === "resolved") await chats.submit(first, "The guest count is final. The venue is confirmed.").done;
+    if (interrupt === "muted") await preferences.set({ automaticFollowUps: false });
+    if (interrupt === "closed") service.close();
+    await release();
+    await tick(45);
+    assert.equal(calls.filter(call => call.input.evidence.includes("venue hold")).length, 1);
+    assert.deepEqual(notices, []);
+    assert.ok(!store.read().checks.some(item => item.sent || item.pending));
+  });
+}
+
+test("a cancellation just after the claim and before dispatch gives back the unspent slot", async t => {
+  const actual = outreachStore();
+  let cancelled = false;
+  const store = { ...actual, async updateAsync(change, options) {
+    const result = await actual.updateAsync(change, options);
+    if (!cancelled && actual.read().checks.at(-1)?.pending) {
+      cancelled = true;
+      env.service.cancel();
+    }
+    return result;
+  } };
+  make();
+  const env = await desktop(t, () => answer(), { store });
+  await env.tick(6);
+  assert.ok(cancelled);
+  assert.equal(env.calls.length, 0);
+  assert.equal(actual.read().checks.length, 0);
+  await env.tick();
+  assert.equal(env.calls.length, 1);
+  assert.equal(actual.read().checks.length, 1);
+  assert.equal(env.notices.length, 1);
+});
+
+test("outreach checks prompt size and provider availability before asking to spend a request", async t => {
+  const { chats, first, calls } = await desktop(t, () => quiet);
+  const agent = chats.get(first).agent;
+  let claims = 0;
+  const call = prompt => agent.considerOutreach(prompt, new AbortController().signal, false, async () => {
+    claims++;
+    return null;
+  });
+  const { release } = await holdProvider(t);
+  await call("A due follow-up");
+  assert.equal(claims, 0);
+  await release();
+  saveConfig({ MAX_CONTEXT_CHARS: "60000" });
+  await call("A".repeat(100_000));
+  assert.equal(claims, 0);
+  await call("A due follow-up");
+  assert.equal(claims, 1);
+  assert.deepEqual(calls, []);
+});
+
+test("capacity restored before the venue revisit uses the remaining check without a second decision", async t => {
+  const { tick, calls, notices, store } = await venue(t);
+  const { release } = await holdProvider(t);
+  await release();
+  await tick(1.5);
+  assert.equal(calls.length, 2);
+  assert.equal(calls.at(-1).input.reconsidering, true);
+  assert.equal(notices.length, 1);
+  assert.equal(store.read().checks.length, 16);
+  await tick(10);
+  assert.equal(calls.length, 2);
+  assert.equal(notices.length, 1);
 });

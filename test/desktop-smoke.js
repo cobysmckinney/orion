@@ -699,6 +699,11 @@ try {
     await fill('.bot-editor textarea', 'Manage my calendar and schedule meetings.');
     await until("document.getElementById('suggest-specialty')?.checked === false");
     await fill('.bot-editor input[name=specialty]', 'Weekly planning');
+    await clickBot('.bot-editor .public-contributions summary');
+    await until("document.querySelector('.bot-editor input[name=inputs]')?.clientHeight > 0");
+    assert.ok(await js("[...document.querySelectorAll('.public-contributions input')].length === 4 && [...document.querySelectorAll('.public-contributions input')].every(input => input.labels.length && input.maxLength === 96)"));
+    await fill('.bot-editor input[name=inputs]', 'Available meeting times');
+    await fill('.bot-editor input[name=limits]', 'Cannot reserve rooms');
     await clickBot('#place-back');
     await clickBot('#settings');
     await until("!!document.querySelector('.settings-tabs')");
@@ -706,6 +711,8 @@ try {
     await until("document.querySelector('.bot-editor input')?.value === 'My planner'");
     assert.equal(await js("document.querySelector('.bot-editor input[name=specialty]').value"), 'Weekly planning');
     assert.equal(await js("document.querySelector('.bot-editor textarea').value"), 'Manage my calendar and schedule meetings.');
+    assert.equal(await js("document.querySelector('.bot-editor input[name=inputs]').value"), 'Available meeting times');
+    assert.equal(await js("document.querySelector('.bot-editor input[name=limits]').value"), 'Cannot reserve rooms');
     await fill('.bot-editor input[name=specialty]', '');
     assert.ok(await js("document.querySelector('.creation-dialog:modal .avatar-shapes')?.clientHeight > 0"), 'the creator offers a visible shape picker');
     await clickBot('.preview-button');
@@ -742,6 +749,8 @@ try {
     await shot('bot-new');
   }
   async function checkInstructionTemplates() {
+    assert.equal(await js("document.querySelector('.bot-editor input[name=inputs]').value"), 'Available meeting times');
+    assert.equal(await js("document.querySelector('.bot-editor input[name=limits]').value"), 'Cannot reserve rooms');
     assert.deepEqual(await js("[...document.querySelectorAll('.bot-starters button')].map(b => b.textContent)"),
       ['Inbox', 'Writing', 'Research', 'Briefing', 'Custom']);
     const specialty = '.bot-editor input[name=specialty]';
@@ -1073,6 +1082,67 @@ try {
     await returnToLead();
   }
 
+  async function checkGroupWorkflow() {
+    const lead = await js("document.querySelector('#bots-list .selected').dataset.botId");
+    async function save(name) {
+      await js(`[...document.querySelectorAll('[aria-label="Reply actions"]')].at(-1).click()`);
+      await until("[...document.querySelectorAll('.reply-menu button')].some(b => b.textContent.trim() === 'Save workflow')");
+      await js("[...document.querySelectorAll('.reply-menu button')].find(b => b.textContent.trim() === 'Save workflow').click()");
+      await until("!!document.querySelector('.workflow-form select option[value=procedure]')");
+      await fill('.workflow-form select', 'procedure');
+      await until("!!document.querySelector('.procedure-editor input[name=trigger]')");
+      assert.ok(await js("document.querySelector('.independent-checks input').checked"));
+      assert.ok(await js("[...document.querySelectorAll('.procedure-editor input, .procedure-editor textarea')].every(input => input.labels.length)"));
+      await fill('.procedure-editor input', name);
+      await fill('.procedure-editor input[name=trigger]', 'order totals');
+      await fill('.procedure-editor textarea[name=verify]', 'Check units and totals before choosing.');
+      await clickBot('.procedure-editor [type=submit]');
+      await until("document.querySelector('.procedure-review')?.textContent.includes('Check units and totals before choosing.')");
+      assert.ok(await js("!!document.querySelector('.procedure-review del')"));
+      assert.equal(await js(`window.orion.learning.groupDuties("${lead}").then(rows => rows.length)`), 0);
+      await shot('review-group-workflow');
+      await clickBot('.procedure-editor [type=submit]');
+      await until("document.querySelector('.workflow-editor [role=status]')?.textContent.includes('Review or edit')");
+    }
+    await save('First order workflow');
+    await clickBot('.workflow-editor .editor-actions button');
+    await until("document.querySelector('.workflow-editor [role=status]')?.textContent.includes('Workflow removed')");
+    await clickBot('.workflow-editor .primary-button');
+    await until("!document.querySelector('.workflow-editor')");
+    await save('Second order workflow');
+    await clickBot('.workflow-editor .primary-button');
+    await until("!document.querySelector('.workflow-editor')");
+    assert.equal(await js("window.orion.learning.groupDuties(null).then(rows => rows.length)"), 0, 'the main bot did not inherit the workflow');
+    await botOptions(lead, 'Skills');
+    await until("document.querySelector('.group-workflows .row-title')?.textContent.includes('Second order workflow')");
+    await clickBot('.group-workflows .row-head');
+    await clickBot('.group-workflows .row-actions button');
+    await until("!!document.querySelector('.procedure-editor textarea[name=verify]')");
+    await fill('.procedure-editor input', 'Revised order workflow');
+    await clickBot('.procedure-editor [type=submit]');
+    await until("!!document.querySelector('.procedure-editor .procedure-review')");
+    await clickBot('.procedure-editor [type=submit]');
+    await until("document.querySelector('.group-workflows .row-title')?.textContent.includes('Revised order workflow')");
+    await clickBot('.group-workflows .row-head');
+    await js("[...document.querySelectorAll('.group-workflows button')].find(b => b.textContent === 'Draft scheduled task').click()");
+    await until("document.querySelector('.task-dialog[open] textarea')?.value.includes('Check units and totals before choosing.')");
+    assert.doesNotMatch(await js("document.querySelector('.task-dialog textarea').value"), /@Inbox|@Research|@Admin-Team/);
+    assert.equal(await js("document.querySelector('.task-dialog form').checkValidity()"), false);
+    assert.ok(await js("!!document.querySelector('.task-dialog input[type=checkbox][required]')"));
+    await clickBot('.task-dialog[open] .editor-actions [type=button]');
+    await until("!document.querySelector('.task-dialog[open]')");
+    await clickBot('#place-back');
+    await until("!!document.getElementById('input')");
+    await botOptions(lead, 'Skills');
+    await until("document.querySelector('.group-workflows .row-title')?.textContent.includes('Revised order workflow')");
+    await clickBot('.group-workflows .row-head');
+    await clickBot('.group-workflows .danger-button');
+    await clickBot('.group-workflows .danger-button.armed');
+    await until("!document.querySelector('.group-workflows')");
+    await clickBot('#place-back');
+    await until("!!document.getElementById('input')");
+  }
+
   // Save an empty group, fill it by dropping two bots, and send an
   // ordinary message through the real bridge and the shared board.
   async function checkBotGroups(removing) {
@@ -1117,6 +1187,8 @@ try {
     await until("document.querySelector('.duty-fields input')?.value === ''");
     await fill(fields + ':first-child input', 'Count new orders');
     await fill(fields + ':last-child input', 'Check unit prices');
+    await clickBot('.duty-editor input[type=checkbox]');
+    assert.ok(await js("document.querySelector('.duty-editor input[type=checkbox]').checked"));
     await shot('group-duties');
     await clickBot('.duty-editor [type=submit]');
     await until("document.querySelector('.assign-duties')?.textContent.includes('Edit duties (2)')");
@@ -1137,12 +1209,14 @@ try {
     await clickBot('.saved-duties summary');
     await clickBot('[aria-label="Use duties for Repeat order check"]');
     await until("document.querySelector('.duty-fields label:last-child input')?.value === 'Check unit prices'");
+    assert.ok(await js("document.querySelector('.duty-editor input[type=checkbox]').checked"));
     await clickBot('.saved-duties .danger-button');
     await clickBot('.saved-duties .danger-button.armed');
     await until("!document.querySelector('.saved-duties') && document.querySelector('.duty-fields input')?.value === ''");
     await clickBot('.duty-editor [type=submit]');
     await until("!document.querySelector('.group-dialog')");
     await fill('#input', '');
+    await checkGroupWorkflow();
     await checkAllInvitation(input);
     await clickBot('.group-head .icon-button');
     await clickBot(`.group-editor input[value="${removing}"]`);

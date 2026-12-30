@@ -42,7 +42,7 @@ import { reportExcerpt, REPORT_NOTICE, UNSAVED_REPORT_NOTICE, REPORT_PAGE_CHARS 
 import { executionLine } from "./run-outcome.js";
 import { isBotId } from "./bot-tasks.js";
 import { MAIN_BOT_IDENTITY } from "./bot-mentions.js";
-import { checkSpecialty } from "./bot-profile.js";
+import { checkSpecialty, checkContributions } from "./bot-profile.js";
 import { instructionsToRestore, recordInstructions } from "./bot-instructions.js";
 export { isBotId, BOT_ID_PATTERN } from "./bot-tasks.js";
 import { refusedStepsLine } from "./approval-wording.js";
@@ -144,8 +144,8 @@ export async function createBotAsync(fields) {
   return addJobAsync(newBotJob(fields, "profile"));
 }
 
-function newBotJob({ name, mission, specialty, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask }, instructionSource) {
-  return { kind: "bot", name, schedule, prompt: mission, specialty, workspace, approvalMode, computer, firstTask, instructionSource };
+function newBotJob({ name, mission, specialty, contributions, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask }, instructionSource) {
+  return { kind: "bot", name, schedule, prompt: mission, specialty, contributions, workspace, approvalMode, computer, firstTask, instructionSource };
 }
 
 // A scheduled task becomes a bot ("Make this a bot"): the same job, so its
@@ -206,6 +206,11 @@ function botEdit(id, changes, now, by, review) {
       const specialty = checkSpecialty(changes.specialty);
       if (specialty) next.specialty = specialty;
       else delete next.specialty;
+    }
+    if (changes.contributions !== undefined) {
+      const shared = checkContributions(changes.contributions);
+      if (shared) next.contributions = shared;
+      else delete next.contributions;
     }
     if (changes.enabled !== undefined) next.enabled = changes.enabled === true;
     if (changes.approvalMode !== undefined) next.approval_mode = checkJobApprovalMode(changes.approvalMode);

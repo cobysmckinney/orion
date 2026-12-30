@@ -17,6 +17,8 @@ A skill is a set of instructions a bot can follow for a recurring task. Every bo
 
 To ask another bot, select **Use skill** under **Ask another bot** or type `@` in a regular desktop message. Pick up to four other bots or open the **@** menu and choose **Invite everyone**. Include the question in that message. The invited bots see the question and the board for this exchange. The lead bot can ask each guest for one follow-up if it still has a reply available. Slash commands cannot send invitations. See [Invite bots to a message](bots-and-schedules.md#invite-bots-to-a-message).
 
+For a named group, you can [assign duties and save a reviewed workflow](bots-and-schedules.md#assign-duties-to-a-group). Choose independent reviews when two bots should assess the same evidence separately. The lead can ask who supplied a missing fact or check a discrepancy before answering.
+
 Right-click a bot in the sidebar to open **Skills** or **Memory**. Its chat and scheduled tasks share its personal skills, memories and suggestions. Ask the bot a question such as “What did we decide about the May digest?” to recall its past conversations and scheduled work.
 
 Your existing skills and memories stay with Gizmo in `~/.orion/skills` and `~/.orion/memory`. Each additional bot starts with empty folders under `~/.orion/bots/<id>/`. You can give two bots different instructions under the same skill name.

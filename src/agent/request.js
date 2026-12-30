@@ -97,7 +97,7 @@ function taskTurnOutcome(current, evidence) {
   // done or release dependent work as if the user had approved it.
   if (current.knowledgeDeclined && isSuccess(outcome)) return outcome === "Verified" ? "Partial" : "Blocked";
   const cutShort = Boolean(current.cutShort) && current.doneSignal !== true;
-  return current.helpersPartial || cutShort ? partialOutcome(outcome) : outcome;
+  return current.helpersPartial || current.incompleteGuests?.size || cutShort ? partialOutcome(outcome) : outcome;
 }
 
 export function installRequests(ctx) {
@@ -233,6 +233,7 @@ export function installRequests(ctx) {
         // run ends. Other hosts keep it for /continue, as after a crash.
         if (outcome !== "Paused" && typeof ui.followUp === "function") ctx.cancelUnreadFollowUp(request.linkedTaskId);
         try {
+          if (current.turn?.disputedGroupWork) await current.turn.disputedGroupWork;
           receipt = finishReplyRecord(ctx, current, outcome);
           const failed = Boolean(failure) && outcome === "Needs attention";
           if (receipt && current.turn.finishBoard && (isSuccess(outcome) || outcome === "Partial" || failed)) {

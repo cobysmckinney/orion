@@ -162,15 +162,15 @@ function roster(jobs) {
   const [main, ...members] = botRosterHandles(profiles, inferredSpecialty);
   const specialists = profiles.map((bot, index) => ({
     bot, tasks: tasksOf(bot.id, jobs), handle: "@" + members[index].handle,
-    specialty: members[index].specialty, available: !botFolderUnavailable(bot),
+    specialty: members[index].specialty, contributions: members[index].contributions, available: !botFolderUnavailable(bot),
   }));
   return { main: { name: main.name, handle: "@" + main.handle, specialty: main.specialty, available: true }, specialists };
 }
 
-function botSummary({ bot, tasks, handle, specialty, available }) {
+function botSummary({ bot, tasks, handle, specialty, contributions, available }) {
   const notebook = readNotebook(bot.id);
   return {
-    id: bot.id, name: bot.name, handle, specialty, available, schedule: bot.schedule ?? "manual", enabled: bot.enabled,
+    id: bot.id, name: bot.name, handle, specialty, ...(contributions && { contributions }), available, schedule: bot.schedule ?? "manual", enabled: bot.enabled,
     next_run_at: bot.next_run_at, last_run_at: bot.last_run_at, last_status: bot.last_status, runs: bot.runs ?? 0,
     task_count: tasks.length + Number(Boolean(bot.schedule)), browser_profile: bot.computer?.ownBrowser ? "separate" : "shared",
     notebook_chars: notebook.length,

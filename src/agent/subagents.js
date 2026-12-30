@@ -116,8 +116,8 @@ function briefing(profile, brief, { mode }) {
   ].join("\n");
 }
 
-function stopOnUpdate(turn) {
-  if (turn.boardCurrent && !turn.boardCurrent()) {
+function stopOnUpdate(turn, dispatch = false) {
+  if (turn.boardCurrent && !turn.boardCurrent(dispatch)) {
     throw Object.assign(new Error("This invitation changed. Stopping before the next step."), { subagentStop: true });
   }
   if (turn.current.pendingUpdate) {
@@ -260,7 +260,8 @@ export function installSubagents(ctx) {
       },
       // An update that arrived while the child's tools ran stops it here,
       // before it sends a request whose reply would only be discarded.
-      afterTools: stopOnUpdate,
+      afterTools: turn => stopOnUpdate(turn),
+      beforeRequest: turn => stopOnUpdate(turn, true),
       onFinal(turn, reply, round) {
         if (ctx.clarifyLocalAccess(turn, reply, round)) return { continue: true };
         if (!turn.askedForReport && round < turn.maxRounds()) {
@@ -299,7 +300,7 @@ export function installSubagents(ctx) {
   // budget are refused outright.
   function childAdmission(child) {
     return (tool) => {
-      if (child.boardCurrent && !child.boardCurrent()) {
+      if (child.boardCurrent && !child.boardCurrent(true)) {
         return { error: "This invitation changed.", not_executed: true, denied: true };
       }
       const { agent } = child;

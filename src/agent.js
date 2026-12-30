@@ -194,7 +194,8 @@ export function createAgent(ui, dependencies = {}) {
     get lastPostId() { return ctx.lastPostId; },
     // Only the desktop host can initiate this optional, tool-free check.
     get canConsiderOutreach() { return canConsiderOutreach(ctx); },
-    considerOutreach: (prompt, signal, allowDraft) => ctx.inWorkspace(() => considerOutreach(ctx, prompt, signal, allowDraft)),
+    considerOutreach: (prompt, signal, allowDraft, claim, whenFree) =>
+      ctx.inWorkspace(() => considerOutreach(ctx, prompt, signal, allowDraft, claim, whenFree)),
     // Stops the /btw side question in flight (its panel was closed). With an
     // id, only that question. Returns whether one was stopped.
     cancelSideQuestion: (id) => ctx.cancelSideQuestion(id),

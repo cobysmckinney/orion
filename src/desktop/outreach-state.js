@@ -37,6 +37,7 @@ function parseHistory(text) {
       optional(time, item.next) && optional(stamp, item.sent) &&
       (item.action === undefined || (item.action === true && stamp(item.sent) && item.next === undefined)) &&
       (item.draft === undefined || (item.action && draftKey(item.draft))) &&
+      (item.failed === undefined || item.failed === true) &&
       (item.pending === undefined || (item.pending === true && time(item.next) && !item.sent))) ||
       !isRecord(record.folders) || !Object.entries(record.folders).every(([key, folder]) => stamp(key) &&
         isRecord(folder) && stamp(folder.directory) && optional(stamp, folder.access) && time(folder.at) && typeof folder.version === "string" &&
@@ -102,11 +103,11 @@ export async function saveFolders(store, previous, folders) {
 // timeout. If foreground work interrupts it or the app closes, a fresh
 // check can resume later. Interrupted requests count toward cost, but do
 // not consume the bot's opportunities to choose a better time.
-export async function claimOpportunity(store, reason, chatId, context, now) {
+export async function claimOpportunity(store, reason, chatId, context, now, ready = () => true) {
   let claim;
   await store.updateAsync(current => {
     const checks = current.checks.filter(item => now - item.at <= REVIEW_HORIZON + DAY);
-    if (!opportunity(checks, reason, now) || !withinLimits(checks, reason.owner, now)) return;
+    if (!ready() || !opportunity(checks, reason, now) || !withinLimits(checks, reason.owner, now)) return;
     const prior = checks.filter(item => item.key === reason.key);
     const entry = { owner: reason.owner, key: reason.key, chat: fingerprint(chatId), context, at: now,
       pending: true, next: now + INTERRUPTED_RETRY,
@@ -115,6 +116,19 @@ export async function claimOpportunity(store, reason, chatId, context, now) {
     return { ...current, checks: [...checks.slice(-255), entry] };
   });
   return claim;
+}
+
+// Revocation while obtaining the lock can leave a claim for a request
+// that never started. Remove only that pending row, exposing any earlier
+// deferred decision. A started call always counts, even on cancellation.
+export function releaseUnsent(store, { entry }) {
+  return store.updateAsync(current => {
+    const index = current.checks.findLastIndex(row => row.key === entry.key);
+    const item = current.checks[index];
+    if (!item?.pending || item.at !== entry.at || item.context !== entry.context || item.chat !== entry.chat) return;
+    current.checks.splice(index, 1);
+    return current;
+  });
 }
 
 // A real effect must not be retried after a crash or uncertain outcome.
@@ -176,10 +190,13 @@ export async function finishOpportunity(store, { entry, attempts }, decision, po
     }
     delete item.pending;
     delete item.next;
+    // Earlier readers ignore the additive flag. An unsuccessful model
+    // request is distinct from an intentional quiet decision.
+    if (!decision) item.failed = true;
     if (decision?.decision === "later" && attempts < 3 && decision.next <= entry.observed + REVIEW_HORIZON) {
       item.next = decision.next;
     } else if (!decision && attempts === 1) {
-      // A busy model or a transport failure gets one later chance.
+      // A failed request gets one later chance. Busy providers never claim.
       item.next = entry.at + 30 * MINUTE;
     }
     return current;

@@ -131,21 +131,28 @@ export function canConsiderOutreach(ctx) {
     !ctx.stagedAttachments.size && ctx.pendingWorkspace === null && !ctx.conversation.at(-1)?.tool_calls?.length;
 }
 
-export async function considerOutreach(ctx, prompt, signal, allowDraft = false) {
+export async function considerOutreach(ctx, prompt, signal, allowDraft, claim, whenFree) {
   if (!canConsiderOutreach(ctx)) return null;
   const route = backgroundRoute(ctx);
   const generation = ctx.generation;
+  const current = () => !signal.aborted && canConsiderOutreach(ctx) && generation === ctx.generation &&
+    route.identity === backgroundRoute(ctx).identity;
   return withBackgroundModel(ctx, route, signal, async () => {
     const { tunables } = readTunables();
     const messages = [{ role: "user", content: prompt }];
-    if (measureRequest(messages).chars > tunables.maxContextChars) return null;
+    if (measureRequest(messages).chars > tunables.maxContextChars || !current()) return null;
+    // Only an available provider with a fitting prompt can claim a row.
+    // Evidence, permission or chat ownership can change during the lock.
+    const start = await claim();
+    if (!start || !current()) return null;
     const record = ctx.usage.forRequest({ prices: tunables.prices, model: ctx.currentModel() });
+    if (!start()) return null;
     const reply = await ctx.callApi(messages, () => {}, signal, {
       mode: "bridge", tools: [], tuning: cappedTuning(tunables, allowDraft ? 1000 : 384, ctx.selection),
       timeoutMs: Math.min(tunables.requestTimeoutMs, 30_000), retries: 0,
     });
     if (record(reply?.usage) && generation === ctx.generation && !ctx.closed) ctx.publishUsage();
     signal.throwIfAborted();
-    return canConsiderOutreach(ctx) && generation === ctx.generation && route.identity === backgroundRoute(ctx).identity ? reply : null;
-  }, { optional: true });
+    return current() ? reply : null;
+  }, { optional: true, whenFree });
 }

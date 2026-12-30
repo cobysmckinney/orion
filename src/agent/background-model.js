@@ -14,19 +14,43 @@ export function backgroundRoute(ctx) {
   return { identity, provider, kind };
 }
 
-export async function withBackgroundModel(ctx, route, signal, run, { optional = false } = {}) {
+// A due follow-up that found a busy provider can ask for one fresh scan
+// before the next review. Store only the wake-up function, never a prompt,
+// an opportunity or a permission. Foreground requests never wait here.
+function release(provider, slot) {
+  const wake = slot.wake;
+  let released = false;
+  const finish = () => {
+    if (released) return;
+    released = true;
+    if (busy.get(provider) === slot) busy.delete(provider);
+    slot.dispatchEvent(new Event("free"));
+  };
+  if (!wake) return finish();
+  slot.offered = true;
+  // A slow disk scan must not keep a free provider idle indefinitely.
+  // A review woken after acquisition observes the new slot as usual.
+  const timer = setTimeout(finish, 1_000);
+  timer.unref();
+  const done = () => { clearTimeout(timer); finish(); };
+  Promise.resolve().then(wake).then(done, done);
+}
+
+export async function withBackgroundModel(ctx, route, signal, run, { optional = false, whenFree } = {}) {
   const { provider } = route;
   while (busy.has(provider)) {
-    if (optional) return null;
-    await once(busy.get(provider), "free", { signal });
+    const slot = busy.get(provider);
+    if (slot.offered && slot.wake === whenFree) break;
+    if (optional) {
+      if (whenFree && !slot.wake) slot.wake = whenFree;
+      return null;
+    }
+    await once(slot, "free", { signal });
     if (backgroundRoute(ctx).identity !== route.identity) throw new Error("The model provider changed.");
   }
   signal.throwIfAborted();
   const slot = new EventTarget();
   busy.set(provider, slot);
   try { return await run(); }
-  finally {
-    busy.delete(provider);
-    slot.dispatchEvent(new Event("free"));
-  }
+  finally { release(provider, slot); }
 }

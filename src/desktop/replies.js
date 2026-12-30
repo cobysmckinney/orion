@@ -11,7 +11,7 @@ import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { correctionActions, correctionView } from "./corrections.js";
 import { savedAttachmentPath } from "../attachment-path.js";
 import { requireArtifactFile } from "./artifact-files.js";
-import { reviewDuties, keepDuties } from "./group-duties.js";
+import { reviewDuties, keepDuties, reviewProcedure, decideProcedure } from "./group-duties.js";
 import { forBot } from "./data.js";
 import { listMemories, memoryRevision } from "../memory.js";
 import { memoryExpired } from "../memory-validity.js";
@@ -110,26 +110,32 @@ export function installReplyHandlers({ handle, chats, reveal, readPolicy = machi
   handle('chats:undo-learning', corrections.undo);
   handle('chats:workflow', (chatId, id) => {
     const current = activeReply(chats, chatId, id);
-    return forBot(() => ({ fields: draftWorkflow(current, listMemories(), currentSkillPreference), owner: current.owner,
-      canSaveSkill: canSaveSkill(), duties: reviewDuties(current) }))(current.owner);
+    return forBot(() => {
+      const fields = draftWorkflow(current, listMemories(), currentSkillPreference);
+      const procedure = reviewProcedure(current, fields);
+      return { fields, owner: current.owner, canSaveSkill: canSaveSkill(), duties: reviewDuties(current),
+        ...(procedure && { procedure }) };
+    })(current.owner);
   });
   handle('chats:prepare-workflow', async (chatId, id, destination, fields) => {
     const current = activeReply(chats, chatId, id);
     const { agent, owner } = current;
     const { conversationId } = agent;
-    if (destination === "duties") {
-      const source = agent.botHandoff?.assignments;
+    if (["duties", "procedure", "dismiss-procedure", "suppress-procedures"].includes(destination)) {
+      const workflow = destination !== "duties";
+      const field = workflow ? "procedurePlan" : "assignments";
+      const source = agent.botHandoff?.[field];
       return forBot(() => {
         draftWorkflow(current);
         const recheck = () => {
           const latest = activeReply(chats, chatId, id);
           if (latest.agent !== agent || agent.conversationId !== conversationId || latest.owner !== owner ||
-              agent.botHandoff?.assignments !== source || !reviewDuties(latest)) {
+              agent.botHandoff?.[field] !== source || !reviewDuties(latest, workflow)) {
             throw new Error("This group or reply changed. Check the completed work again.");
           }
         };
         recheck();
-        return keepDuties(fields, source, recheck);
+        return workflow ? decideProcedure(destination, fields, current, recheck) : keepDuties(fields, source, recheck, current.reply);
       })(owner);
     }
     const creating = destination === "skill";

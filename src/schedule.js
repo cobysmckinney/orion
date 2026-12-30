@@ -15,7 +15,7 @@ import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { defineStore, formatJson } from "./core/store.js";
 import { MAX_BOTS, isBotJob, isBotId, ownerOf, scheduledEntries, storedProfiles } from "./bot-tasks.js";
 import { packInstructions, recordInstructions, unpackInstructions } from "./bot-instructions.js";
-import { checkSpecialty } from "./bot-profile.js";
+import { checkSpecialty, checkContributions } from "./bot-profile.js";
 import { BRIEF_SCOPE, briefFields, isBriefFollowUp, withBriefScope } from "./daily-brief.js";
 import { WATCH_KINDS, isReplyWatch } from "./outlook-watch.js";
 import { isEventTask, eventLabel, checkEventOptions } from "./event-task.js";
@@ -463,6 +463,7 @@ function createJob(fields, now = Date.now()) {
   const title = checkJobName(name);
   const instruction = checkJobPrompt(prompt);
   const specialty = kind === "bot" && fields.specialty !== undefined ? checkSpecialty(fields.specialty) : "";
+  const contributions = kind === "bot" && fields.contributions !== undefined ? checkContributions(fields.contributions) : undefined;
   if (kind !== undefined && (typeof kind !== "string" || !JOB_KIND.test(kind) || JOB_FIELDS.has(kind))) throw new Error(`Unknown job kind ${kind}.`);
   const options = isDirectKind(kind) || isEventTask(fields) ? fields[kind] : undefined;
   if (isDirectKind(kind) && (!options || typeof options !== "object" || Array.isArray(options))) throw new Error(`Jobs of kind ${kind} need their options.`);
@@ -491,7 +492,7 @@ function createJob(fields, now = Date.now()) {
   return withBriefScope({
     id: randomUUID().slice(0, 8), name: title, ...(kind ? { kind } : {}), ...(options ? { [kind]: options } : {}),
     ...(isEventTask(fields) && { watch_revision: randomUUID() }),
-    ...(specialty && { specialty }),
+    ...(specialty && { specialty }), ...(contributions && { contributions }),
     ...(brief && { scope: brief.scope, briefSource: brief.briefSource }),
     ...(followUp && { scope: fields.scope }),
     ...(fields.notificationMode !== undefined && { notification_mode: checkNotificationMode(fields.notificationMode) }),
@@ -507,7 +508,7 @@ function createJob(fields, now = Date.now()) {
 // A job kind: "bot", "event" or a feature's direct job kind. Its options
 // are stored under its name, so it is never one of a job's own fields.
 const JOB_KIND = /^[a-z][a-z0-9-]{0,31}$/;
-const JOB_FIELDS = new Set(["id", "name", "kind", "schedule", "prompt", "specialty", "scope", "workspace", "enabled", "runs", "continuity"]);
+const JOB_FIELDS = new Set(["id", "name", "kind", "schedule", "prompt", "specialty", "contributions", "scope", "workspace", "enabled", "runs", "continuity"]);
 const isDirectKind = (kind) => kind !== undefined && kind !== "bot" && kind !== "event";
 
 // No schedule: a bot that runs only when asked.

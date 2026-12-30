@@ -300,7 +300,17 @@ function directionSignal(ctx, turn, text, update) {
 
 function guardDirection(ctx, turn, text, signal, update) {
   if (!signal) return false;
-  if (signal.wrong) stopLearningReview(ctx);
+  if (signal.wrong) {
+    stopLearningReview(ctx);
+    // A correction can arrive before a guest finishes or after a save.
+    // The owner suspends only the disputed procedure and its sources.
+    const previous = ctx.replyRecords.at(-1);
+    const source = update || turn.independent ? turn.replyRecord : previous && correctionTarget(ctx.replyRecords, previous);
+    if ((source?.groupWork || source?.planId) && ctx.dependencies?.disputeGroupWork && !turn.disputedGroupWork) {
+      turn.disputedGroupWork = ctx.dependencies.disputeGroupWork({ replyId: source.id, planId: source.planId })
+        .catch(() => ctx.ui.activity("Couldn’t update the disputed group workflow. Review it under Skills for this bot.", "warning"));
+    }
+  }
   const protect = signal.private || temporaryDirection(withoutFileRestrictions(text), update) || notebookInstruction(text) === false;
   if (protect) holdKnowledge(ctx, (signal.uneditable ? uneditableKey : temporaryKey)(turn.replyRecord.id));
   const review = signal.direction && ctx.ui.reviewCorrections;

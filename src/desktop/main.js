@@ -13,7 +13,7 @@ import { providerReachable } from '../provider-reachable.js';
 import * as data from './data.js';
 import { machinePolicy } from '../machine-policy.js';
 import * as learning from './learning-data.js';
-import { groupDuties, forgetGroupDuties } from './group-duties.js';
+import { groupDuties, forgetGroupDuties, workflowSettings, manageProcedure } from './group-duties.js';
 import { legacyRoles, forgetLegacyRoles } from '../learning/teamwork.js';
 import { createDesktopTransfers } from './data-move.js';
 import { createPstackImporter, pstackCatalog } from './pstack.js';
@@ -1068,6 +1068,8 @@ function installDataHandlers(scheduler) {
   handle('learning', data.forBot(learning.learningView));
   handle('group-duties', data.forBot(groupDuties));
   handle('forget-group-duties', data.forBot(forgetGroupDuties));
+  handle('group-workflows', data.forBot(workflowSettings));
+  handle('manage-procedure', data.forBot(manageProcedure));
   handle('legacy-roles', legacyRoles);
   handle('forget-legacy-roles', forgetLegacyRoles);
   handle('learning-history', data.forBot(learning.historyView));

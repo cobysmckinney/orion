@@ -76,6 +76,13 @@ export default [
     params: [bot, arg('id', v.string({ pattern: 'REPLY_ID' }))], invalid: 'Invalid group duties.',
     returns: 'Remaining group duties', notes: 'Forget one saved plan by revision.',
   }),
+  learning('workflowSettings', 'group-workflows', {
+    params: [bot], returns: 'Saved plans and suggestion preference for this lead',
+  }),
+  learning('manageProcedure', 'manage-procedure', {
+    params: [bot, arg('action', v.oneOf('edit', 'resume', 'task')), arg('fields', v.plainObject())],
+    invalid: 'Invalid group workflow.', notes: 'Review an edited plan, re-enable suggestions or draft a checklist for the schedule editor. No tasks or invitations start here.',
+  }),
   learning('legacyRoles', 'legacy-roles', {
     returns: 'Earlier pairs and role labels',
     notes: 'For inspection only. No dialogue, approvals or recommendations.',

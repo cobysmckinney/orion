@@ -10,11 +10,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { clearProductEnv } from "../src/env-names.js";
 import { removeTreeSync } from "../src/core/remove-tree.js";
 import { useFixtureHome } from "../scripts/fixture-environment.js";
+import { scriptedAgent } from "../test/helpers/scripted-agent.js";
 import { createFixture } from "./lib/fixture.js";
 
 const reference = "6aa87aa6fe4baf4a48ade0da7875b5d36f5df692";
 const root = fileURLToPath(new URL("../", import.meta.url));
-const methods = ["plain", "dialogue", "assigned"];
+const methods = ["plain", "dialogue", "assigned", "reviewed"];
 const warmup = [40, 5, 50, "A wins. A $45, B $50."];
 // Held out from the completed example used to approve the duties.
 // The same responder reads only delivered posts in all conditions.
@@ -56,51 +57,52 @@ async function run(method, directory) {
     const { finishReply } = await load("api.js");
     const bots = ["Supplier quote prices", "Mandatory delivery fees"].map((specialty, i) =>
       createBot({ name: i ? "Maple" : "Cedar", specialty, mission: "Check " + specialty + "." }));
+    const { writeNotebook } = await load("bots.js");
+    writeNotebook(bots[0].id, "PRIVATE-SEED");
     const group = { id: "group-01020304", name: "Desk", botIds: bots.map(bot => bot.id) };
     await createPreferences().set({ botGroups: [group] });
     let assignments;
-    if (method === "assigned") assignments = { duties: bots.map(({ id }, i) => ({
+    if (["assigned", "reviewed"].includes(method)) assignments = { duties: bots.map(({ id }, i) => ({
       groupId: group.id, botId: id, duty: i ? "Check mandatory delivery fees and gaps." : "Find comparable supplier prices.",
     })) };
-    const metrics = { jobs: 0, correct: 0, verificationFailures: 0, corrections: 0, duplicatePosts: 0,
+    const metrics = { jobs: 0, correct: 0, finished: 0, partial: 0, verificationFailures: 0, corrections: 0, duplicatePosts: 0,
       avoidableFollowUps: 0, calls: 0, idleCalls: 0, tokens: 0, wallMs: 0 };
     let current, day = 0, hinted = 0, input = 0, output = 0;
     if (method === "dialogue") {
       const { createTeamChats } = await load("learning/team-chats.js");
       teamChats = createTeamChats({ now: () => Date.UTC(2026, 10, 1 + day) });
     }
-    agent = createAgent(createDesktopUI(() => {}), {
-      processHooks: false, chatId: "chat-000000000001", teamChats, loadCustomTools: async () => [],
-      executeLlmCall: async (messages, stream, signal, options) => {
-        signal.throwIfAborted();
-        const text = JSON.stringify(messages);
-        const guest = /GIZMO BOT BOARD\\nYou are @(Cedar|Maple)/.exec(text)?.[1];
-        const idle = text.includes("speaking to @");
-        let content;
-        if (idle) {
-          const reply = text.includes("Proposal from @");
-          content = JSON.stringify(reply ? { focus: "triage", message: "I can flag urgent items." }
-            : { focus: "plan", message: "I can identify the next steps." });
-        } else if (guest) {
-          if (current.posts.has(guest)) metrics.duplicatePosts++;
-          current.posts.add(guest);
-          content = guest === "Cedar" ? `A base USD ${current.a}, B delivered USD ${current.b}.` : `A delivery USD ${current.fee}.`;
-        } else {
-          if (current.answered) metrics.avoidableFollowUps++;
-          current.answered = true;
-          content = decide(text);
-        }
-        if (current.scored) {
-          if (text.includes("Past teamwork suggestions")) hinted++;
-          if (method === "assigned" && !idle) assert.ok(text.includes("Check mandatory delivery fees and gaps."));
-          metrics.calls++;
-          metrics.idleCalls += Number(idle);
-          input += Math.ceil(measureRequest(messages, options.tools).chars / 4);
-          output += Math.ceil(content.length / 4);
-        }
-        return finishReply({ role: "assistant", content }, "stop");
-      },
-    });
+    agent = scriptedAgent(createAgent, createDesktopUI(() => {}), async (messages, stream, signal, options) => {
+      signal.throwIfAborted();
+      const text = JSON.stringify(messages);
+      const guest = /GIZMO BOT BOARD\\nYou are @(Cedar|Maple)/.exec(text)?.[1];
+      const idle = text.includes("speaking to @");
+      let content;
+      if (idle) {
+        const reply = text.includes("Proposal from @");
+        content = JSON.stringify(reply ? { focus: "triage", message: "I can flag urgent items." }
+          : { focus: "plan", message: "I can identify the next steps." });
+      } else if (guest) {
+        if (current.posts.has(guest)) metrics.duplicatePosts++;
+        current.posts.add(guest);
+        content = guest === "Cedar" ? `A base USD ${current.a}, B delivered USD ${current.b}.` : `A delivery USD ${current.fee}.`;
+      } else {
+        if (current.answered) metrics.avoidableFollowUps++;
+        current.answered = true;
+        content = decide(text);
+      }
+      if (current.scored) {
+        if (text.includes("Past teamwork suggestions")) hinted++;
+        if (["assigned", "reviewed"].includes(method)) assert.ok(text.includes("Check mandatory delivery fees and gaps."));
+        assert.equal(text.includes("Check the freight ledger for surcharges."), method === "reviewed");
+        assert.equal(text.includes("PRIVATE-SEED"), guest === "Cedar");
+        metrics.calls++;
+        metrics.idleCalls += Number(idle);
+        input += Math.ceil(measureRequest(messages, options.tools).chars / 4);
+        output += Math.ceil(content.length / 4);
+      }
+      return finishReply({ role: "assistant", content }, "stop");
+    }, { processHooks: false, chatId: "chat-000000000001", teamChats, loadCustomTools: async () => [] });
     await agent.start();
     for (const [a, fee, b, expected] of [warmup, ...tasks]) {
       current = { a, fee, b, scored: day > 0, posts: new Set() };
@@ -112,18 +114,25 @@ async function run(method, directory) {
       const verified = result === expected && current.posts.size === 2;
       if (current.scored) {
         metrics.jobs++;
+        metrics.finished += Number(["Finished", "Verified"].includes(record.outcome));
+        metrics.partial += Number(record.outcome === "Partial");
         metrics.correct += Number(verified);
         metrics.verificationFailures += Number(!verified);
         metrics.corrections += Number(result !== expected);
       } else {
         assert.ok(verified, "the demonstration must finish successfully");
-        if (method === "assigned") {
+        if (method === "reviewed") {
           const { installReplyHandlers } = await load("desktop/replies.js");
           const { groupDuties } = await load("desktop/group-duties.js");
           const handlers = {};
           installReplyHandlers({ chats: { activeChatId: "trial", get: () => ({ agent }) },
             handle: (name, action) => { handlers[name] = action; } });
-          await handlers["chats:prepare-workflow"]("trial", record.id, "duties", { name: "Quote check" });
+          const { procedure } = handlers["chats:workflow"]("trial", record.id);
+          assert.ok(procedure.checked);
+          const fields = { ...procedure.procedure, verify: "Check the freight ledger for surcharges. " + procedure.procedure.verify };
+          await handlers["chats:prepare-workflow"]("trial", record.id, "procedure", {
+            name: "Quote check", duties: assignments.duties, procedure: fields,
+          });
           const [split] = groupDuties();
           assert.ok(split.usable);
           assignments = { duties: split.duties, savedId: split.id };
@@ -139,7 +148,7 @@ async function run(method, directory) {
     metrics.tokens = input + output;
     const per = n => metrics.correct ? Number((n / metrics.correct).toFixed(6)) : null;
     return { ...metrics, msPerSuccess: per(metrics.wallMs), callsPerSuccess: per(metrics.calls),
-      tokensPerSuccess: per(metrics.tokens), estimatedUsdPerSuccess: per((input + output * 3) / 1_000_000) };
+      tokensPerSuccess: per(metrics.tokens), spentUsd: 0, estimatedUsdPerSuccess: per((input + output * 3) / 1_000_000) };
   } finally {
     teamChats?.cancel();
     await agent?.quit();

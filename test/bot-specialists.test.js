@@ -107,3 +107,29 @@ test("an ordinary action alone does not turn a reporting bot into a poetry speci
 test("a stopped request cannot return a recommendation", async () => {
   await assert.rejects(matchSpecialists("Check supplier invoices.", roles, AbortSignal.abort()), { name: "AbortError" });
 });
+
+test("combined jobs surface both current public owners despite swapped names and old missions", async () => {
+  const items = [
+    ["research", "Source research"], ["drafts", "Response drafts"],
+    ["calendar", "Shared calendar"], ["tickets", "Urgent tickets"],
+    ["statistics", "Weekly statistics"], ["briefing", "Executive briefing"],
+    ["diagnostics", "Router diagnostics"], ["rollout", "Rollout sequence"],
+    ["quotes", "Supplier quotes"], ["delivery", "Delivery fees"],
+    ["contracts", "Contract clauses"], ["translation", "Japanese translation"],
+  ];
+  const bots = items.map(([id, label], i) => ({
+    id, name: items[items.length - 1 - i][1], prompt: "Old role " + items[(i + 1) % items.length][1],
+    specialty: "Operations", contributions: { [["inputs", "outputs", "checks"][i % 3]]: label, limits: "No calendar checks" },
+  }));
+  for (let i = 0; i < items.length; i += 2) {
+    const text = "Check the " + items[i][1] + " and the " + items[i + 1][1] + ".";
+    const expect = [items[i][0], items[i + 1][0]].sort();
+    assert.deepEqual((await match(text, bots)).map(bot => bot.id).sort(), expect, text);
+    assert.deepEqual((await match(text, bots.map(bot => ({ ...bot, name: "Maple" })))).map(bot => bot.id).sort(), expect, text);
+  }
+  const text = "Check the shared calendar.";
+  const swap = bots.map((bot, i) => ({ ...bot, contributions: bots[i ^ 1].contributions }));
+  assert.deepEqual((await match(text, swap)).map(bot => bot.id), ["tickets"]);
+  swap[3].folderUnavailable = true;
+  assert.deepEqual(await match(text, swap), []);
+});

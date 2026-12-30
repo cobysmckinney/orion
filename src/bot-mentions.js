@@ -1,7 +1,7 @@
 // Both sides of the desktop bridge agree on the bots chosen in a draft.
 // A bot's own @handle proposal uses the same parser and needs approval.
 import { MAX_BOTS } from "./bot-tasks.js";
-import { templateSpecialty, savedSpecialty } from "./bot-profile.js";
+import { templateSpecialty, savedSpecialty, savedContributions } from "./bot-profile.js";
 
 export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true, specialty: "General help and coordination" });
 export const MAX_INVITES = 4;
@@ -30,10 +30,14 @@ export const botNameKey = name => keyOf(handleOf(name));
 // Reserve ~ for duplicate names, so a bot named "Inbox-1" can't take
 // another's handle. Renaming or reordering a duplicate never swaps them.
 export function botRosterHandles(bots, suggestion = bot => bot.inferredSpecialty) {
-  const members = [MAIN_BOT_IDENTITY, ...(bots ?? [])].map(bot => ({
-    id: bot.id, name: bot.name, handle: handleOf(bot.name),
-    specialty: savedSpecialty(bot.specialty) || templateSpecialty(bot.prompt ?? bot.mission) || savedSpecialty(suggestion(bot)),
-  }));
+  const members = [MAIN_BOT_IDENTITY, ...(bots ?? [])].map(bot => {
+    const contributions = savedContributions(bot.contributions);
+    return {
+      id: bot.id, name: bot.name, handle: handleOf(bot.name),
+      specialty: savedSpecialty(bot.specialty) || templateSpecialty(bot.prompt ?? bot.mission) || savedSpecialty(suggestion(bot)),
+      ...(contributions && { contributions }),
+    };
+  });
   const counts = new Map();
   for (const { handle } of members) {
     const key = keyOf(handle);

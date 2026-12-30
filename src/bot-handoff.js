@@ -12,7 +12,7 @@ export const MAX_BOT_POST = 6_000;
 const MAX_BRIEF = 2_000;
 const main = MAIN_BOT_IDENTITY.id;
 const validId = id => id === main || isBotId(id);
-const identity = ({ id, name, handle }) => ({ id, name, handle });
+const identity = ({ id, name, handle, revision }) => ({ id, name, handle, ...(revision && { revision }) });
 const safeText = (text, max) => typeof text === "string" && text.length <= max && !!text.trim() && !containsSecret(text);
 
 // Older readers interpret team as every member. Only write that flag
@@ -36,7 +36,8 @@ export function savedBotHandoff(value, reply, leadId) {
   const checked = [];
   for (const member of members) {
     const { id, name, handle, request, work, partial, retryRequest } = member ?? {};
-    if (!validId(id) || seen.has(id) || !safeText(name, 120) || !safeText(handle, 100) ||
+    if (!validId(id) || seen.has(id) || (member.revision !== undefined &&
+        (typeof member.revision !== "string" || !/^[a-f0-9]{64}$/.test(member.revision))) || !safeText(name, 120) || !safeText(handle, 100) ||
         !/^[\p{L}\p{M}\p{N}_~-]+$/u.test(handle)) return null;
     if (direct === true) {
       if (members.length !== 1 || id === main || id !== leadId) return null;
