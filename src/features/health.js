@@ -105,16 +105,32 @@ function scheduleHealth({ name, schedule, checks, notify, thresholds, hosts }) {
     ...(health.hosts ? { hosts: health.hosts } : {}) };
 }
 
+// Keep the tool reply small without changing the identities used to compare
+// runs, save a baseline or record scheduled history.
+const MAX_DISPLAY_ITEMS = 50;
+function displayLists(row, ...fields) {
+  const shown = { ...row };
+  for (const field of fields) {
+    if (row[field]?.length > MAX_DISPLAY_ITEMS) {
+      shown[field] = row[field].slice(0, MAX_DISPLAY_ITEMS);
+      shown[`${field}_total`] = row[field].length;
+    }
+  }
+  return shown;
+}
+
 // The comparison of a run with the baseline saved at `path`, for a result.
 function checkedResult(run, pathFor, args) {
-  if (args.compare_baseline === false) return { ...run };
+  const shown = { ...run, results: run.results.map(result => displayLists(result, "items")) };
+  if (args.compare_baseline === false) return shown;
   const path = pathFor?.();
   let baseline;
-  try { baseline = readBaseline(path); } catch (error) { return { ...run, baseline: { error: error.message } }; }
-  if (!baseline) return path ? { ...run } : { ...run, baseline: { note: "No baseline saved yet; health_baseline records one for drift detection." } };
+  try { baseline = readBaseline(path); } catch (error) { return { ...shown, baseline: { error: error.message } }; }
+  if (!baseline) return path ? shown : { ...shown, baseline: { note: "No baseline saved yet; health_baseline records one for drift detection." } };
   const note = path && editionChangeNote(baseline, run);
-  const changes = diffResults(baseline.checks, run.results).map(({ check, type, message, added, removed }) => ({ check, type, message, added, removed }));
-  return { ...run, baseline: { created_at: baseline.created_at, ...(note ? { note } : {}), changes } };
+  const changes = diffResults(baseline.checks, run.results).map(({ check, type, message, added, removed }) =>
+    displayLists({ check, type, message, added, removed }, "added", "removed"));
+  return { ...shown, baseline: { created_at: baseline.created_at, ...(note ? { note } : {}), changes } };
 }
 
 const cancelled = () => ({ error: "Health checks were cancelled.", cancelled: true });

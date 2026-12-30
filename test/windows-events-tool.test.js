@@ -171,6 +171,46 @@ test("an incomplete event file cannot turn a failed collection into a healthy ch
   }
 });
 
+async function eventHealth(rows) {
+  const { runHealthChecks } = await import("../src/health.js");
+  const run = eventReply({ status: "ok", count: rows.length }, rows.map(row => JSON.stringify(row)).join("\n"));
+  return runHealthChecks({ checks: ["event_errors"], thresholds: { event_error_warn: 6000 }, run });
+}
+
+test("a rare critical event remains visible to drift when frequent errors fill the top groups", async () => {
+  const { diffResults } = await import("../src/health.js");
+  const critical = sample[2];
+  const before = await eventHealth([critical]);
+  const frequent = Array.from({ length: 120 }, (_, i) => ({ ...sample[0], id: 1000 + Math.floor(i / 2), record_id: i + 10 }));
+  const crowded = await eventHealth([...frequent, critical]);
+  const [result] = crowded.results;
+  assert.equal(result.metrics.groups, 61);
+  assert.equal(result.metrics.top.length, 10);
+  assert.equal(result.metrics.critical, 1);
+  assert.equal(result.metrics.errors, 120);
+  assert.deepEqual(result.items, ["System: Microsoft-Windows-Kernel-Power/41"]);
+  assert.deepEqual(diffResults(before.results, crowded.results), []);
+  const bothLogs = await eventHealth([critical, { ...critical, record_id: 8 }, { ...critical, log: "Application" }]);
+  assert.deepEqual(bothLogs.results[0].items, ["Application: Microsoft-Windows-Kernel-Power/41", "System: Microsoft-Windows-Kernel-Power/41"]);
+  const gone = await eventHealth(frequent);
+  assert.deepEqual(diffResults(crowded.results, gone.results).find(change => change.type === "drift").removed, result.items);
+});
+
+test("a capped event fetch cannot establish a recovery or a new source on the next run", async () => {
+  const health = await import("../src/health.js");
+  const complete = await eventHealth([sample[2]]);
+  const capped = await eventHealth(Array.from({ length: 5000 }, (_, record_id) => ({ ...sample[0], record_id })));
+  assert.equal(capped.results[0].status, "warn", "an incomplete sample cannot prove the event count is below the threshold");
+  assert.equal(capped.results[0].metrics.truncated, true);
+  assert.match(capped.results[0].message, /sample limit reached/);
+  assert.deepEqual(health.diffResults(complete.results, capped.results), []);
+  const path = join(health.HEALTH_DIR, "event-baseline.json");
+  health.saveBaseline(capped, path);
+  const baseline = health.readBaseline(path);
+  assert.equal(baseline.checks.event_errors.metrics.truncated, true);
+  assert.deepEqual(health.diffResults(baseline.checks, complete.results), []);
+});
+
 test("queryEventLog groups, filters and writes the full events file (fake PowerShell)", async () => {
   const lines = sample.map((event) => JSON.stringify(event)).join("\n");
   const run = eventReply({ status: "ok", count: sample.length }, lines);
