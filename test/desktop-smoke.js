@@ -1462,6 +1462,7 @@ try {
     await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The orders total $12.') && " + idle);
     assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
     await reuseTask('Group duties');
+    await shotAcross('reuse-group-task');
     await until("document.querySelector('.workflow-duties')?.textContent.includes('Check unit prices')");
     await fill('.workflow-duties input', 'Repeat order check');
     await clickBot('.workflow-form [type=submit]');
