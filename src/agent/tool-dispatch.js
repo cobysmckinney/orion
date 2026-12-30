@@ -11,7 +11,7 @@ import { MAX_PARALLEL_TOOLS, APPROVALS_PATH } from "../constants.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { isReadOnlyTool, TOOL_DEFINITIONS } from "../tool-definitions.js";
 import { boundToolResult, toolResultData, toolOperationKey, toolResultFingerprint, awaitWithSignal,
-  failedToolState, isToolFailure, toolResultState } from "../tool-results.js";
+  failedToolState, isToolFailure, toolResultState, notExecuted, outcomeUnknown } from "../tool-results.js";
 import { toolResultMessage } from "../protocol.js";
 import { referenceLargeResult } from "../result-store.js";
 import { toolStepSummary } from "../tool-presentation.js";
@@ -558,12 +558,14 @@ export function installToolDispatch(ctx) {
         const featureRefusal = checkFeatureCall(ctx.featureStates, tool, featureClaims.get(tool),
           hookContext({ signal: context.signal, actionId: actionIds.get(tool) ?? null }));
         if (featureRefusal) return featureRefusal;
-        onDispatch();
         // The watchdog names the tool running during a stall (src/watchdog.js).
         const finished = toolStarted(tool.name);
         // Parameters a feature added (a batch_link) are its hooks', not the tool's.
         try {
-          const call = Promise.resolve(handler(ownToolArgs(tool.name, tool.args), context)).finally(finished);
+          const args = ownToolArgs(tool.name, tool.args);
+          // A handler can take effect before it even returns a promise.
+          onDispatch();
+          const call = Promise.resolve(handler(args, context)).finally(finished);
           // A stop or the deadline gives up on the call, not the tool: until
           // it returns, its change counts as running (src/task-evidence.js).
           const actionId = actionIds.get(tool);
@@ -723,7 +725,9 @@ export function installToolDispatch(ctx) {
             : { error: "Cancelled before operation dispatch; nothing executed.", not_executed: true };
         }
         reportIncident("tool_exception", { error: err, phase: tool.name });
-        return { error: thrownMessage(err) };
+        const error = thrownMessage(err);
+        if (!dispatched) return notExecuted(error);
+        return readOnly(turn, tool) ? { error } : outcomeUnknown(error);
       }
     }
 

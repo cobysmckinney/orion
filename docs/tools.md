@@ -178,6 +178,7 @@ Custom tools are `.js` or `.mjs` modules in `~/.orion/tools`, loaded at startup.
 
 - `effect` is optionally "read-only" or "mutating"; unspecified means it may change something. A read-only declaration is trusted, not enforced.
 - `execute(args, { signal, workspace, onOutput, requestId, generation })` should honor `signal` for cancellation; `workspace` is the chat's working folder (use it instead of `process.cwd()`), and `onOutput(text)` shows live progress in the step, for you only. Ignoring `signal` may allow side effects after Gizmo stops waiting for the tool; late results cannot change replaced history or UI.
+- If a changing tool's `execute` throws or returns a rejected promise, the change may already have happened. Gizmo records an unknown outcome and requires a successful inspection before trying the same operation again. An exception before `execute` starts leaves the operation marked as not executed.
 - Names must be valid and unique, and not built-in or reserved names. A description and an `execute` function are required.
 - `parameters` use a bounded JSON Schema subset: explicit single types, properties, required, boolean additionalProperties, array items, enum, numeric bounds, string and item length bounds, and annotations. References, unions, compositions and unsupported keywords are rejected.
 
