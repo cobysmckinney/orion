@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { findJob, intactJobs, updateJobsAsync } from "./schedule.js";
 import { closingDigest, notificationMode, recurringTask, taskNotice } from "./task-notifications.js";
 import { isBotJob } from "./bot-tasks.js";
+import { eligibleStart } from "./schedule-spec.js";
 import { progressNote } from "./task-notes.js";
 import { compareChecks, describeCheck, fingerprint, MAX_CHECKS } from "./task-observations.js";
 import { needsReview } from "./run-outcome.js";
@@ -208,6 +209,9 @@ function evaluate(record, observed, previous) {
 // any more (endIfPast in schedule.js).
 const scheduleEnded = job => job.disabled_reason === "ended";
 
+// How many days after its last day an ended task still announces a digest.
+const DIGEST_DAYS = 7;
+
 // The digest left open by a last run that was skipped, missed or stopped. A
 // run in progress or one queued with Run once sends it with its own result.
 function openDigest(job, now) {
@@ -217,11 +221,14 @@ function openDigest(job, now) {
   const sent = closingDigest(history?.digest, now);
   if (!sent) return null;
   const lastDigest = { at: new Date(now).toISOString(), summary: sent.summary, results: digestRows(history.digest.results) };
-  return { summary: sent.summary, continuity: { ...history, revision: randomUUID(), digest: sent.digest, lastDigest } };
+  // Old news is only filed. A task can have ended long before an update, or
+  // while the computer was off.
+  const since = now - DIGEST_DAYS * 86_400_000;
+  return { summary: sent.summary, stale: !eligibleStart(job.last_day, since, since), continuity: { ...history, revision: randomUUID(), digest: sent.digest, lastDigest } };
 }
 
 // Takes the open digests of ended tasks out of the store, for the scheduler
-// to announce. They are cleared first: a restart cannot send one again, and
+// to announce unless the last day is more than DIGEST_DAYS ago. They are cleared first: a restart cannot send one again, and
 // it stays in Task history if the notification fails.
 export async function takeEndedDigests(jobs) {
   const now = Date.now();
@@ -232,7 +239,7 @@ export async function takeEndedDigests(jobs) {
     return current.map(job => {
       const open = openDigest(job, now);
       if (!open) return job;
-      taken.push({ job, summary: open.summary });
+      if (!open.stale) taken.push({ job, summary: open.summary });
       return { ...job, continuity: open.continuity };
     });
   });

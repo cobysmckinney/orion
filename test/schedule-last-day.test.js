@@ -478,6 +478,23 @@ for (const missed of ["asleep", "restart", "paused task", "skipped on resume"]) 
   });
 }
 
+for (const [days, sent] of [[7, 1], [8, 0]]) {
+  test(`a digest left open for ${days} days is ${sent ? "still sent" : "cleared without an alert"} (#1557)`, async t => {
+    now = local(12, 7);
+    const { job, messages, open } = digests(t);
+    const before = open();
+    await before.tick(local(12, 8));
+    await before.stop();
+    const { tick } = open();
+    await tick(local(12 + days, 9));
+    assert.equal(messages().length, sent);
+    assert.equal(findJob(job.id).continuity.digest.runs, 0);
+    assert.match(taskHistory(job.id).digest.summary, /1 run ·/);
+    await tick(local(12 + days, 10));
+    assert.equal(messages().length, sent);
+  });
+}
+
 test("a final run that crashes or loses its folder still delivers the digest it closes (#1557)", async t => {
   for (const failure of ["crash", "folder"]) {
     now = local(12, 7);
