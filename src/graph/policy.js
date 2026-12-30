@@ -416,7 +416,8 @@ function withoutNamedPaths(segments) {
 }
 
 // Collections whose items go by a name someone chose, not an opaque id.
-const NAMED_ITEMS = new Set(["extensions", "lists", "users", "groups", "worksheets", "tables", "columns", "names", "charts"]);
+const NAMED_ITEMS = new Set(["extensions", "lists", "users", "groups", "worksheets", "tables", "columns", "names", "charts",
+  "pivottables", "children", "connections", "items"]);
 const REACHING_ACTIONS = new Set([...OUTWARD_ACTIONS.keys(), ...MIME_ACTIONS]);
 
 // An action that reaches people has to end the path, written plainly. With a

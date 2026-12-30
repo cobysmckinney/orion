@@ -424,3 +424,63 @@ test("direction marks never reach an approval, continued boundaries are refused,
   assert.equal(sent[0].body, "");
   await assertRefused({ ...empty, body_text: "x" }, /cannot read/);
 });
+
+// ---------------------------------------------------------------------------
+// Findings of the second review of #1589
+
+test("a file, pivot table or external item can be called Send, Reply or Forward", async () => {
+  const file = { method: "PUT", body_text: "x" };
+  for (const args of [{ ...file, path: "/me/drive/root/children/Send/content" }, { ...file, path: "/me/drive/root/children/notes.reply/content" }, { ...file, path: "/me/drive/items/F/children/Forward/content" },
+    { method: "POST", path: "/me/drive/items/F/workbook/worksheets/S/pivotTables/Reply/refresh" }, { method: "PATCH", path: "/external/connections/Send", body: { name: "x" } },
+    { method: "PUT", path: "/external/connections/Send/items/Reply", body: { properties: {} } }, { method: "POST", path: "/external/connections/C/items/Send/addActivities", body: { activities: [] } }]) {
+    await approve(args);
+    const { sent, fetch } = recorder();
+    assert.equal((await sendGraphRequest(args, { session, fetch })).status, 202, args.path);
+    assert.equal(sent.length, 1);
+    if (!args.body_text) await approve(nested(args));
+  }
+  for (const path of ["/me/drive/items/F/invite('x')", "/me/drive/items/F/invite/$value", "/me/drive/root/children/F/invite('x')", "/me/messages/A/forward/$value"]) {
+    await assertRefused({ method: "POST", path, body: {} }, /end the path with the action/i);
+    await assertRefused(nested({ method: "POST", path, body: {} }), /end the path with the action/i);
+  }
+});
+
+test("sending a saved draft shows its sender and that it asks for a read receipt", async () => {
+  const draft = { isDraft: true, subject: "Plan", toRecipients: [person(OUTSIDE)], from: person("ada@contoso.example"), sender: person("other@example.com", "Someone Else"), isReadReceiptRequested: true };
+  const send = { method: "POST", path: "/me/messages/A/send" };
+  for (const args of [send, nested(send)]) {
+    let saved = draft;
+    const asked = [], targets = [];
+    // Like Graph, returns only what was selected.
+    const lookup = async (request) => {
+      asked.push(request);
+      return { status: 200, data: Object.fromEntries(Object.entries(saved).filter(([key]) => request.query.$select.split(",").includes(key))) };
+    };
+    const text = await approve(args, { lookup, targets });
+    assert.match(text, /Sender: Someone Else <other@example\.com>/);
+    assert.match(text, /Asks for a read receipt: yes/);
+    assert.equal(await graphTargetsCurrent(targets, lookup), true);
+    // A change to either after the approval stops the send.
+    for (const change of [{ isReadReceiptRequested: false }, { sender: person("third@example.com") }]) {
+      saved = { ...draft, ...change };
+      assert.equal(await graphTargetsCurrent(targets, lookup), false, JSON.stringify(change));
+    }
+    saved = { ...draft, isReadReceiptRequested: false };
+    assert.doesNotMatch(await approve(args, { lookup }), /read receipt/);
+  }
+});
+
+test("an empty body_text is no body for an action that needs none", async () => {
+  for (const path of ["/me/events/E/accept", "/me/events/E/decline", "/me/events/E/tentativelyAccept", "/me/events/E/cancel", "/me/messages/A/createReply", "/me/messages/A/createReplyAll",
+    "/me/messages/A/createForward", "/me/messages/A/permanentDelete", "/me/messages/A/unsubscribe", "/me/messages/A/send"]) {
+    const args = { method: "POST", path, body_text: "" };
+    await approve(args);
+    await approve(nested({ method: "POST", path, body: "" }));
+    const { sent, fetch } = recorder();
+    assert.equal((await sendGraphRequest(args, { session, fetch })).status, 202, path);
+    assert.equal(sent[0].body, "");
+    await assertRefused({ ...args, body_text: "x" }, /cannot read/);
+  }
+  // These say who they reach in their body.
+  for (const path of ["/me/sendMail", "/me/messages/A/forward", "/me/drive/items/F/invite"]) await assertRefused({ method: "POST", path, body_text: "" }, /cannot read/);
+});

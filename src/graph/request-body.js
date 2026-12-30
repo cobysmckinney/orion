@@ -82,7 +82,9 @@ function bodyFormat(text, contentType, expected) {
   return { problem: `its Content-Type must be application/json${expected === "mail" ? ", or text/plain for base64 MIME" : ""}` };
 }
 
-const sendsDraft = (method, segments) => method === "POST" && segmentName(segments.at(-1)) === "send";
+// Actions that work without a body: an empty one says nothing.
+const BODILESS_ACTIONS = new Set(["send", "accept", "decline", "tentativelyaccept", "cancel", "createreply", "createreplyall", "createforward", "permanentdelete", "unsubscribe"]);
+const needsNoBody = (method, segments) => method === "POST" && BODILESS_ACTIONS.has(segmentName(segments.at(-1)));
 
 // What a body that must be readable says: { value } or { mime }. Throws.
 function readableContent(text, contentType, expected, segments) {
@@ -132,8 +134,7 @@ export function requestBody(args, method, segments, headers) {
   if (method === "GET" || method === "DELETE") throw new Error(`${method} requests carry no body.`);
   const [field] = given;
   const text = args.body_text;
-  // Sending a draft takes no body: an empty one says nothing.
-  if (text === "" && sendsDraft(method, segments)) return { body: text, contentType: headers["Content-Type"] ?? "text/plain" };
+  if (text === "" && needsNoBody(method, segments)) return { body: text, contentType: headers["Content-Type"] ?? "text/plain" };
   const expected = classifyGraphRequest(args).effect === "read" ? "file" : expectedBody(method, segments);
   if (field === "body") {
     if (typeof args.body !== "object") throw new Error("body must be a JSON object; use body_text for plain text.");
@@ -189,7 +190,7 @@ function checkBatchBody(request) {
   const { method, url, headers, body } = request;
   const { segments } = parseGraphPath(url, { relativeOnly: true });
   checkActionPath(normalizeMethod(method), segments);
-  if (body === undefined || body === null || (body === "" && sendsDraft(normalizeMethod(method), segments))) return;
+  if (body === undefined || body === null || (body === "" && needsNoBody(normalizeMethod(method), segments))) return;
   if (classifyGraphRequest({ method, path: url, body }, { nested: true }).effect === "read") return;
   const expected = expectedBody(normalizeMethod(method), segments);
   const type = Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === "content-type")?.[1];

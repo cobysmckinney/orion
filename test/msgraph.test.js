@@ -2675,7 +2675,7 @@ test("sending a draft or deleting an item shows the item itself, looked up from 
   };
   const send = await graphApprovalDetail({ method: "POST", path: "/me/mailFolders/drafts/messages/AAMk=/send" }, { lookup });
   assert.deepEqual(lookups, [{ method: "GET", path: "/me/mailFolders/drafts/messages/AAMk%3D", headers: { Prefer: 'outlook.body-content-type="text"' },
-    query: { $select: "subject,from,replyTo,toRecipients,ccRecipients,bccRecipients,body,bodyPreview,isDraft,hasAttachments", $expand: "attachments($select=name,size)" } }]);
+    query: { $select: "subject,from,sender,replyTo,toRecipients,ccRecipients,bccRecipients,body,bodyPreview,isDraft,hasAttachments,isReadReceiptRequested", $expand: "attachments($select=name,size)" } }]);
   assert.equal(send.approval_text, [
     "Microsoft 365: POST /me/mailFolders/drafts/messages/AAMk=/send", "Always asks: sends a message as you", "",
     "Acts on this message (a draft):", "  To: legal@partner.example", "  Subject: Re: Contract", "  Text: We accept the terms.",

@@ -25,8 +25,8 @@ const LOOKUP_TIMEOUT_MS = 8_000;
 const DRIVE_SHARE_ACTIONS = new Set(["invite", "createlink"]);
 const LOOKUPS = {
   messages: {
-    select: "subject,from,replyTo,toRecipients,ccRecipients,bccRecipients,body,bodyPreview,isDraft,hasAttachments",
-    expand: "attachments($select=name,size)", headers: { Prefer: 'outlook.body-content-type="text"' }, describe: describeMessage,
+    select: "subject,from,sender,replyTo,toRecipients,ccRecipients,bccRecipients,body,bodyPreview,isDraft,hasAttachments,isReadReceiptRequested",
+    expand: "attachments($select=name,size)", headers: { Prefer: 'outlook.body-content-type="text"' }, describe: describeSavedMessage,
     label: (data) => `message${data?.isDraft === true ? " (a draft)" : ""}`,
   },
   events: { select: "subject,start,end,organizer,attendees,location", describe: describeEvent, label: () => "event" },
@@ -204,6 +204,10 @@ function describeMessage(message = {}, limits = FULL_PREVIEW, recipients = recip
     ...attachmentLines(message),
     ...(flat(text) ? [textLine("Text", text, limits.text)] : []),
   ];
+}
+
+function describeSavedMessage(message, limits) {
+  return [...describeMessage(message, limits), ...(field(message, "isreadreceiptrequested") === true ? ["Asks for a read receipt: yes"] : [])];
 }
 
 // An email in MIME can ask for receipts and carry a second version of its text.
