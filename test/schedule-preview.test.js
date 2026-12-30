@@ -9,7 +9,7 @@ import { upcomingRuns, clockChangeAt, NETWORK_WAIT_MINUTES, PREVIEW_RUNS } from 
 import { parseSchedule } from '../src/schedule-spec.js';
 import { previewTimes, previewFacts, previewStateText, CLOCK_NOTES, CLOCK_RULES } from '../src/desktop/renderer/schedule-preview-view.js';
 
-import { BRIEF_SOURCES, suggestedSources, sourceChecks, readSourceStatus, sourceStatus } from '../src/desktop/renderer/schedule-sources.js';
+import { BRIEF_SOURCES, briefingReview, suggestedSources, sourceChecks, readSourceStatus, sourceStatus } from '../src/desktop/renderer/schedule-sources.js';
 
 const local = (...parts) => new Date(...parts).getTime();
 const hours = (runs) => runs.map(({ at }) => { const date = new Date(at); return `${date.getMonth() + 1}/${date.getDate()} ${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`; });
@@ -95,8 +95,8 @@ test('preview identifies a pending manual run, including one on a paused task or
   const item = { enabled: true, schedule: 'every 1h', nextRunAt: new Date(first).toISOString(), runNow: true };
   const once = previewTimes('at 2027-01-05 15:00', item, now);
   assert.deepEqual(hours(once.runs), ['1/4 12:00', '1/5 15:00']);
-  assert.match(once.runs[0].text, /Run now queued/);
-  assert.deepEqual(previewTimes(null, item, now).runs, [once.runs[0]], 'switching a mission to On demand keeps Run now visible');
+  assert.match(once.runs[0].text, /Background run queued/);
+  assert.deepEqual(previewTimes(null, item, now).runs, [once.runs[0]], 'switching a mission to On demand keeps Run once in background visible');
   const paused = previewTimes('every 2h', { ...item, pauseAfterRun: true }, now);
   assert.equal(paused.runs.length, 1);
   assert.match(paused.runs[0].note, /stays paused/);
@@ -118,6 +118,7 @@ test('the editor keeps an existing slot and explains a schedule that cannot run'
   assert.deepEqual(previewTimes(null, null, now), { runs: [] });
   assert.equal(previewTimes('30 2 * * *', null, local(2027, 2, 13, 12, 0)).runs[0].note, CLOCK_NOTES.skipped);
   assert.equal(previewStateText({ item: { schedule: 'every 2h', enabled: false } }).startsWith('This schedule is paused'), true);
+  assert.match(previewStateText({ item: { schedule: null, enabled: false }, spec: 'every 2h' }), /schedule is paused/);
   assert.match(previewStateText({ scheduler: { runsDisabled: true } }), /administrator/);
   assert.match(previewStateText({ scheduler: { enabled: false } }), /turned off in Settings/);
   assert.equal(previewStateText({ item, scheduler: { enabled: true } }), '');
@@ -126,14 +127,18 @@ test('the editor keeps an existing slot and explains a schedule that cannot run'
 test('the shared timing details retain approvals, missed times and clock changes without assuming any sources', () => {
   const facts = previewFacts({ approvalMode: 'auto', scheduler: { running: true, here: true, enabled: true }, background: { enabled: true } });
   assert.deepEqual(facts.map(entry => entry.id), ['approvals', 'missed', 'clock']);
-  assert.match(fact(facts, 'approvals').text, /Run now/);
+  assert.match(fact(facts, 'approvals').text, /In chat, you can answer.*Run once in background or a scheduled run.*skipped and reported/);
+  assert.match(fact(facts, 'approvals').text, /Routine changes can run automatically/);
+  assert.doesNotMatch(fact(facts, 'approvals').text, /paused|skipped “|Ask rule/);
+  const paused = previewFacts({ item: { enabled: false, schedule: 'every 1h' } });
+  assert.match(fact(paused, 'approvals').text, /Running once leaves the schedule paused/);
   assert.match(fact(facts, 'missed').text, /while Gizmo is closed/);
   assert.match(fact(facts, 'missed').text, new RegExp(`${NETWORK_WAIT_MINUTES} minutes`));
   assert.match(fact(facts, 'clock').text, /daylight saving/);
   const bounded = previewFacts({ lastDay: '2027-03-12' });
   assert.match(fact(bounded, 'missed').text, /only through Last day.*Review missed items/);
   const headless = previewFacts({ approvalMode: 'ask', scheduler: { running: true, here: false, role: 'background' }, background: { enabled: false } });
-  assert.match(fact(headless, 'approvals').text, /skipped and reported/);
+  assert.match(fact(headless, 'approvals').text, /skipped and reported.*Changes need prior permission/);
   assert.match(fact(headless, 'missed').text, /only while Gizmo is open/);
   const direct = previewFacts({ direct: true });
   assert.match(fact(direct, 'approvals').text, /without a model/);
@@ -228,6 +233,39 @@ test('scope, owner, stale sign-in, scheduled switch, approval rules and admin bl
   assert.deepEqual(await read(), { status: 'Needs setup', detail: 'Account status unavailable.' });
 });
 
+test('Morning briefing setup is ready only when this bot can read both sources on schedule', async t => {
+  const { api, google, microsoft, local, directory } = fixture(t);
+  const review = async (source, scheduler = desktop) => briefingReview(source,
+    { owner, scheduler, status: await preview(api, BRIEF_SOURCES[source]) });
+  google.scheduled = true;
+  assert.match((await review('google')).warning, /select Calendar/);
+  google.granted = ['gmail', 'calendar'];
+  assert.ok((await review('google')).identity);
+  const blocked = async (pattern, source, scheduler) => {
+    const { identity, warning } = await review(source ?? 'google', scheduler);
+    assert.equal(identity, undefined, 'nothing to confirm');
+    assert.match(warning, pattern);
+  };
+  google.botIds = ['main'];
+  await blocked(/Research doesn’t have access/);
+  google.botIds = [owner.id];
+  directory.apps[0].problem = 'Check the account.';
+  await blocked(/Check the connection/);
+  delete directory.apps[0].problem;
+  for (const tool of ['apps_list', 'app_read']) for (const [limit, pattern] of [['deny', /rule blocks/], ['ask', /Requires approval/]]) {
+    local.limits = { [tool]: limit };
+    await blocked(pattern);
+  }
+  local.limits = {};
+  await blocked(/disabled or blocked/, 'google', { enabled: false });
+  await blocked(/read access to mail/, 'microsoft');
+  microsoft.account.permissions = ['Mail.Read', 'Calendars.Read'];
+  assert.ok((await review('microsoft')).identity);
+  local.limits = { graph_request: 'ask' };
+  await blocked(/Requires approval/, 'microsoft');
+  assert.match(briefingReview('other', { owner, status: { local } }).warning, /saved account/);
+});
+
 test('mixed sources check only the requested scopes and keep mail independent from a missing browser', async t => {
   const { api, apps, google, microsoft } = fixture(t);
   google.scheduled = true;
@@ -265,8 +303,8 @@ test('folders use the host’s owner and task check, with no account access and 
   assert.equal(api.connections.status.mock.callCount(), 0);
 });
 
-test('the preview keeps Run now in the task row', () => {
+test('the preview keeps Run once in background in the task row', () => {
   assert.match(readFileSync(new URL('../src/desktop/renderer/main.jsx', import.meta.url), 'utf8'), /import '\.\/schedule-preview\.css';/);
   const parts = readFileSync(new URL('../src/desktop/renderer/ScheduleParts.jsx', import.meta.url), 'utf8');
-  assert.match(parts, /onAction\(id, 'run'\)/, 'Run now is still offered');
+  assert.match(parts, /onAction\(id, 'run'\)/, 'Run once in background is still offered');
 });

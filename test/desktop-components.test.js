@@ -74,6 +74,38 @@ test("the app, crash page and first-run welcome all identify Gizmo", async () =>
   assert.match(markup(FirstRun), /<h1 id="first-run-title"[^>]*>Welcome to Gizmo<\/h1>/);
 });
 
+test("the idle preview explains global pauses, per-bot choices and separate document access", async () => {
+  const { botChoice, AutomaticWorkSettings } = await import("../src/desktop/renderer/AutomaticWork.jsx");
+  const both = { automaticChoiceMade: true, automaticFollowUps: true, automaticActions: true };
+  const planner = { id: "bb1aa234", enabled: true, drafts: true, assignment: true, folder: { scope: "documents" } };
+  const view = (options, bot = {}, pause = "") => botChoice({ ...planner, ...bot }, { ...both, ...options }, pause);
+  assert.equal(botChoice(planner, {}, "").mode, "Quiet");
+  for (const stopped of [view({ automaticFollowUps: false }), view({ mutedFollowUps: [planner.id] }),
+    view({}, { enabled: false }), view({}, {}, "Paused by your administrator.")]) {
+    assert.equal(stopped.mode, "Quiet");
+    assert.match(stopped.why, /folder watch is paused/);
+    assert.ok(!stopped.names && !stopped.documents);
+  }
+  for (const suggestions of [view({ automaticActions: false }), view({ mutedActions: [planner.id] }),
+    view({}, { restricted: true }), view({}, { drafts: false, assignment: false })]) {
+    assert.equal(suggestions.mode, "Suggestions");
+    assert.ok(suggestions.names && !suggestions.documents);
+    assert.match(suggestions.why, /Only new filenames/);
+  }
+  for (const bot of [{ quiet: true }, { quiet: true, enabled: false }]) {
+    assert.equal(view({}, bot).mode, "Quiet");
+    assert.match(view({}, bot).why, /^Follow-ups are off\. Allow them in Activity\./);
+  }
+  assert.match(view({}, { starter: true, enabled: false }).why, /^Follow-ups are off\. The briefing has its own schedule\./);
+  assert.equal(view({}).mode, "Suggestions and private work");
+  assert.match(view({}).why, /drafts.*assignment.*document contents/);
+  assert.equal(view({}).documents, true);
+  assert.match(view({}, { assignment: false, assignmentBlock: "scheduled" }).why, /Activity.*Only new filenames/);
+  const admin = markup(AutomaticWorkSettings, { values: { runsDisabled: true }, preferences: both, onPreferences: NOOP });
+  assert.match(admin, /Paused by your administrator/);
+  assert.match(admin, /id="idle-private"[^>]*disabled=""/);
+});
+
 test("Needs review explains only available actions and shows expired groups without a dead report link", () => {
   const page = (items, extra) => markup(ReviewPage, { handlers: {}, review: { data: { items }, ...extra } });
   const empty = page([]);
@@ -114,6 +146,23 @@ test("the service picker keeps a saved Azure provider editable without offering 
   assert.doesNotMatch(setup, /value="azure"/);
   assert.match(setup, /value="other" selected="">Other[^]*value="codex"/);
   assert.match(setup, /id="first-run-format"[^]*value="google" selected="">Google-compatible/);
+});
+
+test("reply actions offer one task review and an original-only preview keeps user text inactive", async () => {
+  const { MessageActions } = await import("../src/desktop/renderer/Message.jsx");
+  const { WorkflowEditor } = await import("../src/desktop/renderer/WorkflowEditor.jsx");
+  const request = { text: "Summarize <b>orders</b>\n\n📎 orders.csv\nPrivate attachment body" };
+  const actions = markup(MessageActions, { request, text: "The report is ready." });
+  assert.equal(actions.match(/Reuse this task/g)?.length, 1);
+  assert.match(actions, /aria-haspopup="dialog"[^>]*>[^]*Reuse this task/);
+  assert.doesNotMatch(actions, /Save workflow|Repeat on a schedule|Draft a skill|role="menu"/);
+  assert.doesNotMatch(markup(MessageActions, { text: "Notice" }), /Reuse this task/);
+  const fallback = markup(WorkflowEditor, { request });
+  assert.match(fallback, /aria-label="Reuse this task"/);
+  assert.match(fallback, /Original request only[^]*Summarize &lt;b&gt;orders&lt;\/b&gt;/);
+  assert.match(fallback, /Draft skill[^]*Schedule[^]*Create a specialist/);
+  assert.match(fallback, /Cancel[^]*Choose schedule/);
+  assert.doesNotMatch(fallback, /<b>|orders\.csv|Private attachment|<textarea|Edit details|Save skill/);
 });
 
 test("provider checks show discovery as neutral and offer a recovery action for the failed step", () => {
@@ -168,7 +217,7 @@ test("the shared schedule controls keep mission timing, run reports and administ
   const running = controls({ bot });
   assert.match(running, /No reports yet/);
   assert.doesNotMatch(running, /Delete bot|Delete task/, "removing a mission schedule must keep the bot");
-  assert.match(running, /<button [^>]*disabled=""[^>]*><svg[^]*? Run now<\/button>/);
+  assert.match(running, /<button [^>]*disabled=""[^>]*><svg[^]*? Run once in background<\/button>/);
   assert.match(running, /title="Pause schedule"><input type="checkbox" aria-label="Schedule for Scout" aria-description="Resume sets the next run\. Missed runs don’t queue up\." checked=""/);
   assert.match(running, /aria-label="Edit Scout"[^]*>Remove schedule<\/button>/);
   const task = controls({ job });
@@ -180,7 +229,7 @@ test("the shared schedule controls keep mission timing, run reports and administ
   for (const type of ["bot", "job"]) {
     const limited = controls({ [type]: { ...job, runsDisabled: true, recentRuns: [{ outcome: "Finished" }] } });
     assert.match(limited, /Recent reports[^]*>Finished</);
-    assert.doesNotMatch(limited, /Run now|class="report"/);
+    assert.doesNotMatch(limited, /Run once in background|class="report"/);
     assert.match(limited, /title="Resume schedule"><input type="checkbox" disabled="" aria-label="Schedule for Digest"/);
   }
 });
@@ -557,7 +606,8 @@ test("the sidebar offers only bots, with live status, task results and access to
   const row = markup(ScheduleRow, { entry: { type: "task", item: task }, onAction: NOOP, onEdit: NOOP });
   assert.match(row, /data-task-id="t1"/);
   assert.match(row, /Clean &lt;b&gt;Downloads&lt;\/b&gt;[^]*?Paused[^]*?2 new results/);
-  assert.match(row, /Run now/);
+  assert.match(row, /aria-label="Run once in background · Clean &lt;b&gt;Downloads&lt;\/b&gt;"/);
+  assert.match(row, /aria-description="Steps that need your approval are skipped and reported\. The schedule stays paused\."/);
   // Frequent destinations stay visible. The Tools menu is checked open in the desktop smoke test.
   const places = [...html.matchAll(/<button type="button" id="([\w-]+)" class="place-row"[^>]*><svg[^]*?<\/svg><span>([^<]+)<\/span><\/button>/g)];
   assert.deepEqual(places.map(([, id, label]) => [id, label]), [["nav-review", "Needs review"], ["nav-apps", "Skills"], ["nav-usage", "Usage"], ["nav-help", "Help"], ["settings", "Settings"]]);
@@ -598,7 +648,7 @@ test("the header offers only useful conversation actions and keeps optional tota
   assert.equal(waiting.store.chats[waiting.chatId].commands.find(item => item.command === "/save").description,
     "Keep this conversation in History", "the demo's command picker uses the same wording");
   const empty = conversationMenu({ summary: {}, groups: [{ entry: { role: "SYSTEM", text: "Welcome" } }] });
-  assert.match(empty, /Activity and diagnostics/);
+  assert.match(empty, /Run details/);
   assert.match(empty, /aria-label="Conversation actions"/);
   assert.match(empty, /id="new-chat-task"[^]*Start a new task in this conversation…<small>Keep messages, draft and tabs/);
   assert.doesNotMatch(empty, /New conversation|clear-chat/);
@@ -627,7 +677,7 @@ test("the header offers only useful conversation actions and keeps optional tota
   assert.match(kept, /Stop keeping in History<small id="keep-conversation-hint">Automatic cleanup can remove this conversation when History reaches either limit\./);
   assert.doesNotMatch(saved + kept, /\b(?:Unpin|Pin)\b/);
   assert.doesNotMatch(kept, /Finish…/);
-  assert.match(kept, /Activity and diagnostics<small>1,200 tokens in this session/);
+  assert.match(kept, /Run details<small>1,200 tokens in this session/);
   const preview = conversationMenu({ summary: { ...summary, workspaceMismatch: true }, groups });
   assert.match(preview, /id="keep-conversation"[^>]*disabled/);
   assert.match(preview, /Copy messages/);
@@ -641,9 +691,11 @@ test("specialists keep their messages and only offer a background run for actual
     groups: [{ entry: { role: "RUN REPORT", text: "Done" } }] });
   const bot = { id: "scout", mission: "Check the portal." };
   const menu = specialist(bot);
-  assert.match(menu, /Copy messages[^]*Activity and diagnostics[^]*Run instructions now[^]*End session/);
+  assert.match(menu, /Copy messages[^]*Run details[^]*Run once in background[^]*End session/);
+  assert.match(menu, /Steps that need your approval are skipped and reported/);
+  assert.match(specialist({ ...bot, schedule: "every 1h", enabled: false }), /The schedule stays paused/);
   assert.doesNotMatch(menu, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|Finish…|Pin|keep-conversation|Rename|Delete/);
-  for (const mission of [undefined, "", "  ", DEFAULT_MISSION]) assert.doesNotMatch(specialist({ mission }), /Run instructions now/);
+  for (const mission of [undefined, "", "  ", DEFAULT_MISSION]) assert.doesNotMatch(specialist({ mission }), /Run once in background/);
   assert.match(specialist({ ...bot, runNow: true }), /disabled="" title="Already queued\."/);
   assert.match(specialist({ ...bot, lastStatus: "running" }), /disabled="" title="Already running\."/);
   assert.match(specialist(bot, true), /id="new-chat-task"[^>]*disabled/);
@@ -787,9 +839,14 @@ test("home prioritizes decisions and unsent work, and offers only starters the a
   assert.equal(botPresence(orion, { outcome: "Finished", status: "idle" }).sub, "Finished");
   const account = { permissions: ["Mail.Read", "Calendars.ReadWrite"] };
   const starters = everydayStarters({ account, signedIn: true });
-  assert.deepEqual(starters.slice(-2).map(item => item.label), ["Prepare for my next meeting", "Find emails needing a reply"]);
+  assert.deepEqual(starters.slice(-2).map(item => item.label), ["Prepare for my next meeting", "Check my inbox"]);
   const google = { granted: ["calendar", "gmail"] };
-  assert.match(everydayStarters(null, google)[2].text, /Gmail and Google Calendar/);
+  const mixed = { signedIn: true, account: { permissions: ["Calendars.Read"] } };
+  for (const choices of [starters, everydayStarters(null, google), everydayStarters(mixed, { granted: ["gmail"] })]) {
+    assert.equal(choices.filter(item => item.inbox).length, 1);
+    assert.equal(choices.at(-1).text, undefined, "opens a task instead of an ordinary prompt");
+    assert.doesNotMatch(JSON.stringify(choices), /Gmail and Outlook|both accounts|What needs attention/);
+  }
   assert.deepEqual(everydayStarters(null, { ...google, removing: true }), everydayStarters(null));
   assert.equal(starters.filter(item => item.attach).length, 1);
   assert.deepEqual(everydayStarters({ account, signedIn: false }), everydayStarters(null));

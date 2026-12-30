@@ -1,0 +1,1 @@
+Use **Run once in background** to try a task without resuming its schedule. If a step needs your approval, the report and task editor explain what the bot skipped and why. **Review and edit in chat** opens a draft with that bot so you can follow up without repeating completed work.

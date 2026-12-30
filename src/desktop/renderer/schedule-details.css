@@ -3,6 +3,11 @@
 .watch-mailbox { margin: 0 0 16px; }
 .watch-context + .watch-mailbox, .watch-retry { margin-top: 12px; }
 .watch-mailbox button { min-height: 32px; padding-inline: 18px; }
+.mail-watch-chooser h2 { margin: 0 0 16px; }
+.mail-watch-chooser .bot-destination { padding: 14px 10px; }
+.mail-watch-chooser .bot-destination .vstack { gap: 4px; white-space: normal; }
+.mail-watch-chooser .vstack > span { font-weight: 600; }
+.mail-watch-preview h3 { overflow-wrap: anywhere; }
 .watch-fields > *, .watch-fields .field { min-width: 0; }
 .watch-fields input { max-width: 100%; }
 .event-fields { overflow-wrap: anywhere; }

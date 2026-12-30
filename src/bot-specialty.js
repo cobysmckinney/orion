@@ -169,6 +169,7 @@ function recentlyRejected(bot) {
 }
 
 export function needsSpecialty(bot, { automatic = false } = {}) {
+  if ((bot?.starter && !bot.enabled) || bot?.outreach_since === null) return false;
   return isBotJob(bot) && typeof bot.prompt === "string" && bot.prompt.length <= MAX_PROMPT_CHARS && !!bot.prompt.trim()
     && !savedSpecialty(bot.specialty) && !templateSpecialty(bot.prompt) && inferredSpecialty(bot) === undefined
     && !(automatic && recentlyRejected(bot));
@@ -188,8 +189,8 @@ function replyLabel(reply, mission) {
 
 // The profile save has already succeeded. An interrupted request, a bad
 // answer or a busy store must leave it usable. Never hold a lock over AI.
-export async function suggestSpecialty(bot, callModel, signal, options) {
-  if (!needsSpecialty(bot, options) || !callModel || signal?.aborted) return false;
+export async function suggestSpecialty(bot, callModel, signal, { automatic = false, allowed = () => true } = {}) {
+  if (!needsSpecialty(bot, { automatic }) || !callModel || signal?.aborted) return false;
   const timeout = AbortSignal.timeout(25_000);
   const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
@@ -200,7 +201,7 @@ export async function suggestSpecialty(bot, callModel, signal, options) {
     let accepted = false;
     await updateJobsAsync(jobs => jobs.map(current => {
       if (stop.aborted || current.id !== bot.id || current.created_at !== bot.created_at ||
-          current.prompt !== bot.prompt || !needsSpecialty(current)) return current;
+          current.prompt !== bot.prompt || !needsSpecialty(current) || !allowed(current)) return current;
       // Keep no part of a rejected reply. A valid abstention is a saved
       // empty label and needs no further automatic requests.
       const digest = source(current.prompt);

@@ -14,6 +14,8 @@ import { MAIN_BOT, botExpression } from './bot-appearance.js';
 import { BOT_STARTERS, DEFAULT_MISSION } from './bot-editor.js';
 import { eventLabel } from '../../event-task.js';
 
+export const FOLDER_SETTINGS = 'Folder and browser profile';
+
 // The tone of a run outcome: good, warn, bad or stopped (src/outcomes.js).
 export const runTone = outcome => outcomeTone(outcome);
 
@@ -24,6 +26,7 @@ export function botStatus(bot) {
   if (bot.ended && !['running', 'queued'].includes(phase)) return { label: 'Ended', className: PAUSED_TAG };
   if (phase === 'disabled') return { label: 'Paused by administrator', className: PAUSED_TAG };
   if (phase === 'running') return { label: 'Running', className: RUNNING_TAG };
+  if (phase === 'paused' && bot.quiet && !bot.schedule) return null;
   if (phase === 'paused') return { label: 'Paused', className: PAUSED_TAG };
   if (phase === 'waiting') return { label: NETWORK_WAIT_LABEL, className: RUNNING_TAG };
   if (phase === 'queued') return { label: 'Queued', className: toneTagClass('good') };
@@ -39,8 +42,8 @@ export function botStatus(bot) {
 // Build the sidebar, profile tabs and timetable together. A missing
 // specialist during a refresh never reassigns its tasks to Gizmo.
 export function botRoster(data, jobs) {
-  const mainBot = { ...orion, workspace: data?.workspace, tasks: [] };
-  const bots = data && (Array.isArray(data.bots) ? data.bots : []).map(bot => ({ ...bot, tasks: [] }));
+  const mainBot = { ...orion, workspace: data?.workspace, downloadsFolder: data?.downloadsFolder, tasks: [] };
+  const bots = data && (Array.isArray(data.bots) ? data.bots : []).map(bot => ({ ...bot, downloadsFolder: data.downloadsFolder, tasks: [] }));
   const profiles = [mainBot, ...(bots ?? [])];
   const members = botRosterHandles(bots);
   const byId = new Map(profiles.map((bot, i) => {
@@ -158,18 +161,9 @@ function runStatusLine(item, status, when, empty) {
 
 const isBot = (bots, id) => Array.isArray(bots) && bots.some(bot => bot.id === id);
 
-// The bot whose chat opens once the Bots page editor has saved, or null to
-// stay on the page. A save that made a bot opens its chat: "Create bot" (a
-// new bot) and "Save as a bot" (a task made a bot, as the task's "Make this
-// a bot" did); any other save stays. entry: what the editor changed ('new',
-// or { type, id }); made: what bots.create (created: the new bot's id) or
-// make-bot (bot: its id) answered, or null when the save made no bot.
+// Only a successful creation opens a chat. A task id is never a new bot id.
 export function botChatAfterSave(entry, made) {
-  if (!made) return null;
-  const id = value => (typeof value === 'string' && value ? value : null);
-  if (entry === 'new') return id(made.created);
-  if (entry?.type !== 'task') return null;
-  return id(made.bot) ?? entry.id;
+  return entry === 'new' && typeof made?.created === 'string' && made.created ? made.created : null;
 }
 
 // The open chat with a bot, or null. list: ChatSummary[].

@@ -331,6 +331,41 @@ test("an abort succeeds only with a confirmed redirect or this tab's download", 
   } finally { browser.dispose(); }
 });
 
+test("a folder switch waits only for downloads in the chosen chat and can abandon the wait", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "switch-folders") });
+  try {
+    browser.showChat("one");
+    browser.user.open("https://one.example/");
+    browser.showChat("two");
+    browser.user.open("https://two.example/");
+    await settle(2);
+    const one = contentsOf("https://one.example/");
+    const first = downloadFrom(one, "first.txt");
+    const other = downloadFrom(contentsOf("https://two.example/"), "other.txt");
+    assert.equal(browser.downloading("one"), true);
+    const cancel = new AbortController();
+    const abandoned = browser.waitForDownloads("one", cancel.signal);
+    cancel.abort();
+    await assert.rejects(abandoned, { name: "AbortError" });
+    assert.equal(first.cancels, 0);
+    assert.equal(first.listenerCount("done"), 1, "only the download's own completion handler remains");
+
+    let finished = false;
+    const waiting = browser.waitForDownloads("one").then(() => { finished = true; });
+    const second = downloadFrom(one, "second.txt");
+    first.emit("done", {}, "completed");
+    await settle(2);
+    assert.equal(finished, false, "include a later download in the same chat");
+    second.emit("done", {}, "completed");
+    await waiting;
+    assert.equal(browser.downloading("one"), false);
+    assert.equal(browser.downloading("two"), true);
+    browser.endChat("one");
+    assert.equal(other.cancels, 0);
+    other.emit("done", {}, "completed");
+  } finally { browser.dispose(); }
+});
+
 test("only downloads from the operation's own tab, or a tab it opened, are its own (#516)", { skip }, async () => {
   const browser = createBrowserManager({ profilePath: join(fixture, "browser-516") });
   try {

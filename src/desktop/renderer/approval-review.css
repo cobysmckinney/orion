@@ -22,6 +22,9 @@
   overflow-wrap: anywhere;
 }
 .review-decision h3 { font-size: var(--t-ui); font-weight: 600; margin: 0; }
+.skipped-step { font-size: var(--t-ui); padding: 10px 12px; margin: 8px 0; }
+.skipped-step p { margin: 0; }
+.skipped-step h3 + p, .skipped-step .review-decision-actions { margin-top: 8px; }
 .review-decision .review-destination { margin: 5px 0 12px; }
 .review-edit { min-width: 0; padding: 0; border: 0; margin: 8px 0; display: grid; gap: 10px; }
 .review-edit textarea { width: 100%; resize: vertical; }

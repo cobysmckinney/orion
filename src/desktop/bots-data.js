@@ -3,27 +3,30 @@
 // never trusted.
 import { isRecord as record } from '../is-record.js';
 import {
-  listBots, botRemovalCheck, findBot, createBotAsync, updateBotAsync, changeBotComputer, queueBotRunAsync, deleteBotAsync, writeNotebookAsync, restorePreviousNotebookAsync, restoreNotebookVersionAsync, notebookHistory,
+  listBots, botRemovalCheck, findBot, createBotAsync, updateBotAsync, allowBotWork, changeBotComputer, queueBotRunAsync, deleteBotAsync, writeNotebookAsync, restorePreviousNotebookAsync, restoreNotebookVersionAsync, notebookHistory,
   readNotebook, notebookInfo, recentRuns, botTeachPrompt, unreportedRuns, unreportedRunCount, markRunsReportedAsync, runReportPost,
   MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId,
 } from '../bots.js';
+import { mayDeliverMission } from '../automatic-work.js';
+import { machinePolicy } from '../machine-policy.js';
 import { intactJobs, jobWorkspaceMissing, readJobs } from '../schedule.js';
-import { decideApproval, loadApprovalRules } from '../approvals.js';
-import { machinePolicy, toolDisabled } from '../machine-policy.js';
+import { taskSourceLimits } from './task-source-limits.js';
 import { grantOwner } from '../grant-owner.js';
 import { hasTaskThread, MAX_BOTS, ownerOf } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
 import { matchSpecialists } from '../bot-specialists.js';
 import { groupRoster } from '../bot-groups.js';
 import { createPreferences } from './preferences.js';
-import { botComputer, botFolderUnavailable, checkBotFolder, computerSettings, checkProfileKey } from '../bot-computer.js';
+import { botComputer, botFolderUnavailable, checkBotFolder, computerLocations, computerSettings, checkProfileKey } from '../bot-computer.js';
 import { savedSpecialty } from '../bot-profile.js';
 import { inferredSpecialty } from '../bot-specialty.js';
 import { hasBotProfile } from './browser-profiles.js';
 import { listSessions } from '../sessions.js';
 import { desktopTask, schedulerView, shortText, jobModeView, jobTimingView } from './data.js';
-import { reportHistory, markResultsSeen, taskHistory, RECENT_REPORTS } from './run-summaries.js';
+import { reportHistory, markResultsSeen, retainedStarts, taskHistory, RECENT_REPORTS } from './run-summaries.js';
 import { reportView } from './run-summary-reader.js';
+import { MORNING_BRIEFING } from '../daily-brief.js';
+import { addBriefingSkill, briefingOptions, hasBriefingSkill } from './briefing-starter.js';
 
 export const validBotId = isBotId;
 export const computerFor = id => id == null ? null : botComputer(findBot(id));
@@ -62,16 +65,10 @@ function previewTask(botId, taskId) {
 
 // These are limits on whole tools. A preview cannot authorize a particular
 // call or predict rules tied to a file or a browser operation.
-export function taskSources(botId, taskId, includeFolder, { policy = machinePolicy(), rules = loadApprovalRules().rules } = {}) {
+export function taskSources(botId, taskId, includeFolder, options) {
   const { task, jobs } = previewTask(botId, taskId);
   const folder = task.workspace;
-  const limits = {};
-  for (const name of ['apps_list', 'app_read', 'graph_request', 'browser', 'read_file']) {
-    const decision = toolDisabled(name, policy) ? 'deny' : decideApproval({ name, args: {} }, {
-      readOnly: true, rules, workspace: folder, alwaysConfirm: policy.requireApproval.includes(name),
-    }).decision;
-    if (decision !== 'allow') limits[name] = decision;
-  }
+  const limits = taskSourceLimits(folder, options);
   if (!includeFolder) return { limits };
   return { limits, folder: folder || null, unavailable: !folder || jobWorkspaceMissing(task, jobs) };
 }
@@ -92,7 +89,7 @@ function boardMember({ id, name, handle, specialty }, bots) {
   const profile = bots.find(bot => bot.id === id);
   let directory;
   try { directory = defaultFolder(profile) ?? profile.workspace; }
-  catch { throw new Error('A mentioned bot’s folder is unavailable. Right-click the bot and choose Computer.'); }
+  catch { throw new Error('A mentioned bot’s folder is unavailable. Right-click the bot and choose Folder and browser profile.'); }
   return { id, name, handle, specialty, directory, mission: profile.prompt, notebook: readNotebook(id) };
 }
 
@@ -151,6 +148,18 @@ function continuingBots(text, sender, previous) {
   return { ...boardFor(text, lead, roster, bots, members), previous };
 }
 
+// A report read after a restart has the same consent boundary as a live
+// post. Explicit background runs never carry an automatic stamp. Reports
+// for the chat and the unread count both decide here.
+function mayPostFor(bot) {
+  const policy = machinePolicy();
+  const decided = new Map([[undefined, true]]);
+  return key => {
+    if (!decided.has(key)) decided.set(key, mayDeliverMission(bot, key, policy));
+    return decided.get(key);
+  };
+}
+
 // What the chat manager (chats.js) needs for a bot's chat: the bot's name,
 // the conversation its chat last had, and the run reports the chat is owed.
 export const botChatDirectory = Object.freeze({
@@ -180,14 +189,19 @@ export const botChatDirectory = Object.freeze({
     const bot = findBot(id);
     if (!bot) throw new Error('This bot is unavailable. Choose another bot in the sidebar.');
     try { return defaultFolder(bot); }
-    catch { throw new Error('This bot’s folder is unavailable. Open Manage, then Computer to check it.'); }
+    catch { throw new Error('This bot’s folder is unavailable. Right-click the bot and choose Folder and browser profile.'); }
   },
   session: botChatSession,
-  // Only an explicit, on-demand mission can post in the conversation.
+  canDeliverAutomatic(id, key) {
+    return validBotId(id) && mayDeliverMission(findBot(id), key, machinePolicy());
+  },
+  // Only an on-demand mission can post in the conversation.
   // Never include named tasks, even when catching up after a restart.
   reports(id) {
     const bot = validBotId(id) && findBot(id);
-    return bot && !hasTaskThread(bot) ? unreportedRuns(id, [bot]) : { runs: [], earlier: 0 };
+    if (!bot || hasTaskThread(bot)) return { runs: [], earlier: 0 };
+    const { runs, earlier } = unreportedRuns(id, [bot], mayPostFor(bot));
+    return { earlier, runs: runs.map(run => ({ ...run, botName: bot.name })) };
   },
   post: runReportPost,
   // The chat remembers delivery in memory and with its saved conversation.
@@ -213,7 +227,11 @@ export function withoutBotSessions(sessions) {
 
 function missionResults(bot, history) {
   if (hasTaskThread(bot)) return taskHistory(history.get(bot.id));
-  try { return { newResults: unreportedRunCount(bot.id, [bot], history) }; } catch { return { newResults: 0 }; }
+  // A report withheld from the chat has no unread mark. Its history in
+  // Activity lists every retained run either way.
+  const missionStarts = retainedStarts(history.get(bot.id).names);
+  try { return { missionStarts, newResults: unreportedRunCount(bot.id, [bot], history, mayPostFor(bot)) }; }
+  catch { return { missionStarts, newResults: 0 }; }
 }
 
 // The same merged mission and task timeline for any view of one specialist.
@@ -230,11 +248,17 @@ function botView(bot, jobs, history, folders) {
   const unreadReports = jobs.reduce((n, job) => n + (job.ownerBotId === bot.id ? history.get(job.id).newResults : 0), mission.newResults);
   const specialty = savedSpecialty(bot.specialty);
   const suggestion = inferredSpecialty(bot);
+  const folderUnavailable = botFolderUnavailable(bot, folders);
+  let locations;
+  try { locations = computerLocations(bot, folderUnavailable); }
+  catch { /* A bad folder must not hide the rest of the directory. */ }
   return {
     id: bot.id, name: bot.name, mission: bot.prompt, schedule: bot.schedule ?? null, workspace: bot.workspace,
+    ...(bot.starter === MORNING_BRIEFING && { briefingSkill: hasBriefingSkill(bot.id) }),
+    ...(bot.outreach_since !== undefined && { quiet: bot.outreach_since === null }),
     ...(specialty && { specialty }),
     ...(suggestion !== undefined && { inferredSpecialty: suggestion }),
-    ...jobTimingView(bot), computer: computerSettings(bot), ...(botFolderUnavailable(bot, folders) && { folderUnavailable: true }),
+    ...jobTimingView(bot), computer: computerSettings(bot), locations, ...(folderUnavailable && { folderUnavailable }),
     lastStatus: bot.last_status, lastError: typeof bot.last_error === 'string' ? bot.last_error : null,
     lastSession: history.get(bot.id).lastSession, runs: bot.runs ?? 0, createdAt: bot.created_at ?? null, ...jobModeView(bot),
     ...(hasBotProfile(bot.computer?.key) ? { hasPrivateBrowser: true } : {}),
@@ -268,6 +292,20 @@ function checkFields(fields) {
   }
 }
 
+function creationOptions(fields, firstTask) {
+  if (fields.quiet !== undefined && typeof fields.quiet !== 'boolean') throw new Error('Invalid work preference.');
+  if (fields.quiet && fields.workMode !== undefined) throw new Error('Choose one work preference.');
+  const workMode = fields.quiet ? 'manual' : fields.workMode;
+  if (workMode === undefined) {
+    // Existing callers and saved scheduled work keep their mode.
+    return fields.starter === undefined ? { approvalMode: 'auto', computer: fields.computer } : briefingOptions(fields, firstTask);
+  }
+  if (!['manual', 'messages', 'automatic'].includes(workMode)) throw new Error('Invalid work preference.');
+  if (fields.starter !== undefined || firstTask || fields.schedule !== null) throw new Error('Start a quiet or on-demand bot without a schedule or starter task.');
+  return { workMode, approvalMode: workMode === 'automatic' ? 'auto' : 'ask', enabled: workMode !== 'manual',
+    computer: { ownFolder: true, ownBrowser: true } };
+}
+
 // The schedule file is changed with the *Async writers: waiting for its
 // lock (a run, the scheduler) never holds up the window (#915).
 export async function createBotFromDesktop(fields, workspace) {
@@ -275,8 +313,12 @@ export async function createBotFromDesktop(fields, workspace) {
   const firstTask = fields.firstTask == null ? null : desktopTask(fields.firstTask);
   if (firstTask && (fields.firstTask.botId != null || fields.schedule !== null)) throw new Error('Invalid starter task.');
   const bot = await createBotAsync({ name: fields.name, mission: fields.mission, specialty: fields.specialty, schedule: fields.schedule, workspace,
-    computer: fields.computer, approvalMode: 'auto', firstTask });
-  return { ...await botsViewAsync(), created: bot.id };
+    firstTask, ...creationOptions(fields, firstTask) });
+  if (bot.starter === MORNING_BRIEFING) {
+    try { await addBriefingSkill(bot); }
+    catch { /* Show the saved profile with a retry in Tasks, including after a restart. */ }
+  }
+  return { ...await botsViewAsync(), created: bot.id, ...(bot.reopened && { reopened: true }) };
 }
 
 // A task can arrive (or be replaced) while a profile is closing. Check
@@ -315,17 +357,20 @@ function notebookRevision(payload) {
   return payload.revision;
 }
 
-export async function botActionFromDesktop(id, action, payload, { checkIdle, computerChanged, closeBot, clearBotProfile } = {}) {
+export async function botActionFromDesktop(id, action, payload, { checkIdle, waitForDownloads, computerChanged, closeBot, clearBotProfile } = {}) {
   const bot = validBotId(id) && findBot(id);
   if (!bot) throw new Error('That bot no longer exists.');
   if (action === 'run') await queueBotRunAsync(id);
+  else if (action === 'allow-follow-ups' || action === 'allow-actions') await allowBotWork(id, action === 'allow-actions');
+  else if (action === 'briefing-skill') await addBriefingSkill(bot);
   else if (action === 'seen') await markResultsSeen(id, payload);
   else if (action === 'pause') await updateBotAsync(id, { enabled: false });
   else if (action === 'resume') await updateBotAsync(id, { enabled: true });
+  else if (action === 'resume-on-demand') await updateBotAsync(id, { enabled: true, onDemandOnly: true });
   else if (action === 'remove') {
     await removeBot(bot, payload, closeBot, clearBotProfile);
   } else if (action === 'computer') {
-    const updated = await changeBotComputer(id, payload, checkIdle);
+    const updated = await changeBotComputer(id, payload, checkIdle, waitForDownloads);
     computerChanged?.(defaultFolder(updated));
   } else if (action === 'timing') {
     if (payload !== null && !shortText(payload, 200)) throw new Error('Invalid schedule.');

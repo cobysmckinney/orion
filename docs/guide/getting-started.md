@@ -40,6 +40,6 @@ Bots that run `gh` use the same active account as your terminal. **Use this acco
 
 ## Find a setting
 
-Open **Settings** and type a few words in **Find a setting**. Try “dark mode” or “notifications”. Press Enter to open the first match. To change one bot’s working folder or browser profile, right-click its name in the sidebar and choose **Computer**.
+Open **Settings** and type a few words in **Find a setting**. Try “dark mode” or “notifications”. Press Enter to open the first match. To change one bot’s working folder or browser profile, right-click its name in the sidebar and choose **Folder and browser profile**.
 
 In **Settings → Updates**, use **Feature guide** to jump to a topic or **Take the tour** to replay the introduction. Type `/` in the message box for the commands.

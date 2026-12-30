@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { BRIEF_DECISIONS_PATH } from "./constants.js";
 import { defineStore, jsonObjectParser } from "./core/store.js";
 import { findJob, isBotJob } from "./schedule.js";
-import { briefExpiry } from "./daily-brief.js";
+import { briefDecision } from "./daily-brief.js";
 import { isBotId } from "./bot-tasks.js";
 
 const MAX_ITEMS = 256;
@@ -27,7 +27,9 @@ function active(row, now) {
     : (row.action === "resolve" || row.action === "dismiss") && row.until === null;
 }
 
-const view = ({ action, until, revision }) => ({ action, until, revision });
+const view = ({ action, until, revision, hideUntilChanged }) => ({
+  action, until, revision, ...(action === "dismiss" && hideUntilChanged === true && { hideUntilChanged: true }),
+});
 
 export function createBriefDecisions({ path = BRIEF_DECISIONS_PATH, now = Date.now } = {}) {
   const store = defineStore({
@@ -59,7 +61,7 @@ export function createBriefDecisions({ path = BRIEF_DECISIONS_PATH, now = Date.n
     await store.updateAsync(saved => {
       if (owner !== ownerKey(botId)) throw invalid();
       const time = now();
-      const until = briefExpiry(action, date, time);
+      const fields = briefDecision(action, date, time);
       const items = saved.items.slice(0, MAX_TOTAL).filter(row => active(row, time));
       const matches = row => row.owner === owner && row.key === key;
       const prior = items.find(matches);
@@ -67,8 +69,8 @@ export function createBriefDecisions({ path = BRIEF_DECISIONS_PATH, now = Date.n
         throw new Error("This brief item changed. Review it before trying again.");
       }
       const rows = items.filter(row => !matches(row));
-      if (action !== "undo") {
-        decision = { action: until ? "snooze" : action, until, revision: randomUUID() };
+      if (fields) {
+        decision = { ...fields, revision: randomUUID() };
         rows.unshift({ owner, key, ...decision });
       }
       let count = 0;

@@ -32,4 +32,4 @@ Gizmo keeps plain local copies of previous file contents for up to seven days, w
 - Changes made on websites: what a site did after a click is up to the site.
 - A command that already ran on this computer. Some effects require a separate repair or a backup.
 
-When you are unsure what a step did, ask Gizmo to check or open **⋯ → Activity and diagnostics** in the chat header.
+When you are unsure what a step did, ask Gizmo to check or open **⋯ → Run details** in the chat header.

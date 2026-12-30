@@ -1,3 +1,5 @@
+import { RUN_ONCE_LABEL } from '../approval-wording.js';
+
 // Only the native question sees the reviewed names and headers. Keep
 // external text on one quoted line and never render it as markup.
 const quoted = text => JSON.stringify(String(text)).replace(/[\u0085\u2028-\u202e\u2066-\u2069]/g,
@@ -29,7 +31,7 @@ function scheduleReview({ timers, replies }) {
     title: timers.length ? 'Resume scheduled tasks?' : 'Resume reply watches?',
     detail: notes.join('\n\n'),
     rows: [
-      ...timers.map(job => quoted(job.name) + (job.queued ? ' · Run now requested ' : ' · Due ') + when(job.due)),
+      ...timers.map(job => quoted(job.name) + (job.queued ? ` · ${RUN_ONCE_LABEL} requested ` : ' · Due ') + when(job.due)),
       ...replies.map(watch => 'Reply watch · ' + quoted(watch.name) + ' · Deadline ' + when(watch.deadline)),
     ],
     skip: timers.length ? 'Resume from now' : 'Resume checks',

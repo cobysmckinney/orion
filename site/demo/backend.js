@@ -9,7 +9,7 @@ import { APP_INFO, directoryEntry, GOOGLE_SCOPES } from '../../src/apps/director
 import { OPTIONAL_SKILL_NAMES } from '../../src/optional-skills/catalog.js';
 import { activeWorkflows } from '../../src/optional-skills/workflows.js';
 import { nextRunAfter, parseSchedule } from '../../src/schedule-spec.js';
-import { briefExpiry } from '../../src/daily-brief.js';
+import { briefDecision } from '../../src/daily-brief.js';
 import { CHAT_LIMIT, MAX_OPEN_CHATS } from '../../src/desktop/chat-capacity.js';
 
 const ISO_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
@@ -154,9 +154,9 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
   function changeBrief(owner, key, action, date, expected) {
     const id = owner + '/' + key;
     if ((briefStatus(owner, [key])[key]?.revision ?? null) !== expected) throw new Error('The item changed. Try again.');
-    if (action === 'undo') { decisions.delete(id); return null; }
-    const until = briefExpiry(action, date, now());
-    const next = { action: until ? 'snooze' : action, until, revision: crypto.randomUUID() };
+    const fields = briefDecision(action, date, now());
+    if (!fields) { decisions.delete(id); return null; }
+    const next = { ...fields, revision: crypto.randomUUID() };
     decisions.set(id, next);
     return next;
   }
@@ -191,7 +191,8 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
   let activeChatId = null;
   let serial = 0;
   let model = data.providers?.model ?? recording.model;
-  const preferences = { autoDoneDays: 7, showUsage: true, modelDone: true, theme: 'system', botGroups: [], pinnedBots: [] };
+  const preferences = { automaticChoiceMade: true, automaticFollowUps: false, automaticActions: false,
+    mutedFollowUps: [], mutedActions: [], autoDoneDays: 7, showUsage: true, modelDone: true, theme: 'system', botGroups: [], pinnedBots: [] };
 
   const deliver = event => { for (const listener of [...listeners]) { try { listener(event); } catch { /* a view's error stays there */ } } };
   const summary = chat => ({
@@ -447,6 +448,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     ready: guarded(() => { if (!activeChatId) createChat(); return { activeChatId }; }),
     review: { list: value(() => ({ items: [], unreadable: 0 })), detail: refuse, mark: refuse, continue: refuse },
     chats: {
+      openWork: value(() => []),
       changes: guarded(chatId => ({ actions: find(chatId).actions ?? [], files: [], scope: '' })), undoChange: refuse, clearChanges: refuse,
       list: value(view),
       create: guarded((options = {}) => {
@@ -520,6 +522,9 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       limits: { conversations: 1000, bytes: 1_000_000_000 } })),
     // The demo shows usage figures, as an install that had them keeps them.
     preferences: value(() => ({ ...preferences })),
+    automaticOptions: value(() => [{ id: 'main', name: 'Gizmo' }, ...(data.bots?.bots ?? [])].map(bot => ({
+      id: bot.id, name: bot.name, enabled: bot.enabled !== false, restricted: bot.approvalMode === 'ask', drafts: false, demo: true,
+    }))),
     setPreferences: guarded(changes => Object.assign(preferences, changes) && { ...preferences }),
     overview: value(() => data.overview?.policy ? { policy: data.overview.policy } : {}),
     libraryCounts: value(libraryCounts),
@@ -601,11 +606,12 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
 // test/desktop-ipc-parity.test.js fails on
 // one that is neither (#772).
 export const DEMO_REFUSES = Object.freeze([
-  'historyDetail', 'revealHistoryFile', 'openHistoryChat', 'stageHistoryAttachment',
+  'historyDetail', 'revealHistoryFile', 'openHistoryChat', 'stageHistoryAttachment', 'setAutomaticFolder',
   'chats.openDirectory', 'chats.revealFile', 'chats.keep', 'chats.reply', 'chats.revealSource',
   'chats.stopHelper', 'chats.pauseTask', 'chats.controlPlan', 'chats.taskQueue', 'chats.enqueue', 'chats.editQueue',
   'chats.openSide', 'chats.keepSide', 'chats.continueSide', 'chats.forgetSide',
   'chats.correction', 'chats.decideCorrection', 'chats.undoLearning', 'chats.workflow', 'chats.prepareWorkflow',
+  'chats.workSuggestions', 'chats.addWork', 'chats.changeWork',
   ...['open', 'navigate', 'back', 'forward', 'reload', 'stop', 'close', 'activate', 'reloadFresh', 'zoom', 'historyMenu', 'tabMenu',
     'reopen', 'find', 'stopFind', 'answerDialog', 'chooseCertificate', 'handoff', 'takeOver', 'handBack', 'clearData', 'showDownload',
     'cancelDownload', 'addBookmark', 'updateBookmark', 'importBookmarks', 'removeBookmark', 'openBookmark'].map(name => `browser.${name}`),

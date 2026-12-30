@@ -10,7 +10,7 @@ import { gmailInbox } from "./apps/gmail-watch.js";
 import { linearSnapshot, linearTarget } from "./apps/linear-watch.js";
 import { outlookInbox } from "./graph/outlook-watch.js";
 import { checkFolder, checkEventRead, eventFolder, folderSnapshot } from "./event-files.js";
-import { EVENT_SOURCES, isEventTask, mailSource } from "./event-task.js";
+import { EVENT_SOURCES, isEventTask, mailSource, MAX_INBOX_MESSAGES } from "./event-task.js";
 import { listRunStems, executionSummary, runStartedOf, RUNS_KEPT_PER_JOB } from "./run-records.js";
 import { needsReview } from "./run-outcome.js";
 import { knownOutcome } from "./outcomes.js";
@@ -92,7 +92,7 @@ const OVERLAP = 120_000;
 async function mailSnapshot(event, botId, at, deps) {
   const since = Math.max(0, event.checked - OVERLAP);
   const messages = await inbox(event.source, event.binding, botId, deps).read(since);
-  if (!Array.isArray(messages) || messages.length > 50) throw new Error("Incomplete inbox check.");
+  if (!Array.isArray(messages) || messages.length > MAX_INBOX_MESSAGES) throw new Error("Incomplete inbox check.");
   const rows = [];
   const unique = new Set();
   for (const mail of messages) {

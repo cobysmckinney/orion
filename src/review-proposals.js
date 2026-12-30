@@ -240,6 +240,7 @@ function check(job, item, history) {
   if (run.review.steps[0].kind !== action.name ||
       digest([run.session, fingerprint(job, started, action.id, action.target, action.text)]) !== item.binding) throw stale();
   return { owner: ownerOf(job), workspace: job.workspace, target: action.target, text: action.text,
+    ...(run.review.lastSkipped?.kind === action.name && { skippedReason: run.review.lastSkipped.reason }),
     started, actionId: action.id, expiresAt: new Date(expires).toISOString() };
 }
 

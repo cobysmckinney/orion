@@ -8,8 +8,28 @@ const chats = methodsFor('chats');
 const quote = arg('quote', v.replyQuote(), { optional: true, message: 'Select a passage of up to 4,000 characters in one completed reply.' });
 const replyId = arg('replyId', v.string({ min: 36, max: 36, pattern: 'REPLY_ID' }));
 const sideId = arg('id', v.integer({ min: 1 }));
+const workTitle = v.string({ nonBlank: true, max: 140 });
 
 export default [
+  chats('openWork', 'chats:open-work', {
+    params: [chat()], returns: 'Open work items', notes: 'The active bot’s local list, with links to its available conversations and automatic follow-ups.',
+  }),
+  chats('workSuggestions', 'chats:work-suggestions', {
+    params: [chat(), replyId], invalid: 'Invalid reply.', returns: 'Suggested items',
+    notes: 'Short lines from this completed reply. No model request or automatic save.',
+  }),
+  chats('addWork', 'chats:add-work', {
+    params: [chat(), arg('title', workTitle), arg('replyId', v.nullOr(replyId.check), { default: null }),
+      arg('suggestion', v.nullOr(v.string({ min: 43, max: 43 })), { default: null })],
+    invalid: 'Invalid Open work item.', returns: 'Open work items',
+    notes: 'Add a private title. If accepting a suggestion, supply both the reply and its suggestion key. Main verifies the source again.',
+  }),
+  chats('changeWork', 'chats:change-work', {
+    params: [chat(), arg('id', replyId.check), arg('revision', replyId.check),
+      arg('action', v.oneOf('rename', 'complete', 'reopen', 'remove')), arg('title', workTitle, { optional: true })],
+    invalid: 'Invalid Open work change.', returns: 'Open work items',
+    notes: 'Change only this revision. Closing an item ends its automatic reminder. No change starts or cancels a scheduled job or reply watch.',
+  }),
   chats('reply', 'chats:reply', {
     params: [chat(), replyId], invalid: 'Invalid reply.', returns: 'Reply details',
     notes: 'Bounded access and action records for a reply in the current conversation. No tool inputs or page contents.',

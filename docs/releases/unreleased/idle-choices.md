@@ -1,0 +1,1 @@
+Gizmo stays quiet until you choose what bots can do while idle. Settings → Behavior shows each bot’s permissions, possible model charges and separate choices for watching filenames or reading new documents. Existing choices, mutes, timers and triggers are preserved.

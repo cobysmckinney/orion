@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { addJobAsync, checkJobName, checkJobPrompt, findJob, jobWorkspaceMissing, readJobs, resumeSlot, updateJobsAsync } from "./schedule.js";
 import { sameWatch, headerText, InboxUnavailable } from "./reply-watch.js";
 import { AppProblem } from "./apps/request.js";
-import { checkEventOptions, eventLabel, isEventTask, mailSource } from "./event-task.js";
+import { checkEventOptions, eventLabel, isEventTask, mailSource, MAX_BATCH, MAX_INBOX_MESSAGES } from "./event-task.js";
 import { BotComputerChanged, eventSnapshot, verifyTarget } from "./event-sources.js";
 import { LinearWatchProblem } from "./apps/linear-watch.js";
 import { MAX_FILES, outputStamp, sameFileInputs } from "./event-files.js";
@@ -17,7 +17,6 @@ import { isSuccess } from "./outcomes.js";
 import { MIN_INTERVAL_MINUTES } from "./schedule-spec.js";
 
 const QUIET = { outcome: "Finished", quiet: true };
-const MAX_BATCH = 20;
 const MAIL_MEMORY = 500;
 const MIN_GAP = MIN_INTERVAL_MINUTES * 60_000;
 const clock = deps => (deps.now ?? Date.now)();
@@ -30,7 +29,7 @@ function problemFor(source, error) {
   }
   if (source === "file") return "Check the folder and its permissions. A trigger needs a regular folder with at most 5,000 entries and 1,000 matching files.";
   if (source === "task") return "Check that the original task and its results are still available to this bot.";
-  return "Check the saved mailbox, scheduled access and approval rules in Settings. A partial inbox or more than 50 messages in a check needs review.";
+  return `Check the saved mailbox, scheduled access and approval rules in Settings. A partial inbox or more than ${MAX_INBOX_MESSAGES} messages in a check needs review.`;
 }
 
 export function eventDefinition(target, fields, mode) {
@@ -301,7 +300,7 @@ async function detect(job, at, deps, stillScheduled) {
     const previous = new Set(event.seen);
     const matches = rows.filter(row => row.item && !previous.has(row.stamp));
     const items = matches.map(row => row.item);
-    if (items.length + pendingFiles.length > MAX_BATCH) return { gap: "More than 20 matches arrived together. Review the source before resuming." };
+    if (items.length + pendingFiles.length > MAX_BATCH) return { gap: `More than ${MAX_BATCH} matches arrived together. Review the source before resuming.` };
     const stamps = rows.map(row => row.stamp);
     // A message moved away and back can still be in the overlap window.
     const seen = mailSource(event.source) ? [...new Set([...event.seen, ...stamps])].slice(-MAIL_MEMORY) : stamps;

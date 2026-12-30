@@ -135,6 +135,28 @@ test("bot run reports are placed in an idle bot chat, oldest first, and wait whi
   assert.equal(reports.botRunFinished("ffffffff", { outcome: "Finished" }), false);
 });
 
+test("a busy chat rechecks a delayed automatic report without dropping a manual one", () => {
+  const chat = fakeChat("chat-aaaaaaaaaaaa", { botId: "0123abcd" });
+  const chats = new Map([[chat.id, chat]]);
+  let working = true, permission = true;
+  const reports = createBotReports({ chats, botChat: () => chat,
+    bots: { canDeliverAutomatic: (id, key) => permission && id === chat.botId && key === "first",
+      post: run => ({ text: run.report }) },
+    isWorking: () => working, isQuitting: () => false, activeChatId: () => chat.id, now: () => 42,
+    persistList: () => true, emitStatus: () => {} });
+  const failed = { outcome: "Timed out", recorded: false };
+  reports.botRunFinished(chat.botId, { ...failed, automatic: "first", report: "private" });
+  reports.botRunFinished(chat.botId, { ...failed, report: "requested" });
+  assert.equal(chat.unrecordedRuns.length, 2);
+  permission = working = false;
+  assert.equal(reports.deliverRunReports(chat), 1);
+  assert.deepEqual(chat.posts.map(post => post.text), ["requested"]);
+  permission = true;
+  assert.equal(reports.deliverRunReports(chat), 0);
+  reports.botRunFinished(chat.botId, { ...failed, automatic: "first", report: "fresh" });
+  assert.deepEqual(chat.posts.map(post => post.text), ["requested", "fresh"]);
+});
+
 test("the background handoff finishes idle chats at once and tells the next window what happened", async () => {
   const idle = fakeChat("chat-aaaaaaaaaaaa");
   const busy = fakeChat("chat-bbbbbbbbbbbb");

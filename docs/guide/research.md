@@ -64,7 +64,7 @@ structured report and tell me only what changed since the last verified run.
 
 A scheduled run skips any step that needs your approval. If saving the file is one of them, the run puts the report in its own report and says it was not saved. See [Do a task regularly](do-a-task-regularly.md).
 
-For a mailbox, turn on **Inbox catch-up** for the bot and ask it to keep its inbox report in a fixed file and list what is new, changed or resolved since the last one, citing each thread by sender, subject and date. Tell it what to leave out of the file, since it is saved on this computer. Scheduled digests keep the mailbox read-only. Replies still need your approval. See [Check my inbox every morning](inbox-every-morning.md).
+For a read-only mailbox report with verified coverage, see [Check my inbox every morning](inbox-every-morning.md). For a custom report in a file, turn on **Inbox catch-up** for the bot and ask it to list what is new, changed or resolved since the last one, citing each thread by sender, subject and date. Tell it what to leave out of the file, since it is saved on this computer. The skill uses your usual approval rules.
 
 ## Keep the result
 

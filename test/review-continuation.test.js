@@ -9,8 +9,8 @@ import { recordingUi } from './helpers/agent-ui.js';
 const { root, workspace, quitAfter } = agentFixture('review-continuation');
 const { CONFIG_DIR, CONFIG_PATH, APPROVALS_PATH, SCHEDULE_RUNS_DIR } = await import('../src/constants.js');
 const { createAgent } = await import('../src/agent.js');
-const { addJob, updateJobs } = await import('../src/schedule.js');
-const { runJobHere } = await import('../src/scheduler.js');
+const { addJob, findJob, setJobEnabled, updateJobs } = await import('../src/schedule.js');
+const { runJobHere, startScheduler } = await import('../src/scheduler.js');
 const { lastRun, runStem, writeRunRecord } = await import('../src/run-records.js');
 const { deleteSession } = await import('../src/sessions.js');
 const { reviewList, reviewDetail, continueReview, setReviewed } = await import('../src/desktop/run-review.js');
@@ -19,6 +19,7 @@ const { claimProposal } = await import('../src/review-proposals.js');
 const { createHeadlessUI } = await import('../src/headless-ui.js');
 const { executionFacts, executionOutcome } = await import('../src/run-outcome.js');
 const { createBot } = await import('../src/bots.js');
+const { jobActionFromDesktop, scheduleView } = await import('../src/desktop/data.js');
 
 beforeEach(() => {
   removeTree(CONFIG_DIR);
@@ -67,6 +68,7 @@ async function chat(answer, extra = {}) {
 test('review creates only the checked missing folder through a fresh, mandatory engine approval', async () => {
   const { job, id, detail, record, run, path, ticket } = await scheduled({ path: 'New Reports' });
   assert.equal(run.review.skipped, 1);
+  assert.deepEqual(run.review.lastSkipped, { kind: 'make_directory', reason: 'restricted' });
   assert.deepEqual(run.review.steps, [{ kind: 'make_directory', status: 'skipped' }]);
   assert.equal(detail.actions[0].approvalStatus, 'skipped');
   assert.equal(detail.continuation?.state, 'ready', JSON.stringify({ detail, run }));
@@ -84,6 +86,8 @@ test('review creates only the checked missing folder through a fresh, mandatory 
   assert.equal(host.prompts.length, 1);
   assert.equal(host.prompts[0].options.allowAlways, false);
   assert.equal(host.prompts[0].tool.reviewRequired, true);
+  assert.equal(host.prompts[0].options.approvalReason, 'review');
+  assert.equal(host.prompts[0].options.skippedReason, 'restricted');
   assert.equal(host.requests, 0);
   assert.equal(host.agent.sessionSnapshot().taskEvidence.actions[0].state, 'submitted');
   assert.equal((await reviewDetail(id)).continuation.state, 'completed');
@@ -342,6 +346,68 @@ test('report facts are bounded and use fixed labels, even without matching sessi
   ] } }).review.steps, [{ kind: 'browser', status: 'denied' }]);
 });
 
+test('the last skipped step survives the twenty-step limit and never comes from tool output', () => {
+  const ui = createHeadlessUI();
+  const skipped = { not_executed: true, denied: true, approval_status: 'skipped', error: 'PRIVATE', reason: 'managed' };
+  for (let i = 0; i < 20; i++) {
+    const tool = { name: 'edit_file' };
+    ui.skippedApproval(tool, 'restricted');
+    ui.toolFinished(tool, skipped);
+  }
+  const folder = { name: 'make_directory', args: { path: 'PRIVATE' } };
+  ui.skippedApproval(folder, 'rule');
+  ui.toolFinished(folder, skipped);
+  ui.toolFinished({ name: 'move_path' }, { ...skipped, approval_status: 'blocked' });
+  ui.toolFinished({ name: 'run_shell' }, { ...skipped, approval_status: 'denied' });
+  assert.equal(ui.review.skipped, 21);
+  assert.equal(ui.review.steps.length, 20);
+  assert.ok(ui.review.steps.every(step => step.kind === 'edit_file'));
+  assert.deepEqual(ui.review.lastSkipped, { kind: 'make_directory', reason: 'rule' });
+  assert.doesNotMatch(JSON.stringify(ui.review), /PRIVATE|managed/);
+  const facts = lastSkipped => executionFacts({ review: { ...ui.review, lastSkipped } }).review.lastSkipped;
+  assert.deepEqual(facts({ ...ui.review.lastSkipped, args: 'PRIVATE' }), ui.review.lastSkipped);
+  for (const value of [{ kind: 'PRIVATE', reason: 'rule' }, { kind: 'constructor', reason: 'rule' },
+    { kind: 'make_directory', reason: 'PRIVATE' }, { kind: 'make_directory', reason: '__proto__' }, null]) {
+    assert.equal(facts(value), undefined);
+  }
+  ui.toolFinished({ name: 'browser' }, skipped);
+  assert.equal(ui.review.lastSkipped, undefined, 'a later skip without a decision must not inherit an earlier reason');
+});
+
+test('a late-finishing helper cannot replace a more recent approval decision', () => {
+  const ui = createHeadlessUI();
+  const skipped = { denied: true, not_executed: true, approval_status: 'skipped' };
+  const first = { name: 'edit_file' }, later = { name: 'make_directory' };
+  ui.skippedApproval(first, 'restricted');
+  ui.skippedApproval(later, 'rule');
+  ui.toolFinished(later, skipped);
+  ui.toolFinished(first, skipped);
+  assert.equal(ui.review.skipped, 2);
+  assert.deepEqual(ui.review.lastSkipped, { kind: 'make_directory', reason: 'rule' });
+});
+
+test('a real twenty-first skip is saved with its own reason even when no step slot remains', async () => {
+  const { finishReply } = await import('../src/api.js');
+  writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: [{ tool: 'make_directory', decision: 'ask' }] }));
+  const job = addJob({ name: 'Many changes', schedule: 'every 1h', workspace, prompt: 'Review changes.', approvalMode: 'ask' });
+  const request = (id, name, args) => finishReply({ role: 'assistant', content: null,
+    tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, 'tool_calls');
+  const replies = Array.from({ length: 20 }, (_, i) => request('note-' + i, 'edit_file',
+    { path: 'draft-' + i + '.txt', old_str: '', new_str: 'PRIVATE' }));
+  replies.push(request('folder', 'make_directory', { path: 'last-folder' }));
+  await runJobHere(job.id, { createAgent: (ui, options) =>
+    createAgent(ui, { ...deps, ...options, executeLlmCall: scripted(...replies, final()) }) });
+  const { items } = await reviewList();
+  const detail = await reviewDetail(items[0].id);
+  assert.equal(detail.review.skipped, 21);
+  assert.equal(detail.review.steps.length, 20);
+  assert.ok(detail.review.steps.every(step => step.kind === 'edit_file'));
+  assert.deepEqual(detail.review.lastSkipped, { kind: 'make_directory', reason: 'rule' });
+  assert.equal(detail.continuation, undefined);
+  assert.doesNotMatch(JSON.stringify(detail.review), /PRIVATE|last-folder|draft-/);
+  assert.equal(existsSync('last-folder'), false);
+});
+
 test('a specialist’s proposal can only run in its owner’s live context', async () => {
   const bot = createBot({ name: 'Research', mission: 'Review the report.', workspace });
   const other = createBot({ name: 'Second', mission: 'Review the report.', workspace });
@@ -502,6 +568,65 @@ test('two unattended skips never create an action button, even when both are har
   assert.equal(existsSync('one-skip') || existsSync('two-skips'), false);
 });
 
+test('one Ask rule prompts in chat and skips on both a paused one-off run and a scheduled run', async () => {
+  const path = 'dispatch-fixture';
+  const requests = () => scripted(callsWith('make_directory', { path }), final());
+  writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: [{ tool: 'make_directory', decision: 'ask' }] }));
+  const bot = createBot({ name: 'Dispatch', mission: 'Prepare shipments.', workspace });
+  const job = addJob({ name: 'Weekly shipments', botId: bot.id, prompt: 'Prepare the folder.', schedule: 'every 1h',
+    workspace, approvalMode: 'auto' });
+  setJobEnabled(job.id, false);
+  const decisions = [];
+  const ui = recordingUi();
+  ui.confirmTool = async (tool, options) => {
+    decisions.push({ kind: tool.name, reason: options.approvalReason });
+    return false;
+  };
+  const agent = quitAfter(createAgent(ui, { ...deps, scheduledBot: bot.id, executeLlmCall: requests() }));
+  await agent.start();
+  await agent.submit(job.prompt);
+  assert.deepEqual(decisions, [{ kind: 'make_directory', reason: 'rule' }]);
+  assert.equal(existsSync(path), false);
+  let asked = 0;
+  const scheduler = startScheduler({ intervalMs: 60_000, runJob: task => runJobHere(task.id, {
+    createAgent: (sink, options) => {
+      sink.confirmTool = async () => { asked++; return false; };
+      return createAgent(sink, { ...deps, ...options, executeLlmCall: requests() });
+    },
+  }) });
+  try {
+    await jobActionFromDesktop(job.id, 'run');
+    assert.equal(findJob(job.id).pause_after_run, true);
+    await scheduler.tick();
+    const one = lastRun(job.id);
+    assert.deepEqual(one.review.lastSkipped, decisions[0]);
+    assert.equal(findJob(job.id).enabled, false);
+    assert.equal(findJob(job.id).next_run_at, null);
+    await scheduler.tick();
+    assert.equal(findJob(job.id).runs, 1);
+    setJobEnabled(job.id, true);
+    updateJobs(jobs => jobs.map(item => item.id === job.id ? { ...item, next_run_at: new Date(Date.now() - 1_000).toISOString() } : item));
+    await scheduler.tick();
+    const timed = lastRun(job.id);
+    assert.equal(findJob(job.id).runs, 2);
+    assert.equal(findJob(job.id).enabled, true);
+    assert.notEqual(timed.started, one.started);
+    assert.deepEqual(timed.review.lastSkipped, decisions[0]);
+    assert.equal(asked, 0, 'neither background run asks the user to reply');
+    const { items } = await reviewList();
+    assert.deepEqual(items.map(item => item.id), [timed, one].map(run => [bot.id, job.id, runStem(run.started)].join('/')));
+    for (const [index, run] of [timed, one].entries()) {
+      const detail = await reviewDetail(items[index].id);
+      assert.equal(detail.sessionId, run.session);
+      assert.deepEqual(detail.source, { owner: bot.id, bot: bot.name, taskId: job.id, task: job.name, started: run.started });
+    }
+    assert.equal(existsSync(path), false);
+  } finally {
+    scheduler.stop();
+    await scheduler.idle();
+  }
+});
+
 test('one skip inside a longer set of changes remains review-only and shows what already ran', async () => {
   writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: [{ tool: 'make_directory', decision: 'ask' }] }));
   const job = addJob({ name: 'Two changes', schedule: 'every 1h', workspace, prompt: 'Work in the fixture', approvalMode: 'auto' });
@@ -513,9 +638,32 @@ test('one skip inside a longer set of changes remains review-only and shows what
   const { items } = await reviewList();
   const detail = await reviewDetail(items[0].id);
   assert.equal(items[0].review.skipped, 1);
+  assert.deepEqual(detail.review.lastSkipped, { kind: 'make_directory', reason: 'rule' });
+  const item = scheduleView().jobs[0];
+  const entry = item.recentRuns[0];
+  assert.deepEqual(entry.review.lastSkipped, detail.review.lastSkipped);
+  assert.deepEqual(detail.source, { owner: 'main', bot: 'Gizmo', taskId: job.id, task: job.name, started: entry.started });
   assert.equal(items[0].continuation, undefined);
   assert.equal(detail.actions.length, 2);
   assert.equal(detail.continuation, undefined);
+  // Changing the rule after the run must not rewrite its history. Use
+  // the actual task editor, shared reader and editable draft generator.
+  writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: [] }));
+  const { markup } = await import('./fixtures/renderer-components.js');
+  const { TaskEditor } = await import('../src/desktop/renderer/BotEditor.jsx');
+  const { RunReport } = await import('../src/desktop/renderer/RunReport.jsx');
+  const { reviewDraft } = await import('../src/desktop/renderer/workspace-view.js');
+  const editor = markup(TaskEditor, { owner: { id: 'main', name: 'Gizmo' }, entry: { type: 'task', item } });
+  const report = markup(RunReport, { id: items[0].id, entry });
+  const draft = reviewDraft(await reviewDetail(items[0].id));
+  const explanation = 'Gizmo skipped “Create a folder”. A shared Ask rule requires your approval. Background runs can’t wait for an answer.';
+  for (const output of [editor, report, draft]) {
+    assert.ok(output.includes(explanation), output);
+    assert.doesNotMatch(output, /skipped “Edit a file”|Approve and continue|only-skip/);
+  }
+  for (const html of [editor, report]) assert.match(html, /Review and edit in chat/);
+  assert.match(draft, /Leave completed work alone\. Do not repeat or change anything yet\./);
+  for (const value of [job.id, entry.started, detail.sessionId]) assert.ok(draft.includes(value));
   assert.equal(existsSync(join(SCHEDULE_RUNS_DIR, job.id, '.review-actions')), false);
   assert.equal(readFileSync('already-done.txt', 'utf8'), 'finished');
   assert.equal(existsSync('only-skip'), false);

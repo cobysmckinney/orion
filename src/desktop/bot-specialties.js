@@ -1,8 +1,10 @@
 // A desktop launch or profile save can queue work, never a roster read.
 // Process existing profiles one at a time after the model is ready.
 import { sideRequest } from '../agent/side-request.js';
+import { accessRevision, backgroundAllowed, readAutomaticAccess, subscribed } from '../automatic-access.js';
 import { needsSpecialty, suggestSpecialty } from '../bot-specialty.js';
 import { findBot, isBotId, listBots } from '../bots.js';
+import { machinePolicy } from '../machine-policy.js';
 
 export function createSpecialtyQueue({ callModel = sideRequest, changed = () => {} } = {}) {
   const pending = new Map();
@@ -29,13 +31,22 @@ export function createSpecialtyQueue({ callModel = sideRequest, changed = () => 
     }
     cancel(id);
     const job = { prompt, createdAt, automatic, controller: new AbortController() };
+    // A profile the user just saved can still request its own label.
+    // Filling in old profiles at launch requires permission for idle work.
+    const revision = automatic && accessRevision(bot);
+    function allowed(current) {
+      if (!job.automatic) return true;
+      const access = readAutomaticAccess();
+      return subscribed(current, access) && backgroundAllowed(access, machinePolicy()) && accessRevision(current, access) === revision;
+    }
+    if (!allowed(bot)) return;
     pending.set(id, job);
     tail = tail.then(async () => {
       if (pending.get(id) !== job) return;
       // A different window or chat may have changed this bot while it waited.
       const current = findBot(id);
-      if (current?.prompt === prompt && current.created_at === createdAt) {
-        await suggestSpecialty(current, callModel, job.controller.signal, { automatic: job.automatic });
+      if (current?.prompt === prompt && current.created_at === createdAt && allowed(current)) {
+        await suggestSpecialty(current, callModel, job.controller.signal, { automatic: job.automatic, allowed });
       }
     }).finally(() => {
       if (pending.get(id) !== job) return;

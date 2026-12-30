@@ -92,6 +92,7 @@ import { applyTheme, windowBackground } from './theme.js';
 import { contextMenuTemplate } from './context-menu.js';
 import { createAttentionNotifier } from './attention.js';
 import { startBotOutreach } from './outreach.js';
+import { automaticOptions, setAutomaticFolder } from './automatic-settings.js';
 import { closePromptOptions, closePromptAnswer, onCloseSetting } from './close-prompt.js';
 import { createWindowStateStore } from './window-state.js';
 import { APP_USER_MODEL_ID, ICON_ICO, ICON_PNG, STABLE_PNG_NAME, stableIconPath, refreshShortcuts, refreshMenuEntry, refreshLauncherCommands, refreshTerminalCommand, relaunchCommandLine, terminalCommandPaths, terminalCommandText, addGizmoCommand } from './app-identity.js';
@@ -205,7 +206,7 @@ async function withBackground(view) {
   if (view.scheduler?.enabled === false && !view.scheduler.runsDisabled) {
     for (const item of view.jobs ?? view.bots ?? []) item.runNowDisabled = SCHEDULING_PAUSED;
   }
-  return { ...view, background: await backgroundStatus() };
+  return { ...view, ...(view.bots && { downloadsFolder: app.getPath('downloads') }), background: await backgroundStatus() };
 }
 
 // A run's notification, raised here while this window runs the scheduler, so
@@ -464,6 +465,8 @@ function createChats() {
     // A chat made Done (settled) or closed: its browser tabs close (#810).
     onChatEnd: (chatId, options) => browser?.endChat(chatId, options),
     resetBrowser: chatId => browser?.endChat(chatId),
+    waitForDownloads: (id, signal) => browser?.waitForDownloads(id, signal),
+    downloading: id => browser?.downloading(id),
     // A suggestion can never bypass a pending browser decision.
     modelDone: () => preferences.read().modelDone,
     onScreen: () => windowInFront(window),
@@ -572,6 +575,11 @@ function installChatHandlers() {
   handle('chats:delete', chatId => chats.deleteChat(chatId));
   // The window's own preferences; a shorter automatic Done applies at once.
   handle('preferences:get', () => preferences.read());
+  handle('preferences:automatic-options', () => automaticOptions());
+  handle('preferences:automatic-folder', (id, revision, scope) => writePreferences(() => {
+    outreach?.cancel();
+    return setAutomaticFolder(id, revision, scope);
+  }));
   handle('preferences:set', changes => writePreferences(async () => {
     if (['automaticFollowUps', 'mutedFollowUps', 'automaticActions', 'mutedActions'].some(key => changes?.[key] !== undefined)) outreach?.cancel();
     const view = await preferences.set(changes);
@@ -1524,7 +1532,7 @@ app.whenReady().then(async () => {
   // A run this app starts may use its browser (src/browser/run-channel.js).
   const runJob = (job, options) => spawnJobProcess(job, { ...options,
     serve: options.automatic ? null : browserRunServer(browserHost, bots.computerFor(ownerOf(job))) });
-  function scheduleEvent({ type, job, result, removed, automatic, delayText = '' }) {
+  function scheduleEvent({ type, job, result, removed, automatic, automaticKey, delayText = '' }) {
     if (type === 'started') outreach?.cancel();
     const label = automatic ? "Automatic work" : "Scheduled task";
     globalActivity((type === 'started' ? `${label} started: ${job.name}` : `${label} ${job.name}: ${result.outcome}`) + delayText);
@@ -1533,7 +1541,8 @@ app.whenReady().then(async () => {
     // or busy chat, including when the scheduler failed to save the file.
     if (type === 'finished' && !removed && !result.quiet && !hasTaskThread(job)) {
       chats.botRunFinished(job.id, {
-        outcome: result.outcome, report: result.reply || result.error, recorded: Boolean(result.runRecord) });
+        outcome: result.outcome, report: result.reply || result.error, recorded: Boolean(result.runRecord),
+        ...(automatic && { automatic: automaticKey ?? null }) });
     }
   }
   // A run that needs the model waits for the network after sleep (#777).

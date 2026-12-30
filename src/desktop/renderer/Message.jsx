@@ -1,5 +1,6 @@
 import React, { memo, useContext, useState } from 'react';
 import { WorkflowEditor } from './WorkflowEditor.jsx';
+import { WorkSuggestions } from './OpenWork.jsx';
 import { ReplyDetails, ReplyChat } from './ReplyDetails.jsx';
 import { ReplyFiles } from './FileRows.jsx';
 import { Markdown } from './Markdown.jsx';
@@ -10,10 +11,9 @@ import { AUTOMATIC_FILES, FOLLOW_UP, isReplyRole } from '../../ui-roles.js';
 import { BotAvatar, SpeakingBot } from './BotAvatar.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
 import { resultTime } from './task-thread.js';
-import { Button, CopyButton, MenuItem, onMenuKeys, useMenu } from './ui.jsx';
-import { Icon, IconButton } from './Icons.jsx';
+import { Button, CopyButton } from './ui.jsx';
+import { Icon } from './Icons.jsx';
 import { api, useChatActions } from './chat-actions.js';
-import { repeatDraft, skillDraft } from './bot-editor.js';
 
 export function TaskSources({ sources }) {
   const owner = useContext(SpeakingBot) ?? MAIN_BOT;
@@ -27,35 +27,35 @@ export function TaskSources({ sources }) {
     </button>);
 }
 
-function ReplyMenu({ request, receipt }) {
+function ReuseTask({ request, receipt }) {
   const chatId = useContext(ReplyChat);
-  const [workflow, setWorkflow] = useState(false);
-  const canDraft = chatId && receipt?.workflow;
-  const actions = useChatActions();
   const bot = useContext(SpeakingBot);
-  const { open, setOpen, root, trigger, act } = useMenu();
-  return <div className="tool-menu-root" ref={root}>
-    <IconButton ref={trigger} icon="more" label="Reply actions" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
-    {open && <div className="tool-menu reply-menu" role="menu" aria-label="Reply actions" onKeyDown={onMenuKeys}>
-      {canDraft && <MenuItem autoFocus onClick={act(() => setWorkflow(true))}>
-        <Icon name="layers" size={16} />Save workflow
-      </MenuItem>}
-      <MenuItem autoFocus={!canDraft} onClick={act(() => actions.taskDraft(bot, repeatDraft(request)))}>
-        <Icon name="clock" size={16} />Repeat on a schedule
-      </MenuItem>
-      <MenuItem onClick={act(() => actions.draftSkill(bot, skillDraft(request)))}>
-        <Icon name="pencil" size={16} />Draft a skill
-      </MenuItem>
-    </div>}
-    {workflow && <WorkflowEditor chatId={chatId} id={receipt.id} close={() => setWorkflow(false)} />}
-  </div>;
+  const [open, setOpen] = useState(false);
+  const id = chatId && receipt?.workflow ? receipt.id : null;
+  if (!request && !id) return null;
+  return <>
+    <Button small variant="text" icon="layers" className="reply-reuse" aria-haspopup="dialog" onClick={() => setOpen(true)}>Reuse this task</Button>
+    {open && <WorkflowEditor key={id} chatId={chatId} id={id} bot={bot}
+      request={receipt?.correction || receipt?.remembered ? null : request} close={() => setOpen(false)} />}
+  </>;
+}
+
+// Pick lines of a finished reply for this bot’s own checklist.
+function AddOpenWork({ request, receipt }) {
+  const chatId = useContext(ReplyChat);
+  const [open, setOpen] = useState(false);
+  if (!request || !chatId || !receipt?.id) return null;
+  return <>
+    <Button small variant="text" icon="check" className="reply-open-work" aria-haspopup="dialog" onClick={() => setOpen(true)}>Add to Open work</Button>
+    {open && <WorkSuggestions chatId={chatId} replyId={receipt.id} close={() => setOpen(false)} />}
+  </>;
 }
 
 // A message's own actions (Copy), shown when it is hovered or focused.
 export function MessageActions({ text, request, receipt, label = 'Copy', title = 'Copy as Markdown' }) {
   if (!String(text ?? '').trim()) return null;
   return <div className="message-actions"><CopyButton text={text} label={label} title={title} />
-    {request && <ReplyMenu request={request} receipt={receipt} />}</div>;
+    <ReuseTask request={request} receipt={receipt} /><AddOpenWork request={request} receipt={receipt} /></div>;
 }
 
 export function Author({ label, error = false, state, children }) {

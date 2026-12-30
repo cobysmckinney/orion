@@ -108,9 +108,8 @@ function HistoryRow({ row, chatId, owner, profile, list, handlers, inspect, expa
     {attached && row.attachmentId && row.owner === owner.id &&
       <AttachmentAction row={row} chatId={chatId} attach={handlers.attachHistoryFile} />}
     {preview && expanded && <div className="history-body">
-      {row.type === 'report' ? <RunReport id={row.reportId} initialPage={row.page}>{(run, body) => <>
-        {run.errors.length > 0 && <p>{run.errors.join('\n')}</p>}{body}
-      </>}</RunReport> : <SavedChat chatId={chatId} row={row} onResume={live ? () => handlers.openWork(live.id)
+      {row.type === 'report' ? <RunReport id={row.reportId} initialPage={row.page} />
+        : <SavedChat chatId={chatId} row={row} onResume={live ? () => handlers.openWork(live.id)
         : row.owner === MAIN_BOT ? handlers.openSession
         : profile ? () => handlers.openHistoryChat(chatId, row) : null} />}
     </div>}

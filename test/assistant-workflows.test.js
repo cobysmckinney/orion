@@ -4,7 +4,9 @@ import { waitingNow } from '../src/desktop/renderer/waiting-now.js';
 import { browserViewOf } from '../src/desktop/renderer/browser-panel-view.js';
 import { createChat, applyChatEvent } from '../src/desktop/renderer/chat-store.js';
 import { restoredRequest } from '../src/desktop/renderer/turns.js';
-import { BOT_STARTERS, briefingAccount, briefingTask, repeatDraft, skillDraft } from '../src/desktop/renderer/bot-editor.js';
+import { BOT_STARTERS, briefingAccount, briefingTask, googleBriefingAccount, inboxDraft, includeCalendar, repeatDraft,
+  skillDraft, suggestedBriefAccount } from '../src/desktop/renderer/bot-editor.js';
+import { INBOX_REQUEST, MAIL_AND_CALENDAR, MAIL_ONLY } from '../src/daily-brief.js';
 import { BRIEF_REQUEST, briefActions, briefMailbox, briefParts, briefDraft } from '../src/desktop/renderer/briefing.js';
 
 test('Waiting now tracks live prompt and tab identities independently of saved run outcomes', () => {
@@ -78,8 +80,9 @@ test('a restored multi-step answer can repeat the right request without crossing
 
 test('daily briefs keep source links, check times, updated meeting times and gaps with the right items', () => {
   const starter = BOT_STARTERS.find(item => item.label === 'Briefing');
-  assert.equal(starter.starter.text, BRIEF_REQUEST);
-  assert.equal(briefingTask({ ...starter, time: '08:00' }).prompt, BRIEF_REQUEST);
+  assert.equal(inboxDraft(starter.starter.daily).instructions, BRIEF_REQUEST);
+  assert.equal(briefingTask({ ...starter, time: '08:00' }), null);
+  assert.equal(briefingTask({ ...starter, time: '08:00', daily: true }).prompt, BRIEF_REQUEST);
   assert.match(BRIEF_REQUEST, /sent replies.*latest time.*omit cancellations and resolved commitments/);
   const text = [
     'Run report · 08:09', '## Decide today', '- None', '## Meeting prep',
@@ -101,6 +104,40 @@ test('daily briefs keep source links, check times, updated meeting times and gap
   const draft = briefDraft(items[1].item, items[1].draft);
   assert.match(draft, /Do not create a mailbox draft, send anything/);
   assert.doesNotMatch(draft, /14:30|Agenda/);
+});
+
+test('the shared inbox draft changes coverage without losing custom instructions, timing or the chosen mailbox', () => {
+  const now = new Date(2027, 0, 20, 23, 58).getTime();
+  const inbox = inboxDraft(false, now);
+  assert.equal(inbox.kind, 'once');
+  assert.equal(inbox.at, '2027-01-21T00:03');
+  assert.equal(inbox.instructions, INBOX_REQUEST);
+  assert.doesNotMatch(inbox.instructions, /calendar|meeting prep/i);
+  assert.deepEqual(inbox.requiredSources, MAIL_ONLY);
+  const both = includeCalendar({ ...inbox, briefSource: 'google', kind: 'daily' }, true);
+  assert.deepEqual([both.requiredSources, both.name, both.instructions], [MAIL_AND_CALENDAR, 'Daily brief', BRIEF_REQUEST]);
+  const custom = { ...both, name: 'Vendor replies', instructions: 'Prioritize replies from suppliers.' };
+  assert.deepEqual(includeCalendar(custom, false), { ...custom, requiredSources: MAIL_ONLY });
+  assert.equal(includeCalendar(both, false).instructions, INBOX_REQUEST);
+});
+
+test('the inbox preview never combines Gmail and a separately connected Microsoft calendar', () => {
+  const google = { account: 'gmail@example.invalid', granted: ['gmail'], scheduled: true };
+  const microsoft = { signedIn: true, account: { username: 'work@example.invalid', permissions: ['Calendars.Read'] } };
+  assert.equal(suggestedBriefAccount(null, google), 'google');
+  assert.equal(suggestedBriefAccount(microsoft, google), 'google');
+  const restricted = { ...google, botIds: ['abc12345'] };
+  assert.equal(suggestedBriefAccount(microsoft, restricted, 'abc12345'), 'google');
+  assert.equal(suggestedBriefAccount(microsoft, restricted, 'def67890'), 'microsoft');
+  assert.deepEqual(googleBriefingAccount(google, ['gmail']), { name: google.account });
+  assert.match(googleBriefingAccount(google).warning, /Calendar/);
+  assert.match(googleBriefingAccount({ ...google, scheduled: false }, ['gmail']).warning, /scheduled reads/);
+  microsoft.account.permissions.push('Mail.Read');
+  assert.equal(suggestedBriefAccount(microsoft, google), 'microsoft');
+  assert.deepEqual(briefingAccount(microsoft), { name: microsoft.account.username });
+  microsoft.account.permissions.shift();
+  assert.deepEqual(briefingAccount(microsoft, [['messages', 'mail']]), { name: microsoft.account.username });
+  assert.match(briefingAccount(microsoft).warning, /calendar/);
 });
 
 test('brief follow-ups offer watches for Outlook and Gmail, keeping unrelated sources out', () => {

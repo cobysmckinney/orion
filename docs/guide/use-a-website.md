@@ -24,7 +24,7 @@ A site that asks for a smart card or another client certificate waits for you to
 
 Select the bot that will use the site, then open **Browser** and sign in yourself. The bot can work with pages in that account while the sign-in lasts. Its scheduled tasks use the same sign-in, with fresh tabs that close at the end of each run.
 
-New specialists have separate browser profiles. Select the bot’s name at the top of the browser to check which sign-ins it uses. **Computer settings** lets specialists switch to shared sign-ins and history. Signing out or clearing data affects every bot using that profile. Bookmarks are shared across profiles.
+New specialists have separate browser profiles. Select the bot’s name at the top of the browser to check which sign-ins it uses. **Folder and browser profile** lets specialists switch to shared sign-ins and history. Signing out or clearing data affects every bot using that profile. Bookmarks are shared across profiles.
 
 ## Good to know
 

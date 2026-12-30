@@ -453,6 +453,33 @@ test("specialists never displace Gizmo's open work, even at the old list limit",
   assert.equal(manager.openBot(ids.at(-1)).id, opened.at(-1));
 });
 
+test("a download starting between the wait and the schedule lock preserves this bot's tabs and folder", async t => {
+  const bots = await import("../src/bots.js");
+  const api = await import("../src/desktop/bots-data.js");
+  const computer = { ownFolder: true, ownBrowser: true };
+  const bot = bots.createBot({ name: "Transfers", mission: "Organize files.", computer });
+  const events = [];
+  const { manager, first } = await managerWith(() => assert.fail("no model call"), {
+    bots: api.botChatDirectory,
+    waitForDownloads: id => { events.push(["wait", id]); },
+    downloading(id) { events.push(["check", id]); return true; },
+    resetBrowser: id => events.push(["reset", id]),
+  });
+  t.after(async () => { await manager.quitAll({ timeoutMs: 2000 }); bots.deleteBot(bot.id); });
+  const { id } = manager.openBot(bot.id);
+  await manager.whenStarted(id);
+  manager.activate(first);
+  const switchFolder = waitForDownloads => api.botActionFromDesktop(bot.id, "computer",
+    { ...computer, ownFolder: false, waitForDownloads, taskIds: [] }, manager.computerChange(bot.id));
+  await assert.rejects(switchFolder(true), /Another download/);
+  assert.deepEqual(events, [["wait", id], ["check", id]]);
+  assert.equal(api.botFolder(bot.id), bot.workspace);
+  assert.equal(manager.get(id).agent.directory, bot.workspace);
+  await switchFolder(false);
+  assert.deepEqual(events.slice(2), [["reset", id]], "only an explicit stop allows the switch now");
+  assert.notEqual(api.botFolder(bot.id), bot.workspace);
+});
+
 test("an unavailable computer blocks just its bot and can be repaired without losing the conversation", async t => {
   const bots = await import("../src/bots.js");
   const api = await import("../src/desktop/bots-data.js");

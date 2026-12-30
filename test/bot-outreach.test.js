@@ -15,11 +15,18 @@ const { createBot, deleteBot, notebookHistory, pendingChat, updateBot, writeNote
 const { reviewBotChat } = await import("../src/bot-chat-review.js");
 const { DEFAULT_MISSION } = await import("../src/bot-tasks.js");
 const { createChatManager, createChatListStore } = await import("../src/desktop/chats.js");
-const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+const { botChatDirectory, createBotFromDesktop, botActionFromDesktop } = await import("../src/desktop/bots-data.js");
+const { editorForm, saveBotProfile } = await import("../src/desktop/renderer/bot-editor.js");
 const { forBot } = await import("../src/desktop/data.js");
 const { suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
+const { actionsEnabled } = await import("../src/automatic-work.js");
+const { needsSpecialty } = await import("../src/bot-specialty.js");
+const { automaticOptions, setAutomaticFolder } = await import("../src/desktop/automatic-settings.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
 const { createBotOutreach } = await import("../src/desktop/outreach.js");
+const { openWorkActions } = await import("../src/desktop/open-work.js");
+const { activeReply } = await import("../src/desktop/replies.js");
+const { openWorkStore, WORK_LIMIT } = await import("../src/open-work.js");
 const { actionAvailable, claimAction, claimOpportunity, finishOpportunity, outreachStore, withinLimits } = await import("../src/desktop/outreach-state.js");
 const { fingerprint } = await import("../src/desktop/outreach-sources.js");
 const { reviewed, reviewId } = await import("../src/run-issues.js");
@@ -53,14 +60,29 @@ beforeEach(() => {
   writeFileSync(CONFIG_PATH, baseConfig);
 });
 
+async function watch(bot, scope = "names") {
+  const { folder } = automaticOptions().find(entry => entry.id === bot.id);
+  return setAutomaticFolder(bot.id, folder.revision, scope);
+}
+
+// Existing positive cases exercise an opted-in profile. Consent tests use
+// the saved state unchanged, including the absence of a preferences file.
 async function desktop(t, decide, { chatReply, ...overrides } = {}) {
+  const preferences = createPreferences();
+  if (!overrides.savedOnly) {
+    if (!preferences.read().automaticChoiceMade) await preferences.set({ automaticFollowUps: true, automaticActions: true });
+    for (const bot of automaticOptions()) {
+      if (bot.folder?.path && bot.folder.scope === "off" && !bot.folder.changed) {
+        await watch(bot, bot.assignment && preferences.read().automaticActions ? "documents" : "names");
+      }
+    }
+  }
   let time = Date.now();
   const now = () => time;
   const calls = [], notices = [], events = [];
-  const preferences = createPreferences();
   const store = overrides.store ?? outreachStore();
   const api = async (messages, _stream, signal, options) => {
-    if (!messages[0]?.content?.startsWith("GIZMO FOLLOW-UP DECISION")) return chatReply ? chatReply() : final("I’ve drafted an outline.");
+    if (!messages[0]?.content?.startsWith("GIZMO FOLLOW-UP DECISION")) return chatReply ? chatReply() : final(overrides.reply ?? "I’ve drafted an outline.");
     const input = JSON.parse(messages[0].content.split("\n").at(-1));
     calls.push({ input, options, messages });
     return final(JSON.stringify(await decide(input, calls.length, signal)));
@@ -74,7 +96,8 @@ async function desktop(t, decide, { chatReply, ...overrides } = {}) {
   service = createBotOutreach({ chats, preferences, store, now, notify: notice => notices.push(notice), ...overrides });
   t.after(async () => { service.close(); await chats.quitAll(); });
   const tick = async (minutes = 0) => { time += minutes * MINUTE; await service.tick(); };
-  return { chats, preferences, store, first, events, calls, notices, now, tick, service };
+  const work = openWorkActions(chats, activeReply, { now, history: store });
+  return { chats, preferences, store, first, events, calls, notices, now, tick, service, work };
 }
 
 test("a specialist can message first without ever being opened, scheduling work or taking focus", async t => {
@@ -106,6 +129,76 @@ test("a specialist can message first without ever being opened, scheduling work 
   assert.equal(calls.length, 1, "a post never prompts another review");
   await chats.submit(chat.id, "Use May.").done;
   assert.equal(recentExchange(chat.agent.conversation).user, "Use May.");
+});
+
+test("a new paused Morning briefing cannot trigger an assignment or an automatic specialty request", async t => {
+  const { tick, calls, chats } = await desktop(t, () => quiet);
+  const { createSpecialtyQueue } = await import("../src/desktop/bot-specialties.js");
+  const queue = createSpecialtyQueue({ callModel: async () => calls.push("specialty") });
+  t.after(queue.close);
+  const { created } = await createBotFromDesktop({
+    name: "Daybreak", mission, starter: "morning-briefing", enabled: false, schedule: null,
+    firstTask: { name: "Morning briefing", schedule: "45 7 * * 1-5", prompt: "Use the morning-briefing skill.",
+      enabled: false, scope: "daily-brief-read-only", briefSource: "microsoft" },
+  }, workspace);
+  queue.saved(created);
+  queue.start();
+  await queue.idle();
+  await tick(6);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(chats.historyChats(created), []);
+  writeFileSync(join(readJobs()[0].workspace, "unrequested.pdf"), "Private");
+  await tick(2);
+  await tick(6);
+  assert.deepEqual(calls, []);
+});
+
+test("a specialist made from instructions stays out of automatic work until explicitly enabled", async t => {
+  const { tick, calls, notices, chats, preferences } = await desktop(t, () => answer());
+  const api = { bots: { create: fields => createBotFromDesktop(fields, workspace) } };
+  const form = { ...editorForm(null, () => ({})), name: "Planner", instructions: mission, label: "Custom" };
+  const { created } = await saveBotProfile(api, "new", "profile", form);
+  const [bot] = readJobs();
+  assert.equal(bot.id, created);
+  await tick(6);
+  assert.equal(calls.length, 0, "the new assignment cannot start a check");
+  assert.deepEqual([bot.enabled, bot.schedule, bot.next_run_at], [false, null, null]);
+  assert.deepEqual(chats.historyChats(created), []);
+  await assert.rejects(watch(bot), /settings/);
+  writeFileSync(join(bot.workspace, "arrival.txt"), "private");
+  await tick(2);
+  await tick(2);
+  assert.equal(calls.length, 0, "neither can new files");
+  assert.equal(notices.length, 0);
+  await botActionFromDesktop(created, "run");
+  await tick(1);
+  assert.equal(calls.length, 0, "a queued Run now is not consent for idle checks");
+  await botActionFromDesktop(created, "pause");
+  await assert.rejects(botActionFromDesktop(created, "resume-on-demand"), /follow-ups/);
+  assert.equal(readJobs()[0].enabled, false);
+  await botActionFromDesktop(created, "allow-follow-ups");
+  const [allowed] = readJobs();
+  assert.deepEqual([allowed.enabled, allowed.approval_mode, allowed.next_run_at], [true, "ask", null]);
+  assert.equal(actionsEnabled(allowed, preferences.read()), false);
+  await tick(6);
+  assert.equal(calls.length, 0, "allowing messages never replays the copied assignment");
+});
+
+test("a paused on-demand specialist returns to automatic work only when enabled, never through Run now", async t => {
+  const { tick, calls } = await desktop(t, () => answer());
+  const bot = make("Planner", mission, true);
+  await botActionFromDesktop(bot.id, "pause");
+  await tick(6);
+  await botActionFromDesktop(bot.id, "run");
+  await tick(1);
+  assert.equal(calls.length, 0, "a queued Run now is not consent for idle checks");
+  await botActionFromDesktop(bot.id, "pause");
+  await botActionFromDesktop(bot.id, "resume-on-demand");
+  await tick(1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].input.source, "new assignment");
+  assert.equal(calls[0].input.evidence, mission);
+  assert.equal(readJobs()[0].next_run_at, null);
 });
 
 test("a bot chooses when to revisit an implied deadline, then decides again from the current context", async t => {
@@ -718,9 +811,147 @@ test("files received while muted are not replayed on resume", async t => {
   assert.equal(calls[0].input.evidence, "new item.pdf");
 });
 
+for (const source of ["restricted", "muted", "ordinary", "scheduled"]) {
+  test(`a template from the ${source} bot is quiet from its first scan and starts only with a fresh document`, async t => {
+    const original = createBot({ name: "Planner", workspace, mission, computer: { ownFolder: true, ownBrowser: true },
+      approvalMode: source === "restricted" ? "ask" : "auto", schedule: source === "scheduled" ? "every 1h" : null });
+    writeNotebook(original.id, "A personal note.");
+    writeFileSync(join(original.workspace, "private.pdf"), "Private");
+    if (source === "scheduled") addJob({ name: "Daily", botId: original.id, schedule: "every 1d", prompt: "Review yesterday." });
+    const saved = readJobs();
+    // The original has its own eligibility. Observe just the new profile
+    // without muting that original to get an empty call log.
+    const { tick, calls, preferences, chats } = await desktop(t, () => quiet, {
+      jobs: () => readJobs().filter(bot => !saved.some(item => item.id === bot.id)),
+      runMission: () => assert.fail("a quiet decision cannot start work"),
+    });
+    if (source === "muted") await preferences.set({ mutedFollowUps: [original.id], mutedActions: [original.id] });
+    const prefs = preferences.read();
+    const form = editorForm({ type: "bot", item: { ...original, mission, notebook: "A personal note." } },
+      () => ({ shape: 4, color: 1 }), true);
+    const { created, bots } = await createBotFromDesktop({ name: form.name, mission: form.instructions,
+      quiet: form.quiet, schedule: null, firstTask: null, computer: form.computer, approvalMode: form.approvalMode }, workspace);
+    const copy = () => readJobs().find(bot => bot.id === created);
+    await tick(6);
+    assert.deepEqual(calls.map(call => call.input.source), [], "a copied assignment should never prompt the model");
+    assert.equal(needsSpecialty(copy()), false);
+    assert.equal(actionsEnabled(copy(), prefs), false);
+    assert.equal(copy().approval_mode, "ask");
+    assert.equal(copy().enabled, false);
+    assert.equal(copy().schedule, null);
+    assert.equal(copy().next_run_at, null);
+    assert.notEqual(copy().computer.key, original.computer.key);
+    assert.notEqual(copy().workspace, original.workspace);
+    assert.deepEqual(readdirSync(copy().workspace), []);
+    assert.ok(!bots.find(bot => bot.id === created).notebook);
+    writeFileSync(join(copy().workspace, "before.pdf"), "Old");
+    await tick(1);
+    await tick(6);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(chats.historyChats(created), []);
+    // Changing the draft in Profile also needs no AI or assignment.
+    await botActionFromDesktop(created, "profile", { name: form.name, mission: mission + " Include invoices." });
+    await tick(6);
+    await assert.rejects(botActionFromDesktop(created, "allow-actions"), /follow-ups/);
+    await assert.rejects(watch(copy()), /settings/, "a quiet copy cannot be watched");
+    await botActionFromDesktop(created, "allow-follow-ups");
+    assert.equal(automaticOptions().find(bot => bot.id === created).folder.scope, "off", "messages never include a folder watch");
+    await assert.rejects(watch(copy(), "documents"), /settings/);
+    await watch(copy());
+    assert.equal(actionsEnabled(copy(), prefs), false);
+    await tick(1);
+    await tick(6);
+    assert.deepEqual(calls, [], "turning on messages should not replay the original or edited assignment");
+    await botActionFromDesktop(created, "allow-actions");
+    assert.equal(actionsEnabled(copy(), prefs), true);
+    await tick(1);
+    await tick(6);
+    assert.deepEqual(calls, [], "turning on actions should not replay the first file");
+    await watch(copy(), "documents");
+    await tick(1);
+    await tick(6);
+    assert.deepEqual(calls, [], "watching documents should not replay the first file");
+    writeFileSync(join(copy().workspace, "fresh.pdf"), "New");
+    await tick(1);
+    await tick(1);
+    assert.deepEqual(calls.map(({ input }) => [input.source, input.evidence, input.actions]), [["new filenames", "fresh.pdf", ["mission"]]]);
+    assert.deepEqual(readJobs().filter(job => job.id !== created), saved);
+    assert.deepEqual(preferences.read(), prefs);
+  });
+}
+
+test("a new bot’s work choice is enforced on the first desktop save, independently from its instruction template", async t => {
+  const { tick, calls, preferences } = await desktop(t, () => quiet, { runMission: () => assert.fail("quiet decision") });
+  const api = { bots: { create: fields => createBotFromDesktop(fields, workspace) } };
+  const base = { ...editorForm(null, () => ({})), instructions: mission, label: "Briefing" };
+  const save = workMode => saveBotProfile(api, "new", "profile", { ...base, name: workMode, workMode });
+  await assert.rejects(save("unexpected"), /preference/);
+  await assert.rejects(createBotFromDesktop({ name: "Both", mission, schedule: null, quiet: true, workMode: "automatic" }, workspace), /preference/);
+  assert.deepEqual(readJobs(), []);
+  const manual = (await save(base.workMode)).created;
+  const messages = (await save("messages")).created;
+  const automatic = (await save("automatic")).created;
+  const jobs = readJobs();
+  assert.deepEqual(jobs.map(job => [job.id, job.schedule, job.next_run_at, job.enabled, job.approval_mode, actionsEnabled(job, preferences.read())]), [
+    [manual, null, null, false, "ask", false], [messages, null, null, true, "ask", false], [automatic, null, null, true, "auto", true],
+  ]);
+  assert.equal(needsSpecialty(jobs[0]), false);
+  await tick(6);
+  assert.deepEqual(calls.map(({ input }) => input.source), ["new assignment"]);
+  assert.ok(calls[0].input.actions.includes("mission"));
+  for (const job of jobs.slice(0, 2)) writeFileSync(join(job.workspace, job.name + "-unwatched.pdf"), "Fixture");
+  await tick(1);
+  await tick(1);
+  assert.equal(calls.length, 1, "a work choice never watches a folder");
+  await assert.rejects(watch(jobs[0]), /settings/);
+  await watch(jobs[1]);
+  for (const job of jobs.slice(0, 2)) writeFileSync(join(job.workspace, job.name + ".pdf"), "Fixture");
+  await tick(1);
+  await tick(1);
+  assert.deepEqual(calls.slice(1).map(({ input }) => [input.evidence, input.actions]), [["messages.pdf", []]]);
+  await botActionFromDesktop(messages, "allow-actions");
+  assert.ok(actionsEnabled(readJobs().find(job => job.id === messages), preferences.read()));
+});
+
+test("running quiet instructions once and changing a schedule never grant follow-ups or actions", async t => {
+  const draft = { name: "Copy", mission, schedule: null, quiet: true, enabled: true, approvalMode: "auto",
+    computer: { ownFolder: false, ownBrowser: false } };
+  await assert.rejects(createBotFromDesktop({ ...draft, schedule: "every 1h" }, workspace), /quiet/);
+  await assert.rejects(createBotFromDesktop({ ...draft, firstTask: { name: "Added", schedule: "every 1h", prompt: mission } }, workspace), /quiet/);
+  await assert.rejects(createBotFromDesktop({ ...draft, quiet: "maybe" }, workspace), /preference/);
+  const { tick, calls, preferences } = await desktop(t, () => quiet);
+  const { created, bots } = await createBotFromDesktop(draft, workspace);
+  assert.ok(bots[0].quiet && bots[0].computer.ownFolder && bots[0].computer.ownBrowser);
+  await botActionFromDesktop(created, "run");
+  const [queued] = readJobs();
+  assert.ok(queued.enabled && queued.pause_after_run);
+  await tick(6);
+  assert.equal(calls.length, 0);
+  assert.equal(actionsEnabled(queued, preferences.read()), false);
+  await assert.rejects(botActionFromDesktop(created, "allow-follow-ups"), /finish/);
+  await botActionFromDesktop(created, "pause");
+  await botActionFromDesktop(created, "timing", "every 1h");
+  await assert.rejects(botActionFromDesktop(created, "allow-follow-ups"), /resume/);
+  await botActionFromDesktop(created, "resume");
+  const [scheduled] = readJobs();
+  writeFileSync(join(scheduled.workspace, "during.pdf"), "Still private");
+  await tick(1);
+  await tick(6);
+  assert.equal(calls.length, 0);
+  await botActionFromDesktop(created, "allow-follow-ups");
+  await assert.rejects(botActionFromDesktop(created, "allow-actions"), /scheduled/);
+  const [after] = readJobs();
+  assert.equal(after.approval_mode, "ask");
+  assert.equal(after.next_run_at, scheduled.next_run_at);
+  const other = updateBot(make().id, { approvalMode: "ask" });
+  await assert.rejects(botActionFromDesktop(other.id, "allow-follow-ups"), /review/i);
+  await assert.rejects(botActionFromDesktop(other.id, "allow-actions"), /review/i);
+});
+
 test("a newly created specialist can notice an arrival even before its first check", async t => {
   const { tick, calls } = await desktop(t, () => quiet);
   const bot = make("Mailroom", DEFAULT_MISSION, true);
+  await watch(bot);
   writeFileSync(join(bot.workspace, "first.txt"), "First arrival");
   await tick(1);
   await tick(1);
@@ -731,6 +962,7 @@ for (const pause of ["bot", "all bots", "scheduler"]) {
   test(`a new specialist skips arrivals before its first check when paused (${pause})`, async t => {
     const { preferences, tick, calls } = await desktop(t, () => quiet);
     const bot = make("Mailroom", DEFAULT_MISSION, true);
+    await watch(bot);
     if (pause === "scheduler") saveConfig({ SCHEDULER_ENABLED: "0" });
     else await preferences.set(pause === "bot" ? { mutedFollowUps: [bot.id] } : { automaticFollowUps: false });
     writeFileSync(join(bot.workspace, "muted.txt"), "While paused");
@@ -845,6 +1077,7 @@ for (const [control, category] of [["bot mute", "all"], ["all actions", "prefere
     assert.equal(actionAvailable(before.store.read().checks, owner, before.now()), false);
     const started = [];
     const { tick, calls, notices } = await desktop(t, input => doMission(input.evidence), {
+      savedOnly: true,
       runMission: async (_, task, reserve) => { if (await reserve()) started.push(task); return true; },
     });
     await tick(1);
@@ -852,6 +1085,14 @@ for (const [control, category] of [["bot mute", "all"], ["all actions", "prefere
     assert.deepEqual(started, []);
     assert.deepEqual(notices, []);
     assert.deepEqual(calls, []);
+    if (category === "all" || category === "preferences") {
+      assert.equal(automaticOptions().find(row => row.id === bot.id).folder.scope, "off");
+      writeFileSync(join(bot.workspace, "after-import.txt"), "Still private");
+      await tick(1);
+      await tick(1);
+      assert.deepEqual(calls, []);
+      await watch(bot, "documents");
+    }
     writeFileSync(join(bot.workspace, "permitted.txt"), "New notes");
     await tick(1);
     await tick(1);
@@ -1339,10 +1580,10 @@ test("an existing specialist independently selects work when a document arrives 
     },
   });
   t.after(async () => { scheduler.stop(); await scheduler.idle(); });
-  const env = await desktop(t, () => doMission("forecast.txt"), { runMission: scheduler.startMission });
-  const { chats, first, tick, store, calls, notices } = env;
   const write = (name, text) => writeFileSync(join(bot.workspace, name), text);
   write("registered.txt", "Already present");
+  const env = await desktop(t, () => doMission("forecast.txt"), { runMission: scheduler.startMission });
+  const { chats, first, tick, store, calls, notices } = env;
   await tick();
   write("May  forecast.txt", "Part of the file");
   write("desktop.ini", "An unrelated Windows setting");
@@ -1847,7 +2088,15 @@ test("a replacement specialist folder never inherits a pending document from a d
   writeFileSync(join(bot.workspace, "next.pdf"), "Next");
   await tick(1);
   await tick(1);
-  assert.deepEqual(calls.map(call => call.input.evidence), ["next.pdf"]);
+  assert.equal(calls.length, 0, "the choice belongs to the folder it was made for");
+  await watch(bot, "documents");
+  await tick(1);
+  await tick(1);
+  assert.equal(calls.length, 0);
+  writeFileSync(join(bot.workspace, "allowed.pdf"), "Allowed");
+  await tick(1);
+  await tick(1);
+  assert.deepEqual(calls.map(call => call.input.evidence), ["allowed.pdf"]);
 });
 
 test("a copy that continues across a restart must settle again before any action", async t => {
@@ -1888,4 +2137,401 @@ test("a claimed action with an unknown outcome is never dispatched again", async
   assert.equal(after.calls.length, 0);
   assert.equal(launches, 1);
   assert.equal(readJobs().find(row => row.id === bot.id).next_run_at, null);
+});
+
+const commitments = "For Friday:\n- [ ] Confirm the venue\n- **Confirm catering**\n- [x] Already done\n- password: never-save-this\n- https://example.org/private";
+const venue = "Confirm the venue", catering = "Confirm catering";
+const replyOf = (chats, chatId) => chats.get(chatId).agent.sessionSnapshot().replyRecords.at(-1).id;
+
+async function acceptCommitments({ chats, work, first }, chatId = first) {
+  await chats.submit(chatId, "We need to settle the venue and catering by Friday.").done;
+  const reply = replyOf(chats, chatId);
+  const offers = work.suggestions(chatId, reply);
+  assert.deepEqual(offers.map(row => row.title), [venue, catering]);
+  assert.deepEqual(work.list(chatId), [], "viewing a suggestion never accepts it");
+  for (const offer of offers) await work.add(chatId, offer.title, reply, offer.key);
+  const items = work.list(chatId);
+  assert.equal(items.length, 2);
+  assert.ok(items.every(item => item.linked && item.source.chatId === chatId));
+  assert.notEqual(items[0].id, items[1].id);
+  return items;
+}
+
+test("closing one of two commitments at the final write retires only its reminder, even after a restart", async t => {
+  addJob({ name: "Friday reminder", prompt: "Remind me to confirm the venue.", schedule: "0 9 * * 5" });
+  const jobs = readJobs();
+  const actual = outreachStore();
+  let closeAtDelivery = false, interrupted = false;
+  const store = { ...actual, updateAsync(change, options) {
+    return actual.updateAsync(current => {
+      if (closeAtDelivery && current.checks.at(-1)?.pending) {
+        closeAtDelivery = false;
+        interrupted = true;
+        // Another writer saved the completion between the last provider
+        // check and the post. Its follow-up cleanup has not run yet.
+        openWorkStore("main").update(saved => {
+          const item = saved.items.find(row => row.id === first.id);
+          item.done = true;
+          delete item.linked;
+          return saved;
+        });
+      }
+      return change(current);
+    }, options);
+  } };
+  const before = await desktop(t, input => input.reconsidering ? answer(input.evidence, "Is the venue booked?")
+    : later(input.evidence, before.now() + (input.evidence === venue ? 10 : 20) * MINUTE), { reply: commitments, store });
+  const [first, second] = await acceptCommitments(before);
+  const renamed = await before.work.change(before.first, second.id, second.revision, "rename", venue);
+  assert.equal(renamed[1].id, second.id);
+  assert.equal(renamed[1].title, first.title);
+  await before.tick(6);
+  await before.tick(1);
+  assert.deepEqual(before.calls.map(call => call.input.evidence), [venue, catering]);
+  for (const { input } of before.calls) {
+    assert.deepEqual(input.actions, []);
+    assert.equal(input.conversation, undefined);
+    assert.doesNotMatch(JSON.stringify(input), input.evidence === venue ? /catering/ : /venue/);
+  }
+  const [venueEntry, other] = actual.read().checks;
+  assert.notEqual(venueEntry.key, other.key);
+  closeAtDelivery = true;
+  await before.tick(10);
+  assert.equal(interrupted, true);
+  assert.equal(followUps(before.chats.get(before.first)).length, 1);
+  assert.deepEqual(before.notices, []);
+  const history = actual.read().checks;
+  assert.equal(history.length, 3);
+  assert.deepEqual(history[1], other);
+  assert.ok(history.filter(entry => entry.key === venueEntry.key).every(entry => !entry.pending && !entry.next && !entry.sent));
+  assert.doesNotMatch(JSON.stringify(history), new RegExp("venue|catering|Friday|" + first.id + "|" + second.id, "i"));
+  before.service.close();
+  await before.chats.quitAll();
+  const after = await desktop(t, input => answer(input.evidence, "Is catering confirmed?"));
+  assert.deepEqual(after.work.list(after.first).map(row => [row.id, row.done, row.linked]),
+    [[first.id, true, false], [second.id, false, true]]);
+  await after.tick(24);
+  assert.deepEqual(after.calls, [], "no venue retry beyond the pending claim's five minutes");
+  await after.tick(6);
+  assert.deepEqual(after.calls.map(call => call.input.evidence), [catering]);
+  assert.equal(after.calls[0].input.reconsidering, true);
+  assert.equal(after.notices.length, 1);
+  assert.equal(followUps(after.chats.get(after.first)).at(-1), "Is catering confirmed?");
+  assert.deepEqual(readJobs(), jobs, "the independent Friday schedule is unchanged");
+});
+
+test("a late provider result and a stale suggestion cannot revive a completed, reopened or removed item", async t => {
+  const began = Promise.withResolvers(), gate = Promise.withResolvers();
+  const env = await desktop(t, async input => {
+    if (input.evidence !== venue) return quiet;
+    began.resolve();
+    await gate.promise;
+    return answer(input.evidence, "Is the venue booked?");
+  }, { reply: commitments });
+  const { work, chats, first, tick, calls, notices, store } = env;
+  const [item, other] = await acceptCommitments(env);
+  const reply = replyOf(chats, first);
+  const [offer] = work.suggestions(first, reply);
+  const deciding = tick(6);
+  await Promise.race([began.promise, deciding.then(() => assert.fail("Venue was not considered."))]);
+  const [done, unchanged] = await work.change(first, item.id, item.revision, "complete");
+  assert.equal(done.done, true);
+  assert.deepEqual(other, unchanged);
+  assert.ok(!store.read().checks[0].next);
+  await assert.rejects(work.add(first, venue, reply, offer.key), /already added/);
+  await assert.rejects(work.change(first, item.id, item.revision, "reopen"), /changed/);
+  const [reopened] = await work.change(first, item.id, done.revision, "reopen");
+  assert.equal(reopened.done, false);
+  assert.equal(reopened.linked, false);
+  gate.resolve();
+  await deciding;
+  await tick(10);
+  assert.deepEqual(calls.map(call => call.input.evidence), [venue, catering]);
+  assert.deepEqual(notices, []);
+  for (const row of work.list(first)) await work.change(first, row.id, row.revision, "remove");
+  await assert.rejects(work.add(first, venue, reply, offer.key), /already added/);
+  await tick(10);
+  assert.equal(calls.length, 2, "removing both items cannot bring back an exchange-wide follow-up");
+  assert.deepEqual(work.list(first), []);
+  assert.doesNotMatch(JSON.stringify(openWorkStore("main").read()), /venue|catering|never-save|Friday/);
+});
+
+test("a late acceptance inherits a deferred exchange and a newer reply supersedes an unaccepted suggestion", async t => {
+  const { work, chats, first, calls, now, tick } = await desktop(t, (input, count) =>
+    count === 1 ? later("venue", now() + 30 * MINUTE) : quiet, { reply: commitments });
+  await chats.submit(first, "Can we discuss the venue?").done;
+  const reply = replyOf(chats, first);
+  const [offer, other] = work.suggestions(first, reply);
+  await tick(6);
+  await work.add(first, "Private edited title", reply, offer.key);
+  await tick(20);
+  assert.equal(calls.length, 1);
+  await tick(11);
+  assert.equal(calls[1].input.reconsidering, true);
+  assert.equal(calls[1].input.evidence, venue);
+  assert.doesNotMatch(JSON.stringify(calls[1]), /Private edited title|catering/);
+  await chats.submit(first, "Everything is done.").done;
+  await assert.rejects(work.add(first, catering, reply, other.key), /changed/);
+  const fresh = work.suggestions(first, reply)[1];
+  assert.equal(fresh.linked, false);
+  const rows = await work.add(first, catering, reply, fresh.key);
+  assert.ok(rows.every(row => !row.linked));
+  await tick(10);
+  assert.equal(calls.at(-1).input.evidence, "Everything is done.");
+});
+
+test("Open work belongs to the active bot and the source can disappear without losing its title", async t => {
+  const bot = make("Coordinator", DEFAULT_MISSION);
+  const env = await desktop(t, () => quiet, { reply: commitments });
+  const { first, work, chats, tick } = env;
+  const [main] = await acceptCommitments(env);
+  const reply = replyOf(chats, first);
+  const { id } = chats.openBot(bot.id);
+  await chats.whenStarted(id);
+  assert.throws(() => work.list(first), /Open this bot/);
+  assert.deepEqual(work.list(id), []);
+  await assert.rejects(work.change(id, main.id, main.revision, "complete"), /changed/);
+  assert.throws(() => work.suggestions(id, reply), /no longer available/);
+  const [own] = await acceptCommitments(env, id);
+  assert.notEqual(own.id, main.id);
+  await work.change(id, own.id, own.revision, "complete");
+  chats.activate(first);
+  assert.equal(work.list(first)[0].done, false);
+  const { activeChatId } = await chats.deleteChat(first);
+  await chats.whenStarted(activeChatId);
+  const [detached] = work.list(activeChatId);
+  assert.equal(detached.title, venue);
+  assert.equal(detached.source, null);
+  assert.equal(detached.linked, false);
+  await tick(6);
+  assert.deepEqual(env.calls.map(call => call.input.evidence), [catering]);
+  assert.equal(env.calls[0].input.bot, bot.name);
+  deleteBot(bot.id);
+  assert.deepEqual(openWorkStore(bot.id).read().items, []);
+});
+
+test("manual work is bounded and local, grants nothing and never starts a job or model request", async t => {
+  const { work, first, calls, tick, store } = await desktop(t, () => quiet);
+  for (const text of ["", " ", 1, "bad\nname", "a".repeat(141), "password: private-key-000", "https://example.org/private"]) {
+    await assert.rejects(work.add(first, text), /short title/);
+  }
+  assert.throws(() => openWorkStore("../other"), /Invalid bot/);
+  const jobs = readJobs();
+  for (let i = 0; i < WORK_LIMIT; i++) await work.add(first, "Private local note " + i);
+  await assert.rejects(work.add(first, "One too many"), /64 items/);
+  const [item] = work.list(first);
+  assert.equal(item.linked, false);
+  assert.equal(item.source, undefined);
+  const [done] = await work.change(first, item.id, item.revision, "complete");
+  await work.change(first, done.id, done.revision, "reopen");
+  await tick(6);
+  await tick(61);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(readJobs(), jobs);
+  assert.deepEqual(store.read().checks, []);
+  assert.equal(existsSync(APPROVALS_PATH), false);
+});
+
+test("accepting a line during a whole-chat decision retires its delivery and removal cannot restore it", async t => {
+  const began = Promise.withResolvers(), release = Promise.withResolvers();
+  const env = await desktop(t, async input => {
+    if (input.source === "conversation") {
+      began.resolve();
+      await release.promise;
+      return answer("the venue", "Is the venue booked?");
+    }
+    return later(input.evidence, env.now() + 30 * MINUTE);
+  }, { reply: commitments });
+  const { work, chats, first, tick, calls, notices, store } = env;
+  await chats.submit(first, "How do we confirm the venue?").done;
+  const reply = replyOf(chats, first);
+  const deciding = tick(6);
+  await Promise.race([began.promise, deciding.then(() => assert.fail("Exchange was not considered."))]);
+  const [offer] = work.suggestions(first, reply);
+  await assert.rejects(work.add(first, venue, reply, "a".repeat(43)), /changed/);
+  const [item] = await work.add(first, venue, reply, offer.key);
+  release.resolve();
+  await deciding;
+  assert.equal(followUps(chats.get(first)).length, 1);
+  assert.deepEqual(notices, []);
+  await tick(6);
+  assert.deepEqual(calls.map(call => call.input.evidence), ["How do we confirm the venue?", venue]);
+  const pending = store.read().checks.at(-1);
+  assert.ok(pending.next);
+  await work.change(first, item.id, item.revision, "remove");
+  assert.ok(!store.read().checks.at(-1).next);
+  await tick(60);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(notices, []);
+});
+
+for (const profile of ["new", "older", "Quiet", "muted", "invalid", "actions alone"]) {
+  test(`no idle request before a message opt-in (${profile})`, async t => {
+    const bot = make("Planner", mission, true);
+    const env = await desktop(t, () => answer(), { savedOnly: true, runMission: () => assert.fail("No action") });
+    if (profile === "new") await env.preferences.ensure();
+    if (profile === "older") await env.preferences.set({ showUsage: false, theme: "dark" });
+    if (profile === "Quiet") await env.preferences.set({ automaticFollowUps: false, automaticActions: true });
+    if (profile === "muted") await env.preferences.set({ automaticFollowUps: true, automaticActions: true, mutedFollowUps: [bot.id] });
+    if (profile === "invalid") writeFileSync(env.preferences.path, JSON.stringify({ automaticFollowUps: "yes", automaticActions: "yes" }));
+    if (profile === "actions alone") await env.preferences.set({ automaticActions: true });
+    writeFileSync(join(bot.workspace, "proposal.pdf"), "Private");
+    await env.tick(6);
+    await env.tick(10);
+    assert.deepEqual(env.calls, []);
+    assert.deepEqual(env.notices, []);
+    assert.deepEqual(env.store.read(), { checks: [], folders: {} });
+    assert.equal(env.preferences.read().automaticChoiceMade, ["Quiet", "muted"].includes(profile));
+  });
+}
+
+test("an older follow-ups-only choice permits one message check with no action or implicit folder access", async t => {
+  const bot = make("Planner", mission, true);
+  const env = await desktop(t, () => answer(), { savedOnly: true, runMission: () => assert.fail("No action") });
+  await env.preferences.set({ automaticFollowUps: true });
+  assert.equal(env.preferences.read().automaticActions, false);
+  assert.equal(env.preferences.read().automaticChoiceMade, true);
+  await env.tick(6);
+  assert.equal(env.calls.length, 1);
+  assert.deepEqual(env.calls[0].input.actions, []);
+  assert.equal(env.notices.length, 1);
+  await env.preferences.set({ automaticActions: true });
+  writeFileSync(join(bot.workspace, "not-watched.txt"), "Private");
+  await env.tick(300);
+  await env.tick(1);
+  assert.equal(env.calls.length, 1);
+  assert.deepEqual(env.store.read().folders, {});
+});
+
+test("a folder opt-in is local and scoped to one directory, names never imply document access", async t => {
+  const { portablePreferences } = await import("../src/desktop/preferences.js");
+  const { automaticMission } = await import("../src/automatic-work.js");
+  const first = make("Filing", mission, true);
+  const other = make("Unwatched", DEFAULT_MISSION, true);
+  updateJobs(jobs => jobs.map(row => ({ ...row, created_at: new Date(Date.now() - 3 * DAY).toISOString() })));
+  const bot = readJobs().find(row => row.id === first.id);
+  const { tick, calls, preferences, store } = await desktop(t, () => quiet, { savedOnly: true, runMission: () => assert.fail("No launch") });
+  const option = () => automaticOptions().find(row => row.id === bot.id);
+  assert.equal(option().folder.scope, "off");
+  await assert.rejects(watch(bot), /settings/);
+  await preferences.set({ automaticFollowUps: true });
+  await assert.rejects(watch(bot, "documents"), /settings/);
+  await assert.rejects(setAutomaticFolder(other.id, option().folder.revision, "names"), /changed/);
+  await assert.rejects(setAutomaticFolder("main", option().folder.revision, "names"), /Invalid/);
+  await assert.rejects(preferences.set({ automaticFolders: { [bot.id]: true } }), /Unknown/);
+  writeFileSync(join(bot.workspace, "before.txt"), "Old file");
+  await watch(bot);
+  await tick(6);
+  assert.equal(option().folder.scope, "names");
+  writeFileSync(join(other.workspace, "other.txt"), "Other file");
+  writeFileSync(join(bot.workspace, "arrival.txt"), "Private content");
+  await tick(1);
+  await tick(1);
+  assert.deepEqual(calls.map(call => call.input.evidence), ["arrival.txt"]);
+  assert.deepEqual(calls[0].input.actions, []);
+  await preferences.set({ automaticActions: true });
+  await tick(1);
+  writeFileSync(join(bot.workspace, "further.txt"), "Second private content");
+  await tick(1);
+  await tick(1);
+  assert.deepEqual(calls[1].input.actions, [], "an earlier filenames-only grant cannot become a document grant");
+  assert.equal(automaticMission(bot, "new filenames", ["further.txt"], machinePolicy()), null);
+  assert.equal(Object.keys(store.read().folders).length, 1);
+  assert.doesNotMatch(JSON.stringify(calls), /private content|other\.txt|before\.txt/i);
+  const copy = portablePreferences(readFileSync(preferences.path, "utf8"));
+  assert.equal(copy.automaticFolders, undefined);
+  assert.equal(copy.automaticResumes, undefined);
+  assert.equal(copy.automaticActions, true);
+  const prior = option().folder.revision;
+  await watch(bot, "documents");
+  await assert.rejects(setAutomaticFolder(bot.id, prior, "names"), /changed/);
+  writeFileSync(join(bot.workspace, "fresh.md"), "Fresh content");
+  await tick(1);
+  await tick(1);
+  assert.deepEqual(calls[2].input.actions, ["mission"]);
+  assert.equal(calls[2].input.evidence, "fresh.md");
+  const revision = option().folder.revision;
+  const { renameSync } = await import("node:fs");
+  renameSync(bot.workspace, bot.workspace + "-previous");
+  mkdirSync(bot.workspace);
+  writeFileSync(join(bot.workspace, "replacement.pdf"), "Different directory");
+  await assert.rejects(setAutomaticFolder(bot.id, revision, "documents"), /changed/);
+  assert.equal(option().folder.scope, "off");
+  assert.ok(option().folder.changed);
+  await tick(1);
+  await tick(1);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(store.read().folders, {});
+  await preferences.forgetBot(bot.id);
+  assert.ok(!option().folder.changed);
+});
+
+test("folder choices recheck the preview, bot, scheduler and administrator rules when saved", async () => {
+  const bot = make("Launch", mission, true);
+  const choice = (policy = machinePolicy()) => automaticOptions(policy).find(item => item.id === bot.id);
+  const preferences = createPreferences();
+  await preferences.set({ automaticFollowUps: true, automaticActions: true });
+  assert.equal(choice().assignment, true);
+  const preview = choice().folder.revision;
+  updateBot(bot.id, { name: "Renamed specialist" });
+  await assert.rejects(setAutomaticFolder(bot.id, preview, "documents"), /changed/);
+  await preferences.set({ mutedActions: [bot.id] });
+  await assert.rejects(watch(bot, "documents"), /settings/);
+  await preferences.set({ mutedActions: [] });
+  const restricted = { ...machinePolicy(), requireApproval: ["edit_file", "create_artifact", "write_document", "copy_path"] };
+  assert.equal(choice(restricted).drafts, false);
+  assert.equal(choice(restricted).assignmentBlock, "permissions");
+  await assert.rejects(setAutomaticFolder(bot.id, choice(restricted).folder.revision, "documents", restricted), /settings/);
+  await setAutomaticFolder(bot.id, choice(restricted).folder.revision, "names", restricted);
+  const disabled = { ...machinePolicy(), disableScheduledRuns: true };
+  assert.equal(choice(disabled).folder.path, undefined);
+  await assert.rejects(setAutomaticFolder(bot.id, choice(disabled).folder.revision, "names", disabled), /settings/);
+  await setAutomaticFolder(bot.id, choice(disabled).folder.revision, "off", disabled);
+  assert.equal(choice().folder.scope, "off");
+  saveConfig({ SCHEDULER_ENABLED: "0" });
+  await assert.rejects(watch(bot), /settings/);
+  saveConfig({ SCHEDULER_ENABLED: "1" });
+  updateBot(bot.id, { approvalMode: "ask" });
+  assert.equal(choice().restricted, true);
+  await assert.rejects(watch(bot, "documents"), /settings/);
+  await watch(bot);
+  assert.equal(choice().folder.scope, "names");
+});
+
+test("withdraw a watch during a filenames decision and suppress both its message and notification", async t => {
+  const bot = make("Filing", DEFAULT_MISSION, true);
+  const env = await desktop(t, async input => {
+    await watch(bot, "off");
+    return answer(input.evidence, "A new delivery is ready.");
+  }, { savedOnly: true });
+  await env.preferences.set({ automaticFollowUps: true });
+  await watch(bot);
+  writeFileSync(join(bot.workspace, "delivery.txt"), "Notes");
+  await env.tick(1);
+  await env.tick(1);
+  await env.tick(10);
+  assert.equal(env.calls.length, 1);
+  assert.deepEqual(env.notices, []);
+  assert.deepEqual(env.store.read().folders, {});
+  assert.deepEqual(followUps(env.chats.historyChats(bot.id)[0]), []);
+});
+
+test("Quiet leaves an explicit timer and file trigger runnable in the same scheduler", async t => {
+  const { startScheduler } = await import("../src/scheduler.js");
+  const bot = make("Delivery", mission, true);
+  const timer = addJob({ name: "Friday check", prompt: "An explicit task.", schedule: "0 9 * * 5" });
+  const trigger = await armEventTask(eventDefinition(eventTarget({ botId: bot.id, source: "file", folder: bot.workspace }),
+    { source: "file", action: "notify", name: "Incoming", filter: ".txt" }));
+  await createPreferences().set({ automaticFollowUps: false, automaticActions: false });
+  writeFileSync(join(bot.workspace, "delivery.txt"), "Notes");
+  updateJobs(jobs => jobs.map(row => [timer.id, trigger.id].includes(row.id) ? { ...row, next_run_at: new Date(Date.now() - MINUTE).toISOString() } : row));
+  const started = [];
+  const scheduler = startScheduler({ intervalMs: 3600000, runJob: async (job, options) => {
+    assert.equal(options.automatic, undefined);
+    started.push(job.id);
+    return { outcome: "Finished", runRecord: "fixture" };
+  } });
+  t.after(async () => { scheduler.stop(); await scheduler.idle(); });
+  await scheduler.tick();
+  assert.deepEqual(started.sort(), [timer.id, trigger.id].sort());
 });

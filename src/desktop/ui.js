@@ -1,6 +1,7 @@
 import { recordDiagnostic } from '../diagnostics.js';
 import { formatToolApproval } from '../ui-helpers.js';
 import { effectView, reasonView } from '../approval-wording.js';
+import { approvalReasonText } from '../run-review-facts.js';
 import { compactLine, describeTool } from '../repl-style.js';
 import { DESKTOP_COMMAND_DETAILS } from '../agent/command-catalog.js';
 import { isToolFailure } from '../tool-results.js';
@@ -406,7 +407,7 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
     // alwaysScope: what "Always allow" saves, shown with it; alwaysUnavailable:
     // why it is not offered for this call.
     async confirmTool(tool, { signal, allowAlways = false, alwaysScope, alwaysUnavailable, allowTask, allowBot, approvalOwner,
-      risk, elevated = false, targets, agent } = {}) {
+      risk, elevated = false, targets, agent, approvalReason, skippedReason } = {}) {
       if (signal?.aborted) return false;
       const findings = riskFindings(risk ?? tool?.risk);
       const admin = elevated === true || tool?.elevated === true;
@@ -421,6 +422,8 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
       const answer = await request('confirm', { title: admin ? 'Run as Administrator?' : 'Allow this action?', label: formatToolApproval(tool), allowAlways,
         tool: String(tool?.name ?? ''), description: describeApproval(tool), ...(findings.length ? { risk: { findings } } : {}),
         ...(effect ? { effect } : {}), ...(reason ? { reason } : {}),
+        ...(approvalReasonText(approvalReason) && { approvalReason }),
+        ...(approvalReason === 'review' && approvalReasonText(skippedReason) && { skippedReason }),
         ...(tool?.reviewRequired === true ? { reviewRequired: true } : {}),
         ...(admin ? { elevated: true } : {}), ...(hosts ? { targets: hosts } : {}),
         ...(allowAlways && typeof alwaysScope === 'string' && alwaysScope ? { alwaysScope: alwaysScope.slice(0, 2_000) } : {}),

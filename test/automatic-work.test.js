@@ -8,11 +8,12 @@ import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js"
 
 const { workspace } = agentFixture("automatic-work");
 const { CONFIG_DIR, CONFIG_PATH, APPROVALS_PATH } = await import("../src/constants.js");
-const { automaticMission, missionArgument, parseMissionArgument, prepareAutomaticWork } = await import("../src/automatic-work.js");
+const { automaticMission, actionsEnabled, assignmentFolder, watchKey, missionArgument, parseMissionArgument, prepareAutomaticWork } = await import("../src/automatic-work.js");
 const { createBot, recordChatExchange, pendingChat, updateBot, queueBotRun } = await import("../src/bots.js");
 const { findJob, readJobs, updateJobs } = await import("../src/schedule.js");
 const { machinePolicy } = await import("../src/machine-policy.js");
-const { createPreferences } = await import("../src/desktop/preferences.js");
+const { preferencesStore, PREFERENCES_PATH } = await import("../src/automatic-access.js");
+const { createPreferences, preferencesView } = await import("../src/desktop/preferences.js");
 const { startScheduler, runJobHere, spawnJobProcess } = await import("../src/scheduler.js");
 const { lastRun } = await import("../src/run-records.js");
 const { createAgent } = await import("../src/agent.js");
@@ -21,8 +22,14 @@ const { DEFAULT_MISSION } = await import("../src/bot-tasks.js");
 
 const policy = machinePolicy();
 const instruction = "Summarize incoming meeting notes and keep a copy of each original.";
-const make = (options = {}) => createBot({ name: "Minutes", workspace, mission: instruction,
-  computer: { ownFolder: true, ownBrowser: false }, ...options });
+function make(options = {}) {
+  const bot = createBot({ name: "Minutes", workspace, mission: instruction,
+    computer: { ownFolder: true, ownBrowser: false }, ...options });
+  const key = watchKey(bot, assignmentFolder(bot, policy));
+  preferencesStore(PREFERENCES_PATH).update(saved => ({ ...saved, automaticFollowUps: true, automaticActions: true,
+    automaticFolders: { ...saved.automaticFolders, [bot.id]: { key, scope: "documents" } } }));
+  return bot;
+}
 const missionFor = (bot, documents = []) => automaticMission(bot, documents.length ? "new filenames" : "new assignment", documents, policy);
 const edit = (bot, fields) => updateJobs(jobs => jobs.map(row => row.id === bot.id ? { ...row, ...fields } : row));
 const makeWork = () => callsWith("make_directory", { path: "Work" });
@@ -188,7 +195,7 @@ test("a queued manual run or profile change made after the decision supersedes t
   const { scheduler, launches } = runner(t, recordingProvider(final()));
   const old = missionFor(bot);
   updateBot(bot.id, { mission: "An entirely different assignment." });
-  assert.equal(await scheduler.startMission(bot, old, () => true), undefined);
+  assert.equal(await scheduler.startMission(bot, old, () => assert.fail("A stale mission cannot reserve an action")), undefined);
   assert.equal(findJob(bot.id).runs, 0);
   const next = findJob(bot.id);
   await scheduler.startMission(next, missionFor(next), () => { queueBotRun(bot.id); return true; });
@@ -339,3 +346,170 @@ for (const change of ["source", "truncated input", "link", "hard link", "output 
     assert.equal(dependencies.admitTool(call)?.not_executed, true);
   });
 }
+
+test("raw and displayed permissions agree for missing, invalid, muted and explicitly saved choices", () => {
+  const bot = make();
+  const both = { automaticFollowUps: true, automaticActions: true };
+  for (const saved of [{}, { automaticFollowUps: true }, { automaticActions: true },
+    { ...both, automaticFollowUps: false }, { ...both, automaticActions: false }, { ...both, automaticActions: "true" },
+    { ...both, mutedFollowUps: [bot.id] }, { ...both, mutedActions: [bot.id] }, both]) {
+    for (const view of [saved, preferencesView(saved)]) assert.equal(actionsEnabled(bot, view), saved === both);
+  }
+  assert.equal(actionsEnabled({ ...bot, enabled: false }, both), false);
+  assert.equal(actionsEnabled({ ...bot, approval_mode: "ask" }, both), false);
+});
+
+test("an assignment can create outputs without a watch but cannot read a document or add one to its slot", async t => {
+  const bot = make();
+  const store = preferencesStore(PREFERENCES_PATH);
+  store.update(saved => ({ ...saved, automaticFolders: {} }));
+  const blank = missionFor(bot);
+  assert.deepEqual(blank.files, []);
+  writeFileSync(join(bot.workspace, "notes.txt"), "Never sent");
+  assert.equal(missionFor(bot, ["notes.txt"]), null);
+  const provider = recordingProvider(final("Not expected"));
+  const { scheduler, launches } = runner(t, provider);
+  await scheduler.startMission(bot, { ...blank, files: [blank.key] }, () => true);
+  assert.deepEqual(launches, []);
+  await createPreferences().set({ automaticFollowUps: false });
+  assert.equal(missionFor(bot), null);
+  await scheduler.startMission(bot, blank, () => assert.fail("Never reserve a revoked assignment"));
+  assert.deepEqual(launches, []);
+});
+
+test("a choice revoked after tool execution stops the next provider request and automatic report delivery", async t => {
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const bot = make();
+  writeFileSync(join(bot.workspace, "notes.txt"), "NOT FOR THIS PROVIDER");
+  const mission = missionFor(bot, ["notes.txt"]);
+  const provider = recordingProvider(callsWith("read_file", { path: "notes.txt" }), final("Do not deliver."));
+  const { scheduler, events, notices } = runner(t, provider, {
+    runJob: (job, { automatic }) => runJobHere(job.id, { automatic, createAgent(ui, deps) {
+      return createAgent(ui, { ...deps, processHooks: false, executeLlmCall: provider.api,
+        beforeModelRequest() {
+          if (provider.sent.length) preferencesStore(PREFERENCES_PATH).update(saved => ({ ...saved, automaticFollowUps: false }));
+          deps.beforeModelRequest();
+        } });
+    } }),
+  });
+  await scheduler.startMission(bot, mission, () => true);
+  assert.equal(provider.sent.length, 1);
+  assert.doesNotMatch(JSON.stringify(provider.sent.map(call => call.messages)), /NOT FOR THIS PROVIDER/);
+  assert.equal(events.at(-1).result.quiet, true);
+  assert.deepEqual(notices, []);
+  assert.equal(lastRun(bot.id).automatic, mission.key);
+  assert.deepEqual(botChatDirectory.reports(bot.id).runs, []);
+  await createPreferences().set({ automaticFollowUps: true });
+  assert.deepEqual(botChatDirectory.reports(bot.id).runs, [], "resuming cannot replay a late result");
+});
+
+test("recover an interrupted automatic run quietly, then deliver an explicitly requested report", async t => {
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const { writeRunRecord } = await import("../src/run-records.js");
+  const bot = make();
+  const { key } = missionFor(bot);
+  const began = new Date(Date.now() - 60_000).toISOString();
+  edit(bot, { last_status: "running", last_run_at: began, automatic_run: key });
+  await createPreferences().set({ automaticFollowUps: false });
+  const { scheduler, events, notices, launches } = runner(t, recordingProvider(final()));
+  await scheduler.tick();
+  assert.deepEqual(launches, []);
+  assert.deepEqual(notices, []);
+  assert.equal(events.at(-1).automatic, true);
+  assert.equal(events.at(-1).result.quiet, true);
+  assert.equal(findJob(bot.id).automatic_run, undefined);
+  assert.equal(lastRun(bot.id).automatic, key);
+  assert.deepEqual(botChatDirectory.reports(bot.id).runs, []);
+  const started = new Date().toISOString();
+  writeRunRecord(bot, { started, finished: started, reply: "Requested report", outcome: "Finished" });
+  assert.deepEqual(botChatDirectory.reports(bot.id).runs.map(run => run.report), ["Requested report"]);
+});
+
+test("a folder choice withdrawn after reservation stops launch and later delivery", async t => {
+  const { automaticOptions, setAutomaticFolder } = await import("../src/desktop/automatic-settings.js");
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const { writeRunRecord } = await import("../src/run-records.js");
+  const bot = make();
+  writeFileSync(join(bot.workspace, "notes.md"), "Private notes");
+  const task = missionFor(bot, ["notes.md"]);
+  const started = new Date(Date.now() - 30_000).toISOString();
+  writeRunRecord(bot, { started, finished: started, reply: "Existing receipt", outcome: "Finished", automatic: task.key });
+  assert.deepEqual(botChatDirectory.reports(bot.id).runs.map(run => run.report), ["Existing receipt"]);
+  const { scheduler, notices, launches } = runner(t, recordingProvider(final()));
+  const option = () => automaticOptions().find(row => row.id === bot.id).folder;
+  let reserved = false;
+  await scheduler.startMission(bot, task, async () => {
+    reserved = true;
+    await setAutomaticFolder(bot.id, option().revision, "names");
+    return true;
+  });
+  assert.equal(reserved, true);
+  assert.deepEqual(launches, []);
+  assert.deepEqual(notices, []);
+  assert.deepEqual(botChatDirectory.reports(bot.id).runs, []);
+  await setAutomaticFolder(bot.id, option().revision, "documents");
+  assert.deepEqual(botChatDirectory.reports(bot.id).runs, []);
+});
+
+// An automatic run finished while its bot's chat was closed.
+async function finishedRun(count = 1) {
+  const { botChatDirectory, botsView, botsViewAsync } = await import("../src/desktop/bots-data.js");
+  const { writeRunRecord } = await import("../src/run-records.js");
+  const bot = make();
+  const { key } = missionFor(bot);
+  const save = (minutes, fields) => {
+    const started = new Date(Date.now() - minutes * 60_000).toISOString();
+    writeRunRecord(bot, { started, finished: started, outcome: "Finished", ...fields });
+    return started;
+  };
+  const starts = Array.from({ length: count }, (_, index) => save(index + 1, { reply: "Minutes ready.", automatic: key }));
+  const reports = () => botChatDirectory.reports(bot.id).runs.map(run => run.report);
+  // The window's own path reads the reports in a worker.
+  async function view() {
+    const [direct, shown] = [botsView(), await botsViewAsync()].map(({ bots }) => bots.find(item => item.id === bot.id));
+    assert.equal(direct.unreadReports, shown.unreadReports);
+    assert.deepEqual(direct.missionStarts, shown.missionStarts);
+    return shown;
+  }
+  return { bot, key, starts, save, reports, view, directory: botChatDirectory };
+}
+
+const withdrawals = {
+  "editing its instructions": bot => updateBot(bot.id, { mission: "Only list the action items." }),
+  "pausing it": bot => updateBot(bot.id, { enabled: false }),
+  "pausing and resuming it": async bot => {
+    const { botActionFromDesktop } = await import("../src/desktop/bots-data.js");
+    await botActionFromDesktop(bot.id, "pause");
+    await botActionFromDesktop(bot.id, "resume-on-demand");
+  },
+  "turning automatic actions off": () => createPreferences().set({ automaticActions: false }),
+};
+for (const [change, apply] of Object.entries(withdrawals)) {
+  test(`${change} withholds a finished report without leaving an unread mark, and its history keeps it`, async () => {
+    const { reviewDetail } = await import("../src/desktop/run-review.js");
+    const { runStem } = await import("../src/run-records.js");
+    const { bot, starts, save, reports, view } = await finishedRun(6);
+    assert.equal((await view()).unreadReports, 1, "the first visit owes the newest report");
+    await apply(bot);
+    assert.deepEqual(reports(), []);
+    const shown = await view();
+    assert.equal(shown.unreadReports, 0);
+    assert.deepEqual(shown.missionStarts, starts);
+    assert.equal((await reviewDetail(`${bot.id}/${bot.id}/${runStem(starts[0])}`)).report, "Minutes ready.");
+    // Withheld reports never crowd out one the chat is owed.
+    save(10, { reply: "Requested report" });
+    assert.deepEqual(reports(), ["Requested report"]);
+    assert.equal((await view()).unreadReports, 1);
+  });
+}
+
+test("a new name keeps a finished automatic report and its unread mark until the chat has it", async () => {
+  const { bot, key, starts, reports, view, directory } = await finishedRun();
+  updateBot(bot.id, { name: "Meeting notes" });
+  assert.deepEqual(reports(), ["Minutes ready."]);
+  assert.equal(directory.canDeliverAutomatic(bot.id, key), true);
+  assert.equal((await view()).unreadReports, 1);
+  await directory.reported(bot.id, starts[0]);
+  assert.deepEqual(reports(), []);
+  assert.equal((await view()).unreadReports, 0);
+});

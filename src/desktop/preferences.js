@@ -24,6 +24,7 @@
 //   automaticActions   allow follow-ups to include private work
 //   mutedActions       bots allowed to follow up only with a message
 //   automaticResumes   local revisions of the permissions above, never exported
+//   automaticFolders   device-local fingerprints of explicitly watched folders
 //   botGroups     sidebar group names and ordered bot ids
 //
 // The file is written whole on the first start that has none, so an install
@@ -43,10 +44,11 @@ export const AUTO_DONE_CHOICES = Object.freeze([0, 1, 3, 7, 14, 30]);
 export const DEFAULT_AUTO_DONE_DAYS = 7;
 // Theme in Settings, General, Appearance; "system" follows the computer.
 export const THEMES = Object.freeze(["system", "light", "dark"]);
-// User preferences included in the data export (src/data-transfer.js).
+// Public keys in the preferences view. Exports use saved fields only.
+// automaticChoiceMade is derived from the saved follow-up choice.
 // test/data-transfer.test.js fails when a name here looks like a secret.
 export const PREFERENCE_KEYS = Object.freeze(["autoDoneDays", "showUsage", "modelDone", "theme", "botLooks", "animateBots", "botGroups", "pinnedBots",
-  "automaticFollowUps", "mutedFollowUps", "automaticActions", "mutedActions"]);
+  "automaticChoiceMade", "automaticFollowUps", "mutedFollowUps", "automaticActions", "mutedActions"]);
 
 function mutedBots(value) {
   if (!Array.isArray(value)) return [];
@@ -59,6 +61,8 @@ function portableCopy(value) {
   const copy = { ...value };
   // Local observations are not part of an exported preference.
   delete copy.automaticResumes;
+  delete copy.automaticFolders;
+  delete copy.automaticChoiceMade;
   if (Object.hasOwn(value, "botLooks")) copy.botLooks = botLooks(value.botLooks);
   if (Object.hasOwn(value, "pinnedBots")) copy.pinnedBots = botPins(value.pinnedBots);
   if (Object.hasOwn(value, "mutedFollowUps")) copy.mutedFollowUps = mutedBots(value.mutedFollowUps);
@@ -96,8 +100,9 @@ export function preferencesView(saved = {}, { fresh = true } = {}) {
   // null lets the window migrate its old localStorage choices once. An
   // explicit empty map or false always wins, including after an import.
   return { autoDoneDays: days, showUsage, modelDone, theme,
-    automaticFollowUps: saved.automaticFollowUps !== false, mutedFollowUps: mutedBots(saved.mutedFollowUps),
-    automaticActions: saved.automaticActions !== false, mutedActions: mutedBots(saved.mutedActions),
+    automaticChoiceMade: typeof saved.automaticFollowUps === "boolean",
+    automaticFollowUps: saved.automaticFollowUps === true, mutedFollowUps: mutedBots(saved.mutedFollowUps),
+    automaticActions: saved.automaticActions === true, mutedActions: mutedBots(saved.mutedActions),
     pinnedBots: botPins(saved.pinnedBots),
     botLooks: saved.botLooks == null ? null : botLooks(saved.botLooks),
     animateBots: typeof saved.animateBots === "boolean" ? saved.animateBots : null,
@@ -184,8 +189,13 @@ export function createPreferences({ path = PREFERENCES_PATH, isExisting = existi
         const messagesOnly = mutedBots(current.mutedActions);
         const hasLook = Object.hasOwn(current.botLooks ?? {}, id);
         const resumed = Object.hasOwn(current.automaticResumes ?? {}, id);
-        if (!groups && !hasLook && !resumed && !pins.includes(id) && !muted.includes(id) && !messagesOnly.includes(id)) return undefined;
+        const watches = Object.hasOwn(current.automaticFolders ?? {}, id);
+        if (!groups && !hasLook && !resumed && !watches && !pins.includes(id) && !muted.includes(id) && !messagesOnly.includes(id)) return undefined;
         const next = { ...current };
+        if (watches) {
+          next.automaticFolders = { ...current.automaticFolders };
+          delete next.automaticFolders[id];
+        }
         if (resumed) {
           next.automaticResumes = { ...current.automaticResumes };
           delete next.automaticResumes[id];

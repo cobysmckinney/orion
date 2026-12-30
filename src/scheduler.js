@@ -13,14 +13,14 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { hasTaskThread, ownerOf } from "./bot-tasks.js";
-import { mayStartMission, missionArgument, parseMissionArgument, prepareAutomaticWork } from "./automatic-work.js";
+import { mayDeliverMission, mayStartMission, missionArgument, parseMissionArgument, prepareAutomaticWork } from "./automatic-work.js";
 import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, isBotJob, isRunNow, jobRunMode, jobWorkspaceMissing, endIfPast } from "./schedule.js";
 import { slotAfterStart, eligibleStart } from "./schedule-spec.js";
 import { writeRunRecord, recordedResultSince, removeRunRecords, runRecordStem } from "./run-records.js";
 import { reportExcerpt } from "./run-report-text.js";
 import { isSuccess, isCompleted } from "./outcomes.js";
 import { executionOutcome } from "./run-outcome.js";
-import { isBriefFollowUp, isDailyBrief } from "./daily-brief.js";
+import { isBriefFollowUp, isDailyBrief, requiredBriefSources } from "./daily-brief.js";
 import { isReplyWatch } from "./outlook-watch.js";
 import { isEventTask } from "./event-task.js";
 import { folderSignals } from "./event-files.js";
@@ -314,6 +314,7 @@ function markStarted(job, signals, automatic, policy) {
     const started = new Date(now).toISOString();
     const reason = stoppedFor === "ended" ? "ended" : paused ? "paused" : "completed";
     return endIfPast({ ...withoutChild(rest), last_run_at: started, last_status: "running",
+      ...(automatic && { automatic_run: automatic.key }),
       ...(isEventTask(entry) && { event_check: { started, last: entry.last_run_at, status: entry.last_status, stem: previousStem } }),
       next_run_at: next, enabled, ...(!enabled && !isBotJob(entry) && { disabled_reason: reason }) }, now);
   }));
@@ -385,7 +386,7 @@ function startDelay(job, started) {
   const seconds = Math.floor(delayMs / 1000);
   if (seconds < 30) return { delayMs };
   const elapsed = [seconds >= 60 && `${Math.floor(seconds / 60)}m`, seconds % 60 && `${seconds % 60}s`].filter(Boolean).join(" ");
-  return { delayMs, delayText: ` · started ${elapsed} after ${isRunNow(job) ? "Run now" : "the scheduled time"}` };
+  return { delayMs, delayText: ` · started ${elapsed} after ${isRunNow(job) ? "it was requested" : "the scheduled time"}` };
 }
 
 // ---------------------------------------------------------------------------
@@ -418,6 +419,7 @@ async function reportSilentRun(job, run, notify) {
   try {
     const saved = await saveTaskRun({ ...job, last_run_at: run.started }, {
       started: run.started, finished: new Date().toISOString(), outcome: run.outcome, reply: note,
+      ...(run.automatic && { automatic: run.automatic }),
       errors: run.error ? [String(run.error)] : [], sessionId: null, workspace: job.workspace,
     }, null, null, writeRunRecord);
     if (!saved) return null;
@@ -573,7 +575,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     const { job, started } = claimed;
     const began = new Date(started).toISOString();
     signals.checking(job.id);
-    const timing = automatic ? { automatic: true } : startDelay(job, started);
+    const timing = automatic ? { automatic: true, automaticKey: automatic.key } : startDelay(job, started);
     recordDiagnostic("scheduled_job_started", { job: job.id, duration_ms: timing.delayMs });
     if (!isEventTask(job)) run.name = job.name;
     announce({ type: "started", job, ...timing });
@@ -613,13 +615,15 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
       try { await notify({ title: noticeTitle(job), message: String(result.notice.message).slice(0, 480), job: noticeJob(job), result }); } catch {}
     }
     if (!result.runRecord && !result.quiet) {
-      const runRecord = await reportSilentRun(job, { started: began, outcome: result.outcome, error: result.error, timeoutMs: result.timeoutMs }, automatic ? null : notify);
+      const runRecord = await reportSilentRun(job, { started: began, outcome: result.outcome, error: result.error,
+        timeoutMs: result.timeoutMs, automatic: automatic?.key }, automatic ? null : notify);
       if (runRecord) result = { ...result, runRecord };
     }
     recordDiagnostic("scheduled_job_finished", { job: job.id, outcome: String(result.outcome).replace(/\s+/g, "_").toLowerCase(), ok: isSuccess(result.outcome) });
     if (!isCompleted(result.outcome)) {
       reportIncident("scheduled_job_failed", { error: result.error || result.outcome, phase: "scheduler" });
     }
+    if (automatic && !mayDeliverMission(findJob(job.id), automatic.key, policy)) result = { ...result, quiet: true };
     // A matching event has no start announcement, so show its delay here.
     announce({ type: "finished", job, result, ...((isEventTask(job) || automatic) && timing) });
     return true;
@@ -633,8 +637,11 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
       if (!jobExists(job.id)) continue;
       const began = Date.parse(job.last_run_at);
       const started = new Date(Number.isNaN(began) ? Date.now() : began).toISOString();
-      const runRecord = await reportSilentRun(job, { started, outcome: INTERRUPTED_STATUS }, notify);
-      announce({ type: "finished", job, result: { outcome: INTERRUPTED_STATUS, error: INTERRUPTED_NOTE, ...(runRecord ? { runRecord } : {}) } });
+      const automatic = job.automatic_run;
+      const runRecord = await reportSilentRun(job, { started, outcome: INTERRUPTED_STATUS, automatic }, automatic ? null : notify);
+      const quiet = automatic && !mayDeliverMission(findJob(job.id), automatic, policy);
+      announce({ type: "finished", job, ...(automatic && { automatic: true, automaticKey: automatic }),
+        result: { outcome: INTERRUPTED_STATUS, error: INTERRUPTED_NOTE, ...(runRecord && { runRecord }), ...(quiet && { quiet: true }) } });
     }
   }
 
@@ -730,7 +737,9 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
       // The desktop can offer one action while idle. Scheduled work
       // always wins, and only the lease holder can spend the action.
       if (request && !due.length) {
-        if (await request.reserve() && !stopped && readTunables().tunables.schedulerEnabled) {
+        const current = findJob(request.bot.id);
+        if (current && mayStartMission(current, request.bot, request.mission, policy) &&
+            await request.reserve() && !stopped && readTunables().tunables.schedulerEnabled) {
           dispatched = runQueue(tasks, [], request);
         }
       } else {
@@ -1031,8 +1040,9 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   }
   const { createHeadlessUI } = await import("./headless-ui.js");
   const started = new Date(startedAt).toISOString();
-  const observations = recurringTask(job) ? observeTask(startedAt, isDailyBrief(job)) : null;
-  const brief = isDailyBrief(job) ? (await import("./briefing-run.js")).createBriefingRun(job, { onItems: observations?.briefItems }) : null;
+  const requiredSources = isDailyBrief(job) ? requiredBriefSources(job) : null;
+  const observations = recurringTask(job) ? observeTask(startedAt, requiredSources) : null;
+  const brief = requiredSources ? (await import("./briefing-run.js")).createBriefingRun(job, { onItems: observations?.briefItems }) : null;
   const ui = createHeadlessUI({ job, started, onToolFinished(tool, result) {
     const pageFailures = brief?.observe(tool, result);
     observations?.observe(tool, result, pageFailures);
@@ -1073,7 +1083,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     // Use one snapshot for the prompt and the cutoff for clearing it.
     const exchanges = bots?.pendingChat(owner);
     chatTakenIn = bots?.handOffPendingChat(owner, exchanges);
-    const prompt = work?.prompt ?? (desktopControlNote(job) + runPrompt(job, bots, exchanges) + taskContext(job) +
+    const prompt = work?.prompt ?? (desktopControlNote(job) + runPrompt(job, bots, exchanges) + taskContext(job, brief?.accountKey) +
       (brief ? `\n\n${brief.instruction}` : "") + (event?.context ?? ""));
     const remaining = limitMs - RESULT_MARGIN_MS - (Date.now() - startedAt);
     if (remaining <= 0) {
@@ -1134,9 +1144,11 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const reportErrors = [...errors, ...ui.errors].map(reportText);
   // The mode the run worked in and how many steps it refused (counts only).
   const approval = submitted ? { mode: agent.approvalMode, refused: ui.refusedSteps } : null;
-  const facts = { errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, sourceChecks: sources?.checks, review: ui.review };
+  const facts = { errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, review: ui.review,
+    ...(sources && { requiredSources, sourceChecks: sources.checks }) };
   const saved = await saveTaskRun(job, { started, finished: new Date().toISOString(), outcome: executionOutcome({ ...facts, outcome: reported }),
-    reply: report, sessionId, workspace: job.workspace, evidence, ...facts }, observations?.result(), notes, writeRunRecord);
+    reply: report, sessionId, workspace: job.workspace, evidence, ...facts, ...(automatic && { automatic: automatic.key }) },
+    observations?.result(), notes, writeRunRecord, brief?.accountKey);
   if (!saved) return removedRunResult(sessionId);
   const { record: { outcome, reply }, runRecord } = saved;
   if (sessionId && !stoppedAtLimit && !reportErrors.length) await ui.saveReview(sessionId);

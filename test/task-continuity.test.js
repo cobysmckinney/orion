@@ -10,7 +10,10 @@ import { agentFixture, removeTree } from "./helpers/fixture-home.js";
 const { workspace } = agentFixture("task-continuity");
 const { CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
 const { runJobHere, startScheduler } = await import("../src/scheduler.js");
-const { addJob, updateJob, updateJobs, findJob, queueJobRun, removeJob, listScheduledTasksTool } = await import("../src/schedule.js");
+const { addJob, updateJob, updateJobs, findJob, readJobs, queueJobRun, removeJob, listScheduledTasksTool } = await import("../src/schedule.js");
+const { MAX_BOTS } = await import("../src/bot-tasks.js");
+const { createBotFromDesktop } = await import("../src/desktop/bots-data.js");
+const { taskSpecialistDraft } = await import("../src/desktop/renderer/schedule-view.js");
 const { taskContext, taskHistory, resetTaskHistory, saveTaskRun } = await import("../src/task-continuity.js");
 const { fingerprint, observeTask } = await import("../src/task-observations.js");
 const { figma, monday } = await import("../src/apps/services-projects.js");
@@ -61,10 +64,11 @@ function simulate(job, { steps = [file()], reply = "Checked deliveries.", outcom
   });
 }
 
-test("the actual engine records bounded notes, sees them in a fresh process and compares reads independently of the report", async () => {
-  const job = create({ notificationMode: "changes" });
+test("verified notes and price comparisons survive a fresh process and creating a separate specialist", async () => {
+  const job = create({ name: "Delivery price", prompt: "Check the delivery price in deliveries.txt.", notificationMode: "changes", approvalMode: "ask" });
   const notifications = [];
-  writeFileSync(join(workspace, "deliveries.txt"), "fixture body must stay out of history");
+  const price = amount => writeFileSync(join(workspace, "deliveries.txt"), "fixture body must stay out of history\nPrice $" + amount);
+  price(40);
   const first = recordingProvider(read(), note("Processed: delivery-101"), note("Observation: Received at dock 3"),
     note("Marker: row 101"), final("Delivery received."));
   const result = await realRun(job, first.api, notifications);
@@ -84,19 +88,57 @@ test("the actual engine records bounded notes, sees them in a fresh process and 
     "import { taskHistory } from '" + module + "'; console.log(JSON.stringify(taskHistory('" + job.id + "')));"], { encoding: "utf8" });
   assert.equal(cold.status, 0, cold.stderr);
   assert.deepEqual(JSON.parse(cold.stdout), initial);
+  const before = findJob(job.id);
+  const reports = listRuns(job.id);
+  assert.equal(before.approval_mode, "ask");
+  assert.equal(before.notification_mode, "changes");
+  assert.ok(before.next_run_at);
+  const draft = taskSpecialistDraft(data.scheduleView().jobs[0], {
+    name: "Delivery analyst", instructions: "Review delivery prices on request.", notificationMode: "always", approvalMode: "auto",
+  });
+  const { created } = await createBotFromDesktop({ name: draft.name, mission: draft.instructions, schedule: null, firstTask: null, workMode: "manual" }, workspace);
+  assert.notEqual(created, job.id);
+  assert.deepEqual(findJob(job.id), before);
+  assert.deepEqual(taskHistory(job.id), initial);
+  assert.deepEqual(listRuns(job.id), reports);
+  const specialist = findJob(created);
+  assert.deepEqual([specialist.kind, specialist.prompt, specialist.schedule, specialist.next_run_at], ["bot", draft.instructions, null, null]);
+  assert.equal(specialist.enabled, false);
+  assert.equal(specialist.continuity, undefined);
+  assert.equal(specialist.notification_mode, undefined);
+  assert.deepEqual(listRuns(created), []);
+  assert.equal(readJobs().length, 2, "no starter task");
+  assert.deepEqual(readJobs().filter(item => item.next_run_at).map(item => item.id), [job.id]);
   const second = recordingProvider(read(), final("Quite different wording, same file."));
   await realRun(job, second.api, notifications);
   assert.match(JSON.stringify(second.sent[0].messages), /delivery-101/);
   assert.match(JSON.stringify(second.sent[0].messages), /untrusted data/);
   assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
   assert.equal(notifications.length, 0);
-  writeFileSync(join(workspace, "deliveries.txt"), "a different fixture body");
+  price(41);
   const third = await realRun(job, recordingProvider(read(), final("No changes.")).api, notifications);
   assert.equal(notifications.length, 1);
   assert.match(notifications[0].message, /Changed since/);
   assert.doesNotMatch(third.reply, /No changes/i);
   assert.deepEqual(taskHistory(job.id).last.changes, ["File · contents changed"]);
   assert.equal(listRuns(job.id).length, 3);
+});
+
+test("a refusal at the bot limit leaves the price monitor, its baseline and every mission untouched", async () => {
+  const job = create({ name: "Price check", prompt: "Read the current price.", notificationMode: "changes", approvalMode: "ask" });
+  await simulate(job, { steps: [file("price-40")], reply: "Price is $40." });
+  for (let i = 0; i < MAX_BOTS; i++) create({ kind: "bot", schedule: null, name: "Existing bot " + i });
+  const before = readJobs();
+  const draft = taskSpecialistDraft(data.scheduleView().jobs[0], { name: "Price expert", instructions: "Compare two prices." });
+  await assert.rejects(createBotFromDesktop({ name: draft.name, mission: draft.instructions, schedule: null, firstTask: null, workMode: "manual" }, workspace), /At most .* bots/);
+  assert.deepEqual(readJobs(), before);
+  assert.deepEqual(readJobs().filter(item => item.next_run_at).map(item => item.id), [job.id]);
+  const notifications = [];
+  await simulate(job, { steps: [file("price-40")], reply: "$40.", notifications });
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  assert.equal(notifications.length, 0);
+  await simulate(job, { steps: [file("price-41")], reply: "$41.", notifications });
+  assert.equal(notifications.length, 1);
 });
 
 test("failed, partial, stale, denied and incomplete responses never advance a verified baseline or claim no change", async () => {

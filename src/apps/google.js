@@ -1,7 +1,8 @@
 // The app transport owns bearer authentication and response limits. Neither
 // caller input nor any link from Google can choose a request destination.
 import { APP_INFO } from "./directory.js";
-import { AppProblem, GMAIL_INBOX_LIMIT } from "./request.js";
+import { AppProblem } from "./request.js";
+import { MAX_INBOX_MESSAGES } from "../event-task.js";
 import { documentText, header, list, messageBody, presentationText, text } from "./google-content.js";
 export { GOOGLE_SCOPES } from "./directory.js";
 export { googleAccess, googleSignIn } from "./google-oauth.js";
@@ -122,9 +123,9 @@ async function gmailHeaders(request, { threadId, subject, inboxSince }) {
   if (inboxSince !== undefined) {
     if (!Number.isSafeInteger(inboxSince) || inboxSince < 0) throw invalidMail();
     const page = await get(request, MAIL, { labelIds: "INBOX", q: "after:" + Math.floor(inboxSince / 1000),
-      maxResults: GMAIL_INBOX_LIMIT, fields: "messages(id,threadId),nextPageToken" });
+      maxResults: MAX_INBOX_MESSAGES, fields: "messages(id,threadId),nextPageToken" });
     if (page.nextPageToken || page.truncated || page.incompleteSearch) throw invalidMail();
-    return messageHeaders(request, page, GMAIL_INBOX_LIMIT, ["From", "Sender", "Subject"]);
+    return messageHeaders(request, page, MAX_INBOX_MESSAGES, ["From", "Sender", "Subject"]);
   }
   if (typeof subject !== "string" || subject.length > 120 || /[\x00-\x1f\x7f]/.test(subject)) throw invalidMail();
   // Quote the whole subject. A term pasted into the search field cannot

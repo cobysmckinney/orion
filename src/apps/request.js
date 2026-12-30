@@ -2,9 +2,9 @@
 // after checking the exact destination. The model cannot supply URLs,
 // arbitrary request bodies, HTTP methods, credentials or headers.
 import { readLimited } from "../http-body.js";
+import { MAX_INBOX_MESSAGES } from "../event-task.js";
 
 export const MAX_APP_RESPONSE = 4 * 1024 * 1024;
-export const GMAIL_INBOX_LIMIT = 50;
 const MAX_CALLS = 26;
 const SECRET_FIELD = /^(?:token|session|api_token|api_key|access_token|refresh_token|authorization|client_secret)$/i;
 const SAFE_HEADERS = new Set(["accept", "content-type", "notion-version", "intercom-version", "api-version", "x-api-version"]);
@@ -67,7 +67,7 @@ export function appRequest(app, credential, { signal, fetchImpl = globalThis.fet
   const deadline = AbortSignal.timeout(timeout ?? binding?.timeout ?? 30_000);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   // Gmail inbox triggers list once and read every header before filtering.
-  const maxCalls = app.id === "google" && gmailInbox === true ? 1 + GMAIL_INBOX_LIMIT : MAX_CALLS;
+  const maxCalls = app.id === "google" && gmailInbox === true ? 1 + MAX_INBOX_MESSAGES : MAX_CALLS;
   let calls = 0;
   return async function request({ url, method = "GET", headers = {}, body, ...parameters }) {
     combined.throwIfAborted();

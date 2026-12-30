@@ -65,11 +65,18 @@ async function setup(t, respond, { approval, ...dependencies } = {}) {
   return { agent, requests, events };
 }
 
+// Idle dialogues are opt-in (#1341). These tests check what an allowed one does.
+async function idleTeam(t) {
+  await createPreferences().set({ automaticFollowUps: true, automaticActions: true });
+  const teamChats = createTeamChats();
+  t.after(() => teamChats.cancel());
+  return teamChats;
+}
+
 test("an idle exchange is separate from the chat and helps just these two bots next time", async t => {
   const inbox = make("Inbox"), research = make("Research");
   writeNotebook(inbox.id, "Hidden notebook contents");
-  const teamChats = createTeamChats();
-  t.after(() => teamChats.cancel());
+  const teamChats = await idleTeam(t);
   const { agent, requests, events } = await setup(t, (_request, index) => [
     answer("A confidential post."),
     calls(["ask_bot", { bot: "@Inbox", question: "Which deadline?" }]),
@@ -112,8 +119,7 @@ test("an idle exchange is separate from the chat and helps just these two bots n
 
 test("a new user turn can start while the last board is being recorded", async t => {
   const inbox = make("Inbox");
-  const teamChats = createTeamChats();
-  t.after(() => teamChats.cancel());
+  const teamChats = await idleTeam(t);
   let completed;
   const pending = Promise.withResolvers();
   const { agent, requests } = await setup(t, (_request, index) => index === 3 ? pending.promise : answer("Done."), {
@@ -137,8 +143,7 @@ test("a new user turn can start while the last board is being recorded", async t
 // Establish an agreement in a real, idle exchange. A same-day cooldown
 // can skip the next dialogue even when a late task was already recorded.
 async function teamWithAgreement(t, guest, respond) {
-  const teamChats = createTeamChats();
-  t.after(() => teamChats.cancel());
+  const teamChats = await idleTeam(t);
   let seeded = false;
   const { agent, requests } = await setup(t, (request, index) => {
     if (seeded) return respond(request, index);
@@ -236,8 +241,7 @@ for (const when of ["guest tool call", "lead synthesis"]) {
 async function checkFullBoardTeamwork(t, problem) {
   saveConfig({ LEARNING_DAILY_LIMIT: "1" }); // Save counts without starting an idle dialogue.
   const bots = Array.from({ length: MAX_BOTS }, (_, i) => make("Bot" + i));
-  const teamChats = createTeamChats();
-  t.after(() => teamChats.cancel());
+  const teamChats = await idleTeam(t);
   const { agent, requests, events } = await setup(t, ({ bot }) => {
     if (bot === "Bot17") return problem();
     return answer(bot ? "Checked." : "Combined.");
@@ -265,8 +269,7 @@ test("a guest who failed to post on a full board leaves just that assignment inc
 test("a failed peer reply affects just that question, even though the final answer is partial", async t => {
   saveConfig({ LEARNING_DAILY_LIMIT: "1" });
   const [a, b, c] = ["Inbox", "Calendar", "Review"].map(make);
-  const teamChats = createTeamChats();
-  t.after(() => teamChats.cancel());
+  const teamChats = await idleTeam(t);
   const { agent, requests, events } = await setup(t, (_request, index) => {
     if (index === 4) throw new Error("Guest unavailable");
     return answer(["Free on Tuesday.", "@Inbox, what time?", "Reviewed.", "", "Time unknown."][index - 1]);
@@ -382,8 +385,7 @@ test("Forget during a later invitation withdraws one role without reassigning th
   const guests = ["Inbox", "Calendar", "Research"].map(make);
   for (const [index, guest] of guests.entries()) await agreeOnRoles([guest.id, "main"], index + 1);
   const inbox = teamworkView().pairs.find(pair => pair.members.some(bot => bot.id === guests[0].id));
-  const teamChats = createTeamChats();
-  t.after(() => teamChats.cancel());
+  const teamChats = await idleTeam(t);
   let remaining;
   const { agent, requests } = await setup(t, (_request, index) => answer([
     "@Inbox, who replied?", "Dana.", "@Calendar, when?", "Tuesday.", "@Research, confirm?", "Yes.", "Tuesday works.",
@@ -443,8 +445,7 @@ test("a guest whose brief cannot fit leaves the lead's remaining role suggestion
 
 test("solo work only introduces partners when enabled, and no private text reaches either speaker", async t => {
   make("Research");
-  const teamChats = createTeamChats();
-  t.after(() => teamChats.cancel());
+  const teamChats = await idleTeam(t);
   const { agent, requests } = await setup(t, ({ text }) => {
     if (!text.includes("speaking to @")) return answer("Private answer.");
     return answer(text.includes("Proposal from @")
@@ -828,8 +829,7 @@ test("the bridge lead can invite Gizmo and its guest can ask one peer for help",
   const lead = make("Writing");
   const inbox = make("Inbox");
   saveConfig({ LEARNING_DAILY_LIMIT: "1" });
-  const teamChats = createTeamChats();
-  t.after(() => teamChats.cancel());
+  const teamChats = await idleTeam(t);
   const text = "Review the quote.";
   const asked = [];
   const { agent, requests } = await setup(t, (_request, index) => answer([

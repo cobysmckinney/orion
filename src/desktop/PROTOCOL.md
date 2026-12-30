@@ -41,6 +41,10 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 <!-- BEGIN GENERATED ipc chats: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Returns | Notes |
 | --- | --- | --- |
+| `openWork(chatId)` | Open work items | The active bot’s local list, with links to its available conversations and automatic follow-ups. |
+| `workSuggestions(chatId, replyId)` | Suggested items | Short lines from this completed reply. No model request or automatic save. |
+| `addWork(chatId, title, replyId = null, suggestion = null)` | Open work items | Add a private title. If accepting a suggestion, supply both the reply and its suggestion key. Main verifies the source again. |
+| `changeWork(chatId, id, revision, action, title?)` | Open work items | Change only this revision. Closing an item ends its automatic reminder. No change starts or cancels a scheduled job or reply watch. |
 | `reply(chatId, replyId)` | Reply details | Bounded access and action records for a reply in the current conversation. No tool inputs or page contents. |
 | `workflow(chatId, replyId)` | Editable workflow | Build a local draft using the selected successful reply. No model, account or tool is called. |
 | `prepareWorkflow(chatId, replyId, destination, fields)` | | Validate the edited instructions. Only skill saves here. Schedules and specialists have a separate editor and confirmation. |
@@ -102,12 +106,23 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 `review.list()` returns short summaries and an unreadable count across
 the current tasks. An Outlook watch also carries `watch: { id, subject }`
 for the user to open it. The subject stays out of the follow-up draft.
+The optional `lastSkips` map is keyed by task id. Each entry gives the
+most recent retained skip's full report id, count (`skipped`) and optional
+`lastSkipped: { kind, reason }`. It includes acknowledged reports and
+does not contribute to the review count.
 `review.detail(id, page = 0)` returns a page of the report, its page count,
-outcome, approval summary when present, and errors. Pages start at zero and preserve whole Unicode characters. The
+outcome, approval summary when present, errors and
+`source: { owner, bot, taskId, task, started }`. Use that source for the
+follow-up draft. Pages start at zero and preserve whole Unicode characters. The
 action receipts and session id are available only when the saved run's
 job and owner match. `review.mark(id, done)` acknowledges one run or
 undoes its acknowledgement. None of these methods executes a task.
 The chat draft uses the owning bot and waits for the user to send it.
+
+A confirm prompt may include an `approvalReason` and, for an explicit
+review of a saved proposal, the original `skippedReason`. Both use the
+fixed reason codes in `src/run-review-facts.js`. These explain decisions
+and never grant permission. Older records can carry counts alone.
 
 ### Outlook reply watches
 
@@ -168,8 +183,13 @@ that bot. A repeating task can have an inclusive local `lastDay` in
 `YYYY-MM-DD` format. Its view then includes `ended`. Creation and edits
 with a last day send the displayed `timingReview` from the shared preview.
 An edit with `lastDay: null` removes the limit. Main recomputes the preview
-under the schedule lock and refuses stale times. A `bots.action` of
-`profile` changes the name and instructions.
+under the schedule lock and refuses stale times.
+For a read-only inbox check, `scope` is `daily-brief-read-only`,
+`briefSource` selects `microsoft` or `google`, and `requiredSources` is
+`["mail"]` or `["mail", "calendar"]`. Edits to a brief may change either
+choice. An omitted choice keeps the saved value. Unmarked briefs and
+run records with `sourceChecks` require both checks.
+A `bots.action` of `profile` changes the name and instructions.
 `bots.create` and the `profile` and `edit` actions accept `specialty`, a
 single line of up to 96 characters shared with every bot. Omit it to keep
 a saved value or send an empty string to clear the override. A built-in
@@ -227,9 +247,11 @@ Each scheduled task, including a timed mission, has one history under its
 stable job id. Opening a chat or loading the directory delivers no scheduled
 messages. The task's `runStarts` lists up to 50 retained ISO start times,
 newest first. Activity uses these and the task's own previews. The owner,
-job id and run stem identify a full report for `review.detail`. Opening the
-task marks results seen through the newest displayed start time. This leaves
-the other tasks and Needs review unchanged.
+job id and run stem identify a full report for `review.detail`. Activity,
+History, Needs review and expanded reports in task settings use one reader.
+Only a displayed newest report clears New. Opening an editor, searching,
+reading an older report or a failed read leaves the marker alone. This
+does not acknowledge failures or change saved comparisons.
 
 A successful `read_scheduled_result` adds a `source` to its `step-finish`
 event with `{ owner, taskId, task, started }`. The renderer links the answer
@@ -255,15 +277,26 @@ Conversation storage and window preferences (`window.orion`)
 | `revealHistoryFile(chatId, sessionId, id, reference?)` | `true` | Show a saved document, output or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id. |
 | `stageHistoryAttachment(chatId, sessionId, id, choose = false)` | a staged attachment, `null` if unavailable or `false` on picker cancellation | Add a fresh copy from the active bot’s current results to its draft. With choose, main asks for a replacement file. No path or other bot’s reference is accepted. |
 | `historyStorage()` | `{ conversations, kept, bytes, unreadable: { count, folder }, limits: { conversations, bytes } }` | Conversation storage and limits in Settings, Data and transfer. Scheduled results also count toward storage. |
-| `preferences()` | `{ autoDoneDays, showUsage, modelDone, theme, botLooks, animateBots, botGroups, pinnedBots, automaticFollowUps, mutedFollowUps, automaticActions, mutedActions }` | The window's own preferences, from `~/.orion/desktop-preferences.json` (not the config, which 6.4 reads). `modelDone` permits a Finish suggestion only. `autoDoneDays`: a chat idle this many days becomes Done by itself, checked hourly (0: never; one of 0, 1, 3, 7, 14, 30; default 7). Never a chat that is working, waiting on the user, has an unread result, is kept in History, is a bot's or is shown. `showUsage`: tokens and cost under replies and in the chat's menu; off for a new install, on for one used before. `theme`: `system`, `light` or `dark` (Settings, General, Appearance), applied by main through `nativeTheme.themeSource` before the window opens, so every page that follows `prefers-color-scheme` (the splash too) has it. |
-| `setPreferences(changes)` | the same view | Saves `{ autoDoneDays?, showUsage?, modelDone?, theme?, botLooks?, animateBots?, botGroups?, pinnedBots?, automaticFollowUps?, mutedFollowUps?, automaticActions?, mutedActions? }` after checking every value. Avatar choices in `botLooks` map a bot id or `main` to a shape and color. Motion uses a boolean. A read returns null for either field until set, so this window can migrate older choices. Each sidebar group has `{ id, name, botIds }`. Each bot can belong to one group. `pinnedBots` holds up to three distinct bot ids, including `main` if chosen, in sidebar order. It defaults to an empty list. Automatic follow-ups and actions default to on. `mutedFollowUps` excludes a bot from both. `mutedActions` allows messages only. Both lists accept `main`. |
+| `preferences()` | `{ autoDoneDays, showUsage, modelDone, theme, botLooks, animateBots, botGroups, pinnedBots, automaticChoiceMade, automaticFollowUps, mutedFollowUps, automaticActions, mutedActions }` | The window's own preferences, from `~/.orion/desktop-preferences.json` (not the config, which 6.4 reads). `modelDone` permits a Finish suggestion only. `autoDoneDays`: a chat idle this many days becomes Done by itself, checked hourly (0: never; one of 0, 1, 3, 7, 14, 30; default 7). Never a chat that is working, waiting on the user, has an unread result, is kept in History, is a bot's or is shown. `showUsage`: tokens and cost under replies and in the chat's menu; off for a new install, on for one used before. `theme`: `system`, `light` or `dark` (Settings, General, Appearance), applied by main through `nativeTheme.themeSource` before the window opens, so every page that follows `prefers-color-scheme` (the splash too) has it. |
+| `automaticOptions()` | Bot capabilities and folder choices | Preview the effective permissions in Settings. No folder listing or model request. |
+| `setAutomaticFolder(id, revision, scope)` | Updated bot capabilities and folder choices | Change just this specialist’s separate folder. The host verifies the preview and current permissions. Local choices are never exported. |
+| `setPreferences(changes)` | the same view | Saves `{ autoDoneDays?, showUsage?, modelDone?, theme?, botLooks?, animateBots?, botGroups?, pinnedBots?, automaticFollowUps?, mutedFollowUps?, automaticActions?, mutedActions? }` after checking every value. Avatar choices in `botLooks` map a bot id or `main` to a shape and color. Motion uses a boolean. A read returns null for either field until set, so this window can migrate older choices. Each sidebar group has `{ id, name, botIds }`. Each bot can belong to one group. `pinnedBots` holds up to three distinct bot ids, including `main` if chosen, in sidebar order. It defaults to an empty list. Both automatic permissions require an explicit true. `automaticChoiceMade` distinguishes a saved follow-up choice from the initial Quiet state. `mutedFollowUps` excludes a bot from both. `mutedActions` allows messages only. Both lists accept `main`. |
 <!-- END GENERATED ipc -->
 
 Also on `orion.bots`: `view()` (bots with mission, notebook, recent runs and
 `unreadReports`), `create(fields)`, `action(id, action, payload)`,
 `notebookHistory(id)`. `unreadReports` counts unread results across this bot's
-tasks and any pending on-demand reports. `bots.action(id, 'seen', started)`
-marks the mission's own reports seen through a retained start time.
+tasks and any pending on-demand reports. An on-demand report its chat may not
+be given is not unread. `missionStarts` lists up to 50 retained start times
+of an on-demand mission, newest first, including those. `bots.action(id, 'seen', { owner, started })`
+marks a scheduled mission's own reports seen after displaying its newest report.
+The host rechecks the owner and start time before writing the read position.
+
+A specialist drafted from instructions uses the same `workMode` as any new
+bot. `manual` is the default, so idle checks cannot start its work.
+`bots.action(id, 'resume-on-demand')` enables a paused on-demand profile under
+the current automatic work settings. It refuses if the mission has acquired a
+schedule and for a quiet bot, which needs `allow-follow-ups` instead.
 
 An editor keeps the bot’s `notebookRevision` from `view()`. It sends
 `{ text, revision }` with `notebook`, `{ version, revision }` with
@@ -293,8 +326,8 @@ with a line saying the notebook changed, with its version.
 `scheduleAction(id, action, payload)` takes `edit` (payload `{ name,
 schedule, prompt }`, checked as on creation; a health check
 takes `{ name, schedule }`; the id, run count and runs stay, and an
-unchanged schedule keeps the next run), `seen` (the optional payload is the
-latest start time shown in this task) and `make-bot` (the task becomes a bot with the same
+unchanged schedule keeps the next run), `seen` (the displayed report's
+`{ owner, started }`, as for a mission) and `make-bot` (the task becomes a bot with the same
 id, runs and saved reports. The view has `bot` with
 its id). Health checks cannot become bots. The `schedule()` and bots views
 also have `background`: `{ supported, enabled, running, current?,
@@ -1138,6 +1171,10 @@ in main.
 <!-- BEGIN GENERATED ipc index: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Channel | Arguments checked in the preload and in main | Refused as |
 | --- | --- | --- | --- |
+| `chats.openWork(chatId)` | `chats:open-work` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
+| `chats.workSuggestions(chatId, replyId)` | `chats:work-suggestions` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
+| `chats.addWork(chatId, title, replyId = null, suggestion = null)` | `chats:add-work` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `title`: text of at most 140 characters, not blank; `replyId`: `null` or a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters (default `null`); `suggestion`: `null` or text of 43 to 43 characters (default `null`) | Invalid Open work item. |
+| `chats.changeWork(chatId, id, revision, action, title?)` | `chats:change-work` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `id`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `revision`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `action`: `'rename'`, `'complete'`, `'reopen'` or `'remove'`; `title`: text of at most 140 characters, not blank (optional) | Invalid Open work change. |
 | `chats.reply(chatId, replyId)` | `chats:reply` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
 | `chats.workflow(chatId, replyId)` | `chats:workflow` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
 | `chats.prepareWorkflow(chatId, replyId, destination, fields)` | `chats:prepare-workflow` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `destination`: `'preview'`, `'skill'`, `'schedule'` or `'specialist'`; `fields`: an object | Invalid workflow. |
@@ -1204,6 +1241,8 @@ in main.
 | `stageHistoryAttachment(chatId, sessionId, id, choose = false)` | `history:stage-attachment` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters, not blank; `id`: a saved attachment id (`/^h[0-9a-f]{64}$/`); `choose`: a boolean (default `false`) | Invalid attachment. |
 | `historyStorage()` | `sessions:storage` | none | |
 | `preferences()` | `preferences:get` | none | |
+| `automaticOptions()` | `preferences:automatic-options` | none | |
+| `setAutomaticFolder(id, revision, scope)` | `preferences:automatic-folder` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `revision`: text of 43 to 43 characters; `scope`: `'off'`, `'names'` or `'documents'` | Invalid folder choice. |
 | `setPreferences(changes)` | `preferences:set` | `changes`: an object | Invalid preferences. |
 | `browser.state()` | `browser:state` | none | |
 | `browser.open(address = '', chatId?)` | `browser:open` | `address`: text of at most 4096 characters (default `''`); `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) (optional) | Invalid address. |
@@ -1307,7 +1346,7 @@ in main.
 | `events.linearStatuses(choice, issue)` | `event-linear-statuses` | `choice`: text of at most 64 characters, not blank; `issue`: text of at most 64 characters, not blank | Invalid Linear issue. |
 | `events.create(choice, fields)` | `event-create` | `choice`: text of at most 64 characters, not blank; `fields`: an object | Invalid event trigger. |
 | `brief.status(botId, keys)` | `brief-status` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | Invalid brief items. |
-| `brief.change(botId, key, action, date, revision)` | `brief-change` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `key`: text of 64 to 64 characters; `action`: `'dismiss'`, `'resolve'`, `'today'`, `'tomorrow'`, `'date'` or `'undo'`; `date`: text of at most 10 characters; `revision`: `null` or text of 36 to 36 characters | Invalid brief decision. |
+| `brief.change(botId, key, action, date, revision)` | `brief-change` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `key`: text of 64 to 64 characters; `action`: `'hide'`, `'dismiss'`, `'resolve'`, `'today'`, `'tomorrow'`, `'date'` or `'undo'`; `date`: text of at most 10 characters; `revision`: `null` or text of 36 to 36 characters | Invalid brief decision. |
 | `taskHistory.view(id)` | `task-history` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid task. |
 | `taskHistory.reset(id, revision)` | `task-history-reset` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `revision`: text of at most 64 characters, not blank | Invalid task history. |
 | `outlook.threads(subject, hint = '')` | `outlook-threads` | `subject`: text of at most 120 characters; `hint`: text of at most 2048 characters (default `''`) | Invalid Outlook subject. |

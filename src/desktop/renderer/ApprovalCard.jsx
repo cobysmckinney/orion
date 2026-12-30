@@ -3,6 +3,7 @@ import { CloseButton } from './Icons.jsx';
 import { approvalView, canDraftAnswer } from './chat-store.js';
 import { Button, SettingsLink } from './ui.jsx';
 import { usePromptFocus } from './focus-policy.js';
+import { approvalReasonText, skippedExplanation } from '../../run-review-facts.js';
 
 // A question from the agent, shown inline in the chat that asked it: an
 // approval for a tool call, a choice, a line of text (masked for secrets) or
@@ -96,8 +97,12 @@ function CredentialCard({ prompt, onCredential }) {
   </section>;
 }
 
-function ApprovalCard({ prompt, onAnswer }) {
+function ApprovalCard({ prompt, actor, onAnswer }) {
   const view = approvalView(prompt);
+  const bot = actor || view.approvalOwner || 'Gizmo';
+  const decision = approvalReasonText(prompt.approvalReason);
+  const previous = prompt.approvalReason === 'review' && approvalReasonText(prompt.skippedReason)
+    && skippedExplanation(bot, { skipped: 1, lastSkipped: { kind: view.tool, reason: prompt.skippedReason } });
   const cardRef = useRef(null);
   const approveRef = useRef(null);
   const denyRef = useRef(null);
@@ -127,7 +132,8 @@ function ApprovalCard({ prompt, onAnswer }) {
   const evidence = view.details && <pre id="prompt-label" className="prompt-details" tabIndex={0}
     role="group" aria-label={evidenceLabel}>{view.details}</pre>;
   return <section id="prompt" ref={cardRef} tabIndex={-1} className={`prompt-card approval${view.risky ? ' approval-risky' : ''}${view.elevated ? ' approval-elevated' : ''}`} data-kind="confirm"
-    role="alertdialog" aria-modal="false" aria-labelledby="prompt-title" aria-describedby={plain ? 'approval-effect' : 'prompt-description'}
+    role="alertdialog" aria-modal="false" aria-labelledby="prompt-title"
+    aria-describedby={(plain ? 'approval-effect' : 'prompt-description') + (decision ? ' approval-decision' : '')}
     aria-details={careful && evidence ? 'prompt-label' : undefined} onKeyDown={dismissOnEscape(() => onAnswer(null))}>
     <header className="prompt-head">
       <span className="prompt-icon" aria-hidden="true">{careful ? '⚠' : '?'}</span>
@@ -139,6 +145,10 @@ function ApprovalCard({ prompt, onAnswer }) {
       </div>
       {!plain && view.tool && <code className="prompt-tool">{view.tool}</code>}
     </header>
+    {decision && <p id="approval-decision" className="always-scope subtext">
+      {previous || `${bot} needs your decision.`} {decision} Allow once covers just this action.
+      {prompt.approvalReason === 'rule' && <> See <SettingsLink tab="permissions" />.</>}
+    </p>}
     {plain && <EffectLines lines={view.lines} undoable={view.effect.undoable} />}
     {view.targets && <TargetHosts targets={view.targets} />}
     {view.findings.length > 0 && <ul className="risk-findings vstack" aria-label="Why this needs care">
@@ -192,7 +202,7 @@ function AlwaysAllowStep({ prompt, view, onAnswer, onBack }) {
       role="group" aria-label="Exact command">{view.details}</pre>}
     <div className="approval-choices">
       {view.allowTask && choice('allow-task', 'task', 'Allow for this task',
-        'Only while this task is open in this chat. Closing the chat or restarting clears it.')}
+        'Only in this open task. Closing the chat or restarting clears it. It never covers background runs.')}
       {view.allowBot && choice('allow-bot', 'bot', 'Always allow for this bot',
         <>Only <strong>{view.approvalOwner}</strong>, including its future chats and scheduled work.</>)}
       {choice('always-confirm', 'always', 'Always allow for all bots', inviting
@@ -246,8 +256,8 @@ function QuestionCard({ prompt, onAnswer, draft, onDraft }) {
   </section>;
 }
 
-export function PromptCard({ prompt, onAnswer, onCredential, draft, onDraft }) {
+export function PromptCard({ prompt, actor, onAnswer, onCredential, draft, onDraft }) {
   if (prompt.kind === 'credential') return <CredentialCard key={prompt.id} prompt={prompt} onCredential={onCredential} />;
-  if (prompt.kind === 'confirm') return <ApprovalCard key={prompt.id} prompt={prompt} onAnswer={onAnswer} />;
+  if (prompt.kind === 'confirm') return <ApprovalCard key={prompt.id} prompt={prompt} actor={actor} onAnswer={onAnswer} />;
   return <QuestionCard key={`${prompt.kind}:${prompt.id}`} prompt={prompt} onAnswer={onAnswer} draft={draft} onDraft={onDraft} />;
 }

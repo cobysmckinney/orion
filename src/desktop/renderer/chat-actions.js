@@ -24,7 +24,7 @@ const DONE_NOTICE_MS = 10_000;
 
 // storeRef: the chat store, current. layout: useWorkspaceLayout's; pages:
 // usePageRequests'. Only their stable functions are used.
-export function useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages, reloadBots, setProviders, showResult }) {
+export function useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages, reloadBots, setProviders, showResult, closeDetails }) {
   const { beginVisit, showChat, openPage, closeSidebarIfNarrow } = layout;
   const { navigate, compose, showBots, showMemory } = pages;
   const drafts = useRef(new Map());
@@ -282,16 +282,19 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     if (parseInput(text).isCommand) setPendingDraft({ chatId, stillHere: beginVisit(), text, command: true });
     else compose(text, { chatId, append: true, invite });
   }, []);
-  const reviewRun = useCallback(async (item, started) => {
+  const reviewRun = useCallback(async id => {
     const stillHere = beginVisit();
-    const { sessionId } = await api.review.detail(item.id);
+    // Resolve the exact report and its current owner again. Never reuse
+    // a search snippet or a conversation from a later run.
+    const run = await api.review.detail(id);
     if (!stillHere()) return;
-    const chatId = await openBot(item.owner, { blank: true });
-    if (chatId) setPendingDraft({ chatId, stillHere: beginVisit(), text: reviewDraft(item.task, started, sessionId) });
+    const { owner } = run.source;
+    const chatId = await openBot(owner, { blank: true });
+    if (chatId) setPendingDraft({ chatId, owner, stillHere: beginVisit(), text: reviewDraft(run) });
   }, []);
   useEffect(() => {
     if (!pendingDraft) return;
-    const { chatId, stillHere, text, command } = pendingDraft;
+    const { chatId, owner, stillHere, text, command } = pendingDraft;
     if (!stillHere()) { setPendingDraft(null); return; }
     const chat = store.chats[chatId];
     const summary = store.list.find(item => item.id === chatId);
@@ -299,13 +302,18 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     // Starting also reports 'working'. Wait for the restored continuation.
     if (summary.status === 'working' && !chat.busy && !summary.background) return;
     setPendingDraft(null);
+    // A review belongs to the bot that ran the task.
+    if (owner && (summary.botId ?? MAIN_BOT) !== owner) { setToast('The bot for this report changed. Open the report again.'); return; }
     const draft = savedDraft(chatId);
     const held = command && heldSkillCommand(text, chat.conversation, draft);
     if (held) { dispatch({ type: 'send-failed', chatId, payload: held }); return; }
     const problem = reviewDraftProblem(chat, summary, draft, command ? 'starting a skill' : undefined);
-    if (problem) setToast(problem);
-    else compose(text, { chatId, command });
-  }, [pendingDraft, store, savedDraft, layout.page]);
+    if (problem) { setToast(problem); return; }
+    // A report can be open in a modal on this very same chat. Uncover
+    // the composer before it takes focus for the new draft.
+    if (owner) closeDetails();
+    compose(text, { chatId, command });
+  }, [pendingDraft, store, savedDraft, layout.page, closeDetails, compose]);
   // Review deletion over the current chat or editor, keeping its drafts on Cancel.
   const [removingBot, setRemovingBot] = useState(null);
   const cancelBotRemoval = useCallback(() => setRemovingBot(null), []);
@@ -339,6 +347,18 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   }), []);
   // The shown chat's controls (ChatView), through ChatActionsContext.
   const chatActions = useMemo(() => ({
+    async openWorkSource(chatId, owner, id) {
+      const stillHere = beginVisit();
+      try {
+        const items = await api.chats.openWork(chatId);
+        if (!stillHere()) return;
+        const source = items.find(item => item.id === id)?.source;
+        if (!source) setToast('That conversation is no longer available.');
+        else if (source.chatId) openWork(source.chatId);
+        else if (owner === MAIN_BOT) openSession(source.sessionId);
+        else openHistoryChat(chatId, { ...source, owner });
+      } catch (error) { report(error, chatId); }
+    },
     submit: (...args) => api.chats.submit(...args),
     // The input empties before the bridge accepts a send. Keep ownership
     // until it resolves, even if the composer is unmounted in the meantime.
@@ -400,7 +420,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     keep: (chatId, kept) => api.chats.keep(chatId, kept).catch(error => report(error, chatId)),
     forceQuit: () => api.forceQuit().catch(report),
     attach: pages.requestAttach,
-    navigate, report, useModel: switchModel, openRun, openResult,
+    navigate, report, useModel: switchModel, openRun, openResult, reviewRun,
     // The chat with a bot: run the bot unattended, open its page, close the chat.
     runBot, manageBot, closeChat, newBot, newConversation,
     // Read the active composer at click time, even before its occupancy

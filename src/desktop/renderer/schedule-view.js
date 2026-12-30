@@ -3,6 +3,7 @@
 import { INTERVAL, ONE_TIME } from '../../schedule-spec.js';
 import { isFailure } from '../../outcomes.js';
 import { executionPhase } from '../../run-outcome.js';
+import { RUN_ONCE_LABEL } from '../../approval-wording.js';
 import { toneTagClass } from './outcome-tags.js';
 import { formatDate } from './date-format.js';
 import { readStoredText, writeStoredText } from './stored-flag.js';
@@ -19,13 +20,19 @@ export function resumeHint({ schedule, event, watch, recoveredPaused, lastStatus
   if (watch) return 'Resuming checks for replies received during the pause and keeps the original deadline.';
   if (!event) {
     if (!schedule) return '';
-    if (ONE_TIME.test(schedule)) return 'A missed one-time task stays paused. Choose a new time or Run now.';
+    if (ONE_TIME.test(schedule)) return `A missed one-time task stays paused. Choose a new time or ${RUN_ONCE_LABEL}.`;
     return 'Resume sets the next run. Missed runs don’t queue up.';
   }
   const noun = event.source === 'file' ? 'files' : 'items';
   const skip = `Resume from now skips waiting ${noun}, including arrivals during the pause.`;
   if (event.gap || recoveredPaused || lastStatus === 'Interrupted') return skip;
   return skip + ` Choose Review missed items to include up to 20 ${noun}.`;
+}
+
+export function runOnceHint(item) {
+  const paused = item.enabled === false && !item.completedOneOff && item.schedule;
+  const approval = isHealthJob(item) ? 'Runs a single check.' : 'Steps that need your approval are skipped and reported.';
+  return approval + (paused ? ' The schedule stays paused.' : '');
 }
 
 // --- A schedule's text and the When fields (the Bots page's editor) -------------
@@ -221,9 +228,9 @@ export function newResultsText(job) {
   return count === 0 ? '' : count === 1 ? 'New result' : `${count} new results`;
 }
 
-// Whether a task's editor offers "Learns from each run" (the task's "Make
-// this a bot"): a task Gizmo carries out with a model (not a health
-// check), not running now.
-export function canBecomeBot(job) {
-  return Boolean(job) && !job.kind && !job.botId && !job.lastDay && job.lastStatus !== 'running';
+// Only an ordinary standalone task can seed a specialist. Copy the two
+// editable fields, never the task's identity, schedule, history or permissions.
+export function taskSpecialistDraft(job, { name, instructions }) {
+  if (!job || job.kind || job.scope || job.botId || job.lastStatus === 'running') return null;
+  return { name, instructions };
 }

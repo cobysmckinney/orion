@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { CONFIG_DIR } from "./constants.js";
-import { schedulingRevision } from "./config.js";
+import { readTunables, schedulingRevision } from "./config.js";
 import { defineStore, jsonObjectParser } from "./core/store.js";
 import { messageStamp } from "./reply-watch.js";
 
@@ -32,7 +32,20 @@ export function recordResumes(previous, changes, next) {
 }
 
 export function readAutomaticAccess() {
-  return { resumed: desktop.read().automaticResumes, scheduler: schedulingRevision() };
+  const saved = desktop.read();
+  return { resumed: saved.automaticResumes, scheduler: schedulingRevision(), folders: saved.automaticFolders,
+    automaticFollowUps: saved.automaticFollowUps, automaticActions: saved.automaticActions,
+    mutedFollowUps: Array.isArray(saved.mutedFollowUps) ? saved.mutedFollowUps : [],
+    mutedActions: Array.isArray(saved.mutedActions) ? saved.mutedActions : [] };
+}
+
+// Run now temporarily enables a paused or quiet bot for just that one
+// request. The bot's own follow-up permission is independent of it.
+export const subscribed = (bot, prefs) => bot?.enabled === true && !bot.pause_after_run && bot.outreach_since !== null &&
+  prefs.automaticFollowUps === true && !prefs.mutedFollowUps?.includes(bot.id);
+
+export function backgroundAllowed(preferences, policy) {
+  return preferences.automaticFollowUps === true && !policy.disableScheduledRuns && readTunables().tunables.schedulerEnabled === true;
 }
 
 export function accessRevision(bot, { resumed, scheduler } = readAutomaticAccess()) {

@@ -44,7 +44,7 @@ export default [
   }),
   method('brief.change', 'brief-change', {
     params: [owner(), arg('key', v.string({ min: 64, max: 64 })),
-      arg('action', v.oneOf('dismiss', 'resolve', 'today', 'tomorrow', 'date', 'undo')),
+      arg('action', v.oneOf('hide', 'dismiss', 'resolve', 'today', 'tomorrow', 'date', 'undo')),
       arg('date', v.string({ max: 10 })), arg('revision', v.nullOr(v.string({ min: 36, max: 36 })))],
     invalid: 'Invalid brief decision.',
   }),

@@ -1,10 +1,9 @@
 // Local evidence a bot can consider without a user-created trigger. The
 // host chooses its scope. No model-supplied paths, searches or accounts.
-import { describeArrival, documentNames } from "../automatic-work.js";
-import { botComputer, checkBotFolder } from "../bot-computer.js";
+import { describeArrival, documentNames, watchedFolder } from "../automatic-work.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotJob, ownerOf } from "../bot-tasks.js";
 import { notebookAuthor, notebookUpdatedAt, readNotebook } from "../bots.js";
-import { checkEventRead, checkFolder, coveredByFileRule, eventFolder, folderSnapshot } from "../event-files.js";
+import { checkEventRead, checkFolder, coveredByFileRule, folderSnapshot } from "../event-files.js";
 import { stableInput } from "../document-readiness.js";
 import { isEventTask } from "../event-task.js";
 import { isReplyWatch } from "../outlook-watch.js";
@@ -21,15 +20,21 @@ export const fingerprint = (...values) => messageStamp(JSON.stringify(values));
 export const ownerKey = bot => fingerprint(bot.id, bot.created_at);
 const IDLE_MS = 5 * MINUTE;
 
+export const conversationKey = (bot, conversationId, exchange) =>
+  fingerprint(ownerKey(bot), "chat", conversationId, exchange.at, exchange.user);
+
 export function conversationReason(bot, chat, now) {
   const exchange = recentExchange(chat.agent.conversation);
   if (!exchange || now - Math.max(chat.lastActivity, exchange.at) < IDLE_MS) return null;
   return { source: "conversation", owner: ownerKey(bot), chatId: chat.id, observed: exchange.at,
-    key: fingerprint(ownerKey(bot), "chat", chat.agent.conversationId, exchange.at, exchange.user), evidence: exchange.user };
+    key: conversationKey(bot, chat.agent.conversationId, exchange), evidence: exchange.user };
 }
 
 export function assignmentReason(bot, now, chat) {
   const observed = Date.parse(bot.mission_updated_at ?? bot.created_at);
+  // The person approved future follow-ups. A draft or edits made before
+  // that choice do not become a new assignment when outreach resumes.
+  if (bot.outreach_since === null || observed <= Date.parse(bot.outreach_since)) return null;
   if (!isBotJob(bot) || !Number.isFinite(observed) || now - observed < IDLE_MS ||
       bot.prompt === DEFAULT_MISSION || bot.schedule || Date.parse(bot.last_run_at) >= observed ||
       (chat && recentExchange(chat.agent.conversation)?.at >= observed) || !excerpt(bot.prompt)) return null;
@@ -57,13 +62,6 @@ export function notebookReason(bot, now, chat) {
   if (!evidence) return null;
   return { source: "updated notebook", owner: ownerKey(bot), observed, evidence,
     key: fingerprint(ownerKey(bot), "notebook", observed, evidence) };
-}
-
-// A new specialist gets a dedicated folder. A shared workspace, a folder
-// selected in a chat and the contents of a file are all outside this scope.
-function botFolder(bot, policy) {
-  const { folder } = botComputer(bot);
-  return folder && eventFolder(checkBotFolder(folder), policy);
 }
 
 async function folderFiles(bot, jobs, binding, policy) {
@@ -105,7 +103,7 @@ function matchingFiles(batch, rows) {
 // Recheck only the proposed batch. This never counts as an observation
 // of a different file that arrived while the model was deciding.
 export async function confirmFiles(bot, jobs, selection, policy) {
-  const binding = botFolder(bot, policy);
+  const binding = watchedFolder(bot, policy);
   if (!binding || binding.key !== selection.directory) return false;
   const files = await folderFiles(bot, jobs, binding, policy);
   return Boolean(files && matchingFiles(selection, files.uncovered));
@@ -142,8 +140,7 @@ function newBatches(rows, prior, snapshot, add) {
   }
 }
 
-export async function inspectFiles(bot, jobs, state, now, policy, { createdHere, room, access }) {
-  const binding = botFolder(bot, policy);
+export async function inspectFiles(bot, jobs, state, now, policy, { binding, room, access }) {
   if (!binding) return {};
   const owner = ownerKey(bot);
   const previous = state.folders[owner];
@@ -158,10 +155,9 @@ export async function inspectFiles(bot, jobs, state, now, policy, { createdHere,
   if (!files) return sameFolder ? { snapshot: previous } : {};
   const snapshot = { directory: binding.key, version: files.version, seen: files.seen, at: now };
   if (access) snapshot.access = access;
-  // A new folder starts empty only for a bot created since the last
-  // scan. Resuming after a pause starts with the files already present.
-  const newBot = !previous && createdHere && now - Date.parse(bot.created_at) < 10 * MINUTE;
-  const baseline = !prior && !newBot;
+  // The explicit opt-in records a baseline immediately. A missing
+  // baseline, including after a pause, never replays existing files.
+  const baseline = !prior;
   const seen = new Set(baseline ? files.seen : prior?.seen);
   const choices = [];
   function add(batch, group, revision = batch.revision) {

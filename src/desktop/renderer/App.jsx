@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { CloseButton } from './Icons.jsx';
 import { BotProfiles } from './BotAvatar.jsx';
+import { AutomaticWorkNotice } from './AutomaticWork.jsx';
 import { BotPanel, useBotPanel } from './BotPanel.jsx';
+import { ReportDirectory } from './RunReport.jsx';
 import { BotRemoval, botEditorTarget } from './BotsPage.jsx';
 import { BotGroupEditor } from './BotGroupEditor.jsx';
 import { botForShortcut, botForSummary, orion, groupedRoster, welcomeWork } from './bots-view.js';
@@ -181,6 +183,8 @@ export function App() {
   const reviewKey = JSON.stringify([store.scheduleVersion, page === 'review',
     sidebarBots?.map(bot => bot.id), timetable.data?.jobs?.map(job => job.id)]);
   const review = useLoader(() => api.review.list(), reviewKey);
+  const reports = useMemo(() => ({ profiles: directory.profiles, onSchedule: changeSchedule, lastSkips: review.data?.lastSkips }),
+    [directory.profiles, changeSchedule, review.data?.lastSkips]);
   const reviewCount = useMemo(() => reviewRunCount(review.data?.items), [review.data]);
   const requests = usePageRequests({ page, report, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow,
     storeRef, scheduleVersion: store.scheduleVersion });
@@ -202,7 +206,8 @@ export function App() {
   const detail = useBotPanel({ chatId: selectedId, owner: botId, showChatRequest: store.showChatRequest,
     available: Boolean(page === 'chat' && chat && !solo) });
   const { providers, setProviders } = useProviders(report, chat?.model, refresh);
-  const handlers = useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages: requests, reloadBots, setProviders, showResult: detail.showResult });
+  const handlers = useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages: requests, reloadBots, setProviders,
+    showResult: detail.showResult, closeDetails: detail.close });
   const waiting = useMemo(() => waitingNow(list, sidebarBots, browser.view.waitingTabs), [list, sidebarBots, browser.view.waitingTabs]);
   const [tabRequest, setTabRequest] = useState(null);
   const openWaiting = useStableCallback(row => {
@@ -421,6 +426,7 @@ export function App() {
   const [skipTarget, skipText] = chat?.prompt ? ['#prompt', 'Skip to request']
     : summary?.background ? ['#conversation', 'Skip to conversation'] : ['#input', 'Skip to message box'];
   return <BotProfiles preferences={requests.displayed.preferences} saved={requests.loads.appearance.data} onPreferences={requests.savePreferences}>
+    <ReportDirectory.Provider value={reports}>
     <NavigationContext.Provider value={navigate}><PreferencesContext.Provider value={requests.displayed.preferences}><ChatActionsContext.Provider value={handlers.chatActions}><SidebarOpenerContext.Provider value={sidebarOpener}><WhatsNewContext.Provider value={whatsNew}>
     <MinuteClock><div className={`app-shell${collapsed ? ' sidebar-collapsed' : ''}${panelShown ? ' browser-open' : ''}${browserSolo ? ' browser-solo' : ''}`}>
     {!sidebarOverlay && page === 'chat' && chat && <a className="skip-link" href={skipTarget}
@@ -446,6 +452,9 @@ export function App() {
           {!covered && !browserSolo && notices}
           {!toast && <DoneNotice notice={handlers.doneNotice} onUndo={handlers.undoDone} onDismiss={handlers.dismissDone} />}
           <FallbackBar {...update} />
+          {showChat && !covered && !browserSolo && !store.setupRequired && summary?.ready && !chat?.prompt && !chat?.busy &&
+            !tour && !tourOffered && !whatsNewCard && !appearance.error && appearance.data?.automaticChoiceMade === false &&
+            <AutomaticWorkNotice onPreferences={requests.savePreferences} onReview={() => navigate('settings', 'behavior', 'automatic-work')} />}
           {(page === 'chat' || page === 'bots') && failedView.error &&
             <LoadError request={bothFailed ? { ...directory, reload: reloadBots } : failedView}
               label={bothFailed ? 'bots and tasks' : directory.error ? 'bots' : 'scheduled tasks'} />}
@@ -497,6 +506,7 @@ export function App() {
       onResumeHere={() => handlers.resume(handlers.workspacePrompt.sessionId, true)} />}
     {tour && page === 'chat' && <ErrorBoundary area="tour" overlay><Tour tour={tour} onStep={tourStep} onClose={closeTour} /></ErrorBoundary>}
   </div></MinuteClock></WhatsNewContext.Provider></SidebarOpenerContext.Provider></ChatActionsContext.Provider></PreferencesContext.Provider></NavigationContext.Provider>
+    </ReportDirectory.Provider>
   </BotProfiles>;
 }
 

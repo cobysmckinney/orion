@@ -6,6 +6,7 @@ import { EditorDialog, EditorForm, useFields, useSubmission } from './EditorForm
 import { Button, Field, FormError, Select, SettingsLink, Toggle, useLoader } from './ui.jsx';
 import { formatDate } from './date-format.js';
 import { resumeHint } from './schedule-view.js';
+import { MailWatchPreview } from './MailWatch.jsx';
 
 // Notifications can appear on the lock screen. Keep mailbox filters out
 // of the suggested title, even if the sender or subject is very specific.
@@ -36,7 +37,7 @@ function ResponseFields({ values, change, input, target }) {
         description={values.allowChanges ? 'Risky steps and administrator actions are still skipped.' : 'Steps that need approval are skipped and sent to Needs review.'} />
       <p className="page-note">Matches start one task at most every five minutes. You’ll get a report when it finishes.
         {target && (target.ownBrowser ? ' Website steps use this bot’s own browser.' : ' Website steps use Gizmo’s shared browser.')}</p>
-    </> : <p className="page-note">You’ll get a notification and a report in Activity. No model runs.</p>}
+    </> : !mailSource(values.source) && <p className="page-note">You’ll get a notification and a report in Activity. No model runs.</p>}
   </>;
 }
 
@@ -71,13 +72,14 @@ function LinearFields({ values, change, account, selected, api }) {
   </>;
 }
 
-function EventSource({ values, change, input, tasks, choice, picker, selected, api }) {
+function EventSource({ values, change, input, tasks, choice, picker, chooseSource, selected, api }) {
   const { source, taskId } = values;
   const mail = mailSource(source);
   return <>
     <div className="when-fields">
-      <Field label="When"><Select {...input('source')}>
-        {Object.entries(EVENT_SOURCES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      <Field label={mail ? 'Mailbox' : 'When'}><Select value={source} onChange={event => chooseSource(event.target.value)}>
+        {Object.entries(EVENT_SOURCES).filter(([key]) => mailSource(key) === mail)
+          .map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </Select></Field>
       {timedSource(source) && <Field label="Check every">
         <Select value={values.minutes} onChange={e => change('minutes', Number(e.target.value))}>
@@ -111,21 +113,33 @@ function EventSource({ values, change, input, tasks, choice, picker, selected, a
     </div>}
     {source === 'linear' && choice.data && <LinearFields values={values} change={change} selected={selected} account={choice.data} api={api} />}
     {mail && choice.data && <>
-      <p className="page-note">Inbox · {choice.data.label} · Checks headers only</p>
+      <p className="page-note">Inbox · {choice.data.label} · Gizmo checks headers only, starting when you save. Changing mailbox clears this draft.</p>
       <div className="when-fields event-filters">
         <Field label="From address (optional)"><input type="email" {...input('sender')} maxLength={254} placeholder="name@example.com" /></Field>
         <Field label="Subject contains (optional)"><input {...input('subject')} maxLength={120} placeholder="e.g. Invoice" /></Field>
       </div>
+      {!values.sender.trim() && !values.subject.trim() && <p className="page-note">With both filters blank, every new inbox message matches.</p>}
     </>}
     {!choice.error && !choice.data && (timedSource(source) || (source === 'task' && taskId)) && <p role="status">Checking source…</p>}
   </>;
 }
 
-export function EventTrigger({ api, owner, onSave, onCancel, scheduler }) {
-  const form = useFields({ source: 'file', action: 'notify', condition: 'review', minutes: 5, taskId: '',
-    name: '', prompt: '', sender: '', subject: '', suffix: '', issue: '', selection: null, allowChanges: false });
+function newEvent(source) {
+  return { source, action: 'notify', condition: 'review', minutes: 5, taskId: '',
+    name: '', prompt: '', sender: '', subject: '', suffix: '', issue: '', selection: null, allowChanges: false };
+}
+
+export function EventTrigger({ api, owner, onSave, onCancel, scheduler, mailOnly = false }) {
+  const form = useFields(() => newEvent(mailOnly ? 'outlook' : 'file'));
   const { values } = form;
   const { source, action, allowChanges, condition, minutes, sender, subject, suffix, prompt } = values;
+  const title = mailOnly ? 'New messages matching a filter' : 'New event trigger';
+  function chooseSource(next) {
+    if (next === source || mailSource(next) !== mailOnly) return;
+    // Filters, instructions and unattended approvals belong to one mailbox.
+    if (mailOnly) form.setValues(newEvent(next));
+    else form.change('source', next);
+  }
   const botId = owner.id === MAIN_BOT ? null : owner.id;
   const tasks = owner.tasks.filter(task => !task.event && !task.watch?.closed && !task.completedOneOff && !task.ended);
   const taskId = source === 'task' && tasks.some(task => task.id === values.taskId) ? values.taskId : null;
@@ -141,7 +155,7 @@ export function EventTrigger({ api, owner, onSave, onCancel, scheduler }) {
     values.selection?.issue === linearIssueKey(values.issue) ? values.selection : null;
   const needsStatus = source === 'linear' && !selected?.status;
   async function save() {
-    if (!choice.data || picker.saving || needsStatus) throw new Error('Choose the event source first.');
+    if (!choice.data || choice.error || picker.saving || needsStatus) throw new Error('Choose the event source first.');
     const fields = { name: values.name.trim() || suggested, source, action,
       ...(source === 'file' && { filter: suffix }),
       ...(source === 'task' && { condition }),
@@ -151,16 +165,19 @@ export function EventTrigger({ api, owner, onSave, onCancel, scheduler }) {
       ...(action === 'run' && { prompt, allowChanges }) };
     onSave(await api.events.create(selected?.choice ?? choice.data.choice, fields));
   }
-  return <EditorDialog className="task-dialog" label="New event trigger" onCancel={onCancel}>
+  return <EditorDialog className="task-dialog" label={title} onCancel={onCancel}>
     <EditorForm className="bot-editor" onSubmit={save} onCancel={onCancel}
       submitLabel={scheduler?.enabled === false ? 'Save trigger' : 'Start watching'} savingLabel="Checking source…"
-      submitDisabled={!choice.data || needsStatus || picker.saving || (action === 'run' && !prompt.trim())}>
-      <h2>New event trigger</h2>
+      submitDisabled={!choice.data || Boolean(choice.error) || needsStatus || picker.saving || (action === 'run' && !prompt.trim())}>
+      <h2>{title}</h2>
       <div className="bot-fields watch-fields event-fields">
         <p className="page-note">{owner.name} will watch for new matches while Gizmo or its background scheduler is running.</p>
-        <EventSource {...form} tasks={tasks} choice={choice} picker={picker} selected={selected} api={api} />
-        <Field label="Trigger name" hint="Shown in notifications."><input {...form.input('name')} maxLength={MAX_NAME_CHARS} placeholder={suggested} /></Field>
-        <ResponseFields {...form} target={choice.data} />
+        <EventSource {...form} tasks={tasks} choice={choice} picker={picker} chooseSource={chooseSource} selected={selected} api={api} />
+        {(!mailOnly || choice.data) && <>
+          <Field label="Trigger name" hint="Shown in notifications."><input {...form.input('name')} maxLength={MAX_NAME_CHARS} placeholder={suggested} /></Field>
+          <ResponseFields {...form} target={choice.data} />
+          {mailOnly && <MailWatchPreview account={choice.data.label} minutes={minutes} run={action === 'run'} />}
+        </>}
         {scheduler?.enabled === false && <p className="page-warning">Scheduled tasks are off. <SettingsLink tab="behavior" anchor="scheduling" /></p>}
       </div>
     </EditorForm>

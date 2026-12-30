@@ -7,10 +7,10 @@ import { Field, Button, SearchField, SettingsLink, useLoader, useMinute, Select 
 import { Markdown } from './Markdown.jsx';
 import { briefMailbox } from './briefing.js';
 import { formatDate } from './date-format.js';
+import { intervalName, MailWatchPreview } from './MailWatch.jsx';
 
 const when = ms => Number.isFinite(ms) && Math.abs(ms) <= 8.64e15
   ? formatDate(ms, { dateStyle: 'medium', timeStyle: 'short' }) : 'Unavailable';
-const intervalName = minutes => minutes < 60 ? minutes + ' minutes' : minutes === 60 ? '1 hour' : minutes / 60 + ' hours';
 
 function tomorrow() {
   const date = new Date();
@@ -115,12 +115,12 @@ export function ReplyWatch({ owner, onSave, onCancel, context, scheduler }) {
             </Select></Field>
           </div>
           <Field label="Deadline (local time)"><input type="datetime-local" required value={until} onChange={event => setUntil(event.target.value)} /></Field>
-          <div className="schedule-preview" aria-live="polite">
-            {timing ? <strong>Next check {when(timing.next)} · Up to {timing.checks} {timing.checks === 1 ? 'check' : 'checks'}</strong> : problem}
+          {timing ? <MailWatchPreview account={threads.data.account} minutes={minutes} mode={mode} deadline={when(deadline)}>
+            <strong>Next check {when(timing.next)} · Up to {timing.checks} {timing.checks === 1 ? 'check' : 'checks'}</strong>
             {scheduler?.enabled === false && <p className="page-warning">Scheduled tasks are off. <SettingsLink tab="behavior" anchor="scheduling" /></p>}
-          </div>
+          </MailWatchPreview> : <p className="page-warning" role="alert">{problem}</p>}
         </>}
-        <p className="page-note">Gizmo checks headers until a reply or the deadline, without a model or mail changes. Checks need this computer awake. A failed check pauses the watch for review.</p>
+        <p className="page-note">Checks need this computer awake. Gizmo leaves your mail unchanged.</p>
       </div>}
     </EditorForm>
   </EditorDialog>;

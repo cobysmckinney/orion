@@ -42,7 +42,7 @@ Without them the title is the skill's first `# heading`, else its id, and the su
 
 Name a workflow in your message or use `/skills run` to select it. The model can also select a workflow from the bot’s catalog with `use_skill`. Each request carries up to 6,000 characters of selected instructions. A longer personal skill can be read from its file as needed. Other skills appear as short catalog entries.
 
-The eight Gizmo names are reserved. If you already have a personal file with one of those names, Gizmo leaves it in place and lists it under **Skipped files**. Rename it to use it again. If two names differ only by punctuation, use the exact spelling, such as `create-bot` or `create_bot`. Activity and `/skills` also explain when a file exceeds 32,000 characters or has a malformed `edith-skill-metadata` block.
+The eight Gizmo names are reserved. If you already have a personal file with one of those names, Gizmo leaves it in place and lists it under **Skipped files**. Rename it to use it again. If two names differ only by punctuation, use the exact spelling, such as `create-bot` or `create_bot`. **Run details** and `/skills` also explain when a file exceeds 32,000 characters or has a malformed `edith-skill-metadata` block.
 
 ## Optional skills
 

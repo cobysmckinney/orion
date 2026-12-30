@@ -1,0 +1,1 @@
+**Use as a template** lets you edit a specialist’s instructions before creating a new bot. Copies start in Ask mode with automatic follow-ups and actions off. Turn each on separately in **Activity** when you’re ready. Files, chats, skills, memory, permissions and schedules stay with the original.

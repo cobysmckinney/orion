@@ -1,19 +1,23 @@
 import React, { useEffect, useRef, useState, memo } from 'react';
 import { BotNotebook } from './BotNotebook.jsx';
-import { briefingTask } from './bot-editor.js';
+import { inboxDraft, saveBotProfile } from './bot-editor.js';
+import { MORNING_BRIEFING } from '../../daily-brief.js';
+import { MorningSetup } from './MorningBriefing.jsx';
 import { Button, Empty } from './ui.jsx';
 import { BotAvatar, BotBadge, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor } from './AvatarPicker.jsx';
-import { BotEditor, Computer, DeleteBotDialog, TaskEditor } from './BotEditor.jsx';
+import { BotEditor, DeleteBotDialog, TaskEditor } from './BotEditor.jsx';
+import { FolderSettings } from './FolderSettings.jsx';
 import { MemoryPage } from './MemoryPage.jsx';
 import { SkillsPage } from './SkillsPage.jsx';
 import { EditorDialog } from './EditorForm.jsx';
 import { SchedulerLine, ScheduleFileNotice } from './ScheduleParts.jsx';
 import { ScheduleRow } from './ScheduleRow.jsx';
 import { ReplyWatch } from './OutlookWatch.jsx';
+import { MailWatchChooser } from './MailWatch.jsx';
 import { EventTrigger } from './EventTrigger.jsx';
-import { DEFAULT_WHEN, isHealthJob } from './schedule-view.js';
-import { orion, botChatAfterSave, libraryOwnerProps } from './bots-view.js';
+import { isHealthJob } from './schedule-view.js';
+import { orion, botChatAfterSave, FOLDER_SETTINGS, libraryOwnerProps } from './bots-view.js';
 
 const api = window.orion;
 
@@ -21,7 +25,8 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
   const [tab, setTab] = useState(section);
   const [visited, setVisited] = useState([section]);
   const primary = bot.id === orion.id;
-  const sections = ['Profile', 'Tasks', ...(primary ? [] : ['Notebook']), 'Skills', 'Memory', 'Computer'];
+  const sections = { profile: 'Profile', tasks: 'Tasks', ...(!primary && { notebook: 'Notebook' }),
+    skills: 'Skills', memory: 'Memory', computer: FOLDER_SETTINGS };
   function select(next) {
     setTab(next);
     if (!visited.includes(next)) setVisited([...visited, next]);
@@ -34,8 +39,8 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
         : null}
     </div>
     <div className="segmented bot-sections" role="group" aria-label="Manage bot">
-      {sections.map(label => <button key={label} type="button" aria-pressed={tab === label.toLowerCase()}
-        onClick={() => select(label.toLowerCase())}>{label}</button>)}
+      {Object.entries(sections).map(([id, label]) => <button key={id} type="button" aria-pressed={tab === id}
+        onClick={() => select(id)}>{label}</button>)}
     </div>
     {/* Keep each editor and any pending save with this bot across tabs. */}
     <div hidden={tab !== 'profile'}>{profile}</div>
@@ -43,10 +48,10 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
     {/* Fetch each library only on its first visit, then keep its drafts and pending saves. */}
     {visited.includes('skills') && <div hidden={tab !== 'skills'}>{skills}</div>}
     {visited.includes('memory') && <div hidden={tab !== 'memory'}>{memory}</div>}
-    <div hidden={tab !== 'computer'}><Computer bot={bot} onSave={onComputer} /></div>
+    <div hidden={tab !== 'computer'}><FolderSettings api={api} bot={bot} active={tab === 'computer'} onSave={onComputer} /></div>
     {tab === 'tasks' && <>
       {children}
-      {!primary && !bot.schedule && <Button variant="text" className="schedule-instructions" icon="clock" iconSize={15}
+      {!primary && !bot.schedule && !bot.starter && <Button variant="text" className="schedule-instructions" icon="clock" iconSize={15}
         onClick={() => onEditTask({ type: 'bot', id: bot.id, item: bot }, bot)}> Schedule the bot’s own instructions</Button>}
     </>}
   </>;
@@ -89,14 +94,14 @@ export function botEditorTarget(focus, entries) {
 }
 
 // The directory and the sidebar share their data. A save updates both at once.
-export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
+export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onSpecialist,
   onCancel, onError, onChat, onOpenSession, refresh, onLibraryChanged, onCompose }) {
   const { saveLook, lookFor } = useBotProfiles();
   const { section, nonce, taskId } = focus ?? {};
   const { entries, profiles } = bots;
   const target = botEditorTarget(focus, entries);
   const [draft, setDraft] = useState(() => focus?.taskDraft ? { number: 0, initial: focus.taskDraft.blank ? null : focus.taskDraft,
-    watch: focus.taskDraft.watch, event: focus.taskDraft.event } : null);
+    watch: focus.taskDraft.watch && (focus.taskDraft.context ? 'reply' : 'choose'), event: focus.taskDraft.event } : null);
   const editorNumber = useRef(0);
   const closeTask = () => setDraft(null);
   const editTask = (entry, owner) => {
@@ -113,14 +118,11 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   const unavailable = (bots.error && !bots.data) || (tasks.error && !tasks.data);
   const entry = entries.find(item => item.id === target);
   const profile = profiles.find(bot => bot.id === target);
-  const startBrief = () => {
-    const { name, prompt } = briefingTask({ label: 'Briefing', time: DEFAULT_WHEN.time });
-    setDraft({ initial: { brief: true, name, instructions: prompt } });
-  };
-  const save = async ({ name, specialty, instructions, approvalMode, look, computer }) => {
-    const fields = { name, specialty, mission: instructions, approvalMode };
+  const startBrief = daily => setDraft({ initial: inboxDraft(daily) });
+  const save = async form => {
+    const { look, starter } = form;
     const creating = target === 'new' || section === 'duplicate';
-    const next = creating ? await api.bots.create({ ...fields, schedule: null, computer, firstTask: null }) : await api.bots.action(target, 'profile', fields);
+    const next = await saveBotProfile(api, target, section, form);
     bots.setData(next);
     if (!creating) {
       // Keep the other tabs' drafts in place. The profile and its look
@@ -130,9 +132,11 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     }
     // Once created, never offer to retry creation for a failed look.
     const id = botChatAfterSave('new', next);
-    if (id) saveLook(id, look);
+    if (id && !next.reopened) saveLook(id, look);
+    if (starter) await tasks.reload();
     if (current.current === focus) {
-      if (id) onChat(id);
+      if (id && starter) onEdit(id, 'tasks');
+      else if (id) onChat(id);
       else onCancel();
     }
   };
@@ -140,7 +144,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     if (!await saveLook(target, look, focus)) throw new Error('Could not save the appearance. Try again.');
     if (section === 'appearance' && current.current === focus) onCancel();
   };
-  const saveTask = async (fields, convert) => {
+  const saveTask = async fields => {
     const { entry: edited, owner = profile } = draft;
     if (!edited) {
       tasks.setData(await api.createScheduledTask({ ...fields, botId: owner.id === orion.id ? null : owner.id }));
@@ -148,12 +152,6 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
       bots.setData(await api.bots.action(edited.id, 'timing', fields.schedule));
     } else {
       tasks.setData(await api.scheduleAction(edited.id, 'edit', isHealthJob(edited.item) ? { name: fields.name, schedule: fields.schedule } : fields));
-      if (convert) {
-        const next = await api.scheduleAction(edited.id, 'make-bot');
-        tasks.setData(next);
-        await bots.reload();
-        if (current.current === focus) onChat(botChatAfterSave(edited, next));
-      }
     }
     setDraft(active => active?.number === draft.number ? null : active);
   };
@@ -162,7 +160,8 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
       bots.setData(await api.bots.action(id, action, payload));
       if (action === 'computer') await tasks.reload();
     } catch (problem) {
-      if (action.includes('notebook')) bots.reload();
+      if (action === 'computer') await Promise.all([bots.reload(), tasks.reload()]);
+      else if (action.includes('notebook')) bots.reload();
       else onError(problem);
       throw problem;
     }
@@ -186,9 +185,10 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   const editor = () => {
     if (!profile && target !== 'new') return bots.error ? null : <Empty title={bots.data ? 'This bot is no longer available.' : 'Loading…'} />;
     const main = target === orion.id;
+    const briefing = profile?.tasks.find(task => task.starter === MORNING_BRIEFING);
     const form = main || section === 'appearance'
       ? <AvatarEditor initial={lookFor(target)} name={profile.name} onSave={saveAppearance} onCancel={onCancel} />
-      : <BotEditor entry={entry} draft={focus.draft} specialist={focus.specialist} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} onBrief={profile?.runsDisabled ? null : startBrief} onSave={save} onCancel={onCancel}
+      : <BotEditor entry={entry} draft={focus.draft} specialist={focus.specialist} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} onBrief={profile?.runsDisabled || briefing ? null : startBrief} onOpen={onEdit} onSave={save} onCancel={onCancel}
           onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => onEdit(target, 'delete')} />;
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
@@ -196,10 +196,17 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
       skills={<SkillsPage embedded owner={profile} {...library} refresh={refresh} onError={onError} onCompose={onCompose} />}
       memory={<MemoryPage embedded {...library} refresh={refresh} onError={onError} onOpenSession={onOpenSession} />}
       notebook={!main && <BotNotebook bot={profile} limit={limits?.notebook} onAction={act} />}>
+      {profile.starter === MORNING_BRIEFING && tasks.data &&
+        <MorningSetup key={briefing?.id + ':' + briefing?.briefSource} bot={profile} task={briefing} scheduler={data?.scheduler}
+          onRetry={() => act(profile.id, 'briefing-skill')}
+          onStart={async review => {
+            try { tasks.setData(await api.scheduleAction(briefing.id, 'start-briefing', review)); }
+            catch (error) { await Promise.all([tasks.reload(), bots.reload()]); throw error; }
+          }} />}
       {!profile.runsDisabled && <div className="task-shortcuts">
-        <Button small icon="clock" onClick={() => setDraft({ watch: true })}>Watch for a reply</Button>
+        <Button small icon="clock" onClick={() => setDraft({ watch: 'choose' })}>Watch mail</Button>
         <Button small icon="bell" onClick={() => setDraft({ event: true })}>New event trigger</Button>
-        <Button small onClick={startBrief}>Set up a daily brief</Button>
+        {!briefing && <Button small onClick={() => startBrief(false)}>Check my inbox</Button>}
       </div>}
       {taskList()}
       {data && <SchedulerLine scheduler={data.scheduler} background={data.background}
@@ -209,12 +216,15 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   return <main className="page bots-page" aria-label="Bot settings">
     {data && <ScheduleFileNotice notice={data.scheduler?.fileNotice} />}
     {editor()}
-    {draft?.watch && profile && <ReplyWatch owner={profile} scheduler={data?.scheduler} context={draft.initial?.context} onCancel={closeTask}
+    {draft?.watch === 'choose' && profile && <MailWatchChooser owner={profile} onChoose={watch => setDraft({ watch })} onCancel={closeTask} />}
+    {draft?.watch === 'reply' && profile && <ReplyWatch owner={profile} scheduler={data?.scheduler} context={draft.initial?.context} onCancel={closeTask}
       onSave={view => { tasks.setData(view); closeTask(); }} />}
-    {draft?.event && profile && <EventTrigger api={api} owner={profile} scheduler={data?.scheduler} onCancel={closeTask}
+    {(draft?.event || draft?.watch === 'filter') && profile && <EventTrigger api={api} owner={profile} mailOnly={draft.watch === 'filter'}
+      scheduler={data?.scheduler} onCancel={closeTask}
       onSave={view => { tasks.setData(view); closeTask(); }} />}
-    {draft && !draft.watch && !draft.event && profile && <EditorDialog key={draft.number} className="task-dialog" label={draft.entry ? 'Edit task' : 'New task'} onCancel={closeTask}>
-      <TaskEditor owner={profile} {...draft} host={data} onSave={saveTask} onCancel={closeTask} />
+    {draft && !draft.watch && !draft.event && profile && <EditorDialog key={draft.number} className="task-dialog"
+      label={draft.entry ? 'Edit task' : draft.initial?.brief ? 'Check my inbox' : 'New task'} onCancel={closeTask}>
+      <TaskEditor owner={profile} {...draft} host={data} onSave={saveTask} onCancel={closeTask} onSpecialist={onSpecialist} />
     </EditorDialog>}
   </main>;
 });
