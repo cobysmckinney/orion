@@ -237,6 +237,35 @@ test("concurrent read-only tools that need approval are asked one at a time", as
   assert.equal(runs, 2);
 });
 
+test("advancing event dates in text do not warn or stop a sequence of reads", async t => {
+  let requests = 0;
+  const events = ["2026-02-01T12:00:00Z", "2026-03-01T12:00:00Z", "2026-04-01T12:00:00Z"];
+  const { agent } = await agentWith(async () => ++requests <= 3 ? calls("events") : final("Found three events."),
+    [custom("events", () => ({ output: "Event starts " + events[requests - 1] }), "read-only")]);
+  t.after(() => agent.quit());
+  await agent.submit("Check the next three events");
+  const results = toolMessages(agent).map(message => JSON.parse(message.content));
+  assert.deepEqual(results.map(result => result.output), events.map(date => "Event starts " + date));
+  assert.ok(results.every(result => !result.gizmo_note));
+  assert.equal(agent.conversation.at(-1).content, "Found three events.");
+});
+
+test("five advancing deployment times interleaved with four constant reads are not a cycle", async t => {
+  let requests = 0, deployments = 0;
+  const { agent, ui } = await agentWith(async () => ++requests <= 9
+    ? calls(requests % 2 ? "deployments" : "service") : final("Five deployments checked."), [
+    custom("deployments", () => ({ items: [{ finished_at: `2026-04-0${++deployments}T12:00:00Z` }] }), "read-only"),
+    custom("service", () => ({ status: "live" }), "read-only"),
+  ]);
+  t.after(() => agent.quit());
+  await agent.submit("Check each deployment and the service");
+  assert.equal(deployments, 5);
+  assert.equal(toolMessages(agent).length, 9);
+  assert.equal(requests, 10);
+  assert.equal(agent.conversation.at(-1).content, "Five deployments checked.");
+  assert.ok(!ui.events.some(event => event[1] === "ERROR"));
+});
+
 test("a longer cycle of identical read-only calls and results stops the request", async () => {
   let requests = 0;
   const { agent, ui } = await agentWith(async () => (++requests <= 20 ? calls(requests % 2 ? "reader_a" : "reader_b") : final()),

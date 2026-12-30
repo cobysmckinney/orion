@@ -986,11 +986,32 @@ for (const mode of ['native', 'bridge']) test(`${mode} denied skill review never
   agent.quit();
 });
 
-test("no-progress fingerprints ignore timing metadata but preserve changed outcomes", () => {
-  const first = { ok: true, output: "Screen observed at 2026-01-01T00:00:00Z", duration_ms: 10 };
-  const second = { ok: true, output: "Screen observed at 2026-01-01T00:00:01Z", duration_ms: 50 };
-  assert.equal(toolResultFingerprint(first), toolResultFingerprint(second));
-  assert.notEqual(toolResultFingerprint(first), toolResultFingerprint({ ...second, ok: false }));
+test("no-progress fingerprints ignore execution time but preserve changed outcomes and dates", () => {
+  const first = { ok: true, output: "Deadline 2026-01-01T00:00:00Z", duration_ms: 10 };
+  assert.equal(toolResultFingerprint(first), toolResultFingerprint({ ...first, duration_ms: 50 }));
+  assert.notEqual(toolResultFingerprint(first), toolResultFingerprint({ ...first, ok: false }));
+  assert.notEqual(toolResultFingerprint(first), toolResultFingerprint({ ...first, output: "Deadline 2026-01-01T00:00:01Z" }));
+  for (const key of ["started_at", "finished_at", "observed_at", "checked_at", "fetched_at"]) {
+    const earlier = { [key]: "2026-02-01T12:00:00+01:00" };
+    const later = { [key]: "2026-03-01T12:00:00+01:00" };
+    assert.notEqual(toolResultFingerprint(earlier), toolResultFingerprint(later), key);
+    assert.notEqual(toolResultFingerprint({ items: [earlier] }), toolResultFingerprint({ items: [later] }), key);
+  }
+  for (const key of ["elapsed_ms", "duration_ms"]) {
+    assert.equal(toolResultFingerprint({ [key]: 10 }), toolResultFingerprint({ [key]: 11 }));
+    assert.notEqual(toolResultFingerprint([{ [key]: 10 }]), toolResultFingerprint([{ [key]: 11 }]));
+  }
+});
+
+test("only the tool's own fetch or check time is ignored when comparing app and web reads", () => {
+  for (const [tool, key] of [["app_read", "checked_at"], ["web_fetch", "fetched_at"]]) {
+    const before = "2026-02-01T12:00:00Z", after = "2026-02-01T12:01:00Z";
+    const first = { [key]: before, data: { [key]: before } };
+    const second = { ...first, [key]: after };
+    assert.equal(toolResultFingerprint(first, tool), toolResultFingerprint(second, tool));
+    assert.notEqual(toolResultFingerprint(first, tool), toolResultFingerprint({ ...second, data: { [key]: after } }, tool));
+    assert.equal(first[key], before, "the full result still goes to the model");
+  }
 });
 
 test("three identical successful operations stop a no-progress loop", async () => {

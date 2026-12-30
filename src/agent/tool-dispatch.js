@@ -792,7 +792,7 @@ export function installToolDispatch(ctx) {
   // treated as "no progress".
   function detectRepetition(turn, tool, result, failed) {
     const key = toolOperationKey(tool);
-    const observed = toolResultFingerprint(result);
+    const observed = toolResultFingerprint(result, tool.name);
     const previous = turn.repeat?.key === key ? turn.repeat : null;
     const failures = failed ? (previous?.failures ?? 0) + 1 : 0;
     const sameResults = failed || !readOnly(turn, tool) ? 0
