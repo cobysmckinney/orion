@@ -2,37 +2,23 @@
 // assertion that a supplier or source is trustworthy. Keep unknown terms
 // unknown. Do not convert currencies, assume quantities, or optimize a
 // different objective. It never reads the lead's answer. A total needs every
-// word of every price to be known (readable): "waived", "x 3" or "withdrawn"
-// leaves the sum to the lead. No figure is better than a false one.
+// sentence to have one of a few fixed forms (readQuote). "A $113, including
+// $18 delivery" and "$18, waived" have none, which leaves the sum to the
+// lead. No figure is better than a false one.
 const offers = /\b(?:quote|offer|bid|quotation)s?\b/i;
 const sellers = /\b(?:supplier|vendor)s?\b/i;
 const compare = /\b(?:compar\w*|cheapest|cheaper|lowest|best price|costs? less|winner|which (?:quote|offer|bid|supplier|vendor)|lower|choose|delivered totals?)\b/i;
 const fee = /\b(?:shipping|delivery|freight|postage|carriage)\b/i;
-const included = /\b(?:delivered|all[ -]in|including (?:delivery|shipping)|(?:free|included) (?:shipping|delivery)|(?:shipping|delivery) (?:is )?included|(?:shipping|delivery) (?:is )?free)\b/i;
-const unknown = /\b(?:unknown|unclear|missing|unconfirmed|unavailable|excluded|unspecified|not (?:known|given|provided|included|confirmed|specified)|TBD)\b/i;
-// The words a price row may hold beside the offer's name, and those of a
-// sentence that says nothing about a price.
-const wordSet = text => new Set(text.split(" "));
-const priceWords = wordSet("supplier vendor quote quotes quoted offer offers offered bid option price prices priced base subtotal total cost costs charge charges charged " +
-  "asks is are comes to at a an the and plus for of its has mandatory required extra additional fee fees usd eur gbp shipping delivery freight postage carriage " +
-  "delivered included including includes free all-in all in before excluding excludes excluded confirmed verified checked current unknown unclear missing " +
-  "unconfirmed unavailable unspecified tbd not known given provided specified");
-const plainWords = wordSet("i we have has checked verified confirmed read opened found here is are the these this both all from on at of and for to in my your result results " +
-  "figure figures number numbers price prices detail details quote quotes supplier vendor suppliers vendors source sources page pages site website email emails message messages pdf " +
-  "file document attached listed shown today done complete current hello hi requested quantity quantities amount amounts seller sellers");
 const units = /\bfor (\d+) (?:units?|items?|pieces?)\b/i;
 const dated = /\b(?:as of|dated|quoted on|valid (until|through)) (\d{4}-\d\d-\d\d)\b/gi;
 const currency = { USD: "$", EUR: "€", GBP: "£" };
 const money = /(?<![\p{L}\p{N}])(?:USD|EUR|GBP|[$€£])\s*(\d{1,9}(?:,\d{3})*(?:\.\d{1,2})?)(?!\d|[.,]\d)/giu;
-const label = /^(?:the )?(?:(?:supplier|vendor|quote|option|offer|bid)\s+)?([\p{L}\p{N}][\p{L}\p{N}_-]{0,24})(?=[\s:|,'’-])/iu;
-const reserved = new RegExp("^(?:" + ("delivery|delivered|shipping|freight|postage|carriage|base|cost|costs|total|totals|the|mandatory|price|prices|fee|fees|USD|EUR|GBP|quote|" +
+const reserved = "delivery|delivered|shipping|freight|postage|carriage|base|cost|costs|total|totals|the|mandatory|price|prices|fee|fees|USD|EUR|GBP|quote|" +
   "supplier|vendor|offer|bid|includes?|plus|and|with|all-in|it|its|they|their|both|each|all|neither|this|that|these|those|we|you|he|she|our|your|my|for|at|in|on|" +
   "from|to|by|after|before|then|so|but|also|only|now|today|currently|here|there|free|standard|home|local|order|orders|additional|extra|included|including|net|gross|final|list|sticker|current|new|" +
   "monday|tuesday|wednesday|thursday|friday|saturday|sunday|with|no|yes|great|good|note|source|verified|confirmed|unknown|is|I|correction|corrected|update|updated|revised|revision|amended|edit|error|sorry|actually|deposit|setup|installation|handling|" +
-  "packaging|insurance|discount|rebate|credit|refund|previous|earlier|original|latest|result|results|answer|summary|winner|cheapest|best|amount|balance|budget|item|unit|product|service") + ")$", "i");
-// What can follow a name in a price row. "Last year $80" names no supplier.
-const afterName = new RegExp("^(?:\\s+(?:Ltd|LLC|Inc|GmbH|Co)\\.?)?(?:\\s*[:|,–-]|['’]s\\b|\\s+(?:(?:USD|EUR|GBP)\\b|[$€£+]|(?:base|price[sd]?|quote[sd]?|costs?|charges?|asks?|" +
-  "offer(?:s|ed)?|delivered|delivers|delivery|shipping|freight|postage|carriage|fee|total|subtotal|is|at|for|comes|has|mandatory|plus)\\b))", "i");
+  "packaging|insurance|discount|rebate|credit|refund|previous|earlier|original|latest|result|results|answer|summary|winner|cheapest|best|amount|balance|budget|item|unit|product|service|tax|taxes|vat|gst|duty|duties|customs|tariff|minimum|maximum|min|max|average|median|typical|express|overnight|economy|priority|" +
+  "expedited|regular|retail|wholesale|market|monthly|annual|weekly|daily|first|second|third|last|next|lowest|highest|higher|lower|rush|optional|estimated|expected|reduced|sale|promo|warranty|support|installments?|nothing|none";
 const key = text => text.toLowerCase();
 
 export function compareDelivery(text, evidence = "") {
@@ -71,52 +57,60 @@ function describe(cents, symbol) {
 // Accept ordinary compact posts, including one bot's base prices and
 // another bot's separately labelled fees. No splitting decimal amounts.
 function rows(text) {
-  return text.replace(/[*_]/g, "").split(/[;\n]|\.\s+|\s+(?:vs\.?|versus|while|whereas)\s+|,\s+(?=(?:supplier |quote |vendor )?\w+ (?:base|delivered|delivery|shipping|costs|USD|[$€£]))/i)
+  return text.replace(/[*_]/g, "").split(/[;\n]|\.\s+|\s+(?:vs\.?|versus|while|whereas)\s+|,\s+(?!(?:shipping|delivery|freight|postage|carriage)\b)(?=(?:supplier |quote |vendor )?\w+ (?:base|delivered|delivery|shipping|costs|USD|[$€£]))/i)
     .map(row => row.trim()).filter(Boolean);
 }
 
-// Whether these are all known words, after the name, the amounts, a quantity
-// and a date that still holds.
-function readable(text, known) {
+// The forms a sentence may have, as a whole, with # for an amount. "A" and
+// "Acme Ltd" are names; a name alone before an amount may also be "Tax $8".
+const form = (...parts) => new RegExp("^" + parts.join("") + "$", "iu");
+const offer = "(?:the )?(?<kind>(?:supplier|vendor|quote|option|offer|bid) )?(?<name>(?!(?:" + reserved + ")(?![\\p{L}\\p{N}_-]))(?=\\d*\\p{L})[\\p{L}\\p{N}][\\p{L}\\p{N}_-]{0,24})(?: (?:Ltd|LLC|Inc|GmbH|Co))?(?:['’]s)?(?: ?[:|,]| [–-])? ";
+const charge = "(?:shipping|delivery|freight|postage|carriage)(?: (?:fee|cost|charge))?";
+const colon = "(?: is|:)? ", must = "(?:an? )?(?:(?:mandatory|required) )?";
+const unsaid = "(?:unknown|unclear|missing|unconfirmed|unavailable|unspecified|TBD|not (?:yet )?(?:known|given|provided|confirmed|specified))(?: yet)?";
+const openFee = "(?:" + charge + "(?: USD| EUR| GBP)?(?: is|:)?(?: still| currently)? " + unsaid + "|(?:an )?(?:unknown|unconfirmed|unspecified) " + charge + ")";
+const asks = "(?:(?:is|quotes|quoted|charges|asks|costs)(?: at)? )?", basis = "(?:(?:base price|base|price)" + colon + ")";
+const all = "(?:delivered|all-in|all in|(?:including|with free) (?:delivery|shipping)|(?:delivery|shipping) (?:is )?(?:included|free))";
+const net = " (?:before|excluding|without) " + charge;
+const forms = {
+  bare: form(offer, "(?:(?:is|quotes|quoted)(?: at)? )?#"),
+  base: form(offer, "(?:", basis, "#(?:", net, ")?|", asks, "#(?: base|", net, "))"),
+  both: form(offer, "(?:", basis, "|", asks, ")#(?: base)?(?:,|,? plus|,? and| \\+) ", must, "(?:# (?:for )?", charge, "|", charge, colon, "#)"),
+  open: form(offer, "(?:", basis, "|", asks, ")#(?: base)?(?:,|,? plus|,? and|,? but| \\+) ", openFee),
+  total: form(offer, "(?:(?:total )?delivered(?: price| total| cost)?", colon, "#|", asks, "#,? ", all, ")"),
+  fee: form("(?:", offer, ")?", must, charge, colon, "#"),
+  free: form("(?:", offer, ")?(?:free (?:delivery|shipping)|(?:delivery|shipping) (?:is )?(?:included|free))"),
+  unsaid: form("(?:", offer, ")?", openFee),
+};
+// A sentence that says nothing about a price.
+const things = "(?:(?:supplier|vendor|quote) )?(?:quotes?|prices?|figures?|numbers?|results?|details|pages?|sites?|websites?|emails?|messages?|PDFs?|files?|documents?|suppliers?|vendors?|sources?|quantit(?:y|ies)|amounts?)";
+const leading = new RegExp("^" + offer, "iu");
+const remark = form("(?:(?:hi|hello|done|sources?|source page|checked|verified|confirmed)|(?:(?:I|we) )?(?:have )?(?:checked|verified|confirmed|read|opened|found) (?:(?:the|both|all|these|your|requested) )*",
+  things, "|(?:here|these) are (?:the |my |your )?(?:requested )?", things, "|(?:both|all|the|these) (?:prices|quotes) are (?:current|confirmed|verified))?(?: today)?:?");
+
+// "for 10 units" and a date that still holds say nothing about the sum.
+function plain(text) {
   const today = new Date().toLocaleDateString("sv");
-  const rest = text.replace(units, " ").replace(dated, (term, ends, date) => ends && date < today ? term : " ").replaceAll("#", " ");
-  return !/[^\p{L}\p{M}\s.,:;()+|–—'’"“”!&-]|(?<!\p{L})-|-(?!\p{L})|[–—](?=\S)/u.test(rest) &&
-    (rest.replace(/['’]s\b/g, "").match(/\p{L}[\p{L}\p{M}'’-]*/gu) ?? []).every(word => known.has(word.toLowerCase()) && !/^[AI]$/.test(word));
+  return text.replace(units, " ").replace(dated, (term, ends, date) => ends && date < today ? term : " ")
+    .replace(/\s+/g, " ").replace(/ (?=[,.!])/g, "").replace(/[\s.!,]+$/, "").trim();
 }
 
-const feeWord = "(?:shipping|delivery|freight|postage|carriage)";
-const feeAmount = new RegExp("\\b" + feeWord + "(?: (?:fee|cost|costs|charge|charges|price|is|of|at|confirmed))*\\s*:?\\s*#|#\\s*(?:(?:for|mandatory|required|extra) )*" + feeWord + "\\b(?! (?:included|free))", "i");
 function readQuote(text) {
-  const prices = amounts(text);
-  const row = text.replace(money, "#");
-  if (!prices.length && !fee.test(text) && !unknown.test(text)) {
-    return readable(text.replace(/https?:\/\/\S+|@[\p{L}\p{N}_-]+/gu, " "), plainWords) ? undefined : { uncertain: true };
+  const prices = amounts(text), row = plain(text.replace(money, "#"));
+  if (!prices.length && remark.test(plain(text.replace(/https?:\/\/\S+|@[\p{L}\p{N}_-]+/gu, " ")))) return;
+  const [kind, match] = Object.entries(forms).map(([name, pattern]) => [name, pattern.exec(row)])
+    .find(([, found]) => found && /^(?:[A-Z\d]|$)/.test(found.groups.name ?? "")) ?? [];
+  if (!match || prices.some(p => !Number.isSafeInteger(p.cents) || p.cents > 99_999_999_999 || p.symbol !== prices[0].symbol)) {
+    return { id: /^[A-Z\d]\S*/.exec(leading.exec(row)?.groups.name)?.[0], uncertain: true };
   }
-  const match = label.exec(row), name = match?.[1];
-  const id = name && !reserved.test(name) && /^[A-Z\d]/.test(name) ? name : "";
-  const terms = id ? row.slice(match[0].length) : row;
-  const delivery = fee.test(text);
-  if (!prices.length) {
-    if (delivery && unknown.test(text) && !/\b(?:no|nothing|longer|was|were|if|until)\b/i.test(text)) return { id, missing: true };
-    return delivery && included.test(text) && !unknown.test(text) && readable(terms, priceWords) ? { id, fee: 0 } : { id, uncertain: true };
-  }
-  // "A $18 delivery fee" can be a fee or an offer by A.
-  if (id && !afterName.test(terms.replace("#", "$")) || /^a # .*\b(?:fee|charge|cost)\b/i.test(row) || !readable(terms, priceWords) ||
-      /\bnot\b/i.test(text) && !unknown.test(text)) return { id, uncertain: true };
-  const hasBase = /\b(?:base|price|subtotal|before|plus|extra|excluding|excludes)\b/i.test(text) || text.includes("+");
-  if (prices.length > 2 || prices.some(p => !Number.isSafeInteger(p.cents) || p.cents > 99_999_999_999 || p.symbol !== prices[0].symbol)) return { id, uncertain: true };
-  const [{ symbol, cents: first }, second] = prices;
-  const item = { id, symbol, units: units.exec(text)?.[1] };
-  if (second) {
-    if (!delivery || included.test(text) || /\b(?:including|includes?|included|total|subtotal)\b/i.test(text) ||
-        !/(?:\+|\b(?:plus|fee|extra|mandatory|charge|and)\b)/i.test(text)) return { id, uncertain: true };
-    return { ...item, base: first, fee: second.cents, missing: unknown.test(text) };
-  }
-  if (included.test(text) && !unknown.test(text)) return { ...item, total: first };
-  if (delivery && !hasBase && !unknown.test(text)) return feeAmount.test(row) ? { ...item, fee: first } : { id, uncertain: true };
-  // A price without a name cannot be told from any other amount.
-  if (!id) return { uncertain: true };
-  return { ...item, base: first, missing: delivery && unknown.test(text) };
+  const id = match.groups.name ?? "", [first, second] = prices.map(p => p.cents);
+  if (kind === "free") return { id, fee: 0 };
+  if (kind === "unsaid") return { id, missing: true };
+  const item = { id, symbol: prices[0].symbol, units: units.exec(text)?.[1] };
+  if (kind === "fee") return { ...item, fee: first };
+  if (kind === "total") return { ...item, total: first };
+  if (kind === "both") return { ...item, base: first, fee: second };
+  return { ...item, base: first, missing: kind === "open", bare: kind === "bare" && !match.groups.kind && !/^[A-Z]$/.test(id) };
 }
 
 // A guest can supply just a missing term on its second visit. Keep
@@ -127,7 +121,7 @@ function offerRows(post) {
   const read = text => rows(codeFirst(text)).map(row => ({ row: readQuote(row), text: row })).filter(item => item.row)
     .map(({ row, text }) => ({ ...row, handle, text }));
   if (!previous) return read(message);
-  const prior = read(previous), latest = read(message);
+  const prior = read(previous), latest = read(message).map(row => ({ ...row, reply: true }));
   for (const row of prior) {
     if (row.missing && latest.some(item => item.id === row.id && (item.fee !== undefined || item.total !== undefined))) {
       delete row.missing;
@@ -180,11 +174,12 @@ export function deliveredTotals(posts) {
       const id = key(row.id);
       if (!items.has(id)) items.set(id, { id: row.id });
       merge(items.get(id), row);
+      if (!row.bare) items.get(id).named = true;
     }
   }
   if (!symbol && !extra.length && !items.size && !unread.some(row => amounts(row.text).length)) return null;
-  let uncertain = unread.length > 0 || quantities.size > 1;
   const values = [...items.values()];
+  let uncertain = unread.length > 0 || quantities.size > 1 || values.some(item => !item.named);
   const pending = values.filter(item => item.total === undefined && item.base !== undefined && item.fee === undefined);
   if (extra.length && pending.length !== 1) uncertain = true;
   else for (const row of extra) merge(pending[0], row);
@@ -200,9 +195,10 @@ export function deliveredTotals(posts) {
   const missing = values.filter(item => item.total === undefined);
   // A sentence that could not be read may have given the missing term.
   const names = (text, item) => new RegExp("(?<![\\p{L}\\p{N}])" + item.id + "(?![\\p{L}\\p{N}])", "u").test(text);
-  const answered = item => unread.some(({ text, id }) => (amounts(text).length || fee.test(text)) &&
-    (names(text, item) || !id && !values.some(other => names(text, other))));
-  const open = missing.filter(item => !answered(item)).flatMap(item => item.missing ?? []);
+  // So may any reply of the guest who left it open: "No charge at all."
+  const answered = (item, handle) => unread.some(row => row.reply && row.handle === handle || (amounts(row.text).length || fee.test(row.text)) &&
+    (names(row.text, item) || !row.id && !values.some(other => names(row.text, other))));
+  const open = missing.flatMap(item => (item.missing ?? []).filter(({ handle }) => !answered(item, handle)));
   if (uncertain) return { gap: "These prices were not added up. Check the posts for conditions, quantities and withdrawn offers, and work out the delivered totals.", open };
   if (missing.length) return { gap: "Missing delivery terms or base price for " + missing.slice(0, 4).map(item => item.id).join(", ") + ".", open,
     unreported: missing.filter(item => !item.missing && item.base !== undefined).map(item => item.id) };
