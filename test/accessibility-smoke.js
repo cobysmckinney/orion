@@ -2614,7 +2614,7 @@ async function checkThemeChanges() {
 // same page. The desktop smoke test checks the manual's own headings.
 async function checkHelpLink() {
   await js("document.querySelector('#settings-automatic-work .settings-link').focus()");
-  await press('Enter', 13);
+  await press(' ', 32);
   await until("document.querySelector('.help-article')?.textContent.includes('In the app')", 'the Help link opens Help');
   await js("document.getElementById('settings').click()");
   await until("!!document.getElementById('settings-panel-behavior')", 'Settings returns to the same page');
