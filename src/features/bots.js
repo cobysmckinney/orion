@@ -18,6 +18,7 @@ import {
 } from "../bots.js";
 import { createChatReviewer } from "../bot-chat-review.js";
 import { notebookExchanges } from "../learning/corrections.js";
+import { SAVE_REQUEST, SAVE_REQUEST_FIELD, howToAsk } from "../learning/save-request.js";
 import { learningGuard, readNotebookLearning } from "../learning/state.js";
 import { isSuccess } from "../outcomes.js";
 import { botRosterHandles, MAIN_BOT_IDENTITY } from "../bot-mentions.js";
@@ -92,7 +93,8 @@ const definitions = [
     "Replace a specialist's standing instructions in Memory. Keep applicable preferences, exclusions and earlier notes. " +
     "Send the complete new text. Keep scoped facts in memory_save, reusable procedures in skills and job progress in task_notes. " +
     `At most ${MAX_NOTEBOOK_CHARS} characters, never secrets. The previous version is kept for undo.`,
-    { ...ID, notebook: param.string("The complete notebook, as short Markdown headings and bullets.") },
+    { ...ID, notebook: param.string("The complete notebook, as short Markdown headings and bullets."),
+      [SAVE_REQUEST]: param.string(SAVE_REQUEST_FIELD) },
     // The notebook is Gizmo's own validated record of the bot's lessons, not a
     // task effect: writing it must not leave a bot run Partial. A bot run
     // saves its own notebook without asking; anywhere else the notebook is
@@ -256,9 +258,9 @@ const handlers = {
       if (result.conflict !== undefined) return notebookConflict(args.id, result.conflict);
       if (result.full) return { error: "The learning review list is full. No notebook change was saved.", not_executed: true };
       if (result.progress) return { action: "notebook_unchanged", id: args.id, note: "Put progress for this job in task_notes. The notebook is unchanged." };
-      if (result.skipped) return { action: "notebook_unchanged", id: args.id, note: "Learning is off. Leave the notebook unchanged." };
+      if (result.skipped) return { action: "notebook_unchanged", id: args.id, note: `Learning is off. The notebook is unchanged.${howToAsk(context.headless)}` };
       if (result.suggestionId) return { action: "notebook_suggested", id: args.id,
-        note: "Queued for review in this bot’s Skills. The notebook is unchanged." };
+        note: `Queued for review in this bot’s Skills. The notebook is unchanged.${howToAsk(context.headless)}` };
       return { action: result.changed ? "notebook_saved" : "notebook_unchanged", id: args.id, chars: result.chars };
     };
     // A bot run writes its own notebook as that run; anything else is a chat turn.

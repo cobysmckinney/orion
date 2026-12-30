@@ -1,0 +1,1 @@
+Asking Gizmo to remember something now works however you put it, in any language and with any Learning setting. When Gizmo isn’t sure you asked, it shows you the exact text and saves it once you agree. With Learning off, Gizmo still saves nothing it thought of by itself, and it says so.

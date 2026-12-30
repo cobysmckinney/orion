@@ -56,8 +56,8 @@ export function planSkillEdit({ name, text, version = null, revision }) {
 
 // Saves a correction as the skill's next version.
 // Returns { action: "updated", name, version, previousVersion }.
-export function editSkill({ name, text, version = null, revision, sessionId = "", requireNoSource = false, inference }) {
-  const skipped = { action: "skill_unchanged", name, note: "Learning is off. Nothing was saved." };
+export function editSkill({ name, text, version = null, revision, sessionId = "", requireNoSource = false, inference, ask = "" }) {
+  const skipped = { action: "skill_unchanged", name, note: `Learning is off. Nothing was saved.${ask}` };
   if (inference?.() === "off") return skipped;
   const plan = planSkillEdit({ name, text, version, revision });
   // A model-initiated edit is allowed to update only a complete learned
@@ -69,7 +69,7 @@ export function editSkill({ name, text, version = null, revision, sessionId = ""
     { when: () => inference() !== "off" });
     if (status === "outdated") return skipped;
     if (status === "deferred") throw new SkillEditError("The learning review list is full. Nothing was saved.", ["queue_full"]);
-    return { action: "skill_suggested", name, note: "Queued for review in Skills. The skill is unchanged." };
+    return { action: "skill_suggested", name, note: `Queued for review in Skills. The skill is unchanged.${ask}` };
   }
   if (inference && !automatic(readSkillFile(name))) return suggest();
   try {

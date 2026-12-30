@@ -7,6 +7,7 @@ import { privacyWords, noLearning, saveWithdrawn } from "./retention.js";
 import { isRoutineReply, looksLikeCorrection } from "./digest.js";
 import { checkMemorySafety } from "./safety.js";
 import { addDirection, onlyCorrects } from "./standing-rules.js";
+import { asksToRemember, plainNotebookAdditions } from "./save-request.js";
 import { readLearningConfig } from "./state.js";
 import { listMemories } from "../memory.js";
 import { isSuccess } from "../outcomes.js";
@@ -51,7 +52,7 @@ const withoutRecallQuestions = text => text.replace(
 // Use the same scope for the current proposal and later turns. A user
 // shouldn't have to repeat "for this run" after a follow-up question.
 function temporaryDirection(text, update) {
-  const words = withoutRecallQuestions(privacyWords(text));
+  const words = withoutRecallQuestions(privacyWords(reminder(text)));
   const question = /^(?:what|which|where|how|when|who|why)\b[^.!?\n]+\?$/i.test(words.trim());
   return (!question && temporary.test(words)) || noLearning(words) || /\bfor this (?:run|time|task|conversation)\b/i.test(text) ||
     !lasting.test(text) && /\bfor this (?:report|one)\b/i.test(text) && (update || looksLikeCorrection(text));
@@ -103,8 +104,10 @@ const clauseBoundary = /[.!?;,\n]|(?<![\w-])(?:and|also|then|but)(?![\w-])/i;
 const memoryRequest = /(?:^|[.!;,]\s*|\b(?:and|also|then|but)\s+)(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:remember\b(?!\s+(?:when|whether|what|where|if|how)\b)|(?:save|store|keep|add|put)\s+(?:(?:this|that|my|it)(?:\s+as)?\s+)?(?:(?:to|in|into)\s+)?(?:(?:a|my|this|that|your)\s+)?(?:preference|memory)\b|(?:make a )?note (?:this )?for (?:the )?future\b|from now on[,\s]+(?:always\s+)?(?:address me as|call me|refer to me as)\b)/i;
 
 // Only strip this reminder idiom before a positive imperative. A
-// negated instruction or a request to forget stays intact.
-const reminder = text => text.replace(/\b(?:do not|don['’]?t) forget to\s+(?=(?:remember|save|add|store|put|update|write|record|note)\b)/gi, "");
+// negated instruction or a request to forget stays intact. "Don't forget
+// that ..." asks to remember; "don't forget to call Dana" does not.
+const reminder = text => text.replace(/\b(?:do not|don['’]?t) forget to\s+(?=(?:remember|save|add|store|put|update|write|record|note)\b)/gi, "")
+  .replace(/\b(?:do not|don['’]?t|never)(?: (?:ever|you))? forget(?=\s*:|\s+(?:that\b|(?:this|these)\s*(?:[:.!,;]|$|(?:facts?|details?|preferences?|rules?)\b)|(?:i|we|i['’]m|we['’]re)\b|(?:my|our|the)\s[^.!?;\n]*\b(?:is|are|was|were|has|have)\b))/gi, "remember");
 
 // Detect a direct instruction in its own clause, including after the
 // correction. Questions about recall, quotes and negative requests are
@@ -113,7 +116,7 @@ function requestsMemory(text) {
   text = reminder(text);
   const memoryClauses = withoutFileRestrictions(privacyWords(text));
   if (noLearning(memoryClauses) || /\b(?:do not|don['’]?t|never|without|avoid)\s+(?:ever\s+)?keep\b/i.test(memoryClauses)) return false;
-  return memoryRequest.test(text) || /^(?:please )?(?:update|edit) (?:my|your|the) memor(?:y|ies)\b/i.test(text.trim());
+  return memoryRequest.test(text) || asksToRemember(text);
 }
 
 // Recognizing an explicit request only makes a proposal eligible for
@@ -138,7 +141,7 @@ function protectedKnowledge(text) {
   const negative = /\b(?:do not|don['’]?t|never|without|avoid|stop|leave|preserve|no (?:changes?|edits?|updates?)|hands off)\b/i;
   const target = /\b(?:memory|memories|notebook|standing instructions?|remember|learn|saved preferences?)\b/i;
   const preserve = /\b(?:unchanged|untouched|unmodified|intact|off[- ]limits|alone|as (?:it is|they are|is)|not be (?:edited|modified|updated|changed))\b/i;
-  const value = withoutRecallQuestions(reminder(privacyWords(text)));
+  const value = withoutRecallQuestions(reminder(privacyWords(plainNotebookAdditions(text))));
   // Keep a complete "leave the chart alone" with the chart, on
   // either side of a separate request to update the notebook.
   const boundary = /[.!?;\n]|,\s*please\s+|\b(?:also|then|but|instead|however|just (?=add|update|save|note|remember))\b|\band\s+(?=leave|preserve|keep)|(?<=\b(?:alone|unchanged|untouched|unmodified|intact|as is))\s+and\b/i;
@@ -170,7 +173,7 @@ function protectedKnowledge(text) {
 function notebookInstruction(text) {
   // The Memory page calls the notebook “Standing instructions”. Apply
   // the same refusal and exact-draft checks to either wording.
-  text = text.replace(/\bstanding instructions?\b/gi, "notebook");
+  text = plainNotebookAdditions(text.replace(/\bstanding instructions?\b/gi, "notebook"));
   if (!/\bnotebook\b/i.test(text)) return null;
   let requested = null;
   // Negation covers every object in a list, even after "and" or a comma.
@@ -194,7 +197,8 @@ function notebookInstruction(text) {
 export function userRequestedToolSave(name, message) {
   const text = String(message ?? "");
   if (name === "memory_save") return requestsMemory(text);
-  if (name === "bot_notebook") return notebookInstruction(text) === true;
+  // "Remember that we never ship on Fridays" leaves the place to the bot.
+  if (name === "bot_notebook") return notebookInstruction(text) ?? requestsMemory(text);
   return name === "update_skill" && requestsSkillEdit(text);
 }
 

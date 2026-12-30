@@ -21,6 +21,7 @@ import { containsSecret, redactText, REDACTED } from "./learning/redact.js";
 import { queueSuggestion } from "./learning/state.js";
 import { addsTaskProgress } from "./task-notes.js";
 import { checkMemorySafety, safetyReasonText } from "./learning/safety.js";
+import { SAVE_REQUEST, SAVE_REQUEST_FIELD, howToAsk } from "./learning/save-request.js";
 
 export const MEMORY_TYPES = ["user", "preference", "project", "reference", "fact"];
 const NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -753,7 +754,7 @@ const memoryReviews = new WeakMap();
 
 // The tool's word for removing a last day. A stored date is only ever a day.
 const NO_LAST_DAY = "none";
-function lastDayChange(args) {
+function lastDayChange({ [SAVE_REQUEST]: _request, ...args }) {
   if (args.valid_through !== NO_LAST_DAY) return { memory: args, clearValidThrough: false };
   const { valid_through, ...memory } = args;
   return { memory, clearValidThrough: true };
@@ -780,8 +781,8 @@ function memoryApprovalDetail(args) {
 // Inferences from a normal tool call must not bypass the review list or
 // declare themselves explicit. Validate the exact same fields before a
 // proposal as before a save, including scope, provenance and replacement.
-function inferredMemory(args, mode, sessionId) {
-  const skipped = () => ({ action: "memory_unchanged", note: "Learning is off. Nothing was saved." });
+function inferredMemory(args, mode, sessionId, ask) {
+  const skipped = () => ({ action: "memory_unchanged", note: `Learning is off. Nothing was saved.${ask}` });
   if (mode() === "off") return skipped();
   const safety = checkMemorySafety(args);
   if (!safety.ok) throw new Error(`Cannot remember this because ${safetyReasonText(safety.reasons)}.`);
@@ -819,7 +820,7 @@ function inferredMemory(args, mode, sessionId) {
     { when: () => mode() !== "off" });
   if (status === "outdated") return skipped();
   if (status === "deferred") throw new Error("The learning review list is full. No memory was saved.");
-  return { action: "memory_suggested", name: memory.name, note: "Queued for review in Skills. The memory has not been saved." };
+  return { action: "memory_suggested", name: memory.name, note: `Queued for review in Skills. The memory has not been saved.${ask}` };
 }
 
 // A day the call did not give is easy to overlook. Say what became of it.
@@ -839,7 +840,7 @@ function memoryResult(saved, args) {
   return result;
 }
 
-export function memorySaveTool(args = {}, { inference, conversationId, scheduled } = {}) {
+export function memorySaveTool(args = {}, { inference, conversationId, scheduled, headless } = {}) {
   try {
     const reviewed = memoryReviews.get(args);
     memoryReviews.delete(args);
@@ -847,7 +848,7 @@ export function memorySaveTool(args = {}, { inference, conversationId, scheduled
     if (scheduled && addsTaskProgress(args.content)) {
       return { action: "memory_unchanged", note: "Put progress for this job in task_notes. No memory was saved." };
     }
-    if (inference) return inferredMemory(args, inference, conversationId);
+    if (inference) return inferredMemory(args, inference, conversationId, howToAsk(headless));
     const { memory, clearValidThrough } = lastDayChange(args);
     return memoryResult(saveMemory(memory, { ...reviewed?.check, clearValidThrough }), args);
   } catch (error) { return { error: error.message }; }
@@ -916,6 +917,7 @@ export const MEMORY_TOOL_DEFINITIONS = [
       observed_at: param.string("Optional actual observation date in UTC ISO milliseconds; not a verification claim."),
       valid_through: param.string("Explicit last local day for a temporary fact (YYYY-MM-DD), or none to remove it. Never infer from age. Asks for confirmation."),
       replaces: param.string("Optional existing name to retire while keeping it inspectable/deletable."),
+      [SAVE_REQUEST]: param.string(SAVE_REQUEST_FIELD),
     }, ["name", "description", "type", "content"], {
       approval: args => args.valid_through === undefined ? "never" : "always",
       approvalDetail: memoryApprovalDetail,
