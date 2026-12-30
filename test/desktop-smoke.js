@@ -2599,7 +2599,10 @@ try {
     await shot('browser-take-over-button');
     await js("document.getElementById('browser-take-over').click()");
     await until("document.getElementById('browser-status')?.dataset.kind === 'yours'");
-    assert.equal((await working).satisfied, false, 'the operation already running finishes');
+    const interrupted = await working;
+    assert.match(interrupted.error, /user took over/i, 'taking over interrupts the current wait');
+    assert.equal(interrupted.tab, handedTab);
+    assert.equal(interrupted.timed_out, undefined, 'an interrupted wait did not time out');
     assert.equal(await js(`window.orion.browser.takeOver(${JSON.stringify(handedTab)})`), false, 'taken over once');
     const pausedRead = edith('read', { tab: handedTab });
     await until(`${stateOf(handedTab)}.then(tab => tab?.takenOver?.waiting === true)`);

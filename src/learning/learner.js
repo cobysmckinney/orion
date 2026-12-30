@@ -88,10 +88,8 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       const latest = readConfig().mode;
       if (latest === "off") return { status: "skipped", reasons: ["off"] };
       const mode = initialMode === "suggest" ? "suggest" : latest;
-      const replaces = proposal.memory?.replaces;
       const result = applyProposal(proposal, { mode, sessionId: event.conversationId ?? "", skills: event.skills ?? [],
-        expectedMemoryRevision: replaces ? reviewedMemories.get(replaces) ?? null : undefined,
-        seenSkills });
+        reviewedMemories, seenSkills });
       recordDiagnostic("learning_reflection", { kind: reason, action: proposal.action, outcome: result.status, mode,
         tool_calls: workCalls(info.toolLog).length, duration_ms: Date.now() - started });
       if (result.status === "applied" || result.status === "queued") {

@@ -95,7 +95,12 @@ export function checkSourceSkill(args = {}, { source = "" } = {}) {
   const problems = skillTextProblems(content);
   if (problems.length) return refusal(name, problems.map((reason) => problemText(reason, content)).join("; "));
   try { parseSkillMetadata(content); } catch (error) { return refusal(name, error.message); }
-  return { name, content: `${content}\n`, description, source: sourceOf(content, source), existing: readSkillFile(name) };
+  try {
+    return { name, content: `${content}\n`, description, source: sourceOf(content, source), existing: readSkillFile(name) };
+  } catch (error) {
+    if (error.code === "ESKILLCONFLICT") return refusal(name, error.message);
+    throw error;
+  }
 }
 
 // ownToolArgs gives the approval and handler the same object. Bind both
