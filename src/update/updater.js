@@ -564,6 +564,15 @@ export async function addModules(manifest, fingerprint, folder, { baseUrl = upda
   return "prebuilt";
 }
 
+// The desktop plans inbox downloads from the manifest's fingerprint.
+// Staging checks again with the fingerprint of the verified release files.
+export function reusableModules(root, fingerprint) {
+  if (typeof fingerprint !== "string" || !/^[0-9a-f]{64}$/.test(fingerprint)) return null;
+  if (existsSync(join(modulesRoot(root), fingerprint, COMPLETE_MARKER))) return "shared";
+  if (lockFingerprint(join(root, "package-lock.json")) === fingerprint && isPlainDirectory(join(root, "node_modules"))) return "install_folder";
+  return null;
+}
+
 // node_modules for the staged release: a shared set for its lockfile,
 // reused when another release has it, else unpacked from the release's
 // prebuilt archive, else installed with npm ci. Returns where it came from.
@@ -571,13 +580,8 @@ async function prepareModules(manifest, staging, { root, baseUrl, retrieve, down
   const fingerprint = lockFingerprint(join(staging, "package-lock.json"));
   if (!fingerprint) return "none";
   const shared = join(modulesRoot(root), fingerprint);
-  let source = "shared";
-  if (!existsSync(join(shared, COMPLETE_MARKER))) {
-    const rootModules = join(root, "node_modules");
-    if (lockFingerprint(join(root, "package-lock.json")) === fingerprint && existsSync(rootModules) && !isLink(rootModules)) {
-      linkDirectory(rootModules, join(staging, "node_modules"));
-      return "install_folder";
-    }
+  let source = reusableModules(root, fingerprint);
+  if (!source) {
     const building = join(modulesRoot(root), `.staging-${fingerprint}`);
     await removeTreeAsync(building, TREE_RETRIES);
     signal?.throwIfAborted();
@@ -596,7 +600,7 @@ async function prepareModules(manifest, staging, { root, baseUrl, retrieve, down
       throw error;
     }
   }
-  linkDirectory(join(shared, "node_modules"), join(staging, "node_modules"));
+  linkDirectory(join(source === "install_folder" ? root : shared, "node_modules"), join(staging, "node_modules"));
   return source;
 }
 

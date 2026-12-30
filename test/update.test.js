@@ -274,6 +274,23 @@ test("cancelling a file hash closes the file before reporting the cancellation",
   await assert.rejects(hashFile(file), error => error.code === "ENOENT");
 });
 
+test("staging chooses dependencies from the extracted lockfile even when the manifest names a different shared set", async t => {
+  const root = temporaryFolder("gizmo-stage-dependencies-", t);
+  installedCopy(root);
+  const fingerprint = "f".repeat(64);
+  const shared = join(root, "versions", "modules", fingerprint);
+  mkdirSync(join(shared, "node_modules"), { recursive: true });
+  writeFileSync(join(shared, ".complete"), fingerprint);
+  const release = archivedRelease({ "src/main.js": "// new main", "package-lock.json": lockText() },
+    { modules: { fingerprint, builds: {} } });
+  const manifest = parseChannelManifest(release.bytes, "stable");
+  const sourceArchive = join(root, "source.zip");
+  writeFileSync(sourceArchive, release.objects[manifest.source.file]);
+  const staged = await stageVersion(manifest, { root, sourceArchive, retrieve: assert.fail, install: assert.fail });
+  assert.equal(staged.modules, "install_folder");
+  assert.equal(realpathSync(join(staged.directory, "node_modules")), realpathSync(join(root, "node_modules")));
+});
+
 test("staging downloads only changed files, reuses dependencies and prepares the runtime", async (t) => {
   const root = temporaryFolder("orion-update-stage-", t);
   installedCopy(root, { files: { "src/same.js": "// unchanged", "src/old-only.js": "// removed in the release" } });
@@ -1414,14 +1431,13 @@ async function taskSettled(controller) {
 
 const ADMIN = { platform: "win32", canChange: () => false, machineRuntime: "C:\\Program Files\\Wingman\\electron",
   env: { EDITH_NODE: "C:\\Program Files\\Wingman\\electron\\win32-x64-v1\\electron.exe" } };
-const FINGERPRINT = "f".repeat(64);
-const withArchives = (latest) => ({ ...latest, source: { url: "https://github.com/x/source.zip", size: 10, sha256: "a".repeat(64) },
-  modules: { fingerprint: FINGERPRINT, builds: { "win32-x64": { url: "https://github.com/x/deps.zip", size: 20, sha256: "b".repeat(64) } } } });
+const withArchives = (latest, fingerprint = "f".repeat(64)) => ({ ...latest, source: { url: "https://github.com/x/source.zip", size: 10, sha256: "a".repeat(64) },
+  modules: { fingerprint, builds: { "win32-x64": { url: "https://github.com/x/deps.zip", size: 20, sha256: "b".repeat(64) } } } });
 
 test("where the update task is on, a newer release goes into its inbox and the task installs it, with no administrator prompt", async (t) => {
   const elevations = [], views = [];
   const stand = taskStandIn();
-  const { root, latest, staged, controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, platformKey: "win32-x64",
+  const { latest, staged, controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, platformKey: "win32-x64",
     progressIntervalMs: 0, onChange: (view) => views.push(view),
     downloads: { download: async () => Buffer.from("signed envelope") },
     // The check reads the channel's release envelope through downloads.download.
@@ -1442,14 +1458,49 @@ test("where the update task is on, a newer release goes into its inbox and the t
   assert.ok(views.some((view) => view.phase === "updating" && view.progress?.step === "Downloading the release" && view.progress.percent === 40), "then the task's progress");
   const view = controller.view();
   assert.deepEqual([view.phase, view.available, view.needsAdmin, view.automatic, view.error], ["idle", false, null, "on", ""]);
-  // What the install folder already has is not downloaded again.
-  mkdirSync(join(root, "versions", "modules", FINGERPRINT), { recursive: true });
-  writeFileSync(join(root, "versions", "modules", FINGERPRINT, ".complete"), "");
-  stand.calls.blobs.length = 0;
-  await controller.checkNow();
-  await taskSettled(controller);
-  assert.deepEqual(stand.calls.blobs.map((blob) => blob.file.url), ["https://github.com/x/source.zip"]);
   controller.dispose();
+});
+
+test("the update inbox skips dependencies the task can reuse from the install folder or a shared set", async t => {
+  const { task, calls } = taskStandIn();
+  const { root, latest, controller } = controllerFor(t, { ...ADMIN, updateTask: task, taskPollMs: 1, platformKey: "win32-x64",
+    check: async () => ({ latest: release, available: true }) });
+  t.after(() => controller.dispose());
+  const lock = join(root, "package-lock.json");
+  const modules = join(root, "node_modules");
+  const fingerprint = lockFingerprint(lock);
+  const release = withArchives(latest, fingerprint);
+  const source = release.source.url, deps = release.modules.builds["win32-x64"].url;
+  async function requested() {
+    await controller.checkNow();
+    await taskSettled(controller);
+    assert.equal(controller.view().phase, "idle", controller.view().error);
+    return calls.blobs.splice(0).map(({ file }) => file.url);
+  }
+
+  assert.deepEqual(await requested(), [source], "the original installation already has these dependencies");
+  writeFileSync(lock, lockText("2.0.0"));
+  assert.deepEqual(await requested(), [source, deps], "the lockfile differs");
+  unlinkSync(lock);
+  mkdirSync(lock);
+  assert.deepEqual(await requested(), [source, deps], "an unreadable lockfile must not block the task");
+  removeTree(lock);
+  writeFileSync(lock, lockText());
+  const target = join(root, "moved");
+  renameSync(modules, target);
+  assert.deepEqual(await requested(), [source, deps], "the modules are missing");
+  writeFileSync(modules, "not a folder");
+  assert.deepEqual(await requested(), [source, deps], "the install needs a real directory");
+  unlinkSync(modules);
+  symlinkSync(target, modules, process.platform === "win32" ? "junction" : "dir");
+  assert.deepEqual(await requested(), [source, deps], "a link to a real directory is not reusable");
+
+  const shared = join(root, "versions", "modules", fingerprint);
+  mkdirSync(shared, { recursive: true });
+  writeFileSync(join(shared, ".complete"), "");
+  assert.deepEqual(await requested(), [source], "a complete shared set is reusable");
+  completeRelease(root, latest.commit);
+  assert.deepEqual(await requested(), [], "the release itself is already staged");
 });
 
 test("closing while filling the update inbox never starts the task and cleans up just this attempt's files", async t => {
