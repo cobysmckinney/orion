@@ -23,7 +23,9 @@ function wrap(value) {
   value.saveProvider = async fields => {
     const { id, name, kind, model, toolMode } = fields;
     window.a11yDemo.providerSaves.push({ id, kind, model, toolMode, hasUrl: 'apiUrl' in fields, hasKey: 'apiKey' in fields });
-    return { providers: [{ id: id ?? 'a11y-check', name, kind, models: [model], toolMode }] };
+    const view = await value.providers();
+    const saved = { id: id ?? 'a11y-check', name, kind, models: [model], toolMode, apiUrl: fields.apiUrl, keyConfigured: kind === 'api' };
+    return { ...view, providers: [...view.providers.filter(entry => entry.id !== saved.id), saved] };
   };
   const profiles = value.bots.view;
   value.bots.view = async () => {

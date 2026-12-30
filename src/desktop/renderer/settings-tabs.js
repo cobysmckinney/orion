@@ -44,7 +44,7 @@ const destinations = [
   ['behavior', 'automatic-actions', 'Let bots take action on their own', 'proactive automatic actions autonomy unattended draft checklist assignment work without triggers'],
   ['behavior', 'MAX_WORKING_CHATS', 'Concurrent tasks', 'max working chats parallel simultaneous requests bots limit'],
   ['behavior', 'show-usage', 'Show usage under replies', 'cost display totals conversation menu messages'],
-  ['models', 'providers', 'AI model and providers', 'add edit api key token model server connect endpoint api url codex claude openai routing load balance balancing across provider quota fallback'],
+  ['models', 'providers', 'AI model and providers', 'add edit api key token model server connect endpoint api url codex claude openai routing load balance balancing across provider quota fallback troubleshooting check connection test capabilities tool mode native function calling text bridge protocol model profile'],
   ['models', 'context-window', 'Context window', 'context window tokens size'],
   ['connections', '', 'Microsoft 365 and GitHub', 'github gh accounts login sign in sign out graph outlook mail calendar organization tenant connection connections cloud only permissions already approved'],
   ['connections', 'apps', 'Connect an app', 'app connections gmail calendar drive docs sheets slides tasks tokens ' +

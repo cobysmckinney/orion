@@ -115,6 +115,7 @@ test("a settings search favors direct matches and includes folded sections and c
   assert.deepEqual(findSettings("unavailable-key"), []);
   for (const [query, tab, anchor] of [
     ["model", "models", "providers"], ["API key", "models", "providers"], ["Web Search", "web", ""],
+    ["troubleshooting", "models", "providers"], ["tool mode", "models", "providers"], ["check connection", "models", "providers"],
     ["GitHub", "connections", ""], ["pause all", "behavior", "scheduling"],
     ["max_working_chats", "behavior", "MAX_WORKING_CHATS"], ["backup", "system", "transfer"], ["text SIZE", "general", "text-size"],
     ["Microsoft", "connections", ""], ["KEY SEARCH", "web", ""], ["dictation", "general", "dictation"],

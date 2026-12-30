@@ -1972,11 +1972,16 @@ try {
   // chat (chatId). Nothing here opens the file manager.
   async function checkChatConveniences(chatId) {
     const messages = () => js("document.querySelectorAll('#messages .message, #messages .turn').length");
-    // Every desktop command, scrollable; terminal-only ones are not offered.
+    // Common actions first. Maintenance commands remain searchable.
     await fill('#input', '/');
-    await until("document.querySelectorAll('#suggestions [role=option]').length > 25");
-    assert.equal(await js("[...document.querySelectorAll('#suggestions strong')].some(node => node.textContent === '/exit')"), false);
+    await until("document.querySelectorAll('#suggestions [role=option]').length === 6");
+    assert.deepEqual(await js("[...document.querySelectorAll('#suggestions strong')].map(node => node.textContent)"),
+      ['/task', '/continue', '/schedule', '/skills', '/model', '/help']);
     assert.equal(await js("getComputedStyle(document.getElementById('suggestions')).overflowY"), 'auto');
+    await fill('#input', '/deb');
+    await until("document.querySelector('#suggestions strong')?.textContent === '/debug'");
+    await send('/debug ');
+    await until(`document.getElementById('messages').textContent.includes('/debug save takes a snapshot now.') && ${idle}`);
     await fill('#input', '/sch');
     await until("document.querySelector('#suggestions strong')?.textContent === '/schedule'");
     assert.match(await js("document.querySelector('#suggestions .suggestion-usage')?.textContent ?? ''"), /list\|pause/);
@@ -2034,6 +2039,9 @@ try {
     const before = await messages();
     await send('/help '); // the space closes the command menu, so Enter sends
     await until("document.querySelector('.help-article .help-title')?.textContent === 'Commands'");
+    for (const command of ['/tools', '/config', '/debug']) {
+      assert.ok(await js(`document.querySelector('.help-article').textContent.includes('${command}')`), `Help includes ${command}`);
+    }
     const everything = await js("document.querySelectorAll('.help-topic').length");
     assert(everything > 12, `Help lists the manual's topics (${everything})`);
     await fill('.help-page input[type=search]', 'notebook');
@@ -3109,7 +3117,12 @@ try {
     await shot('setup-model-unavailable');
     listedModels.pop();
     await fill('#first-run-model', 'fixture');
-    await until("document.querySelector('.first-run .check-result.form-ok')?.textContent.includes('returned a native tool call')");
+    await until("document.querySelector('.first-run .check-result.form-ok')?.textContent === 'The model replied.'");
+    assert.ok(await js("!document.querySelector('.provider-troubleshooting').open && !document.getElementById('first-run-tool-mode').checkVisibility()"),
+      'automatic model checks need no protocol selection');
+    await js("document.getElementById('first-run-troubleshooting').click()");
+    await until("document.querySelector('.first-run .check-detail')?.textContent.includes('returned a native tool call')");
+    await js("document.getElementById('first-run-troubleshooting').click()");
     assert.equal(await js("document.getElementById('first-run-model').value"), 'fixture');
     assert.equal(await js("document.body.innerText.includes('smoke-fixture')"), false, 'the key is never shown');
     await shot('setup-checked');
@@ -4363,6 +4376,8 @@ try {
   // The provider form saves the context window of the model in use.
   await js("[...document.querySelectorAll('.provider-row button')].find(button => button.textContent.includes('Edit')).click()");
   await until("!!document.querySelector('#settings-providers form.editor')");
+  await js("document.getElementById('provider-troubleshooting').click()");
+  await until(`document.querySelector('#settings-providers input[aria-label="Context window in tokens"]').checkVisibility()`);
   await fill('#settings-providers input[aria-label="Context window in tokens"]', '65536');
   await js("document.querySelector('#settings-providers form.editor').requestSubmit()");
   await until("window.orion.providers().then(view => view.providers[0].windows?.fixture === 65536)");

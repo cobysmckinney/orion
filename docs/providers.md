@@ -8,7 +8,9 @@ Open **Settings → AI model → Add a provider**. Each provider has its own nam
 
 Enter the address and key when required. Gizmo asks the service for available models and shows them in a dropdown. Choose **Enter a model ID…** to use an unlisted model. If the service has no model list or restricts access to it, type the ID directly.
 
-Listing models checks discovery only. **Test** and **Continue** with a model selected check that it answers. A server can accept your key for discovery and still refuse a model. If that happens, check your access or change the model and test again. A model that answers in text but cannot complete the simulated native tool exchange can use the text bridge. The test sends a short prompt and simulated file data, never your own files. On the first-run screens, **Back** keeps the service, address and model and clears the key.
+A listed model can still refuse a request. Gizmo checks the model you select or enter before using it. It sends a short test message and, for services that support it, a simulated tool exchange. It uses fictional file data. On the first-run screens, **Back** keeps the service, address and model and clears the key.
+
+Open **Troubleshooting** in setup or when editing a provider to run **Check connection** again and read the full result. For new API connections, **Use connection check** chooses the tool mode. A model that answers in text but cannot complete native tool calls can use the text bridge. If a managed gateway needs a particular mode, choose **Text bridge** or **Native function calling**. Gizmo saves the selected mode and keeps it when you check again. To use a new result instead, choose **Use connection check** and save. Custom tools remain in **Settings → Advanced → Extensions → Custom tools**.
 
 Choose one of the following services. **Other** lets you choose the API format used by your server.
 
@@ -58,7 +60,7 @@ Existing Azure OpenAI and Envision connections stay editable. They no longer app
 
 The query has no model listing, and the token is never sent anywhere but the verified query address, so Gizmo does not ask Foundry which models exist. Every Envision provider offers the two built-in models. To use another model the query serves, type its exact name under **Model** in the provider editor and choose **Add model**: Gizmo sends “Reply with OK” with that name and adds it only if the query answers. Saving checks again any added name that was not checked in the last 15 minutes. A name is up to 64 letters and digits, with single spaces, periods, hyphens, underscores or parentheses between them; up to 16 can be added per provider. **Remove** takes an added name out of the provider and the model picker. The picker and `/models` list a provider's built-in and added models, and the picker shows each Envision provider's limits.
 
-**Test capabilities** in the provider editor sends up to three fixed prompts. It tests whether the model follows a system instruction over a conflicting user request, then asks for a text bridge call and supplies a fictional file listing. It never reads your files or runs the requested tool. One probe cannot establish consistent instruction priority, so Gizmo always keeps the bridge instructions with the current request.
+**Test capabilities** under **Troubleshooting** in the provider editor sends up to three fixed prompts. It tests whether the model follows a system instruction over a conflicting user request, then asks for a text bridge call and supplies a fictional file listing. It never reads your files or runs the requested tool. One probe cannot establish consistent instruction priority, so Gizmo always keeps the bridge instructions with the current request.
 
 The query timeout defaults to 90 seconds. Set it to 1–300 seconds per provider. A shorter global request timeout still applies to chats. Envision returns one complete text reply and reports no token usage. It accepts no images, sampling settings, reasoning effort or output cap. If a request includes an image, remove it or switch providers.
 
@@ -76,7 +78,7 @@ A 401 means the token was rejected. For a 403, check access to the query. A 404 
 
 ## Provider profiles
 
-Each provider has a model profile, which decides how Gizmo lays out its requests: **Cloud API** (OpenAI, Azure OpenAI, OpenRouter, Anthropic, Google Gemini), **Envision** (fixed text bridge), **API gateway** (an address Gizmo does not know; each request is kept self-contained), **Local server** (this computer or your network, such as Ollama, LM Studio or an Open WebUI on the LAN), and the **Claude Code** and **Codex** sign-ins. Gizmo detects it from the service and address, and the provider list shows it. If it is wrong, for example for an Open WebUI server reached by a domain name, choose another under Model profile when editing the provider.
+Each provider has a model profile, which decides how Gizmo lays out its requests: **Cloud API** (OpenAI, Azure OpenAI, OpenRouter, Anthropic, Google Gemini), **Envision** (fixed text bridge), **API gateway** (an address Gizmo does not know; each request is kept self-contained), **Local server** (this computer or your network, such as Ollama, LM Studio or an Open WebUI on the LAN), and the **Claude Code** and **Codex** sign-ins. Gizmo detects it from the service and address, and the provider list shows it. If it is wrong, for example for an Open WebUI server reached by a domain name, choose another under **Troubleshooting → Model profile** when editing the provider.
 
 Switching provider in a chat's model picker or in Settings writes its endpoint, key, model and tool mode to `~/.orion/config`, so the terminal and scheduled runs use the same choice. A gateway that needs the text bridge keeps it when you switch back to it.
 

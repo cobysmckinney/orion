@@ -92,7 +92,7 @@ In Settings, General, **Appearance**, choose System, Light or Dark, change text 
 
 ## Writing a message
 
-After the first message, the composer stays at the bottom. Enter sends, Shift+Enter adds a line. Type `/` for the [commands](commands.md), everyday ones first, each with what it takes; typing narrows them ("/sch", or a word from a description), arrows select, Tab or Enter inserts. Up in an empty message box brings back the message you last sent to that bot. Down goes forward.
+After the first message, the composer stays at the bottom. Enter sends and Shift+Enter adds a line. Type `/` for common actions. Keep typing to search all desktop commands by name or description. For example, `/deb` finds `/debug`. Use the arrow keys to select and Tab or Enter to insert. Open **Help → Commands** or type `/help` for the [full command reference](commands.md). Up in an empty message box brings back the message you last sent to that bot. Down goes forward.
 
 To switch models, select the bot’s name above the conversation, then select the current model. Choose a recent model, load a provider’s full list or type a model ID. The picker is hidden when your only provider’s full list has just one model. Your choice applies to this session and becomes the default for new ones. Other open sessions keep their models.
 
@@ -119,7 +119,7 @@ Each reply shows the work as it happens: one row per tool call with its status, 
 Choose where a message goes while the bot works.
 
 - **Update current task** sends instructions before the next action. Unread updates are combined. An update the task never read goes back to the composer.
-- **Queue next task** keeps a separate request and its files with this conversation. Open **Task queue** to edit, replace attachments, move or remove pending tasks. **Pause queue** leaves the current task running. Queued work starts in order after successful completion, when a worker is available.
+- **Queue next task** keeps a separate request and its files with this conversation. Commands are unavailable in the queue. Switch back to **Update current task** for `/stop` and `/btw`, or **Send now** once the task has finished. Open **Task queue** to edit, replace attachments, move or remove pending tasks. **Pause queue** leaves the current task running. Queued work starts in order after successful completion, when a worker is available.
 - **Ask a side question** opens a separate answer without adding it to the conversation. Escape closes the answer and cancels an unfinished question. If there’s no conversation yet, the question stays above the message box. Choose **Send normally** to start the conversation with just the question, or **Edit as message** to change it first. Files already in the box stay there.
 
 While a question or approval is open, **Queue next task** lets you set aside another request without answering the card. If the original task finishes while you’re typing a follow-up, Gizmo keeps the draft and asks you to choose where it should go.

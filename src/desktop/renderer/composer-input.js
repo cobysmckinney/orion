@@ -88,19 +88,20 @@ export function canSend({ text, attachments = 0, busy = false, waiting = false }
   return busy ? hasText : hasText || attachments > 0;
 }
 
-// The commands that work while a task runs.
+// A bare slash offers everyday actions in catalog order. /help opens
+// the full reference, and typing searches the whole desktop catalog.
+const EVERYDAY_COMMANDS = new Set(['/task', '/continue', '/schedule', '/skills', '/model', '/help']);
 const BUSY_COMMANDS = new Set(['/stop', '/btw']);
 
 // Slash commands to suggest for the typed text: only while the first word is
 // being typed, and while a task runs only the ones that work then. Commands
 // marked desktop: false (the app has a control for them) are not offered.
-// A bare "/" lists every command (not their subcommands) in the given order;
-// more text lists the commands it starts, then those whose name or
+// More text lists the commands it starts, then those whose name or
 // description contains it.
 export function commandSuggestions(text, commands, busy) {
   if (!text.startsWith('/') || /\s/.test(text) || !Array.isArray(commands)) return [];
   const offered = commands.filter(item => typeof item?.command === 'string' && item.desktop !== false && (!busy || BUSY_COMMANDS.has(item.command)));
-  if (text === '/') return offered.filter(item => !item.command.includes(' '));
+  if (text === '/') return busy ? offered : offered.filter(item => EVERYDAY_COMMANDS.has(item.command));
   const typed = text.toLowerCase(), word = typed.slice(1);
   const starts = offered.filter(item => item.command.toLowerCase().startsWith(typed));
   const contains = offered.filter(item => !starts.includes(item) && !item.command.includes(' ')

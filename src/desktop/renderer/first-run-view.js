@@ -41,14 +41,13 @@ export function setupConnection(id, previous = BLANK_CONNECTION) {
   const same = previous.service === service || (isOtherService(previous.service) && isOtherService(service));
   const draft = same ? previous : { ...BLANK_CONNECTION, model: presetModel(preset) };
   const values = { ...draft, kind, service };
-  return { ...values, apiUrl: connectionAddress(values), apiKey: kind === 'api' && !preset?.keyless ? draft.apiKey : '',
-    toolMode: kind === 'api' ? preset?.toolMode ?? DEFAULT_TOOL_MODE : 'bridge' };
+  return { ...values, apiUrl: connectionAddress(values), apiKey: kind === 'api' && !preset?.keyless ? draft.apiKey : '' };
 }
 
 // Moving back is not a save. Keep only the fields needed to resume typing
 // and never carry a key or a URL with embedded credentials through Back.
-export function connectionDraft({ service, apiUrl, resource, model }) {
-  return { ...BLANK_CONNECTION, service, apiUrl: /@|[?#]/.test(apiUrl) ? '' : apiUrl, resource, model };
+export function connectionDraft({ service, apiUrl, resource, model, toolMode }) {
+  return { ...BLANK_CONNECTION, service, apiUrl: /@|[?#]/.test(apiUrl) ? '' : apiUrl, resource, model, ...(toolMode && { toolMode }) };
 }
 
 export const KEY_STORAGE_HINT = 'Gizmo uses the system key store when available. A plain-text copy stays in your Gizmo data folder for compatibility with older versions. Only this service receives the key.';
@@ -90,6 +89,14 @@ export function checkFields(values, model = '') {
   return fields;
 }
 
+// An empty choice means use the check, falling back to the preset if
+// there is no model to test. Only a concrete mode goes into the store.
+// A saved choice always wins, including a managed gateway's text bridge.
+export function connectionToolMode(values, check) {
+  if ((values.kind ?? serviceOf(values.service).kind) !== 'api' || values.service === 'envision') return 'bridge';
+  return values.toolMode || check?.toolMode || findPreset(values.service)?.toolMode || DEFAULT_TOOL_MODE;
+}
+
 // The fields Continue saves: the checked ones, with the model and what the
 // newest check of that model found (its tool mode, and whether the provider
 // takes system messages, #791).
@@ -97,13 +104,10 @@ export function checkFields(values, model = '') {
 export function saveFields(values, check) {
   const service = serviceOf(values.service);
   const model = String(values.model ?? '').trim();
-  const fields = { ...checkFields(values, model) };
+  const fields = { ...checkFields(values, model), toolMode: connectionToolMode(values, check) };
   if (service.kind === 'api') {
     fields.dialect ??= 'openai';
-    fields.toolMode = check?.toolMode ?? findPreset(service.id)?.toolMode ?? DEFAULT_TOOL_MODE;
     if (typeof check?.instructionRole === 'string') fields.instructionRole = check.instructionRole;
-  } else {
-    fields.toolMode = 'bridge';
   }
   return fields;
 }

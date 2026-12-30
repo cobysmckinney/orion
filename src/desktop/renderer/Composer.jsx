@@ -465,8 +465,9 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const showTarget = canReturn && (target.stale || !!target.handoff || (target.offer && choices.length > 0));
   const chooseWork = value => { setChoice(value); input.current?.focus(); };
   const problem = invitationProblem(mentions) || target.stale || (target.selected && !text.trim());
-  const suggestions = useMemo(() => dictating ? [] : active ? matchingBots(peers, mentions) : commandSuggestions(text, commands, busy),
-    [busy, commands, text, dictating, active, peers, mentions]);
+  // Queue accepts messages and files only, even after the current task finishes.
+  const suggestions = useMemo(() => dictating || queueing ? [] : active ? matchingBots(peers, mentions) : commandSuggestions(text, commands, busy),
+    [busy, queueing, commands, text, dictating, active, peers, mentions]);
   // Set the caret only after React has written the replacement. Never
   // steal focus when a later render restores a different draft.
   useLayoutEffect(() => {

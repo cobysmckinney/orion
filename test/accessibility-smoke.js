@@ -1840,6 +1840,37 @@ async function checkPasteLimits() {
   }
 }
 
+// Keep the slash in place through destination and task changes. Queue
+// rejects commands even if the active task finishes mid-draft.
+async function checkQueueCommands(chatId) {
+  const update = '.composer-destinations button:first-child';
+  const queue = '.composer-destinations button:nth-child(2)';
+  const input = "document.getElementById('input')";
+  const offered = "[...document.querySelectorAll('#suggestions strong')].map(node => node.textContent)";
+  const queued = `${input}.getAttribute('aria-label') === 'Next task' && !document.getElementById('suggestions') &&
+    !${input}.hasAttribute('aria-activedescendant') && !${input}.hasAttribute('aria-controls')`;
+  await compose('/');
+  await until(`${offered}.sort().join() === '/btw,/stop'`, 'Update offers the two running-task commands');
+  await click(queue);
+  await until(`${queued} && ${input}.value === '/'`, 'Queue removes the open slash menu');
+  await click(update);
+  await until(`${offered}.sort().join() === '/btw,/stop'`, 'Update restores commands without retyping');
+  await click(queue);
+  await until(queued, 'Queue hides commands again');
+  await js(`a11yDemo.deliver({ type: 'finished', outcome: 'Completed', chatId: '${chatId}' })`);
+  await until(`${idle} && ${queued} && ${input}.value === '/'`, 'Queue stays free of commands after the task finishes');
+  await compose('/deb');
+  await nextPaint();
+  assert.ok(await js(`${queued} && ${input}.value === '/deb'`), 'typed maintenance commands stay out of the queue menu');
+  await click(update);
+  await until(`${offered}[0] === '/debug' && ${input}.getAttribute('aria-activedescendant') === 'suggestion-0'`, 'Send now searches the full catalog');
+  await press('Tab', 9);
+  await until(`${input}.value === '/debug ' && !document.getElementById('suggestions')`, 'Tab inserts the maintenance command');
+  await compose('');
+  await js(`a11yDemo.deliver({ type: 'state', busy: true, phase: 'Working', chatId: '${chatId}' })`);
+  await until("!document.getElementById('update-task').hidden", 'a new task accepts follow-ups');
+}
+
 // Hold the file reads and bridge calls separately. Enter submits the form
 // even with a disabled Send button, so check the actual deliveries too.
 async function checkPendingAttachments(select, original, other) {
@@ -1913,6 +1944,7 @@ async function checkPendingAttachments(select, original, other) {
       a11yDemo.deliver({ type: 'state', busy: true, phase: 'Working', chatId: '${chatId}' });
     })`);
     await until("!document.getElementById('update-task').hidden", 'a follow-up can be written');
+    await checkQueueCommands(chatId);
     await click('#attach');
     await click('#attach-files');
     await until(`${files}.opened`, 'the busy chat opened the picker');
@@ -2904,6 +2936,66 @@ async function selectOption(id, value) {
   })()`);
 }
 
+// Follow the same keyboard path in setup and in a saved provider.
+async function openTroubleshooting(prefix) {
+  const summary = `document.getElementById('${prefix}-troubleshooting')`;
+  const test = `document.getElementById('${prefix}-test')`;
+  const mode = `document.getElementById('${prefix}-tool-mode')`;
+  assert.ok(await js(`!${summary}.parentElement.open && !${test}.checkVisibility() && !${mode}.checkVisibility()`),
+    'the routine connection form keeps checks and overrides folded');
+  await js(`${summary}.focus()`);
+  await press(' ', 32);
+  await until(`${summary}.parentElement.open && ${test}.checkVisibility() && ${mode}.checkVisibility()`,
+    'Space opens the connection diagnostics and override');
+}
+
+// The check may finish after a manual choice. Opening a saved provider
+// must also preserve that choice when a later check finds native calls.
+async function checkSavedBridge() {
+  const calls = 'a11yDemo.calls';
+  const saves = 'a11yDemo.providerSaves';
+  const mode = "document.getElementById('provider-tool-mode')";
+  const saved = await js(`${saves}.length`);
+  await selectOption('provider-service', 'other');
+  await js("document.querySelector('#settings-providers input[placeholder=\"My server\"]').focus()");
+  await window.webContents.insertText('Managed gateway');
+  for (const [field, value] of [['url', 'https://gateway.invalid/v1'], ['model', 'managed-model'], ['key', 'offline-key']]) {
+    await js(`document.getElementById('provider-${field}').focus()`);
+    await window.webContents.insertText(value);
+  }
+  const verify = async (count, choose) => {
+    await click('#provider-test');
+    await until(`${calls}.last?.model === 'managed-model'`, 'check the specific managed model');
+    if (choose) await selectOption('provider-tool-mode', 'bridge');
+    await js(`${calls}.at(-1)({ message: 'Native calls passed', reachable: true, auth: 'ok', generation: 'pass', nativeTools: 'pass', toolMode: 'native' })`);
+    await until("document.querySelector('.editor .check-detail')?.textContent === 'Native calls passed'", 'native support is visible under Troubleshooting');
+    assert.equal(await js(`${mode}.value`), 'bridge', 'the native result leaves the manual bridge selected');
+    await click('#settings-providers .editor button[type=submit]');
+    await until(`${saves}.length === ${saved + count} && !document.getElementById('provider-service')`, 'Save returns to the provider list');
+    assert.equal(await js(`${saves}.at(-1).toolMode`), 'bridge', 'Save sent the requested text bridge');
+  };
+  const reopen = async () => {
+    await js(`[...document.querySelectorAll('.provider-row')].find(row => row.textContent.includes('Managed gateway'))
+      .querySelector('.provider-actions .text-button').click()`);
+    await until(`${calls}.last?.id === 'a11y-check' && !${calls}.last.model`, 'a saved server refreshes the list with its own credentials');
+    await js(`${calls}.at(-1)({ message: 'Listed', reachable: true, auth: 'ok', models: ['managed-model'] })`);
+    await until("document.getElementById('provider-model')?.value === 'managed-model' && !document.getElementById('provider-test').disabled", 'the editor reopened the saved provider');
+    await openTroubleshooting('provider');
+    assert.equal(await js(`${mode}.value`), 'bridge', 'the saved mode is restored on reopen');
+  };
+  await verify(1, true);
+  await reopen();
+  await check('saved provider troubleshooting', { from: 'place-back', required: ['#provider-troubleshooting', '#provider-test', '#provider-tool-mode', '#provider-profile'] });
+  await verify(2, false);
+  assert.equal(await js(`${saves}.at(-1).id`), 'a11y-check', 'Save edited the same provider');
+  await reopen();
+  await selectOption('provider-tool-mode', '');
+  await click('#settings-providers .editor button[type=submit]');
+  await until(`${calls}.last?.model === 'managed-model'`, 'returning to automatic checks an unchanged model');
+  await js(`${calls}.at(-1)({ message: 'Native calls passed', reachable: true, auth: 'ok', generation: 'pass', nativeTools: 'pass', toolMode: 'native' })`);
+  await until(`${saves}.length === ${saved + 3} && ${saves}.at(-1).toolMode === 'native'`, 'explicitly choosing the check result uses native calls');
+}
+
 // An older answer must not populate the edited address's status or model choices.
 async function checkProviderEdit() {
   await js("document.querySelector('.add-provider')?.click()");
@@ -2918,7 +3010,8 @@ async function checkProviderEdit() {
   const calls = 'window.a11yDemo.calls';
   await js("window.a11yDemo.holdRequests('provider')");
   try {
-    await click('.editor .check-row button');
+    await openTroubleshooting('provider');
+    await click('#provider-test');
     await until(`${calls}.length === 1 && !!document.querySelector('.editor .check-result')`, 'the check is running');
     await js(`${address}.focus(); ${address}.select()`);
     await window.webContents.insertText('https://second.example/v1');
@@ -2949,12 +3042,14 @@ async function checkProviderEdit() {
     await selectOption('provider-service', 'ollama');
     await js("document.getElementById('provider-model').focus()");
     await window.webContents.insertText('typed-model');
-    await click('.editor .check-row button');
+    await click('#provider-test');
     await until(`${calls}.last.model === 'typed-model'`, 'Settings checks the typed model immediately');
     await pause(850);
     assert.equal(await js(`${calls}.length`), 5, 'discovery did not interrupt the manual check in Settings');
     await js(`${calls}[4]({ message: 'Model available', reachable: true, auth: 'ok', generation: 'pass', toolMode: 'bridge' })`);
-    await until("document.querySelector('.editor .check-result.form-ok')?.textContent === 'Model available'", 'Settings shows the verified manual result');
+    await until("document.querySelector('.editor .check-result.form-ok')?.textContent === 'The model replied.' && document.querySelector('.editor .check-detail')?.textContent === 'Model available'",
+      'Settings shows the verified result and retains the full diagnostic');
+    await checkSavedBridge();
   } finally { await js(`${calls}.restore()`); }
 }
 
@@ -3593,8 +3688,10 @@ async function run() {
     await until(`${calls}.length === 2 && ${calls}.last.model === 'sample-model'`, 'setup checks the chosen model');
     await js(`${calls}[1]({ message: 'The listed model is unavailable.', reachable: true, auth: 'ok', kind: 'model_not_found' })`);
     await until("!!document.querySelector('.first-run .check-result.form-error') && document.getElementById('first-run-continue').disabled", 'a listed model that cannot answer does not pass');
+    await openTroubleshooting('first-run');
+    assert.equal(await js("document.getElementById('first-run-tool-mode').value"), '', 'new connections default to the check result');
     await click('#first-run-test');
-    await until(`${calls}.length === 3 && ${calls}.last.model === 'sample-model'`, 'Test again checks the model, not just its listing');
+    await until(`${calls}.length === 3 && ${calls}.last.model === 'sample-model'`, 'Check again tests the model, not just its listing');
     await js(`${calls}[2]({ message: 'Available', reachable: true, auth: 'ok', generation: 'pass', nativeTools: 'fail', toolMode: 'bridge' })`);
     await until("!document.getElementById('first-run-continue').disabled", 'the model is ready');
     await click('#first-run-continue');
@@ -3612,6 +3709,11 @@ async function run() {
   } finally { await js(`${calls}.restore()`); }
   await click('#first-run-finish');
   await until("!document.querySelector('.first-run') && !!document.getElementById('input')", 'retry starts the chat');
+  await js('a11yDemo.enableAttachments()');
+  try {
+    await send('Plan my afternoon');
+    await until("a11yDemo.files.sent[0]?.text === 'Plan my afternoon'", 'the first message can be sent without choosing a protocol');
+  } finally { await js('a11yDemo.files.restore()'); }
   await checkSignedInSetup();
 }
 
