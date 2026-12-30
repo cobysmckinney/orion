@@ -14,7 +14,12 @@ import { CHECKS, TEACHING_LIMITS } from "./ipc/contract.js";
 
 const changed = () => new Error("Teaching changed. Return to the tab you took over.");
 const signIn = "Wait for the user to sign in.";
-const privateDetail = /\b(?:\d{4,}|user ?name|password|passwd|passphrase|passcode|pass ?key|pwd|pin|otp|totp|mfa|2fa|secret|token|cookies?|clipboard|credentials?|api key|session id|sign ?in|log ?in|one time code|verification code|auth code)\b/i;
+const privateDetail = /\b(?:\d{4,}|user ?name|password|passwd|passphrase|passcode|pass ?key|pwd|pin|otp|totp|mfa|2fa|secret|token|cookies?|credentials?|api key|session id|one time code|verification code|auth code)\b/i;
+// "Open the sign-in page" and "copy the link to the clipboard" describe an
+// action. Signing in is the user's own step, and what the clipboard holds is
+// a value.
+const signingIn = /(?:^|[,.:;!?]\s*|\b(?:and|then|please|now)\s+)(?:sign|log) ?in\b(?!\s+(?:page|button|link|screen|sheets?|form|field|box|menu|tab|option|window|prompt|message|reports?|history|list|count|date)\b)/i;
+const clipboardValue = /\b(?:copy|read|use|save|send|export|share)\s+(?:(?:the|my|your|a|from|text|value|contents?|of|what is|on|in)\s+)*clipboard\b(?!\s+(?:icon|button|menu|link)\b)/i;
 const permission = /\b(?:approved|preapproved|authori[sz]ed|permission granted|my permission|earlier approval|I approve)\b/i;
 const typedValue = /\b(?:paste|enter|fill)\s+\S|(?:^|[,.:;!?]\s*|\b(?:and|then|please)\s+)type\s+\S/i;
 
@@ -24,7 +29,7 @@ function description(value) {
   const text = oneLine(value);
   const words = value.normalize("NFKC").replace(/[_-]+/g, " ");
   if (!safeDirection(text) || !safeDirection(words) || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>@={}\\/]/u.test(words) ||
-      /(?:\bwww\.|\b(?:https?|data|file|mailto):|\b[\w-]+\.[a-z]{2,}\b)/i.test(words) || privateDetail.test(words)) {
+      /(?:\bwww\.|\b(?:https?|data|file|mailto):|\b[\w-]+\.[a-z]{2,}\b)/i.test(words) || privateDetail.test(words) || signingIn.test(words.trimStart()) || clipboardValue.test(words)) {
     throw new Error("Remove private details, links and sign-in information. Use the sign-in pause when needed.");
   }
   if (typedValue.test(words.trimStart()) || permission.test(words)) {

@@ -86,6 +86,17 @@ test("only short confirmed descriptions, empty sign-in pauses and named inputs a
   for (const text of ["secret_token", "user_name", "session_id", "auth_code"]) {
     assert.throws(() => user.confirm({ kind: "input", text }));
   }
+  // The words alone are no secret and no sign-in.
+  for (const [i, text] of ["Choose Copy to clipboard", "Copy the link to the clipboard", "Open the sign-in page", "Check that the Sign in button is gone",
+    "Open the login history report", "Wait until sign in is finished", "Export the sign in sheet", "Select the clipboard icon"].entries()) {
+    const ordinary = fixture();
+    assert.equal(ordinary.confirm({ kind: "step", text }), 1, text);
+    assert.equal(ordinary.confirm({ kind: "check", text }), 2, text);
+    ordinary.act("review");
+    ordinary.preview({ ...fields, name: "Sign-in sheet export " + i, purpose: "Export the sign-in sheet", steps: [{ kind: "step", text }, { kind: "check", text }] });
+  }
+  for (const text of ["Then sign in", "Open Reports and log in with my account", "Sign in", "Login as helper", "Read the clipboard", "Paste the clipboard",
+    "Save the contents of the clipboard", "Use the password on the clipboard"]) assert.throws(() => user.confirm({ kind: "step", text }), undefined, text);
   assert.equal(user.confirm(action), 1);
   user.act("review");
   for (const draft of [
