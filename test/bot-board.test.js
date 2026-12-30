@@ -1213,12 +1213,43 @@ for (const mode of ["native", "bridge"]) {
     await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
     assert.deepEqual(requests.map(r => r.bot), [null, ...bots.flatMap(bot => [bot.name, null])]);
     assert.ok(requests.every(request => request.chars + (request.bot ? 0 : 1_024) <= limit));
+    for (const lead of requests.filter(r => !r.bot).slice(0, -1)) assert.match(lead.text, /Available to invite:/);
     const saved = loadSession(agent.recoveryId);
     assert.equal(saved.messages.at(-1).content, "Combined.");
     for (const [index, bot] of bots.entries()) {
       assert.ok(requests.at(-1).text.includes("Draft by " + bot.name + "."));
       assert.equal(saved.botHandoff.members[index].work, draft(bot.name));
     }
+  });
+
+  test("a long follow-up still leaves room for the lead's next invitations in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const bots = ["Inbox", "Research", "Calendar", "Writing"].map(make);
+    const text = "Ask each specialist for a draft.";
+    const board = () => botChatDirectory.invitationOptions(text, null);
+    const draft = name => ("Draft by " + name + ".").padEnd(5_560, '"') + " End of " + name;
+    const ask = callTool(mode, "ask_bot", { bot: "@Inbox", question: "Check again.".padEnd(790, "?") });
+    const replies = ["Ready.", "@Inbox, draft your section.", ask, "@Research, draft your section.",
+      "@Calendar, draft your section.", "@Writing, draft your section.", "Combined."];
+    const { agent, requests } = await setup(t, ({ bot }) => {
+      if (bot) return answer(draft(bot));
+      const reply = replies.shift();
+      return typeof reply === "string" ? answer(reply) : reply;
+    }, { approval: async () => true });
+    // Normalize for this platform's tools and directories. This leaves
+    // less room than the 48,000-character Windows bridge case.
+    await agent.submit(text, { board: board() });
+    const limit = requests.pop().chars + 9_500;
+    await agent.submit("/new");
+    saveConfig({ MAX_CONTEXT_CHARS: limit });
+    await agent.submit(text, { board: board() });
+    assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", null, ...bots.flatMap(bot => [bot.name, null])]);
+    assert.ok(requests.every(r => r.chars + (r.bot ? 0 : 1_024) <= limit));
+    const saved = loadSession(agent.recoveryId);
+    assert.equal(saved.messages.at(-1).content, "Combined.");
+    assert.ok(saved.messages.some(message => message.content?.includes(JSON.stringify(draft("Inbox")))));
+    assert.deepEqual(saved.botHandoff.members.map(member => member.work), bots.map(bot => draft(bot.name)));
+    for (const bot of bots) assert.ok(requests.at(-1).text.includes("Draft by " + bot.name + "."));
   });
 
   test("@All fits several long follow-ups without losing the original replies in " + mode, async t => {
@@ -1287,6 +1318,178 @@ for (const mode of ["native", "bridge"]) {
     assert.ok(events.some(event => event.entry?.text.includes("No invitations were sent.")));
   });
 }
+
+async function longBroadcast(t, count, {
+  sequential = false, mode = "native", limit = 49_198, fill = "q", prose = "", resumed = false,
+} = {}) {
+  process.env.TOOL_MODE = mode;
+  const bots = Array.from({ length: count }, (_, index) => make("Bot" + index));
+  const text = "@All check the plan.";
+  const board = invitedBots(text, null, bots.map(bot => bot.id));
+  contextLimit(limit, "LEARNING=off\nCOMPACTION=deterministic\n");
+  const draft = (name, round) => {
+    const ending = " End of " + round + " from " + name;
+    return (round + " by " + name + ".").padEnd(5_580 - ending.length, "x") + ending;
+  };
+  const questions = bots.map(({ name }) => ["ask_bot", {
+    bot: "@" + name, question: ("Check " + name + ".").padEnd(780, fill) + "for " + name + "?!",
+  }]);
+  let asked = 0;
+  const { agent, requests } = await setup(t, ({ bot }) => {
+    if (bot && resumed && !asked) return answer("Checked.");
+    if (bot) return answer(draft(bot, asked ? "Reply" : "Opening"));
+    if (asked === count) return answer("Combined.");
+    const first = asked;
+    asked += sequential ? 1 : count;
+    const batch = questions.slice(first, asked);
+    if (mode === "bridge") {
+      const lines = batch.map(([name, args]) => callTool(mode, name, args).message.content);
+      return answer([prose, ...lines].filter(Boolean).join("\n"));
+    }
+    const reply = calls(...batch);
+    if (sequential) reply.message.tool_calls[0].id = "call-ask_bot" + first;
+    return prose ? finishReply({ ...reply.message, content: prose }, "tool_calls") : reply;
+  });
+  if (resumed) {
+    const earlier = saveSession({ toolMode: mode, messages: [
+      { role: "user", content: "Earlier question." }, { role: "assistant", content: "Earlier answer.".padEnd(12_500, "x") },
+    ] });
+    await agent.submit("/resume " + earlier.id);
+  }
+  await agent.submit(text, { board });
+  assert.equal(requests.length, count * 2 + (sequential ? count : 1) + 1);
+  assert.ok(requests.every(request => request.chars <= limit));
+  const lead = requests.at(-1);
+  assert.equal(lead.bot, null);
+  assert.ok(lead.chars + 1_024 <= limit, "final request used " + lead.chars + " of " + limit);
+  if (prose) assert.ok(lead.text.includes(prose));
+  const saved = loadSession(agent.recoveryId);
+  assert.equal(saved.messages.at(-1).content, "Combined.");
+  assert.equal(saved.replyRecords.at(-1).outcome, "Finished");
+  const callsIn = messages => messages.flatMap(message => message.tool_calls ?? []);
+  if (mode === "native") {
+    const ids = bots.map((_, index) => "call-ask_bot" + index);
+    const results = lead.messages.filter(message => message.role === "tool");
+    assert.deepEqual(callsIn(lead.messages).map(call => call.id), ids);
+    assert.deepEqual(results.map(message => message.tool_call_id), ids);
+    assert.deepEqual(results.map(message => JSON.parse(message.content).from), bots.map(bot => "@" + bot.name));
+    assert.deepEqual(callsIn(saved.messages).map(call => JSON.parse(call.function.arguments)), questions.map(([, args]) => args));
+    for (const [index, call] of callsIn(lead.messages).entries()) {
+      const args = JSON.parse(call.function.arguments);
+      assert.equal(args.bot, questions[index][1].bot);
+      assert.ok(args.question.startsWith("Check " + bots[index].name + "."));
+    }
+  } else {
+    assert.equal(lead.text.match(/Requested operation: ask_bot/g)?.length, count);
+  }
+  for (const [index, { name }] of bots.entries()) {
+    const [first, reply] = requests.filter(request => request.bot === name);
+    assert.ok(first && reply);
+    assert.ok(reply.messages.some(message => message.content?.includes(JSON.stringify(questions[index][1].question))),
+      "a guest received only part of the question");
+    if (!resumed) assert.ok(lead.text.includes("Opening by " + name + "."), "missing opening from " + name);
+    assert.ok(lead.text.includes("Reply by " + name + "."), "missing reply from " + name);
+    for (const history of [agent.conversation, saved.messages]) {
+      assert.ok(history.some(message => message.content?.includes(draft(name, "Reply"))), "lost full reply from " + name);
+      if (mode === "bridge") assert.ok(history.some(message => message.content?.includes(JSON.stringify(questions[index][1]))));
+    }
+  }
+  return { calls: callsIn(lead.messages), questions };
+}
+
+for (const count of [7, 8, 9, 10]) {
+  for (const sequential of [false, true]) {
+    test(`@All fits ${count} long questions ${sequential ? "sequentially" : "in one batch"} and keeps every full answer`,
+      async t => longBroadcast(t, count, { sequential }));
+  }
+}
+
+test("@All keeps the original questions on a lead request with ample space", async t => {
+  const { calls, questions } = await longBroadcast(t, 10, { limit: 60_000 });
+  assert.deepEqual(calls.map(call => JSON.parse(call.function.arguments)), questions.map(([, args]) => args));
+});
+
+test("@All can make room for the new batch by compacting an older turn after resume",
+  async t => longBroadcast(t, 10, { resumed: true }));
+
+for (const mode of ["native", "bridge"]) {
+  test("@All counts the lead's prose and escaped question arguments in " + mode,
+    async t => longBroadcast(t, 8, { mode, fill: '"', prose: "I will check.".padEnd(2_400, "x") }));
+}
+
+test("@All fits a full bridge batch even when each control character expands into a JSON escape",
+  async t => longBroadcast(t, 16, { mode: "bridge", fill: "\u0001" }));
+
+for (const mode of ["native", "bridge"]) {
+  for (const tight of [true, false]) {
+    test(`a mixed ${mode} batch ${tight ? "can be split before either call runs" : "keeps the other tool's result"}`, async t => {
+      process.env.TOOL_MODE = mode;
+      const limit = tight ? 49_198 : 95_200;
+      const bot = make("Inbox");
+      contextLimit(limit, "LEARNING=off\n");
+      const text = "@Inbox review the plan.";
+      const question = ["ask_bot", { bot: "@Inbox", question: "Confirm?".padEnd(790, "\u0001") }];
+      const read = ["read_file", { path: join(workspace, "mixed-board.txt") }];
+      writeFileSync(read[1].path, "File contents.".padEnd(9_000, "x") + " End of file.");
+      let round = 0;
+      const { agent, requests } = await setup(t, ({ bot }) => {
+        if (bot) return answer(round ? "Confirmed." : "First post.");
+        if (++round === 1) return mode === "native" ? calls(question, read) :
+          answer([question, read].map(([name, args]) => callTool(mode, name, args).message.content).join("\n"));
+        if (round === 2 && tight) return callTool(mode, ...question);
+        return answer("Combined.");
+      });
+      await agent.submit(text, { board: invitedBots(text, null, [bot.id]) });
+      assert.deepEqual(requests.map(r => r.bot), ["Inbox", null, ...(tight ? [null] : []), "Inbox", null]);
+      assert.ok(requests.every(r => r.chars + (r.bot ? 0 : 1_024) <= limit));
+      const after = requests.filter(r => !r.bot)[1];
+      assert.match(after.text, /mixed-board\.txt/);
+      if (tight) {
+        assert.match(after.text, /separately from other tools/);
+        assert.equal(after.text.match(/not_executed/g)?.length, 2);
+        assert.doesNotMatch(after.text, /File contents/);
+      } else assert.match(after.text, /End of file/);
+      assert.match(requests.at(-1).text, /Confirmed\./);
+      const saved = loadSession(agent.recoveryId);
+      assert.equal(saved.messages.at(-1).content, "Combined.");
+      const original = saved.messages.find(message => message.role === "assistant");
+      if (mode === "bridge") assert.ok(original.content.includes(JSON.stringify(question[1])));
+      if (mode === "native") {
+        assert.deepEqual(original.tool_calls.map(call => JSON.parse(call.function.arguments)), [question[1], read[1]]);
+        for (const history of [after.messages, saved.messages]) {
+          assert.deepEqual(history.flatMap(message => message.tool_calls?.map(call => call.id) ?? []),
+            history.filter(message => message.role === "tool").map(message => message.tool_call_id));
+        }
+      }
+    });
+  }
+}
+
+test("a batch with no room for the answers stops before spending any guest replies", async t => {
+  const bots = Array.from({ length: 10 }, (_, index) => make("Bot" + index));
+  const text = "@All check the schedule.";
+  const limit = 49_198;
+  contextLimit(limit, "LEARNING=off\n");
+  const questions = bots.map(({ name }) => ["ask_bot", { bot: "@" + name, question: "Which date?" }]);
+  let asked = false;
+  const { agent, requests } = await setup(t, ({ bot, chars }) => {
+    if (bot) return answer("Monday.");
+    if (asked) return answer("I have the initial checks only.");
+    asked = true;
+    // Allow the same amount for calls and receipts on every platform.
+    const content = "Checking.".padEnd(limit - chars - 4_300, "x");
+    return finishReply({ ...calls(...questions).message, content }, "tool_calls");
+  });
+  await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+  assert.deepEqual(requests.map(request => request.bot), [...bots.map(bot => bot.name), null, null]);
+  const saved = loadSession(agent.recoveryId);
+  const results = saved.messages.filter(message => message.role === "tool");
+  assert.equal(results.length, bots.length);
+  assert.ok(results.every(result => JSON.parse(result.content).not_executed));
+  assert.ok(requests.at(-1).chars + 1_024 <= limit);
+  assert.match(requests.at(-1).text, /This batch cannot fit/);
+  assert.equal(saved.replyRecords.at(-1).outcome, "Partial");
+});
 
 test("a guest's oversized private brief stops the whole board before anyone receives the message", async t => {
   process.env.TOOL_MODE = "bridge";
