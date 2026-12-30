@@ -8,12 +8,18 @@ import { botFollowUpRequest, isBotRetry } from '../../bot-mentions.js';
 // Match an instruction to the lead, not words the user is asking it to
 // put in a draft (for example, “a flyer that says no specialists needed”).
 const solo = /^(?:work (?:on (?:this|it) )?alone|no (?:other )?(?:bots|helpers|specialists)(?: needed)?|keep (?:it|this) (?:private|between us))(?: please| this time)?$/i;
-const exclusion = /^(?:(?:don['’]t|do not) (?:ask|use|involve|invite|consult)|without(?: (?:asking|using|involving|inviting|consulting)| (?:any )?(?:help|input) from)?|not|no|skip|(leave|keep)) /i;
-const leftOut = /^ (?:(?:should not|shouldn['’]t|does not need to|doesn['’]t need to) (?:be (?:asked|included|involved)|help))(?: please| this time| again| in this)?$/;
+const exclusion = /^(?:(?:don['’]t|do not) (?:ask|use|involve|invite|consult)|without(?: (?:asking|using|involving|inviting|consulting)| (?:any )?(?:help|input) from)?|no|skip|(?<not>not)|(?<neither>neither)|(?<out>leave|keep)) /i;
+const politely = "(?: please| this time| again| in this)?$";
+// What may follow the names, by how the clause leaves them out.
+const endings = {
+  out: /^ out(?: of (?:it|this))?$/,
+  neither: new RegExp("^ should (?:be (?:asked|included|involved)|help)" + politely),
+  not: /^(?: for help)?(?: please| this time| again)$/,
+  subject: new RegExp("^ (?:(?:should not|shouldn['’]t|does not need to|doesn['’]t need to) (?:be (?:asked|included|involved)|help))" + politely),
+  other: new RegExp("^(?:['’]s (?:help|input|involvement))?(?: (?:again )?(?:for|to) help)?" + politely),
+};
 const guests = /^(?:(?:anyone|anybody)(?: else)?|others|(?:any |the |another |a )?(?:other )?(?:bots?|helpers?|specialists?|agents?))\b/i;
 const clauseEnd = /[,:;.!?…—–\n]| - |\b(?:but|and)\b|$/gi;
-// "Writer or Editor" is a list of people to leave out, not a new clause.
-const nameEnd = /[,:;.!?…—–\n]| - |\b(?:but|and|n?or)\b|$/i;
 // An apostrophe inside a word (don't, don’t) doesn't close a quote.
 const quoted = /"[^"]*"|“[^“”]*”|`[^`]*`|‘(?:[^‘’]|’(?=\w))*’|(?<!\w)'(?:[^'\n]|'(?=\w))*'(?!\w)/g;
 const literalLine = /\b(?:add a line|to say|to read|example):[^.!?\n]*/g;
@@ -21,32 +27,36 @@ const normalized = value => value.normalize('NFKC').toLowerCase().replace(/[^\S\
 
 // Match the whole name before looking for the end of the instruction.
 // “Dr. Writer” and “Research and Writing” both contain clause breaks.
-function excludesGuest(request, choices) {
+// "Writer or Editor" is one list only while every item names a bot:
+// "don't use jargon, and ask Editor or Writer" leaves nobody out.
+function excludesGuest(request, choices, afterBut = false) {
   const prefix = exclusion.exec(request);
-  const listed = prefix ? request.slice(prefix[0].length) : request;
-  // Any one of the names is enough: "without Editor or Writer".
-  const sentence = listed.slice(0, listed.search(/[:;!?…—–\n]|\.(?= |$)|$/));
-  const starts = prefix ? [0, ...Array.from(sentence.matchAll(/\bn?or /g), found => found.index + found[0].length)] : [0];
-  const ending = !prefix ? leftOut : prefix[1] ? /^ out(?: of (?:it|this))?$/
-    : /^(?:['’]s (?:help|input|involvement))?(?: (?:again )?(?:for|to) help)?(?: please| this time| again| in this)?$/;
-  const matches = name => starts.some(start => {
-    const who = listed.slice(start);
-    if (!who.startsWith(name)) return false;
-    const rest = who.slice(name.length);
-    return ending.test(rest.slice(0, rest.search(nameEnd)).trimEnd());
-  });
-  const group = prefix && guests.exec(listed)?.[0];
-  if (group && matches(group)) return true;
-  const named = value => {
-    const name = normalized(value);
-    return matches(name) || matches('the ' + name);
+  const kind = !prefix ? "subject" : Object.keys(prefix.groups).find(key => prefix.groups[key]) ?? "other";
+  const names = choices.filter(choice => choice.local).flatMap(choice => choice.bots)
+    .flatMap(bot => [normalized(bot.name), normalized(bot.handle)]).sort((a, b) => b.length - a.length);
+  const item = text => {
+    const start = text.startsWith("the ") ? 4 : 0;
+    const name = names.find(value => [value, value + "'s", value + "’s"].some(form => text.startsWith(form, start)) &&
+      !/^[\p{L}\p{N}]/u.test(text.slice(start + value.length)));
+    return name ? start + name.length : guests.exec(text)?.[0].length;
   };
-  return choices.some(choice => choice.local && choice.bots.some(bot => named(bot.name) || named(bot.handle)));
+  let rest = request.slice(prefix?.[0].length ?? 0).replace(/^either /, "");
+  for (;;) {
+    const length = item(rest);
+    if (!length) return false;
+    rest = rest.slice(length);
+    const next = /^ n?or /.exec(rest);
+    if (!next) break;
+    rest = rest.slice(next[0].length);
+  }
+  const ending = rest.slice(0, rest.search(clauseEnd)).trimEnd();
+  // "Address it to Finance, not Legal" is about the draft.
+  return endings[kind].test(ending) || (kind === "not" && afterBut && !ending);
 }
 
 function workAlone(text, choices) {
   const value = normalized(text).replace(quoted, '""').replace(literalLine, '""');
-  let start = 0;
+  let start = 0, afterBut = false;
   for (const end of value.matchAll(clauseEnd)) {
     const clause = value.slice(start, end.index).trimStart().replace(/^(?:(?:please|can you|could you|would you|will you|just) )+/i, '');
     start = end.index + end[0].length;
@@ -57,7 +67,9 @@ function workAlone(text, choices) {
     const full = value.slice(end.index - request.length);
     // "No Writer this time" loses its first word as an opening.
     if (solo.test(request.trimEnd()) || excludesGuest(full, choices) ||
-        excludesGuest(value.slice(end.index - clause.length), choices)) return true;
+        excludesGuest(value.slice(end.index - clause.length), choices, afterBut)) return true;
+    if (clause.trim()) afterBut = false;
+    if (end[0].toLowerCase() === "but") afterBut = true;
     const action = request.split(/\bwithout\b/, 1)[0].trimEnd();
     if (!edit.test(action) && !style.test(action) && !continuation.test(action) &&
         !/^(?:do|handle|write|answer|retry|continue)\b/i.test(action)) continue;
