@@ -2545,6 +2545,25 @@ try {
     await until("!document.getElementById('browser-panel') && getComputedStyle(document.getElementById('sidebar')).display !== 'none'");
     askFor();
 
+    // An explicit handoff can open the Browser even after Close turned off
+    // automatic following. Settings covers it when it takes the whole window.
+    const follow = "localStorage.getItem('orion.browserFollow')";
+    assert.equal(await js(follow), '0');
+    window.webContents.send('orion:event', { type: 'browser-show', requested: true });
+    await clickBot('#panel-wide');
+    const wideBrowser = "!!document.querySelector('.browser-solo #browser-panel')";
+    await until(wideBrowser);
+    await key({ key: ',', ctrlKey: true });
+    await until("!!document.getElementById('settings-search') && !document.getElementById('browser-panel')");
+    assert.equal(await js(follow), '0');
+    const toggleBrowser = () => key({ key: 'b', ctrlKey: true, shiftKey: true });
+    await toggleBrowser();
+    await until(`!document.getElementById('settings-search') && ${wideBrowser}`);
+    assert.equal(await js(follow), '1', 'revealing the covered Browser enables automatic following');
+    await toggleBrowser();
+    await until("!document.getElementById('browser-panel') && !!document.getElementById('input')");
+    assert.equal(await js(follow), '0', 'closing the visible Browser turns following off');
+
     // Gizmo hands a tab to the user and waits: the panel says what it needs,
     // Gizmo does nothing in the tab meanwhile, and "Done, continue" goes on
     // with where the page is now.
@@ -2740,8 +2759,11 @@ try {
     // First run (#755): three screens take the window, with no prompt cards
     // and no error: Welcome, Connect (a service, its key, Test, a model) and
     // the Ready screen.
-    const screen = name => until(`document.querySelector('.first-run')?.dataset.screen === ${JSON.stringify(name)}`);
-    await screen('welcome');
+    const screen = async (name, step) => {
+      await until(`document.querySelector('.first-run')?.dataset.screen === ${JSON.stringify(name)}`);
+      assert.equal(await js("document.querySelector('.first-run-steps').textContent"), `Step ${step} of 3`, name);
+    };
+    await screen('welcome', 1);
     assert.equal(await js("!!document.getElementById('prompt')"), false, 'setup is the first-run screens, not prompt cards');
     assert.equal(await js("!!document.getElementById('sidebar')"), false, 'first run takes the window');
     assert.equal(await js("document.activeElement?.id"), 'first-run-title', 'each screen starts at its heading');
@@ -2775,9 +2797,9 @@ try {
     }
     await clickBot('#place-back');
     await clickBot('#setup-guided');
-    await screen('welcome');
+    await screen('welcome', 1);
     await js("document.getElementById('first-run-start').click()");
-    await screen('connect');
+    await screen('connect', 2);
     // A preset needs only its key.
     assert.equal(await js("document.getElementById('first-run-service').value"), 'openai');
     assert.equal(await js("!!document.getElementById('first-run-url')"), false, 'a preset needs no address');
@@ -2794,12 +2816,12 @@ try {
     await until("!!document.querySelector('input#first-run-model')");
     // "I don't have a key" says what to ask for, with Copy.
     await js("document.getElementById('first-run-no-key').click()");
-    await screen('no-key');
+    await screen('no-key', 2);
     assert.match(await js("document.getElementById('first-run-request').textContent"), /a key for it[\s\S]*which model to use/);
     assert.equal(await js("!!document.querySelector('.first-run-copy-button')"), true);
     await shot('setup-no-key');
     await js("[...document.querySelectorAll('.first-run button')].find(button => button.textContent === 'Back').click()");
-    await screen('connect');
+    await screen('connect', 2);
     // The Settings path earlier releases had still works: the chat says setup
     // is not finished and the full provider form is there; "Set up step by
     // step" comes back to the screens.
@@ -2820,9 +2842,9 @@ try {
     assert.equal(await js("document.querySelectorAll('.message-error').length"), 0, 'an unfinished setup is not an error');
     await shot('setup-banner');
     await js("document.getElementById('setup-guided').click()");
-    await screen('welcome');
+    await screen('welcome', 1);
     await js("document.getElementById('first-run-start').click()");
-    await screen('connect');
+    await screen('connect', 2);
     // Another server: its format, address and key. The models are listed
     // on their own; choosing one checks its tool calls.
     await fill('#first-run-service', 'other');
@@ -2867,7 +2889,7 @@ try {
     await shot('setup-checked');
     // Continue saves the provider and explains the one working policy.
     await js("document.getElementById('first-run-continue').click()");
-    await screen('ready');
+    await screen('ready', 3);
     assert.match(await js("document.querySelector('.first-run-lead').textContent"), /works on its own/i);
     assert.equal(await js("!!document.querySelector('.first-run input[type=radio]')"), false);
     assert.equal(await js(`window.orion.providers().then(view => view.providers.find(provider => provider.apiUrl === ${JSON.stringify(endpoint)})?.toolMode)`), 'native');

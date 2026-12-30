@@ -4,15 +4,14 @@ import { executionPhase, needsReview } from '../../run-outcome.js';
 import { outcomeTagClass, toneTagClass, RUNNING_TAG, PAUSED_TAG } from './outcome-tags.js';
 import { filterByWords } from './search-view.js';
 import { diffCounts } from './learning-view.js';
-import { NETWORK_WAIT_LABEL, isHealthJob, healthOptionsText } from './schedule-view.js';
-import { formatDate, formatTime } from './date-format.js';
+import { NETWORK_WAIT_LABEL } from './schedule-view.js';
+import { formatDate } from './date-format.js';
 import { chatStatusView, chatTitle } from './chat-store.js';
 import { hasDraftFiles } from './composer-input.js';
 import { MAIN_BOT_IDENTITY, botRosterHandles } from '../../bot-mentions.js';
 import { groupRoster } from '../../bot-groups.js';
 import { MAIN_BOT, botExpression } from './bot-appearance.js';
 import { BOT_STARTERS, DEFAULT_MISSION } from './bot-editor.js';
-import { isDailyBrief } from '../../daily-brief.js';
 import { eventLabel } from '../../event-task.js';
 
 // The tone of a run outcome: good, warn, bad or stopped (src/outcomes.js).
@@ -34,11 +33,6 @@ export function botStatus(bot) {
   }
   if (tone !== 'good') return { label: bot.lastStatus, className: outcomeTagClass(bot.lastStatus) };
   return null;
-}
-
-// "Weekdays at 8:00 AM" or "On demand".
-export function botScheduleText(bot, describe = spec => spec) {
-  return bot?.schedule ? describe(bot.schedule) : 'On demand';
 }
 
 // Build the sidebar, profile tabs and timetable together. A missing
@@ -109,11 +103,6 @@ export function welcomeSchedule({ entries }) {
   return { next };
 }
 
-// --- All tasks and Upcoming ---------------------------------------------------
-// A bot and a scheduled task stay two things in schedule.json, each with its
-// own tools and its own view from main (api.bots.view, api.schedule). The
-// directory lists both. Only bots appear in the sidebar.
-
 // The entries of the one list: { type: 'bot' | 'task', id, item }, the bots
 // first, then the tasks, each in its store's order. An id listed twice (a
 // task made a bot between the two reads) appears once, as the bot.
@@ -130,26 +119,8 @@ export function botListEntries(bots, jobs) {
   return entries;
 }
 
-// What an entry is, in a word or two: Bot, Scheduled task or Health check.
-export function entryKindLabel(entry) {
-  if (entry?.type === 'bot') return 'Bot';
-  if (entry?.item?.event) return 'Event trigger';
-  return isHealthJob(entry?.item) ? 'Health check' : 'Scheduled task';
-}
-
-export function entryLearningText(entry) {
-  if (isDailyBrief(entry?.item) || entry?.item?.event?.action === 'notify') return 'read only';
-  if (entry?.type === 'bot' || entry?.item?.botId) return 'learns from each run';
-  return isHealthJob(entry?.item) ? '' : 'learns from each run: off';
-}
-
-// The full description for tooltips and search, including the learning mode.
-export function entryKindText(entry) {
-  return [entryKindLabel(entry), entryLearningText(entry)].filter(Boolean).join(' · ');
-}
-
-// A leading @ chooses owners. Instructions can mention someone else, so
-// only the remaining words search the text of a task or profile.
+// A leading @ chooses a bot or group. Only the remaining words search
+// instructions, which can mention someone else.
 function searchByOwner(rows, query, fields) {
   const text = typeof query === 'string' ? query.trimStart().normalize('NFKC') : '';
   const token = /^@(\S*)\s*/u.exec(text);
@@ -160,19 +131,10 @@ function searchByOwner(rows, query, fields) {
   return filterByWords(owned, text.slice(token[0].length), fields);
 }
 
-// The entries the Bots page's search keeps: by name, what each does, when
-// it runs and what it is.
-export function filterEntries(entries, query, describe = spec => spec) {
-  return searchByOwner(entries, query, ({ type, item, owner }) => [item?.name, owner?.name,
-    type === 'bot' ? item?.mission : isHealthJob(item) ? healthOptionsText(item) : item?.prompt,
-    type === 'bot' ? botScheduleText(item, describe) : item?.event ? eventLabel(item.event) : item?.schedule ? describe(item.schedule) : '',
-    entryKindText({ type, item })]);
-}
-
 const DAY_MS = 86_400_000;
 const startOfDay = time => { const day = new Date(time); day.setHours(0, 0, 0, 0); return day.getTime(); };
 
-// The heading of a day in Upcoming: Today, Tomorrow, the weekday within the
+// The next run on the welcome screen: Today, Tomorrow, a weekday within the
 // week, else the date (with the year when it is not this year's).
 export function upcomingDayLabel(time, now = Date.now()) {
   const today = startOfDay(now);
@@ -182,25 +144,6 @@ export function upcomingDayLabel(time, now = Date.now()) {
   if (days < 7) return formatDate(new Date(time), { weekday: 'long' });
   const sameYear = new Date(time).getFullYear() === new Date(now).getFullYear();
   return formatDate(new Date(time), sameYear ? { day: 'numeric', month: 'long' } : { day: 'numeric', month: 'long', year: 'numeric' });
-}
-
-// The Upcoming view: every bot and task that is on and has a next run,
-// soonest first, by day: [{ date, day, entries: [{ id, type, name, at, time, kind }] }].
-// A run that is due already (queued, or missed and about to run) is Today's.
-export function upcomingDays(entries, now = Date.now()) {
-  const due = (Array.isArray(entries) ? entries : [])
-    .map(entry => ({ entry, at: Date.parse(entry?.item?.nextRunAt ?? '') }))
-    .filter(({ entry, at }) => entry?.item?.enabled && !entry.item.event && Number.isFinite(at))
-    .sort((a, b) => a.at - b.at);
-  const days = [], today = startOfDay(now);
-  for (const { entry, at } of due) {
-    // The local date stays the same when "Tomorrow" becomes "Today".
-    const date = Math.max(today, startOfDay(at));
-    if (days.at(-1)?.date !== date) days.push({ date, day: upcomingDayLabel(date, now), entries: [] });
-    days.at(-1).entries.push({ id: entry.id, type: entry.type, name: entry.item.name, at: entry.item.nextRunAt,
-      time: formatTime(at), owner: entry.owner, kind: entry.owner?.qualifiedName ?? entry.owner?.name ?? entryKindLabel(entry) });
-  }
-  return days;
 }
 
 const SIDEBAR_TONE = { Running: 'working', Paused: 'paused', Queued: 'idle' };

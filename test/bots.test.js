@@ -21,7 +21,7 @@ const { TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
 const { toolGroupOf } = await import("../src/toolsets.js");
 const botsData = await import("../src/desktop/bots-data.js");
 const data = await import("../src/desktop/data.js");
-const { botStatus, runTone, botScheduleText, botSidebarView, botChatOf, chatsWithoutBots, botChatStarters, latestReport, waitingReportsText } = await import("../src/desktop/renderer/bots-view.js");
+const { botStatus, runTone, botSidebarView, botChatOf, chatsWithoutBots, botChatStarters, latestReport, waitingReportsText } = await import("../src/desktop/renderer/bots-view.js");
 const sessions = await import("../src/sessions.js");
 const { reviewPrompt, parseReview, createChatReviewer, botChatReviewsIdle, reviewBotChat } = await import("../src/bot-chat-review.js");
 const { saveConfig } = await import("../src/config.js");
@@ -395,8 +395,6 @@ test("bots view helpers", () => {
   assert.deepEqual(botStatus({ enabled: true, lastStatus: "Failed", lastError: " boom " }), { label: "Failed", className: "tag tag-rose", error: "boom" });
   assert.equal(botStatus({ enabled: true, schedule: null, nextRunAt: "2026-01-01T00:00:00Z" }).label, "Queued");
   assert.equal(botStatus({ enabled: true, lastStatus: "Finished", schedule: "every 1h", nextRunAt: "x" }), null);
-  assert.equal(botScheduleText({ schedule: null }), "On demand");
-  assert.equal(botScheduleText({ schedule: "every 2h" }, (spec) => spec.toUpperCase()), "EVERY 2H");
 });
 
 test("sidebar bot rows say what the bot is doing or does next", () => {

@@ -44,6 +44,7 @@ const calls = [];
 globalThis.window = {
   orion: {
     chats: {
+      delete: async chatId => { calls.push(["delete", chatId]); },
       close: async chatId => { calls.push(["close", chatId]); },
       settle: async (chatId, settled) => { calls.push(["settle", chatId, settled]); return { settled }; },
       activate: async (chatId) => { calls.push(["activate", chatId]); },
@@ -75,6 +76,18 @@ function windowWithChats(showBots = () => {}) {
   const render = () => { globalThis.__orionStandInReact.begin(); return useChatHandlers(props); };
   return { store, errors, toasts, render, showChat };
 }
+
+test("Delete targets the confirmed chat even when the selected chat is busy or asking", { skip }, async () => {
+  const { store, render } = windowWithChats();
+  const { chats, selectedChatId } = store.current;
+  chats["chat-new"] = { busy: false };
+  for (const current of [{ busy: false }, { busy: true }, { prompt: { id: "p" } }]) {
+    chats[selectedChatId] = current;
+    calls.length = 0;
+    await render().chatActions.deleteChat("chat-new");
+    assert.deepEqual(calls, [["delete", "chat-new"]]);
+  }
+});
 
 test("End session checks the specialist's latest draft, restored input, attachments and failed sends", { skip }, async () => {
   const { store, errors, toasts, render } = windowWithChats();

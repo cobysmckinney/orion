@@ -1,7 +1,6 @@
 // Pure view logic for scheduled tasks, which the Bots page lists with the
 // bots (#757), kept out of JSX so it can be tested in Node.
 import { INTERVAL, ONE_TIME } from '../../schedule-spec.js';
-import { previewSlot, runTimeText } from './schedule-preview-view.js';
 import { isFailure } from '../../outcomes.js';
 import { executionPhase } from '../../run-outcome.js';
 import { toneTagClass } from './outcome-tags.js';
@@ -34,17 +33,6 @@ export function describeSchedule(spec) {
   if (kind === 'once') return `Once, ${formatDate(date, { month: 'short', day: 'numeric', ...clock })}`;
   const label = kind === 'daily' ? 'Every day' : kind === 'weekly' ? `${DAYS[Number(day)]}s` : 'Weekdays';
   return `${label} at ${formatDate(date, clock)}`;
-}
-
-// A name or instructions edit keeps the existing slot, even for an interval.
-// Paused jobs and completed one-offs may have no next run at all.
-export function schedulePreview(spec, item, now = Date.now()) {
-  if (!spec) return {};
-  try {
-    const { first: at, paused } = previewSlot(spec, item, now);
-    if (!Number.isFinite(at) || item?.runsDisabled || paused) return {};
-    return { at, text: runTimeText(at, now) };
-  } catch (error) { return { error: error.message }; }
 }
 
 // The schedule text for the When fields; null for "only when I run it".

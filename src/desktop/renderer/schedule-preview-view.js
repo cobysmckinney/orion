@@ -42,7 +42,7 @@ function queuedPreview(at, item, now, stopAfter = item.pauseAfterRun) {
 
 // The editor sends the schedule even for a name change. A queued Run now
 // survives a real change too. A paused interval previews immediate resume.
-export function previewSlot(spec, item, now) {
+function previewSlot(spec, item, now) {
   const schedule = parseSchedule(spec);
   const same = item && sameSchedule(spec, item.schedule);
   const reactivating = item?.completedOneOff && !same;
@@ -54,7 +54,7 @@ export function previewSlot(spec, item, now) {
   // The editor may still have the previous zone's snapshot.
   const first = manual ? kept : same && !paused && Number.isFinite(kept)
     ? localScheduleSlot(schedule, kept, item) : scheduled;
-  return { first, manual, paused, schedule, stopAfter: item?.pauseAfterRun && !reactivating };
+  return { first, manual, schedule, stopAfter: item?.pauseAfterRun && !reactivating };
 }
 
 // The next times as the editor lists them: [{ at, iso, text, note }], or

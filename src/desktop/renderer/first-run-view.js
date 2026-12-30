@@ -1,9 +1,5 @@
-// First run in three screens (#755, board M5): Welcome, Connect, and how
-// to get started. What the screens offer and send, apart from
-// React. Pure; unit-tested in Node.
+// First-run setup (#755), including the no-key help on the Connect step.
 import { OTHER_GOOGLE_PRESET, OTHER_NAME, DEFAULT_TOOL_MODE, findPreset, hasResource, presetAddress, presetConnection, formKey, serviceMenu, isOtherService, canQueryModels } from '../../provider-presets.js';
-
-export const FIRST_RUN_SCREENS = Object.freeze(['welcome', 'connect', 'ready']);
 
 // The services Connect offers, in order: the offered API services, any
 // other OpenAI- or Google-compatible server (one choice, with its API

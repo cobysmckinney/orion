@@ -13,7 +13,7 @@ const { createBot, updateBot } = await import("../src/bots.js");
 const { scheduleView } = await import("../src/desktop/data.js");
 const { botsView } = await import("../src/desktop/bots-data.js");
 const { previewTimes, CLOCK_NOTES } = await import("../src/desktop/renderer/schedule-preview-view.js");
-const { describeSchedule, schedulePreview } = await import("../src/desktop/renderer/schedule-view.js");
+const { describeSchedule } = await import("../src/desktop/renderer/schedule-view.js");
 
 const east = "America/New_York", west = "America/Los_Angeles";
 const initial = Date.parse("2027-01-04T00:00:00Z"); // Sunday evening in the US
@@ -64,7 +64,7 @@ test("8 AM follows the local calendar, with no 5 AM run, false clock warning or 
     assert.equal(preview.note, "");
     assert.equal(preview.text, new Date(expected).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric",
       hour: "numeric", minute: "2-digit", timeZoneName: "short" }));
-    assert.deepEqual(schedulePreview(item.schedule, item, now), { at: expected, text: preview.text });
+    assert.equal(preview.iso, iso(expected));
   }
   const { starts, tick } = clock(t);
   await tick(original.at + 1_000);

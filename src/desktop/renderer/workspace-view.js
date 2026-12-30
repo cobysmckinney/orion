@@ -1,6 +1,6 @@
 // What the window shows in its main area, worked out from plain values so it
-// can be tested without React: the place a request opens, and which chat a
-// new conversation or a command may use. The right panel's rules are in
+// can be tested without React: the place a request opens, and whether a chat
+// can be reused to resume a conversation. The right panel's rules are in
 // panel-view.js; useWorkspaceLayout (workspace-layout.js) holds the state.
 import { isPlace } from './nav-view.js';
 import { hasDraftFiles } from './composer-input.js';
@@ -46,11 +46,4 @@ export function reviewDraftProblem(chat, summary, draft, action = 'drafting a re
     return 'Your existing draft is still here. Send or clear it before ' + action + '.';
   }
   return '';
-}
-
-// A chat that can run a command now: the shown one if it is idle, otherwise
-// the first idle one listed. undefined when every chat is busy or asking.
-export function idleChatId({ chats, list, selectedChatId }) {
-  const idle = id => chats[id] && !chats[id].busy && !chats[id].prompt;
-  return idle(selectedChatId) ? selectedChatId : list.find(item => idle(item.id))?.id;
 }

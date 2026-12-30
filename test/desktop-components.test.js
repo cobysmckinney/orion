@@ -118,6 +118,16 @@ test("settings separate a named backup at quota from broad load balancing", () =
   assert.match(show(true), /overrides each API provider/);
 });
 
+test("task rows distinguish scheduled bot instructions, named tasks and health checks", async () => {
+  const { ScheduleRow } = await import("../src/desktop/renderer/ScheduleRow.jsx");
+  const row = (type, item) => markup(ScheduleRow, { entry: { type, item: { id: "job", enabled: true, schedule: "every 2h", ...item } } });
+  assert.match(row("bot", { name: "Scout" }), /Run bot instructions[^]*Every 2 hours/);
+  const task = row("task", { name: "Digest" });
+  assert.match(task, /Digest[^]*Every 2 hours/);
+  assert.doesNotMatch(task, /Health check|Run bot instructions/);
+  assert.match(row("task", { name: "Disk", kind: "health" }), /Disk[^]*Health check/);
+});
+
 test("the shared schedule controls keep mission timing, run reports and administrator limits distinct", () => {
   const bot = { id: "bot", name: "Scout", enabled: true, schedule: "every 10m", lastStatus: "running", workspace: "team", recentRuns: [] };
   const job = { id: "task", name: "Digest", enabled: false, runs: 2, lastSession: "previous", lastReport: "Some **results**" };

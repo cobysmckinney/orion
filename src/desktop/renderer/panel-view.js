@@ -37,13 +37,6 @@ function parse(text) {
 // The state worth keeping across launches, as JSON text.
 export const storedPanel = panel => JSON.stringify(panelOf(panel));
 
-// A header button (Browser or Files): the panel on that kind closes; closed
-// or on the other kind, it opens on this one.
-export function togglePanel(panel, kind) {
-  if (panel.open && panel.kind === kind) return closePanel(panel);
-  return showPanel(panel, kind);
-}
-
 // The panel open on a kind (the switch, Gizmo opening a page or a document).
 export const showPanel = (panel, kind) => ({ ...panel, open: true, kind: PANEL_KINDS.includes(kind) ? kind : panel.kind });
 
