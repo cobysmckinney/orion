@@ -122,7 +122,6 @@ export function createChatManager(options) {
     onChatEnd = () => {}, resetBrowser = () => {}, modelDone = () => true, onScreen = () => true, browserWaiting = () => [],
   } = options;
   const routeSession = loadSession === loadSavedSession ? prepareResume : loadSession;
-  const { teamChats } = agentDependencies;
   const chats = new Map();
   // An empty chat has no session file. End session must not bring back an
   // older task, even if the most recently cleared one has since been deleted.
@@ -327,8 +326,6 @@ export function createChatManager(options) {
       // Saved now, so a chat whose first task is cut short (Gizmo killed,
       // a power cut) still opens again with what the task did (#774).
       case "run-start":
-        // An automatic continuation starts on the agent, outside run().
-        if (!chat.submitting) teamChats?.pause();
         chat.finishedQueueTurn = false;
         chat.unseen = false;
         chat.lastOutcome = null;
@@ -341,7 +338,7 @@ export function createChatManager(options) {
         chat.lastOutcome = event.outcome;
         chat.finishedQueueTurn = true;
         // Automatic continuations do not come through run().
-        if (!chat.submitting) queueMicrotask(() => afterRun(chat));
+        if (!chat.submitting) queueMicrotask(() => taskQueues.finished(chat));
         chat.unseen = chat.id !== visibleChatId();
         // A chat finishing without a window cannot be seen: no Done by Gizmo.
         modelDoneRule.finished(chat, event.done === true && !handoffs.drainingChat(chat.id));
@@ -802,19 +799,19 @@ export function createChatManager(options) {
 
   // A command can reject its arguments after looking up a workflow. Keep
   // the staged files until a turn accepts them, without waiting for a reply.
-  async function submitDraft(chatId, text, attachmentIds = [], invitees, handoff) {
+  async function submitDraft(chatId, text, attachmentIds = [], invitees, handoff, assignments) {
     const chat = getForInput(chatId);
     const claim = chat.draftFiles.reserve(attachmentIds);
-    try { return await sendDraft(chat, text, claim, invitees, handoff); }
+    try { return await sendDraft(chat, text, claim, invitees, handoff, assignments); }
     finally { claim?.release(); }
   }
 
-  async function sendDraft(chat, text, claim, invitees, handoff) {
+  async function sendDraft(chat, text, claim, invitees, handoff, assignments) {
     const chatId = chat.id;
     await whenStarted(chatId);
     if (getForInput(chatId) !== chat) throw new Error("That conversation is closed.");
     if (typeof text !== "string" || text.length > 100_000) throw new Error("Enter a message under 100,000 characters.");
-    const board = draftBoard(chats, bots, chat, text, invitees, handoff, Boolean(claim));
+    const board = draftBoard(chats, bots, chat, text, invitees, handoff, Boolean(claim), assignments);
     if (!claim) {
       if (!text.trim()) throw new Error("Enter a message.");
       const { command, argument } = parseInput(text.trim());
@@ -1101,13 +1098,7 @@ export function createChatManager(options) {
     return done;
   }
 
-  function afterRun(chat) {
-    taskQueues.finished(chat);
-    if (!quitting && !anyWorking()) teamChats?.resume();
-  }
-
   async function run(chat, work) {
-    teamChats?.pause();
     chat.submitting = true;
     chat.lastActivity = now();
     emitStatus();
@@ -1123,7 +1114,7 @@ export function createChatManager(options) {
       nameConversation(chat);
       persistList();
       emitStatus();
-      afterRun(chat);
+      taskQueues.finished(chat);
     }
   }
 
@@ -1262,7 +1253,6 @@ export function createChatManager(options) {
     // that must not read as /exit.
     chat.closing = true;
     chat.attachmentController.abort();
-    teamChats?.cancel(chatId);
     // The next chat is chosen now: stopping a working chat can take seconds,
     // and until then the window would fall back to the oldest chat.
     if (activeChatId === chat.id) {
@@ -1776,7 +1766,6 @@ export function createChatManager(options) {
   }
 
   async function quitAll({ timeoutMs = 15_000 } = {}) {
-    teamChats?.cancel();
     if (!quitting) {
       const saved = keepIdleConversations();
       const listed = !restored || !store || persistList();
@@ -1811,7 +1800,7 @@ export function createChatManager(options) {
     chats, background, pollMs: backgroundPollMs, now, loadSession, isWorking, hasTask, titleOf, reportRun, recordChat,
     persistList, emitStatus, keepIdleConversations, ensureStarted, run, restoreConversation,
     isConfigured: () => configured, activeChatId: visibleChatId,
-    markQuitting: () => { markQuitting(); teamChats?.cancel(); },
+    markQuitting,
   });
 
   return {

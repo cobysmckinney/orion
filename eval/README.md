@@ -167,3 +167,32 @@ the requests Gizmo builds (request body / 4), so a dry run with
 `--compare eval/baselines/scripted.json` shows a prompt change's effect
 offline. They depend on the platform (Windows and Linux prompts differ) and
 wall times on the computer.
+
+## Offline comparison of repeat boards
+
+Run `node eval/compare-boards.js` from a checkout containing commit
+`6aa87aa6fe4baf4a48ade0da7875b5d36f5df692`, with dependencies installed,
+Git and tar. The trial extracts the pre-removal engine from local Git
+history, runs it with scripted answers and removes the temporary copy.
+It never uses a configured provider. The plain and user-assigned conditions
+use the working tree. The dialogue condition runs the earlier exchange once
+after each job, one simulated day apart. Each condition starts with a new
+home, the same public specialties and one successful, unscored example.
+The assignment condition saves that example’s duties and selects them again
+on each later invitation.
+
+Six held-out price comparisons include a tie, a missing delivery fee and
+a base price that loses after delivery. The same deterministic responder
+extracts both facts from the lead’s actual request. A success requires
+both contributors and the exact expected answer. The output contains
+counts only. Corrections count mismatched answers needing a correction,
+duplicate posts count repeated guest visits, and avoidable follow-ups
+count extra lead requests after the answer. The script measures real local
+engine time including any idle requests, excluding the simulated wait.
+Tokens are estimates at four characters per token. Illustrative costs
+use $1 per million input tokens and $3 per million output tokens, with
+no cache discount. Actual spend is zero.
+
+This checks routing, evidence delivery and overhead. A tie in answer
+quality cannot justify enabling new automatic suggestions. The responder
+doesn’t measure whether a live model would follow instructions more often.

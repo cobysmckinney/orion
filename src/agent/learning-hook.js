@@ -6,7 +6,6 @@ import { releasedReplyWriter } from "../sessions.js";
 import { notifyRequestFinished, runFeatureAction } from "../features/index.js";
 import { isRoutineReply, looksLikeCorrection } from "../learning/digest.js";
 import { notebookDirectionsOnly } from "../learning/corrections.js";
-import { isCompleted } from "../outcomes.js";
 import { readTunables } from "../config.js";
 import { isKnowledgeWrite } from "../task-evidence.js";
 import { sideRequest } from "./side-request.js";
@@ -75,23 +74,6 @@ export function installLearningHook(ctx) {
       callModel, notify, activity: (text, level) => { if (!ctx.closed) ui.activity(text, level); } };
   }
 
-  // This side request gets its own two short prompts. Do not retain the
-  // turn, transcript, task digest or board posts in the idle timer.
-  function offerTeamChat(board, replyId, initialMode) {
-    const { chatId, conversationId } = ctx;
-    const route = backgroundRoute(ctx);
-    // A new foreground request preempts the idle exchange. It does not
-    // invalidate the previous reply while its counts wait for the lock.
-    const canRecord = () => !ctx.closed && ctx.conversationId === conversationId &&
-      !ctx.knowledgeHolds.length && ctx.replyRecords.some(reply => reply.id === replyId && !reply.feedback) &&
-      backgroundRoute(ctx).identity === route.identity;
-    ctx.dependencies.teamChats.offer({
-      chatId, board, initialMode, policy: ctx.dependencies.machinePolicy, canRecord,
-      current: () => !ctx.operation && canRecord(),
-      withModel: (signal, run) => withBackgroundModel(ctx, route, signal, () => run(callModel)),
-    });
-  }
-
   function requestFinished(request, current, outcome) {
     // Scheduled reflection can update memories and skills. A read-only
     // task saves only its run records, independently of this hook.
@@ -149,12 +131,6 @@ export function installLearningHook(ctx) {
       // A manual curator pass and all foreground requests bypass this slot.
       callModel: (prompt, signal, options) => withBackgroundModel(ctx, backgroundRoute(ctx), signal,
         () => callModel(prompt, signal, options)) });
-    const { turn } = current;
-    if (ctx.dependencies.teamChats && ctx.chatId && request.userMessage && !event.headless && !turn.independent &&
-        !current.lastUpdate && !info.reviewCorrection && !info.feedback && isCompleted(outcome) &&
-        (!turn.boardNote || turn.teamTask)) {
-      offerTeamChat(turn.teamTask && { ...turn.teamTask, partial: outcome === "Partial" }, info.replyId, initial?.mode);
-    }
   }
 
   return { requestFinished, recordToolCall, learningEvent: baseEvent };

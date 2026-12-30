@@ -15,6 +15,7 @@ import { grantOwner } from '../grant-owner.js';
 import { hasTaskThread, MAX_BOTS, ownerOf } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
 import { matchSpecialists } from '../bot-specialists.js';
+import { resolveDuties } from './group-duties.js';
 import { groupRoster } from '../bot-groups.js';
 import { createPreferences } from './preferences.js';
 import { botComputer, botFolderUnavailable, checkBotFolder, computerSettings, checkProfileKey } from '../bot-computer.js';
@@ -127,7 +128,7 @@ function boardFor(text, lead, roster, bots, members = []) {
 
 // The composer authorizes only the selected ids. Resolve them from one
 // current directory snapshot. Bot-initiated invitations check their own rule.
-export function invitedBots(text, sender, ids) {
+export function invitedBots(text, sender, ids, assignments) {
   if (!Array.isArray(ids) || !ids.length || ids.length > MAX_BOTS) throw new Error('Check the bots mentioned in your message.');
   const bots = listBots(intactJobs() ?? []);
   const roster = botRosterHandles(bots, inferredSpecialty);
@@ -140,8 +141,9 @@ export function invitedBots(text, sender, ids) {
       recipients.length !== ids.length || recipients.some(({ id }, index) => id !== ids[index])) {
     throw new Error('The bot list changed. Check your @mentions and try again.');
   }
+  const duties = resolveDuties(assignments, mentions, lead, bots, roster, groups);
   const members = recipients.map(bot => boardMember(bot, bots));
-  return { ...boardFor(text, lead, roster, bots, members), inviteAll: mentions.inviteAll };
+  return { ...boardFor(text, lead, roster, bots, members), inviteAll: mentions.inviteAll, ...duties };
 }
 
 // A follow-up is a new invitation to a subset of the last contributors.

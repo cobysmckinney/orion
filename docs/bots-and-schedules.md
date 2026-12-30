@@ -133,23 +133,17 @@ When you invite everyone or fill all four places, Gizmo checks for room to combi
 
 **Stop** cancels the whole request. An update while the bot is working closes outstanding invitations. When you choose to work with the current bot alone, its reply stays in that chat. Slash commands and scheduled tasks cannot start a new board. A manual `/continue` without extra text or files can resume a failed revision with the same contributors.
 
-## How bots learn to work together
+## Assign duties to a group
 
-After a shared task, Gizmo waits for 90 seconds of quiet in the desktop app. One pair can then chat about how to divide the next job. For example, @Inbox might offer to flag urgent requests and @Research might offer to check the facts. When you invite them together again, each sees those roles as suggestions. Your new request takes priority.
+Mention a sidebar group and choose **Assign duties** above the message box. For a supplier comparison, you might ask @Inbox to find the base prices and @Research to check delivery fees. Leave a field blank to let that guest choose its part. Choose **Apply to message** and review who will see it before sending. All the invited bots can see the duties. Guests can only read.
 
-In **Settings → Behavior → Teamwork**, expand a pair to see its roles and how many tasks it has finished in full since saving them. The bots use recent outcomes to decide whether to keep the split or try a different one.
+You can skip this step. Removing the group clears its duties even if you still mention those people individually. **@All** and individual mentions alone don’t select a group.
 
-With **Learn from my work** set to **Suggest**, choose **Use these roles** or **Dismiss**. Until you approve a change, the previous roles stay in effect. **Undo role change** restores the previous roles. **Forget pair** clears that history and its roles. The pair can learn again on future tasks. Deleting a bot removes its pairs.
+If the split worked well, open **Reply actions → Save workflow** on the completed reply while it’s current. Choose **Group duties**, review the names and assignments, give the split a name and choose **Save duties**. To reuse it, invite the same group from the same bot and open **Assign duties → Saved duties for this bot**. Choose **Use**, make any changes for this message and apply them. **Forget** removes a saved split after confirmation. It’s safe to save different splits for different jobs. Each use needs a new invitation, with the current group and profiles. Turning learning off still allows one-time assignments and forgetting.
 
-- **After shared tasks** is the default. Only bots that worked together on your message can start a conversation.
-- **All bots** also lets a pair introduce themselves after a solo task. Gizmo gives less familiar pairs a turn.
-- **Off** pauses conversations, new counts and saved role hints. Turning off **Learn from my work** does the same. You can still invite bots with **@**.
+### Earlier agreements
 
-Each exchange uses your configured model and reserves two requests from the shared [daily learning limit](configuration.md#learning_daily_limit). Gizmo allows up to two attempts per UTC day, at most one for the same pair. Starting another task interrupts a conversation. Closing the app cancels pending conversations.
-
-The bots use their handles, previous roles and counts of how often they worked together, needed follow-ups or left work incomplete. They take one turn each, with no tools or access to your messages, board posts, files, missions or notebooks. Gizmo saves counts and a choice of roles on this computer. It keeps no transcript of these exchanges.
-
-If a bot’s name looks like a secret or an instruction, Teamwork shows a substitute name and pauses that bot’s conversations and role hints. You can still forget its pairs. Give the bot a new name to resume.
+Gizmo no longer starts idle conversations, reserves learning requests for them or gives bots roles from an earlier agreement. Open **Settings → Data and transfer → Earlier bot agreements** to inspect saved or suggested roles from an older version. A substitute name protects sensitive or missing profiles. Choose **Forget pair** and confirm to remove only that pair’s roles and history. This also works with learning off.
 
 ## Customize a face
 

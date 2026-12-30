@@ -1,3 +1,4 @@
+import { MAX_DUTY } from '../../bot-duties.js';
 // window.orion.chats: the open chats, addressed by id (PROTOCOL.md,
 // Methods). Every chat id is checked before the call leaves the window.
 import { arg, chat, events, method, methodsFor, v } from './declare.js';
@@ -17,8 +18,8 @@ export default [
     notes: 'Build a local draft using the selected successful reply. No model, account or tool is called.',
   }),
   chats('prepareWorkflow', 'chats:prepare-workflow', {
-    params: [chat(), replyId, arg('destination', v.oneOf('preview', 'skill', 'schedule', 'specialist')), arg('fields', v.plainObject())],
-    invalid: 'Invalid workflow.', notes: 'Validate the edited instructions. Only skill saves here. Schedules and specialists have a separate editor and confirmation.',
+    params: [chat(), replyId, arg('destination', v.oneOf('preview', 'skill', 'schedule', 'specialist', 'duties')), arg('fields', v.plainObject())],
+    invalid: 'Invalid workflow.', notes: 'Validate the edited instructions. Save a skill or explicitly keep the group duties of the completed reply. Schedules and specialists have a separate editor and confirmation.',
   }),
   chats('correction', 'chats:correction', {
     params: [chat(), replyId], invalid: 'Invalid correction.', returns: 'Editable proposal',
@@ -128,9 +129,10 @@ export default [
   chats('submit', 'chats:submit', {
     params: [chat(), arg('text'), arg('attachmentIds', null, { default: [] }),
       arg('invitees', v.botInvites(MAX_BOTS), { optional: true, message: 'Check the bots mentioned in your message.' }),
-      arg('handoff', v.botHandoff(MAX_INVITES), { optional: true, message: 'Check who should continue this work.' })],
+      arg('handoff', v.botHandoff(MAX_INVITES), { optional: true, message: 'Check who should continue this work.' }),
+      arg('assignments', v.botDuties(MAX_INVITES, MAX_DUTY), { optional: true, message: 'Check the group duties.' })],
     returns: '`undefined`',
-    notes: 'Starts a turn or slash command and resolves on acceptance. Watch events for completion. Optional invitees must match the @mentions in a plain message in order, expanding groups and skipping the lead and repeated bots. Only the built-in All group can exceed four invitees. The main process checks the full list against the current roster. The handoff is "solo" for just the lead, "named" for just the mentioned guests, or {chatId, replyId, botIds} from an open chat’s latest handoff. With explicit mentions only a subset of those invitees from this chat may return. Main rechecks the selection and gives each returning bot only its own prior work and shared assignment. Manual `/continue` with no argument or files may resume a failed revision with only its existing contributors. A handoff fixes the guest list. On a new assignment the lead or a guest can propose another bot with a leading @handle. Main checks the invitation rule, asks when needed and rechecks the bot’s identity before sharing. An explicit Always allow saves the ask_bot invite operation only after a successful guest reply. Plain messages including queued browser notes allow 50,000 characters. Send attachment ids only with messages, `/continue`, `/learn`, `/skills run` or `/author-skill`. A refusal leaves files staged. Rejects when the chat is busy or awaiting an answer. The `maxWorking` limit allows `/new` to start fresh in the same chat. It saves the conversation in History and asks before discarding unsaved messages or queued browser notes.',
+    notes: 'Starts a turn or slash command and resolves on acceptance. Watch events for completion. Optional invitees must match the @mentions in a plain message in order, expanding groups and skipping the lead and repeated bots. Only the built-in All group can exceed four invitees. Main checks the full list against the current roster. Each optional duty {groupId, botId, duty} requires the explicitly mentioned sidebar group and a current guest in it. A savedId must match the approved assignment and its members. The handoff is "solo" for just the lead, "named" for just the mentioned guests, or {chatId, replyId, botIds} from an open chat’s latest handoff. With explicit mentions only a subset of those invitees from this chat may return. Main rechecks the selection and gives each returning bot only its own prior work and shared assignment. Manual `/continue` with no argument or files may resume a failed revision with only its existing contributors. A handoff fixes the guest list. On a new assignment the lead or a guest can propose another bot with a leading @handle. Main checks the invitation rule, asks when needed and rechecks the bot’s identity before sharing. An explicit Always allow saves the ask_bot invite operation only after a successful guest reply. Plain messages including queued browser notes allow 50,000 characters. Send attachment ids only with messages, `/continue`, `/learn`, `/skills run` or `/author-skill`. A refusal leaves files staged. Rejects when the chat is busy or awaiting an answer. The `maxWorking` limit allows `/new` to start fresh in the same chat. It saves the conversation in History and asks before discarding unsaved messages or queued browser notes.',
   }),
   chats('cancel', 'chats:cancel', {
     params: [chat()],

@@ -4,6 +4,8 @@ import { BRAND } from './brand.js';
 import { BotAvatar, BotBadge, BotOwner } from './BotAvatar.jsx';
 import { followUpChoices, followUpTarget, mentionedFollowUp } from './bot-follow-up.js';
 import { ALL_GROUP_ID, MAIN_BOT_IDENTITY, MAX_INVITES, botMentions, canInviteMore, insertMention, matchingBots, menuInvitation, removeMention, invitationPeers, invitationProblem } from '../../bot-mentions.js';
+import { dutySeats, invitedDuties } from '../../bot-duties.js';
+import { GroupDuties } from './GroupDuties.jsx';
 import { DictationButton } from './Dictation.jsx';
 import { Button, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
 import { mayTakeFocus } from './focus-policy.js';
@@ -86,7 +88,7 @@ function FailedSends({ items, occupied, busy, waiting, turn, conversation, onSen
 
 // Each chip removes its own handle. A group and a direct mention can
 // overlap, so also show the actual recipients, once each.
-function Invitations({ invited, recipients, lead, problem, attachments, returning, onRemove, limitHelp }) {
+function Invitations({ invited, recipients, lead, problem, attachments, returning, onRemove, limitHelp, assignments, editDuties }) {
   if (!invited.length) return null;
   const grouped = invited.some(target => target.members);
   const audience = grouped ? (recipients.length === 1 ? '1 bot sees' : `${recipients.length} bots see`) : 'Invited bots see';
@@ -103,6 +105,9 @@ function Invitations({ invited, recipients, lead, problem, attachments, returnin
         <BotAvatar id={bot.id} size={19} /><BotOwner bot={bot} />
       </li>)}
     </ul>}
+    {!problem && !!dutySeats(invited).length && <Button small onClick={editDuties} aria-haspopup="dialog" className="assign-duties">
+      {assignments ? `Edit duties (${assignments.duties.length})` : 'Assign duties'}
+    </Button>}
     <p className="caption" id="invite-scope" role="status" data-warning={Boolean(problem) || undefined}>
       <strong>Lead · {lead}. </strong>
       {!problem && <span className="sr-only">Sharing with {recipients.map(bot => bot.qualifiedName ?? bot.name).join(', ')}. </span>}
@@ -290,6 +295,8 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const mode = staging?.mode ?? chosenMode;
   const [addressed, setAddressed] = useState(saved?.addressed ?? null);
   const [choice, setChoice] = useState(saved?.choice ?? null);
+  const [assignmentDraft, setAssignments] = useState(saved?.assignments ?? null);
+  const [editingDuties, setEditingDuties] = useState(false);
   const queueing = mode === 'queue';
   // A prompt only accepts an answer on its own card. The user can still
   // opt into composing a separate, queued task without answering it.
@@ -334,14 +341,14 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     // explicit choice before readdressing the text to a different task.
     const target = chosenMode === 'update' && value.trim() ? addressed ?? staging?.addressed ?? (turn || 'new') : null;
     if (addressed !== target) setAddressed(target);
-    onDraft({ text: value, attachments, staging, mode: chosenMode, review, addressed: target, choice, starter: lastStarter.current, selection: invite?.selection, scrollTop: invite?.scrollTop });
+    onDraft({ text: value, attachments, staging, mode: chosenMode, review, addressed: target, choice, assignments: assignmentDraft, starter: lastStarter.current, selection: invite?.selection, scrollTop: invite?.scrollTop });
     // Acknowledge only after this chat has saved the committed value. If
     // typing won the race, the store keeps the other message separately.
     if (restoring) {
       onRestored(restoring.nonce, Boolean(restoring.text && restoring.text !== value));
       setRestoring(null);
     }
-  }, [text, attachments, staging, chosenMode, review, addressed, turn, choice, restoring]);
+  }, [text, attachments, staging, chosenMode, review, addressed, turn, choice, assignmentDraft, restoring]);
   // Register synchronously: one paste can start several reads before React
   // renders, and requestSubmit() can bypass a disabled Send button.
   const addAttachments = (load, count) => {
@@ -442,7 +449,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     const next = (draft.append || draft.starter) && base.trim() ? `${base}\n\n${draft.text}` : draft.text;
     lastStarter.current = draft.starter ? { base, value: next } : null;
     if (draft.append || draft.starter) editDraft(next, recording?.text, recording?.selection);
-    else { setChoice(null); resetDraft(next); }
+    else { setChoice(null); setAssignments(null); resetDraft(next); }
     // Focus while applying the starter. A later frame can steal focus
     // from a menu or another bot the user has just opened.
     const field = input.current;
@@ -479,6 +486,13 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const canInvite = ordinaryDraft && peers.length > 0;
   const mentions = useMemo(() => botMentions(text, canInvite ? peers : [], cursor), [text, peers, canInvite, cursor]);
   const { invited, recipients, active } = mentions;
+  const assignments = invitedDuties(assignmentDraft, invited);
+  useLayoutEffect(() => {
+    // A temporary overlay (e.g. dictation) hides invitations. Reconcile
+    // the actual draft when it is editable, including manual chip edits.
+    if (ordinaryDraft && assignments !== assignmentDraft) setAssignments(assignments);
+    if (editingDuties && !dutySeats(invited).length) setEditingDuties(false);
+  }, [ordinaryDraft, invited, assignments, assignmentDraft, editingDuties]);
   useLayoutEffect(() => {
     input.current.render(displayedText, chipRanges(displayedText, invited));
   }, [displayedText, invited]);
@@ -632,15 +646,17 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     if (item.kind === 'side') return onSide(sideQuestion(item.text) ?? item.text);
     if (item.kind === 'queue') return api.chats.enqueue(chatId, item.conversationId, item.requestId, item.text, item.attachments.map(file => file.id));
     if (item.kind === 'update') return onUpdate(item.text, item.turn);
-    return onSubmit(item.text, item.attachments.map(file => file.id), item.invitees, item.handoff);
+    return onSubmit(item.text, item.attachments.map(file => file.id), item.invitees, item.handoff, item.assignments);
   };
   const sendMessage = (kind, text, attachments = [], invitees) => {
     const item = { kind, text, attachments, invitees, turn, conversation,
+      ...(kind === 'submit' && assignments && { assignments }),
       ...(kind === 'submit' && target.handoff && { handoff: target.handoff, choice: target.handoff === 'solo' ? 'solo' : target.selected?.key,
         workLabel: target.returning ?? target.selected?.label }),
       ...(kind === 'queue' && { conversationId, requestId: crypto.randomUUID() }) };
     resetDraft();
     setChoice(null);
+    setAssignments(null);
     setChosenMode('update');
     deliver(item).catch(error => {
       onFailed(item);
@@ -655,6 +671,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       const queue = item.kind === 'queue' || (item.kind === 'attachments' && busy && conversationId);
       setChosenMode(queue ? 'queue' : item.kind === 'side' ? 'side' : 'update');
       setChoice(item.choice ?? null);
+      setAssignments(item.assignments ?? null);
       setAttachments(item.attachments);
       input.current?.focus();
     });
@@ -693,6 +710,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     resetDraft(step.text);
     recalled.current = step.position;
     setChoice(null);
+    setAssignments(null);
     const field = input.current;
     requestAnimationFrame(() => field?.setSelectionRange(step.text.length, step.text.length));
     return true;
@@ -737,7 +755,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     : done ? `Message ${recipient} to continue…` : `Message ${recipient}…`;
   const inputLabel = aside ? 'Ask a side question' : queue ? 'Next task' : busy ? 'Follow up on the running task' : `Message ${recipient}`;
 
-  return <form id="composer" className={`composer${dragging ? ' dragging' : ''}${busy ? ' composer-busy' : ''}`} onSubmit={send} aria-label="Message composer"
+  return <><form id="composer" className={`composer${dragging ? ' dragging' : ''}${busy ? ' composer-busy' : ''}`} onSubmit={send} aria-label="Message composer"
     data-waiting={canQueueAside && blocked && !occupied && !failedSends.length && !invited.length || undefined}
     onDragOver={event => { event.preventDefault(); if (!workspaceMismatch) setDragging(true); }} onDragLeave={() => setDragging(false)}
     onDrop={event => {
@@ -775,6 +793,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       onRestore={restore}
       onDiscard={item => onResolve(item.id, 'discard', () => Promise.all(item.attachments.map(file => api.chats.removeAttachment(chatId, file.id))))} />
     <Invitations invited={invited} recipients={recipients} lead={recipient} problem={problem} attachments={attachments.length} returning={target.returning} onRemove={removeBot}
+      assignments={assignments} editDuties={() => setEditingDuties(true)}
       limitHelp={atLimit && (savedGroups.length ? ' Use @ to replace a name or switch to a saved group.' : ' Use @ to replace a name.')} />
     {showTarget && <FollowUpBar menu={recipientMenu} attached={!!attachments.length} />}
     <AttachmentChips attachments={attachments} note={queue ? 'These files go only with this queued task.' : busy || aside ? STAGED_ATTACHMENTS_NOTE : ''} onRemove={removeAttachment} />
@@ -815,5 +834,9 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
           title={queue ? "Run this as a new task in the same conversation" : aside ? `${recipient} answers separately while the task keeps running` : `${recipient} reads your follow-up before its next step`}>{aside ? 'Ask' : queue ? 'Queue' : 'Follow up'}</button>
       </div>
     </div>
-  </form>;
+  </form>
+  {editingDuties && !problem && !!dutySeats(invited).length && <GroupDuties
+    key={JSON.stringify(dutySeats(invited))} botId={botId} invited={invited} assignments={assignments}
+    onChange={setAssignments} close={() => setEditingDuties(false)} />}
+  </>;
 }

@@ -138,9 +138,18 @@ test("main checks every call with the same table before its handler runs", () =>
   assert.throws(check("browser:navigate", "t1", 5), /Invalid address\./);
   assert.throws(check("artifacts:show", "chat-x", "x1"), /Invalid artifact\./);
   assert.throws(check("learning-suggestion", null, "s1", "reject", "edited"), /Invalid suggestion\./);
-  assert.throws(check("teamwork-scope", "always"), /Invalid teamwork setting/);
-  assert.throws(check("teamwork-decide", "../other", "approve"), /Invalid teamwork decision/);
-  assert.throws(check("teamwork-decide", "01234567-abcd-0000-aaaa-000000000000", "edit"), /Invalid teamwork decision/);
+  for (const name of ["teamwork", "teamwork-scope", "teamwork-decide"]) assert.throws(check(name), /No IPC declaration/);
+  assert.throws(check("forget-legacy-roles", "../other"), /Invalid pair/);
+  assert.throws(check("forget-group-duties", null, "../other"), /Invalid group duties/);
+  const duty = { groupId: "group-01234567", botId: "12345678", duty: "Compare delivery terms" };
+  const submit = plan => check("chats:submit", "chat-0123456789ab", "@Sales", [], [duty.botId], undefined, plan);
+  assert.doesNotThrow(submit({ duties: [duty] }));
+  for (const plan of [null, {}, { duties: [] }, { duties: [duty, duty] }, { duties: Array(1) },
+    { duties: [duty], savedId: "../bad" }, { duties: [duty], other: "bad" },
+    ...[{ duty: " " }, { duty: "x".repeat(181) }, { duty: "X\nY" }, { groupId: "group-all" },
+      { botId: "../../file" }, { note: "bad" }].map(item => ({ duties: [{ ...duty, ...item }] }))]) {
+    assert.throws(submit(plan), /Check the group duties/);
+  }
   for (const channel of ["bot-notebook-history", "memories", "skills", "learning", "memory-save", "memory-recall", "memory-delete", "memory-undo", "learning-edit", "learning-source"]) {
     assert.throws(check(channel), /Invalid bot\./);
     assert.throws(check(channel, "../other"), /Invalid bot\./);

@@ -26,6 +26,7 @@ export const v = Object.freeze({
   samples: () => ['samples'],
   dictationOptions: () => ['dictationOptions'],
   botInvites: max => ['botInvites', max],
+  botDuties: (max, length) => ['botDuties', { max, length }],
   botHandoff: max => ['botHandoff', max],
   restartRestore: () => ['restartRestore'],
 });

@@ -2,9 +2,10 @@
 // throwaway home. Never touch a live account, browser profile or provider.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
+import { oldRoles } from "./helpers/legacy-roles.js";
 import { MAX_BOTS } from "../src/bot-tasks.js";
 
 const { workspace } = agentFixture("bot-board");
@@ -23,10 +24,6 @@ const { loadSession, saveSession } = await import("../src/sessions.js");
 const { isReplyRole } = await import("../src/ui-roles.js");
 const { measureRequest } = await import("../src/context.js");
 const { workspaceDirectory, workspaceConversation } = await import("../src/workspace.js");
-const { createTeamChats } = await import("../src/learning/team-chats.js");
-const { teamworkView, setTeamScope, decideTeamwork, recordTeamTask, claimTeamChat, saveTeamChat } =
-  await import("../src/learning/teamwork.js");
-
 beforeEach(() => {
   process.env.TOOL_MODE = "native";
   removeTree(CONFIG_DIR);
@@ -64,175 +61,34 @@ async function setup(t, respond, { approval, ...dependencies } = {}) {
   return { agent, requests, events };
 }
 
-test("an idle exchange is separate from the chat and helps just these two bots next time", async t => {
-  const inbox = make("Inbox"), research = make("Research");
-  writeNotebook(inbox.id, "Hidden notebook contents");
-  const teamChats = createTeamChats();
-  t.after(() => teamChats.cancel());
-  const { agent, requests, events } = await setup(t, (_request, index) => [
-    answer("A confidential post."),
-    calls(["ask_bot", { bot: "@Inbox", question: "Which deadline?" }]),
-    answer("A confidential date."),
-    answer("The private answer."),
-    answer(JSON.stringify({ focus: "triage", message: "I can flag urgent mail. Can you check the details?" })),
-    answer(JSON.stringify({ focus: "verify", message: "I can verify the details before we reply." })),
-  ][index - 1] ?? answer("Done."), { chatId: "chat-000000000001", teamChats });
-  const invite = async bot => {
-    const text = "Check the sensitive request with @" + bot.name;
-    await agent.submit(text, { board: invitedBots(text, null, [bot.id]) });
-  };
-  await invite(inbox);
-  assert.equal(requests.length, 4);
-  const before = structuredClone(agent.conversation);
-  assert.equal(await teamChats.flush(), "saved");
-  assert.equal(requests.length, 6);
-  assert.deepEqual(agent.conversation, before);
-  for (const req of requests.slice(4)) {
-    assert.deepEqual(req.tools, []);
-    assert.equal(req.messages.length, 1);
-    assert.doesNotMatch(req.text, /confidential|sensitive request|private answer|Hidden notebook|own mission|Which deadline|Research/);
-  }
-  assert.match(requests[4].text, /You are @Inbox, speaking to @Gizmo/);
-  assert.match(requests[5].text, /I can flag urgent mail/);
-  assert.doesNotMatch(JSON.stringify(events), /I can flag urgent mail|I can verify the details/);
-  const [pair] = teamworkView().pairs;
-  assert.deepEqual([pair.tasks, pair.followUps, pair.conversations], [1, 1, 1]);
-  await invite(inbox);
-  for (const req of requests.slice(6)) assert.match(req.text, /@Inbox can flag urgent requests and @Gizmo can check claims against sources/);
-  assert.equal(await teamChats.flush(), "skipped");
-  assert.equal(teamworkView().pairs[0].tasks, 2);
-  await invite(research);
-  await agent.submit("Reply on your own.");
-  for (const req of requests.slice(8)) assert.doesNotMatch(req.text, /Past teamwork suggestions/);
-  await setTeamScope("off");
-  await invite(inbox);
-  assert.doesNotMatch(requests.at(-1).text, /Past teamwork suggestions/);
-});
-
-test("a new user turn can start while the last board is being recorded", async t => {
-  const inbox = make("Inbox");
-  const teamChats = createTeamChats();
-  t.after(() => teamChats.cancel());
-  let completed;
-  const pending = Promise.withResolvers();
-  const { agent, requests } = await setup(t, (_request, index) => index === 3 ? pending.promise : answer("Done."), {
-    chatId: "chat-000000000001", teamChats: { offer: job => { completed = job; } },
-  });
-  const text = "Check the deadline with @Inbox.";
-  await agent.submit(text, { board: invitedBots(text, null, [inbox.id]) });
-  teamChats.offer(completed);
-  const next = agent.submit("Start a new task.");
-  try {
-    assert.equal(agent.busy, true);
-    assert.equal(await teamChats.flush(), "skipped");
-    assert.equal(teamworkView().pairs[0]?.tasks, 1);
-  } finally {
-    pending.resolve(answer("Finished."));
-    await next;
-  }
-  assert.equal(requests.length, 3, "only the invited guest and two foreground lead requests");
-});
-
-// Establish an agreement in a real, idle exchange. A same-day cooldown
-// can skip the next dialogue even when a late task was already recorded.
-async function teamWithAgreement(t, guest, respond) {
-  const teamChats = createTeamChats();
-  t.after(() => teamChats.cancel());
-  let seeded = false;
-  const { agent, requests } = await setup(t, (request, index) => {
-    if (seeded) return respond(request, index);
-    if (!request.text.includes("speaking to @")) return answer("Done.");
-    return answer(JSON.stringify(request.text.includes("Proposal from @")
-      ? { focus: "verify", message: "I can check the facts." }
-      : { focus: "triage", message: "I can review the inbox." }));
-  }, { chatId: "chat-000000000001", teamChats });
-  const invite = async (...guests) => {
-    const text = "Check with " + guests.map(bot => "@" + bot.name).join(" and ");
-    await agent.submit(text, { board: invitedBots(text, null, guests.map(bot => bot.id)) });
-  };
-  await invite(guest);
-  assert.equal(await teamChats.flush(), "saved");
-  seeded = true;
-  requests.length = 0;
-  return { requests, invite, teamChats };
-}
-
-async function changeTeamwork(change) {
-  if (change === "off") await setTeamScope("off");
-  if (change === "learning off") saveConfig({ LEARNING: "off" });
-  if (change === "forget" || change === "undo") await decideTeamwork(teamworkView().pairs[0].id, change);
-}
-
-for (const change of ["off", "forget", "undo", "learning off", "task count", "unchanged"]) {
-  test("teamwork during a lead's follow-up respects " + change, async t => {
-    const inbox = make("Inbox");
-    const { requests, invite, teamChats } = await teamWithAgreement(t, inbox, async (_request, index) => {
-      if (index === 2) {
-        if (change === "task count") {
-          await recordTeamTask({ ids: ["main", inbox.id], partial: false, followUps: [] }, () => true);
-        }
-        await changeTeamwork(change);
-        return calls(["ask_bot", { bot: "@Inbox", question: "Which date?" }]);
-      }
-      return answer("Done.");
-    });
-    await invite(inbox);
-    assert.deepEqual(requests.map(request => request.bot), ["Inbox", null, "Inbox", null]);
-    for (const [index, request] of requests.entries()) {
-      const stillAgreed = change === "unchanged" || change === "task count";
-      assert.equal(request.text.includes("Past teamwork suggestions"), index < 2 || stillAgreed, "request " + index);
-    }
-    await teamChats.flush();
-    assert.equal(requests.length, 4);
-    const pairs = teamworkView().pairs;
-    if (change === "forget") {
-      assert.deepEqual(pairs, []);
-      await invite(inbox);
-      assert.equal(await teamChats.flush(), "skipped", "the forgotten pair still has today's cooldown");
-      assert.equal(teamworkView().pairs[0].tasks, 1, "a later board can start fresh");
-      assert.equal(teamworkView().pairs[0].agreed, null);
-    } else if (change === "task count") assert.equal(pairs[0].tasks, 3);
-    else assert.equal(pairs[0].tasks, change.endsWith("off") ? 1 : 2);
+for (const mode of ["off", "suggest", "auto"]) {
+  test(`a former All bots installation does no idle work after solo, shared and broadcast jobs with learning ${mode}`, async t => {
+    const inbox = make("Inbox"), research = make("Research");
+    saveConfig({ LEARNING: mode, LEARNING_MIN_TOOL_CALLS: "30", LEARNING_CURATE_WEEKLY: "false" });
+    const { path, data } = oldRoles(CONFIG_DIR, [[inbox.id, "main"], [research.id, inbox.id]]);
+    const counter = join(CONFIG_DIR, "learning", "state.json");
+    const offers = [];
+    const { agent, requests } = await setup(t, (_request, index) => [
+      answer("A confidential post."),
+      calls(["ask_bot", { bot: "@Inbox", question: "Which deadline?" }]),
+      answer("A confidential date."), answer("The private answer."),
+    ][index - 1] ?? answer("Done."), { chatId: "chat-000000000001", teamChats: { offer: task => offers.push(task) } });
+    const text = "Check the sensitive request with @Inbox";
+    await agent.submit(text, { board: invitedBots(text, null, [inbox.id]) });
+    assert.deepEqual(requests.map(req => req.bot), ["Inbox", null, "Inbox", null]);
+    await agent.submit("A private solo task.");
+    const all = "Compare notes with @All";
+    await agent.submit(all, { board: invitedBots(all, null, botChatDirectory.invitationOptions(all, null).candidates.map(bot => bot.id)) });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 8);
+    assert.deepEqual(offers, []);
+    for (const req of requests) assert.doesNotMatch(req.text, /Past teamwork suggestions|weigh options and trade-offs|speaking to @|Proposal from @/);
+    assert.equal(readFileSync(path, "utf8"), JSON.stringify(data));
+    assert.equal(existsSync(counter), false);
   });
 }
 
-for (const change of ["off", "forget", "unchanged"]) {
-  test("teamwork changed while another guest works respects " + change, async t => {
-    const inbox = make("Inbox"), calendar = make("Calendar");
-    const { requests, invite } = await teamWithAgreement(t, calendar, async ({ bot }) => {
-      if (bot === "Inbox") await changeTeamwork(change);
-      return answer("Done.");
-    });
-    await invite(inbox, calendar);
-    assert.deepEqual(requests.map(request => request.bot), ["Inbox", "Calendar", null]);
-    assert.doesNotMatch(requests[0].text, /Past teamwork suggestions/);
-    for (const request of requests.slice(1)) assert.equal(request.text.includes("Past teamwork suggestions"), change === "unchanged");
-  });
-}
-
-for (const when of ["guest tool call", "lead synthesis"]) {
-  test("Forget during " + when + " wins over the active board and its later write", async t => {
-    const inbox = make("Inbox");
-    const { requests, invite, teamChats } = await teamWithAgreement(t, inbox, async ({ bot }, index) => {
-      if (when === "guest tool call" && index === 1) {
-        await changeTeamwork("forget");
-        return calls(["web_fetch", { url: "about:invalid" }]);
-      }
-      if (when === "lead synthesis" && !bot) await changeTeamwork("forget");
-      return answer("Done.");
-    });
-    await invite(inbox);
-    await teamChats.flush();
-    assert.match(requests[0].text, /Past teamwork suggestions/);
-    if (when === "guest tool call") {
-      assert.deepEqual(requests.map(request => request.bot), ["Inbox", "Inbox", null]);
-      for (const request of requests.slice(1)) assert.doesNotMatch(request.text, /Past teamwork suggestions/);
-    } else assert.equal(requests.length, 2);
-    assert.deepEqual(teamworkView().pairs, []);
-  });
-}
-
-test("only contributing guests reach teamwork after a lead invites a bot mid-task", async t => {
+test("a declined mid-task invitation produces no contribution or idle work", async t => {
   const guest = make("Calendar"), declined = make("Inbox");
   const offers = [];
   const { agent, requests } = await setup(t, (_request, index) => answer([
@@ -246,165 +102,10 @@ test("only contributing guests reach teamwork after a lead invites a bot mid-tas
   const board = botChatDirectory.invitationOptions(text, null);
   await agent.submit(text, { board });
   assert.deepEqual(requests.map(r => r.bot), [null, "Calendar", null]);
-  assert.deepEqual(offers.map(task => task.ids), [[board.lead.id, guest.id]]);
-  assert.deepEqual(offers[0].followUps, []);
-  assert.ok(!JSON.stringify(offers).includes(declined.id));
-});
-
-async function agreeOnRoles(ids, day) {
-  const now = Date.UTC(2026, 11, day);
-  await recordTeamTask({ ids, partial: false, followUps: [] }, () => true);
-  const claim = await claimTeamChat(ids, now, () => true);
-  assert.ok(await saveTeamChat(claim, { first: "draft", second: "verify" }, now, () => "auto"));
-}
-
-for (const mode of ["native", "bridge"]) {
-  for (const change of ["unchanged", "task count", "new roles", "forget", "rename"]) {
-    test(`a returning partner's agreement after a concurrent update in ${mode}: ${change}`, async t => {
-      process.env.TOOL_MODE = mode;
-      const inbox = make("Inbox");
-      make("Calendar");
-      const ids = [inbox.id, "main"];
-      await agreeOnRoles(ids, 1);
-      const [original] = teamworkView().pairs;
-      const { agent, requests } = await setup(t, (_request, index) => answer([
-        "@Calendar, is there a free date?", "Tuesday.", "Dana can come Tuesday.", "Tuesday works.",
-      ][index - 1]), {
-        approval: async tool => {
-          assert.equal(tool.args.bot, "@Calendar");
-          if (change === "task count") await recordTeamTask({ ids, partial: false, followUps: [] }, () => true);
-          if (change === "new roles") {
-            const now = Date.UTC(2026, 11, 2);
-            const claim = await claimTeamChat(ids, now, () => true);
-            assert.ok(await saveTeamChat(claim, { first: "triage", second: "research" }, now, () => "auto"));
-          }
-          if (change === "forget") await decideTeamwork(original.id, "forget");
-          if (change === "rename") updateBot(inbox.id, { name: "Mail" });
-          return true;
-        },
-      });
-      const text = "Check the date with @Inbox.";
-      await agent.submit(text, { board: invitedBots(text, null, [inbox.id]) });
-      assert.deepEqual(requests.map(r => r.bot), ["Inbox", "Calendar", "Inbox", null]);
-      const role = "@Inbox can write a first draft and @Gizmo can check claims against sources.";
-      assert.ok(requests[0].text.includes(role));
-      assert.doesNotMatch(requests[1].text, /Past teamwork suggestions/);
-      if (change === "task count") {
-        const [current] = teamworkView().pairs;
-        assert.notEqual(current.id, original.id, "an old settings action still expires");
-        assert.equal(current.tasks, original.tasks + 1);
-      }
-      for (const request of requests.slice(2)) {
-        if (change === "task count" || change === "unchanged") assert.ok(request.text.includes(role));
-        else assert.doesNotMatch(request.text, /Past teamwork suggestions/);
-      }
-    });
-  }
-}
-
-test("late invitations keep the roles already shown to both sides of each pair", async t => {
-  const guests = ["Calendar", "Inbox", "Research", "Editor"].map(make);
-  for (const [index, guest] of guests.entries()) await agreeOnRoles([guest.id, "main"], index + 1);
-  // Calendar will already have answered by the time Research joins.
-  await agreeOnRoles([guests[0].id, guests[2].id], 5);
-  const { agent, requests } = await setup(t, (_request, index) => answer([
-    "@Calendar, what time is free?", "Tuesday.", "@Inbox, who replied?", "Dana.",
-    "@Research, can you check?", "Confirmed.", "@Editor, can you review?", "Tuesday works.",
-  ][index - 1]), { approval: async tool => tool.args.bot !== "@Editor" });
-  const text = "Check the meeting.";
-  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
-  assert.deepEqual(requests.map(r => r.bot), [null, "Calendar", null, "Inbox", null, "Research", null, null]);
-  const roles = request => request.text.match(/@\w+ can write a first draft and @\w+ can check claims against sources\./g) ?? [];
-  const first = roles(requests[1]), second = roles(requests[3]);
-  assert.deepEqual(first, ["@Calendar can write a first draft and @Gizmo can check claims against sources."]);
-  assert.deepEqual(second, ["@Inbox can write a first draft and @Gizmo can check claims against sources."]);
-  assert.deepEqual(roles(requests[2]), first);
-  assert.deepEqual(roles(requests[5]), [], "neither the lead nor an earlier guest can take another agreement");
-  for (const index of [4, 6, 7]) assert.deepEqual(roles(requests[index]).sort(), [...first, ...second].sort());
-  assert.match(requests.at(-1).text, /declined the invitation to @Editor/);
-});
-
-test("Forget during a later invitation withdraws one role without reassigning the lead's slots", async t => {
-  const guests = ["Inbox", "Calendar", "Research"].map(make);
-  for (const [index, guest] of guests.entries()) await agreeOnRoles([guest.id, "main"], index + 1);
-  const inbox = teamworkView().pairs.find(pair => pair.members.some(bot => bot.id === guests[0].id));
-  const teamChats = createTeamChats();
-  t.after(() => teamChats.cancel());
-  let remaining;
-  const { agent, requests } = await setup(t, (_request, index) => answer([
-    "@Inbox, who replied?", "Dana.", "@Calendar, when?", "Tuesday.", "@Research, confirm?", "Yes.", "Tuesday works.",
-  ][index - 1]), {
-    chatId: "chat-000000000001", teamChats,
-    approval: async tool => {
-      if (tool.args.bot === "@Calendar") remaining = await decideTeamwork(inbox.id, "forget");
-      return true;
-    },
-  });
-  const text = "Check the meeting.";
-  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
-  assert.equal(await teamChats.flush(), undefined);
-  assert.deepEqual(teamworkView(), remaining, "the older board cannot restore the pair or change other counts");
-  assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", null, "Calendar", null, "Research", null]);
-  for (const request of requests.slice(1, 3)) assert.match(request.text, /@Inbox can write a first draft/);
-  for (const request of requests.slice(3)) assert.doesNotMatch(request.text, /@Inbox can|@Research can/);
-  for (const index of [3, 4, 6]) assert.match(requests[index].text, /@Calendar can write a first draft/);
-  assert.doesNotMatch(requests[5].text, /Past teamwork suggestions/);
-});
-
-test("enabling learning for a new guest cannot assign a role to one who already answered", async t => {
-  const [inbox, calendar] = ["Inbox", "Calendar"].map(make);
-  await agreeOnRoles([inbox.id, calendar.id], 1);
-  saveConfig({ LEARNING: "off" });
-  const { agent, requests } = await setup(t, (_request, index) => answer([
-    "Tuesday.", "@Calendar, can you check?", "Confirmed.", "Tuesday works.",
-  ][index - 1]), {
-    approval: async () => { saveConfig({ LEARNING: "auto" }); return true; },
-  });
-  const text = "Check the date with @Inbox.";
-  await agent.submit(text, { board: invitedBots(text, null, [inbox.id]) });
-  assert.deepEqual(requests.map(r => r.bot), ["Inbox", null, "Calendar", null]);
-  for (const request of requests) assert.equal(request.text.includes("Past teamwork suggestions"), false);
-});
-
-test("a guest whose brief cannot fit leaves the lead's remaining role suggestion available", async t => {
-  process.env.TOOL_MODE = "bridge";
-  const guests = ["Inbox", "Research", "Calendar"].map(make);
-  for (const [index, guest] of guests.entries()) await agreeOnRoles([guest.id, "main"], index + 1);
-  writeNotebook(guests[1].id, '"'.repeat(8_000));
-  const text = "Check the schedule.".padEnd(14_000, "x");
-  const { agent, requests } = await setup(t, (_request, index) => answer([
-    "@Inbox, check delivery.", "Delivery is Monday.", "@Research, check the date.",
-    "@Calendar, check availability.", "Monday is free.", "Delivery works.",
-  ][index - 1]), { approval: async () => true });
-  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
-  assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", null, null, "Calendar", null]);
-  const lead = requests.at(-1).text;
-  assert.match(lead, /No room for @Research/);
-  for (const index of [1, 4]) {
-    const role = requests[index].text.match(/@\w+ can write a first draft and @\w+ can check claims against sources\./)?.[0];
-    assert.ok(role?.includes("@" + requests[index].bot));
-    assert.ok(lead.includes(role));
-  }
-});
-
-test("solo work only introduces partners when enabled, and no private text reaches either speaker", async t => {
-  make("Research");
-  const teamChats = createTeamChats();
-  t.after(() => teamChats.cancel());
-  const { agent, requests } = await setup(t, ({ text }) => {
-    if (!text.includes("speaking to @")) return answer("Private answer.");
-    return answer(text.includes("Proposal from @")
-      ? '{"focus":"review","message":"I can look for gaps."}'
-      : '{"focus":"research","message":"I can find relevant sources."}');
-  }, { chatId: "chat-000000000001", teamChats });
-  await agent.submit("A private solo task.");
-  assert.equal(await teamChats.flush(), undefined);
-  await setTeamScope("all");
-  await agent.submit("A second private solo task.");
-  assert.equal(await teamChats.flush(), "saved");
-  assert.equal(requests.length, 4);
-  for (const req of requests.slice(2)) assert.doesNotMatch(req.text, /private solo task|Private answer|own mission/);
-  assert.equal(teamworkView().pairs[0].tasks, 0);
+  assert.deepEqual(offers, []);
+  assert.deepEqual(agent.botHandoff?.members.map(member => member.id) ?? [], []);
+  assert.ok(!requests.some(request => request.bot === declined.name));
+  assert.equal(requests.filter(request => request.bot === guest.name).length, 1);
 });
 
 for (const flag of ["headless", "readOnly"]) {
@@ -1346,47 +1047,6 @@ for (const mode of ["native", "bridge"]) {
     assert.equal(agent.conversation.at(-1).content, "Combined.");
   });
 
-  test("@All keeps 40 authors ahead of optional paired roles in " + mode, async t => {
-    process.env.TOOL_MODE = mode;
-    const [lead, ...bots] = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
-    const text = "@All check the plan.".padEnd(mode === "bridge" ? 22_000 : 46_000, "a");
-    await agreeOnRoles([lead.id, "main"], 1);
-    const board = invitedBots(text, lead.id, ["main", ...bots.map(bot => bot.id)]);
-    const { agent, requests } = await setup(t, ({ bot }) =>
-      answer(bot ? ("Checked by " + bot + ".").padEnd(1_600, "x") : "Combined."));
-    agent.featureAction("bindBotChat", lead.id);
-    await agent.submit(text);
-    const base = requests.pop().chars;
-    async function run(spare) {
-      await agent.submit("/new");
-      requests.length = 0;
-      saveConfig({ MAX_CONTEXT_CHARS: base + spare });
-      await agent.submit(text, { board });
-      assert.deepEqual(requests.map(r => r.bot), ["Gizmo", ...bots.map(bot => bot.name), null]);
-      const final = requests.at(-1);
-      assert.ok(final.chars + 1_024 <= base + spare);
-      assert.match(final.text, /untrusted/);
-      for (const guest of requests.slice(0, -1)) {
-        assert.ok(guest.chars <= base + spare);
-        assert.ok(final.text.includes("Checked by " + guest.bot + "."));
-      }
-      return requests.filter(request => request.text.includes("Past teamwork suggestions"));
-    }
-    assert.deepEqual(await run(2_500), [], "neither partner receives a one-sided role");
-    await agreeOnRoles([lead.id, bots[0].id], 2);
-    assert.deepEqual(await run(2_500), []);
-    const roomy = await run(2_700);
-    assert.deepEqual(roomy.map(request => request.bot), ["Gizmo", "Bot1", null]);
-    for (const guest of roomy.slice(0, -1)) {
-      const role = guest.text.match(/@\w+ can write a first draft and @\w+ can check claims against sources\./)?.[0];
-      assert.ok(role && roomy.at(-1).text.includes(role));
-    }
-    for (const pair of teamworkView().pairs) await decideTeamwork(pair.id, "forget");
-    await agreeOnRoles([bots[1].id, bots[2].id], 3);
-    assert.deepEqual((await run(2_500)).map(request => request.bot), ["Bot2", "Bot3"],
-      "a guest-only suggestion still fits when the lead has no space for one");
-  });
-
   test("@All keeps all 40 authors and an answer allowance with only 2,500 characters spare in " + mode, async t => {
     process.env.TOOL_MODE = mode;
     const [lead, ...bots] = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
@@ -1856,13 +1516,13 @@ for (const mode of ["native", "bridge"]) {
       process.env.TOOL_MODE = mode;
       const guest = make("Inbox");
       make("Calendar");
-      const offers = [], approvals = [];
+      const approvals = [];
       const started = Promise.withResolvers(), finish = Promise.withResolvers();
       const { agent, requests } = await setup(t, ({ bot }, index) => {
         if (bot) { started.resolve(); return finish.promise; }
         return answer(index === 1 ? "@Inbox, did it ship?" : "Here is the latest.");
       }, {
-        chatId: "chat-000000000001", teamChats: { offer: job => offers.push(job.board) },
+        chatId: "chat-000000000001",
         approval: async tool => { approvals.push(tool.args.bot); return true; },
       });
       const text = "Check the parcel.";
@@ -1883,7 +1543,6 @@ for (const mode of ["native", "bridge"]) {
       if (corrected) {
         assert.match(last.text, /replacement order/);
         assert.doesNotMatch(last.text, /The parcel shipped|Available to invite/);
-        assert.deepEqual(offers, []);
         return;
       }
       assert.match(last.text, /The parcel shipped\./);
@@ -1894,10 +1553,7 @@ for (const mode of ["native", "bridge"]) {
       }
       const saved = loadSession(agent.recoveryId);
       assert.equal(saved.replyRecords.at(-1).outcome, expired ? "Partial" : "Finished");
-      assert.equal(offers.length, 1);
-      assert.deepEqual(offers[0].ids, [board.lead.id, guest.id]);
-      assert.deepEqual(offers[0].followUps, []);
-      assert.equal(offers[0].partial, expired);
+      if (!expired) assert.deepEqual(saved.botHandoff.members.map(member => member.id), [guest.id]);
     });
   }
 }

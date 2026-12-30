@@ -30,7 +30,9 @@ export function WorkflowPreview({ instructions }) {
 
 function WorkflowForm({ chatId, id, data, close }) {
   const actions = useChatActions();
-  const [destination, setDestination] = useState(data.canSaveSkill ? 'skill' : 'schedule');
+  const choices = data.duties ? [['duties', 'Group duties', 'Save duties'], ...destinations] : destinations;
+  const [destination, setDestination] = useState(data.duties ? 'duties' : data.canSaveSkill ? 'skill' : 'schedule');
+  const duties = destination === 'duties';
   const [result, setResult] = useState(null);
   const [preview, setPreview] = useState(null);
   const { values, input } = useFields(data.fields);
@@ -42,7 +44,7 @@ function WorkflowForm({ chatId, id, data, close }) {
     (preview ? panel : first).current?.focus({ preventScroll: true });
   }, [preview]);
   const { run, submit, saving, error } = useSubmission(async (check = false) => {
-    const draft = await api.chats.prepareWorkflow(chatId, id, check ? 'preview' : destination, values);
+    const draft = await api.chats.prepareWorkflow(chatId, id, check ? 'preview' : destination, duties ? { name: values.name } : values);
     if (check) { setPreview(draft); return; }
     if (draft.saved) { setResult(draft); return; }
     const handoff = { name: draft.name, instructions: draft.instructions, workflow: true, needsContext: true };
@@ -50,6 +52,10 @@ function WorkflowForm({ chatId, id, data, close }) {
     if (destination === 'schedule') actions.taskDraft(draft.owner, handoff);
     else actions.specialistDraft(handoff);
   });
+  if (result?.duties) return <>
+    <p role="status">Saved “{result.name}”. Invite the group again and choose Assign duties to reuse it.</p>
+    <div className="editor-actions"><Button variant="primary" onClick={close}>Done</Button></div>
+  </>;
   if (result) return <>
     <p role="status">Saved “{result.name}” as a skill for this bot.</p>
     {!result.recorded && <p role="alert">The skill was saved, but this chat’s history could not be updated.</p>}
@@ -65,13 +71,17 @@ function WorkflowForm({ chatId, id, data, close }) {
       <p className="subtext">Review the steps from this task. Fill in the details and remove anything private.</p>
       <label className="field"><span>Save as</span>
         <Select ref={first} value={destination} onChange={event => setDestination(event.target.value)}>
-          {destinations.map(([value, label]) => <option key={value} value={value} disabled={value === 'skill' && !data.canSaveSkill}>{label}</option>)}
+          {choices.map(([value, label]) => <option key={value} value={value} disabled={value === 'skill' && !data.canSaveSkill}>{label}</option>)}
         </Select>
       </label>
       {!data.canSaveSkill && <p className="caption">Your administrator has disabled skill saving.</p>}
       {destination === 'schedule' && <p className="caption">Choose and confirm the actual schedule on the next screen. No task starts here.</p>}
       {destination === 'specialist' && <p className="caption">A new bot gets only these instructions. It starts with its own memory and no inherited approvals.</p>}
-      {fields.map(([key, label, maxLength, rows]) => <label key={key} className="field">
+      {duties && <section aria-label="Duties from this reply" className="workflow-duties">
+        <p>Keep these duties for this bot’s next invitation to the same group. Each use is your choice.</p>
+        {data.duties.map(row => <p key={row.botId}><strong>@{row.handle}</strong> · {row.duty}</p>)}
+      </section>}
+      {fields.filter(([key]) => !duties || key === 'name').map(([key, label, maxLength, rows]) => <label key={key} className="field">
         <span>{label}</span>
         {rows ? <textarea {...input(key)} required rows={rows} maxLength={maxLength} />
           : <input {...input(key)} required maxLength={maxLength} autoComplete="off" />}
@@ -82,8 +92,8 @@ function WorkflowForm({ chatId, id, data, close }) {
     <div className="editor-actions">
       <Button variant="text" disabled={saving} onClick={close}>Cancel</Button>
       {preview ? <Button disabled={saving} onClick={() => setPreview(null)}>Edit details</Button>
-        : <Button disabled={saving} onClick={() => run(true)}>Preview instructions</Button>}
-      <Button disabled={saving} type="submit" variant="primary">{saving ? 'Checking…' : destinations.find(item => item[0] === destination)[2]}</Button>
+        : !duties && <Button disabled={saving} onClick={() => run(true)}>Preview instructions</Button>}
+      <Button disabled={saving} type="submit" variant="primary">{saving ? 'Checking…' : choices.find(item => item[0] === destination)[2]}</Button>
     </div>
   </form>;
 }

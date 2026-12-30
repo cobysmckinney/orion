@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { invitedDuties } from "../src/bot-duties.js";
 import { botGroups, editGroup, groupRoster, MAX_GROUPS, moveToGroup } from "../src/bot-groups.js";
 import { ALL_GROUP_ID, botMentions, botRosterHandles, canInviteMore, insertMention, invitationPeers, invitationProblem, matchingBots, menuInvitation, removeMention } from "../src/bot-mentions.js";
 import { botForShortcut, findBots, groupedRoster } from "../src/desktop/renderer/bots-view.js";
@@ -125,6 +126,23 @@ test("autocomplete, recipient preview and chip removal treat a group as one ment
   assert.deepEqual(ids(botMentions(removed.text, peers).recipients), [research.id, sales.id]);
   const next = "@Admin-Team @";
   assert.deepEqual(ids(matchingBots(peers, botMentions(next, peers, next.length))), [sales.id, calendar.id, projects.id, ops.id]);
+});
+
+test("removing the group chip clears its duties even with the same people in the same order", () => {
+  const peers = invitationPeers(roster, resolved([admin, ops]), main.id);
+  const text = "@Admin-Team @Inbox @Research";
+  const first = botMentions(text, peers);
+  const remaining = botMentions(removeMention(text, first.invited[0]).text, peers);
+  const plan = { duties: [{ groupId: admin.id, botId: inbox.id, duty: "Find due dates" }] };
+  assert.equal(invitationProblem(first), "");
+  assert.equal(invitationProblem(remaining), "");
+  assert.deepEqual(ids(first.recipients), ids(remaining.recipients));
+  assert.equal(invitedDuties(plan, first.invited), plan);
+  assert.equal(invitedDuties(plan, remaining.invited), null);
+  const both = { duties: [...plan.duties, { groupId: ops.id, botId: sales.id, duty: "Find orders" }] };
+  assert.deepEqual(invitedDuties(both, first.invited), plan);
+  assert.equal(invitedDuties({ ...both, savedId: "saved" }, first.invited), null);
+  assert.equal(invitedDuties(plan, botMentions("@All", peers).invited), null);
 });
 
 test("All is a single removable invitation to every other bot, independent of sidebar assignments", () => {

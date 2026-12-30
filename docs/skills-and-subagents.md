@@ -102,7 +102,7 @@ The inactivity check runs locally. With at least two eligible skills, a comparis
 
 If the review stops or fails, Gizmo reports any proposals already waiting for your decision and leaves the same group due for review.
 
-`LEARNING` and the `LEARNING_*` keys in [Configuration](configuration.md#learning) set how much the bots learn. They share a daily review limit. A [background conversation between bots](bots-and-schedules.md#how-bots-learn-to-work-together) reserves two of those reviews. The `session_search` tool refreshes a local keyword index in `~/.orion/index` and searches the current bot’s sessions. Deleting or pruning a session removes it from the index.
+`LEARNING` and the `LEARNING_*` keys in [Configuration](configuration.md#learning) set how much the bots learn. They share a daily review limit. [Assigning duties](bots-and-schedules.md#assign-duties-to-a-group) uses no daily reviews. The `session_search` tool refreshes a local keyword index in `~/.orion/index` and searches the current bot’s sessions. Deleting or pruning a session removes it from the index.
 
 Recall masks recognized credentials in titles and excerpts before sending them to the model. Your local conversation keeps its original title. The search covers up to 2,000 records for the bot, giving the latest save of each conversation priority over older copies. If the index is still updating, repeating a search checks more records. A separate notice says when older saves fall outside the limit.
 

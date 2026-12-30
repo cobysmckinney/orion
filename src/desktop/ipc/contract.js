@@ -126,6 +126,15 @@ export const CHECKS = Object.freeze({
     && typeof value.name === 'string' && value.name.length <= 40 && validFrames(value.frames) && validFrames(value.components),
   botInvites: (ids, max) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length
     && ids.every(id => id === 'main' || (typeof id === 'string' && BOT_ID.test(id))),
+  botDuties: (value, { max, length }) => isPlainObject(value) &&
+    Object.keys(value).every(key => key === 'duties' || key === 'savedId') &&
+    (value.savedId === undefined || CHECKS.string(value.savedId, { pattern: 'REPLY_ID' })) &&
+    Array.isArray(value.duties) && value.duties.length > 0 && value.duties.length <= max &&
+    [...value.duties].every(row => isPlainObject(row) && Object.keys(row).length === 3 &&
+      typeof row.groupId === 'string' && /^group-[a-f0-9]{8}$/.test(row.groupId) &&
+      (row.botId === 'main' || CHECKS.string(row.botId, { pattern: 'BOT_ID' })) &&
+      CHECKS.string(row.duty, { nonBlank: true, max: length }) && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(row.duty)) &&
+    new Set(value.duties.map(row => row.botId)).size === value.duties.length,
   botHandoff: (value, max) => value === 'solo' || value === 'named' || (isPlainObject(value) &&
     Object.keys(value).every(key => ['chatId', 'replyId', 'botIds'].includes(key)) &&
     CHECKS.string(value.chatId, { pattern: 'CHAT_ID' }) && CHECKS.string(value.replyId, { pattern: 'REPLY_ID' }) &&

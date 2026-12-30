@@ -68,18 +68,21 @@ export default [
     returns: '`{ mode, dailyLimit, suggestions, memorySuggestions, archived, skillWarnings }`',
     notes: '`mode`: `auto`, `suggest` or `off` (`LEARNING` in `{dataDir}/config`). The Memory page reviews notebook entries in `suggestions` and facts in `memorySuggestions` (`{ id, kind: \'memory\', createdAt, reason, name, title, preview, project?, application?, validThrough? }`). Other suggestions stay on Skills. A proposed replacement includes `replaces` plus either `previous` (description, content and optional last day) and `revision`, or `stale: true`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot\'s skills folder that did not load (too long, a malformed metadata block, unreadable): the file\'s name and the reason, never its text. The same lines go to Activity once per change.',
   }),
-  learning('teamwork', 'teamwork', {
-    returns: '`{ scope, pairs }`',
-    notes: 'Shared task counts and agreed or suggested roles for each pair of current bots. No transcripts. The pair id changes on every edit.',
+  learning('groupDuties', 'group-duties', {
+    params: [bot], returns: 'Saved group duties for this lead',
+    notes: 'For review in the invitation. The user must choose a plan each time.',
   }),
-  learning('setTeamScope', 'teamwork-scope', {
-    params: [arg('scope', v.oneOf('shared', 'all', 'off'))], invalid: 'Invalid teamwork setting.',
-    returns: 'teamwork view', notes: 'After shared tasks, allow introductions after solo tasks too, or pause background conversations and role hints.',
+  learning('forgetGroupDuties', 'forget-group-duties', {
+    params: [bot, arg('id', v.string({ pattern: 'REPLY_ID' }))], invalid: 'Invalid group duties.',
+    returns: 'Remaining group duties', notes: 'Forget one saved plan by revision.',
   }),
-  learning('decideTeamwork', 'teamwork-decide', {
-    params: [arg('id', v.string({ pattern: 'REPLY_ID' })), arg('decision', v.oneOf('approve', 'dismiss', 'undo', 'forget'))],
-    invalid: 'Invalid teamwork decision.', returns: 'teamwork view',
-    notes: 'Approve or dismiss a suggestion, undo the last role change, or forget the pair. A stale id is refused.',
+  learning('legacyRoles', 'legacy-roles', {
+    returns: 'Earlier pairs and role labels',
+    notes: 'For inspection only. No dialogue, approvals or recommendations.',
+  }),
+  learning('forgetLegacyRoles', 'forget-legacy-roles', {
+    params: [arg('id', v.string({ pattern: 'REPLY_ID' }))], invalid: 'Invalid pair.',
+    returns: 'Remaining pairs', notes: 'Forget only this pair. Refuse a stale revision.',
   }),
   learning('history', 'learning-history', {
     params: [bot, arg('name', v.string())],

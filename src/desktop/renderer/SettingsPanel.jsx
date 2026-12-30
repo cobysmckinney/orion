@@ -14,7 +14,7 @@ import { CustomToolsSettings } from './CustomToolsSettings.jsx';
 import { ScopedPermissions } from './ScopedPermissions.jsx';
 import { DataTransferSettings } from './DataTransferSettings.jsx';
 import { LEARNING_MODE_LABELS } from './learning-view.js';
-import { TeamworkSettings } from './TeamworkSettings.jsx';
+import { EarlierAgreements } from './EarlierAgreements.jsx';
 import { SETTINGS_TABS, settingsTab, tabAfterKey, findSettings } from './settings-tabs.js';
 import { byteLabel } from './text-format.js';
 import { IS_MAC } from './app-shortcuts.js';
@@ -149,7 +149,6 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
       }
     </SettingsGroup>
     <LearningSettings values={values} commit={commit} />
-    <TeamworkSettings api={api} learningMode={values.learningMode} />
   </>;
 }
 
@@ -478,7 +477,7 @@ export const SettingsPanel = memo(function SettingsPanel({ loads, target, onTab,
         {id === 'updates' && <UpdatesSettings target={target} {...update} onStartTour={onStartTour} />}
         {id === 'subagents' && <><SubagentsSettings providers={providers} onError={onError} /><CustomToolsSettings onError={onError} /></>}
         {id === 'permissions' && <Permissions onError={onError} />}
-        {id === 'system' && <><DataTransferSettings onError={onError} /><Storage onError={onError} /></>}
+        {id === 'system' && <><DataTransferSettings onError={onError} /><Storage onError={onError} /><EarlierAgreements api={api} /></>}
         {needsValues && !settingsReady && !loads.config.error && <p className="page-note">Loading settings…</p>}
         {needsValues && settingsReady && <>
           {id === 'general' && values.onClose !== undefined && <WindowSettings values={values} commit={commit} />}

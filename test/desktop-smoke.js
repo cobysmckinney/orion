@@ -16,6 +16,7 @@
 // window of its own in front of the app's, to check that the run passes so.
 import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, webContents } from 'electron';
 import os from 'node:os';
+import { oldRoles } from './helpers/legacy-roles.js';
 import { checkContinuity, continuityResponse } from './helpers/continuity-smoke.js';
 import { checkTeaching, teachingPages, teachingResponse } from './helpers/browser-teaching-smoke.js';
 import { syncBuiltinESMExports } from 'node:module';
@@ -368,6 +369,7 @@ function fakeProvider(request, response, body, models) {
     return say(response, specialist ? specialist + ', can you check the quote date?' : 'No specialist suggested.');
   }
   if (lastText.includes('Check orders with @Admin-Team')) {
+    if (!lastText.includes('Count new orders') || !lastText.includes('Check unit prices')) return say(response, 'Missing the chosen duties.');
     if (lastText.includes('GIZMO BOT BOARD\nYou are @Supplier-portal-bot.')) return say(response, 'Three orders arrived.');
     if (lastText.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) return say(response, 'Each order costs $4.');
     return say(response, body.includes('Three orders arrived.') && body.includes('Each order costs $4.')
@@ -912,7 +914,7 @@ try {
     assert.equal(await js("document.querySelectorAll('.board-post').length"), 4);
     assert.ok(await js("document.querySelector('.board-post')?.textContent.includes('<b>quoted</b>')"));
     assert.equal(await js("!!document.querySelector('.board-post b')"), false);
-    await until("window.orion.learning.teamwork().then(view => view.pairs.length === 3 && view.pairs.every(pair => pair.tasks > 0))");
+    assert.deepEqual(await js("window.orion.learning.legacyRoles()"), []);
     await shot('bot-board');
     await watchClipboard(async copied => {
       await window.webContents.executeJavaScript(`${sent}.querySelector('[data-kind=folder]').click()`, true);
@@ -1099,9 +1101,48 @@ try {
     await until(`${input}.value === 'Check orders with @Admin-Team ' && document.querySelectorAll('.group-recipients li').length === 2`);
     assert.equal(await js("document.querySelector('#input [data-kind=mention]').dataset.label"), '@Admin-Team');
     await shot('group-invitation');
+    await fill('#input', 'Check orders with @Admin-Team @Supplier-portal-bot @Price-watch-bot ');
+    await clickBot('.assign-duties');
+    await until("document.activeElement.matches('.duty-fields input')");
+    const fields = '.duty-fields label';
+    assert.deepEqual(await js("[...document.querySelectorAll('.duty-fields label span')].map(el => el.textContent)"),
+      ['Duty for @Supplier-portal-bot', 'Duty for @Price-watch-bot']);
+    await fill(fields + ':first-child input', 'Temporary duty');
+    await clickBot('.duty-editor [type=submit]');
+    await until("document.querySelector('.assign-duties')?.textContent.includes('Edit duties (1)')");
+    await clickBot('[aria-label="Remove @Admin-Team"]');
+    await until("!document.querySelector('.assign-duties') && document.querySelectorAll('.invited-bots li').length === 2");
+    await fill('#input', 'Check orders with @Admin-Team ');
+    await clickBot('.assign-duties');
+    await until("document.querySelector('.duty-fields input')?.value === ''");
+    await fill(fields + ':first-child input', 'Count new orders');
+    await fill(fields + ':last-child input', 'Check unit prices');
+    await shot('group-duties');
+    await clickBot('.duty-editor [type=submit]');
+    await until("document.querySelector('.assign-duties')?.textContent.includes('Edit duties (2)')");
     await clickBot('#send');
     await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The orders total $12.') && " + idle);
     assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
+    await js(`[...document.querySelectorAll('[aria-label="Reply actions"]')].at(-1).click()`);
+    await until("[...document.querySelectorAll('.reply-menu button')].some(b => b.textContent.trim() === 'Save workflow')");
+    await js("[...document.querySelectorAll('.reply-menu button')].find(b => b.textContent.trim() === 'Save workflow').click()");
+    await until("document.querySelector('.workflow-duties')?.textContent.includes('Check unit prices')");
+    await fill('.workflow-form input', 'Repeat order check');
+    await clickBot('.workflow-form [type=submit]');
+    await until("document.querySelector('.workflow-editor [role=status]')?.textContent.includes('Repeat order check')");
+    await clickBot('.workflow-editor .editor-actions button');
+    await fill('#input', 'Check orders with @Admin-Team ');
+    await clickBot('.assign-duties');
+    await until("document.querySelector('.duty-fields input')?.value === ''");
+    await clickBot('.saved-duties summary');
+    await clickBot('[aria-label="Use duties for Repeat order check"]');
+    await until("document.querySelector('.duty-fields label:last-child input')?.value === 'Check unit prices'");
+    await clickBot('.saved-duties .danger-button');
+    await clickBot('.saved-duties .danger-button.armed');
+    await until("!document.querySelector('.saved-duties') && document.querySelector('.duty-fields input')?.value === ''");
+    await clickBot('.duty-editor [type=submit]');
+    await until("!document.querySelector('.group-dialog')");
+    await fill('#input', '');
     await checkAllInvitation(input);
     await clickBot('.group-head .icon-button');
     await clickBot(`.group-editor input[value="${removing}"]`);
@@ -4332,13 +4373,9 @@ try {
   await fill(searchSettings, 'token price');
   await key({ key: 'Enter' }, settingsField);
   await until("document.activeElement?.id === 'settings-prices-title' && document.querySelector('.settings-tabs details').open");
-  // Exercise a real pending pair without waiting for idle time or asking
-  // a provider. Only validated choices can come back from the window.
-  const teamwork = await import('../src/learning/teamwork.js');
-  const ids = ['main', 'b1b1b1b1'];
-  await teamwork.recordTeamTask({ ids, partial: false, followUps: [] }, () => true);
-  const pair = await teamwork.claimTeamChat(ids, Date.now(), () => true);
-  assert.ok(await teamwork.saveTeamChat(pair, { first: 'compare', second: 'verify' }, Date.now(), () => 'suggest'));
+  // An earlier installation can still inspect and forget a pair.
+  const { CONFIG_DIR } = await import('../src/constants.js');
+  oldRoles(CONFIG_DIR, [['main', 'b1b1b1b1']]);
   await tabKey('model-details', 'ArrowUp');
   await until("document.activeElement?.id === 'settings-tab-behavior' && !!document.querySelector('#settings-panel-behavior [data-setting=MAX_WORKING_CHATS]')");
   assert.equal(await js("!!document.querySelector('[data-setting=RECOVERY_ENABLED], [data-setting=CONFIRM_TOOLS], [data-setting=AGENTS_ENABLED]')"), false);
@@ -4355,32 +4392,18 @@ try {
   await until("document.querySelector('#automatic-actions:disabled:not(:checked)') !== null");
   await clickBot('#automatic-follow-ups');
   await until("window.orion.preferences().then(view => view.automaticFollowUps === true)");
-  const scope = '#settings-teamwork select';
-  const teamRow = '#settings-teamwork .row-head';
-  await until("document.querySelector('#settings-teamwork select')?.value === 'shared'");
-  await clickBot(teamRow);
-  await until("document.querySelector('#settings-teamwork .row-body')?.textContent.includes('Suggested roles')");
-  assert.equal(await js("document.querySelectorAll('#settings-teamwork .team-role').length"), 2);
-  await js("document.querySelector('#settings-teamwork').scrollIntoView({ block: 'center' })");
-  await shot('teamwork-roles');
-  await clickBot('#settings-teamwork .row-actions button');
-  await until("!document.querySelector('#settings-teamwork .tag')");
-  await clickBot(teamRow);
-  await until("document.querySelector('#settings-teamwork .row-body')?.textContent.includes('Saved roles')");
-  assert.deepEqual(teamwork.teamworkView().pairs[0].agreed, ['weigh options and trade-offs', 'check claims against sources']);
-  await clickBot('#settings-teamwork .row-actions button');
-  await until("document.querySelector('#settings-teamwork .row-head')?.getAttribute('aria-expanded') === 'false'");
-  assert.equal(teamwork.teamworkView().pairs[0].agreed, null);
-  await clickBot(teamRow);
-  for (const value of ['off', 'all', 'shared']) {
-    await fill(scope, value);
-    await until(`document.querySelector('#settings-teamwork select:not(:disabled)')?.value === '${value}'`);
-    assert.equal(teamwork.teamScope(), value);
-  }
-  await clickBot('#settings-teamwork .danger-button');
-  await clickBot('#settings-teamwork .danger-button.armed');
-  await until("!document.querySelector('#settings-teamwork .row-head')");
-  assert.equal(teamwork.teamworkView().pairs.length, 0);
+  assert.equal(await js("document.querySelector('#settings-teamwork')"), null);
+  await clickBot('#settings-tab-system');
+  await clickBot('#settings-legacy-roles .row-head');
+  await until("document.querySelector('#settings-legacy-roles .row-body')?.textContent.includes('Saved roles')");
+  assert.equal(await js("document.querySelectorAll('#settings-legacy-roles .team-role').length"), 6);
+  assert.ok(await js("document.querySelector('#settings-legacy-roles .row-body').textContent.includes('weigh options and trade-offs')"));
+  assert.equal(await js("document.querySelectorAll('#settings-legacy-roles .row-body button').length"), 1);
+  await shot('earlier-agreements');
+  await clickBot('#settings-legacy-roles .danger-button');
+  await clickBot('#settings-legacy-roles .danger-button.armed');
+  await until("!document.querySelector('#settings-legacy-roles .row-head')");
+  assert.deepEqual(await js("window.orion.learning.legacyRoles()"), []);
   await js("document.getElementById('settings-tab-permissions').click()");
   await until("document.getElementById('settings-tab-permissions')?.getAttribute('aria-selected') === 'true'");
   await js("document.querySelector('.settings-tabs details').open = false");

@@ -139,6 +139,15 @@ const CHECKS = Object.freeze({
     && typeof value.name === 'string' && value.name.length <= 40 && validFrames(value.frames) && validFrames(value.components),
   botInvites: (ids, max) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length
     && ids.every(id => id === 'main' || (typeof id === 'string' && BOT_ID.test(id))),
+  botDuties: (value, { max, length }) => isPlainObject(value) &&
+    Object.keys(value).every(key => key === 'duties' || key === 'savedId') &&
+    (value.savedId === undefined || CHECKS.string(value.savedId, { pattern: 'REPLY_ID' })) &&
+    Array.isArray(value.duties) && value.duties.length > 0 && value.duties.length <= max &&
+    [...value.duties].every(row => isPlainObject(row) && Object.keys(row).length === 3 &&
+      typeof row.groupId === 'string' && /^group-[a-f0-9]{8}$/.test(row.groupId) &&
+      (row.botId === 'main' || CHECKS.string(row.botId, { pattern: 'BOT_ID' })) &&
+      CHECKS.string(row.duty, { nonBlank: true, max: length }) && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(row.duty)) &&
+    new Set(value.duties.map(row => row.botId)).size === value.duties.length,
   botHandoff: (value, max) => value === 'solo' || value === 'named' || (isPlainObject(value) &&
     Object.keys(value).every(key => ['chatId', 'replyId', 'botIds'].includes(key)) &&
     CHECKS.string(value.chatId, { pattern: 'CHAT_ID' }) && CHECKS.string(value.replyId, { pattern: 'REPLY_ID' }) &&
@@ -272,7 +281,7 @@ function createBridge({ ipcRenderer, webUtils }, methods) {
 const METHODS = [
   {"path":"chats.reply","channel":"chats:reply","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]}],"invalid":"Invalid reply."},
   {"path":"chats.workflow","channel":"chats:workflow","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]}],"invalid":"Invalid reply."},
-  {"path":"chats.prepareWorkflow","channel":"chats:prepare-workflow","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]},{"name":"destination","check":["oneOf",["preview","skill","schedule","specialist"]]},{"name":"fields","check":["plainObject"]}],"invalid":"Invalid workflow."},
+  {"path":"chats.prepareWorkflow","channel":"chats:prepare-workflow","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]},{"name":"destination","check":["oneOf",["preview","skill","schedule","specialist","duties"]]},{"name":"fields","check":["plainObject"]}],"invalid":"Invalid workflow."},
   {"path":"chats.correction","channel":"chats:correction","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]}],"invalid":"Invalid correction."},
   {"path":"chats.decideCorrection","channel":"chats:decide-correction","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]},{"name":"choice","check":["oneOf",["dismiss","memory","skill"]]},{"name":"edit","check":["plainObject"]}],"invalid":"Invalid correction."},
   {"path":"chats.undoLearning","channel":"chats:undo-learning","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"replyId","check":["string",{"min":36,"max":36,"pattern":"REPLY_ID"}]},{"name":"index","check":["integer",{"min":0,"max":79}]},{"name":"version","check":["integer",{"min":1}]}],"invalid":"Invalid saved change."},
@@ -294,7 +303,7 @@ const METHODS = [
   {"path":"chats.taskQueue","channel":"chats:task-queue","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.enqueue","channel":"chats:enqueue","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"conversationId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"REPLY_ID"}]},{"name":"text","check":["string",{"max":50000}]},{"name":"attachmentIds","check":["attachmentIds"],"default":[]}],"invalid":"Check this request and its attachments."},
   {"path":"chats.editQueue","channel":"chats:edit-queue","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"revision","check":["string",{"pattern":"REPLY_ID"}]},{"name":"action","check":["oneOf",["pause","resume","remove","up","down","edit","files","use-folder"]]},{"name":"id","check":["nullOr",["string",{"pattern":"REPLY_ID"}]],"default":null},{"name":"text","check":["string",{"max":50000}],"default":""},{"name":"attachmentIds","check":["attachmentIds"],"default":[]}],"invalid":"Check this queue change."},
-  {"path":"chats.submit","channel":"chats:submit","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"text"},{"name":"attachmentIds","default":[]},{"name":"invitees","check":["botInvites",40],"optional":true,"message":"Check the bots mentioned in your message."},{"name":"handoff","check":["botHandoff",4],"optional":true,"message":"Check who should continue this work."}]},
+  {"path":"chats.submit","channel":"chats:submit","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"text"},{"name":"attachmentIds","default":[]},{"name":"invitees","check":["botInvites",40],"optional":true,"message":"Check the bots mentioned in your message."},{"name":"handoff","check":["botHandoff",4],"optional":true,"message":"Check who should continue this work."},{"name":"assignments","check":["botDuties",{"max":4,"length":180}],"optional":true,"message":"Check the group duties."}]},
   {"path":"chats.cancel","channel":"chats:cancel","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.setReasoning","channel":"chats:set-reasoning","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"visible","check":["boolean"]}],"invalid":"Invalid reasoning setting."},
   {"path":"chats.pickDirectory","channel":"chats:pick-directory","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
@@ -418,9 +427,10 @@ const METHODS = [
   {"path":"learning.pstackPreview","channel":"pstack-preview","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"name","check":["string",{"min":1,"max":57}]}],"invalid":"Invalid pstack skill."},
   {"path":"learning.pstackInstall","channel":"pstack-install","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"id","check":["string",{"min":36,"max":36}]}],"invalid":"Invalid pstack review."},
   {"path":"learning.view","channel":"learning","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."}]},
-  {"path":"learning.teamwork","channel":"teamwork","params":[]},
-  {"path":"learning.setTeamScope","channel":"teamwork-scope","params":[{"name":"scope","check":["oneOf",["shared","all","off"]]}],"invalid":"Invalid teamwork setting."},
-  {"path":"learning.decideTeamwork","channel":"teamwork-decide","params":[{"name":"id","check":["string",{"pattern":"REPLY_ID"}]},{"name":"decision","check":["oneOf",["approve","dismiss","undo","forget"]]}],"invalid":"Invalid teamwork decision."},
+  {"path":"learning.groupDuties","channel":"group-duties","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."}]},
+  {"path":"learning.forgetGroupDuties","channel":"forget-group-duties","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"id","check":["string",{"pattern":"REPLY_ID"}]}],"invalid":"Invalid group duties."},
+  {"path":"learning.legacyRoles","channel":"legacy-roles","params":[]},
+  {"path":"learning.forgetLegacyRoles","channel":"forget-legacy-roles","params":[{"name":"id","check":["string",{"pattern":"REPLY_ID"}]}],"invalid":"Invalid pair."},
   {"path":"learning.history","channel":"learning-history","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"name","check":["string"]}],"invalid":"Invalid skill."},
   {"path":"learning.undo","channel":"learning-undo","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"name","check":["string"]},{"name":"version","check":["nullOr",["integer"]],"default":null}],"invalid":"Invalid skill."},
   {"path":"learning.restore","channel":"learning-restore","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"name","check":["string"]},{"name":"version","check":["integer"]}],"invalid":"Invalid version."},

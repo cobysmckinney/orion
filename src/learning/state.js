@@ -95,21 +95,15 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 // Curation and suggestions belong to the bot. The daily review
 // limit belongs to the app, including its unattended work.
-function countReflections(state, limit, slots) {
+function countReflections(state, limit) {
   const day = today();
   const count = state.day === day ? Number(state.reflections) || 0 : 0;
-  if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(count) || count < 0 || count + slots > limit) return undefined;
-  return { ...state, day, reflections: count + slots };
+  if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(count) || count < 0 || count + 1 > limit) return undefined;
+  return { ...state, day, reflections: count + 1 };
 }
 
 export function takeReflectionSlot(limit) {
-  return withBotKnowledge(null, () => !!stateStore().update(state => countReflections(state, limit, 1)));
-}
-
-// Both speakers must fit before the first starts. Never hold a file
-// lock while waiting on a provider, or wait on the desktop thread.
-export async function reserveTeamDialogue(limit) {
-  return withBotKnowledge(null, async () => !!await stateStore().updateAsync(state => countReflections(state, limit, 2)));
+  return withBotKnowledge(null, () => !!stateStore().update(state => countReflections(state, limit)));
 }
 
 // A state file that cannot be read now counts as no curation yet.
@@ -127,7 +121,7 @@ export function lastCurated() {
 // the app-wide slot. For the main bot these are the same file.
 export function reserveCuration(limit = readLearningConfig().dailyLimit) {
   return !!stateStore().update(state => {
-    if (botKnowledge().id === null) state = countReflections(state, limit, 1);
+    if (botKnowledge().id === null) state = countReflections(state, limit);
     else if (!takeReflectionSlot(limit)) return;
     if (state) return { ...state, lastCurateAttempt: new Date().toISOString() };
   });

@@ -53,10 +53,11 @@ function retryBoard(chat, bots) {
 // Only opaque ids can cross the bridge. Resolve them here, before
 // accepting the draft or consuming its files. A stale selection cannot
 // silently switch to the latest reply, a namesake or the lead alone.
-export function draftBoard(chats, bots, chat, text, invitees, selection, attached = false) {
+export function draftBoard(chats, bots, chat, text, invitees, selection, attached = false, assignments) {
   const ids = invitees ?? [];
+  if (assignments !== undefined && !ids.length) throw new Error("Invite a group before assigning duties.");
   if (selection === undefined) {
-    if (ids.length) return bots.invitedBots(text, chat.botId, ids);
+    if (ids.length) return bots.invitedBots(text, chat.botId, ids, assignments);
     if (!attached && text.trim() === "/continue") return retryBoard(chat, bots);
     const board = bots?.invitationOptions?.(text, chat.botId);
     const last = board && available(chat);
@@ -72,7 +73,7 @@ export function draftBoard(chats, bots, chat, text, invitees, selection, attache
     const board = last?.direct && bots.invitationOptions(text, chat.botId);
     return board ? { ...board, candidates: [], lastContributors: last } : null;
   }
-  if (selection === "named" && ids.length) return { ...bots.invitedBots(text, chat.botId, ids), candidates: [] };
+  if (selection === "named" && ids.length) return { ...bots.invitedBots(text, chat.botId, ids, assignments), candidates: [] };
   if (!text.trim() || text.trimStart().startsWith("/") ||
       (ids.length && (selection?.chatId !== chat.id || !selection.botIds?.every(id => ids.includes(id))))) {
     throw new Error("Check the bot invitations in this message.");
@@ -88,7 +89,7 @@ export function draftBoard(chats, bots, chat, text, invitees, selection, attache
   if (ids.length) {
     // Explicit mentions still decide the entire guest list. Reuse only
     // the contributions marked in the composer for this same chat.
-    const board = bots.invitedBots(text, chat.botId, ids);
+    const board = bots.invitedBots(text, chat.botId, ids, assignments);
     if (previous.some(prior => !board.members.some(member => member.id === prior.id &&
       member.handle === prior.handle && member.name === prior.name))) throw changed();
     return { ...board, candidates: [], previous, retryHandoff: handoff };
