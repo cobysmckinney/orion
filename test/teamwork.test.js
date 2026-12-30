@@ -14,8 +14,8 @@ const { createBot, updateBot, deleteBot, deleteBotAsync } = await import("../src
 const { withBotKnowledge } = await import("../src/bot-knowledge.js");
 const { reserveTeamDialogue, takeReflectionSlot } = await import("../src/learning/state.js");
 const { createTeamChats } = await import("../src/learning/team-chats.js");
-const { teamworkView, setTeamScope, decideTeamwork, teamGuidance, recordTeamTask, claimTeamChat, releaseTeamChat, forgetTeamBot } =
-  await import("../src/learning/teamwork.js");
+const { teamworkView, setTeamScope, decideTeamwork, teamState, teamGuidance,
+  recordTeamTask, claimTeamChat, releaseTeamChat, forgetTeamBot } = await import("../src/learning/teamwork.js");
 const file = join(CONFIG_DIR, "learning", "teamwork.json");
 const stored = () => readFileSync(file, "utf8");
 const day = 86_400_000;
@@ -117,11 +117,14 @@ test("issued roles survive count updates but not a new agreement with the same w
   assert.equal(await f.flush(), "saved");
   const [original] = teamworkView().pairs;
   const slots = new Map();
-  const issued = teamGuidance(original.members, { slots })(a);
+  const active = teamGuidance(original.members, { slots });
+  const issued = active(a);
   assert.ok(issued);
   const refresh = () => teamGuidance(original.members, { slots, available: [] });
   for (let i = 0; i < 2; i++) {
     await recordTeamTask(board(), () => true);
+    assert.equal(active(a), issued);
+    assert.equal(active(b), issued);
     assert.equal(refresh()(a), issued);
     assert.equal(refresh()(b), issued);
   }
@@ -131,6 +134,8 @@ test("issued roles survive count updates but not a new agreement with the same w
   f.offer();
   assert.equal(await f.flush(), "saved");
   assert.equal(teamGuidance(original.members)(a), issued);
+  assert.equal(active(a), "");
+  assert.equal(active(b), "");
   assert.equal(refresh()(a), "");
   assert.equal(refresh()(b), "");
 });
@@ -314,6 +319,20 @@ test("foreground work stops a dialogue without losing the completed board's coun
   assert.equal(JSON.parse(stored()).attempts, undefined);
 });
 
+test("the source reply can stay valid while Forget cancels a pending board count", async t => {
+  const f = fixture(t);
+  await recordTeamTask(board(), () => true);
+  const old = { ...board(), generation: teamState().generation };
+  const forgetting = decideTeamwork(teamworkView().pairs[0].id, "forget");
+  f.offer({ board: old, canRecord: () => true, current: () => false });
+  await forgetting;
+  assert.equal(await f.flush(), "skipped");
+  assert.deepEqual(teamworkView().pairs, []);
+  assert.deepEqual(f.changes, []);
+  assert.deepEqual(f.calls, []);
+  assert.equal(JSON.parse(stored()).attempts, undefined);
+});
+
 test("a withdrawn reply or disabled learning still blocks a pending history write", async t => {
   const f = fixture(t);
   let valid = true;
@@ -396,6 +415,65 @@ test("removal waits behind the very first pending write for a pair", async () =>
   const removing = forgetTeamBot(a, true);
   await Promise.all([writing, removing]);
   assert.deepEqual(JSON.parse(stored()).pairs, []);
+});
+
+test("Forget wins under the write lock, even if the same partners meet again", async () => {
+  const old = { ...board(), generation: teamState().generation };
+  await recordTeamTask(old, () => true);
+  const [pair] = teamworkView().pairs;
+  // These writers both yield before taking the lock. An unlocked check
+  // in the second writer would see the pair just before it disappears.
+  const forgetting = decideTeamwork(pair.id, "forget");
+  const writing = recordTeamTask(old, () => true);
+  await Promise.all([forgetting, writing]);
+  assert.deepEqual(teamworkView().pairs, []);
+  assert.notEqual(teamState().generation, old.generation);
+  assert.ok(!stored().includes(a) && !stored().includes(b));
+  await recordTeamTask(board(), () => true);
+  const fresh = stored();
+  await recordTeamTask(old, () => true);
+  assert.equal(stored(), fresh);
+  assert.equal(teamworkView().pairs[0].tasks, 1);
+});
+
+for (const change of ["forget", "off and back on"]) {
+  test("an idle job cannot reserve a chat after " + change, async t => {
+    const recorded = Promise.withResolvers();
+    const f = fixture(t, { changed: recorded.resolve });
+    f.offer();
+    await recorded.promise;
+    if (change === "forget") {
+      await decideTeamwork(teamworkView().pairs[0].id, "forget");
+      await recordTeamTask(board(), () => true);
+    } else {
+      await setTeamScope("off");
+      await setTeamScope("shared");
+    }
+    const fresh = stored();
+    assert.equal(await f.flush(), "skipped");
+    assert.equal(f.calls.length, 0);
+    assert.equal(stored(), fresh, "no stale writes or daily reservations");
+    f.offer();
+    assert.equal(await f.flush(), "saved");
+  });
+}
+
+test("forgetting one agreement leaves an unrelated current suggestion available", async t => {
+  const f = fixture(t);
+  f.offer();
+  assert.equal(await f.flush(), "saved");
+  f.offer({ board: board([b, "main"]) });
+  assert.equal(await f.flush(), "saved");
+  const [recent, earlier] = teamworkView().pairs;
+  const guidance = teamGuidance([...recent.members, ...earlier.members]);
+  assert.match(guidance(b), /@Gizmo/);
+  assert.match(guidance(b), /@Analyst/);
+  await decideTeamwork(earlier.id, "forget");
+  assert.equal(guidance(a), "");
+  assert.doesNotMatch(guidance(b), /@Analyst/);
+  assert.match(guidance(b), /@Gizmo/);
+  updateBot(b, { name: "Changed" });
+  assert.equal(guidance(b), "");
 });
 
 test("rejected handles use neither daily allowance and do not block eligible partners", async t => {

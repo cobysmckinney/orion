@@ -323,7 +323,7 @@ export function installSubagents(ctx) {
       current: parent.current,
       depth: parent.depth + 1,
       agent: { name: profile.name, label, readOnly: profile.readOnly, maxRounds: profile.maxRounds, maxToolCalls: profile.maxToolCalls },
-      history: [{ role: "user", content: boardMessage ?? briefing(profile, brief, { mode }), sent_at: new Date().toISOString() }],
+      history: [{ role: "user", content: boardMessage ? boardMessage() : briefing(profile, brief, { mode }), sent_at: new Date().toISOString() }],
       // Invited bots get their own brief without global feature details.
       ...(boardMessage && { featureContext: {} }),
       mode,
@@ -365,7 +365,12 @@ export function installSubagents(ctx) {
     Object.assign(child, {
       toolset,
       views: childViews(boardMessage ? { activity() {} } : sink),
-      requestContext: () => childRequestContext(child),
+      requestContext: () => {
+        // A guest may ask for tools before answering. Refresh its brief
+        // on each later request so withdrawn guidance stays withdrawn.
+        if (boardMessage && child.history.length > 1) child.history[0] = { ...child.history[0], content: boardMessage() };
+        return childRequestContext(child);
+      },
       compact: (build, measuredTools) => compactSubagentHistory(child, build, measuredTools),
       policy: childPolicy(child),
       admit: childAdmission(child),

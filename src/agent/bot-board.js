@@ -12,7 +12,7 @@ import { ownToolArgs } from "../features/index.js";
 import { toolDefinition } from "../features/tool-definition.js";
 import { isReadOnlyTool } from "../tool-definitions.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
-import { teamGuidance } from "../learning/teamwork.js";
+import { teamGuidance, teamState } from "../learning/teamwork.js";
 import { teamLearningAllowed } from "../learning/team-chats.js";
 import { runInWorkspace } from "../workspace.js";
 import { WAITING_FOR_ANSWER } from "../approval-wording.js";
@@ -152,13 +152,17 @@ function postsForModel(posts, budget, question) {
 // Only partners on this board can offer role suggestions. Refresh the
 // roster when an invitation succeeds, never while approval is pending.
 function boardGuidance(ctx, board, available) {
+  const eligible = () => teamLearningAllowed(ctx.dependencies.machinePolicy);
+  let advice;
   try {
-    if (teamLearningAllowed(ctx.dependencies.machinePolicy)) {
+    if (eligible()) {
       const members = [board.lead, ...board.members];
-      return teamGuidance(members, { slots: board.hintSlots, available });
+      advice = teamGuidance(members, { slots: board.hintSlots, available, eligible });
     }
   } catch { /* A missing learning record must never block the board. */ }
-  return () => "";
+  return speaker => {
+    try { return advice?.(speaker) ?? ""; } catch { return ""; }
+  };
 }
 
 function leadNote({ lead, guidance, compact }, posts, available, outstanding) {
@@ -528,6 +532,10 @@ export async function startBotBoard(ctx, turn, offered) {
     turn.boardNote = () => "Collaboration was interrupted. Follow the latest user message and flag any outstanding checks.";
   }
   if (!ready()) return interrupted();
+  // Approval can itself outlive Forget. If the record is unavailable,
+  // let the board work without authorizing any later learning from it.
+  let generation = false;
+  try { generation = teamState().generation; } catch { /* no learning */ }
   if (!await allowed(ctx, turn, board)) {
     if (!members.length) return;
     const reason = "Collaboration was not approved. No invitations were sent.";
@@ -635,7 +643,7 @@ export async function startBotBoard(ctx, turn, offered) {
     }
     const history = budget ? postsForModel(posts, budget.guest, questions.get(member.id)) : JSON.stringify(posts);
     const round = followUp ? "reply" : followUps ? "first" : "only";
-    const prompt = brief(board, member, history, round, round === "first" ? hint() : "");
+    const prompt = () => brief(board, member, history, round, round === "first" ? hint() : "");
     const report = await runInWorkspace({ directory: member.directory, conversationId: null },
       () => ctx.runBoardMember(turn, step, member, prompt, signal));
     ctx.checkTurn(turn);
@@ -753,7 +761,7 @@ export async function startBotBoard(ctx, turn, offered) {
     return reply;
   }
   function updateTeamTask() {
-    if (participants.size > 1) turn.teamTask = { ids: [...participants],
+    if (participants.size > 1) turn.teamTask = { ids: [...participants], generation,
       followUps: questionsAsked.filter(([, target]) => participants.has(target)) };
   }
   function fitOutstanding() {
