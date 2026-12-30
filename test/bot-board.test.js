@@ -2,7 +2,7 @@
 // throwaway home. Never touch a live account, browser profile or provider.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
 import { MAX_BOTS } from "../src/bot-tasks.js";
@@ -53,7 +53,7 @@ async function setup(t, respond, { approval, ...dependencies } = {}) {
       const text = JSON.stringify(messages);
       const bot = /GIZMO BOT BOARD\\nYou are @(\w+)/.exec(text)?.[1] ?? null;
       const request = { bot, messages, text, signal, stream, chars: measureRequest(messages, options.mode === "native" ? options.tools : null).chars,
-        tools: options.tools?.map(tool => tool.function.name),
+        tools: options.tools?.map(tool => tool.function.name), toolChoice: options.toolChoice,
         cwd: workspaceDirectory(), conversation: workspaceConversation() };
       requests.push(request);
       return respond(request, requests.length);
@@ -1204,8 +1204,30 @@ test("an expired board gives the lead completed posts and names the outstanding 
   assert.match(requests[1].text, /The parcel shipped\./);
   assert.match(requests[1].text, /Outstanding: @Calendar/);
   assert.equal(requests[1].tools.includes("ask_bot"), false);
+  assert.equal(requests[1].toolChoice, "none");
+  assert.match(requests[1].text, /used its time budget/);
   assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
 });
+
+for (const mode of ["native", "bridge"]) {
+  test(`the lead cannot start a ${mode} write after a guest spends the request budget`, async t => {
+    process.env.TOOL_MODE = mode;
+    const guest = make("Inbox");
+    const path = join(workspace, `late-${mode}.txt`);
+    const { agent, requests, events } = await setup(t, ({ bot }) => {
+      if (!bot) return callTool(mode, "edit_file", { path, old_str: "", new_str: "late" });
+      t.mock.timers.tick(DEFAULT_REQUEST_DEADLINE_MS + 1000);
+      return answer("The parcel shipped.");
+    }, { approval: async () => true });
+    const text = "@Inbox check the parcel and save the answer.";
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await agent.submit(text, { board: invitedBots(text, null, [guest.id]) });
+    assert.deepEqual(requests.map(request => request.bot), ["Inbox", null]);
+    assert.match(requests[1].text, /The parcel shipped\./);
+    assert.equal(existsSync(path), false);
+    assert.ok(events.some(event => /time budget.*still asked for tools/.test(event.entry?.text)));
+  });
+}
 
 test("a large @All board can return a delivered draft to its author without inviting everyone again", async t => {
   const [writer, ...peers] = ["Writer", "Orders", "Research", "Calendar", "Sales"].map(make);

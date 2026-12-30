@@ -19,8 +19,8 @@ export const DEADLINE_GRACE_MS = 5 * 60_000;
 // a prompt waiting on the user (an approval, a plan, ask_user); each returns
 // its release. The clock stops only while every unit in flight is waiting on
 // a prompt: a subagent still working beside an open prompt keeps it running
-// (#392). When the budget is used up, `expired` turns true and the engine
-// wraps up at its next round boundary (frame policy, src/agent/turn-loop.js).
+// (#392). When the budget is used up, `expired` turns true, new tool calls
+// stop and the engine wraps up at its next round boundary.
 // Only if the request is still running graceMs of working time later is it
 // aborted.
 export function createRequestDeadline(controller, deadlineMs, { graceMs = Math.min(DEADLINE_GRACE_MS, deadlineMs), now = () => performance.now() } = {}) {
@@ -71,7 +71,12 @@ export function createRequestDeadline(controller, deadlineMs, { graceMs = Math.m
   schedule();
   return {
     minutes,
-    get expired() { return expired; },
+    get expired() {
+      // Synchronous work can run past the budget before the timer gets a
+      // turn. Start the same grace period here if we notice that first.
+      if (!done && !expired && (paused ? 0 : now() - since) >= remaining) fire();
+      return expired;
+    },
     hold: () => track((step) => { holds += step; }),
     work: () => track((step) => { working += step; }),
     clear() { done = true; clearTimeout(timer); timer = null; },

@@ -169,6 +169,8 @@ function headlessApprovalDenial(tool, source) {
 }
 
 const updateRejection = () => ({ error: 'Not executed: task update received before dispatch; pending proposal rejected.', not_executed: true, blocked_by_update: true });
+const DEADLINE_REJECTION = "Not executed: the request has used its time budget. Report what is done and what remains.";
+const deadlineRejection = () => notExecuted(DEADLINE_REJECTION);
 const userDenial = () => ({ error: "User denied this operation; nothing executed. Do not retry without new user direction.",
   denied: true, not_executed: true, approval_status: "denied" });
 
@@ -264,14 +266,16 @@ export function installToolDispatch(ctx) {
   async function dispatchTool(tool, turn, onDispatch = () => {}) {
     const { current, sink, toolset } = turn;
     checkTurn(turn);
+    // The batch's recovery checkpoint can itself use up the budget.
+    if (current.deadline?.expired) return deadlineRejection();
     const proposalRevision = current.steeringRevision;
     // A follow-up or a correction can supersede the proposal at any
     // wait, including the wait for the approval rules file's lock.
-    const proposalRefusal = () => {
+    const proposalChanged = () => {
       checkTurn(turn);
-      if (current.steeringRevision !== proposalRevision || current.pendingUpdate) return updateRejection();
-      return null;
+      return current.steeringRevision !== proposalRevision || current.pendingUpdate;
     };
+    const proposalRefusal = () => proposalChanged() ? updateRejection() : current.deadline?.expired ? deadlineRejection() : null;
     const context = { signal: turn.signal, requestId: current.id, generation: current.generation,
       actionId: actionIds.get(tool) ?? null, replyId: turn.replyRecord?.id,
       ...(current.review && { singleDirectory: true }),
@@ -333,7 +337,9 @@ export function installToolDispatch(ctx) {
       refusedBy(ctx.ui.previousDenials) ||
       refusedBy(denials, retry && (confirmedRetry || current.reconsider === review) ? review.keys : null);
     const recordDecision = answer => {
-      if (!denials || proposalRefusal()) return;
+      // A parallel tool can use up the budget during a prompt. Still
+      // remember the user's refusal unless the proposal itself changed.
+      if (!denials || proposalChanged()) return;
       if (retry) {
         confirmedRetry = answer === true;
         // Each distinct edit still requires its own fresh approval. A
@@ -558,11 +564,12 @@ export function installToolDispatch(ctx) {
         const featureRefusal = checkFeatureCall(ctx.featureStates, tool, featureClaims.get(tool),
           hookContext({ signal: context.signal, actionId: actionIds.get(tool) ?? null }));
         if (featureRefusal) return featureRefusal;
+        // Parameters a feature added (a batch_link) are its hooks', not the tool's.
+        const args = ownToolArgs(tool.name, tool.args);
+        if (current.deadline?.expired) return deadlineRejection();
         // The watchdog names the tool running during a stall (src/watchdog.js).
         const finished = toolStarted(tool.name);
-        // Parameters a feature added (a batch_link) are its hooks', not the tool's.
         try {
-          const args = ownToolArgs(tool.name, tool.args);
           // A handler can take effect before it even returns a promise.
           onDispatch();
           const call = Promise.resolve(handler(args, context)).finally(finished);
@@ -597,19 +604,20 @@ export function installToolDispatch(ctx) {
     let unsaved = false;
     for (const group of groupToolBatches(tools, toolset.definitions)) {
       if (!isCurrent(current) || signal.aborted || turn.failureStop) break;
-      // After a failed read or unmet condition, other reads can run. After a
-      // failed change, even later reads may assume that it took effect.
-      // Peers in the failing batch have already settled.
+      // A task update or deadline stops the whole group before it claims
+      // actions. A failed read still permits later independent reads, but
+      // even a read can depend on a failed change.
+      const stopped = current.pendingUpdate ? "Not executed: task update received; proposal rejected."
+        : current.deadline?.expired ? DEADLINE_REJECTION : null;
       const batch = [];
       for (const item of group) {
         const { tool, index } = item;
-        if (!current.pendingUpdate && (!sequenceFailure || (sequenceFailure.readOnly && readOnly(turn, tool)))) {
+        if (!stopped && (!sequenceFailure || (sequenceFailure.readOnly && readOnly(turn, tool)))) {
           batch.push(item);
           continue;
         }
-        const error = current.pendingUpdate ? "Not executed: task update received; proposal rejected."
-          : `Not executed: an earlier operation in this reply ${sequenceFailure.reason}.`;
-        const result = { error, not_executed: true };
+        const error = stopped ?? `Not executed: an earlier operation in this reply ${sequenceFailure.reason}.`;
+        const result = notExecuted(error);
         recordActivity(turn, tool, result, true);
         history[resultStart + index] = toolResultMessage(tool, result, mode);
         unsaved = true;
