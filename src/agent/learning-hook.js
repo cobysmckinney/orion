@@ -6,6 +6,7 @@ import { releasedReplyWriter } from "../sessions.js";
 import { notifyRequestFinished } from "../features/index.js";
 import { isRoutineReply, looksLikeCorrection } from "../learning/digest.js";
 import { isCompleted } from "../outcomes.js";
+import { readTunables } from "../config.js";
 import { sideRequest } from "./side-request.js";
 import { backgroundRoute, withBackgroundModel } from "./background-model.js";
 
@@ -60,6 +61,7 @@ export function installLearningHook(ctx) {
 
   function baseEvent() {
     return { conversationId: ctx.conversationId, skills: ctx.userSkills, headless: ctx.isHeadless(),
+      reviewBudget: () => ctx.applyContextBudget(readTunables().tunables).chars,
       callModel, notify, activity: (text, level) => { if (!ctx.closed) ui.activity(text, level); } };
   }
 
