@@ -10,9 +10,46 @@ import { MAX_TOOL_RESULT_CHARS } from "./constants.js";
 export const notExecuted = (error, details = {}) => ({ error, ...details, not_executed: true });
 export const outcomeUnknown = (error, details = {}) => ({ error, ...details, outcome_unknown: true });
 
-// A tool result counts as failed when it carries an error or a non-zero exit code.
-export function isToolFailure(result) {
-  return Boolean(result?.error || (typeof result?.exit_code === "number" && result.exit_code !== 0));
+// A partial report may only lack a citation. Judge the worker's changes
+// from the host receipts, ignoring attempts it successfully redid.
+export function unsettledChange(change) {
+  return change?.retried !== true && change?.state !== "verified" && change?.state !== "submitted";
+}
+
+// A completed read can report that a condition was not met. Only the
+// feature that owns a wait knows which calls can return such a receipt.
+const waits = new Map();
+export function declareToolWaits(entries = {}) {
+  for (const [name, check] of Object.entries(entries)) waits.set(name, check);
+}
+
+// One interpretation of a receipt for the task record, dispatch and UI.
+// A submitted action may still need verification. An error by itself says
+// less than an explicit account of whether the action ran.
+export function toolResultState(result, tool) {
+  if (result?.not_executed || result?.denied) return "not_executed";
+  if (result?.outcome_unknown || result?.cancelled || result?.timeout || result?.interrupted || result?.result_omitted) return "outcome_unknown";
+  const failed = result?.error || result?.ok === false || (typeof result?.exit_code === "number" && result.exit_code !== 0);
+  if (!failed && result?.ok === true && typeof result.satisfied === "boolean") {
+    const wait = waits.get(tool?.name)?.(tool?.args, result);
+    if (wait === "unmet" || wait === "waiting") return wait;
+  }
+  if (result?.timed_out) return "outcome_unknown";
+  if (result?.action === "agent_report") {
+    const changes = Array.isArray(result.changes) ? result.changes.filter(unsettledChange) : [];
+    if ((Number.isInteger(result.blocked_retries) && result.blocked_retries > 0) ||
+        changes.some(change => change?.state === "outcome_unknown")) return "outcome_unknown";
+    if (changes.length || ["failed", "stopped", "blocked"].includes(result.status)) return "failed";
+  }
+  return failed ? "failed" : "submitted";
+}
+
+export function failedToolState(state) {
+  return state !== "submitted" && state !== "unmet" && state !== "waiting";
+}
+
+export function isToolFailure(result, tool) {
+  return failedToolState(toolResultState(result, tool));
 }
 
 // Never slice serialized JSON or alter revisions, paths, exit status or errors.

@@ -20,7 +20,7 @@ const symlinkSkip = (() => {
   catch (error) { return `symlinks are unavailable here (${error.code})`; }
 })();
 for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
-const { CONFIG_PATH, CONFIG_DIR, AGENTS_FILENAME, SKILLS_DIR } = await import("../src/constants.js");
+const { CONFIG_PATH, CONFIG_DIR, AGENTS_FILENAME, SKILLS_DIR, MAX_PARALLEL_TOOLS } = await import("../src/constants.js");
 const AGENTS_PATH = join(process.cwd(), AGENTS_FILENAME);
 const { TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
 const { visibleToolDefinitions } = await import("../src/toolsets.js");
@@ -478,6 +478,66 @@ test("read-only calls in one turn run concurrently as a batch; a mutating call i
   assert.equal(toolResult("id-1").ok, "rb");
   assert.equal(toolResult("id-2").ok, "mut");
   assert.equal(toolResult("id-3").ok, "rc");
+});
+
+for (const [receipt, state] of [
+  [{ error: "Declined" }, "failed"],
+  [{ ok: false }, "failed"],
+  [{ exit_code: 2 }, "failed"],
+  [{ outcome_unknown: true }, "outcome_unknown"],
+  [{ timeout: true, error: "Lost the reply" }, "outcome_unknown"],
+  [{ timed_out: true }, "outcome_unknown"],
+  [{ cancelled: true }, "outcome_unknown"],
+  [{ denied: true }, "not_executed"],
+  [{ not_executed: true }, "not_executed"],
+  [{ not_executed: true, cancelled: true }, "not_executed"],
+  [{ ok: true }, "submitted"],
+]) {
+  test(`a change returning ${JSON.stringify(receipt)} gates the next write in the reply (#1106)`, async () => {
+    const ran = [];
+    const tools = [
+      custom("first", () => { ran.push("first"); return receipt; }, "mutating"),
+      custom("second", () => { ran.push("second"); return { ok: true }; }, "mutating"),
+    ];
+    let count = 0;
+    const { agent } = await agentWith(async () => ++count === 1 ? calls("first", "second") : final(), tools);
+    await agent.submit("Run the two changes");
+    const success = state === "submitted";
+    assert.deepEqual(ran, success ? ["first", "second"] : ["first"]);
+    const results = agent.conversation.filter(m => m.role === "tool");
+    assert.deepEqual(results.map(m => m.tool_call_id), ["id-0", "id-1"]);
+    assert.deepEqual(JSON.parse(results[0].content), receipt);
+    const next = JSON.parse(results[1].content);
+    if (success) assert.equal(next.ok, true);
+    else {
+      assert.equal(next.not_executed, true);
+      assert.match(next.error, /earlier operation.*first/);
+      if (state === "outcome_unknown") assert.match(next.error, /unknown/);
+    }
+    assert.deepEqual(agent.sessionSnapshot().taskEvidence.actions.map(action => action.state),
+      success ? ["submitted", "submitted"] : [state]);
+  });
+}
+
+test("a failed read leaves its concurrent peers' results intact and prevents later writes (#1106)", { timeout: 10_000 }, async () => {
+  const peer = Promise.withResolvers();
+  let writes = 0;
+  // One read over the batch limit must also get its result.
+  const readers = Array.from({ length: MAX_PARALLEL_TOOLS }, (_, i) =>
+    custom(`read_${i}`, () => { peer.resolve(); return { value: i }; }, "read-only"));
+  const tools = [
+    custom("failed_read", async () => { await peer.promise; return { ok: false }; }, "read-only"),
+    ...readers,
+    custom("write", () => { writes++; return { ok: true }; }, "mutating"),
+  ];
+  let count = 0;
+  const { agent } = await agentWith(async () => ++count === 1 ? calls(...tools.map(tool => tool.name)) : final(), tools);
+  await agent.submit("Read all, then write");
+  const results = agent.conversation.filter(m => m.role === "tool");
+  assert.deepEqual(results.map(m => m.tool_call_id), tools.map((_, i) => `id-${i}`));
+  assert.deepEqual(results.slice(0, -1).map(m => JSON.parse(m.content)), [{ ok: false }, ...readers.map((_, i) => ({ value: i }))]);
+  assert.equal(writes, 0);
+  assert.equal(JSON.parse(results.at(-1).content).not_executed, true);
 });
 
 test("confirmation gates unknown/mutating custom tools and make_directory, but not trusted read-only", async () => {

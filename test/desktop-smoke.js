@@ -3005,6 +3005,15 @@ try {
     await chooseInMenu('activity-toggle');
     assert.equal(await viewCount(1), 1, 'the page comes back');
 
+    // The refused deck is still unresolved. Successfully writing the
+    // other files must not silently make this a finished task (#1098).
+    const newTask = "[...document.querySelectorAll('.continuing-chip button')].find(button => button.textContent === 'Start a new task instead')";
+    await until(`!!(${newTask})`);
+    assert.match(await js("document.querySelector('.continuing-text').textContent"), /Make the artifacts/);
+    await js(`(${newTask}).click()`);
+    await until("!document.querySelector('.continuing-chip')");
+    await until(idle);
+
     // A revision is a new version of the same artifact: the card says so and
     // the panel shows the new file.
     await send('Revise the page');
