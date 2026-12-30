@@ -173,7 +173,7 @@ test("confirmed Force quit lets the scheduler record the interruption before exi
 });
 
 test("a run starting while the chat question was open gets a separate chance to cancel", async () => {
-  const scheduler = { runInFlight: false };
+  const scheduler = { runInFlight: false, get runCount() { return Number(this.runInFlight); } };
   const host = desktop(scheduler, true);
   host.chats.anyTaskRunning = () => true;
   host.chats.runningTasks = () => [{ title: "Chat" }];

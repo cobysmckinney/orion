@@ -12,10 +12,12 @@ const { createAppAccounts } = await import('../src/apps/accounts.js');
 const { GOOGLE_APP } = await import('../src/apps/google.js');
 const { gmailPicker, checkGmail } = await import('../src/apps/gmail-watch.js');
 const { createAppsFeature } = await import('../src/features/apps.js');
-const { findJob, readJobs, listScheduledTasksTool, setJobEnabled, queueJobRun, updateJob, updateJobs,
+const { addJob, findJob, readJobs, listScheduledTasksTool, setJobEnabled, queueJobRun, updateJob, updateJobs,
   checkScheduleImport, cancelScheduledTaskTool } = await import('../src/schedule.js');
 const { createBot, recentRuns, deleteBot } = await import('../src/bots.js');
 const { runDirectJobHere, startScheduler, removeScheduledJob } = await import('../src/scheduler.js');
+const { LOCK_PATH } = await import('../src/scheduler-lock.js');
+const { diagnosticEvents } = await import('../src/diagnostics.js');
 const { listRunStems } = await import('../src/run-records.js');
 const { reviewList } = await import('../src/desktop/run-review.js');
 const { scheduleView } = await import('../src/desktop/data.js');
@@ -469,6 +471,75 @@ test('the scheduler uses the direct feature, keeps a quiet poll silent and annou
     assert.equal(findJob(job.id).runs, 2);
     assert.equal(findJob(job.id).enabled, false);
   } finally { scheduler.stop(); await scheduler.idle(); }
+});
+
+test('a reply deadline reached during a long prompt is checked once by the same scheduler', async t => {
+  const box = await mailbox();
+  t.mock.timers.enable({ apis: ['Date'], now: box.start });
+  const prompt = addJob({ name: 'Slow task', schedule: 'every 1h', prompt: 'Take your time.' });
+  const watch = await box.create({ until: 2 });
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const runs = [], states = [], events = [];
+  const holder = () => JSON.parse(readFileSync(LOCK_PATH, 'utf8'));
+  const scheduler = startScheduler({ intervalMs: 3600000,
+    onRunStateChange: active => states.push(active), onEvent: event => events.push(event),
+    async runJob(job) {
+      runs.push(job.id);
+      if (job.id === prompt.id) {
+        started.resolve();
+        await release.promise;
+        return { outcome: 'Finished', runRecord: 'prompt-record' };
+      }
+      return box.run(job.id, (box.now - box.start) / minute);
+    },
+  });
+  const other = startScheduler({ intervalMs: 3600000, runJob: () => runs.push('wrong owner') });
+  queueJobRun(prompt.id, undefined, box.start);
+  const first = scheduler.tick();
+  try {
+    await started.promise;
+    const lock = holder();
+    assert.ok(lock.lease);
+    await scheduler.tick();
+    assert.deepEqual(runs, [prompt.id]);
+    box.now = watch.gmail.deadline + minute;
+    t.mock.timers.setTime(box.now);
+    await other.tick();
+    await scheduler.tick();
+    assert.deepEqual(runs, [prompt.id, watch.id]);
+    assert.deepEqual(holder(), lock);
+    assert.equal(findJob(prompt.id).last_status, 'running');
+    assert.equal(scheduler.runInFlight, true);
+    assert.deepEqual(states, [true]);
+    assert.equal(findJob(watch.id).gmail.closed, 'Deadline reached');
+    assert.equal(findJob(watch.id).last_status, 'Finished');
+    assert.deepEqual(box.notices, [], 'at exactly a minute late, a reply-only watch stays quiet');
+    const start = events.find(event => event.type === 'started' && event.job.id === watch.id);
+    assert.equal(start.delayMs, minute);
+    assert.match(start.delayText, /1m/);
+    assert.ok(diagnosticEvents().some(event => event.job === watch.id && event.event === 'scheduled_job_started' &&
+      event.duration_ms === minute));
+    await scheduler.tick();
+    assert.deepEqual(runs, [prompt.id, watch.id]);
+    assert.equal(listRunStems(watch.id).length, 1);
+  } finally {
+    release.resolve();
+    await first;
+    scheduler.stop();
+    other.stop();
+    await Promise.all([scheduler.idle(), other.idle()]);
+  }
+  assert.deepEqual(states, [true, false]);
+  assert.equal(findJob(prompt.id).last_status, 'Finished');
+});
+
+test('a reply-only check one millisecond beyond the grace period still reports the missed deadline', async () => {
+  const box = await mailbox();
+  const watch = await box.create({ until: 2 });
+  const result = await box.run(watch.id, 3 + 1 / minute);
+  assert.equal(result.outcome, 'Partial');
+  assert.equal(box.notices.length, 1);
+  assert.match(box.notices[0].message, /deadline passed/);
 });
 
 for (const abandoned of [true, false]) {
