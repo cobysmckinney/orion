@@ -8,6 +8,7 @@ import './pickers.css';
 import './bot-motion.css';
 import './review.css';
 import './history.css';
+import './artifact-actions.css';
 import './schedule-preview.css';
 import './app-directory.css';
 import './place-dialog.css';

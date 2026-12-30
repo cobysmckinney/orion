@@ -33,6 +33,11 @@ export default [
     params: [arg('index', v.integer()), arg('id', v.string({ pattern: 'PERMISSION_RULE_ID' }))],
     invalid: 'Invalid rule removal.',
   }),
+  method('removeScopedPermission', 'permission-revoke', {
+    params: [arg('scope', v.oneOf('task', 'bot')), arg('bot', v.nullOr(v.string({ pattern: 'BOT_ID' }))),
+      arg('id', v.string({ pattern: 'PERMISSION_RULE_ID' }))],
+    invalid: 'Invalid scoped permission.',
+  }),
   // Moves an allow or ask rule up or down; id is the rule's id as listed. Main re-validates.
   method('movePermission', 'permission-move', {
     params: [arg('index', v.integer()), arg('direction', v.oneOf('up', 'down')), arg('id', v.string({ pattern: 'PERMISSION_RULE_ID' }))],

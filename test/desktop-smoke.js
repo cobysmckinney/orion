@@ -3,6 +3,7 @@
 // --setup starts without configuration and goes through first-run setup.
 // --review exercises the cross-bot list, run receipts, Undo and schedule preview.
 // --artifacts runs just the focused Files panel checks after setup.
+// --continuity covers reply details, saved preferences, workflows, plans and queues.
 // Screenshots: set ORION_TEST_SCREENSHOT_DIR, or pass --screenshots.
 // Focus: checks use the page's own focus (document.activeElement), so the
 // run passes with another window in front, such as another session's smoke
@@ -11,6 +12,7 @@
 // window of its own in front of the app's, to check that the run passes so.
 import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, webContents } from 'electron';
 import os from 'node:os';
+import { checkContinuity, continuityResponse } from './helpers/continuity-smoke.js';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { removeTreeSync } from '../src/core/remove-tree.js';
@@ -261,6 +263,7 @@ function fakeProvider(request, response, body, models) {
   }
   const lastUser = messages.findLast(message => message.role === 'user')?.content;
   const lastText = typeof lastUser === 'string' ? lastUser : JSON.stringify(lastUser ?? '');
+  if (continuityResponse(messages, lastText, response, { say, toolCall })) return;
   if (lastText.includes('Did the monitor drop below $300 yet?') || messages.some(message => message.tool_call_id === 'call_price')) {
     const priceTask = /- ([0-9a-f]{8}) Morning price check/.exec(messages.map(message => message.content).join('\n'))?.[1];
     if (!priceTask) return say(response, 'The task was missing from the bot’s instructions.');
@@ -276,7 +279,7 @@ function fakeProvider(request, response, body, models) {
   }
   if (lastText.includes('Check my inbox for the day ahead')) {
     return say(response, [
-      '## Decide today', '- Reply to the [quote](https://example.org/quote). Checked 2026-12-01 08:05.',
+      '## Decide today', '- Reply to the [quote](https://mail.google.com/mail/#all/thread-quote). Checked 2026-12-01 08:05.',
       '## Meeting prep', '- Vendor call moved to 14:30. Read the [agenda](https://example.org/agenda). Checked 2026-12-01 08:06.',
       '## Waiting on others', '- Overdue [shipping promise](https://example.org/thread). Checked 2026-12-01 08:07.',
       '  Draft: Could you confirm the shipping date?',
@@ -387,6 +390,47 @@ async function withOutlookMailbox(check) {
     session.status = status;
     session.accessToken = accessToken;
     globalThis.fetch = fetch;
+  }
+}
+
+// Only the account and the transport are fixtures. The Google request
+// builder, choice validation, IPC, scheduler and cancel flow are real.
+async function withGmailMailbox(check) {
+  const { appService } = await import('../src/apps/index.js');
+  const { GOOGLE_APP } = await import('../src/apps/google.js');
+  const { gmailAccount, gmailHeaders } = appService;
+  const account = { address: 'team@example.org', ref: 'fixture-google' };
+  const rows = ['other', 'quote'].map(id => ({
+    id, threadId: 'thread-' + id, labelIds: ['INBOX'], internalDate: String(Date.now() - 60000),
+    payload: { headers: [{ name: 'From', value: 'Supplier <vendor@example.org>' },
+      { name: 'Subject', value: id === 'quote' ? 'Updated quote' : 'Meeting' }] },
+  }));
+  const requests = [];
+  async function request({ url, method }) {
+    const { hostname, pathname, searchParams } = new URL(url);
+    assert.equal(hostname, 'gmail.googleapis.com');
+    assert.equal(method, 'GET');
+    const path = pathname.split('/me/')[1];
+    requests.push(path);
+    if (path === 'messages') return { messages: rows.map(({ id, threadId }) => ({ id, threadId })) };
+    assert.equal(searchParams.get('format'), 'metadata');
+    if (path === 'threads/thread-quote') return { id: 'thread-quote', messages: [rows[1]] };
+    return rows.find(row => path === 'messages/' + row.id);
+  }
+  try {
+    appService.gmailAccount = expected => {
+      if (expected) assert.deepEqual(expected, account);
+      return account;
+    };
+    appService.gmailHeaders = (current, selection, options) => {
+      assert.deepEqual(current, account);
+      options.check();
+      return GOOGLE_APP.gmailHeaders(request, selection);
+    };
+    await check();
+    assert.deepEqual(requests, ['messages', 'messages/other', 'messages/quote', 'threads/thread-quote']);
+  } finally {
+    Object.assign(appService, { gmailAccount, gmailHeaders });
   }
 }
 
@@ -531,6 +575,11 @@ try {
     lastWait = code;
     if (process.env.SMOKE_TRACE) console.error(`[${process.uptime().toFixed(1)}s] ${code.slice(0, 100)}`);
     for (let i = 0; i < tries; i++) { if (await js(code)) return; await new Promise(resolve => setTimeout(resolve, 25)); }
+    if (screenshotDirectory) {
+      mkdirSync(screenshotDirectory, { recursive: true });
+      const image = await window.webContents.capturePage().catch(() => null);
+      if (image && !image.isEmpty()) writeFileSync(join(screenshotDirectory, 'timeout.png'), image.toPNG());
+    }
     throw new Error(`Timed out: ${code}`);
   }
   // The creator opens on the name and face. A draft can be resumed,
@@ -719,7 +768,9 @@ try {
       const url = new URL(path + name, endpoint).href;
       const tab = await js(`window.orion.browser.open(${JSON.stringify(url)})`);
       const opened = `window.orion.browser.state().then(view => view.tabs.some(tab => tab.url === ${JSON.stringify(url)}))`;
-      try { await until(opened); }
+      // A separate sign-in launches a fresh Chromium profile. Give that
+      // first local navigation the same budget as the browser review test.
+      try { await until(opened, 1600); }
       catch (error) {
         const { tabs, ownBrowser } = await browserState();
         const states = tabs.map(({ id, loading, failed, crashed, unloaded, loadStage }) => ({
@@ -1204,13 +1255,20 @@ try {
   // the design boards show it (#848). The window gets its size back after.
   // prepare(): sets the scene up again after each resize (a resize may move
   // the keyboard, which closes the address bar's suggestions).
-  const shotAcross = async (name, prepare = null) => {
+  const shotAcross = async (name, prepare = null, inspect = null) => {
     if (!screenshotDirectory) return;
     const [width, height] = window.getSize();
-    for (const size of [1280, 480]) {
-      window.setSize(size, 800);
+    const sizes = [[1280, 800], [480, 800]];
+    if (['--continuity', '--artifacts', '--review'].some(option => process.argv.includes(option))) sizes.push([480, 480]);
+    for (const [size, h] of sizes) {
+      window.setSize(size, h);
       if (prepare) await prepare();
-      for (const theme of ['light', 'dark']) { nativeTheme.themeSource = theme; await shot(`${name}-${theme}-${size}`); }
+      for (const theme of ['light', 'dark']) {
+        nativeTheme.themeSource = theme;
+        const dimensions = h === 480 ? '480-compact' : size;
+        await shot(`${name}-${theme}-${dimensions}`);
+        if (inspect) await inspect(theme, dimensions);
+      }
     }
     nativeTheme.themeSource = 'system';
     window.setSize(width, height);
@@ -1477,7 +1535,10 @@ try {
     try {
       const serve = browserRunServer(browserHost, computerFor(job.ownerBotId));
       const run = await spawnJobProcess(job, { serve, timeoutMs: 90_000 });
-      assert.equal(run.reply, `Run report: Signed in as ${expected}; tabs 1; other tab hidden; show refused.`, JSON.stringify(run));
+      // The deliberate requests for a foreign tab and unattended handoff
+      // fail, so the run must not become a successful recurring baseline.
+      assert.equal(run.outcome, 'Partial');
+      assert.equal(run.reply, `A step failed or returned incomplete information.\n\nRun report: Signed in as ${expected}; tabs 1; other tab hidden; show refused.`, JSON.stringify(run));
       assert.deepEqual((await browserState()).tabs.map(tab => tab.id), tabsBefore, 'only the task’s tab closed');
     } finally { removeJob(job.id); }
   }
@@ -2586,6 +2647,18 @@ try {
     assert.match(artifactPage().getURL(), /^orion-artifact:\/\/[0-9a-f]{32}\/Supplier%20report\.pdf$/);
     await shot('artifact-panel');
     await pageShot('artifact-page-pdf');
+    // Open the exact workbook from the reply's host evidence. Reopen
+    // the same panel after revising a different file below.
+    const evidence = "lastTurn().querySelector('.reply-tabs button')";
+    await js(evidence + ".click()");
+    const workbookRow = "[...lastTurn().querySelectorAll('.reply-panel li')].find(row => row.textContent.includes('Supplier spend.xlsx'))";
+    await until(workbookRow + "?.textContent.includes('Open in Files')");
+    await selectArtifact(workbookRow + ".querySelector('button').click()");
+    await pageUntil("document.querySelectorAll('.tabs label').length === 2");
+    assert.equal(await js("document.querySelector('#files-list [aria-pressed=true]')?.textContent"), 'Supplier spend.xlsx');
+    await js(workbookRow + ".scrollIntoView({block:'center'})");
+    await shot('artifact-reply-sources');
+    await js(evidence + ".click()");
     // The renderer names an artifact by chat and id; nothing else is accepted.
     assert.match(await js(`window.orion.artifacts.show(${JSON.stringify(chat)}, '../x').then(() => 'accepted', error => error.message)`), /Invalid artifact/);
     assert.match(await js(`window.orion.artifacts.show(${JSON.stringify(chat)}, 'a99').then(() => 'accepted', error => error.message)`), /no longer listed/);
@@ -2657,6 +2730,12 @@ try {
     assert.match(await js("lastTurn().querySelector('.artifact-card .artifact-card-detail').textContent"), /version 2$/);
     assert.equal(await js("document.querySelector('#artifact-toggle .artifact-count').textContent"), '4');
     await pageUntil("document.getElementById('title')?.textContent === 'Supplier summary v2'");
+    const earlier = "document.querySelector('.artifact-card[data-artifact-id=a2]').closest('.turn')";
+    await js(earlier + ".querySelector('.reply-tabs button').click()");
+    const oldPage = "[..." + earlier + ".querySelectorAll('.reply-panel li')].find(row => row.textContent.includes('Supplier summary.html'))";
+    await until(oldPage + "?.textContent.includes('This version is no longer in Files')");
+    assert.equal(await js(oldPage + ".querySelector('button') === null"), true);
+    await js(earlier + ".querySelector('.reply-tabs button').click()");
 
     // The approval names the document and its file without showing its content.
     askFor({ tool: 'create_artifact' });
@@ -2692,12 +2771,58 @@ try {
     // History reopens this chat's document in the offline Files panel.
     await js("document.getElementById('history-toggle').click()");
     await until("!!document.getElementById('history-search')");
+    assert.equal(await js("document.getElementById('history-scope').value"), 'current');
+    await js("document.querySelector('.history-page [data-filter=reports]').click()");
+    await fill('#history-search', 'Widgets cost');
+    await until("!!document.querySelector('.history-page .empty')");
+    await fill('#history-scope', 'all');
+    await until("document.querySelector('.history-item[data-owner=b1b1b1b1] .history-hit')?.textContent.includes('Price watch bot')");
+    await shotAcross('history-all-bots', null, async (theme, size) => {
+      const compact = size !== 1280;
+      assert.equal(await js("document.querySelector('.history-date-toggle').checkVisibility()"), compact);
+      assert.equal(await js("document.querySelector('#history-from').checkVisibility()"), !compact);
+      if (compact && theme === 'dark') {
+        await js("document.querySelector('.history-date-toggle').click()");
+        await until("document.querySelector('#history-from').checkVisibility()");
+        await js("document.querySelector('.history-date-toggle').click()");
+      }
+    });
+    await fill('#history-through', '2000-01-01');
+    await until("!!document.querySelector('.history-page .empty')");
+    await js("document.querySelector('[aria-label=\"Clear dates\"]').click()");
+    await until("document.activeElement.id === 'history-from' && !!document.querySelector('.history-item[data-owner=b1b1b1b1]')");
+    await js("document.querySelector('.history-item[data-owner=b1b1b1b1] .history-hit').click()");
+    await until("document.querySelector('.history-body')?.textContent.includes('Widgets cost $4 today.')");
     await js("document.querySelector('.history-page [data-filter=files]').click()");
     await fill('#history-search', 'Supplier spend.xlsx');
     await until("document.querySelector('.history-item[data-kind=file] .history-hit')?.textContent.includes('Supplier spend.xlsx')");
     await js("document.querySelector('.history-item[data-kind=file] .history-hit').click()");
     await until("document.querySelector('#files-list [aria-pressed=true]')?.textContent === 'Supplier spend.xlsx'");
     await pageUntil("document.querySelectorAll('.tabs label').length === 2");
+    // Go through the real preload and attachment store. The picker is
+    // local to the fixture. No action sends anything or replaces a draft.
+    await until("!!document.querySelector('.file-actions')");
+    const chooseAction = label => js(`[...document.querySelectorAll('.file-actions button')].find(b => b.textContent.trim() === ${JSON.stringify(label)}).click()`);
+    await fill('#input', 'Keep this draft');
+    await chooseAction('Summarize');
+    await until("!!document.querySelector('.file-actions [role=alert]')");
+    assert.equal(await js("document.getElementById('input').value"), 'Keep this draft');
+    assert.equal(await js("document.querySelectorAll('.attachment-chip').length"), 0);
+    await fill('#input', '');
+    const picker = dialog.showOpenDialog;
+    const other = join(fixture, 'other.txt');
+    writeFileSync(other, 'Other supplier');
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [other] });
+    try {
+      await chooseAction('More');
+      await shotAcross('file-questions');
+      await chooseAction('Compare with another file');
+      await until("document.activeElement?.id === 'input' && document.activeElement.value.startsWith('Compare') && document.querySelectorAll('.attachment-chip').length === 2");
+      assert.deepEqual(await js("[...document.querySelectorAll('.attachment-name')].map(node => node.textContent)"), ['Supplier spend.xlsx', 'other.txt']);
+      await js("document.querySelectorAll('.attachment-chip button').forEach(button => button.click())");
+      await until("!document.querySelector('.attachment-chip')");
+      await fill('#input', '');
+    } finally { dialog.showOpenDialog = picker; }
     await js("document.getElementById('panel-close').click()");
     await until("!document.getElementById('artifact-panel')");
     // A new conversation in the chat starts without the old one's artifacts.
@@ -2754,8 +2879,19 @@ try {
     await until("!document.querySelector('.folder-chip')");
   } finally { dialog.showOpenDialog = realOpenDialog; }
 
+  if (process.argv.includes('--continuity')) {
+    await checkContinuity({ fixture, js, fill, idle, shotAcross, until, waitFor, selectedChat, botOptions, contents: window.webContents });
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Desktop corrections, workflows, plan, queue, scheduled review and scoped permissions passed.');
+    return;
+  }
   if (process.argv.includes('--artifacts')) {
     await checkArtifacts();
+    // Let the empty conversation finish its routing and provider reads
+    // before tearing down its renderer.
+    await until('!!document.querySelector("#composer") && ' + idle);
+    await js('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))');
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Desktop Files panel and preview confirmations passed.');
@@ -2819,6 +2955,19 @@ try {
       [['Draft a reply', 'Watch for a reply', 'Dismiss'], ['Dismiss'], ['Show draft', 'Dismiss']]);
     assert.equal(readJobs().length, before);
     await shot('decision-brief');
+    await click('.brief-more summary');
+    await until('!!document.querySelector(".brief-more[open] .brief-snooze")');
+    await shotAcross('snooze-item', () =>
+      js('document.querySelector(".brief-more[open] .brief-snooze").scrollIntoView({ block: "center", behavior: "instant" })'));
+    await click('.brief-more[open] .brief-snooze .brief-options button:nth-child(2)');
+    await until("document.querySelector('.brief-hidden')?.textContent.includes('Snoozed until')");
+    await click('.brief-hidden button');
+    await until("document.querySelectorAll('.brief-item').length === 3");
+    await click('.brief-more summary');
+    await click('.brief-more[open] .brief-options button:first-child');
+    await until("document.querySelector('.brief-hidden')?.textContent.includes('Resolved')");
+    await click('.brief-hidden button');
+    await until("document.querySelectorAll('.brief-item').length === 3");
     const draftSkill = async () => {
       await click('.turn .message-actions [aria-label="Reply actions"]');
       await click('.reply-menu [role="menuitem"]:last-child');
@@ -2840,12 +2989,12 @@ try {
     await click('.decision-brief .subtext button');
     await until("document.querySelectorAll('.brief-item').length === 3");
     await click('.brief-item button:first-child');
-    await until("document.getElementById('input')?.value.includes('example.org/quote')");
+    await until("document.getElementById('input')?.value.includes('mail.google.com/mail/#all/thread-quote')");
     assert.equal(await js(idle), true, 'only a draft');
     await fill('#input', 'Keep this draft.');
     const repeat = async () => {
       await click('.turn .message-actions [aria-label="Reply actions"]');
-      await click('.reply-menu [role="menuitem"]');
+      await js("[...document.querySelectorAll('.reply-menu [role=menuitem]')].find(b => b.textContent.trim() === 'Repeat on a schedule').click()");
       await until("document.querySelectorAll('.task-dialog .schedule-preview time').length === 3");
       assert.equal(await js("document.querySelector('.task-dialog textarea').value"), request);
     };
@@ -2867,12 +3016,46 @@ try {
     await click('#place-back');
     await until("document.getElementById('input')?.value === 'Keep this draft.'");
     await click('.brief-item button:nth-child(2)');
+    await until("document.querySelector('.task-dialog [role=alert]')?.textContent.includes('Google')");
+    await click('.watch-mailbox button:first-child');
     await until("document.querySelector('.task-dialog [role=alert]')?.textContent.includes('Microsoft 365')");
     assert.match(await js("document.querySelector('.watch-context').textContent"), /quote/);
     assert.equal(await js("document.querySelector('.task-dialog button[type=submit]').disabled"), true);
     await shot('watch-sign-in');
+    await click('.watch-mailbox button:nth-child(2)');
+    await until("document.querySelector('.task-dialog [role=alert]')?.textContent.includes('Google')");
+    assert.equal(await js("document.querySelector('.task-dialog button[type=submit]').disabled"), true);
+    assert.equal(await js("!!document.querySelector('.watch-search')"), false);
+    await shotAcross('watch-gmail-no-access', null, async () => {
+      assert.equal(await js("document.querySelector('.task-dialog .editor-actions').getBoundingClientRect().bottom <= innerHeight"), true);
+    });
     await click('.task-dialog .editor-actions [type=button]');
     assert.equal(readJobs().length, before + 1);
+    await click('#place-back');
+    await withGmailMailbox(async () => {
+      await click('.brief-item button:nth-child(2)');
+      await until("document.querySelector('.watch-fields select')?.selectedOptions[0]?.textContent === 'Updated quote'");
+      assert.match(await js("document.querySelector('.watch-fields').textContent"), /team@example.org.*matches the link/s);
+      assert.notEqual(await js("document.querySelector('.watch-fields select').value"), 'thread-quote');
+      await fill('.watch-fields select:has([value=both])', 'both');
+      await fill('.watch-fields select:has([value="15"])', '15');
+      await shotAcross('watch-gmail');
+      await click('.task-dialog [type=submit]');
+      await until("!document.querySelector('.task-dialog[open]')");
+      const saved = readJobs().find(job => job.kind === 'gmail');
+      assert.equal(saved.gmail.mode, 'reply');
+      assert.equal(saved.gmail.alsoDeadline, true);
+      assert.equal(saved.gmail.id, 'thread-quote');
+      assert.equal(saved.schedule, 'every 15m');
+      const row = `.row[data-task-id="${saved.id}"]`;
+      await click(row + ' .row-head');
+      await until(`document.querySelector('${row}')?.textContent.includes('Cancel watch')`);
+      assert.match(await js(`document.querySelector('${row}').textContent`), /Reply or deadline/);
+      await click(row + ' .danger-button');
+      await click(row + ' .danger-button.armed');
+      await until(`!document.querySelector('${row}')`);
+      assert.equal(readJobs().some(job => job.id === saved.id), false);
+    });
     await withOutlookMailbox(async () => {
       await click('.task-shortcuts button:first-child');
       await until("document.querySelector('.task-dialog select')?.options.length === 2");
@@ -2922,9 +3105,14 @@ try {
     }
     assert.equal(readFileSync(summaryPath, 'utf8'), 'Thursday');
     await until(idle);
-    await until("!!document.querySelector('.turn-history')");
+    await until("[...document.querySelectorAll('.reply-tabs button')].some(b => b.textContent.startsWith('Action history'))");
+    await js("[...document.querySelectorAll('.reply-tabs button')].find(b => b.textContent.startsWith('Action history')).click()");
+    await until("document.querySelector('.reply-panel')?.textContent.includes('Undo edit')");
     await shot('review-receipt');
-    await click('.turn-history');
+    await click('#bot-panel-toggle');
+    const historyButton = "[...document.querySelectorAll('.bot-panel .bot-destination')].find(button => button.textContent === 'Action history')";
+    await until('!!' + historyButton);
+    await js(historyButton + '.click()');
     await until("!!document.querySelector('.review-row button')");
     await shot('action-history');
     await click('.review-row button');
@@ -3012,7 +3200,9 @@ try {
     const second = await backgroundRequest('Delivery question', 'Ask a review question about delivery');
     const portal = await backgroundRequest('Vendor sign-in', 'Hand the browser to me');
     await click('#nav-review');
-    await until("document.querySelectorAll('.review-wait').length === 3 && document.querySelectorAll('.review-row').length === 4");
+    // A background tab can spend up to 15 s connecting and 20 s loading
+    // before the next model round can request the handoff.
+    await until("document.querySelectorAll('.review-wait').length === 3 && document.querySelectorAll('.review-row').length === 4", 1600);
     assert.equal(await js("document.querySelector('#nav-review .review-count').textContent"), '4');
     assert.doesNotMatch(await js("document.querySelector('.review-page').textContent"), /Routine successful/);
     await shot('waiting-and-saved');
@@ -3136,6 +3326,11 @@ try {
   await until("document.querySelector('.history-item[data-kind=task] .history-hit')?.textContent.includes('Morning inbox summary')");
   await js("document.querySelector('.history-item[data-kind=task] .history-hit').click()");
   await until("document.querySelector('[data-task-id=f1f1f1f1] .row-head')?.getAttribute('aria-expanded') === 'true'");
+  await until("!!document.querySelector('.place-nav .return-results')");
+  await js("document.querySelector('.place-nav .return-results').click()");
+  await until("document.activeElement?.matches('.history-hit') && document.activeElement.textContent.includes('Morning inbox summary')");
+  assert.equal(await js("document.querySelector('#history-search').value"), 'unread email');
+  assert.equal(await js("document.querySelector('[data-filter=tasks]').getAttribute('aria-pressed')"), 'true');
   await js("document.getElementById('place-back').click()");
   await until("document.getElementById('input')?.value === 'A draft for later'");
   const originalPicker = dialog.showOpenDialog;

@@ -58,6 +58,10 @@ export function useDesktopFixture(app, root, { home = root, env = process.env } 
   const temp = folder("tmp");
   const desktop = folder("Desktop");
   useFixtureHome(home, env);
+  // Neither a manual check nor a background check should contact a
+  // release server or change versions during the smoke test. Use a
+  // non-network scheme and keep the launcher for import previews.
+  setEnv(env, "UPDATE_URL", "gizmo-fixture://offline/");
   // Crash recovery uses the event log in this isolated profile.
   setEnv(env, "LOG", "1");
   setEnv(env, "BIN_DIR", folder("bin"));

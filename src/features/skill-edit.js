@@ -5,6 +5,7 @@
 // the approval rules, shows the changed lines in the approval, and is
 // refused in unattended runs, where nobody could review it.
 import { skillSource, planSkillEdit, editSkill } from "../learning/skill-edit.js";
+import { skillHasSource } from "../learning/skill-store.js";
 import { changedLines } from "../learning/skill-file.js";
 import { commonTarget } from "../tool-presentation.js";
 
@@ -44,7 +45,8 @@ function approvalDetail(args = {}, context = {}) {
   reviewed.set(args, revision);
   const changed = changedLines(diff);
   const shown = changed.length > MAX_APPROVAL_DIFF_CHARS ? `${changed.slice(0, MAX_APPROVAL_DIFF_CHARS)}\n… (more changed lines not shown)` : changed;
-  return { approval_text: `Update your skill ${name} (version ${version}). You can undo it on the Skills page.\n\n${shown}` };
+  const source = skillHasSource(name) ? " This skill was learned from a source. Only the saved skill will change." : "";
+  return { approval_text: `Update your skill ${name} (version ${version}).${source} You can undo it on the Skills page.\n\n${shown}` };
 }
 
 const definition = {
@@ -89,7 +91,7 @@ function updateSkill(args = {}, context = {}) {
     if (context.headless?.() === true) return UNATTENDED;
     const options = editOptions(args, context);
     if (reviewed.has(args)) options.revision = reviewed.get(args);
-    const saved = editSkill(options);
+    const saved = editSkill({ ...options, requireNoSource: !reviewed.has(args) });
     return { action: "skill_updated", name: saved.name, version: saved.version, previous_version: saved.previousVersion,
       note: "Saved as a new version. The user can undo it or compare versions on the Skills page." };
   } catch (error) { return { error: error.message }; }
@@ -109,5 +111,10 @@ export default {
   definitions: [definition],
   handlers: { [TOOL]: updateSkill },
   preflight: { [TOOL]: preflight },
-  assess: { [TOOL]: (args, { headless } = {}) => (headless && updates(args) ? { blocked: UNATTENDED } : null) },
+  assess: { [TOOL]: (args, { headless } = {}) => {
+    if (!updates(args)) return null;
+    if (headless) return { blocked: UNATTENDED };
+    return skillHasSource(args.name)
+      ? { policy: { reasons: ["You must review changes to a skill learned from a source."] } } : null;
+  } },
 };

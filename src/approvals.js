@@ -54,6 +54,7 @@ import { classifyCommand, defaultShell, mergeFindings } from "./command-safety.j
 import { preflightShellCommand } from "./script-check.js";
 import { commandScripts, sameScripts, MISSING_SCRIPT, MAX_PINNED_SCRIPTS } from "./command-scripts.js";
 import { buildApprovalEffect, modelReason } from "./approval-effect.js";
+import { plainLine } from "./approval-wording.js";
 
 const DECISIONS = ["allow", "ask", "deny"];
 // Tools whose `command` is a shell command run on this computer: parsed,
@@ -131,7 +132,7 @@ function entryStats(path) {
   return entry?.isSymbolicLink() ? statSync(path, { bigint: true }) : entry;
 }
 
-const fileStamp = (path) => {
+export const fileStamp = (path) => {
   const stats = entryStats(path);
   if (!stats) {
     // Windows reports a missing file even when its parent is a file.
@@ -347,6 +348,23 @@ export function ruleMatches(rule, tool, scope = callScope(tool)) {
   if (rule.operation && args.operation !== rule.operation) return false;
   if (rule.path && !pathRuleMatches(rule, scope)) return false;
   return scopeMatches(rule, tool, scope);
+}
+
+// A narrower grant can answer the prompt that created it. A different
+// Ask rule (for example a new one at the top) must get its own decision.
+export function promptRuleId(rules, tool, location) {
+  const scope = callScope(tool, { location });
+  const match = rules.find(rule => ruleMatches(rule, tool, scope));
+  return match?.decision === "ask"
+    ? ruleId([match.tool, match.commandText, match.cwd, match.path?.source, match.operation]) : null;
+}
+
+// Recheck the reviewed scope at the last dispatch boundary. In particular
+// the script or working directory may have changed with the card open.
+export function offerStillMatches(tool, rule, location) {
+  try {
+    return isDeepStrictEqual(withoutNote(rule), alwaysAllowRule(tool, { location }));
+  } catch { return false; }
 }
 
 // True when a deny rule blocks this call wherever it runs, so nothing about
@@ -579,7 +597,9 @@ function alwaysAllowScope(tool, rule, { location, workspace }) {
 export function alwaysAllowOffer(tool, { folder, location, workspace = workspaceDirectory(), now = new Date() } = {}) {
   let rule;
   try { rule = alwaysAllowRule(tool, { folder, location, workspace }); } catch (error) { return { unavailable: error.message }; }
-  return { rule: { ...rule, note: ruleNote("From an approval", now) }, scope: alwaysAllowScope(tool, rule, { location, workspace }) };
+  const scope = alwaysAllowScope(tool, rule, { location, workspace });
+  if (plainLine(scope, 2_000) !== scope) return { unavailable: "the full scope cannot be displayed safely." };
+  return { rule: { ...rule, note: ruleNote("From an approval", now) }, scope };
 }
 
 const withoutNote = (rule) => {

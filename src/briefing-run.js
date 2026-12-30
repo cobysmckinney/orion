@@ -111,8 +111,8 @@ function microsoftSource(connection) {
         record(source, parent, check);
       }
     }
-    if (response.next_link == null) return record(source, key, check);
-    record(source, key, { status: "partial", reason: "limit" });
+    if (response.next_link == null) return record(source, key, check, response.items);
+    record(source, key, { status: "partial", reason: "limit" }, response.items);
     try {
       const next = parseGraphPath(response.next_link, { origin: cloudNamed(account?.cloud).graph, version: path.version });
       if (next.version === path.version && collection(next.segments, account?.username) === source) {
@@ -170,7 +170,7 @@ function googleSource(connection) {
       if (tool?.name !== "app_read" || tool.args?.app !== "google") return;
       const { action, parent, query } = tool.args;
       const source = action === "gmail_search" ? "mail" : action === "calendar_events" ? "calendar" : null;
-      if (source) record(source, JSON.stringify([action, parent, query]), status(action, result));
+      if (source) record(source, JSON.stringify([action, parent, query]), status(action, result), result?.data?.items);
     },
   };
 }
@@ -182,15 +182,16 @@ const unavailable = {
   instruction: "The configured source is unavailable in this version. Do not use another account.", observe() {},
 };
 
-export function createBriefingRun({ briefSource = "microsoft" }, { now = () => new Date(),
+export function createBriefingRun({ briefSource = "microsoft" }, { now = () => new Date(), onItems,
   connection = () => sharedGraphConnection().session.status(),
   google = () => appService.directory().apps.find(app => app.id === "google")?.connection } = {}) {
   const provider = briefSource === "microsoft" ? microsoftSource(connection)
     : briefSource === "google" ? googleSource(google) : unavailable;
   const checks = new Map();
-  function record(source, key, check) {
+  function record(source, key, check, items) {
     checks.delete(key);
     checks.set(key, { source, ...check, at: now().toISOString() });
+    if (Array.isArray(items)) onItems?.(source, key, items);
   }
   function observe(tool, result) {
     // A malformed tool request still goes through the normal tool error

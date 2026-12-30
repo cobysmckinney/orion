@@ -43,6 +43,12 @@ export function rememberLearnedMemory(saved) {
   return entry.stamp;
 }
 
+export async function rememberLearnedMemoryAsync(saved) {
+  const entry = { name: saved.name, stamp: Date.parse(saved.updated), revision: memoryRevision(saved) };
+  await changeUndoableAsync(list => [...list.filter(item => item.name !== entry.name), entry].slice(-MAX_UNDOABLE));
+  return entry.stamp;
+}
+
 const withoutEntry = (name, stamp) => list => list.filter(item => item.name !== name || item.stamp !== stamp);
 
 // Deletes the memory the loop created. If it had replaced another memory,
@@ -65,6 +71,17 @@ export async function undoLearnedMemoryAsync(name, stamp) {
 
 // Older entries carry just the stamp. For both formats pass the revision we
 // checked to the delete so an edit while waiting for the lock is caught too.
+// The desktop checks all entries in a reply from a single pair of reads.
+export function availableMemoryUndos(memories) {
+  const versions = new Map();
+  for (const entry of undoable()) {
+    const memory = memories.get(entry.name);
+    if (memory && Date.parse(memory.updated) === entry.stamp &&
+        (entry.revision === undefined || memoryRevision(memory) === entry.revision)) versions.set(entry.name, entry.stamp);
+  }
+  return versions;
+}
+
 function checkUndoable(name, stamp) {
   const memory = readMemory(name);
   if (!memory) throw new Error("That memory is already gone.");

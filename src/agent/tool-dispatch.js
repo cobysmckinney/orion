@@ -17,11 +17,13 @@ import { toolStepSummary } from "../tool-presentation.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { WAITING_FOR_ANSWER, MAX_APPROVAL_LABEL } from "../approval-wording.js";
 import { formatToolApproval } from "../ui-helpers.js";
-import { loadApprovalRules, decideApproval, addApprovalRuleAsync, alwaysAllowOffer, describeRule,
+import { loadApprovalRules, decideApproval, addApprovalRuleAsync, alwaysAllowOffer, offerStillMatches, describeRule,
   waitForApprovalRules, approvalRulesUnchanged, preflightShell, deniedEverywhere, approvalEffect, modelReason } from "../approvals.js";
 import { reportIncident } from "../incidents.js";
 import { toolStarted } from "../watchdog-state.js";
-import { BOOKKEEPING_TOOLS } from "../task-evidence.js";
+import { captureUndo, observeCall } from "./reply-record.js";
+import { scopedApproval } from "../approval-scopes.js";
+import { BOOKKEEPING_TOOLS, refusalKeys, MAX_DENIALS } from "../task-evidence.js";
 import { workspaceDirectory } from "../workspace.js";
 import { featurePreflight, featureToolLocation, assessFeatureTool, prepareFeatureCall, bindFeatureCall, checkFeatureCall, notifyFeatureEvidence, featureResultImage,
   FEATURE_UNRECORDED_TOOLS, ownToolArgs } from "../features/index.js";
@@ -91,7 +93,7 @@ function headlessRiskDenial(risk) {
       + "and this unattended run has no one to approve it. Do not retry or work around it. Tell the user so they can run it "
       + "in an interactive Gizmo session and choose Always allow there, which saves a rule for this exact command in this folder "
       + `to ${APPROVALS_PATH}.`,
-    denied: true, risk,
+    denied: true, risk, not_executed: true, approval_status: "skipped",
   };
 }
 
@@ -139,7 +141,7 @@ function headlessAlwaysConfirmDenial(tool, elevated) {
     error: `Not executed: ${tool.name} needs the user's approval for every call${elevated ? " (it runs as Administrator)" : ""}, `
       + "and this unattended run has no one to approve it. Do not retry or work around it. Tell the user so they can run it "
       + "directly with a bot in Gizmo.",
-    denied: true, not_executed: true,
+    denied: true, not_executed: true, approval_status: "skipped",
   };
 }
 
@@ -149,7 +151,7 @@ function subagentElevationDenial(tool, agent) {
     error: `Not executed: this ${tool.name} call would run as Administrator, and a subagent runs nothing elevated. Nothing was changed. `
       + `Do not retry or work around it. Finish with what you have and report this step as a gap: the ${agent.label} subagent cannot do it, `
       + "the main conversation can, with the user's approval.",
-    denied: true, not_executed: true, needs_admin: true,
+    denied: true, not_executed: true, needs_admin: true, approval_status: "blocked",
   };
 }
 
@@ -161,11 +163,13 @@ function headlessApprovalDenial(tool, source) {
   return {
     error: `Not executed: ${tool.name} needs the user's approval (${why}), and this unattended run has no one to approve it. ` +
       "Nobody was asked. Do not retry or work around it. Tell the user so they can run it directly with a bot in Gizmo.",
-    denied: true, not_executed: true,
+    denied: true, not_executed: true, approval_status: "skipped",
   };
 }
 
 const updateRejection = () => ({ error: 'Not executed: task update received before dispatch; pending proposal rejected.', not_executed: true, blocked_by_update: true });
+const userDenial = () => ({ error: "User denied this operation; nothing executed. Do not retry without new user direction.",
+  denied: true, not_executed: true, approval_status: "denied" });
 
 // Tools can opt out of the task record with evidence: false.
 const UNRECORDED_TOOLS = new Set([...FEATURE_UNRECORDED_TOOLS, ...TOOL_DEFINITIONS
@@ -196,7 +200,7 @@ export function liveOutput(sink, tool) {
 
 export function installToolDispatch(ctx) {
   const managed = ctx.dependencies?.machinePolicy ?? machinePolicy();
-  const { telemetry, toolStarts, actionIds, featureClaims, featureRefusals, confirmSerially, checkCurrent, isCurrent } = ctx;
+  const { telemetry, toolStarts, actionIds, featureClaims, featureRefusals, checkCurrent, isCurrent } = ctx;
   // Feature dispatch hooks (src/features/index.js) see the agent's feature
   // states and the active task.
   const hookContext = (extra) => ({ taskId: ctx.activeTaskEvidence?.taskId ?? null, ...extra });
@@ -205,11 +209,12 @@ export function installToolDispatch(ctx) {
   // The host's ceiling covers every frame before feature claims, approvals
   // or Always allow rules. A refused proposal never opens a pending write.
   function readOnlyRefusal(turn, tool) {
-    const refusal = ctx.dependencies?.admitTool?.(tool);
-    if (refusal) return refusal;
+    const root = turn.current?.turn;
+    const refusal = ctx.dependencies?.admitTool?.(tool) ?? root?.policy?.admitProposal?.(root, tool);
+    if (refusal) return { ...refusal, approval_status: refusal.approval_status === "denied" ? "denied" : "blocked" };
     if (!ctx.dependencies?.readOnly || readOnly(turn, tool)) return null;
     return { error: "Not executed. This run is read-only. Report the missing step without retrying it.",
-      denied: true, not_executed: true };
+      denied: true, not_executed: true, approval_status: "blocked" };
   }
   function inspectionKey(turn, tool) {
     const definition = turn.toolset.definitions.find(item => item.function?.name === tool.name);
@@ -241,11 +246,18 @@ export function installToolDispatch(ctx) {
     turn.sink.setState(count > 1 ? `Tools (${count})` : `Tool: ${tool.name}`, true);
   }
 
-  async function confirmCall(turn, request, options) {
+  async function confirmCall(turn, request, options, refused, recordDecision) {
     turn.pendingApprovals = (turn.pendingApprovals ?? 0) + 1;
     try {
       turn.sink.setState(WAITING_FOR_ANSWER, true);
-      return await confirmSerially(request, options);
+      // Record before releasing the queue. A second frame may already
+      // be waiting in it for exactly the decision the user just made.
+      return await ctx.promptSerially(async () => {
+        if (refused()) return false;
+        const answer = await ctx.ui.confirmTool(request, options);
+        if (!options.signal.aborted) recordDecision(answer);
+        return answer;
+      }, options);
     } finally {
       turn.pendingApprovals--;
       showRunningTools(turn, request);
@@ -265,6 +277,7 @@ export function installToolDispatch(ctx) {
     };
     const context = { signal: turn.signal, requestId: current.id, generation: current.generation,
       actionId: actionIds.get(tool) ?? null,
+      ...(current.review && { singleDirectory: true }),
       scheduled: Boolean(ctx.dependencies?.scheduledJob),
       authorizedSkillName: ctx.skillAuthoringName, conversationId: ctx.conversationId,
       // What a running /learn task learns from ("" otherwise): save_skill
@@ -287,13 +300,63 @@ export function installToolDispatch(ctx) {
     // checked before anything else, so a refused call never asks the user.
     const refused = readOnlyRefusal(turn, tool) ?? turn.admit?.(tool);
     if (refused) return refused;
+    const evidence = ctx.activeTaskEvidence;
+    const denials = evidence?.denials;
+    const definition = toolset.definitions.find((candidate) => candidate.function?.name === tool.name);
+    let keys, editTarget, selection, equivalent, editArgs;
+    function denialKeys() {
+      if (keys) return keys;
+      const args = ownToolArgs(tool.name, tool.args);
+      const name = definition?.shellCommand === "local" ? "run_shell" : tool.name;
+      let targets;
+      try { targets = definition?.approvalTargets?.(args); } catch { /* Normal validation handles malformed input. */ }
+      ({ keys, editTarget, selection, equivalent } = refusalKeys(name, args, targets));
+      if (editTarget) editArgs = args;
+      return keys;
+    }
+    // A retry is always a fresh, one-time decision, even if another
+    // file was just granted access to the entire workspace. The durable
+    // denial still protects later proposals, other frames and restarts.
+    const review = current.reconsider;
+    // “Ask again” is about the previous proposal, including its exact
+    // change. A different edit must be requested in its own right.
+    const retry = review?.keys.size && (review.revision
+      ? denialKeys().some(key => review.keys.has(key)) && editArgs && review.revision(editArgs, denials.has(selection))
+      : denialKeys().every(key => review.keys.has(key)) && review.matches(tool));
+    let confirmedRetry = false;
+    const refusedBy = (set, exception) => {
+      if (!set?.size) return false;
+      const refused = key => set.has(key) && !exception?.has(key);
+      return set.size >= MAX_DENIALS || denialKeys().some(refused) || Boolean(equivalent && refused(equivalent));
+    };
+    const root = current.turn;
+    // A parallel frame may have spent a one-time exception while this
+    // proposal was waiting for the prompt or its final dispatch.
+    const deniedBefore = () => !confirmedRetry && root?.policy?.admitProposal?.(root, tool) ||
+      refusedBy(ctx.ui.previousDenials) ||
+      refusedBy(denials, retry && (confirmedRetry || current.reconsider === review) ? review.keys : null);
+    const recordDecision = answer => {
+      if (!denials || proposalRefusal()) return;
+      if (retry) {
+        confirmedRetry = answer === true;
+        // Each distinct edit still requires its own fresh approval. A
+        // second refusal protects that file for the rest of this turn.
+        if (!review.revision) current.reconsider = null;
+        else if (!confirmedRetry) review.keys.delete(editTarget);
+      }
+      if (answer === false) {
+        const refused = denialKeys();
+        evidence.recordRefusal([...refused, ...[selection, equivalent].filter(Boolean)], editTarget, tool.name);
+      }
+      if (answer === false || answer === true) root?.policy?.onApprovalDecision?.(root, tool, answer);
+    };
+    if (deniedBefore()) return userDenial();
     if (toolDisabled(tool.name, managed)) {
       recordDiagnostic("approval", { tool: tool.name, decision: "refused", source: "policy" });
-      return { error: "Disabled by your administrator. Nothing ran.", denied: true, not_executed: true };
+      return { error: "Disabled by your administrator. Nothing ran.", denied: true, not_executed: true, approval_status: "blocked" };
     }
     const approvalRules = loadApprovalRules();
     for (const warning of approvalRules.warnings) warnOnce(sink, warning);
-    const definition = toolset.definitions.find((candidate) => candidate.function?.name === tool.name);
     // PowerShell commands are parsed first: a syntax error never runs, and
     // the parsed commands add precise findings to the text classifier's.
     // A deny rule still wins without a parse.
@@ -317,7 +380,7 @@ export function installToolDispatch(ctx) {
     checkTurn(turn);
     if (assessment?.blocked) {
       recordDiagnostic("approval", { tool: tool.name, decision: "refused", source: "policy" });
-      return assessment.blocked;
+      return assessment.invalid ? assessment.blocked : { approval_status: "blocked", ...assessment.blocked };
     }
     // Recheck for a follow-up without spending another subagent tool call.
     const superseded = proposalRefusal();
@@ -328,26 +391,48 @@ export function installToolDispatch(ctx) {
       return subagentElevationDenial(tool, turn.agent);
     }
     const approval = approvalOf(definition, tool);
-    const { decision, source, risk, policy, folder, overrides } = decideApproval(tool, {
+    const approvalOptions = {
       readOnly: readOnly(turn, tool), confirmTools: ctx.confirmTools(),
       approval, rules: approvalRules.rules,
       parsedFindings: preflight?.findings, toolFindings: assessment?.findings, policy: assessment?.policy,
-      alwaysConfirm: definition?.alwaysConfirm === true || managed.requireApproval.includes(tool.name),
+      alwaysConfirm: Boolean(current.review || retry) || definition?.alwaysConfirm === true || managed.requireApproval.includes(tool.name) ||
+        Boolean(current.turn?.policy?.confirmProposal?.(current.turn, tool)),
       location, learning: Boolean(context.learningSource),
-    });
+    };
+    const { decision, source, risk, policy, folder, overrides } = decideApproval(tool, approvalOptions);
     if (decision !== "allow" || source === "rule") recordDiagnostic("approval", { tool: tool.name, decision, source });
     // Categories only: the command text is a tool argument and never logged.
     if (risk) recordDiagnostic("command_risk", { tool: tool.name, decision, kind: riskCategories(risk), count: risk.findings.length });
     if (decision === "deny") {
       // Said once: a rule earlier in the list would have let this through.
       if (overrides) warnOnce(sink, `A block rule in ${APPROVALS_PATH} stopped ${tool.name} although an earlier rule there matches it: block rules apply wherever they are in the list.`);
-      return { error: `Blocked by an approval rule in ${APPROVALS_PATH}; nothing executed. Do not retry; ask the user if this is needed.`, denied: true };
+      return { error: `Blocked by an approval rule in ${APPROVALS_PATH}; nothing executed. Do not retry; ask the user if this is needed.`,
+        denied: true, not_executed: true, approval_status: "blocked" };
     }
+    let scoped, reviewedRule;
     if (decision === "ask") {
+      const targets = assessment?.targets;
+      const reviewRequired = source === "always" || Boolean(policy) || approval === "always";
+      const allowAlways = tool.name !== "save_skill" && !reviewRequired && !(targets && risk) && !elevated;
+      if (allowAlways && !turn.agent?.name?.startsWith("@") && (!risk || tool.name === "run_shell") &&
+          !approvalRules.warnings.length) {
+        scoped = scopedApproval(tool, { task: ctx.activeTaskEvidence, rules: approvalRules.rules, location, folder });
+        if (scoped?.warning) warnOnce(sink, scoped.warning);
+        if (scoped?.match) {
+          reviewedRule = scoped.offer.rule;
+          return runAction();
+        }
+      }
       if (source === "always" && isHeadless()) return headlessAlwaysConfirmDenial(tool, elevated);
       if (risk && isHeadless()) return headlessRiskDenial(risk);
       // A scheduled run's own mode is its task's (src/scheduler.js sets it).
-      if (isHeadless()) return headlessApprovalDenial(tool, source);
+      if (isHeadless()) {
+        if (!turn.agent && !reviewRequired && !elevated && !tool.args.batch_link &&
+            (source === "default" || source === "rule")) {
+          ctx.ui.skippedApproval?.(tool, { actionId: context.actionId, workspace: context.workspace });
+        }
+        return headlessApprovalDenial(tool, source);
+      }
       if (typeof ctx.ui.confirmTool !== "function") throw new Error("Tool approval UI is unavailable; nothing executed.");
       // The UI receives the risk twice: as tool.risk (folded into the
       // approval text by formatToolApproval) and as options.risk.
@@ -355,10 +440,8 @@ export function installToolDispatch(ctx) {
       // targets (run_remote) lists the hosts and why the prompt is forced.
       // agent names the subagent asking, so the user knows who wants it.
       // A forced, always-ask or risky remote prompt cannot become an "always allow" rule.
-      const targets = assessment?.targets;
       // A detail that never settles (a page that stopped answering) must not
       // keep /stop from ending the request.
-      const reviewRequired = source === "always" || Boolean(policy) || approval === "always";
       const { request: base, detail, unavailable } = await awaitWithSignal(approvalRequest(tool, definition, risk, context), context.signal);
       const withdrawn = proposalRefusal();
       if (withdrawn) return withdrawn;
@@ -371,21 +454,24 @@ export function installToolDispatch(ctx) {
       if (reviewRequired && formatToolApproval(request).length > MAX_APPROVAL_LABEL) {
         return { error: "The request is too large to show for approval. Split it into smaller requests. Nothing ran.", not_executed: true };
       }
-      const allowAlways = tool.name !== "save_skill" && approval !== "always" && source !== "always"
-        && !policy && !(targets && risk) && !elevated;
       // What "Always allow" saves is worked out before asking, so the prompt
       // states its scope and the rule saved is the one described. When no
       // rule can be saved the prompt says why instead of offering it.
-      const offer = allowAlways ? alwaysAllowOffer(tool, { folder, location }) : null;
+      const offer = allowAlways ? scoped?.offer ?? alwaysAllowOffer(tool, { folder, location }) : null;
+      reviewedRule = offer?.rule;
       const always = offer?.rule ? { allowAlways: true, alwaysScope: offer.scope }
         : { allowAlways: false, ...(offer?.unavailable ? { alwaysUnavailable: offer.unavailable } : {}) };
+      if (scoped?.offer) Object.assign(always, { allowTask: scoped.task, allowBot: true, approvalOwner: scoped.name });
       const approved = await confirmCall(turn, request, { ...context, ...always, ...(request.risk ? { risk: request.risk } : {}),
-        ...(elevated ? { elevated: true } : {}), ...(targets ? { targets } : {}), ...(turn.agent ? { agent: turn.agent.label } : {}) });
-      if (approved === "always" && offer?.rule) return rememberAfterSuccess(offer);
+        ...(elevated ? { elevated: true } : {}), ...(targets ? { targets } : {}), ...(turn.agent ? { agent: turn.agent.label } : {}) },
+      () => deniedBefore() || proposalRefusal(), recordDecision);
+      if (approved === "always" && offer?.rule || approved === "task" && always.allowTask || approved === "bot" && always.allowBot) {
+        return rememberAfterSuccess(offer, approved);
+      }
       const superseded = proposalRefusal();
       if (superseded) return superseded;
       if (approved !== true) {
-        return { error: "User denied this operation; nothing executed. Do not retry without new user direction.", denied: true };
+        return userDenial();
       }
     }
     return runAction();
@@ -393,7 +479,7 @@ export function installToolDispatch(ctx) {
     // An explicit Always allow choice needs a visible outcome even when a
     // final check refuses the action, the handler throws or the task changes.
     // Keep the notice out of the tool result and out of replacement chats.
-    async function rememberAfterSuccess(offer) {
+    async function rememberAfterSuccess(offer, choice) {
       const active = () => isCurrent(current) && !turn.signal.aborted;
       let saved;
       let reason = "The task changed before the action ran.";
@@ -408,7 +494,7 @@ export function installToolDispatch(ctx) {
           return { error: "The approval rules could not be checked. Nothing ran.", not_executed: true };
         }
         reason = "Gizmo couldn't confirm that the action succeeded.";
-        const result = await runAction();
+        const result = await runAction(choice);
         if (result?.not_executed || result?.denied) {
           reason = "The action didn't run.";
           return result;
@@ -416,23 +502,37 @@ export function installToolDispatch(ctx) {
         if (!result || isToolFailure(result) || result.outcome_unknown) return result;
         reason = "The task or approval rules changed.";
         try {
-          saved = await addApprovalRuleAsync(offer.rule, APPROVALS_PATH, () =>
-            active() && !current.pendingUpdate && current.steeringRevision === proposalRevision && approvalRulesUnchanged(approvalRules));
+          const stillValid = () => active() && !current.pendingUpdate && current.steeringRevision === proposalRevision && approvalRulesUnchanged(approvalRules);
+          saved = choice === "always" ? await addApprovalRuleAsync(offer.rule, APPROVALS_PATH, stillValid) : await scoped.save(choice, stillValid);
         } catch (error) {
           reason = `Gizmo couldn't update the approval rules. ${error.message}`;
         }
-        if (saved && active()) {
+        if (saved && active() && choice !== "always") {
+          const who = choice === "task" ? "This task only" : `${scoped.name} only, including scheduled work`;
+          ctx.ui.message("SYSTEM", `${who}. Gizmo can skip this prompt for ${offer.scope}. Revoke permission #${saved.id.slice(0, 8)} in Settings, Rules.`);
+        } else if (saved && active()) {
           sink.activity(`Approval rule added to ${APPROVALS_PATH}: ${describeRule(saved)}`);
           ctx.ui.message("SYSTEM", `Saved an approval rule: this prompt is skipped from now on for ${offer.scope}. `
             + `Change or remove it in Settings, Rules (${APPROVALS_PATH}).`);
         }
         return result;
       } finally {
-        if (!saved && active()) ctx.ui.message("SYSTEM", `Gizmo didn't save your “Always allow” choice. ${reason}`);
+        if (!saved && active()) ctx.ui.message("SYSTEM", `Gizmo didn't save your “${choice === "task" ? "Allow for this task" : "Always allow"}” choice. ${reason}`);
       }
     }
 
-    async function runAction() {
+    function rulesStillApply(saving) {
+      if (approvalRulesUnchanged(approvalRules)) return true;
+      // A scope is pinned to the exact Ask rule in force when it was
+      // offered. Recheck ordinary calls against the current rules instead.
+      if (saving || scoped?.match) return false;
+      const fresh = loadApprovalRules();
+      if (fresh.warnings.length || !approvalRulesUnchanged(fresh)) return false;
+      const currentDecision = decideApproval(tool, { ...approvalOptions, rules: fresh.rules });
+      return currentDecision.decision === decision && currentDecision.source === source;
+    }
+
+    async function runAction(saving) {
       const stale = proposalRefusal();
       if (stale) return stale;
       // A subagent runs inside the calling frame, so delegation is the engine's
@@ -444,8 +544,18 @@ export function installToolDispatch(ctx) {
       const result = await awaitWithSignal(Promise.resolve().then(() => {
         const refusal = proposalRefusal();
         if (refusal) return refusal;
-        if (decision === "ask" && !approvalRulesUnchanged(approvalRules)) {
-          return { error: "The approval rules changed while you were reviewing the action. Review it again. Nothing ran.", not_executed: true };
+        if (deniedBefore()) return userDenial();
+        // Cover edits during asynchronous preflight too, including a
+        // newly added block or a pinned script changed since an auto-allow.
+        const usingGrant = Boolean(scoped?.match || saving === "bot" || saving === "task");
+        if (!rulesStillApply(saving) || scoped?.offer && !scoped.unchanged({ usingGrant }) ||
+            reviewedRule && !offerStillMatches(tool, reviewedRule, location) ||
+            source === "rule" && decideApproval(tool, approvalOptions).decision !== decision) {
+          return { error: "The approval rules, destination or script changed. Review the action again. Nothing ran.",
+            not_executed: true, approval_status: "blocked" };
+        }
+        if (current.review && !current.review.stillValid(tool)) {
+          return { error: "This review is no longer current. Nothing ran.", not_executed: true, approval_status: "blocked" };
         }
         // Features recheck what their claim bound before approval.
         const featureRefusal = checkFeatureCall(ctx.featureStates, tool, featureClaims.get(tool),
@@ -489,8 +599,11 @@ export function installToolDispatch(ctx) {
     for (const batch of groupToolBatches(tools, toolset.definitions)) {
       if (!isCurrent(current) || signal.aborted || turn.failureStop) break;
       if (current.pendingUpdate) {
-        for (const { tool, index } of batch) history[resultStart + index] = toolResultMessage(tool,
-          { error: 'Not executed: task update received; proposal rejected.', not_executed: true }, mode);
+        for (const { tool, index } of batch) {
+          const result = { error: 'Not executed: task update received; proposal rejected.', not_executed: true };
+          recordActivity(turn, tool, result, true);
+          history[resultStart + index] = toolResultMessage(tool, result, mode);
+        }
         unsaved = true;
         continue;
       }
@@ -498,7 +611,9 @@ export function installToolDispatch(ctx) {
       // planned on the assumption that it succeeded.
       if (sequenceFailure) {
         for (const { tool, index } of batch) {
-          history[resultStart + index] = toolResultMessage(tool, { error: `Not executed: an earlier operation in this reply (${sequenceFailure}) failed.`, not_executed: true }, mode);
+          const result = { error: `Not executed: an earlier operation in this reply (${sequenceFailure}) failed.`, not_executed: true };
+          recordActivity(turn, tool, result, true);
+          history[resultStart + index] = toolResultMessage(tool, result, mode);
         }
         unsaved = true;
         continue;
@@ -607,6 +722,9 @@ export function installToolDispatch(ctx) {
     return Promise.allSettled(batch.map(async ({ tool }) => {
       const raw = await dispatchOne(tool);
       if (!isCurrent(current)) return;
+      const undo = captureUndo(turn, tool, raw);
+      if (undo) await undo;
+      if (!isCurrent(current)) return;
       const durationMs = Date.now() - (toolStarts.get(tool) ?? Date.now());
       const { result, whole } = boundedOutcome(raw, tool);
       turn.runningTools.delete(tool);
@@ -617,6 +735,12 @@ export function installToolDispatch(ctx) {
       showRunningTools(turn);
       return { result, whole, durationMs };
     }));
+  }
+
+  // Display-only receipts must never interrupt the dispatch sequence.
+  function recordActivity(turn, tool, result, failed) {
+    try { observeCall(ctx, turn, tool, result, failed, readOnly(turn, tool)); }
+    catch { if (turn.current?.turn?.replyRecord) turn.current.turn.replyRecord.more = true; }
   }
 
   // Updates the frame's loop detection, pending screenshot and
@@ -632,6 +756,7 @@ export function installToolDispatch(ctx) {
       ctx.queuedImages = [];
     }
     trackVerification(turn, tool, result);
+    recordActivity(turn, tool, result, failed);
     // A read-only subagent (researcher, verifier) counts as an observation;
     // one that can make changes counts as a mutation, like any other call.
     // Keeping notes (update_plan, task_notes, ...) or asking the user looks

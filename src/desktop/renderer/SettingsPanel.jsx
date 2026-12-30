@@ -11,6 +11,7 @@ import { SubagentsSettings } from './SubagentsSettings.jsx';
 import { ConnectionsSettings } from './ConnectionsSettings.jsx';
 import { DictationSettings } from './Dictation.jsx';
 import { CustomToolsSettings } from './CustomToolsSettings.jsx';
+import { ScopedPermissions } from './ScopedPermissions.jsx';
 import { DataTransferSettings } from './DataTransferSettings.jsx';
 import { LEARNING_MODE_LABELS } from './learning-view.js';
 import { SETTINGS_TABS, settingsTab, tabAfterKey, findSettings } from './settings-tabs.js';
@@ -323,16 +324,19 @@ function Permissions({ onError }) {
     <details className="connection-options">
       <summary>How rules work</summary>
       <p className="settings-empty">Blocks also apply to scheduled work. Use Move up or Move down to change the order of Allow and Ask rules.</p>
-      <p className="settings-empty">Always allow adds a rule at the top. Risky commands still ask unless you chose Always allow for that exact command in that folder.</p>
+      <p className="settings-empty">All-bot rules also apply to future bots. An allowance for a bot or task can answer the same Ask prompt. New matching Ask rules require a new decision.</p>
+      <p className="settings-empty">Risky commands still ask unless you allowed that exact command in that folder and its scripts are unchanged. Required reviews always ask.</p>
     </details>
     <LoadError request={request} label="saved rules" />
+    {data?.scopes && <ScopedPermissions scopes={data.scopes} request={request} onError={onError} remove={api.removeScopedPermission} />}
+    <h3 className="rule-section-head">Rules for all bots</h3>
     {adding && <RuleForm tools={data?.tools} onAdded={next => { setData(next); setAdding(false); }} onCancel={() => setAdding(false)} />}
     {blocks.length > 0 && <p className="rule-section-head">Block: apply wherever they are</p>}
     {blocks.map((entry, position) => row(entry, position, blocks))}
     {ordered.length > 0 && <p className="rule-section-head">Allow and ask: checked from the top, the first match decides</p>}
     {ordered.map((entry, position) => row(entry, position, ordered))}
     {others.map((entry, position) => row(entry, position, others))}
-    {data && !rules.length && !data.warnings.length && !adding && <p className="settings-empty">No saved rules. Gizmo works on its own and asks before sensitive actions.</p>}
+    {data && !rules.length && !data.warnings.length && !adding && <p className="settings-empty">No global rules. Gizmo follows each task’s approval settings.</p>}
     {data?.warnings.map(warning => <p key={warning} className="form-error">{warning}</p>)}
   </SettingsGroup>;
 }

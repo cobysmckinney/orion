@@ -1235,12 +1235,13 @@ const isReflection = (messages) => typeof messages[0]?.content === "string" && m
 
 // Five tool rounds, then a final reply. Reflection calls are answered by
 // `reflect` (a function returning a promise the test controls).
-function scriptedAgent({ rounds = 5, reflect, dependencies = {} } = {}) {
+function scriptedAgent({ rounds = 5, reflect, beforeReply, dependencies = {} } = {}) {
   const sent = [];
   let step = 0;
   const api = async (messages, _onText, signal, options) => {
     if (isReflection(messages)) { sent.push({ reflection: true, messages, options }); return reflect(messages, options, signal); }
     sent.push({ reflection: false });
+    await beforeReply?.(agent, step);
     if (++step <= rounds) return toolCall("check_spooler", { command: `Get-Service Spooler -ComputerName prn0${step}` });
     step = 0; // every request: `rounds` tool calls, then a final reply
     return final();
@@ -1273,6 +1274,116 @@ test("a qualifying task triggers exactly one non-blocking reflection that learns
   assert.equal(notice.version, 1);
   await agent.quit();
 });
+
+test("a follow-up stops a pending background review from saving knowledge after the user opts out", async () => {
+  const gate = Promise.withResolvers();
+  const { agent, ui, sent } = scriptedAgent({ reflect: async () => {
+    await gate.promise;
+    return final(JSON.stringify({ action: "create_skill", skill: skill() }));
+  } });
+  await agent.start();
+  try {
+    await agent.submit("Check each print queue and summarize the result.");
+    assert.equal(sent.filter(entry => entry.reflection).length, 1);
+    await agent.submit("Do not remember this.");
+    gate.resolve();
+    await learningIdle();
+    assert.equal(existsSync(join(SKILLS_DIR, "restart-print-spooler.md")), false);
+    assert.ok(!ui.events.some(event => event[0] === "learned"));
+  } finally {
+    gate.resolve();
+    await agent.quit();
+  }
+});
+
+for (const instruction of ["Cancel the pending save.", "I take back my request to save this.", "I do not want this saved."]) {
+  test("a live withdrawal in the next turn immediately stops delayed learning · " + instruction, async () => {
+    const gate = Promise.withResolvers();
+    let pending = false;
+    const { agent } = scriptedAgent({
+      reflect: async () => {
+        pending = true;
+        await gate.promise;
+        return final(JSON.stringify({ action: "create_skill", skill: skill() }));
+      },
+      beforeReply: async (running, step) => {
+        if (step || !pending) return;
+        await running.submit("/update " + instruction);
+        await running.submit("/update Check item A.");
+        gate.resolve();
+        await learningIdle();
+      },
+    });
+    await agent.start();
+    try {
+      await agent.submit("Please remember that I use shipping dates. Check the five queues.");
+      assert.equal(pending, true);
+      await agent.submit("Which item did you check?");
+      assert.ok(agent.sessionSnapshot().knowledgeHolds.length);
+      assert.equal(readSkillFile("restart-print-spooler"), null);
+    } finally {
+      gate.resolve();
+      await agent.quit();
+    }
+  });
+}
+
+for (const route of ["fresh", "refused", "other", "disputed", "reopened", "deleted"]) {
+  test("a delayed review belongs only to its original conversation after /new · " + route, async () => {
+    const { loadSession, deleteSession, sessionExists } = await import("../src/sessions.js");
+    const gate = Promise.withResolvers();
+    const proposal = { action: "save_memory", memory: { name: "spooler-scope", description: "Printer group",
+      type: "fact", content: "The print servers are prn01 to prn05." } };
+    const { agent, ui, sent } = scriptedAgent({ reflect: async () => {
+      await gate.promise;
+      return final(JSON.stringify(proposal));
+    } });
+    await agent.start();
+    try {
+      await agent.submit("Check each print queue and summarize the result.");
+      const original = agent.conversationId;
+      let id = agent.recoveryId;
+      assert.equal(sent.filter(entry => entry.reflection).length, 1);
+      const first = loadSession(id).replyRecords.at(-1);
+      if (route === "refused") await agent.submit("Do not remember this.");
+      if (route === "disputed") await agent.submit("That result is wrong.");
+      await agent.submit("/new");
+      if (route === "reopened") {
+        await agent.submit("/resume " + id);
+        await agent.submit("Don't remember this.");
+        id = agent.recoveryId;
+        await agent.submit("/new");
+      }
+      if (route === "other") await agent.submit("Just this time, show page numbers.");
+      if (route === "deleted") deleteSession(id);
+      assert.notEqual(agent.conversationId, original);
+      gate.resolve();
+      await learningIdle();
+      assert.ok(!ui.events.some(event => event[0] === "learned"));
+      assert.ok(!agent.sessionSnapshot().replyRecords?.some(reply => reply.actions.some(action => action.library)));
+      if (route === "deleted") {
+        assert.equal(sessionExists(id), false);
+        assert.ok(!listMemories().some(memory => memory.name === "spooler-scope"));
+        return;
+      }
+      const receipt = loadSession(id).replyRecords.find(reply => reply.id === first.id);
+      const saved = receipt.actions.find(action => action.library === "memory");
+      if (route === "refused" || route === "disputed" || route === "reopened") {
+        assert.equal(saved, undefined);
+        assert.ok(!listMemories().some(memory => memory.name === "spooler-scope"));
+      } else {
+        assert.equal(readMemory("spooler-scope").learned_from, original);
+        assert.equal(saved?.name, "spooler-scope");
+        assert.equal(saved.version, Date.parse(readMemory("spooler-scope").updated));
+        const { undoLearnedMemory } = await import("../src/learning/memory-undo.js");
+        assert.equal(undoLearnedMemory(saved.name, saved.version).action, "memory_deleted");
+      }
+    } finally {
+      gate.resolve();
+      await agent.quit();
+    }
+  });
+}
 
 test("a memory saved by the review is announced with what Undo needs and records the chat's conversation", async () => {
   const { undoLearnedMemory } = await import("../src/learning/memory-undo.js");

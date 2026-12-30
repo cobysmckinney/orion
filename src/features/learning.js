@@ -101,8 +101,8 @@ export default {
   settle: (state) => state?.idle?.(),
   onRequestFinished: (event, { state }) => state?.onRequestFinished?.(event),
   turnNotes,
-  memoryNotes(_state, { userText, memories }) {
-    const recalled = recalledMemoriesNote(userText, memories);
+  memoryNotes(_state, { userText, memories, onRecall }) {
+    const recalled = recalledMemoriesNote(userText, memories, onRecall);
     return recalled ? { "Recalled memories": recalled } : {};
   },
   actions: {

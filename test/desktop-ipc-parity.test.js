@@ -26,7 +26,7 @@ const declared = (path) => IPC_METHODS.find((entry) => entry.path === path);
 // actions registered in one loop.
 function mainChannels() {
   const channels = new Set();
-  for (const file of ["src/desktop/main.js", "src/desktop/history.js", "src/desktop/automation-handlers.js"]) {
+  for (const file of ["src/desktop/main.js", "src/desktop/history.js", "src/desktop/replies.js", "src/desktop/automation-handlers.js"]) {
     const text = source(file);
     for (const match of text.matchAll(/\bhandle\('([^']+)'/g)) channels.add(match[1]);
     for (const match of text.matchAll(/for \(const (\w+) of \[([^\]]+)\]\) handle\(`([a-z]+):\$\{\1\}`/g)) {
@@ -138,7 +138,7 @@ test("main checks every call with the same table before its handler runs", () =>
   assert.throws(check("browser:navigate", "t1", 5), /Invalid address\./);
   assert.throws(check("artifacts:show", "chat-x", "x1"), /Invalid artifact\./);
   assert.throws(check("learning-suggestion", null, "s1", "reject", "edited"), /Invalid suggestion\./);
-  for (const channel of ["memories", "skills", "learning", "memory-save", "memory-delete", "memory-undo", "learning-edit", "learning-source"]) {
+  for (const channel of ["memories", "skills", "learning", "memory-save", "memory-recall", "memory-delete", "memory-undo", "learning-edit", "learning-source"]) {
     assert.throws(check(channel), /Invalid bot\./);
     assert.throws(check(channel, "../other"), /Invalid bot\./);
   }

@@ -119,7 +119,7 @@ export function installCommandHandlers(ctx) {
       ui.setPlan?.(ctx.plan);
       ctx.publishContinuation();
       // The caution about saved requests (ctx.resumeNotice) is for the model.
-      const messages = showHistory(ui, ctx.conversation, { bridge: saved.toolMode === "bridge", savedModel: saved.model, currentModel: ctx.currentModel(),
+      const messages = showHistory(ui, ctx.conversation, { replies: ctx.replyRecords, bridge: saved.toolMode === "bridge", savedModel: saved.model, currentModel: ctx.currentModel(),
         savedWorkspace: saved.workspace, foreignWorkspace: mismatch && !reopen, toolMode: ctx.toolMode, previousToolMode });
       recordDiagnostic("session_restored", { duration_ms: Date.now() - restoringAt, messages });
       ui.activity(`Resumed ${saved.id}: tool mode ${ctx.toolMode} (in memory only); endpoint and key unchanged.`);

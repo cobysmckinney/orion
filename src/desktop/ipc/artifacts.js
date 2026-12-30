@@ -17,6 +17,12 @@ export default [
     returns: '`ArtifactView` or `null`',
     notes: 'Reads the shown artifact\'s file again.',
   }),
+  artifacts('stage', 'artifacts:stage', {
+    params: [chat(), arg('conversationId', v.string({ nonBlank: true, max: 160 })), artifact(),
+      arg('version', v.integer({ min: 1 })), arg('updatedAt', v.integer({ min: 0 })), arg('compare', v.boolean(), { default: false })],
+    invalid: 'Invalid file reference.', returns: 'an array of staged attachments',
+    notes: 'Copy the document on display into an unsent draft for the current conversation. For comparison, main asks for one other file and stages both together. Cancelling returns an empty list.',
+  }),
   // The panel closed: the page holds nothing.
   artifacts('clear', 'artifacts:clear', {
     returns: '`true`',

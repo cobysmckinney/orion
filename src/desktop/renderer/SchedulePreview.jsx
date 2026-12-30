@@ -55,9 +55,9 @@ export function BriefSources({ source = 'microsoft', onChange, compact = false }
 
 // spec: the schedule the form says now; item: the task being edited, or
 // null; owner: its bot; host: the Bots page's view ({ scheduler, background }).
-export function SchedulePreview({ spec, item = null, owner = null, approvalMode = 'auto', direct = false, host = null, showAccount = false, brief = false, compact = false }) {
+export function SchedulePreview({ spec, item = null, owner = null, approvalMode = 'auto', direct = false, host = null, showAccount = false, brief = false, followUp = false, compact = false }) {
   const now = useMinute();
-  const microsoft = useMicrosoftAccount(direct || brief);
+  const microsoft = useMicrosoftAccount(direct || brief || followUp);
   const times = useMemo(() => previewTimes(spec, item, now), [spec, item, now]);
   const facts = useMemo(() => previewFacts({ owner, item, approvalMode, scheduler: host?.scheduler, background: host?.background, microsoft, direct }),
     [owner, item, approvalMode, host, microsoft, direct]);
@@ -65,7 +65,7 @@ export function SchedulePreview({ spec, item = null, owner = null, approvalMode 
   if (!times.runs.length) return null;
   const state = previewStateText({ item, scheduler: host?.scheduler, spec });
   const [first] = times.runs;
-  if (brief) return <section className="schedule-preview brief-preview" aria-label="Daily brief details">
+  if (brief || followUp) return <section className="schedule-preview brief-preview" aria-label={followUp ? 'Follow-up details' : 'Daily brief details'}>
     <h3 aria-live="polite">Next local run · <time dateTime={first.iso}>{first.text}</time></h3>
     {first.note && <span className="schedule-preview-clock">{first.note}</span>}
     {state && <p className="schedule-preview-state">{state}</p>}

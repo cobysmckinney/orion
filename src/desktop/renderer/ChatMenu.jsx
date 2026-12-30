@@ -39,10 +39,14 @@ export function ConversationActions({ chat, bot, summary, busy, activityOpen, on
   const canRun = instructions && instructions !== DEFAULT_MISSION && !bot.runsDisabled;
   const unavailable = canRun && runNowUnavailable(bot);
   return <div ref={menu} className="header-menu" role="menu" aria-label="Conversation actions" onKeyDown={onMenuKeys}>
+    {(!bot || canCopy || summary?.sessionId) && <MenuItem id="new-conversation" disabled={!summary || !!bot && (busy || !!summary.pending || summary.workspaceMismatch)}
+      onClick={act(() => actions.newConversation(chat.id))}>
+      <Icon name="chat" size={16} /><span>New conversation<small>Keep this chat in history</small></span>
+    </MenuItem>}
     {canCopy && <MenuItem id="copy-conversation" onClick={copy}>
       <Icon name={copied ? 'check' : 'copy'} size={16} /><span>{copied ? 'Copied' : 'Copy messages'}</span></MenuItem>}
     {canManage && <>
-      {!busy && canSettle(summary) && <MenuItem id="settle-chat" onClick={act(() => actions.settle(chat.id, true))}
+      {!busy && !summary?.pending && canSettle(summary) && <MenuItem id="settle-chat" onClick={act(() => actions.settle(chat.id, true))}
         title="Finish this task and save the conversation"><Icon name="check" size={16} />Mark done</MenuItem>}
       {summary?.sessionId && <MenuItem id="keep-conversation" role="menuitemcheckbox" aria-checked={kept}
         disabled={busy || summary.workspaceMismatch} onClick={act(() => actions.keep(chat.id, !kept))}>
@@ -55,9 +59,9 @@ export function ConversationActions({ chat, bot, summary, busy, activityOpen, on
     {canRun && <MenuItem disabled={Boolean(unavailable)} title={unavailable || 'Run once in the background'}
       onClick={act(() => actions.runBot(bot.id))}><Icon name="play" size={16} />Run instructions now</MenuItem>}
     {(bot || canManage) && <span className="header-menu-sep" role="separator" />}
-    {bot && <MenuItem className="header-menu-item bot-bar-close" disabled={busy} onClick={act(() => actions.closeChat(chat.id))}>
+    {bot && <MenuItem className="header-menu-item bot-bar-close" disabled={busy || !!summary?.pending} onClick={act(() => actions.closeChat(chat.id))}>
       <Icon name="chat" size={16} /><span>End session<small>Keep messages and reports</small></span></MenuItem>}
-    {canManage && <MenuItem id="delete-chat" className="header-menu-item danger" disabled={busy} onClick={act(onDelete)}>
+    {canManage && <MenuItem id="delete-chat" className="header-menu-item danger" disabled={busy || !!summary?.pending} onClick={act(onDelete)}>
       <Icon name="trash" size={16} /><span>Delete conversation…</span></MenuItem>}
   </div>;
 }

@@ -188,7 +188,7 @@ function protectionAssessment(tool, host, reasons, headless) {
   if (!reasons.length) return null;
   if (headless) {
     return { blocked: { error: `Not executed: this ${tool} ${reasons.join("; ")}. That always needs the user's approval, and this unattended run has no one to ask. `
-      + "Do not work around it; tell the user so they can do it in an interactive Gizmo chat.", not_executed: true } };
+      + "Do not work around it; tell the user so they can do it in an interactive Gizmo chat.", not_executed: true, approval_status: "skipped" } };
   }
   return { findings: [], policy: { reasons },
     targets: { count: 1, hosts: [{ name: host.name, transport: host.transport, production: host.production, read_only: host.read_only }], reasons } };

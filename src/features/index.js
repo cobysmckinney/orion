@@ -45,6 +45,9 @@
 //                such a tool is not listed in readOnly.
 //                readOnlyView(definition) narrows a mixed tool's schema
 //                and optionally its effect in a host-enforced read-only run.
+//                approvalTargets(args) → object[]: the distinct operations in a
+//                request. A denied operation stays denied when repackaged in
+//                a batch or submitted separately. Only digests survive.
 //                inspectionKey(args) → string: optional resource identity for
 //                retrying an interrupted write. A read must return the same
 //                key to count as an inspection. Only a digest survives.
@@ -539,6 +542,8 @@ export function featureToolLocation(states = {}, tool) {
 
 // Approval-time assessment of a feature tool call, or null. An assessment is
 //   { blocked: result }            refuse with this result; nothing runs
+//                                  invalid: true for input errors, to keep
+//                                  them out of the policy-block counts
 //   { findings, policy, targets }  findings ask like a risky shell command,
 //                                  policy ({ reasons }) always asks, targets
 //                                  is shown on the approval card

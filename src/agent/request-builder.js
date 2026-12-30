@@ -72,7 +72,9 @@ export function installRequestBuilder(ctx) {
     // A tool or another window may have forgotten or replaced a fact.
     // Refresh only memory-dependent notes, preserving one-shot reminders.
     if (turn.memoryGeneration !== memory.generation) {
-      turn.memoryNotes = featureMemoryNotes(ctx.featureStates, { userText: turn.userText ?? "", memories: memory.memories });
+      turn.sentMemories = new Map();
+      turn.memoryNotes = featureMemoryNotes(ctx.featureStates, { userText: turn.userText ?? "", memories: memory.memories,
+        onRecall: (name, stamp) => turn.sentMemories.set(name, stamp) });
       turn.memoryGeneration = memory.generation;
     }
     const notes = { ...turn.notes, ...turn.memoryNotes };
@@ -107,7 +109,7 @@ export function installRequestBuilder(ctx) {
     if (memory.changes) notes.push(`\n${memory.changes}`);
     const turnState = { now: new Date(), plan: ctx.plan, taskNotes: ctx.taskNotes, activeSkills: [...activeSkills], currentImages: turn.currentImages,
       toolGroups: turn.toolset.activeGroups(), notes,
-      onSelectedSkills: (names) => { for (const name of names) turn.selectedSkills?.add(name); } };
+      onSelectedSkills: (names) => { turn.sentSkills = names; for (const name of names) turn.selectedSkills?.add(name); } };
     const build = (items, probe = false) => {
       // Correction metadata is host-owned. A compacted summary may omit or
       // paraphrase it; reserve the exact text in the budget and reattach only
@@ -236,6 +238,7 @@ export function installRequestBuilder(ctx) {
       turn.sink.activity("Screenshot omitted because the complete request exceeded MAX_CONTEXT_CHARS; text results remain available.", "warning");
     }
     ctx.recordContextRequest(turn, build, measuredTools, background.project);
+    turn.onRequest?.();
     // Images cost tokens unrelated to their characters, so only text-only
     // requests calibrate the characters-per-token ratio.
     return { messages: request.messages, providerTools, textChars: request.images ? null : request.chars, prepare: request.prepare };

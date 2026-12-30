@@ -32,7 +32,7 @@ const SETTING_NAMES = [...RETIRED_SETTING_KEYS, ...new Set(SETTINGS.flatMap((ent
 const OWN_SETTINGS = [
   // The data folder by any of its names (src/data-dir.js).
   new RegExp(String.raw`(?:${dataFolderNamePattern()})[\\/](?!(?:downloads|artifacts|outputs|tools)(?:[\\/]|\b)(?![^\s'"]*\.\.))`, "i"),
-  /\b(?:approvals\.json|providers\.json)\b/i,
+  /\b(?:approvals|providers|bot-permissions|brief-decisions)\.json\b/i,
   new RegExp(String.raw`\b(?:${SETTING_NAMES.join("|")}|LEARNING(?:_[A-Z_]+)?)\s*=`),
 ];
 

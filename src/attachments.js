@@ -3,7 +3,9 @@
 // moves, and so saved sessions can refer to it later.
 import { closeSync, constants, copyFileSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { removeTreeSync } from "./core/remove-tree.js";
-import { basename, extname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
+import { lstat, open } from "node:fs/promises";
+import { fileRevision } from "./file-writes.js";
 import { randomUUID } from "node:crypto";
 import { ATTACHMENTS_DIR } from "./constants.js";
 import { inspectImage, MAX_IMAGE_BYTES } from "./image-format.js";
@@ -133,6 +135,43 @@ export function storeAttachmentFromBytes(name, bytes) {
 // --- Staging for a chat's next message ---------------------------------------
 // The desktop keeps the attachments of the message being written per chat, as
 // a Map of id -> attachment that holds at most MAX_ATTACHMENTS.
+
+// Queue entries keep a reference to the staged copy, never an input path
+// supplied by the window. Check the actual bytes again on every handoff.
+export function validQueuedFile(file) {
+  return typeof file?.name === "string" && displayName(file.name) === file.name &&
+    typeof file.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(file.day) &&
+    typeof file.prefix === "string" && /^[0-9a-f]{8}$/.test(file.prefix) &&
+    typeof file.revision === "string" && /^[0-9a-f]{64}$/.test(file.revision);
+}
+
+async function queueCopy({ name, day, prefix }) {
+  const directory = join(ATTACHMENTS_DIR, day);
+  const path = join(directory, prefix + "-" + storedName(name));
+  if (!(await lstat(ATTACHMENTS_DIR)).isDirectory() || !(await lstat(directory)).isDirectory()) throw new Error("Invalid attachment folder.");
+  const file = await lstat(path);
+  if (!file.isFile() || file.nlink !== 1 || file.size > MAX_ATTACHMENT_BYTES) throw new Error("Invalid attachment copy.");
+  const handle = await open(path, "r");
+  try {
+    const current = await handle.stat();
+    if (current.dev !== file.dev || current.ino !== file.ino || current.size !== file.size || current.nlink !== 1) throw new Error("Attachment changed.");
+    return { path, revision: fileRevision(await handle.readFile()) };
+  } finally { await handle.close(); }
+}
+
+export async function queueAttachment({ name, path }) {
+  const reference = { name, day: basename(dirname(path)), prefix: basename(path).slice(0, 8) };
+  const copy = await queueCopy(reference);
+  if (copy.path !== path || !validQueuedFile({ ...reference, revision: copy.revision })) throw new Error("Attach this file again.");
+  return { ...reference, revision: copy.revision };
+}
+
+export async function queuedAttachment(file) {
+  if (!validQueuedFile(file)) throw new Error("Invalid queued file.");
+  const { path, revision } = await queueCopy(file);
+  if (revision !== file.revision) throw new Error("The queued copy changed.");
+  return { name: file.name, path, ...classify(path, file.name) };
+}
 
 function assertRoom(staged, count) {
   if (staged.size + count <= MAX_ATTACHMENTS) return;

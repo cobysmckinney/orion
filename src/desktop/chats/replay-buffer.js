@@ -11,14 +11,15 @@ export const REPLAY_LIMITS = Object.freeze({ events: 5000, chars: 3_000_000 });
 const TRANSIENT_EVENTS = new Set(["restore-input", "focus", "follow", "activity-visible", "side", "open-help", "open-schedule"]);
 
 // Rough size of an event for the replay budget.
-const entrySize = entry => entry.text.length + sourceChars(entry.sources) + 64;
+const receiptSize = item => item.receipt ? JSON.stringify(item.receipt).length : 0;
+const entrySize = entry => entry.text.length + sourceChars(entry.sources) + receiptSize(entry) + 64;
 function eventSize(event) {
   if (event.type === "history") return event.entries.reduce((sum, row) => sum + entrySize(row), 0);
   if (event.type === "append") return event.text.length;
   if (event.type === "message") return entrySize(event.entry);
   if (event.type === "step-finish") return String(event.detail ?? "").length + String(event.summary ?? "").length + (event.source ? sourceChars([event.source]) : 0) + 64;
   if (event.type === "step-start") return String(event.target ?? "").length + 128;
-  return 128 + (typeof event.text === "string" ? event.text.length : 0);
+  return 128 + receiptSize(event) + (typeof event.text === "string" ? event.text.length : 0);
 }
 
 // What the events trimmed from a replay buffer left in effect, so a trimmed

@@ -2,6 +2,8 @@
 // identify starters saved before there was a scope, including the shorter
 // prompt and both versions of the instructions about check times.
 export const BRIEF_SCOPE = "daily-brief-read-only";
+export const FOLLOW_UP_SCOPE = "brief-follow-up-read-only";
+export const isBriefFollowUp = job => job?.scope === FOLLOW_UP_SCOPE;
 export const BRIEF_SOURCES = Object.freeze(["microsoft", "google"]);
 const firstStarter = "Prepare today’s brief using my instructions and connected sources. Read and summarize only. Do not send messages or make changes.";
 const opening = "Prepare a short daily brief using my connected sources. Read and summarize only. Do not send messages or make changes.";
@@ -15,7 +17,7 @@ export const BRIEF_REQUEST = [
 ].join(" ");
 
 export function isDailyBrief(job) {
-  if (job?.kind !== undefined && job.kind !== "bot") return false;
+  if (isBriefFollowUp(job) || (job?.kind !== undefined && job.kind !== "bot")) return false;
   return job?.scope === BRIEF_SCOPE || (typeof job?.prompt === "string" &&
     (job.prompt.startsWith(opening) || job.prompt.startsWith(firstStarter)));
 }
@@ -30,6 +32,30 @@ export function briefFields(briefSource = "microsoft") {
 // Bind before the first edit, and retain the restrictive fallback even
 // when an older editor or an approval-mode command asks for auto.
 export function withBriefScope(job) {
+  if (isBriefFollowUp(job)) return { ...job, approval_mode: "ask" };
   if (!isDailyBrief(job)) return job;
   return { ...job, scope: BRIEF_SCOPE, briefSource: job.briefSource ?? "microsoft", approval_mode: "ask" };
+}
+
+// Calendar dates use the machine's local clock, including across a daylight
+// saving transition. A date such as February 30 must not roll into March.
+export function briefExpiry(action, date, now) {
+  if (action !== "date" && date !== "") throw new Error("Choose a valid snooze date.");
+  if (action === "dismiss" || action === "resolve" || action === "undo") return null;
+  const wake = new Date(now);
+  if (action === "today") {
+    wake.setHours(24, 0, 0, 0);
+    return Math.min(now + 3 * 60 * 60_000, wake.getTime());
+  }
+  if (action === "tomorrow") wake.setDate(wake.getDate() + 1);
+  else if (action === "date") {
+    const match = typeof date === "string" && /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+    if (!match) throw new Error("Choose a valid snooze date.");
+    const [, year, month, day] = match.map(Number);
+    wake.setFullYear(year, month - 1, day);
+    if (wake.getFullYear() !== year || wake.getMonth() !== month - 1 || wake.getDate() !== day) throw new Error("Choose a valid snooze date.");
+  } else throw new Error("Choose a valid snooze date.");
+  wake.setHours(8, 0, 0, 0);
+  if (!(wake.getTime() > now)) throw new Error("Choose a future date for this reminder.");
+  return wake.getTime();
 }

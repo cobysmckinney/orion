@@ -39,11 +39,11 @@ export const SKILL_FIELD_LIMITS = Object.freeze({ name: 64, description: 240, wh
 export const REQUIRED_SKILL_FIELDS = Object.freeze(["name", "description", "steps"]);
 // The whole Markdown body.
 export const MAX_SKILL_CHARS = 12_000;
-const FIELDS = ["origin", "description", "learned_from", "created", "updated", "version", "previous", "uses", "successes", "failures", "last_used", "source", "title", "summary"];
+const FIELDS = ["origin", "description", "learned_from", "created", "updated", "version", "previous", "uses", "successes", "failures", "last_used", "source", "title", "summary", "recent_successes"];
 // Written only when set, so skills learned from Gizmo's own work keep their format.
 // title and summary are the user's (#753): Gizmo never writes them, but
 // keeps them when it rewrites the file. 6.4 reads such a file and ignores them.
-const OPTIONAL_FIELDS = ["source", "title", "summary"];
+const OPTIONAL_FIELDS = ["source", "title", "summary", "recent_successes"];
 export const MAX_SOURCE_CHARS = 240;
 // A skill's title and summary for people (the Skills page), in characters.
 export const SKILL_DISPLAY_LIMITS = Object.freeze({ title: 80, summary: 240 });
@@ -72,6 +72,7 @@ export function parseLearnedSkill(text) {
   const previous = fields.previous ? Number(fields.previous) : NaN;
   meta.previous = Number.isSafeInteger(previous) && previous >= 0 ? previous : null;
   // The document, page or description a /learn skill was written from.
+  if (/^[0-9a-f]{16}(?:,[0-9a-f]{16}){0,11}$/.test(fields.recent_successes ?? "")) meta.recent_successes = fields.recent_successes;
   if (fields.source) meta.source = oneLine(fields.source, MAX_SOURCE_CHARS);
   for (const key of ["title", "summary"]) if (fields[key]) meta[key] = oneLine(fields[key], SKILL_DISPLAY_LIMITS[key]);
   return { meta, body: source.slice(match[0].length) };
