@@ -4505,7 +4505,7 @@ try {
   // The suggested memory comes first; the remembered ones follow, newest first.
   const memoryRows = "[...document.querySelectorAll('main[aria-label=Memory] [aria-label=\"Relevant facts\"] > .rows > .row')]";
   await until(`${memoryRows}[0]?.querySelector('.row-title')?.textContent.includes('Prefers short') && !!document.querySelector('section[aria-label="Suggested memories"]')`);
-  assert.equal(await js("document.querySelector('section[aria-label=\"Suggested memories\"] .row-title')?.textContent"), 'Prefers green teaSuggested');
+  assert.equal(await js("document.querySelector('section[aria-label=\"Suggested memories\"] .row-title')?.textContent"), 'Prefers green teaSuggested memory');
   // Each memory says who stated it and where it applies; a legacy file says neither.
   assert.deepEqual(await js(`${memoryRows}.map(row => [...row.querySelectorAll('.tag')].map(tag => tag.textContent).join('|'))`),
     ['Preference', 'Preference|Gizmo inferred|App terminal', 'Fact|You told Gizmo']);
