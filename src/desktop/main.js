@@ -1330,7 +1330,12 @@ function installTrayHost(scheduler) {
 
 app.whenReady().then(async () => {
   if (!primaryInstance) return;
-  if (STARTED_HIDDEN && await signInStart.shouldSkipSignIn() && !openedDuringStartup) return exitApp(0);
+  // A manual launch can ask for the window while the settings are read.
+  // Only a sign-in we actually skip gives back its startup attempt.
+  if (STARTED_HIDDEN && await signInStart.shouldSkipSignIn() && !openedDuringStartup) {
+    closeLaunch('desktop', { ...LAUNCHED_RELEASE, skipped: true });
+    return exitApp(0);
+  }
   // Written once, before anything makes this install look used (setup, a
   // conversation): whether a new install shows usage figures (./preferences.js).
   await preferences.ensure().catch(error => recordDiagnostic('store_write_failed', { store: 'desktop-preferences', error }));
