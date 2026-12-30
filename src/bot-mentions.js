@@ -1,8 +1,9 @@
 // Both sides of the desktop bridge agree on the bots chosen in a draft.
 // A bot's own @handle proposal uses the same parser and needs approval.
 import { MAX_BOTS } from "./bot-tasks.js";
+import { templateSpecialty, savedSpecialty } from "./bot-profile.js";
 
-export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true });
+export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true, specialty: "General help and coordination" });
 export const MAX_INVITES = 4;
 const ALL_GROUP_ID = "group-all";
 export const invitationLimit = inviteAll => inviteAll ? MAX_BOTS : MAX_INVITES;
@@ -24,8 +25,11 @@ export const botNameKey = name => keyOf(handleOf(name));
 
 // Reserve ~ for duplicate names, so a bot named "Inbox-1" can't take
 // another's handle. Renaming or reordering a duplicate never swaps them.
-export function botRosterHandles(bots) {
-  const members = [MAIN_BOT_IDENTITY, ...(bots ?? [])].map(({ id, name }) => ({ id, name, handle: handleOf(name) }));
+export function botRosterHandles(bots, suggestion = bot => bot.inferredSpecialty) {
+  const members = [MAIN_BOT_IDENTITY, ...(bots ?? [])].map(bot => ({
+    id: bot.id, name: bot.name, handle: handleOf(bot.name),
+    specialty: savedSpecialty(bot.specialty) || templateSpecialty(bot.prompt ?? bot.mission) || savedSpecialty(suggestion(bot)),
+  }));
   const counts = new Map();
   for (const { handle } of members) {
     const key = keyOf(handle);
@@ -183,15 +187,21 @@ export function matchingBots(peers, mentions) {
   const chosen = new Set(recipients.map(bot => bot.id));
   const eligible = bot => bot.id === ALL_GROUP_ID ? canInviteMore(mentions, bot.members.length)
     : recipients.length < MAX_INVITES && (bot.members ?? [bot]).some(member => !chosen.has(member.id));
-  const matches = peers.filter(bot => eligible(bot) &&
-    (keyOf(bot.handle).includes(query) || keyOf(bot.name).includes(query)));
-  // Keep All in view without making a broadcast the default on Tab.
-  if (!query) {
-    if (matches.length > 2 && matches.at(-1).id === ALL_GROUP_ID) matches.splice(1, 0, matches.pop());
-    return matches;
+  // A specialty can suggest a bot, but only its exact handle invites it.
+  // Keep handle and name matches ahead of specialty matches.
+  const matches = [[], [], []];
+  for (const bot of peers) {
+    if (!eligible(bot)) continue;
+    const handle = keyOf(bot.handle);
+    if (handle.startsWith(query)) matches[0].push(bot);
+    else if (handle.includes(query) || keyOf(bot.name).includes(query)) matches[1].push(bot);
+    else if (query.length >= 2 && keyOf(bot.rosterSpecialty ?? bot.specialty ?? "").includes(query)) matches[2].push(bot);
   }
-  const starts = bot => Number(keyOf(bot.handle).startsWith(query));
-  return matches.sort((a, b) => starts(b) - starts(a));
+  // Empty queries put every match in the first bucket. Make All
+  // visible without making a broadcast the default on Tab.
+  const ranked = matches.flat();
+  if (!query && ranked.length > 2 && ranked.at(-1).id === ALL_GROUP_ID) ranked.splice(1, 0, ranked.pop());
+  return ranked;
 }
 
 // Complete the whole token at the cursor. Keep the rest of the draft in

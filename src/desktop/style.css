@@ -1091,6 +1091,7 @@ dialog .toast { max-height: 20dvh; }
 :is(.avatar-shapes,.avatar-expressions) button[aria-pressed=true] { background: var(--selected); border-color: var(--muted); color: var(--ink); }
 .bot-form { display: flex; align-items: flex-start; gap: clamp(28px, 5cqi, 54px); }
 .bot-fields { flex: 1; min-width: 0; display: grid; gap: 16px; }
+.bot-identity-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
 .bot-fields .page-note, .bot-fields .page-warning { margin-top: -8px; }
 .bot-editor > fieldset > .page-note:first-child { margin: -10px 0 20px; }
 .bot-fields summary, .delete-bot summary { font-size: var(--t-ui); cursor: pointer; color: var(--muted); }

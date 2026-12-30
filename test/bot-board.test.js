@@ -140,7 +140,12 @@ test("a task correction during local matching retires the suggestion before any 
 });
 
 test("a specialist invites two bots, one asks the other a question, and the lead gets their shared posts", async t => {
-  const lead = make("Writing"), inbox = make("Inbox"), research = make("Research");
+  const lead = createBot({ name: "Writing", mission: "Writing own mission", specialty: "Editing reports" });
+  const inbox = make("Inbox");
+  const { suggestSpecialty } = await import("../src/bot-specialty.js");
+  await suggestSpecialty(inbox, async () => answer('{"specific":true,"specialty":"Email and inbox management"}'));
+  const research = createBot({ name: "Research", mission: "Research own mission", specialty: "Checking sources" });
+  createBot({ name: "Buyer", mission: "Private sourcing plan", specialty: "Comparing bids" });
   for (const bot of [lead, inbox, research]) writeNotebook(bot.id, bot.name + " private note");
   const { agent, requests, events } = await setup(t, (_request, index) => answer([
     "Previous private reply", "Deadline is Tuesday.", "@Inbox can you check the time?", "It is noon.",
@@ -164,12 +169,21 @@ test("a specialist invites two bots, one asks the other a question, and the lead
   assert.match(finish.text, /It is noon/);
   assert.match(last.text, /Research finished with the time/);
   for (const req of [first, second, third, finish]) {
+    assert.match(req.text, /@Writing.*Editing reports/);
+    assert.match(req.text, /@Inbox.*Email and inbox management/);
+    assert.match(req.text, /@Research.*Checking sources/);
+    // Another bot can be proposed by handle on a first post. Its label
+    // is for the lead's roster and its mission stays private.
+    assert.doesNotMatch(req.text, /Comparing bids|Private sourcing plan/);
+    if (req === first || req === second) assert.match(req.text, /Available to invite: [^"]*@Buyer/);
+    else assert.doesNotMatch(req.text, /Buyer/);
     assert.doesNotMatch(req.text, /Writing private note|Writing own mission|Only the lead should see|Previous private reply/);
     assert.equal(req.conversation, null);
     assert.ok(req.tools.every(name => ["web_search", "web_fetch", "graph_status", "graph_request", "submit_report"].includes(name)));
   }
   assert.equal(first.cwd, board.members[0].directory);
   assert.equal(second.cwd, board.members[1].directory);
+  assert.doesNotMatch(second.text, /Inbox own mission/);
   assert.match(last.text, /It is noon/);
   assert.match(last.text, /Deadline is Tuesday/);
   assert.match(last.text, /Writing private note/);

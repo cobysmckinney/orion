@@ -4,7 +4,7 @@
 
 ## Create a specialist
 
-1. Choose **New bot** (Ctrl+N) and enter a name. Gizmo suggests a face that’s easy to tell apart from your other bots. Choose a shape and color, or select the face to preview expressions.
+1. Choose **New bot** (Ctrl+N) and enter a name. To give it a job now, choose **Add instructions**. As you type, the empty **Specialty** field previews what other bots will see. Gizmo suggests a face that’s easy to tell apart from your other bots. Choose a shape and color, or select the face to preview expressions.
 2. Select **Create bot** to start messaging. A new specialist works on demand with a separate working folder and browser profile. To change either, open **Bot settings → Computer**.
 3. In **Bot settings → Profile**, write instructions or choose **Inbox**, **Writing**, **Research** or **Briefing**. Try different templates without changing the name or face. Each keeps your edits until you leave settings. Choose **Custom** to return to your own instructions, then **Save changes**. Settings stay open so you can finish drafts on the other tabs. Save each draft before you leave.
 
@@ -18,7 +18,21 @@ Pick a bot in the sidebar to open its chat. Right-click its name or point to it 
 
 In **Bot settings**, you can switch between **Profile**, **Skills**, **Memory** and the other tabs without losing unfinished edits. Save your changes before leaving the settings page or switching bots.
 
-Specialists also have **Notebook**, **Duplicate bot** and **Delete**. A copy starts with the same instructions and appearance and a fresh notebook, personal skills and memory. Messages and scheduled tasks stay with the original bot.
+Specialists also have **Notebook**, **Duplicate bot** and **Delete**. A copy starts with the same instructions, specialty and appearance and a fresh notebook, personal skills and memory. Messages and scheduled tasks stay with the original bot.
+
+## Find a bot by specialty
+
+Gizmo and every specialist read the same roster at the start of each message and scheduled run. When you add, rename or delete a bot, even an open chat gets the change on the next message. Try asking “Who can compare these quotes?” or type `@quotes` and choose a bot from the suggestions.
+
+Leave **Specialty** blank and save a bot with custom instructions. Gizmo asks your AI provider for a short description of its role. For instance, a bot that identifies birds by their calls and checks observations against migration dates might get **Birdsong identification**. The label appears in the roster when it’s ready. You can start chatting right away.
+
+When Gizmo opens, it fills in missing specialties for existing bots one at a time. Each suggestion uses a model request and may count toward your provider’s usage or cost. Only the saved instructions go into that request. Gizmo keeps the result until the instructions change. Built-in templates have ready-made labels and the default bot offers **General help**. Neither needs a request.
+
+All bots see the label. The roster leaves out the instructions, notebook, chats and reports. Gizmo filters common private details, but it can miss names. If your instructions contain sensitive information, enter a **Specialty** before saving to skip the suggestion. Review suggested labels in **Bot settings → Profile**. If there’s too little information, the bot still appears by name and @handle. If the provider is unavailable, Gizmo tries again when you next save the profile or open the app.
+
+To choose your own wording, enter a **Specialty** in **Bot settings → Profile**. All bots can see it, so leave out private details. Your label stays in place when you edit instructions and skips the AI request. Clear it and save to switch back to automatic suggestions.
+
+Pausing a schedule leaves the bot available for messages. You can [invite bots](#invite-bots-to-a-message) directly or let a bot propose a guest. Only you can invite a group. Guests see the specialties of the bots on that board.
 
 ## Group bots in the sidebar
 

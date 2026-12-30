@@ -99,3 +99,14 @@ export function botComputer(bot) {
   if (folder && normalizeDirectory(bot.workspace) !== folder) throw new Error("This bot's working folder has moved.");
   return { profile, folder };
 }
+
+// Pausing a mission doesn't prevent a bot from taking messages. A missing
+// managed folder does. Check again when accepting an actual invitation.
+export function botFolderUnavailable(bot) {
+  if (!bot.computer) return false;
+  try {
+    const { folder } = botComputer(bot);
+    if (folder) checkBotFolder(folder);
+    return false;
+  } catch { return true; }
+}

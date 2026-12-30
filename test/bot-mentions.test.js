@@ -10,6 +10,23 @@ const inbox = bot(1, "Inbox"), research = bot(2, "Research"), desk = bot(3, "�
 const peers = botRosterHandles([inbox, research, desk, news]).slice(1);
 const ids = (text, members = peers) => botMentions(text, members).invited.map(member => member.id);
 
+test("a specialty suggests a match after name matches and never grants an invitation", () => {
+  const profiles = botRosterHandles([{ ...desk, specialty: "Contract review" }, bot(7, "Review team")]);
+  const selection = botMentions("@review", profiles, 7);
+  assert.deepEqual(selection.recipients, []);
+  assert.deepEqual(matchingBots(profiles, selection).map(bot => bot.name), ["Review team", desk.name]);
+  assert.deepEqual(ids("@Jane-s-Desk", profiles), [desk.id]);
+});
+
+test("an inferred specialty works in @ search without exposing instructions or inviting a match", () => {
+  const roster = botRosterHandles([{ ...desk, mission: "Track shipments for Northwind.", inferredSpecialty: "Order tracking" }]);
+  const selection = botMentions("@order", roster, 6);
+  assert.deepEqual(selection.recipients, []);
+  assert.deepEqual(matchingBots(roster, selection).map(bot => bot.id), [desk.id]);
+  assert.deepEqual(matchingBots(roster, botMentions("@northwind", roster, 10)), []);
+  assert.doesNotMatch(JSON.stringify(roster), /Northwind|shipments/);
+});
+
 test("bot mentions use whole handles in first-mentioned order including non-Latin names", () => {
   assert.deepEqual(peers.map(bot => bot.handle), ["Inbox", "Research", "Jane-s-Desk", "杭州快讯"]);
   assert.deepEqual(ids("🫶 (@杭州快讯), @inbox: ask @research? Ask @Inbox again.\n@Jane-s-Desk!"),
