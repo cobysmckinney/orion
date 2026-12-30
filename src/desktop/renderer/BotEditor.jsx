@@ -274,11 +274,11 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
   const suggested = form.kind === 'once' && Boolean(form.at) && form.at === suggestedAt;
   const moveSuggestion = at => { change('at', at); setSuggestedAt(at); };
   // Move it once when it runs out, so the preview announces one new time.
-  useLayoutEffect(() => {
-    const at = suggested ? onceTime(form.at, suggestedAt) : form.at;
-    if (at !== form.at) moveSuggestion(at);
-  });
-  const schedule = scheduleFrom(form);
+  // Stored during the render: the preview never sees the expired time, which
+  // would replace it with an error and close what the user has open there.
+  const nextAt = suggested ? onceTime(form.at, suggestedAt) : form.at;
+  if (nextAt !== form.at) moveSuggestion(nextAt);
+  const schedule = scheduleFrom({ ...form, at: nextAt });
   const specialist = !mission && !brief && !followUp && taskSpecialistDraft(item, form);
   const recurring = !mission && !health && form.kind !== 'once';
   const allowLastDay = recurring && !followUp;

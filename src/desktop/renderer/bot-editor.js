@@ -131,7 +131,12 @@ export function morningTask(form) {
     prompt: BRIEF_REQUEST + ' Use the morning-briefing skill.', enabled: false, ...briefFields(form.briefSource) };
 }
 
-const suggestedTime = now => localWatchTime(new Date(now + 5 * 60_000));
+// Five minutes ahead. In the hour that repeats when daylight saving ends, a
+// local time means the first one, so go on to a time that is still to come.
+const suggestedTime = (now, minutes = 5) => {
+  const at = localWatchTime(new Date(now + minutes * 60_000));
+  return new Date(at) <= now ? suggestedTime(now, minutes + 5) : at;
+};
 // A suggested time this close could pass while the save is on its way.
 const SAVE_MARGIN_MS = 30_000;
 

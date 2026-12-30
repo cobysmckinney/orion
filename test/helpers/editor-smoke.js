@@ -432,6 +432,25 @@ export async function checkEditors({ window, js, until: wait, press, click, next
         await matches();
       } finally { await js(`Date.now = ${state}.realNow; true`); await closeDialogs(); }
     });
+    await scenario('inbox check: the minute that moves the time keeps the preview', async () => {
+      await selectBotTab('Tasks');
+      const preview = '.task-dialog .brief-preview';
+      const at = () => js(`document.querySelector('${preview} h3 time').dateTime`);
+      await js(`${state}.realNow = Date.now; true`);
+      try {
+        await use('Check my inbox', '.bots-page');
+        await until(`!!document.querySelector('${preview} summary')`, 'the preview');
+        await focus(preview + ' summary');
+        await press(' ', 32);
+        await until(`document.querySelector('${preview} details').open`, 'the details open');
+        const first = await at();
+        await js(`${state}.heading = document.querySelector('${preview} [aria-live]'); Date.now = () => ${state}.realNow() + 6 * 60_000; a11yDemo.minutePasses(); true`);
+        await until(`document.querySelector('${preview} h3 time')?.dateTime !== ${quote(first)}`, 'the time moves on');
+        await nextPaint();
+        assert.deepEqual(await js(`[document.querySelector('${preview} details').open, document.activeElement === document.querySelector('${preview} summary'),
+          document.querySelector('${preview} [aria-live]') === ${state}.heading]`), [true, true, true], 'the details stay open, focus stays and the same heading announces the new time');
+      } finally { await js(`Date.now = ${state}.realNow; true`); await closeDialogs(); }
+    });
     await scenario('mail watch: one short announcement', async () => {
       await use('Watch mail', '.bots-page');
       await js("[...document.querySelectorAll('.mail-watch-chooser .bot-destination')][1].click()");

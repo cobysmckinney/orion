@@ -135,6 +135,17 @@ test('a suggested time that has passed moves on, and a chosen one is refused (#1
   assert.equal(onceTime('', '', minutes(6)), '', 'an empty field is the form’s to refuse');
 });
 
+test('a time suggested in the repeated hour when daylight saving ends is still ahead (#1573)', t => {
+  const zone = process.env.TZ;
+  t.after(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
+  process.env.TZ = 'America/New_York';
+  // 1:20 for the second time. A local 1:25 means the first one, an hour ago.
+  const repeated = Date.parse('2027-11-07T06:20:00Z');
+  assert.equal(inboxDraft(false, repeated).at, '2027-11-07T02:00');
+  assert.equal(onceTime('2027-11-07T01:15', '2027-11-07T01:15', repeated), '2027-11-07T02:00');
+  assert.equal(inboxDraft(false, repeated - 3_600_000).at, '2027-11-07T01:25', 'the first 1:20 needs no other time');
+});
+
 test('the inbox preview never combines Gmail and a separately connected Microsoft calendar', () => {
   const google = { account: 'gmail@example.invalid', granted: ['gmail'], scheduled: true };
   const microsoft = { signedIn: true, account: { username: 'work@example.invalid', permissions: ['Calendars.Read'] } };
