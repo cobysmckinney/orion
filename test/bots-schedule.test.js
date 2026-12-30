@@ -1054,6 +1054,39 @@ test("a run settles exactly the chat in its prompt, including messages received 
   assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), ["New after the prompt."]);
 });
 
+for (const edit of ["none", "before submission", "after submission"]) {
+  test(`a run that submits unchanged notes settles its prompt only if accepted and still current (edit: ${edit})`, async () => {
+    const bot = bots.createBot({ name: "Inbox", mission: "Sort mail." });
+    const { id } = bot;
+    const notes = "Skip newsletters.";
+    bots.writeNotebook(id, notes);
+    const history = bots.notebookHistory(id);
+    bots.recordChatExchange(id, { user: "Check March once." });
+    let prompt, submission;
+    const result = await runJobHere(id, { createAgent: () => ({
+      async start() {},
+      async submit(text) {
+        prompt = text;
+        bots.recordChatExchange(id, { user: "New after the prompt." });
+        if (edit === "before submission") bots.writeNotebook(id, "", { by: "user" });
+        submission = bots.writeRunNotebook(id, notes);
+        if (edit === "after submission") bots.writeNotebook(id, "Include newsletters.", { by: "user" });
+      },
+      sessionSnapshot: () => ({ messages: [{ role: "user", content: prompt }] }),
+      async quit() {},
+    }) });
+    assert.equal(result.outcome, "Finished");
+    assert.match(prompt, /USER: Check March once\./);
+    assert.doesNotMatch(prompt, /New after the prompt/);
+    assert.equal(submission.changed, false);
+    assert.equal(submission.conflict, edit === "before submission" ? "" : undefined);
+    if (edit === "none") assert.deepEqual(bots.notebookHistory(id), history);
+    const expected = edit === "none" ? ["New after the prompt."] : ["Check March once.", "New after the prompt."];
+    assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), expected);
+    assert.equal(bots.botRunPrompt(bot).includes("USER: Check March once."), edit !== "none");
+  });
+}
+
 test("a no-change review cannot settle a lesson against a notebook that has since changed", async () => {
   const { id } = bots.createBot({ name: "Inbox", mission: "Sort mail." });
   bots.writeNotebook(id, "Skip newsletters.");

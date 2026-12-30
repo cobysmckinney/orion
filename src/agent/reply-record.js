@@ -214,12 +214,17 @@ function skillUndo({ name, version }, expectedText) {
   return {};
 }
 
+// A curator summary describes a separate review, never a save by this reply.
+const learnedTools = new Map([["skill", "save_skill"], ["notebook", "bot_notebook"], ["memory", "memory_save"]]);
 export function learnedAction(learned, corrective = false) {
+  if (learned?.status !== "applied") return null;
   const { kind, name, version } = learned;
+  const tool = learnedTools.get(kind);
+  if (!tool) return null;
   const label = displayName(name, 64);
   const undo = kind === "skill" ? skillUndo(learned) : kind === "memory" && ["created", "updated"].includes(learned.action) &&
     Number.isSafeInteger(version) ? { library: kind, name, version } : {};
-  return { tool: kind === "skill" ? "save_skill" : kind === "notebook" ? "bot_notebook" : "memory_save",
+  return { tool,
     label: "Saved " + kind + (label ? " · " + label : ""), at: new Date().toISOString(), state: "completed",
     ...(corrective && { corrective: true }), ...undo };
 }
@@ -244,9 +249,8 @@ export function changeReply(ctx, id, { correction, learned, undone, action }) {
     }
   }
   if (action) append(reply, reply.actions, action);
-  if (learned?.status === "applied") {
-    append(reply, reply.actions, learnedAction(learned, correction === "saved"));
-  }
+  const saved = learnedAction(learned, correction === "saved");
+  if (saved) append(reply, reply.actions, saved);
   ctx.replyRecords = savedReplies(ctx.replyRecords.map(item => item === prior ? reply : item));
   const updated = ctx.replyRecords.find(item => item.id === id);
   if (updated) ctx.ui.replyChanged?.(replySummary(updated));

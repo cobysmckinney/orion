@@ -112,6 +112,34 @@ test("versions, archives, built-in usage, curation and suggestions belong to the
   assert.deepEqual(learning.learningView().memorySuggestions, []);
 });
 
+test("overlapping skill reviews share a daily limit and record attempts and completions only for their own bot", async () => {
+  const a = bot("Research"), b = bot("Writing");
+  for (const { id } of [a, b]) {
+    forBot(skill)(id, "Check the schedule.");
+    forBot(saveSkillText)(id, { name: "other-digest", description: "Make a summary.", body: "Check the highlights." });
+  }
+  const review = (id, callModel) => withBotKnowledge(id, () => {
+    const learner = createLearner({ readConfig: () => ({ mode: "auto", dailyLimit: 2 }) });
+    return learner.curateNow({ skills: readUserSkills(), callModel });
+  });
+  const state = id => JSON.parse(readFileSync(join(knowledgeFolders(id).learning, "state.json"), "utf8"));
+  const delayed = Promise.withResolvers();
+  const first = review(a.id, () => delayed.promise);
+  assert.ok(Date.parse(state(a.id).lastCurateAttempt));
+  assert.equal(forBot(lastCurated)(a.id), 0);
+  await assert.rejects(review(a.id, () => assert.fail("already reviewing A")), /already running/);
+  await review(b.id, async () => ({ text: '{"merges":[]}' }));
+  assert.ok(forBot(lastCurated)(b.id));
+  assert.equal(forBot(lastCurated)(a.id), 0);
+  delayed.resolve({ text: '{"merges":[]}' });
+  await first;
+  assert.ok(forBot(lastCurated)(a.id));
+  assert.equal(state(null).reflections, 2);
+  assert.equal(state(null).lastCurateAttempt, undefined);
+  assert.equal(lastCurated(), 0);
+  assert.equal(takeReflectionSlot(2), false);
+});
+
 test("a delayed review writes and offers undo to the originating bot even after the host changes chats", async () => {
   const a = bot("Research"), b = bot("Writing");
   const learner = createLearner({ readConfig: () => ({ mode: "auto", dailyLimit: 10, minToolCalls: 1 }) });
