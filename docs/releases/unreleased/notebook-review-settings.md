@@ -1,0 +1,1 @@
+Notebook reviews now count toward your daily learning limit. In Suggest mode, open the bot’s Skills page to approve or reject a proposed notebook update. Turning learning off while a review is running leaves the notebook and queued messages untouched.
