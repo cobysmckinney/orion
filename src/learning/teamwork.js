@@ -157,12 +157,22 @@ export async function claimTeamChat(ids, now, eligible) {
     if (!pair) return;
     const { conversations, tasks, followUps, partial, agreed } = pair;
     const i = conversations % 2;
-    claim = { pair, scope: data.scope, first: bots.get(pair.ids[i]), second: bots.get(pair.ids[1 - i]),
+    claim = { pair, day, scope: data.scope, first: bots.get(pair.ids[i]), second: bots.get(pair.ids[1 - i]),
       history: { conversations, tasks, followUps, partial, recent: sinceAgreement(pair),
         last: agreed ? { first: agreed[i], second: agreed[1 - i] } : null } };
     return { ...data, day, attempts: [...attempts, attempt(pair.ids)] };
   });
   return claim;
+}
+
+// The shared learning budget has its own lock. While we waited for it
+// another window may have claimed a different pair or started a new day.
+export function releaseTeamChat({ day, pair }) {
+  const hash = attempt(pair.ids);
+  return store.updateAsync(data => {
+    if (data.day !== day || !data.attempts?.includes(hash)) return;
+    return { ...data, attempts: data.attempts.filter(item => item !== hash) };
+  });
 }
 
 // Recheck after waiting for a provider and under the final write lock.

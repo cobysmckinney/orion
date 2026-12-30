@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { GOOGLE_APP, GOOGLE_SCOPES } from "../src/apps/google.js";
+import { AppProblem } from "../src/apps/request.js";
 
 const { actions } = GOOGLE_APP;
 const hidden = "unprojected-fixture";
@@ -45,6 +46,27 @@ test("Google lists flag locally clipped rows even without a continuation token",
   });
   assert.equal(mail.more, true);
   assert.equal(calls, 2);
+});
+
+test("mail and calendar validate the whole collection before projecting rows or requesting metadata", async () => {
+  for (const [action, field, query] of [
+    ["gmail_search", "messages", "in:inbox"], ["calendar_events", "items", "2027-01-10/2027-01-11"],
+  ]) {
+    for (const rows of [null, {}, "", 0, false, [null], [{}], [{ id: 42 }], [{ id: "" }],
+      [{ id: "first" }, { id: "  " }], [{ id: "first" }, null]]) {
+      let calls = 0;
+      await assert.rejects(actions[action].run({ query, limit: 1 }, async () => {
+        calls++;
+        return { [field]: rows };
+      }), AppProblem, action + " " + JSON.stringify(rows));
+      assert.equal(calls, 1);
+    }
+    for (const page of [{}, { [field]: [] }]) {
+      const result = await run(action, { query }, () => page);
+      assert.deepEqual(result.items, []);
+      assert.equal(result.more, false);
+    }
+  }
 });
 
 test("Google exposes only named, scoped reads and a verified email label", async () => {

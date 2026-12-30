@@ -1,1 +1,1 @@
-If you installed Gizmo on Beta, switching to Stable now gets the published Stable release even when it came out before your beta. Restart to use it.
+If you installed Gizmo on Beta, you can switch to Stable in Gizmo even when Stable came out earlier. If an older installer leaves Beta active, setup tells you how to install Stable in a separate folder.
