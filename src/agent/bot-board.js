@@ -372,7 +372,9 @@ export async function startBotBoard(ctx, turn, offered) {
     const report = await runInWorkspace({ directory: member.directory, conversationId: null },
       () => ctx.runBoardMember(turn, step, member, prompt, signal));
     ctx.checkTurn(turn);
-    if (previous && report.status !== "stopped") board.contacted.add(member.id);
+    // A guest that ran out of replies was still asked for the edit.
+    // Cancelling the parent request throws before reaching this point.
+    if (previous) board.contacted.add(member.id);
     const result = postOf(report);
     if (result.status !== "complete") turn.current.helpersPartial = true;
     const post = { from: tag(member), ...result };

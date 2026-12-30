@@ -506,6 +506,40 @@ for (const explicit of [false, true]) {
   });
 }
 
+for (const team of [false, true]) {
+  test("a guest reaching its reply limit keeps the " + (team ? "team" : "writer") + " available for retry", async t => {
+    const profiles = team ? [make("Writer"), make("Editor")] : [make("Writer")];
+    const ids = profiles.map(bot => bot.id);
+    let phase = "first", attempts = 0;
+    const { main, manager, requests, send, summary, target } = await setup(t, profiles, bot => {
+      if (!bot) return phase === "limit" ? "Writer couldn't finish." : "Here is the result.";
+      // The guest spends its replies on invalid calls. No network access.
+      if (phase === "limit" && bot === "Writer") return callsWith("web_fetch", { url: "about:invalid-" + ++attempts });
+      return bot + " contribution " + phase;
+    });
+    await send(main, team ? "@Writer and @Editor draft this together." : "@Writer draft an invitation.", ids);
+    const source = summary(main).handoff.replyId;
+    phase = "limit";
+    await send(main, "Make it warmer.");
+    const saved = loadSession(manager.get(main).agent.recoveryId);
+    assert.equal(attempts, 4);
+    assert.equal(saved.replyRecords.at(-1).outcome, "Partial");
+    assert.equal(saved.botHandoff?.replyId, source);
+    assert.deepEqual(target(main, "Try again.").handoff.botIds, ids);
+    phase = "retry";
+    const start = requests.length;
+    await send(main, "Try again.");
+    const guests = requests.slice(start).filter(request => request.bot);
+    assert.deepEqual(guests.map(request => request.bot), profiles.map(bot => bot.name));
+    for (const guest of guests) {
+      assert.ok(guest.text.includes(guest.bot + " contribution first"));
+      assert.match(guest.text, /Make it warmer/);
+      assert.doesNotMatch(guest.text, /about:invalid|contribution limit/);
+    }
+    assert.equal(loadSession(manager.get(main).agent.recoveryId).botHandoff.retryAfter, undefined);
+  });
+}
+
 test("an error before an indirect invitation keeps the draft but never shares the unanswered message", async t => {
   const writer = make("Writer");
   const { main, send, requests, target, manager } = await setup(t, [writer], (_bot, _text, i) => {
