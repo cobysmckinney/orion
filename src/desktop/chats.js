@@ -1200,11 +1200,13 @@ export function createChatManager(options) {
   // closing the very last one opens a new, empty chat.
   // discard: the conversation is about to be deleted (deleteChat), so it is
   // not saved first.
-  function close(chatId, { timeoutMs = 5000, discard = false } = {}) {
+  // removingBot: explicit bot removal stops work before saving its history.
+  function close(chatId, { timeoutMs = 5000, discard = false, removingBot = false } = {}) {
     const chat = getForInput(chatId);
     if (chat.background) throw new Error(BACKGROUND_BUSY);
     if (hasQueue(chat)) throw new Error("Finish or remove queued tasks before closing this conversation.");
-    let sessionId = chat.botId ? saveSpecialistSession(chat) : null;
+    const endingSession = chat.botId && !removingBot;
+    let sessionId = endingSession ? saveSpecialistSession(chat) : null;
     // Marked before quitting: agent.quit() closes the UI synchronously, and
     // that must not read as /exit.
     chat.closing = true;
@@ -1222,7 +1224,7 @@ export function createChatManager(options) {
         chat.agent.cancel(false, "Conversation closed");
         await waitUntil(() => !chat.agent.busy, timeoutMs);
       }
-      if (!chat.botId && !discard) {
+      if (!endingSession && !discard) {
         // Unopened chats and read-only previews still hold the original save.
         sessionId = !chat.startPromise || chat.workspaceMismatch ? chat.restoreSessionId ?? null
           : chat.agent.ready && !chat.agent.busy ? chat.agent.persistConversation?.() ?? null : null;
@@ -1608,7 +1610,7 @@ export function createChatManager(options) {
   // Closes a bot's chat, if it is open (the bot is being deleted).
   function closeBot(botId) {
     const chat = botChat(botId);
-    return chat ? close(chat.id) : Promise.resolve(null);
+    return chat ? close(chat.id, { removingBot: true }) : Promise.resolve(null);
   }
 
   // Chats whose bot was deleted become ordinary chats with their conversation.
