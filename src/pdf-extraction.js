@@ -96,7 +96,7 @@ function release(reader) {
 // workerUrl: tests run noncooperative fixture workers through the same
 // limits; tool callers never control it. Only the file reader hands over
 // ownership of a dedicated buffer. Never transfer a caller's Buffer pool.
-export function runPdfWorker(bytes, signal, timeoutMs, { workerUrl = PDF_WORKER, transfer = false } = {}) {
+export function runPdfWorker(bytes, signal, timeoutMs, { workerUrl = PDF_WORKER, transfer = false, checkPages = false } = {}) {
   if (signal?.aborted) return Promise.reject(new Error('Extraction cancelled.'));
   if (timeoutMs <= 0) return Promise.reject(new Error('Extraction time limit exceeded.'));
   return new Promise((resolve, reject) => {
@@ -121,6 +121,10 @@ export function runPdfWorker(bytes, signal, timeoutMs, { workerUrl = PDF_WORKER,
       if (message?.job !== job) return finish(new Error('PDF worker unavailable.'));
       if (message.error) return finish(new Error(SAFE_ERRORS.has(message.error) ? message.error : 'PDF worker unavailable.'));
       const result = message?.result;
+      if (checkPages) {
+        if (!Number.isSafeInteger(result) || result < 1) return finish(new Error('PDF has no readable pages.'));
+        return finish(null, result);
+      }
       if (!result || !Array.isArray(result.items) || JSON.stringify(result).length > MAX_WORKER_RESULT)
         return finish(new Error('PDF worker output limit exceeded.'));
       finish(null, result);
@@ -133,7 +137,7 @@ export function runPdfWorker(bytes, signal, timeoutMs, { workerUrl = PDF_WORKER,
     try {
       const owned = transfer && bytes.constructor === Uint8Array && bytes.byteLength === bytes.buffer.byteLength;
       const data = owned ? bytes : new Uint8Array(bytes);
-      reader.worker.postMessage({ job, bytes: data }, [data.buffer]);
+      reader.worker.postMessage({ job, bytes: data, checkPages }, [data.buffer]);
     } catch { finish(new Error('PDF worker unavailable.')); }
   });
 }

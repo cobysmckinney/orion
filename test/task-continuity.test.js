@@ -13,6 +13,7 @@ const { runJobHere, startScheduler } = await import("../src/scheduler.js");
 const { addJob, updateJob, updateJobs, findJob, queueJobRun, removeJob, listScheduledTasksTool } = await import("../src/schedule.js");
 const { taskContext, taskHistory, resetTaskHistory, saveTaskRun } = await import("../src/task-continuity.js");
 const { observeTask } = await import("../src/task-observations.js");
+const { figma, monday } = await import("../src/apps/services-projects.js");
 const { listRuns } = await import("../src/run-records.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
@@ -129,6 +130,48 @@ test("failed, partial, stale, denied and incomplete responses never advance a ve
   assert.match(taskHistory(job.id).last.changes[0], /1 → 2 items/);
   assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /private fixture search/);
 });
+
+for (const [adapter, action, response] of [
+  [figma, "get_file", names => ({ document: { children: names.map((name, index) => ({ id: "1:" + index, name })) } })],
+  [monday, "get_item", names => ({ data: { items: [{ id: "17", column_values: [{ text: null }, ...names.map(text => ({ text }))] }] } })],
+]) {
+  test(`${adapter.name} alerts on every incomplete read and compares the next complete read to the last verified one`, async () => {
+    const job = create({ notificationMode: "changes" });
+    const notifications = [];
+    const args = { app: adapter.id, action, id: "17", limit: 1 };
+    const read = (...names) => adapter.actions[action].run(args, async () => response(names));
+    const check = (data, marker) => simulate(job, {
+      steps: [[{ name: "app_read", args }, { app: adapter.id, action, data }]],
+      notes: ["Marker: " + marker], reply: "No changes.", notifications,
+    });
+    const complete = await read("Visible");
+    // An added partial: false would change the fingerprint of an existing complete check.
+    assert.ok(!Object.hasOwn(complete, "partial") && !Object.hasOwn(complete.items[0], "partial"));
+    assert.equal(adapter === figma ? complete.more_pages : complete.items[0].more_columns, false);
+    assert.equal((await check(complete, "original")).outcome, "Finished");
+    const previous = findJob(job.id).continuity;
+    assert.ok(previous.verified);
+    assert.equal(notifications.length, 0);
+
+    const before = await read("Visible", "Before");
+    const after = await read("Visible", "After");
+    assert.deepEqual(after, before, "only the omitted entry changed");
+    assert.equal(adapter === figma ? before.more_pages : before.items[0].more_columns, true);
+    assert.equal(adapter === figma ? before.partial : before.items[0].partial, true);
+    for (const data of [before, after]) {
+      const run = await check(data, "unverified");
+      assert.equal(run.outcome, "Partial");
+      assert.doesNotMatch(run.reply + run.notice.message, /no change/i);
+      const current = findJob(job.id).continuity;
+      assert.deepEqual(current.verified, previous.verified);
+      assert.deepEqual(current.markers, ["original"]);
+    }
+    assert.equal(notifications.length, 2);
+    assert.equal((await check(await read("Visible"), "confirmed")).outcome, "Finished");
+    assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+    assert.equal(notifications.length, 2);
+  });
+}
 
 test("only a complete browser page can establish a comparison and ephemeral tab ids do not count as changes", async () => {
   const job = create({ notificationMode: "changes" });
