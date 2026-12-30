@@ -2,7 +2,7 @@
 // the live chats can offer work, with no stored trigger or new schedule.
 import { existsSync } from "node:fs";
 import { accessRevision, readAutomaticAccess } from "../automatic-access.js";
-import { actionsEnabled, automaticMission, waitingForWorkFolder } from "../automatic-work.js";
+import { actionsEnabled, automaticMission, subscribed, waitingForWorkFolder } from "../automatic-work.js";
 import { MAIN_BOT_IDENTITY } from "../bot-mentions.js";
 import { isBotId, isBotJob, ownerOf } from "../bot-tasks.js";
 import { listBots, readNotebook } from "../bots.js";
@@ -21,7 +21,6 @@ import { canDraft, draftReceiptKey, prepareDraft, recoverDraft, saveDraft } from
 const idOf = bot => isBotJob(bot) ? bot.id : null;
 // Gizmo can follow up even on an installation that never had a schedule.
 const directory = () => existsSync(SCHEDULE_PATH) ? intactJobs() : [];
-const subscribed = (bot, prefs) => bot?.enabled === true && !prefs.mutedFollowUps?.includes(bot.id);
 const active = (bot, prefs) => subscribed(bot, prefs) && bot.last_status !== "running";
 const identity = bot => fingerprint(ownerKey(bot), bot.name, bot.prompt, bot.computer, bot.workspace,
   bot.approval_mode, bot.mission_updated_at, bot.schedule, bot.missionThread, bot.next_run_at, bot.last_run_at);

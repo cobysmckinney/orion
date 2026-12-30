@@ -24,6 +24,7 @@ export function botStatus(bot) {
   if (bot.ended && !['running', 'queued'].includes(phase)) return { label: 'Ended', className: PAUSED_TAG };
   if (phase === 'disabled') return { label: 'Paused by administrator', className: PAUSED_TAG };
   if (phase === 'running') return { label: 'Running', className: RUNNING_TAG };
+  if (phase === 'paused' && bot.quiet && !bot.schedule) return null;
   if (phase === 'paused') return { label: 'Paused', className: PAUSED_TAG };
   if (phase === 'waiting') return { label: NETWORK_WAIT_LABEL, className: RUNNING_TAG };
   if (phase === 'queued') return { label: 'Queued', className: toneTagClass('good') };

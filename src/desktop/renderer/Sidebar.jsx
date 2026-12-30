@@ -108,7 +108,7 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, 
         ['memory', 'memory', 'Memory'],
         ...(!main ? [['notebook', 'library', 'Notebook']] : []),
         ['computer', 'folder', 'Computer'],
-        ...(!main ? [['duplicate', 'copy', 'Duplicate bot']] : []),
+        ...(!main ? [['duplicate', 'copy', 'Use as a template']] : []),
       ].map(([section, icon, text], index) => <MenuItem key={section} autoFocus={!index} onClick={act(() => onManage(bot.id, section))}>
         <Icon name={icon} size={16} />{text}
       </MenuItem>)}

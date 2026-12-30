@@ -40,26 +40,30 @@ function Destination({ icon, label, detail, onClick }) {
   </button>;
 }
 
-function FollowUpSetting({ bot, scheduler, onPreferences }) {
+function FollowUpSetting({ bot, scheduler, onPreferences, allow, saving }) {
   const { automaticFollowUps, mutedFollowUps = [], automaticActions, mutedActions = [] } = usePreferences();
   const paused = bot.runsDisabled || scheduler?.runsDisabled ? 'Paused by your administrator.'
-    : bot.enabled === false ? bot.starter ? 'Follow-ups are off. The briefing has its own schedule.' : 'This bot is paused.'
+    : bot.enabled === false && (!bot.quiet || bot.schedule) ? bot.starter ? 'Follow-ups are off. The briefing has its own schedule.' : 'This bot is paused.'
     : automaticFollowUps === false ? 'Off for all bots in Settings → Behavior.'
     : scheduler?.enabled === false ? 'Paused while scheduled tasks are off.' : '';
-  const follows = !paused && !mutedFollowUps.includes(bot.id);
-  const canAct = follows && automaticActions !== false && bot.approvalMode !== 'ask';
+  const follows = !paused && !bot.quiet && !mutedFollowUps.includes(bot.id);
+  const reviewActions = bot.quiet === false && !bot.schedule && !bot.scope && bot.approvalMode === 'ask';
+  const canAct = follows && automaticActions !== false && (reviewActions || bot.approvalMode !== 'ask');
   return <div className="bot-panel-group bot-follow-ups">
     <Toggle id="bot-follow-ups" label="Automatic follow-ups"
-      description={paused || 'Let this bot decide when to message you first.'}
-      disabled={Boolean(paused)} checked={follows}
-      onChange={enabled => onPreferences({ mutedFollowUps: enabled ? mutedFollowUps.filter(id => id !== bot.id) : [...mutedFollowUps, bot.id] })} />
+      description={paused || (bot.quiet ? 'Let this bot message you first about new work. Automatic actions stay off.' : 'Let this bot decide when to message you first.')}
+      disabled={Boolean(paused) || saving} checked={follows}
+      onChange={enabled => bot.quiet ? allow('allow-follow-ups') :
+        onPreferences({ mutedFollowUps: enabled ? mutedFollowUps.filter(id => id !== bot.id) : [...mutedFollowUps, bot.id] })} />
     <Toggle id="bot-automatic-actions" label="Automatic actions"
       description={!follows ? 'Requires automatic follow-ups.' : automaticActions === false ? 'Off for all bots in Settings → Behavior.'
+        : reviewActions ? 'Switch this bot from Ask to Auto to let it save drafts' + (bot.computer?.ownFolder ? ' and work on new documents in its separate folder.' : '.')
         : bot.approvalMode === 'ask' ? 'This bot’s permissions only allow messages.'
         : bot.computer?.ownFolder && !bot.schedule ? 'Save drafts and let this bot decide whether to work on new documents. File triggers take priority. For repeatable work, choose New event trigger.'
         : 'Save private drafts and checklists in Files.'}
-      disabled={!canAct} checked={canAct && !mutedActions.includes(bot.id)}
-      onChange={enabled => onPreferences({ mutedActions: enabled ? mutedActions.filter(id => id !== bot.id) : [...mutedActions, bot.id] })} />
+      disabled={!canAct || saving} checked={canAct && !reviewActions && !mutedActions.includes(bot.id)}
+      onChange={enabled => reviewActions ? allow('allow-actions') :
+        onPreferences({ mutedActions: enabled ? mutedActions.filter(id => id !== bot.id) : [...mutedActions, bot.id] })} />
   </div>;
 }
 
@@ -69,7 +73,7 @@ function BotActivity({ bot, onManage, onRead, onSchedule, onOpenPanel, all, setA
     .filter(item => !item.watch?.closed || item.runStarts?.length);
   const { run, saving, error } = useSubmission((id, action) => onSchedule(bot, id, action));
   return <>
-    <FollowUpSetting bot={bot} scheduler={scheduler} onPreferences={onPreferences} />
+    <FollowUpSetting bot={bot} scheduler={scheduler} onPreferences={onPreferences} saving={saving} allow={action => run(bot.id, action)} />
     <div className="bot-panel-heading spread"><h3>Scheduled tasks</h3>
       <IconButton label="New scheduled task" icon="plus" size={18} onClick={() => actions.taskDraft(bot.id, { blank: true })} />
     </div>

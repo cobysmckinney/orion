@@ -83,7 +83,8 @@ export function SectionPage(props) {
   const target = props.page === 'bot-history' ? selected && (selected.botId ?? orion.id) : props.requests.botFocus?.target;
   const owner = props.directory.profiles.find(profile => profile.id === target);
   const library = ['skills', 'memory'].includes(props.page);
-  const title = dialog && focus ? 'Create a bot' : focus?.section === 'appearance' ? 'Bot appearance'
+  const title = focus?.section === 'duplicate' ? 'Use as a template'
+    : dialog && focus ? 'Create a bot' : focus?.section === 'appearance' ? 'Bot appearance'
     : library && owner ? `${owner.qualifiedName ?? owner.name} · ${placeTitle(props.page)}` : placeTitle(props.page);
   // Keep one return trip to a result's management page, never the rows
   // themselves or any expiring references issued by the main process.

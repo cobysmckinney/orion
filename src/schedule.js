@@ -532,6 +532,12 @@ function addJobPlan(fields, check) {
     approvalMode: first.approvalMode, scope: first.scope, briefSource: first.briefSource, notificationMode: first.notificationMode,
     lastDay: first.lastDay, workspace: job.workspace, enabled: first.enabled }) : null;
   let existing;
+  // An absent field keeps legacy behavior. Null withholds outreach even
+  // while a manual run or a separately requested schedule enables the bot.
+  if (fields.quiet) {
+    if (!isBotJob(job) || job.enabled || job.approval_mode !== "ask" || job.schedule || task) throw new Error("Invalid quiet bot.");
+    job.outreach_since = null;
+  }
   if (fields.starter === MORNING_BRIEFING) {
     if (job.enabled || job.schedule || task?.enabled !== false || task.scope !== BRIEF_SCOPE) throw new Error("Invalid paused briefing.");
     job.starter = task.starter = MORNING_BRIEFING;

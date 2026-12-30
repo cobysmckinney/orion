@@ -714,6 +714,45 @@ try {
     await until(`!document.querySelector('.delete-bot, [data-bot-id="${bot.id}"]')`);
   }
 
+  async function checkQuietTemplate(id) {
+    const view = "window.orion.bots.view().then(view => view.bots)";
+    const original = `${view}.then(bots => bots.find(bot => bot.id === '${id}'))`;
+    const before = await js(original);
+    await botOptions(id, 'Use as a template');
+    await until("!!document.querySelector('.creation-dialog[aria-label=\"Use as a template\"] .template-note')");
+    assert.equal(await js("document.querySelector('.creation-dialog textarea').value"), before.mission);
+    assert.match(await js("document.querySelector('.template-note').textContent"), /Ask.*follow-ups and actions start off.*permissions stay with the original/);
+    await fill('.creation-dialog .bot-fields input', 'Template specialist');
+    await fill('.creation-dialog textarea', 'Summarize new reports for me.');
+    await shot('quiet-bot-template');
+    await clickBot('.creation-dialog [type=submit]');
+    await until("document.getElementById('chat-title')?.textContent === 'Template specialist'");
+    const copy = `${view}.then(bots => bots.find(bot => bot.name === 'Template specialist'))`;
+    const created = await js(copy);
+    assert.deepEqual([created.mission, created.schedule, created.approvalMode, created.enabled, created.quiet],
+      ['Summarize new reports for me.', null, 'ask', false, true]);
+    assert.notEqual(created.workspace, before.workspace);
+    assert.ok(!created.notebook && created.computer.ownBrowser && created.computer.ownFolder);
+    assert.ok(await js(`window.orion.schedule().then(view => !view.jobs.some(task => task.botId === '${created.id}'))`));
+    await clickBot('#bot-panel-toggle');
+    await until("!!document.querySelector('#bot-follow-ups:not(:checked)') && !!document.querySelector('#bot-automatic-actions:disabled:not(:checked)')");
+    if (!process.argv.includes('--review')) {
+      await clickBot('#bot-follow-ups');
+      await until("!!document.querySelector('#bot-follow-ups:checked') && !!document.querySelector('#bot-automatic-actions:enabled:not(:checked)')");
+      assert.equal((await js(copy)).approvalMode, 'ask');
+      await shot('template-allow-actions');
+      await clickBot('#bot-automatic-actions');
+      await until("!!document.querySelector('#bot-automatic-actions:checked')");
+      assert.equal((await js(copy)).approvalMode, 'auto');
+    }
+    await clickBot('.bot-panel [aria-label="Close bot details"]');
+    await closeBotConversation();
+    await botOptions(created.id, 'Delete');
+    await clickBot('.delete-bot [type=submit]');
+    await until(`!document.querySelector('.delete-bot, [data-bot-id="${created.id}"]')`);
+    assert.deepEqual(await js(original), before);
+  }
+
   // The creator opens on the name and face. A draft can be resumed,
   // and previewing expressions never changes an existing profile.
   async function chooseAvatar() {
@@ -1440,7 +1479,7 @@ try {
     await until("document.querySelector('.bot-editor input')?.value === 'Updated form bot copy'");
     assert.equal(await js("document.querySelector('.bot-editor input[name=specialty]').value"), 'Project planning');
     assert.equal(await js("!!document.querySelector('.when-fields select')"), false);
-    assert.ok(await js("!document.querySelector('.creation-dialog .bot-editor textarea')"));
+    assert.equal(await js("document.querySelector('.creation-dialog .bot-editor textarea').value"), 'Check the smoke fixture.');
     assert.equal((await js(saved)).mission, 'Check the smoke fixture.');
     assert.equal(await js("!!document.getElementById('bot-approval-mode')"), false);
     assert.ok(await js("!!document.querySelector('.custom-shape[aria-pressed=true]') && !!document.querySelector('.avatar-colors [aria-label=Pink][aria-pressed=true]')"));
@@ -4548,6 +4587,7 @@ try {
   await until("!!document.querySelector('.bots-page .row[data-task-id=f1f1f1f1]')");
   await clickBot('#place-back');
   await checkMorningBriefing();
+  await checkQuietTemplate('f1f1f1f1');
   // A new bot opens in its own chat, with no schedule required.
   await clickBot('#new-bot');
   await until(`!!document.querySelector('${botsPage} .bot-editor input') && !document.querySelector('.when-fields')`);

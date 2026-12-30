@@ -26,14 +26,19 @@ const digest = (...values) => messageStamp(JSON.stringify(values));
 const stamp = value => typeof value === "string" && /^[\w-]{43}$/.test(value);
 const regular = path => lstatSync(path, { throwIfNoEntry: false, bigint: true });
 
+// A temporary Run now slot can enable a quiet bot for one run. The
+// follow-up permission is deliberately independent of that scheduler bit.
+export function subscribed(bot, preferences) {
+  return bot?.enabled === true && bot.outreach_since !== null && !preferences.mutedFollowUps?.includes(bot.id);
+}
+
 export function actionsEnabled(bot, preferences) {
   return preferences.automaticFollowUps === true && preferences.automaticActions === true &&
-    !preferences.mutedFollowUps?.includes(bot.id) && !preferences.mutedActions?.includes(bot.id) &&
-    bot.enabled === true && jobRunMode(bot) === "auto";
+    subscribed(bot, preferences) && !preferences.mutedActions?.includes(bot.id) && jobRunMode(bot) === "auto";
 }
 
 function canRunAssignment(bot, policy) {
-  return isBotJob(bot) && isBotId(bot.id) && bot.enabled && !bot.next_run_at && !bot.run_now_at && !bot.pause_after_run &&
+  return isBotJob(bot) && isBotId(bot.id) && bot.enabled && bot.outreach_since !== null && !bot.next_run_at && !bot.run_now_at && !bot.pause_after_run &&
     !hasTaskThread(bot) && jobRunMode(bot) === "auto" && Boolean(bot.prompt?.trim()) && bot.prompt !== DEFAULT_MISSION &&
     WRITERS.some(name => !toolDisabled(name, policy) && !policy.requireApproval.includes(name));
 }

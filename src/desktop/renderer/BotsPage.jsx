@@ -119,11 +119,11 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     const { name, prompt } = briefingTask({ label: 'Briefing', time: DEFAULT_WHEN.time });
     setDraft({ initial: { brief: true, name, instructions: prompt } });
   };
-  const save = async ({ name, specialty, instructions, approvalMode, look, computer, starter, enabled, firstTask = null }) => {
+  const save = async ({ name, specialty, instructions, approvalMode, look, computer, quiet, starter, enabled, firstTask = null }) => {
     const fields = { name, specialty, mission: instructions, approvalMode };
     const creating = target === 'new' || section === 'duplicate';
     const next = creating ? await api.bots.create({ ...fields, schedule: null, computer, firstTask,
-      ...(starter && { starter, enabled }) }) : await api.bots.action(target, 'profile', fields);
+      ...(quiet && { quiet }), ...(starter && { starter, enabled }) }) : await api.bots.action(target, 'profile', fields);
     bots.setData(next);
     if (!creating) {
       // Keep the other tabs' drafts in place. The profile and its look

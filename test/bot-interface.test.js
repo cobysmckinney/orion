@@ -374,7 +374,9 @@ test("starter profiles are on demand and a duplicate copies only its source's pr
   assert.equal(briefingTask({ ...briefing, time: "14:35" }).schedule, "35 14 * * *");
   assert.equal(briefingTask({ ...briefing, daily: false }), null);
   assert.equal(briefingTask({ ...briefing, ...BOT_STARTERS[0] }), null);
-  const item = { ...scout, name: "A".repeat(80), schedule: "10 9 * * 1-5", approvalMode: "auto", notebook: "private", runs: 8 };
+  const item = { ...scout, name: "A".repeat(80), schedule: "10 9 * * 1-5", approvalMode: "auto", notebook: "private", runs: 8,
+    computer: { ownFolder: false, ownBrowser: false, key: "private" }, tasks: [{ prompt: "private" }], permissions: ["private"],
+    lastSession: "private", recentRuns: [{ report: "private" }], memory: "private", skills: ["private"] };
   const entry = { type: "bot", item, id: item.id };
   const edit = editorForm(entry, botLook);
   assert.equal(scheduleFrom(edit), item.schedule);
@@ -385,8 +387,13 @@ test("starter profiles are on demand and a duplicate copies only its source's pr
   assert.equal(copy.instructions, scout.mission);
   assert.deepEqual(copy.look, botLook(scout.id));
   assert.equal(scheduleFrom(copy), null);
-  assert.equal(copy.approvalMode, "auto");
-  for (const key of ["id", "notebook", "runs", "session", "workspace"]) assert.ok(!(key in copy));
+  assert.equal(copy.approvalMode, "ask");
+  assert.equal(copy.quiet, true);
+  assert.deepEqual(copy.computer, { ownFolder: true, ownBrowser: true });
+  assert.doesNotMatch(JSON.stringify(copy), /private/);
+  for (const key of ["id", "notebook", "runs", "session", "lastSession", "recentRuns", "workspace", "tasks", "permissions", "skills", "memory"]) {
+    assert.ok(!(key in copy));
+  }
   const task = editorForm({ type: "task", item: { ...item, prompt: "Repeat", approvalMode: "ask" } }, botLook);
   assert.equal(task.learns, false);
   assert.equal(task.instructions, "Repeat");

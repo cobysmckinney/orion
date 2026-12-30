@@ -54,9 +54,9 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
   const closePreview = () => setExpanded(false);
   const cancel = () => { if (draft) draft.current = null; onCancel(); };
   const mission = form.instructions.trim() || DEFAULT_MISSION;
-  const pausedStarter = entry?.item?.starter && !creating;
-  const automatic = pausedStarter ? templateSpecialty(mission) || '' : specialtyPreview(mission, creating ? null : entry.item);
-  const specialtyHint = pausedStarter ? 'All bots see this label. AI suggestions are off for this starter.' : form.specialty.trim()
+  const noSuggestion = duplicate || entry?.item?.quiet || entry?.item?.starter;
+  const automatic = noSuggestion ? templateSpecialty(mission) || '' : specialtyPreview(mission, creating ? null : entry.item);
+  const specialtyHint = noSuggestion ? 'All bots see this label. AI suggestions are off.' : form.specialty.trim()
     ? 'All bots see this label. Clear it for automatic suggestions.'
     : templateSpecialty(mission) ? 'All bots see this label. Enter your own to replace it.'
       : 'Your AI provider reads saved instructions. All bots see the label.';
@@ -69,14 +69,15 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
       placeholder={automatic} />
     <span className="sr-only" aria-live="polite">{!form.specialty.trim() && automatic}</span>
   </Field>;
-  const instructionsField = <Field label={morning ? 'Instructions' : 'Instructions (optional)'}>
-    <textarea rows={morning ? 3 : creating ? 2 : 5} {...input('instructions')} required={morning} autoFocus={addingInstructions} maxLength={limits?.mission ?? MAX_PROMPT_CHARS}
+  const instructionsField = <Field label={morning || duplicate ? 'Instructions' : 'Instructions (optional)'}>
+    <textarea rows={morning || duplicate ? 3 : creating ? 2 : 5} {...input('instructions')} required={morning} autoFocus={addingInstructions} maxLength={limits?.mission ?? MAX_PROMPT_CHARS}
       placeholder={creating ? 'e.g. Compare supplier quotes and flag price changes.' : DEFAULT_MISSION} />
   </Field>;
   const picker = <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
     compact={creating} onExpand={() => setExpanded(true)}>
     {creating && <>
       {nameField}
+      {duplicate && instructionsField}
       {!specialist && !duplicate && (addingInstructions || restored?.instructions ? instructionsField :
         <Button className="add-instructions" small variant="text" icon="plus" onClick={() => setAddingInstructions(true)}>Add instructions</Button>)}
       {specialtyField}
@@ -91,6 +92,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
     const { name, specialty, look, approvalMode, computer } = form;
     try {
       await onSave({ name: name.trim(), specialty: specialty.trim(), instructions: mission, look, approvalMode, computer,
+        ...(duplicate && { quiet: form.quiet }),
         ...(morning && { starter: form.starter, enabled: false, firstTask: morningTask(form) }) });
       setRestored(null);
       if (!creating) setSaved(form);
@@ -101,16 +103,19 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
   };
   return <>
     <EditorForm className="bot-editor" onSubmit={submit} submitDisabled={!form.name.trim() || (morning && !form.instructions.trim())}
-      onCancel={cancel} cancelLabel={saved === form ? 'Done' : 'Cancel'} submitLabel={morning ? 'Create paused briefing' : creating ? 'Create bot' : 'Save changes'}
+      onCancel={cancel} cancelLabel={saved === form ? 'Done' : 'Cancel'} submitLabel={morning ? 'Create paused briefing' : duplicate ? 'Create quiet bot' : creating ? 'Create bot' : 'Save changes'}
       actions={!creating && <>
-        <Button variant="text" className="duplicate" icon="copy" iconSize={16} onClick={onDuplicate}>Duplicate</Button>
+        <Button variant="text" className="duplicate" icon="copy" iconSize={16} onClick={onDuplicate}>Use as a template</Button>
         <Button variant="text" icon="trash" className="delete-profile" onClick={onRemove}>Delete bot</Button>
       </>}>
       {restored && <div className="page-note spread">
         <span role="status">Draft restored</span>
         <Button small variant="text" onClick={() => { setForm(initial); setRestored(null); setAddingInstructions(false); }}>Start over</Button>
       </div>}
-      {duplicate && <p className="page-note">The copy starts with a fresh notebook, skills and memory. Messages and scheduled tasks stay with the original bot.</p>}
+      {duplicate && <div className="template-note">
+        <p><strong>On demand · Ask</strong> · Automatic follow-ups and actions start off. You can turn them on separately in this bot’s Activity.</p>
+        <p>Review the instructions for private details. The new bot gets its own folder and browser profile. Messages, files, notebook, skills, memory, schedules and personal permissions stay with the original.</p>
+      </div>}
       <div className="bot-form">
         <div className="bot-fields">
           {creating ? <>

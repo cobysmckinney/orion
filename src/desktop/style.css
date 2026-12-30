@@ -1127,6 +1127,8 @@ dialog .toast { max-height: 20dvh; }
 .bot-identity-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
 .bot-fields .page-note, .bot-fields .page-warning { margin-top: -8px; }
 .bot-editor > fieldset > .page-note:first-child { margin: -10px 0 20px; }
+.template-note { display: grid; gap: 7px; margin: 0 0 18px; font-size: var(--t-ui); line-height: 1.45; color: var(--muted); }
+.template-note strong { color: var(--ink); }
 .bot-fields summary, .delete-bot summary { font-size: var(--t-ui); cursor: pointer; color: var(--muted); }
 .bot-fields details > :not(summary) { margin-top: 16px; }
 .bot-appearance h3 { margin-bottom: 8px; font-size: var(--t-ui); font-weight: 600; }

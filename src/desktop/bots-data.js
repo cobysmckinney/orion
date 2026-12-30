@@ -3,7 +3,7 @@
 // never trusted.
 import { isRecord as record } from '../is-record.js';
 import {
-  listBots, botRemovalCheck, findBot, createBotAsync, updateBotAsync, changeBotComputer, queueBotRunAsync, deleteBotAsync, writeNotebookAsync, restorePreviousNotebookAsync, restoreNotebookVersionAsync, notebookHistory,
+  listBots, botRemovalCheck, findBot, createBotAsync, updateBotAsync, allowBotWork, changeBotComputer, queueBotRunAsync, deleteBotAsync, writeNotebookAsync, restorePreviousNotebookAsync, restoreNotebookVersionAsync, notebookHistory,
   readNotebook, notebookInfo, recentRuns, botTeachPrompt, unreportedRuns, unreportedRunCount, markRunsReportedAsync, runReportPost,
   MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId,
 } from '../bots.js';
@@ -222,6 +222,7 @@ function botView(bot, jobs, history) {
   return {
     id: bot.id, name: bot.name, mission: bot.prompt, schedule: bot.schedule ?? null, workspace: bot.workspace,
     ...(bot.starter === MORNING_BRIEFING && { briefingSkill: hasBriefingSkill(bot.id) }),
+    ...(bot.outreach_since !== undefined && { quiet: bot.outreach_since === null }),
     ...(specialty && { specialty }),
     ...(suggestion !== undefined && { inferredSpecialty: suggestion }),
     ...jobTimingView(bot), computer: computerSettings(bot), ...(botFolderUnavailable(bot) && { folderUnavailable: true }),
@@ -263,7 +264,12 @@ export async function createBotFromDesktop(fields, workspace) {
   checkFields(fields);
   const firstTask = fields.firstTask == null ? null : desktopTask(fields.firstTask);
   if (firstTask && (fields.firstTask.botId != null || fields.schedule !== null)) throw new Error('Invalid starter task.');
-  const options = fields.starter === undefined ? {} : briefingOptions(fields, firstTask);
+  if (fields.quiet !== undefined && typeof fields.quiet !== 'boolean') throw new Error('Invalid work preference.');
+  if (fields.quiet && (fields.starter !== undefined || firstTask || fields.schedule !== null)) {
+    throw new Error('A quiet bot must start without a schedule or starter task.');
+  }
+  const options = fields.quiet ? { quiet: true, approvalMode: 'ask', enabled: false, computer: { ownFolder: true, ownBrowser: true } }
+    : fields.starter === undefined ? {} : briefingOptions(fields, firstTask);
   const bot = await createBotAsync({ name: fields.name, mission: fields.mission, specialty: fields.specialty, schedule: fields.schedule, workspace,
     computer: fields.computer, approvalMode: 'auto', firstTask, ...options });
   if (bot.starter === MORNING_BRIEFING) {
@@ -313,6 +319,7 @@ export async function botActionFromDesktop(id, action, payload, { checkIdle, com
   const bot = validBotId(id) && findBot(id);
   if (!bot) throw new Error('That bot no longer exists.');
   if (action === 'run') await queueBotRunAsync(id);
+  else if (action === 'allow-follow-ups' || action === 'allow-actions') await allowBotWork(id, action === 'allow-actions');
   else if (action === 'briefing-skill') await addBriefingSkill(bot);
   else if (action === 'seen') await markResultsSeen(id, payload);
   else if (action === 'pause') await updateBotAsync(id, { enabled: false });

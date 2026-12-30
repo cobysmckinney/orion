@@ -13,7 +13,10 @@ const { DAY, MINUTE, outreachDecision, recentExchange } = await import("../src/a
 const { createBot, deleteBot, updateBot, writeNotebook } = await import("../src/bots.js");
 const { DEFAULT_MISSION } = await import("../src/bot-tasks.js");
 const { createChatManager, createChatListStore } = await import("../src/desktop/chats.js");
-const { botChatDirectory, createBotFromDesktop } = await import("../src/desktop/bots-data.js");
+const { botChatDirectory, createBotFromDesktop, botActionFromDesktop } = await import("../src/desktop/bots-data.js");
+const { editorForm } = await import("../src/desktop/renderer/bot-editor.js");
+const { actionsEnabled } = await import("../src/automatic-work.js");
+const { needsSpecialty } = await import("../src/bot-specialty.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
 const { createBotOutreach } = await import("../src/desktop/outreach.js");
 const { actionAvailable, claimAction, claimOpportunity, finishOpportunity, outreachStore, withinLimits } = await import("../src/desktop/outreach-state.js");
@@ -469,6 +472,102 @@ test("files received while muted are not replayed on resume", async t => {
   await tick(1);
   await tick(1);
   assert.equal(calls[0].input.evidence, "new item.pdf");
+});
+
+for (const source of ["restricted", "muted", "ordinary", "scheduled"]) {
+  test(`a template from the ${source} bot is quiet from its first scan and starts only with a fresh document`, async t => {
+    const original = createBot({ name: "Planner", workspace, mission, computer: { ownFolder: true, ownBrowser: true },
+      approvalMode: source === "restricted" ? "ask" : "auto", schedule: source === "scheduled" ? "every 1h" : null });
+    writeNotebook(original.id, "A personal note.");
+    writeFileSync(join(original.workspace, "private.pdf"), "Private");
+    if (source === "scheduled") addJob({ name: "Daily", botId: original.id, schedule: "every 1d", prompt: "Review yesterday." });
+    const saved = readJobs();
+    // The original has its own eligibility. Observe just the new profile
+    // without muting that original to get an empty call log.
+    const { tick, calls, preferences, chats } = await desktop(t, () => quiet, {
+      jobs: () => readJobs().filter(bot => !saved.some(item => item.id === bot.id)),
+      runMission: () => assert.fail("a quiet decision cannot start work"),
+    });
+    if (source === "muted") await preferences.set({ mutedFollowUps: [original.id], mutedActions: [original.id] });
+    const prefs = preferences.read();
+    const form = editorForm({ type: "bot", item: { ...original, mission, notebook: "A personal note." } },
+      () => ({ shape: 4, color: 1 }), true);
+    const { created, bots } = await createBotFromDesktop({ name: form.name, mission: form.instructions,
+      quiet: form.quiet, schedule: null, firstTask: null, computer: form.computer, approvalMode: form.approvalMode }, workspace);
+    const copy = () => readJobs().find(bot => bot.id === created);
+    await tick(6);
+    assert.deepEqual(calls.map(call => call.input.source), [], "a copied assignment should never prompt the model");
+    assert.equal(needsSpecialty(copy()), false);
+    assert.equal(actionsEnabled(copy(), prefs), false);
+    assert.equal(copy().approval_mode, "ask");
+    assert.equal(copy().enabled, false);
+    assert.equal(copy().schedule, null);
+    assert.equal(copy().next_run_at, null);
+    assert.notEqual(copy().computer.key, original.computer.key);
+    assert.notEqual(copy().workspace, original.workspace);
+    assert.deepEqual(readdirSync(copy().workspace), []);
+    assert.ok(!bots.find(bot => bot.id === created).notebook);
+    writeFileSync(join(copy().workspace, "before.pdf"), "Old");
+    await tick(1);
+    await tick(6);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(chats.historyChats(created), []);
+    // Changing the draft in Profile also needs no AI or assignment.
+    await botActionFromDesktop(created, "profile", { name: form.name, mission: mission + " Include invoices." });
+    await tick(6);
+    await assert.rejects(botActionFromDesktop(created, "allow-actions"), /follow-ups/);
+    await botActionFromDesktop(created, "allow-follow-ups");
+    assert.equal(actionsEnabled(copy(), prefs), false);
+    await tick(1);
+    await tick(6);
+    assert.deepEqual(calls, [], "turning on messages should not replay the original or edited assignment");
+    await botActionFromDesktop(created, "allow-actions");
+    assert.equal(actionsEnabled(copy(), prefs), true);
+    await tick(1);
+    await tick(6);
+    assert.deepEqual(calls, [], "turning on actions should not replay the first file");
+    writeFileSync(join(copy().workspace, "fresh.pdf"), "New");
+    await tick(1);
+    await tick(1);
+    assert.deepEqual(calls.map(({ input }) => [input.source, input.evidence, input.actions]), [["new filenames", "fresh.pdf", ["mission"]]]);
+    assert.deepEqual(readJobs().filter(job => job.id !== created), saved);
+    assert.deepEqual(preferences.read(), prefs);
+  });
+}
+
+test("running quiet instructions once and changing a schedule never grant follow-ups or actions", async t => {
+  const draft = { name: "Copy", mission, schedule: null, quiet: true, enabled: true, approvalMode: "auto",
+    computer: { ownFolder: false, ownBrowser: false } };
+  await assert.rejects(createBotFromDesktop({ ...draft, schedule: "every 1h" }, workspace), /quiet/);
+  await assert.rejects(createBotFromDesktop({ ...draft, firstTask: { name: "Added", schedule: "every 1h", prompt: mission } }, workspace), /quiet/);
+  await assert.rejects(createBotFromDesktop({ ...draft, quiet: "maybe" }, workspace), /preference/);
+  const { tick, calls, preferences } = await desktop(t, () => quiet);
+  const { created, bots } = await createBotFromDesktop(draft, workspace);
+  assert.ok(bots[0].quiet && bots[0].computer.ownFolder && bots[0].computer.ownBrowser);
+  await botActionFromDesktop(created, "run");
+  const [queued] = readJobs();
+  assert.ok(queued.enabled && queued.pause_after_run);
+  await tick(6);
+  assert.equal(calls.length, 0);
+  assert.equal(actionsEnabled(queued, preferences.read()), false);
+  await assert.rejects(botActionFromDesktop(created, "allow-follow-ups"), /finish/);
+  await botActionFromDesktop(created, "pause");
+  await botActionFromDesktop(created, "timing", "every 1h");
+  await assert.rejects(botActionFromDesktop(created, "allow-follow-ups"), /resume/);
+  await botActionFromDesktop(created, "resume");
+  const [scheduled] = readJobs();
+  writeFileSync(join(scheduled.workspace, "during.pdf"), "Still private");
+  await tick(1);
+  await tick(6);
+  assert.equal(calls.length, 0);
+  await botActionFromDesktop(created, "allow-follow-ups");
+  await assert.rejects(botActionFromDesktop(created, "allow-actions"), /scheduled/);
+  const [after] = readJobs();
+  assert.equal(after.approval_mode, "ask");
+  assert.equal(after.next_run_at, scheduled.next_run_at);
+  const other = updateBot(make().id, { approvalMode: "ask" });
+  await assert.rejects(botActionFromDesktop(other.id, "allow-follow-ups"), /review/i);
+  await assert.rejects(botActionFromDesktop(other.id, "allow-actions"), /review/i);
 });
 
 test("a newly created specialist can notice an arrival even before its first check", async t => {

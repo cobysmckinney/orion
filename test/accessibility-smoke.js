@@ -2759,6 +2759,12 @@ async function checkBotProfiles() {
   await check('new bot with instructions', { from: 'place-back', required: ['.bot-editor textarea', 'input[name=specialty]', '.bot-editor [type=submit]'] });
   await click('#place-back');
   const { id, name } = await js("window.orion.bots.view().then(data => data.bots[0])");
+  await botAction(id, 'Use as a template');
+  await until("!!document.querySelector('.creation-dialog:modal .template-note')", 'preview quiet work preferences');
+  await check('use as a template', { from: 'place-back', required: ['.bot-editor input', '.bot-editor textarea',
+    'input[name=specialty]', '.bot-editor [type=submit]'] });
+  await click('.creation-dialog .editor-actions .text-button');
+  await until("!document.querySelector('.creation-dialog')", 'cancel the template');
   await openBotMenu(id);
   await press('End', 35);
   await until(`document.activeElement.matches('${botMenu(id)} [role=menuitem]') && document.activeElement.textContent.trim() === 'Delete'`,

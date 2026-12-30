@@ -60,7 +60,9 @@ Pick a bot in the sidebar to open its chat. Right-click its name or point to it 
 
 In **Bot settings**, you can switch between **Profile**, **Skills**, **Memory** and the other tabs without losing unfinished edits. Save your changes before leaving the settings page or switching bots.
 
-Specialists also have **Notebook**, **Duplicate bot** and **Delete**. A copy starts with the same instructions, specialty and appearance and a fresh notebook, personal skills and memory. Messages and scheduled tasks stay with the original bot.
+Specialists also have **Notebook**, **Use as a template** and **Delete**. A template lets you edit the original’s instructions, specialty and appearance before saving. Check the instructions for private details. The new bot gets a separate folder and browser profile. Messages, files, notebook entries, personal skills, memory, permissions and schedules stay with the original.
+
+**Create quiet bot** starts the copy on demand in Ask mode. Choose its name above the chat and open **Activity** to allow **Automatic follow-ups**. That gives the bot permission to message you first about new work. To let it act on new documents too, turn on **Automatic actions** separately. The switch changes the on-demand bot from Ask to Auto. Earlier files and the copied assignment stay out of automatic work.
 
 ## Find a bot by specialty
 

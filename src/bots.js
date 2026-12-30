@@ -140,8 +140,8 @@ export async function createBotAsync(fields) {
   return addJobAsync(newBotJob(fields));
 }
 
-function newBotJob({ name, mission, specialty, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask, enabled, starter }) {
-  return { kind: "bot", name, schedule, prompt: mission, specialty, workspace, approvalMode, computer, firstTask, enabled, starter };
+function newBotJob({ name, mission, specialty, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask, enabled, starter, quiet }) {
+  return { kind: "bot", name, schedule, prompt: mission, specialty, workspace, approvalMode, computer, firstTask, enabled, starter, quiet };
 }
 
 // A scheduled task becomes a bot ("Make this a bot"): the same job, so its
@@ -171,6 +171,28 @@ export async function updateBotAsync(id, changes = {}, now = Date.now()) {
   const edit = botEdit(id, changes, now);
   await updateJobsAsync(edit.change);
   return edit.updated();
+}
+
+// Only Activity can grant a new draft permission to approach the user.
+// A scheduled mission or Run now is never permission to take other actions.
+export async function allowBotWork(id, actions) {
+  checkId(id);
+  await updateJobsAsync(jobs => {
+    const bot = jobs.find(job => isBotJob(job) && job.id === id);
+    if (!bot || bot.outreach_since === undefined || bot.starter || bot.approval_mode !== "ask" ||
+        (actions ? !bot.outreach_since || !bot.enabled : bot.outreach_since !== null)) {
+      throw new Error("Review this bot’s automatic follow-ups first.");
+    }
+    if (bot.last_status === "running" || bot.pause_after_run || isRunNow(bot) || (bot.schedule && !bot.enabled)) {
+      throw new Error("Wait for the run to finish or resume the paused schedule first.");
+    }
+    if (actions && (bot.schedule || isDailyBrief(bot) || isBriefFollowUp(bot))) {
+      throw new Error("Automatic actions cannot change permissions for this scheduled or read-only mission.");
+    }
+    const next = { ...bot, enabled: true, approval_mode: actions ? "auto" : "ask",
+      outreach_since: new Date().toISOString() };
+    return jobs.map(job => job === bot ? next : job);
+  });
 }
 
 // updateBot's change of the job list; updated() is the bot as saved.

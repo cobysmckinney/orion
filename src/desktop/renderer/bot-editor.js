@@ -132,7 +132,8 @@ export function editorForm(entry, lookFor, duplicate = false, profiles = []) {
   if (!item) return { ...base, name: '', specialty: '', instructions: '', look: suggestedFace(profiles, lookFor) };
   const look = lookFor(item.id);
   const specialty = item.specialty ?? '';
-  if (duplicate) return { ...base, look, specialty, name: item.name.slice(0, MAX_NAME_CHARS - ' copy'.length).toWellFormed() + ' copy', instructions: item.mission, approvalMode: 'auto' };
+  if (duplicate) return { ...base, look, specialty, name: item.name.slice(0, MAX_NAME_CHARS - ' copy'.length).toWellFormed() + ' copy',
+    instructions: item.mission, approvalMode: 'ask', quiet: true };
   const bot = entry.type === 'bot';
   return { ...whenFromSchedule(item.schedule), look, name: item.name, learns: bot, ...(bot && { specialty }),
     ...(item.briefSource && { briefSource: item.briefSource }),

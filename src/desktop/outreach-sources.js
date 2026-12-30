@@ -30,6 +30,9 @@ export function conversationReason(bot, chat, now) {
 
 export function assignmentReason(bot, now, chat) {
   const observed = Date.parse(bot.mission_updated_at ?? bot.created_at);
+  // The person approved future follow-ups. A draft or edits made before
+  // that choice do not become a new assignment when outreach resumes.
+  if (bot.outreach_since === null || observed <= Date.parse(bot.outreach_since)) return null;
   if (!isBotJob(bot) || !Number.isFinite(observed) || now - observed < IDLE_MS ||
       bot.prompt === DEFAULT_MISSION || bot.schedule || Date.parse(bot.last_run_at) >= observed ||
       (chat && recentExchange(chat.agent.conversation)?.at >= observed) || !excerpt(bot.prompt)) return null;
