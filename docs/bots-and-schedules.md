@@ -2,6 +2,14 @@
 
 **Gizmo** is your main bot. Pick it in the sidebar and send a message. Every bot has its own conversations, personal skills and memory. You can use a bot whenever you like, with or without a schedule.
 
+## Keep track of open work
+
+Choose the bot’s name above its chat, then **Activity → Open work**. Use **Add work item** to write a short title, or choose **Reply actions → Add to Open work** on a completed reply. Pick the lines you want to keep. Gizmo offers short list items or a short answer locally, without asking the model. The list holds up to 64 items per bot on this device, including completed ones. It stays out of exports.
+
+An item shows its source conversation when available. If you accept two lines from the latest reply, each can have its own link to that conversation’s automatic follow-up. When follow-ups are allowed, the bot considers each accepted line separately under the usual limits. It uses the original line from the reply. Your edited titles and manually added notes stay private. A newer exchange, a deleted source or a finished check can end the link.
+
+Choose **Mark done** or **Remove** to stop just that item’s automatic follow-up. **Reopen** puts it back on the list without restoring a reminder. No list edit schedules a task, changes permissions or cancels a timer, trigger or reply watch. Use **Manage schedules and reply watches separately** for those.
+
 ## When a bot messages you first
 
 The global switch for follow-ups starts on. Specialists created in **New bot** wait for you to allow them. No trigger or schedule is needed. For example, if a venue is holding a date until Friday, a bot can decide to check back on Thursday. If you tell it the booking is settled in the meantime, the old check is dropped. A specialist with a new assignment can also start its first conversation by asking for a missing decision.

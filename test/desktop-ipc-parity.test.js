@@ -135,6 +135,13 @@ test("main checks every call with the same table before its handler runs", () =>
   assert.throws(check("chats:settle", "chat-0123456789ab", "yes"), /^Error: Invalid settle request\.$/);
   assert.throws(check("chats:settle", "chat-x", "yes"), /^Error: Invalid settle request\.$/, "the chat is checked last");
   assert.throws(check("chats:settle", "chat-x"), /^Error: Invalid chat\.$/);
+  const chatId = "chat-0123456789ab", id = "01234567-abcd-4000-aaaa-000000000000";
+  assert.throws(check("chats:open-work", "../other"), /Invalid chat/);
+  assert.throws(check("chats:work-suggestions", chatId, "../other"), /Invalid reply/);
+  assert.throws(check("chats:add-work", chatId, "a".repeat(141)), /Invalid Open work item/);
+  assert.throws(check("chats:add-work", chatId, "title", id, { owner: "other" }), /Invalid Open work item/);
+  assert.throws(check("chats:change-work", chatId, id, id, "schedule"), /Invalid Open work change/);
+  assert.throws(check("chats:change-work", chatId, id, "other", "complete"), /Invalid Open work change/);
   assert.throws(check("browser:navigate", "t1", 5), /Invalid address\./);
   assert.throws(check("artifacts:show", "chat-x", "x1"), /Invalid artifact\./);
   assert.throws(check("learning-suggestion", null, "s1", "reject", "edited"), /Invalid suggestion\./);

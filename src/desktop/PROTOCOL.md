@@ -41,6 +41,10 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 <!-- BEGIN GENERATED ipc chats: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Returns | Notes |
 | --- | --- | --- |
+| `openWork(chatId)` | Open work items | The active bot’s local list, with links to its available conversations and automatic follow-ups. |
+| `workSuggestions(chatId, replyId)` | Suggested items | Short lines from this completed reply. No model request or automatic save. |
+| `addWork(chatId, title, replyId = null, suggestion = null)` | Open work items | Add a private title. If accepting a suggestion, supply both the reply and its suggestion key. Main verifies the source again. |
+| `changeWork(chatId, id, revision, action, title?)` | Open work items | Change only this revision. Closing an item ends its automatic reminder. No change starts or cancels a scheduled job or reply watch. |
 | `reply(chatId, replyId)` | Reply details | Bounded access and action records for a reply in the current conversation. No tool inputs or page contents. |
 | `workflow(chatId, replyId)` | Editable workflow | Build a local draft using the selected successful reply. No model, account or tool is called. |
 | `prepareWorkflow(chatId, replyId, destination, fields)` | | Validate the edited instructions. Only skill saves here. Schedules and specialists have a separate editor and confirmation. |
@@ -1105,6 +1109,10 @@ in main.
 <!-- BEGIN GENERATED ipc index: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Channel | Arguments checked in the preload and in main | Refused as |
 | --- | --- | --- | --- |
+| `chats.openWork(chatId)` | `chats:open-work` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
+| `chats.workSuggestions(chatId, replyId)` | `chats:work-suggestions` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
+| `chats.addWork(chatId, title, replyId = null, suggestion = null)` | `chats:add-work` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `title`: text of at most 140 characters, not blank; `replyId`: `null` or a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters (default `null`); `suggestion`: `null` or text of 43 to 43 characters (default `null`) | Invalid Open work item. |
+| `chats.changeWork(chatId, id, revision, action, title?)` | `chats:change-work` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `id`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `revision`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `action`: `'rename'`, `'complete'`, `'reopen'` or `'remove'`; `title`: text of at most 140 characters, not blank (optional) | Invalid Open work change. |
 | `chats.reply(chatId, replyId)` | `chats:reply` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
 | `chats.workflow(chatId, replyId)` | `chats:workflow` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
 | `chats.prepareWorkflow(chatId, replyId, destination, fields)` | `chats:prepare-workflow` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `destination`: `'preview'`, `'skill'`, `'schedule'` or `'specialist'`; `fields`: an object | Invalid workflow. |

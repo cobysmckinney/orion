@@ -9,6 +9,7 @@ import { availableMemoryUndos } from "../learning/memory-undo.js";
 import { readSkillFile, skillMatches, saveSkillTextAsync } from "../learning/skill-store.js";
 import { readLearningConfig } from "../learning/state.js";
 import { correctionActions, correctionView } from "./corrections.js";
+import { openWorkActions } from "./open-work.js";
 import { savedAttachmentPath } from "../attachment-path.js";
 import { requireArtifactFile } from "./artifact-files.js";
 import { forBot } from "./data.js";
@@ -100,6 +101,11 @@ function details(current) {
 }
 
 export function installReplyHandlers({ handle, chats, reveal }) {
+  const work = openWorkActions(chats, activeReply);
+  handle('chats:open-work', work.list);
+  handle('chats:work-suggestions', work.suggestions);
+  handle('chats:add-work', work.add);
+  handle('chats:change-work', work.change);
   const corrections = correctionActions((chatId, id) => activeReply(chats, chatId, id));
   handle('chats:correction', (chatId, id) => correctionView(activeReply(chats, chatId, id)));
   handle('chats:decide-correction', corrections.decide);

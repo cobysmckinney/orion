@@ -41,6 +41,21 @@ dialog.bot-panel::backdrop { background: color-mix(in srgb, var(--scrim) 65%, tr
 .bot-destination > svg:last-child { transform: rotate(-90deg); }
 .bot-schedule .switch-only { flex: none; padding: 12px 9px; }
 .bot-panel-more { width: 100%; padding: 6px; border-radius: 10px; color: var(--muted); }
+.open-work { margin-bottom: 14px; }
+.open-work .bot-panel-group { padding: 10px; }
+.open-work .row-actions { margin-top: 6px; align-items: center; }
+.open-work ul, .work-suggestions ul { padding: 0; margin: 0; list-style: none; }
+.open-work li, .work-suggestions li { overflow-wrap: anywhere; }
+.open-work li + li, .open-work ul:not(:empty) + p, .open-work form + ul:not(:empty), .work-suggestions li {
+  border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px;
+}
+.open-work p { margin: 0; }
+.work-title { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; margin-bottom: 3px; }
+.work-title strong { min-width: 0; font-weight: 550; }
+.work-source, .work-manage { color: var(--accent-ink); text-align: left; font-size: var(--t-small); }
+.work-source { display: block; max-width: 100%; padding-block: 3px; }
+.work-suggestions li { gap: 16px; }
+.work-suggestions li > :last-child { flex: none; }
 .thread-new, .task-source svg:first-child, .source-title svg { color: var(--accent-ink); }
 
 /* One unobtrusive report link for the selected bot, outside the transcript. */

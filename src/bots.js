@@ -20,6 +20,7 @@ import { knowledgeRoot } from "./bot-knowledge.js";
 import { eventLabel, isEventTask } from "./event-task.js";
 import { pruneFileChanges } from "./file-undo-store.js";
 import { checkBotQueues } from "./task-queue.js";
+import { openWorkStore } from "./open-work.js";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { workspaceDirectory } from "./workspace.js";
@@ -375,7 +376,7 @@ export async function deleteBotAsync(id, check) {
 // Once the job is gone, let writers already holding their locks finish
 // before removing what they saved. Later writers check the job under lock.
 function botStores(id) {
-  return [notebookStore(notebookPath(id)), previousNotebookStore(id), pendingChatStore(id), reportedStore(id)];
+  return [notebookStore(notebookPath(id)), previousNotebookStore(id), pendingChatStore(id), reportedStore(id), openWorkStore(id)];
 }
 
 export function readNotebook(id) {

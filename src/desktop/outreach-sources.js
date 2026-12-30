@@ -21,11 +21,14 @@ export const fingerprint = (...values) => messageStamp(JSON.stringify(values));
 export const ownerKey = bot => fingerprint(bot.id, bot.created_at);
 const IDLE_MS = 5 * MINUTE;
 
+export const conversationKey = (bot, conversationId, exchange) =>
+  fingerprint(ownerKey(bot), "chat", conversationId, exchange.at, exchange.user);
+
 export function conversationReason(bot, chat, now) {
   const exchange = recentExchange(chat.agent.conversation);
   if (!exchange || now - Math.max(chat.lastActivity, exchange.at) < IDLE_MS) return null;
   return { source: "conversation", owner: ownerKey(bot), chatId: chat.id, observed: exchange.at,
-    key: fingerprint(ownerKey(bot), "chat", chat.agent.conversationId, exchange.at, exchange.user), evidence: exchange.user };
+    key: conversationKey(bot, chat.agent.conversationId, exchange), evidence: exchange.user };
 }
 
 export function assignmentReason(bot, now, chat) {

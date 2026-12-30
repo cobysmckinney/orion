@@ -276,6 +276,18 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   }), []);
   // The shown chat's controls (ChatView), through ChatActionsContext.
   const chatActions = useMemo(() => ({
+    async openWorkSource(chatId, owner, id) {
+      const stillHere = beginVisit();
+      try {
+        const items = await api.chats.openWork(chatId);
+        if (!stillHere()) return;
+        const source = items.find(item => item.id === id)?.source;
+        if (!source) setToast('That conversation is no longer available.');
+        else if (source.chatId) openWork(source.chatId);
+        else if (owner === MAIN_BOT) openSession(source.sessionId);
+        else openHistoryChat(chatId, { ...source, owner });
+      } catch (error) { report(error, chatId); }
+    },
     submit: (...args) => api.chats.submit(...args),
     resumeHere: sessionId => resume(sessionId, true),
     sendFailed: (chatId, payload) => dispatch({ type: 'send-failed', chatId, payload }),

@@ -439,6 +439,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     ready: guarded(() => { if (!activeChatId) createChat(); return { activeChatId }; }),
     review: { list: value(() => ({ items: [], unreadable: 0 })), detail: refuse, mark: refuse, continue: refuse },
     chats: {
+      openWork: value(() => []),
       changes: guarded(chatId => ({ actions: find(chatId).actions ?? [], files: [], scope: '' })), undoChange: refuse, clearChanges: refuse,
       list: value(view),
       create: guarded((options = {}) => {
@@ -586,6 +587,7 @@ export const DEMO_REFUSES = Object.freeze([
   'chats.openDirectory', 'chats.revealFile', 'chats.keep', 'chats.reply', 'chats.revealSource',
   'chats.controlPlan', 'chats.taskQueue', 'chats.enqueue', 'chats.editQueue',
   'chats.correction', 'chats.decideCorrection', 'chats.undoLearning', 'chats.workflow', 'chats.prepareWorkflow',
+  'chats.workSuggestions', 'chats.addWork', 'chats.changeWork',
   ...['open', 'navigate', 'back', 'forward', 'reload', 'stop', 'close', 'activate', 'reloadFresh', 'zoom', 'historyMenu', 'tabMenu',
     'reopen', 'find', 'stopFind', 'answerDialog', 'chooseCertificate', 'handoff', 'takeOver', 'handBack', 'clearData', 'showDownload',
     'cancelDownload', 'addBookmark', 'updateBookmark', 'importBookmarks', 'removeBookmark', 'openBookmark'].map(name => `browser.${name}`),

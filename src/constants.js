@@ -23,6 +23,7 @@ export const MEMORY_DIR = join(CONFIG_DIR, "memory");
 export const TASK_QUEUES_DIR = join(CONFIG_DIR, "task-queues");
 export const BOT_GRANTS_PATH = join(CONFIG_DIR, "bot-permissions.json");
 export const BRIEF_DECISIONS_PATH = join(CONFIG_DIR, "brief-decisions.json");
+export const OPEN_WORK_DIR = join(CONFIG_DIR, "open-work");
 export const ATTACHMENTS_DIR = join(CONFIG_DIR, "attachments");
 export const DOWNLOADS_DIR = join(CONFIG_DIR, "downloads");
 // The embedded browser's own profile: cookies and site data, private to it.

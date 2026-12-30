@@ -19,6 +19,9 @@ const { actionsEnabled } = await import("../src/automatic-work.js");
 const { needsSpecialty } = await import("../src/bot-specialty.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
 const { createBotOutreach } = await import("../src/desktop/outreach.js");
+const { openWorkActions } = await import("../src/desktop/open-work.js");
+const { activeReply } = await import("../src/desktop/replies.js");
+const { openWorkStore, WORK_LIMIT } = await import("../src/open-work.js");
 const { actionAvailable, claimAction, claimOpportunity, finishOpportunity, outreachStore, withinLimits } = await import("../src/desktop/outreach-state.js");
 const { fingerprint } = await import("../src/desktop/outreach-sources.js");
 const { reviewed, reviewId } = await import("../src/run-issues.js");
@@ -53,7 +56,7 @@ async function desktop(t, decide, overrides = {}) {
   const preferences = createPreferences();
   const store = overrides.store ?? outreachStore();
   const api = async (messages, _stream, signal, options) => {
-    if (!messages[0]?.content?.startsWith("GIZMO FOLLOW-UP DECISION")) return final("I’ve drafted an outline.");
+    if (!messages[0]?.content?.startsWith("GIZMO FOLLOW-UP DECISION")) return final(overrides.reply ?? "I’ve drafted an outline.");
     const input = JSON.parse(messages[0].content.split("\n").at(-1));
     calls.push({ input, options, messages });
     return final(JSON.stringify(await decide(input, calls.length, signal)));
@@ -67,7 +70,8 @@ async function desktop(t, decide, overrides = {}) {
   service = createBotOutreach({ chats, preferences, store, now, notify: notice => notices.push(notice), ...overrides });
   t.after(async () => { service.close(); await chats.quitAll(); });
   const tick = async (minutes = 0) => { time += minutes * MINUTE; await service.tick(); };
-  return { chats, preferences, store, first, events, calls, notices, now, tick, service };
+  const work = openWorkActions(chats, activeReply, { now, history: store });
+  return { chats, preferences, store, first, events, calls, notices, now, tick, service, work };
 }
 
 test("a specialist can message first without ever being opened, scheduling work or taking focus", async t => {
@@ -1707,4 +1711,230 @@ test("a claimed action with an unknown outcome is never dispatched again", async
   assert.equal(after.calls.length, 0);
   assert.equal(launches, 1);
   assert.equal(readJobs().find(row => row.id === bot.id).next_run_at, null);
+});
+
+const commitments = "For Friday:\n- [ ] Confirm the venue\n- **Confirm catering**\n- [x] Already done\n- password: never-save-this\n- https://example.org/private";
+const venue = "Confirm the venue", catering = "Confirm catering";
+const replyOf = (chats, chatId) => chats.get(chatId).agent.sessionSnapshot().replyRecords.at(-1).id;
+
+async function acceptCommitments({ chats, work, first }, chatId = first) {
+  await chats.submit(chatId, "We need to settle the venue and catering by Friday.").done;
+  const reply = replyOf(chats, chatId);
+  const offers = work.suggestions(chatId, reply);
+  assert.deepEqual(offers.map(row => row.title), [venue, catering]);
+  assert.deepEqual(work.list(chatId), [], "viewing a suggestion never accepts it");
+  for (const offer of offers) await work.add(chatId, offer.title, reply, offer.key);
+  const items = work.list(chatId);
+  assert.equal(items.length, 2);
+  assert.ok(items.every(item => item.linked && item.source.chatId === chatId));
+  assert.notEqual(items[0].id, items[1].id);
+  return items;
+}
+
+test("closing one of two commitments at the final write retires only its reminder, even after a restart", async t => {
+  addJob({ name: "Friday reminder", prompt: "Remind me to confirm the venue.", schedule: "0 9 * * 5" });
+  const jobs = readJobs();
+  const actual = outreachStore();
+  let closeAtDelivery = false, interrupted = false;
+  const store = { ...actual, updateAsync(change, options) {
+    return actual.updateAsync(current => {
+      if (closeAtDelivery && current.checks.at(-1)?.pending) {
+        closeAtDelivery = false;
+        interrupted = true;
+        // Another writer saved the completion between the last provider
+        // check and the post. Its follow-up cleanup has not run yet.
+        openWorkStore("main").update(saved => {
+          const item = saved.items.find(row => row.id === first.id);
+          item.done = true;
+          delete item.linked;
+          return saved;
+        });
+      }
+      return change(current);
+    }, options);
+  } };
+  const before = await desktop(t, input => input.reconsidering ? answer(input.evidence, "Is the venue booked?")
+    : later(input.evidence, before.now() + (input.evidence === venue ? 10 : 20) * MINUTE), { reply: commitments, store });
+  const [first, second] = await acceptCommitments(before);
+  const renamed = await before.work.change(before.first, second.id, second.revision, "rename", venue);
+  assert.equal(renamed[1].id, second.id);
+  assert.equal(renamed[1].title, first.title);
+  await before.tick(6);
+  await before.tick(1);
+  assert.deepEqual(before.calls.map(call => call.input.evidence), [venue, catering]);
+  for (const { input } of before.calls) {
+    assert.deepEqual(input.actions, []);
+    assert.equal(input.conversation, undefined);
+    assert.doesNotMatch(JSON.stringify(input), input.evidence === venue ? /catering/ : /venue/);
+  }
+  const [venueEntry, other] = actual.read().checks;
+  assert.notEqual(venueEntry.key, other.key);
+  closeAtDelivery = true;
+  await before.tick(10);
+  assert.equal(interrupted, true);
+  assert.equal(followUps(before.chats.get(before.first)).length, 1);
+  assert.deepEqual(before.notices, []);
+  const history = actual.read().checks;
+  assert.equal(history.length, 3);
+  assert.deepEqual(history[1], other);
+  assert.ok(history.filter(entry => entry.key === venueEntry.key).every(entry => !entry.pending && !entry.next && !entry.sent));
+  assert.doesNotMatch(JSON.stringify(history), new RegExp("venue|catering|Friday|" + first.id + "|" + second.id, "i"));
+  before.service.close();
+  await before.chats.quitAll();
+  const after = await desktop(t, input => answer(input.evidence, "Is catering confirmed?"));
+  assert.deepEqual(after.work.list(after.first).map(row => [row.id, row.done, row.linked]),
+    [[first.id, true, false], [second.id, false, true]]);
+  await after.tick(24);
+  assert.deepEqual(after.calls, [], "no venue retry beyond the pending claim's five minutes");
+  await after.tick(6);
+  assert.deepEqual(after.calls.map(call => call.input.evidence), [catering]);
+  assert.equal(after.calls[0].input.reconsidering, true);
+  assert.equal(after.notices.length, 1);
+  assert.equal(followUps(after.chats.get(after.first)).at(-1), "Is catering confirmed?");
+  assert.deepEqual(readJobs(), jobs, "the independent Friday schedule is unchanged");
+});
+
+test("a late provider result and a stale suggestion cannot revive a completed, reopened or removed item", async t => {
+  const began = Promise.withResolvers(), gate = Promise.withResolvers();
+  const env = await desktop(t, async input => {
+    if (input.evidence !== venue) return quiet;
+    began.resolve();
+    await gate.promise;
+    return answer(input.evidence, "Is the venue booked?");
+  }, { reply: commitments });
+  const { work, chats, first, tick, calls, notices, store } = env;
+  const [item, other] = await acceptCommitments(env);
+  const reply = replyOf(chats, first);
+  const [offer] = work.suggestions(first, reply);
+  const deciding = tick(6);
+  await Promise.race([began.promise, deciding.then(() => assert.fail("Venue was not considered."))]);
+  const [done, unchanged] = await work.change(first, item.id, item.revision, "complete");
+  assert.equal(done.done, true);
+  assert.deepEqual(other, unchanged);
+  assert.ok(!store.read().checks[0].next);
+  await assert.rejects(work.add(first, venue, reply, offer.key), /already added/);
+  await assert.rejects(work.change(first, item.id, item.revision, "reopen"), /changed/);
+  const [reopened] = await work.change(first, item.id, done.revision, "reopen");
+  assert.equal(reopened.done, false);
+  assert.equal(reopened.linked, false);
+  gate.resolve();
+  await deciding;
+  await tick(10);
+  assert.deepEqual(calls.map(call => call.input.evidence), [venue, catering]);
+  assert.deepEqual(notices, []);
+  for (const row of work.list(first)) await work.change(first, row.id, row.revision, "remove");
+  await assert.rejects(work.add(first, venue, reply, offer.key), /already added/);
+  await tick(10);
+  assert.equal(calls.length, 2, "removing both items cannot bring back an exchange-wide follow-up");
+  assert.deepEqual(work.list(first), []);
+  assert.doesNotMatch(JSON.stringify(openWorkStore("main").read()), /venue|catering|never-save|Friday/);
+});
+
+test("a late acceptance inherits a deferred exchange and a newer reply supersedes an unaccepted suggestion", async t => {
+  const { work, chats, first, calls, now, tick } = await desktop(t, (input, count) =>
+    count === 1 ? later("venue", now() + 30 * MINUTE) : quiet, { reply: commitments });
+  await chats.submit(first, "Can we discuss the venue?").done;
+  const reply = replyOf(chats, first);
+  const [offer, other] = work.suggestions(first, reply);
+  await tick(6);
+  await work.add(first, "Private edited title", reply, offer.key);
+  await tick(20);
+  assert.equal(calls.length, 1);
+  await tick(11);
+  assert.equal(calls[1].input.reconsidering, true);
+  assert.equal(calls[1].input.evidence, venue);
+  assert.doesNotMatch(JSON.stringify(calls[1]), /Private edited title|catering/);
+  await chats.submit(first, "Everything is done.").done;
+  await assert.rejects(work.add(first, catering, reply, other.key), /changed/);
+  const fresh = work.suggestions(first, reply)[1];
+  assert.equal(fresh.linked, false);
+  const rows = await work.add(first, catering, reply, fresh.key);
+  assert.ok(rows.every(row => !row.linked));
+  await tick(10);
+  assert.equal(calls.at(-1).input.evidence, "Everything is done.");
+});
+
+test("Open work belongs to the active bot and the source can disappear without losing its title", async t => {
+  const bot = make("Coordinator", DEFAULT_MISSION);
+  const env = await desktop(t, () => quiet, { reply: commitments });
+  const { first, work, chats, tick } = env;
+  const [main] = await acceptCommitments(env);
+  const reply = replyOf(chats, first);
+  const { id } = chats.openBot(bot.id);
+  await chats.whenStarted(id);
+  assert.throws(() => work.list(first), /Open this bot/);
+  assert.deepEqual(work.list(id), []);
+  await assert.rejects(work.change(id, main.id, main.revision, "complete"), /changed/);
+  assert.throws(() => work.suggestions(id, reply), /no longer available/);
+  const [own] = await acceptCommitments(env, id);
+  assert.notEqual(own.id, main.id);
+  await work.change(id, own.id, own.revision, "complete");
+  chats.activate(first);
+  assert.equal(work.list(first)[0].done, false);
+  const { activeChatId } = await chats.deleteChat(first);
+  await chats.whenStarted(activeChatId);
+  const [detached] = work.list(activeChatId);
+  assert.equal(detached.title, venue);
+  assert.equal(detached.source, null);
+  assert.equal(detached.linked, false);
+  await tick(6);
+  assert.deepEqual(env.calls.map(call => call.input.evidence), [catering]);
+  assert.equal(env.calls[0].input.bot, bot.name);
+  deleteBot(bot.id);
+  assert.deepEqual(openWorkStore(bot.id).read().items, []);
+});
+
+test("manual work is bounded and local, grants nothing and never starts a job or model request", async t => {
+  const { work, first, calls, tick, store } = await desktop(t, () => quiet);
+  for (const text of ["", " ", 1, "bad\nname", "a".repeat(141), "password: private-key-000", "https://example.org/private"]) {
+    await assert.rejects(work.add(first, text), /short title/);
+  }
+  assert.throws(() => openWorkStore("../other"), /Invalid bot/);
+  const jobs = readJobs();
+  for (let i = 0; i < WORK_LIMIT; i++) await work.add(first, "Private local note " + i);
+  await assert.rejects(work.add(first, "One too many"), /64 items/);
+  const [item] = work.list(first);
+  assert.equal(item.linked, false);
+  assert.equal(item.source, undefined);
+  const [done] = await work.change(first, item.id, item.revision, "complete");
+  await work.change(first, done.id, done.revision, "reopen");
+  await tick(6);
+  await tick(61);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(readJobs(), jobs);
+  assert.deepEqual(store.read().checks, []);
+  assert.equal(existsSync(APPROVALS_PATH), false);
+});
+
+test("accepting a line during a whole-chat decision retires its delivery and removal cannot restore it", async t => {
+  const began = Promise.withResolvers(), release = Promise.withResolvers();
+  const env = await desktop(t, async input => {
+    if (input.source === "conversation") {
+      began.resolve();
+      await release.promise;
+      return answer("the venue", "Is the venue booked?");
+    }
+    return later(input.evidence, env.now() + 30 * MINUTE);
+  }, { reply: commitments });
+  const { work, chats, first, tick, calls, notices, store } = env;
+  await chats.submit(first, "How do we confirm the venue?").done;
+  const reply = replyOf(chats, first);
+  const deciding = tick(6);
+  await Promise.race([began.promise, deciding.then(() => assert.fail("Exchange was not considered."))]);
+  const [offer] = work.suggestions(first, reply);
+  await assert.rejects(work.add(first, venue, reply, "a".repeat(43)), /changed/);
+  const [item] = await work.add(first, venue, reply, offer.key);
+  release.resolve();
+  await deciding;
+  assert.equal(followUps(chats.get(first)).length, 1);
+  assert.deepEqual(notices, []);
+  await tick(6);
+  assert.deepEqual(calls.map(call => call.input.evidence), ["How do we confirm the venue?", venue]);
+  const pending = store.read().checks.at(-1);
+  assert.ok(pending.next);
+  await work.change(first, item.id, item.revision, "remove");
+  assert.ok(!store.read().checks.at(-1).next);
+  await tick(60);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(notices, []);
 });

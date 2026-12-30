@@ -3,6 +3,7 @@
 // --setup starts without configuration and goes through first-run setup.
 // --review exercises startup notices, the cross-bot list, run receipts, Undo and schedule preview.
 // --artifacts runs just the focused Files panel checks after setup.
+// --open-work covers saving separate reply suggestions and managing one bot’s checklist.
 // --continuity covers reply details, saved preferences, workflows, plans and queues.
 // --events checks event setup, background detection and a linked alert before the first message.
 // --actions checks a private checklist. Add --mission for an isolated specialist run.
@@ -369,6 +370,9 @@ function fakeProvider(request, response, body, models) {
       return say(response, text.includes('price is $4') ? '@Price-watch-bot when was it updated?' : 'Missing the price.');
     }
     return say(response, text.includes('The quote was updated today.') ? 'The quote is current.' : 'Missing an update.');
+  }
+  if (lastText.includes('Check the two Friday arrangements')) {
+    return say(response, 'For Friday:\n- Confirm the venue\n- Confirm catering');
   }
   // The provider form's connection check asks for one list_files call.
   if (lastText.includes('Check the Gizmo tool connection') && !messages.some(message => message.role === 'tool')) {
@@ -3552,6 +3556,14 @@ try {
     await until("!document.querySelector('.folder-chip')");
   } finally { dialog.showOpenDialog = realOpenDialog; }
 
+  if (process.argv.includes('--open-work')) {
+    const { checkOpenWork } = await import('./helpers/open-work-smoke.js');
+    await checkOpenWork({ js, fill, idle, click: clickBot, until, send, shotAcross });
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Saving reply suggestions, editing and closing one item, source and schedule links passed.');
+    return;
+  }
   if (process.argv.includes('--actions')) {
     const { checkAutomaticWork } = await import('./desktop-event-triggers.js');
     await checkAutomaticWork({ window, js, fill, click: clickBot, until, shot, mission: process.argv.includes('--mission') });

@@ -6,6 +6,7 @@ import { useChatActions } from './chat-actions.js';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { CloseButton, Icon, IconButton } from './Icons.jsx';
 import { ModelPicker } from './ModelPicker.jsx';
+import { OpenWork } from './OpenWork.jsx';
 import { showsModelPicker } from './model-picker-view.js';
 import { ScheduleSwitch } from './ScheduleParts.jsx';
 import { TaskThread } from './TaskThread.jsx';
@@ -68,13 +69,14 @@ function FollowUpSetting({ bot, scheduler, onPreferences, allow, saving }) {
   </div>;
 }
 
-function BotActivity({ bot, onManage, onRead, onSchedule, onOpenPanel, all, setAll, scheduler, onPreferences }) {
+function BotActivity({ chatId, bot, onClose, onManage, onRead, onSchedule, onOpenPanel, all, setAll, scheduler, onPreferences }) {
   const actions = useChatActions();
   const tasks = (bot.schedule || bot.runStarts?.length ? [bot, ...bot.tasks] : bot.tasks)
     .filter(item => !item.watch?.closed || item.runStarts?.length);
   const { run, saving, error } = useSubmission((id, action) => onSchedule(bot, id, action));
   return <>
     <FollowUpSetting bot={bot} scheduler={scheduler} onPreferences={onPreferences} saving={saving} allow={action => run(bot.id, action)} />
+    <OpenWork key={chatId} chatId={chatId} bot={bot} onClose={onClose} onManage={onManage} />
     <div className="bot-panel-heading spread"><h3>Scheduled tasks</h3>
       <IconButton label="New scheduled task" icon="plus" size={18} onClick={() => actions.taskDraft(bot.id, { blank: true })} />
     </div>
@@ -185,7 +187,7 @@ export const BotPanel = memo(function BotPanel({ bot, notices, onClose, onOpenPa
         {['Activity', 'Library'].map(value => <button key={value} type="button" aria-pressed={tab === value} onClick={() => setTab(value)}>{value}</button>)}
       </div>
       {tab === 'Activity'
-        ? <BotActivity bot={bot} onManage={manage} onRead={taskId => select({ taskId })} onSchedule={onSchedule}
+        ? <BotActivity chatId={chatId} bot={bot} onClose={onClose} onManage={manage} onRead={taskId => select({ taskId })} onSchedule={onSchedule}
             onOpenPanel={openPanel} all={all} setAll={setAll} scheduler={scheduler} onPreferences={onPreferences} />
         : <BotLibrary bot={bot} onManage={manage} onOpenPanel={openPanel} />}
     </>}

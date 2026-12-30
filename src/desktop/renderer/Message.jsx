@@ -1,5 +1,6 @@
 import React, { memo, useContext, useState } from 'react';
 import { WorkflowEditor } from './WorkflowEditor.jsx';
+import { WorkSuggestions } from './OpenWork.jsx';
 import { ReplyDetails, ReplyChat } from './ReplyDetails.jsx';
 import { Markdown } from './Markdown.jsx';
 import { Briefing } from './Briefing.jsx';
@@ -28,6 +29,7 @@ export function TaskSources({ sources }) {
 function ReplyMenu({ request, receipt }) {
   const chatId = useContext(ReplyChat);
   const [workflow, setWorkflow] = useState(false);
+  const [suggestions, setSuggestions] = useState(false);
   const canDraft = chatId && receipt?.workflow;
   const actions = useChatActions();
   const bot = useContext(SpeakingBot);
@@ -41,11 +43,15 @@ function ReplyMenu({ request, receipt }) {
       <MenuItem autoFocus={!canDraft} onClick={act(() => actions.taskDraft(bot, repeatDraft(request)))}>
         <Icon name="clock" size={16} />Repeat on a schedule
       </MenuItem>
+      {chatId && receipt?.id && <MenuItem onClick={act(() => setSuggestions(true))}>
+        <Icon name="check" size={16} />Add to Open work
+      </MenuItem>}
       <MenuItem onClick={act(() => actions.draftSkill(bot, skillDraft(request)))}>
         <Icon name="pencil" size={16} />Draft a skill
       </MenuItem>
     </div>}
     {workflow && <WorkflowEditor chatId={chatId} id={receipt.id} close={() => setWorkflow(false)} />}
+    {suggestions && <WorkSuggestions chatId={chatId} replyId={receipt.id} close={() => setSuggestions(false)} />}
   </div>;
 }
 
