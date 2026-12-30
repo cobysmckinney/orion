@@ -31,7 +31,7 @@ function AttachmentChips({ attachments, note, onRemove }) {
         <CloseButton label={`Remove ${item.name}`} onClick={() => onRemove(item.id)} />
       </li>)}
     </ul>
-    {note && <p className="attachment-note caption">{note}</p>}
+    {note && <p id="attachment-note" className="attachment-note caption">{note}</p>}
   </>;
 }
 
@@ -220,7 +220,7 @@ function AttachMenu({ folder, locked, preview, filesLocked, busy, onAttach }) {
       aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)} />
     {open && <div className="tool-menu attach-menu" role="menu" aria-label="Attach" onKeyDown={onMenuKeys}>
       <MenuItem id="attach-files" autoFocus={!filesLocked} disabled={filesLocked} onClick={act(onAttach)}>
-        <Icon name="clip" size={16} /><span>Attach files…<small>{filesLocked ? lockedNote : busy ? 'Adds files to a new queued task' : 'Or drop or paste them on the message box'}</small></span></MenuItem>
+        <Icon name="clip" size={16} /><span>Attach files…<small>{filesLocked ? lockedNote : busy ? 'Only a new task can include files' : 'Or drop or paste them on the message box'}</small></span></MenuItem>
       {folder?.ready && <MenuItem id="folder-pick" disabled={locked} onClick={act(folder.onPick)}>
         <Icon name="folder" size={16} /><span>{folder.directory ? 'Work in a different folder…' : 'Work in a folder…'}<small>{lockedNote || 'Gizmo reads and saves files there'}</small></span></MenuItem>}
       {folder?.ready && folder.onOpen && <MenuItem id="folder-open" autoFocus={filesLocked} onClick={act(folder.onOpen)}>
@@ -250,14 +250,15 @@ function FolderChip({ folder, locked, preview }) {
 export function Composer({ chatId, chats = [], busy, waiting, covered, answering = false, commands, sentHistory = () => [], saved, onDraft, onSubmit, onUpdate, onSide, sideOpen = false, onCloseSide, onStop, onError, draft, attachRequest, inputRef, recipient = BRAND, profiles, groups, botId,
   failedSends = [], hydrated = true, recoveringFiles = false, onSending, onFailed, onResolve, onRestored, turn, conversation, conversationId, hasQueue, onRules,
   done = false, folder = null, workspaceMismatch = false }) {
-  const [chosenMode, setChosenMode] = useState(saved?.mode ?? 'update');
+  // Keep an explicit choice (including Send now) visible until sending.
+  // A file copy does not own the destination of text already in the box.
+  const [chosenMode, setChosenMode] = useState(saved?.mode ?? null);
+  const mode = chosenMode ?? 'update';
   const [review, setReview] = useState(saved?.review);
   const [staging, setStaging] = useState(saved?.staging ?? null);
   const pendingFiles = useRef(staging);
-  // Show where these files will go from the start. Cancelling the picker
-  // or failing to add any files leaves the previous choice intact.
-  const mode = staging?.mode ?? chosenMode;
   const [addressed, setAddressed] = useState(saved?.addressed ?? null);
+  const taskAddress = busy ? turn ?? 'starting' : 'new';
   const [choice, setChoice] = useState(saved?.choice ?? null);
   const queueing = mode === 'queue';
   // A prompt only accepts an answer on its own card. The user can still
@@ -287,6 +288,10 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const dictating = preview !== null;
   const displayedText = preview ?? text;
   const [attachments, setAttachments] = useState(saved?.attachments ?? []);
+  // Files alone can start a queued draft. Check both when copying starts
+  // and when it finishes: the user can type, switch bots or lose the turn.
+  const queueEmptyDraft = !!(busy && !waiting && conversationId && !chosenMode && !addressed &&
+    !displayedText.trim() && !quote && !attachments.length && !dictating);
   const [selected, setSelected] = useState(0);
   const [cursor, setCursor] = useState(-1);
   const pendingCaret = useRef(null);
@@ -304,7 +309,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     if (lastStarter.current?.value !== value) lastStarter.current = null;
     // If an automatic start or completion occurs mid-draft, require an
     // explicit choice before readdressing the text to a different task.
-    const target = chosenMode === 'update' && value.trim() ? addressed ?? staging?.addressed ?? (turn || 'new') : null;
+    const target = mode === 'update' && value.trim() ? addressed ?? staging?.addressed ?? taskAddress : null;
     if (addressed !== target) setAddressed(target);
     onDraft({ text: value, attachments, staging, mode: chosenMode, quote, compactPaths, review, addressed: target, choice, starter: lastStarter.current, selection: invite?.selection, scrollTop: invite?.scrollTop });
     // Acknowledge only after this chat has saved the committed value. If
@@ -313,14 +318,14 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       onRestored(restoring.nonce, Boolean(restoring.text && restoring.text !== value));
       setRestoring(null);
     }
-  }, [text, quote, compactPaths, attachments, staging, chosenMode, review, addressed, turn, choice, restoring]);
+  }, [text, quote, compactPaths, attachments, staging, chosenMode, review, addressed, taskAddress, choice, restoring]);
   // Register synchronously: one paste can start several reads before React
   // renders, and requestSubmit() can bypass a disabled Send button.
   const addAttachments = (load, count) => {
     // Wait until any files from the previous window have been accounted
     // for. Otherwise our own copy could appear in the initial snapshot.
     if (!hydrated) { onError(new Error(BUSY_ATTACH_MESSAGE)); return; }
-    const destination = { chatId, conversation, conversationId, addressed: turn || 'new', mode: busy && conversationId ? 'queue' : mode };
+    const destination = { chatId, conversation, conversationId, addressed: addressed ?? taskAddress, queueEmptyDraft };
     pendingFiles.current = stageDraftFiles(pendingFiles.current, destination, load, onError, count);
     setStaging(pendingFiles.current);
   };
@@ -349,11 +354,11 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       pendingFiles.current = null;
       setStaging(null);
       if (!added.length) return;
-      setChosenMode(staging.mode);
+      if (staging.queueEmptyDraft && queueEmptyDraft && staging.addressed === taskAddress) setChosenMode('queue');
       setAttachments(previous => mergeAttachments(previous, added));
     });
     return () => { current = false; };
-  }, [staging, chatId, conversation, conversationId]);
+  }, [staging, chatId, conversation, conversationId, queueEmptyDraft, taskAddress]);
   const removeAttachment = id => { setAttachments(previous => previous.filter(item => item.id !== id)); api.chats.removeAttachment(chatId, id).catch(() => {}); };
   // An invitation or dictation may already have put a preview in the
   // field. Commit the edit against the text and selection from its start.
@@ -395,16 +400,18 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       const held = heldSkillCommand(draft.text, conversation, { text, quote, attachments, staging: pendingFiles.current, review, dictating });
       if (held) { onFailed(held); return; }
     }
-    if (draft.kind === 'update' || draft.quote || draft.command) setChosenMode('update');
+    if (draft.kind === 'update' || draft.quote || draft.command) setChosenMode(null);
     if (draft.quote) {
       setQuote(draft.quote);
       setChoice(draft.choice ?? null);
+      // A refused correction still belongs to the task it was written for.
+      if (draft.kind === 'update' && draft.turn) setAddressed(draft.turn);
     } else if (!draft.ifEmpty && !draft.append && !draft.starter) setQuote(null);
     // A replacement owns a different draft. A starter or an appended
     // suggestion just edits this one.
     if (!draft.ifEmpty && !draft.append && !draft.starter) discardPendingFiles();
     if (draft.attachments?.length) {
-      if (busy && conversationId && !draft.quote) setChosenMode('queue');
+      if (queueEmptyDraft && !pendingFiles.current && !draft.text?.trim() && draft.kind !== 'update' && !draft.quote) setChosenMode('queue');
       setAttachments(current => mergeAttachments(current, draft.attachments));
     }
     if (draft.ifEmpty) { restoreIfEmpty(draft.text); return; }
@@ -594,7 +601,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     resetDraft();
     setChoice(null);
     setQuote(null);
-    setChosenMode('update');
+    setChosenMode(null);
     const sent = onSending?.();
     deliver(item).catch(error => {
       onFailed(item);
@@ -607,7 +614,8 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     onResolve(item.id, 'restore', () => {
       resetDraft(item.text);
       const queue = item.kind === 'queue' || (item.kind === 'attachments' && busy && conversationId);
-      setChosenMode(queue ? 'queue' : item.kind === 'side' ? 'side' : 'update');
+      setChosenMode(queue ? 'queue' : item.kind === 'side' ? 'side' : null);
+      setAddressed(item.kind === 'update' ? item.turn ?? null : null);
       setChoice(item.choice ?? null);
       setQuote(item.quote ?? null);
       setAttachments(item.attachments);
@@ -682,14 +690,20 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     }
   };
   const aside = mode === 'side' || !queueing && sideQuestion(text) !== null;
-  const changedTask = !aside && !queueing && !!addressed && addressed !== (turn || 'new') && !!text.trim();
+  const changedTask = !aside && !queueing && !!addressed && addressed !== taskAddress && !!text.trim();
   const quoteProblem = !quote ? '' : quote.conversationId !== conversationId ?
     'The quoted reply belongs to another conversation. Remove the quote or select a passage in this chat.' :
     aside || queueing || text.trimStart().startsWith('/') ? 'Send a message or update the current task, or remove the quote.' : '';
   const sendLocked = blocked || changedTask || !!review || !!staging || dictating || clearing || Boolean(problem || quoteProblem || quote && !text.trim());
-  const showModes = !waiting && (busy || mode !== 'update' || changedTask);
+  const showModes = !waiting && (busy || chosenMode || changedTask);
   const showFollowUp = canQueueAside && queueing || showModes && !answering && (busy || mode !== 'update');
   const queue = queueing && !aside;
+  const correctionWithFiles = !queueing && !aside && !!text.trim() && !!attachments.length && busyInputAction(text, commands) === 'update';
+  const sendCorrection = correctionWithFiles && busy && !waiting && !changedTask;
+  const queueLabel = attachments.length === 1 ? 'Move text and file to queue' : 'Move text and files to queue';
+  const attachmentNote = queue ? 'These files go only with this queued task.'
+    : sendCorrection ? 'Only your text will update this task. Files stay here for a new request.'
+    : busy || aside ? STAGED_ATTACHMENTS_NOTE : '';
   const placeholder = workspaceMismatch ? 'Read-only preview' : dictating ? 'Listening… your words appear here as you speak' : queue && !blocked ? 'Describe the next task. Files stay with this request…'
     : answering ? ANSWER_PLACEHOLDER : waiting ? `${recipient} is finishing this task in the background…`
     : mode === 'side' ? 'Ask separately without changing the task…' : busy ? 'Add instructions to the current task…'
@@ -716,17 +730,19 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
         {review === 'files' && !attachments.length ? 'Continue without files' : 'I’ve reviewed this draft'}
       </Button>
     </div>}
-    {changedTask && !waiting && <p className="caption changed-task" role="status">The task changed while you were typing. Choose where to send this draft.</p>}
+    {changedTask && !waiting && <p id="changed-task" className="caption changed-task" role="status">The task changed. Choose where to send this draft.</p>}
     {canQueueAside && <div className="composer-destinations">
       <button type="button" aria-pressed={queueing} disabled={!!staging} onClick={() => {
         setChosenMode(queueing ? 'update' : 'queue');
         if (!queueing) requestAnimationFrame(() => input.current?.focus());
-      }}>Queue next task</button>
+      }}>{correctionWithFiles ? queueLabel : 'Queue next task'}</button>
       {queueing && <span className="caption">The request above will keep waiting.</span>}
     </div>}
     {showModes && <div className="composer-destinations" role="group" aria-label="Send this message to">
-      {destinations.map(([id, label]) => <button type="button" key={id} aria-pressed={!changedTask && mode === id} disabled={!!staging || id === 'queue' && !conversationId}
-        onClick={() => { setAddressed(null); setChosenMode(id); input.current?.focus(); }}>{!busy && id === 'update' ? 'Send now' : label}</button>)}
+      {destinations.map(([id, label]) => <button type="button" key={id} aria-pressed={!changedTask && (aside ? 'side' : mode) === id} disabled={!!staging || id === 'queue' && !conversationId}
+        onClick={() => { setAddressed(null); setChosenMode(id); input.current?.focus(); }}>
+        {!busy && id === 'update' ? 'Send now' : correctionWithFiles && id === 'queue' ? queueLabel : label}
+      </button>)}
     </div>}
     <Suggestions items={suggestions} highlighted={highlighted} choose={choose} />
     <FailedSends items={failedSends} occupied={occupied} busy={busy} waiting={waiting} turn={turn} conversation={conversation}
@@ -737,7 +753,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     {showTarget && <FollowUpBar choices={choices} target={target} recipient={recipient} attached={!!attachments.length} onChoose={chooseWork} />}
     <ReplyQuote conversationId={conversationId} quote={quote} problem={quoteProblem} onError={onError}
       onChange={value => { setQuote(value); input.current?.focus(); }} />
-    <AttachmentChips attachments={attachments} note={queue ? 'These files go only with this queued task.' : busy || aside ? STAGED_ATTACHMENTS_NOTE : ''} onRemove={removeAttachment} />
+    <AttachmentChips attachments={attachments} note={attachmentNote} onRemove={removeAttachment} />
     {recoveringFiles && <p className="attachment-note caption" role="status">Gizmo is finishing an earlier attachment request.</p>}
     {staging && <p className="attachment-note caption" role="status">Adding files… Wait until they’re ready to send.</p>}
     <div className="composer-tools">
@@ -756,7 +772,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
         }}
         onKeyDown={keyDown} onPaste={pasteFiles}
         onClick={event => { event.currentTarget.edit(event.target); trackCursor(event.currentTarget); }}
-        onBlur={dismissBots} aria-describedby={[review && 'restart-review', invited.length ? 'invite-scope' : showTarget && 'follow-up-scope'].filter(Boolean).join(' ') || undefined}
+        onBlur={dismissBots} aria-describedby={[review && 'restart-review', changedTask && !waiting ? 'changed-task' : invited.length ? 'invite-scope' : showTarget && 'follow-up-scope'].filter(Boolean).join(' ') || undefined}
         onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) trackCursor(event.currentTarget); }}
         aria-label={inputLabel} aria-controls={suggestions.length ? 'suggestions' : undefined} aria-autocomplete="list"
         aria-activedescendant={suggestions.length ? `suggestion-${highlighted}` : undefined} aria-placeholder={placeholder} />
@@ -779,8 +795,11 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
         <DictationButton disabled={blocked || covered} field={input} onStart={dictation.start} onText={dictation.show} onEnd={dictation.end} onError={onError} />
         <button id="send" className="send-button" type="submit" aria-label="Send message" hidden={busy || answering || showFollowUp} disabled={sendLocked || (!text.trim() && !attachments.length)}><Icon name="arrow" /></button>
         <button id="update-task" className="send-button update-button" type="submit" hidden={!showFollowUp} disabled={sendLocked || (!text.trim() && !(queue && attachments.length))}
-          aria-label={aside ? 'Ask the side question' : queue ? 'Add to task queue' : 'Send follow-up'}
-          title={queue ? "Run this as a new task in the same conversation" : aside ? `${recipient} answers separately while the task keeps running` : `${recipient} reads your follow-up before its next step`}>{aside ? 'Ask' : queue ? 'Queue' : 'Follow up'}</button>
+          aria-label={aside ? 'Ask the side question' : queue ? 'Add to task queue' : sendCorrection ? 'Send correction now' : 'Send follow-up'}
+          aria-describedby={sendCorrection ? 'attachment-note' : undefined}
+          title={queue ? "Run this as a new task in the same conversation" : aside ? `${recipient} answers separately while the task keeps running` : `${recipient} reads your follow-up before its next step`}>
+          {aside ? 'Ask' : queue ? 'Queue' : sendCorrection ? 'Send correction now' : 'Follow up'}
+        </button>
       </div>
     </div>
   </form>;

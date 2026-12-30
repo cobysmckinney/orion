@@ -4,17 +4,35 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { CHANNEL_PREFIX } from '../../src/desktop/ipc/contract.js';
 
 const firstRequest = 'Review the weekly order report';
 const correction = 'Actually, always exclude cancelled orders from these reports.';
 const planRequest = 'Organize the weekly order checks';
+const totalsRequest = 'Check the draft totals';
+const totalsCorrection = 'Use the revised totals';
 const lastRequest = 'Review the next monthly report';
 const revisedRequest = 'Summarize the revised monthly report';
 const approvalRequest = 'Prepare a note for the next stock check';
 const folderRequest = 'Create the receipts folder in this workspace';
 const preferenceRequest = 'Only this time, use bullets. Also remember that I prefer metric units.';
 const followUpRequest = 'Which units were in the original order report?';
-let report, release, attempts = 0;
+let report, release, releaseTotals, releaseDrop, attempts = 0;
+
+// Keep the actual preload path conversion, IPC checks and file copy. Only
+// hold the reply, so tests can finish a task before the renderer gets an id.
+export function holdDropReplies(ipc) {
+  const handle = ipc.handle;
+  ipc.handle = function (channel, handler) {
+    if (channel !== CHANNEL_PREFIX + 'chats:attach-paths') return handle.call(this, channel, handler);
+    ipc.handle = handle;
+    return handle.call(this, channel, async (...args) => {
+      const files = await handler(...args);
+      if (releaseDrop === null) await new Promise(resolve => { releaseDrop = resolve; });
+      return files;
+    });
+  };
+}
 
 // A controlled transport boundary gives the UI time to address a particular
 // step. Only the test can release this reply, not a renderer IPC method.
@@ -27,7 +45,7 @@ export function continuityResponse(messages, lastText, response, { say, toolCall
     return true;
   }
   // The host may append its own note after a tool result.
-  const requests = [firstRequest, correction, planRequest, approvalRequest, folderRequest, revisedRequest,
+  const requests = [firstRequest, correction, planRequest, totalsRequest, totalsCorrection, approvalRequest, folderRequest, revisedRequest,
     preferenceRequest, followUpRequest, 'For the current plan,', 'Continue the unfinished'];
   const latest = messages.findLast(item => item.role === 'user' && requests.some(text => String(item.content).includes(text)));
   if (latest) lastText = String(latest.content);
@@ -52,7 +70,12 @@ export function continuityResponse(messages, lastText, response, { say, toolCall
     if (!received('order_file')) toolCall(response, 'order_file', 'read_file', { filename: report });
     else say(response, 'Two orders appear in the weekly report.');
   } else if (lastText.includes(correction)) say(response, 'I excluded cancelled orders. One order remains.');
-  else if (lastText.includes(planRequest)) {
+  else if (lastText.includes(totalsCorrection)) {
+    assert.doesNotMatch(JSON.stringify(messages), /revised-totals\.csv|fixture-total-123/, 'the correction has no file');
+    say(response, 'I used the revised totals.');
+  } else if (lastText.includes(totalsRequest)) {
+    releaseTotals = () => say(response, 'I checked the draft totals.');
+  } else if (lastText.includes(planRequest)) {
     if (!received('order_plan')) {
       toolCall(response, 'order_plan', 'update_plan', { items: [
         { text: 'Check the order file', status: 'done', note: 'Two rows inspected.' },
@@ -119,6 +142,29 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
     await js('document.getElementById("composer").requestSubmit()');
   };
   const has = (selector, text) => until('document.querySelector(' + quoted(selector) + ')?.textContent.includes(' + quoted(text) + ')');
+  const csv = join(fixture, 'revised-totals.csv');
+  writeFileSync(csv, 'label,total\nfixture-total-123,500\n');
+  const dropCsv = async () => {
+    releaseDrop = null;
+    const debug = contents.debugger;
+    const attach = !debug.isAttached();
+    if (attach) debug.attach();
+    try {
+      const { result } = await debug.sendCommand('Runtime.evaluate', {
+        expression: "document.body.appendChild(Object.assign(document.createElement('input'), {type:'file', hidden:true, id:'test-file'}))",
+      });
+      await debug.sendCommand('DOM.setFileInputFiles', { objectId: result.objectId, files: [csv] });
+      await js(`(() => {
+        const picker = document.getElementById('test-file');
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(picker.files[0]);
+        picker.remove();
+        document.getElementById('input').dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+      })()`);
+    } finally { if (attach) debug.detach(); }
+    await waitFor(() => !!releaseDrop);
+    await has('#composer .attachment-note[role=status]', 'Adding files');
+  };
   const openWorkflow = async () => {
     await js('[...document.querySelectorAll(\'[aria-label="Reply actions"]\')].at(-1).click()');
     await click('.reply-menu button', 'Save workflow');
@@ -131,9 +177,9 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
     await shotAcross(label, async () => {
       await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
       assert.ok(await noOverflow(), label + ' fits the resized window');
-      if (label === 'composer-plan') {
+      if (['composer-plan', 'changed-task-with-file', 'correction-with-file'].includes(label)) {
         const cutoff = await js('Math.round(document.getElementById("composer").getBoundingClientRect().bottom - innerHeight)');
-        assert.ok(cutoff <= 1, 'Expanded plan pushed the composer off screen by ' + cutoff + 'px');
+        assert.ok(cutoff <= 1, label + ' pushed the composer off screen by ' + cutoff + 'px');
       }
       if (label === 'permission-scopes' || label === 'confirm-note') {
         const target = label === 'permission-scopes' ? 'always-back' : 'prompt-label';
@@ -156,6 +202,19 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
     });
     if (!inspected) await audit(label);
   };
+  const continueDefinition = async () => {
+    await until('document.querySelector(".kept-sides select")?.options.length === 2');
+    await js(`(() => {
+      const select = document.querySelector(".kept-sides select");
+      select.selectedIndex = 1;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await until('document.activeElement?.getAttribute("aria-label") === "Follow up on this side question"');
+    await fill('.side-follow-up input', 'Which order was cancelled?');
+    await click('.side-follow-up button', 'Ask here');
+    await has('.side-body', 'Order B was cancelled.');
+    await has('.side-earlier', 'one order');
+  };
 
   await send(firstRequest);
   await has('#messages', 'Two orders appear');
@@ -171,12 +230,7 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   await until('!document.querySelector("#side-panel") && document.activeElement.id === "input"');
   await until('document.querySelector(".kept-sides select")?.options.length === 2');
   await fill('#input', 'Unsent main draft');
-  await js('const select = document.querySelector(".kept-sides select"); select.selectedIndex = 1; select.dispatchEvent(new Event("change", { bubbles: true }))');
-  await until('document.activeElement?.getAttribute("aria-label") === "Follow up on this side question"');
-  await fill('.side-follow-up input', 'Which order was cancelled?');
-  await click('.side-follow-up button', 'Ask here');
-  await has('.side-body', 'Order B was cancelled.');
-  await has('.side-earlier', 'one order');
+  await continueDefinition();
   assert.equal(await js('document.getElementById("input").value'), 'Unsent main draft');
   assert.doesNotMatch(await js('document.getElementById("messages").textContent'), /one row represent|Which order was cancelled/);
   await click('.side-actions button', 'Forget');
@@ -308,20 +362,50 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   await until('document.querySelectorAll(".queue-dialog li").length === 1');
   await capture('queue');
   await click('.queue-dialog button', 'Close');
-  await fill('#input', 'A draft addressed to the running task');
+  await fill('#input', totalsCorrection);
   await click('.plan-pending button');
   await has('.plan-step-dialog', 'Compare regional totals');
   await capture('plan-step');
   await click('.plan-step-dialog button', 'Pause before step');
   await until('!document.querySelector(".plan-step-dialog")');
+  const chatId = await selectedChat();
+  const queue = async () => {
+    // Finishing the running task can advance the queue's revision by itself.
+    const { items, paused } = await js('window.orion.chats.taskQueue(' + quoted(chatId) + ')');
+    return { items, paused };
+  };
+  const beforeDrop = await queue();
+  await dropCsv();
   release();
   await has('.continuing-chip', 'Resume task');
   await has('.changed-task', 'Choose where to send');
   assert.ok(await js('document.getElementById("send").disabled'));
+  releaseDrop();
+  await has('.attachment-chip', 'revised-totals.csv');
   await js('document.getElementById("composer").requestSubmit()');
-  assert.equal(await js('document.getElementById("input").value'), 'A draft addressed to the running task');
+  await has('.changed-task', 'Choose where to send');
+  assert.ok(await js('document.getElementById("send").disabled'));
+  assert.equal(await js('document.getElementById("input").value'), totalsCorrection);
+  assert.equal(await js('document.querySelector(".attachment-name").textContent'), 'revised-totals.csv');
+  assert.deepEqual(await queue(), beforeDrop);
+  await capture('changed-task-with-file');
+  await click('.attachment-chip button');
+  await until('!document.querySelector(".attachment-chip")');
+  await js('document.getElementById("composer").requestSubmit()');
+  await has('.changed-task', 'Choose where to send');
+  assert.equal(await js('document.getElementById("input").value'), totalsCorrection);
+  await dropCsv();
+  releaseDrop();
+  await has('.attachment-chip', 'revised-totals.csv');
+  await has('.changed-task', 'Choose where to send');
+  await click('.composer-destinations button', 'Move text and file to queue');
+  await until(`document.querySelector('#update-task[aria-label="Add to task queue"]')?.disabled === false`);
+  await has('.attachment-note', 'queued task');
+  assert.deepEqual(await queue(), beforeDrop, 'selecting the queue is not a submission');
   await click('.composer-destinations button', 'Send now');
   await until('!document.getElementById("send").disabled');
+  await has('.composer-destinations [aria-pressed=true]', 'Send now');
+  await click('.attachment-chip button');
   await fill('#input', '');
   assert.equal(attempts, 0, 'a paused plan never starts a later task');
   await click('.continuing-chip button', 'Resume task');
@@ -333,6 +417,47 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   await until(idle + ' && !document.querySelector(".task-queue")');
   assert.equal(attempts, 1);
   assert.equal(await js('document.getElementById("messages").textContent.includes(' + quoted(lastRequest) + ')'), false);
+  await send(totalsRequest);
+  await waitFor(() => !!releaseTotals);
+  await send('/btw What does one row represent?');
+  await has('.side-body strong', 'one order');
+  await click('.side-actions button', 'Keep and continue');
+  await until('document.activeElement?.matches(".side-follow-up input")');
+  await press('Escape', 27);
+  await until('!document.querySelector("#side-panel") && document.activeElement.id === "input"');
+  await fill('#input', totalsCorrection);
+  await dropCsv();
+  await js('document.getElementById("composer").requestSubmit()');
+  assert.equal(await js('document.getElementById("input").value'), totalsCorrection);
+  await click('#bots-list [data-bot-id="b0b0b0b0"] .chat-open');
+  await waitFor(async () => (await selectedChat()) !== chatId);
+  await until('document.getElementById("input")?.value === ""');
+  releaseDrop();
+  assert.equal(await js('document.querySelectorAll(".attachment-chip").length'), 0);
+  await click('#bots-list [data-bot-id=main] .chat-open');
+  await waitFor(async () => (await selectedChat()) === chatId);
+  await has('.attachment-chip', 'revised-totals.csv');
+  assert.equal(await js('document.getElementById("input").value'), totalsCorrection);
+  await has('.composer-destinations [aria-pressed=true]', 'Update current task');
+  await has('.composer-destinations', 'Move text and file to queue');
+  await until('document.querySelector(".kept-sides select")?.options.length === 2');
+  await capture('correction-with-file');
+  await continueDefinition();
+  await click('.side-actions button', 'Forget');
+  await click('.side-actions button', 'Confirm forget');
+  await until('!document.querySelector("#side-panel")');
+  assert.equal(await js('document.getElementById("input").value'), totalsCorrection);
+  await has('.attachment-chip', 'revised-totals.csv');
+  await click('#update-task', 'Send correction now');
+  await has('.queued-follow-up', totalsCorrection);
+  assert.equal(await js('document.getElementById("input").value'), '');
+  assert.equal(await js('document.querySelector(".attachment-name").textContent'), 'revised-totals.csv');
+  assert.equal((await queue()).items.length, 0);
+  releaseTotals();
+  await has('#messages', 'I used the revised totals.');
+  await until(idle);
+  await has('.attachment-chip', 'revised-totals.csv');
+  await click('.attachment-chip button');
   await checkRefusal({ js, has, click, until, idle, send, press });
   await checkReview({ fixture, js, has, click, until, idle, fill, capture, send, tab, botOptions });
   report = null;

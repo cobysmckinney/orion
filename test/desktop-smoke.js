@@ -15,7 +15,7 @@
 // window of its own in front of the app's, to check that the run passes so.
 import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, shell, webContents } from 'electron';
 import os from 'node:os';
-import { checkContinuity, continuityResponse } from './helpers/continuity-smoke.js';
+import { checkContinuity, continuityResponse, holdDropReplies } from './helpers/continuity-smoke.js';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { removeTreeSync } from '../src/core/remove-tree.js';
@@ -620,6 +620,7 @@ let lastWait = '';
 const timeout = setTimeout(() => { console.error(`Desktop smoke test timed out${lastWait ? ` waiting for: ${lastWait}` : ''}`); app.exit(1); }, 180000);
 let result = 1;
 try {
+  if (process.argv.includes('--continuity')) holdDropReplies(ipcMain);
   await import('../src/desktop/main.js');
   await app.whenReady();
   for (let i = 0; !BrowserWindow.getAllWindows().length && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 25));

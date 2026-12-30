@@ -128,6 +128,8 @@ Choose where a message goes while the bot works.
 - **Queue next task** keeps a separate request and its files with this conversation. Open **Task queue** to edit, replace attachments, move or remove pending tasks. **Pause queue** leaves the current task running. Queued work starts in order after successful completion, when a worker is available.
 - **Ask a side question** opens a separate answer without adding it to the conversation. Escape closes the answer and cancels an unfinished question. If there’s no conversation yet, the question stays above the message box. Choose **Send normally** to start the conversation with just the question, or **Edit as message** to change it first. Files already in the box stay there.
 
+If you attach a file while writing a correction, **Send correction now** sends only your text and leaves the file in the message box. To send both as a separate request, choose **Move text and file to queue**, then **Queue**. If the original task ends while the file is being added, choose a destination before sending.
+
 Side answers are temporary by default. Choose **Keep and continue** to save the exchange and a short excerpt from when you asked on this computer. Use **Ask here** in the side panel to follow up. Each completed exchange is saved with it. The bot uses the original excerpt and earlier side replies, without tools or later chat messages. Usage counts as usual.
 
 Open **Kept side questions** above the message box in the original conversation to return to an exchange. **Forget** removes that exchange and its excerpt. Deleting the last saved copy of the conversation also removes its side questions.

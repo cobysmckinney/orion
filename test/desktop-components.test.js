@@ -432,6 +432,50 @@ test("a restart keeps the side or queue choice and holds both send buttons for f
   }
 });
 
+test("file copies and restored chips never choose a destination for a correction or a side question", () => {
+  const file = { id: "revision", name: "revised.csv" };
+  const text = "Use the revised totals";
+  const original = { text, addressed: "turn-4", attachments: [file] };
+  const show = (saved, turn = "turn-4") => markup(Composer, {
+    chatId: "chat-a", commands: [], busy: !!turn, turn, conversationId: "live", saved,
+  });
+  const active = show(original);
+  assert.match(active, /aria-pressed="true">Update current task</);
+  assert.match(active, /aria-pressed="false">Move text and file to queue</);
+  assert.match(active, /aria-label="Send correction now" aria-describedby="attachment-note"/);
+  assert.match(active, /Only your text will update this task/);
+  assert.match(show({ ...original, attachments: [file, { id: "b", name: "notes.txt" }] }), /Move text and files to queue/);
+  const waiting = markup(Composer, { chatId: "chat-a", commands: [], busy: true, turn: "turn-4",
+    waiting: true, answering: true, conversationId: "live", saved: original });
+  assert.match(waiting, /aria-pressed="false">Move text and file to queue/);
+  assert.doesNotMatch(waiting, /Send correction now/);
+  assert.match(waiting, /<button id="update-task"[^>]* hidden=""[^>]* disabled=""/);
+  for (const turn of [null, "turn-5"]) {
+    for (const extra of [{}, { attachments: [] }, { staging: { addressed: "turn-4" }, attachments: [] }]) {
+      const changed = show({ ...original, ...extra }, turn);
+      assert.match(changed, /Choose where to send this draft/);
+      assert.match(changed, /aria-describedby="changed-task"/);
+      assert.doesNotMatch(changed, /aria-pressed="true">(?:Update current task|Send now|Queue next task|Move text)/);
+      assert.match(changed, /<button id="update-task"[^>]* disabled=""/);
+      assert.match(changed, /<button id="send"[^>]* disabled=""/);
+    }
+  }
+  for (const saved of [{ ...original, mode: "side" }, { ...original, text: "/btw What changed?" }]) {
+    const copying = show({ ...saved, attachments: [], staging: { addressed: "turn-4" } });
+    assert.match(copying, /aria-pressed="true" disabled="">Ask a side question</);
+    assert.match(copying, /<button id="update-task"[^>]* disabled=""[^>]*aria-label="Ask the side question"/);
+    const aside = show(saved, "turn-5");
+    assert.match(aside, /aria-pressed="true">Ask a side question</);
+    assert.match(aside, /aria-label="Ask the side question"/);
+    assert.doesNotMatch(aside, /Send correction now|Move text|Choose where to send/);
+  }
+  const queued = show({ ...original, mode: "queue", addressed: null }, "turn-5");
+  assert.match(queued, /aria-pressed="true">Queue next task</);
+  assert.match(queued, /aria-label="Add to task queue"/);
+  assert.match(queued, /These files go only with this queued task/);
+  assert.doesNotMatch(queued, /Send correction now|Choose where to send/);
+});
+
 test("All previews every recipient before sending and keeps the finished board compact", () => {
   const { profiles } = botRoster({ bots: Array.from({ length: 7 }, (_, index) => ({
     id: String(index).padStart(8, "0"), name: "Bot" + index,

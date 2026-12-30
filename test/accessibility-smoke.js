@@ -2085,24 +2085,61 @@ async function checkPendingAttachments(select, original, other) {
       'cancelling the picker keeps the old destination');
     await click('#attach');
     await click('#attach-files');
-    await until(`${files}.opened && ${input}.getAttribute('aria-label') === 'Next task'`, 'adding files selects the queue immediately');
+    await until(`${files}.opened && ${input}.getAttribute('aria-label') === 'Follow up on the running task'`, 'the picker keeps the existing follow-up addressed');
     await send('Queue the notes');
     await click('.composer-destinations button:first-child');
     await enter();
     assert.ok(await js(`document.getElementById('update-task').disabled && !${files}.updates.length && !${files}.queued.length &&
       ${input}.value === 'Queue the notes'`), 'the pending request cannot be split or redirected to the current task');
     await js(`${files}.picker.resolve([{ id: 'notes', name: 'notes.txt' }])`);
+    await until(`${chips} === 1 && document.getElementById('update-task').matches('[aria-label="Send correction now"]:enabled') &&
+      document.querySelector('.composer-destinations button[aria-pressed=true]')?.textContent === 'Update current task'`,
+      'a ready file cannot turn the correction into another task');
+    assert.equal(await js(`${input}.value`), 'Queue the notes');
+    await check('chat: correction with a file', { keys: false });
+    await click('.composer-destinations button:nth-child(2)');
     await until(`${chips} === 1 && document.getElementById('update-task').matches('[aria-label="Add to task queue"]:enabled')`, 'ready for the queue');
     await enter();
     await until(`${files}.queued.length === 1 && !${input}.value && ${chips} === 0`, 'the queue took the complete request');
     assert.deepEqual(await js(`${files}.queued`), [{ id: chatId, conversation: 'active', text: 'Queue the notes', ids: ['notes'] }]);
     assert.deepEqual(await js(`${files}.updates`), []);
     await checkStagedFollowUps(chatId, drop);
+
+    // An update can be refused after the file is ready. It must only
+    // retry the original turn, even when restored after the turn ends.
+    await js(`a11yDemo.deliver({ type: 'run-start', chatId: '${chatId}' })`);
+    await nextPaint();
+    await compose('Use the revised prices');
+    await drop();
+    await js(`${files}.drop.resolve([{ id: 'prices', name: 'prices.csv' }])`);
+    await until(`${chips} === 1 && document.getElementById('update-task').matches('[aria-label="Send correction now"]:enabled')`,
+      'an update can send just the text');
+    await enter();
+    await until(`${files}.updates.length === 1 && document.querySelector('.failed-send-text')?.textContent === 'Use the revised prices' &&
+      ${chips} === 1 && !${input}.value`, 'the refused correction stays separate from its staged file');
+    await until("document.querySelector('.toast[role=alert]')?.textContent.includes('Your follow-up did not reach the task')",
+      'the user sees that the task did not receive the correction');
+    await click('.toast [aria-label=Dismiss]');
+    await js(`a11yDemo.deliver({ type: 'finished', outcome: 'Stopped', chatId: '${chatId}' })`);
+    await until(`${idle} && document.querySelector('.failed-send-actions button').disabled`, 'Retry cannot address a finished task');
+    await click('.attachment-chip button');
+    await until("document.querySelector('.failed-send-actions button:nth-child(2)')?.disabled === false", 'the emptied draft can accept the correction');
+    await click('.failed-send-actions button:nth-child(2)');
+    await until(`${input}.value === 'Use the revised prices' && !!document.querySelector('.changed-task') &&
+      document.getElementById('send').disabled`, 'restoring the correction still requires an explicit destination');
+    await enter();
+    assert.equal(await js(`${files}.updates.length`), 1);
+    assert.equal(await js(`${files}.queued.length`), 2);
+    assert.equal(await js(`${input}.value`), 'Use the revised prices');
+    assert.deepEqual(await js(`${files}.removed`), [[chatId, 'old'], [chatId, 'prices']]);
+    await compose('');
+    await js(`a11yDemo.deliver({ type: 'state', busy: true, phase: 'Working', chatId: '${chatId}' })`);
+    await until("!document.getElementById('update-task').hidden", 'the next task starts');
     await drop();
     await js("orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))");
     await until(`!document.querySelector('#composer .attachment-note')`, 'the old conversation no longer owns this composer');
     await js(`${files}.drop.resolve([{ id: 'stale', name: 'stale.txt' }])`);
-    await until(`${files}.removed.length === 2 && ${chips} === 0`, 'a late queue copy cannot reach a different conversation in the same chat');
+    await until(`${files}.removed.length === 3 && ${chips} === 0`, 'a late queue copy cannot reach a different conversation in the same chat');
     assert.deepEqual(await js(`${files}.removed.at(-1)`), [chatId, 'stale']);
   } finally {
     await js(`${files}.restore(); a11yDemo.deliver({ type: 'state', busy: false, phase: 'Ready', chatId: '${chatId}' });

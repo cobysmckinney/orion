@@ -293,12 +293,12 @@ test("pastes read at most two files through host acceptance, releasing slots on 
 
 test("overlapping attachment batches keep the original destination and wait through failed reads (#1097)", async () => {
   const first = Promise.withResolvers(), last = Promise.withResolvers();
-  const original = { chatId: "a", mode: "queue", conversationId: "first" };
+  const original = { chatId: "a", addressed: "turn-3", queueEmptyDraft: false, conversationId: "first" };
   const errors = [];
   const report = error => errors.push(error.message);
   const started = stageDraftFiles(null, original, () => first.promise, report);
-  const failed = stageDraftFiles(started, { mode: "update" }, () => { throw new Error("Could not read file"); }, report);
-  const all = stageDraftFiles(failed, { mode: "side" }, () => last.promise, report);
+  const failed = stageDraftFiles(started, { addressed: "turn-4" }, () => { throw new Error("Could not read file"); }, report);
+  const all = stageDraftFiles(failed, { addressed: "turn-4", queueEmptyDraft: true }, () => last.promise, report);
   const { ready, count, ...destination } = all;
   assert.equal(count, 0, "pickers without a known count leave the limit to the host");
   assert.deepEqual(destination, original);
@@ -311,7 +311,7 @@ test("overlapping attachment batches keep the original destination and wait thro
   assert.equal(finished, false, "the first read still owns the draft");
   first.resolve([{ id: "a" }, { id: "b" }]);
   assert.deepEqual(await ready, [{ id: "a" }, { id: "b" }], "each successful id in selection order, once");
-  const cancelled = stageDraftFiles(null, { mode: "update" }, async () => [], report);
+  const cancelled = stageDraftFiles(null, original, async () => [], report);
   assert.deepEqual(await cancelled.ready, []);
   assert.deepEqual(errors, ["Could not read file"]);
 });
