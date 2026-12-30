@@ -1,0 +1,1 @@
+When you move a backup to another computer, you can resume or delete chats that were open during export. Gizmo can recover a task’s saved result or mark the run interrupted without repeating its actions.
