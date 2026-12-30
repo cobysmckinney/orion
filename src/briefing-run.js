@@ -137,16 +137,18 @@ function microsoftSource(connection) {
     const key = pageKey(path, query);
     const check = graphStatus(response);
     const root = pageKey(path, query, true);
-    const pending = waitingFor(key);
-    const previous = chainFor(key) ?? chains.get(root);
-    if (previous && previous !== pending) {
-      // Only the exact link can extend a pending chain. When it does,
-      // discard a separate read of that cursor even if its $top differed.
-      if (pending) chains.delete(root);
-      const index = previous.keys.indexOf(key);
-      for (const old of previous.keys.splice(Math.max(0, index))) record(source, old, null);
+    // Only an exact link can extend a search or retry a page within it.
+    // Either can supersede a standalone read with a different page size.
+    const chain = waitingFor(key) ?? chainFor(key) ?? { keys: [] };
+    const standalone = chains.get(root);
+    if (standalone && standalone !== chain) {
+      chains.delete(root);
+      for (const old of standalone.keys) record(source, old, null);
     }
-    const chain = pending ?? previous ?? { keys: [] };
+    const index = chain.keys.indexOf(key);
+    if (index !== -1) {
+      for (const old of chain.keys.splice(index)) record(source, old, null);
+    }
     if (!chain.keys.length) chains.set(root, chain);
     const parent = chain.keys.at(-1) ?? null;
     chain.next = null;

@@ -787,6 +787,9 @@ test("an exact Graph continuation supersedes a separate read of that cursor at a
   const first = page(root, items.slice(0, 2), next);
   const resized = page(root, items.slice(2), undefined, { $top: 3, $skiptoken: "2" });
   const exact = page(next, items.slice(2));
+  const failed = [{ name: "graph_request", args: { path: next } }, { status: 429, error: "rate limited" }];
+  const later = root + "?$skiptoken=3";
+  const stale = [page(root + "?$top=3&$skiptoken=2", [{ id: "old" }], later), page(later, [{ id: "stale" }])];
   for (const separate of [[], [
     page(root + "?$skiptoken=other", [{ id: "other" }]),
     page(root + "?$skiptoken=2&$filter=isRead%20eq%20false", [{ id: "unread" }]),
@@ -796,7 +799,12 @@ test("an exact Graph continuation supersedes a separate read of that cursor at a
     const baseline = findJob(job.id).continuity.verified.checks;
     assert.equal(baseline[0].count, items.length + separate.length);
     assert.equal((await check(first, resized, ...separate)).outcome, "Partial");
-    for (const reads of [[first, resized, exact], [resized, first, exact]]) {
+    assert.equal((await check(first, failed, resized, ...separate)).outcome, "Partial");
+    for (const reads of [
+      [first, resized, exact], [resized, first, exact],
+      [first, failed, resized, exact], [first, exact, resized, exact],
+      [first, failed, ...stale, exact], [first, exact, ...stale, exact],
+    ]) {
       assert.equal((await check(...reads, ...separate)).outcome, "Finished");
       assert.deepEqual(findJob(job.id).continuity.verified.checks, baseline);
       assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
