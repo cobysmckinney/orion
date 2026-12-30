@@ -290,6 +290,20 @@ test("MemoryDetails, MemoryEditor, MemoryNotice, MemoryFilters and SuggestedMemo
   assert.match(pendingSuggestion, /disabled="">Remember this<\/button>/);
   assert.match(pendingSuggestion, /disabled="">Reject<\/button>/);
 
+  const replacement = { id: "s-2", name: "new-deadline", title: "New deadline", preview: "Wednesday",
+    replaces: "reports", previous: { description: "Reporting rules", content: "Tuesday\nKeep receipts.\n<img src=x>" } };
+  const comparison = markup(SuggestedMemory, { item: replacement, onDecide: NOOP });
+  assert.match(comparison, /class="row-body"/);
+  assert.doesNotMatch(comparison, /aria-expanded|hidden=""/);
+  assert.match(comparison, /Current memory[\s\S]*reports[\s\S]*Reporting rules[\s\S]*Tuesday\nKeep receipts\.\n&lt;img src=x&gt;/);
+  assert.match(comparison, /Proposed replacement[\s\S]*new-deadline[\s\S]*Wednesday[\s\S]*Replace memory/);
+  assert.doesNotMatch(comparison, /<img|disabled=""/);
+  const stale = markup(SuggestedMemory, { item: { ...replacement, previous: undefined, stale: true }, onDecide: NOOP });
+  assert.match(stale, /out of date[\s\S]*disabled="">Replace memory<\/button>/);
+  assert.doesNotMatch(stale, /disabled="">Reject|Keep receipts/);
+  assert.match(markup(MemoryDetails, { memory: { ...FIXTURES[0], undoVersion: 1 }, memories: FIXTURES, onUndo: NOOP }), /Undo memory update/);
+  assert.doesNotMatch(markup(MemoryDetails, { memory: FIXTURES[0], memories: FIXTURES, onUndo: NOOP }), /Undo memory update/);
+
   // Hostile HTML in memory fields stays text, never markup.
   const hostile = '<img src=x onerror="alert(1)"><b>bad</b>';
   const rowHtml = markup(MemoryRow, {

@@ -1,0 +1,1 @@
+Gizmo asks before replacing a memory during automatic learning. On the Memory page, compare the complete original with the proposed text so you can spot missing facts. You can undo an approved update while it’s still current.

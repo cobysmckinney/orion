@@ -382,6 +382,12 @@ export function RenameField({ title, onDone, className, label }) {
     }} />;
 }
 
+// A comparison can show the same details as an expanded row without
+// hiding either version behind a toggle.
+export function RowBody({ children }) {
+  return <div className="row-body">{children}</div>;
+}
+
 // A list row whose head opens and closes it. title: the row title's
 // contents; sub: the lines under it; meta: the note on the right (left out
 // when undefined); children: the body, shown while open; footer: shown under
@@ -410,7 +416,7 @@ export function ExpandableRow({ title, sub, meta, icon, controls, onSelect, deta
     {controls ? <div className="row-top">{heading}{controls}
       {onSelect && children && <IconButton icon="more" label={detailsLabel} aria-expanded={open} onClick={toggle} />}
     </div> : heading}
-    {(body || footer) && <div className="row-body">{body}{footer}</div>}
+    {(body || footer) && <RowBody>{body}{footer}</RowBody>}
   </div>;
 }
 

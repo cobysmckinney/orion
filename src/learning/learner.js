@@ -160,7 +160,10 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       // Like curation, a review may lose permission while it runs, never gain it.
       const latest = readConfig().mode;
       if (latest === "off") return { status: "skipped", reasons: ["off"] };
-      const mode = initialMode === "suggest" ? "suggest" : latest;
+      const replaces = proposal.memory?.replaces;
+      // The digest shows the index, never the complete memory. Even an
+      // update under a new name would retire facts the reviewer could not see.
+      const mode = replaces || initialMode === "suggest" ? "suggest" : latest;
       const result = applyProposal(proposal, { mode, sessionId: event.conversationId ?? "", skills: event.skills ?? [],
         priorMemoryNames, reviewedMemories, seenSkills });
       recordDiagnostic("learning_reflection", { kind: reason, action: proposal.action, outcome: result.status, mode,

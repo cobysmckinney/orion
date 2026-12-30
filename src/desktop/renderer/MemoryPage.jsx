@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, memo } from 'react';
 import { LoadError } from './LoadError.jsx';
 import { inputsFor, useSubmission } from './EditorForm.jsx';
-import { Button, LibraryPanel, PageHeader, Field, Empty, ConfirmButton, CopyButton, ExpandableRow, SearchField, useLoader, useOfferedFilter, whenLabel, Select } from './ui.jsx';
+import { Button, LibraryPanel, PageHeader, Field, Empty, ConfirmButton, CopyButton, ExpandableRow, RowBody, SearchField, useLoader, useOfferedFilter, whenLabel, Select } from './ui.jsx';
 import {
   MEMORY_SOURCES, MEMORY_SORTS, MAX_MEMORY_DESCRIPTION, MAX_MEMORY_CONTENT,
   memorySlug, provenanceTag, scopeTags, memoryFacts, sourcesOf, scopesOf,
@@ -107,7 +107,7 @@ export function MemoryEditor({ memory, memories = [], inline = false, draft, onD
 }
 
 // An open memory's text, facts and actions.
-export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfirm, onRecall, onDelete, onOpenSession, onJump }) {
+export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfirm, onRecall, onUndo, onDelete, onOpenSession, onJump }) {
   const facts = memoryFacts(memory, memories, whenLabel);
   const related = relatedMemory(memory, memories);
   const predecessor = willReactivateOnDelete(memory, memories);
@@ -117,6 +117,7 @@ export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfir
     <p className="memory-file caption">Saved as <code>{memory.name}.md</code></p>
     <div className="row-actions">
       <Button small icon="pencil" disabled={busy} onClick={() => onEdit(memory)}> Edit</Button>
+      {onUndo && memory.undoVersion && <Button small disabled={busy} onClick={() => onUndo(memory)}>Undo memory update</Button>}
       {onRecall && memory.status !== 'replaced' && <Button small disabled={busy} onClick={() => onRecall(memory)}>
         {memory.excluded ? 'Include in automatic recall' : 'Exclude from automatic recall'}
       </Button>}
@@ -132,7 +133,7 @@ export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfir
 }
 
 // focused: a nonce when the page was opened on this memory (View on its chat notice).
-export function MemoryRow({ memory, memories, focused, isEditing = false, busy = false, draft, onDraft, onEdit, onSave, onCancelEdit, onConfirm, onRecall, onDelete, onOpenSession, onJump, changed, onReview }) {
+export function MemoryRow({ memory, memories, focused, isEditing = false, busy = false, draft, onDraft, onEdit, onSave, onCancelEdit, onConfirm, onRecall, onUndo, onDelete, onOpenSession, onJump, changed, onReview }) {
   const origin = provenanceTag(memory);
   return <ExpandableRow focused={focused} meta={whenLabel(memory.updated)} data-memory-name={memory.name}
     title={<>
@@ -144,20 +145,37 @@ export function MemoryRow({ memory, memories, focused, isEditing = false, busy =
     sub={<div className="row-sub row-preview">{memory.content}</div>}>
     {isEditing
       ? <MemoryEditor key={memory.name} inline memory={memory} memories={memories} draft={draft} onDraft={onDraft} onSave={onSave} onCancel={onCancelEdit} changed={changed} onReview={onReview} />
-      : <MemoryDetails memory={memory} memories={memories} busy={busy} onEdit={onEdit} onConfirm={onConfirm} onRecall={onRecall} onDelete={onDelete}
+      : <MemoryDetails memory={memory} memories={memories} busy={busy} onEdit={onEdit} onConfirm={onConfirm} onRecall={onRecall} onUndo={onUndo} onDelete={onDelete}
           onOpenSession={onOpenSession} onJump={onJump} />}
   </ExpandableRow>;
 }
 
-// A memory Gizmo proposes while learning is set to "suggest": nothing is saved until approved.
+// Keep the whole comparison visible with its actions. A collapsed preview
+// can hide the very facts that accepting the proposal would remove.
 export function SuggestedMemory({ item, pending = false, onDecide }) {
+  const actions = <div className="row-actions">
+    <Button variant="primary" small disabled={pending || item.stale || Boolean(item.replaces && !item.previous)} onClick={() => onDecide(item.id, 'approve', item.revision)}>
+      {item.replaces ? 'Replace memory' : 'Remember this'}
+    </Button>
+    <Button variant="text" small disabled={pending} onClick={() => onDecide(item.id, 'reject')}>Reject</Button>
+  </div>;
+  if (item.replaces) return <article className="row memory-comparison" aria-label="Suggested memory update">
+    <RowBody>
+      {item.previous ? <>
+        <p className="row-text"><strong>Current memory</strong> · {item.replaces}</p>
+        <p className="row-text">{item.previous.description}</p>
+        <p className="row-text">{item.previous.content}</p>
+      </> : <p className="form-error">The original memory changed or is no longer active. This suggestion is out of date.</p>}
+      <p className="row-text memory-proposed"><strong>Proposed replacement</strong> · {item.name}</p>
+      <p className="row-text">{item.title}</p>
+      <p className="row-text">{item.preview}</p>
+      {actions}
+    </RowBody>
+  </article>;
   return <ExpandableRow meta={whenLabel(item.createdAt)}
     title={<><span>{item.title || item.name}</span><span className="tag tag-brass">Suggested</span></>}
     sub={<div className="row-sub row-preview">{item.preview}</div>}
-    footer={<div className="row-actions">
-      <Button variant="primary" small disabled={pending} onClick={() => onDecide(item.id, 'approve')}>Remember this</Button>
-      <Button variant="text" small disabled={pending} onClick={() => onDecide(item.id, 'reject')}>Reject</Button>
-    </div>}>
+    footer={actions}>
     <p className="row-text">{item.preview}</p>
     {item.reason && <dl className="row-facts"><dt>Why</dt><dd>{item.reason}</dd></dl>}
   </ExpandableRow>;
@@ -362,6 +380,16 @@ export const MemoryPage = memo(function MemoryPage({ botId, refresh, focus, onEr
     }).catch(problem => { reload(); onError(problem); }));
   };
 
+  const undo = memory => {
+    if (busyNames.has(memory.name)) return;
+    withBusy(memory.name, () => api.undoMemory(botId, memory.name, memory.undoVersion).then(result => {
+      setNotice(result.action === 'memory_restored' || result.reactivated ?
+        { text: 'Restored the previous memory.', targetName: result.reactivated ?? memory.name } :
+        { text: 'Removed the new memory. The earlier memory was no longer available.' });
+      onChanged();
+    }).catch(onError).finally(() => { reload(); reloadLearning(); }));
+  };
+
   const remove = name => {
     if (busyNames.has(name)) return;
     const before = data ?? [];
@@ -390,10 +418,16 @@ export const MemoryPage = memo(function MemoryPage({ botId, refresh, focus, onEr
   };
 
   // The list is read again either way: a refused approval leaves the suggestion listed.
-  const decide = (id, decision) => {
+  const decide = (id, decision, revision) => {
     if (pendingSuggestions.has(id)) return;
+    const item = suggestions.find(suggestion => suggestion.id === id);
     setPendingSuggestions(previous => new Set(previous).add(id));
-    api.learning.decide(botId, id, decision)
+    api.learning.decide(botId, id, decision, null, revision)
+      .then(() => {
+        if (decision === 'approve' && item?.replaces) {
+          setNotice({ text: 'Updated the memory. Open it to review or undo the change.', targetName: item.name });
+        }
+      })
       .catch(onError)
       .then(() => { reload(); reloadLearning(); onChanged(); })
       .finally(() => {
@@ -427,7 +461,7 @@ export const MemoryPage = memo(function MemoryPage({ botId, refresh, focus, onEr
     changed={Boolean(editing?.revision && editing.revision !== memory.revision)}
     onReview={() => setEditing(previous => ({ ...memory, draft: previous.draft }))}
     onEdit={edit} onSave={save} onCancelEdit={() => setEditing(null)}
-    onConfirm={confirmInferred} onRecall={toggleRecall} onDelete={remove} onOpenSession={onOpenSession} onJump={jumpToMemory} />;
+    onConfirm={confirmInferred} onRecall={toggleRecall} onUndo={undo} onDelete={remove} onOpenSession={onOpenSession} onJump={jumpToMemory} />;
 
   return <LibraryPanel label="Memory" embedded={embedded}>
     <PageHeader description="Review what Gizmo remembers. Project and app memories apply only in that context.">

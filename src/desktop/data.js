@@ -30,7 +30,7 @@ import { listDebugPacks } from '../debug.js';
 import { eventLogSummary } from '../event-log.js';
 import { readTunables } from '../config.js';
 import { skillUseCounts } from '../learning/skill-store.js';
-import { undoLearnedMemoryAsync } from '../learning/memory-undo.js';
+import { availableMemoryUndos, undoLearnedMemoryAsync } from '../learning/memory-undo.js';
 import { listSessions } from '../sessions.js';
 import { recordDiagnostic } from '../diagnostics.js';
 import { machinePolicy, SCHEDULE_BLOCKED } from '../machine-policy.js';
@@ -85,12 +85,16 @@ function learnedFromView(id, sessions) {
 // no learned memory to attribute.
 export function memoriesView(sessions) {
   const records = listMemories();
+  const undos = records.some(memory => memory.replaces || memory.restoreVersion)
+    ? availableMemoryUndos(new Map(records.map(memory => [memory.name, memory]))) : null;
   const sources = records.some(memory => memory.learned_from) ? memorySources(sessions ?? listSessions()) : null;
   return records.map(memory => ({
     name: memory.name, description: memory.description, type: memory.type, updated: memory.updated, content: memory.content,
     provenance: memory.provenance, project: memory.project ?? null, application: memory.application ?? null,
     observedAt: memory.observed_at ?? null, status: memory.status, replaces: memory.replaces ?? null, replacedBy: memory.replaced_by ?? null,
     learnedFrom: learnedFromView(memory.learned_from, sources), revision: memoryRevision(memory),
+    ...(memory.status === 'active' && (memory.replaces || memory.restoreVersion) && undos?.has(memory.name) &&
+      { undoVersion: undos.get(memory.name) }),
     ...(memory.auto_recall === "off" && { excluded: true }),
   })).sort((a, b) => b.updated.localeCompare(a.updated));
 }

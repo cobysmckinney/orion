@@ -169,6 +169,26 @@ test("a delayed review writes and offers undo to the originating bot even after 
   learner.close();
 });
 
+test("a memory comparison and its restore copy stay with the bot that approved the change", async () => {
+  const { applyProposal } = await import("../src/learning/apply.js");
+  const a = bot("Research"), b = bot("Writing");
+  forBot(saveMemory)(a.id, memory("Research history"));
+  forBot(saveMemory)(b.id, memory("Writing history"));
+  const proposal = { action: "save_memory", memory: { ...memory("Current digest"), replaces: "digest" } };
+  const { suggestionId } = forBot(applyProposal)(a.id, proposal, { mode: "suggest" });
+  const [item] = forBot(learning.learningView)(a.id).memorySuggestions;
+  assert.equal(item.previous.content, "Research history");
+  assert.deepEqual(forBot(learning.learningView)(b.id).memorySuggestions, []);
+  assert.throws(() => forBot(learning.suggestionFromDesktop)(a.id, suggestionId, "approve", null, "0".repeat(64)), /stale/);
+  forBot(learning.suggestionFromDesktop)(a.id, suggestionId, "approve", null, item.revision);
+  const [active] = forBot(memoriesView)(a.id);
+  assert.equal(active.content, "Current digest");
+  await assert.rejects(forBot(undoLearnedMemoryFromDesktop)(b.id, item.name, active.undoVersion), /changed/);
+  await forBot(undoLearnedMemoryFromDesktop)(a.id, item.name, active.undoVersion);
+  assert.equal(forBot(readMemory)(a.id, "digest").content, "Research history");
+  assert.equal(forBot(readMemory)(b.id, "digest").content, "Writing history");
+});
+
 test("the skills page reads the bot's usage file once for the entire list", t => {
   const profile = bot("Research");
   forBot(recordSkillUse)(profile.id, readBuiltInSkills()[0].name, true);

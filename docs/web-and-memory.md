@@ -30,6 +30,10 @@ A memory can replace another: an entry stays hidden while the one that replaced 
 
 The desktop Memory page marks each memory "You told Gizmo" or "Gizmo inferred", shows the project or application it applies to, and keeps replaced memories in a folded list. A memory the learning loop saved records the conversation it came from (`learned_from` in its file), which the page can open, and its chat notice has Undo. What you type or edit on the page is saved as your own statement.
 
+When automatic learning suggests replacing a memory, compare the full current and proposed text under **Suggested** on the Memory page. Choose **Replace memory** or **Reject**. Even in automatic mode, the original stays active until you approve. If it changed in the meantime, Gizmo leaves the newer copy alone.
+
+Open the updated memory and choose **Undo memory update** to restore the previous version while the update is still current. An update under the same name keeps one prior copy in the file’s header, outside recall. Editing or forgetting the memory removes that copy. A replacement under a new name leaves the original in the replaced list.
+
 Choose **Review inferred** to check what Gizmo learned. Filter by source or scope, sort by date or summary, and expand an entry to confirm, correct, copy or forget it. Editing keeps the original file name, scope and replacement links. If another window changes a memory while you are editing, review the newer copy before saving. When forgetting a memory restores an older one, the notice lets you review or forget that entry too.
 
 ## Plans and notes
