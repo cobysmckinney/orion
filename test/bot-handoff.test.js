@@ -382,6 +382,7 @@ test("a shared assignment remains a team choice, with separate earlier contribut
   const ids = [writer.id, editor.id];
   await send(main, "@Writer and @Editor draft this together.", ids);
   assert.equal(loadSession(manager.get(main).agent.recoveryId).botHandoff.team, true);
+  assert.deepEqual(target(main, "Shorten it without involving Editor."), { handoff: "solo" });
   assert.deepEqual(target(main, "Shorten it.").handoff.botIds, ids);
   await send(main, "Shorten it.");
   assert.match(requests[3].text, /Opening from Writer/);
@@ -557,6 +558,108 @@ test("no retry or unattended reuse of a stale, replaced, ineligible or explicitl
   make("Writer");
   await assert.rejects(attempt(later), /bot list changed/);
   assert.equal(requests.length, 5);
+});
+
+test("a named opt-out leaves the lead alone even when invitations are automatic", async t => {
+  const writer = make("Writer");
+  addApprovalRule({ tool: "ask_bot", operation: "invite", decision: "allow" });
+  const { main, requests, send, target, summary } = await setup(t, [writer], bot => bot ? "Private draft." : "Ready.");
+  await send(main, "@Writer draft a note.", [writer.id]);
+  for (const text of ["Make it shorter. Don't ask Writer.", "Edit it, but do not invite writer.",
+    "Now please edit it without involving the writer.", "Actually, try again, but leave Writer out.",
+    "Shorter without consulting Writer.", "Please revise it without Writer.", "Try again without using Writer."]) {
+    assert.deepEqual(target(main, text), { handoff: "solo" }, text);
+  }
+  await send(main, "Edit it without involving Writer.");
+  assert.deepEqual(requests.map(request => request.bot), ["Writer", null, null]);
+  assert.doesNotMatch(requests.at(-1).text, /Private draft|Available to invite|Previous contributors/);
+  assert.equal(summary(main).handoff, undefined);
+});
+
+for (const mode of ["native", "bridge"]) {
+  for (const [name, text] of [
+    ["Writer", "Another version please without involving Writer."],
+    ["Writer", "Shorten it. Please do not ask Writer for help."],
+    ["Dr. Writer", "Edit it without involving Dr. Writer."],
+    ["Research and Writing", "Edit it without involving Research and Writing."],
+  ]) {
+    test(`a named exclusion stops automatic invitations in ${mode} for “${text}”`, async t => {
+      process.env.TOOL_MODE = mode;
+      const writer = make(name);
+      const { handle } = botRosterHandles([writer]).find(bot => bot.id === writer.id);
+      addApprovalRule({ tool: "ask_bot", operation: "invite", decision: "allow" });
+      const { main, requests, send, target, summary } = await setup(t, [writer], bot => bot ? "Private draft." : "Ready.");
+      await send(main, `@${handle} draft a note.`, [writer.id]);
+      assert.deepEqual(target(main, "Another version please.").handoff.botIds, [writer.id]);
+      await send(main, text);
+      assert.deepEqual(requests.map(request => request.bot), [handle, null, null]);
+      assert.doesNotMatch(requests.at(-1).text, /Private draft|Available to invite|Previous contributors/);
+      assert.equal(summary(main).handoff, undefined);
+    });
+  }
+}
+
+test("a retry can exclude the writer who received a failed edit", async t => {
+  const writer = make("Writer");
+  addApprovalRule({ tool: "ask_bot", operation: "invite", decision: "allow" });
+  const { main, requests, send, target, summary } = await setup(t, [writer], (bot, _text, i) => {
+    if (i === 3) throw new Error("Writer unavailable.");
+    return bot ? "Private draft." : "Ready.";
+  });
+  await send(main, "@Writer draft a note.", [writer.id]);
+  await send(main, "Make it warmer.");
+  assert.equal(target(main, "Retry.").selected?.retry, true);
+  const start = requests.length;
+  await send(main, "Could you try that again — without asking Writer for help?");
+  assert.deepEqual(requests.slice(start).map(request => request.bot), [null]);
+  assert.doesNotMatch(requests.at(-1).text, /Private draft|Available to invite|Previous contributors/);
+  assert.equal(summary(main).handoff, undefined);
+});
+
+test("named exclusions cover continuation wording while the quoted words still belong to the draft", () => {
+  const choices = [{ local: true, bots: [{ name: "Research and Writing", handle: "Research-and-Writing" }] }];
+  for (const start of ["Keep going", "Continue", "Go on", "Another take", "Another version", "One more pass",
+    "One more version", "Try again", "Try it again", "Try that again", "Retry", "Same thing", "Same idea", "Same one"]) {
+    assert.equal(followUpIntent(start + " please without involving Research and Writing.", choices), "solo", start);
+    assert.equal(followUpIntent(start + " without asking Research-and-Writing for help!", choices), "solo", start);
+  }
+  for (const text of ["Another version without involving Research and Writing", "Do not ask anybody",
+    "Edit it without using a greeting without asking Research and Writing for help.",
+    "Retry: please don't ask Research and Writing to help.", "Another version please: don't ask Research and Writing.",
+    "Retry - leave Research and Writing out of this, please.", "Try again; don't ask Research and Writing for help."]) {
+    assert.equal(followUpIntent(text, choices), "solo", text);
+  }
+  for (const text of ["Edit it without using Research and Writing’s example.", "Edit it without involving research assistants.",
+    "Edit it to say: please do not ask Research and Writing for help.",
+    "Edit it to say “Hello. Please do not ask Research and Writing for help. Thanks!”",
+    'Edit it to read "Start here, but leave Research and Writing out."',
+    "Edit it to say 'Hello. Don't ask Research and Writing. Thanks!'",
+    "Edit it to say ‘Don’t worry. Do not ask Research and Writing for help. Thanks!’",
+    "Edit it to include `Hello. No other bots. Thank you.`"]) {
+    assert.equal(followUpIntent(text, choices), "continue", text);
+  }
+});
+
+test("references to other work need a choice while clear style edits keep their writer", async t => {
+  const writer = make("Writer");
+  const { main, requests, send, target, choices } = await setup(t, [writer], bot => bot ? "Private draft." : "Ready.");
+  const start = () => send(main, "@Writer draft an invitation.", [writer.id]);
+  for (const text of ["Give me my previous invoice.", "Give me my last invoice."]) {
+    await start();
+    const before = requests.length;
+    assert.equal(target(main, text).handoff, undefined, text);
+    await send(main, text);
+    assert.deepEqual(requests.slice(before).map(request => request.bot), [null]);
+    assert.doesNotMatch(requests.at(-1).text, /Private draft|Your earlier work/);
+  }
+  await start();
+  for (const ambiguous of ["Use the previous one.", "Give me the last one.", "Use the same details."]) {
+    assert.deepEqual(target(main, ambiguous), { offer: true });
+    assert.deepEqual(target(main, ambiguous, choices(main)[0].key).handoff.botIds, [writer.id]);
+  }
+  await send(main, "Make it warmer without using a greeting.");
+  assert.deepEqual(requests.slice(-2).map(request => request.bot), ["Writer", null]);
+  assert.match(requests.at(-2).text, /Private draft/);
 });
 
 test("a simple thank-you keeps the writer available without sending them another message", async t => {
@@ -905,6 +1008,7 @@ test("an explicit Ask rule for invitations pauses an author return and a profile
 test("an explicit recipient wins over wording inside the draft, even if the earlier work is now stale", () => {
   const choice = { key: "writer", selection: { botIds: ["12345678"] }, preferred: true };
   const body = "Add a line: please don't invite anyone else.";
+  assert.equal(followUpIntent(body), null);
   for (const text of [body, "No other bots.", "Don't invite anyone else."]) {
     assert.equal(followUpTarget([choice], choice.key, text).handoff, choice.selection);
     assert.deepEqual(followUpTarget([], choice.key, text), { stale: true });
@@ -939,7 +1043,7 @@ test("the composer suggests revisions, keeps explicit work-alone requests privat
     assert.equal(followUpIntent(text), "solo", text);
   }
   for (const text of ["New task: make it shorter.", "What time is it?", "Write a new email.", "Thanks!", "/continue", "@Research edit this.",
-    "Change my password to something new.", "Move my meeting to Monday.", "How about a flight to Miami?",
+    "Change my password to something new.", "Move my meeting to Monday.", "How about a flight to Miami?", "Change this address to HQ.",
     "Draft a flyer that says no specialists needed.", "Add that to my calendar.", "Remove that meeting.",
     "Add that to my Google Calendar.", "Add this to the shared calendar.", "Add that as a reminder.",
     "Turn this into a calendar event.", "Can you add that in Outlook?", "Move it to Friday.",

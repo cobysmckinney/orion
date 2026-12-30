@@ -911,8 +911,10 @@ try {
 
     // The author got the answer back from Supplier. Review the private
     // follow-up in the composer, send it solo or keep the author.
-    await fill('#input', 'Make it warmer for the buyer.');
     const choice = "document.getElementById('continue-with')";
+    await fill('#input', 'Another version please without involving Price watch bot.');
+    await until(choice + "?.textContent === 'Updated form bot only'");
+    await fill('#input', 'Make it warmer for the buyer.');
     await until(choice + "?.textContent === 'With Price watch bot'");
     await shot('edit-with-author');
     await clickBot('.follow-up-chip .icon-button');

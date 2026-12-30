@@ -1,0 +1,1 @@
+Asking for a previous invoice no longer sends your message to the bot that wrote your last draft. You can choose a contributor when a reference is unclear. Say “Another version please without involving Writer” to keep an edit or retry with your current bot. Names like “Dr. Writer” and “Research and Writing” work too.

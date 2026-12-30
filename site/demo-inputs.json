@@ -115,7 +115,7 @@
     "src/desktop/renderer/artifact-view.js": "20202e815d50792e6da741837b0151efb0fd2ac87c5c8300b02eeb5f9f962a79",
     "src/desktop/renderer/bot-appearance.js": "8f94829d115a4b581bacae028cfbfa00ff14f962d38b432bf8f7a7243075ee73",
     "src/desktop/renderer/bot-editor.js": "dc006c71b1a71b0998818a34a26f13d149aaa7767eb4107d8037c0848c7e6771",
-    "src/desktop/renderer/bot-follow-up.js": "f226de4850d0a7ebe7a404b9b4ce77f2e5ec8afe6e98845b6ce8e98fbb6c0697",
+    "src/desktop/renderer/bot-follow-up.js": "b814e2f28d757d695f851c6a1a753aa0a97ce4465283b14e30dd16ccb18f487d",
     "src/desktop/renderer/bot-groups.css": "3db06d9f3e3eac9440f1ecd46491a44dc129a6d7a3e095e858a101efe4b3c684",
     "src/desktop/renderer/bot-motion.css": "4905b43f99161f5000e352abc80f364713919fac775c89ab1d9a811f7c23b59b",
     "src/desktop/renderer/bot-motion.js": "94abf403ee74bddaea9f0860d587b1a1c34a3f1bfac6475db6349cc7c783cbf0",
@@ -222,9 +222,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-C9Gl9Vqy.js": "81bc41ab5447320d118c4887a7a3196207e9f16c0c6687e2d9962530ece49298",
+    "assets/index-DQgs3qBJ.js": "49a4535984de0d987fbf43b35b982e68530dda5ceb96b0165fbeefdd5e384306",
     "assets/index-ueosE1R6.css": "e4458977b2a17b98788af6f1cb1fededd0724dd4f2d04bfdcbf03697c3be0dfd",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "2cb45fb6b13694917638171e89c084f2dd3dafe69bc2897327ffd5c322081360"
+    "index.html": "7deadf85b82dac929f188880431a8bdc0481c2298253c3bd8038b3f6b1675e12"
   }
 }
