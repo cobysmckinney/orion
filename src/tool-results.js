@@ -1,4 +1,5 @@
 import { MAX_TOOL_RESULT_CHARS } from "./constants.js";
+import { nextLineBreak } from "./core/text-lines.js";
 
 // What a failed call did, in the words dispatch, recovery, the context
 // summary and the task record read (src/task-evidence.js). Build such a
@@ -10,9 +11,46 @@ import { MAX_TOOL_RESULT_CHARS } from "./constants.js";
 export const notExecuted = (error, details = {}) => ({ error, ...details, not_executed: true });
 export const outcomeUnknown = (error, details = {}) => ({ error, ...details, outcome_unknown: true });
 
-// A tool result counts as failed when it carries an error or a non-zero exit code.
-export function isToolFailure(result) {
-  return Boolean(result?.error || (typeof result?.exit_code === "number" && result.exit_code !== 0));
+// A partial report may only lack a citation. Judge the worker's changes
+// from the host receipts, ignoring attempts it successfully redid.
+export function unsettledChange(change) {
+  return change?.retried !== true && change?.state !== "verified" && change?.state !== "submitted";
+}
+
+// A completed read can report that a condition was not met. Only the
+// feature that owns a wait knows which calls can return such a receipt.
+const waits = new Map();
+export function declareToolWaits(entries = {}) {
+  for (const [name, check] of Object.entries(entries)) waits.set(name, check);
+}
+
+// One interpretation of a receipt for the task record, dispatch and UI.
+// A submitted action may still need verification. An error by itself says
+// less than an explicit account of whether the action ran.
+export function toolResultState(result, tool) {
+  if (result?.not_executed || result?.denied) return "not_executed";
+  if (result?.outcome_unknown || result?.cancelled || result?.timeout || result?.interrupted || result?.result_omitted) return "outcome_unknown";
+  const failed = result?.error || result?.ok === false || (typeof result?.exit_code === "number" && result.exit_code !== 0);
+  if (!failed && result?.ok === true && typeof result.satisfied === "boolean") {
+    const wait = waits.get(tool?.name)?.(tool?.args, result);
+    if (wait === "unmet" || wait === "waiting") return wait;
+  }
+  if (result?.timed_out) return "outcome_unknown";
+  if (result?.action === "agent_report") {
+    const changes = Array.isArray(result.changes) ? result.changes.filter(unsettledChange) : [];
+    if ((Number.isInteger(result.blocked_retries) && result.blocked_retries > 0) ||
+        changes.some(change => change?.state === "outcome_unknown")) return "outcome_unknown";
+    if (changes.length || ["failed", "stopped", "blocked"].includes(result.status)) return "failed";
+  }
+  return failed ? "failed" : "submitted";
+}
+
+export function failedToolState(state) {
+  return state !== "submitted" && state !== "unmet" && state !== "waiting";
+}
+
+export function isToolFailure(result, tool) {
+  return failedToolState(toolResultState(result, tool));
 }
 
 // Never slice serialized JSON or alter revisions, paths, exit status or errors.
@@ -27,13 +65,15 @@ export function isToolFailure(result) {
 //   items       a list with start (extract_document, list_files)
 // A tool that returns pages in one of these forms needs no code here.
 function shortenLinePage(result, field, length) {
-  let content = result[field].slice(0, length);
-  const lastNewline = content.lastIndexOf("\n");
-  if (lastNewline >= 0) content = content.slice(0, lastNewline + 1);
-  // Avoid exposing half a CRLF terminator in a single overlong line.
-  else if (content.endsWith("\r")) content = content.slice(0, -1);
-  const completeLines = (content.match(/\n/g) || []).length;
-  result[field] = content;
+  const text = result[field];
+  let end = 0, completeLines = 0;
+  for (let next; (next = nextLineBreak(text, end, length)) !== -1;) {
+    end = next;
+    completeLines++;
+  }
+  // A prefix of one overlong line must not expose half a CRLF.
+  if (!end) end = text[length - 1] === "\r" && text[length] === "\n" ? length - 1 : length;
+  result[field] = text.slice(0, end);
   result.returned_lines = completeLines;
   if (completeLines) result.next_start = result.start_line + completeLines;
   else delete result.next_start;

@@ -9,9 +9,9 @@
 //   chats, background (src/desktop/background.js registry), pollMs, now, loadSession
 //   isWorking(chat), hasTask(chat), titleOf(chat)
 //   reportRun(event), recordChat(action), persistList(), emitStatus(),
-//   keepIdleConversations()
+//   prepareQuit()  save the idle chats and the list, then stop taking input
 //   ensureStarted(chat), run(chat, work), restoreConversation(chat)
-//   isConfigured(), activeChatId(), markQuitting()
+//   isConfigured(), activeChatId()
 import { HEARTBEAT_MS } from "../background.js";
 import { NEEDS_ATTENTION, bounded, quitChat } from "./shared.js";
 
@@ -24,8 +24,8 @@ export const BACKGROUND_NOTES = {
 
 export function createBackgroundHandoff({
   chats, background, pollMs: backgroundPollMs, now, loadSession, isWorking, hasTask, titleOf, reportRun, recordChat,
-  persistList, emitStatus, keepIdleConversations, ensureStarted, run, restoreConversation,
-  isConfigured, activeChatId, markQuitting,
+  persistList, emitStatus, prepareQuit, ensureStarted, run, restoreConversation,
+  isConfigured, activeChatId,
 }) {
   // draining: this process finishes chats after its window closed.
   // watching: this window waits for chats another process finishes.
@@ -116,10 +116,7 @@ export function createBackgroundHandoff({
   // one has finished (at once when there is none). Returns how many continue.
   function drain({ onDone = () => {}, pollMs = 1000, heartbeatMs = HEARTBEAT_MS } = {}) {
     if (draining) return draining.entries.size;
-    keepIdleConversations();
-    persistList();
-    markQuitting();
-    stopWatching();
+    prepareQuit();
     draining = { entries: new Map(), onDone, timer: null, finished: false, heartbeatMs, publishedAt: 0 };
     for (const chat of chats.values()) {
       if (!chat.background && !chat.closing && hasTask(chat)) {

@@ -72,7 +72,9 @@ export function searchQuery(value) {
 function fields(item, header) {
   if (typeof item.text === "string") return [{ text: item.text, where: {} }];
   if (Array.isArray(item.cells)) {
-    return item.cells.map((text, index) => ({ text: String(text), where: { column: header?.[index] ?? index + 1 } }));
+    return item.cells.map((text, index) => ({
+      text: String(text), where: { column: header?.[index] ?? index + 1, column_index: index + 1 },
+    }));
   }
   if (item.cells && typeof item.cells === "object") {
     return Object.entries(item.cells).flatMap(([column, value]) => {
@@ -86,8 +88,10 @@ function fields(item, header) {
 }
 
 // Where an item is, without its content.
-function location(item) {
-  const { text: _text, cells: _cells, ...rest } = item;
+function location(item, column) {
+  // A hit needs only its own column's visibility, even on a very wide row.
+  const { text: _text, cells: _cells, hidden_columns, ...rest } = item;
+  if (hidden_columns?.includes(column)) rest.column_hidden = true;
   return rest;
 }
 
@@ -122,7 +126,7 @@ function snippet(text, { start, end }) {
   return `${from > 0 ? "…" : ""}${text.slice(from, to).replace(/\s+/g, " ").trim()}${to < text.length ? "…" : ""}`;
 }
 
-// Matches of query in parsed.items, the first `limit` of them that fit in
+// Matches in the header and items, the first `limit` of them that fit in
 // pageChars of JSON. Each match is one item part with the query in it:
 // { start, location, occurrences, snippet }; start is the item's index for
 // read_document_excerpt.
@@ -133,7 +137,7 @@ export function searchItems(parsed, query, { limit = DEFAULT_MATCHES, pageChars,
   // the workbook cell limit. Each cell still counts and has its own location.
   const workbookValues = new Map();
   let total = 0, used = 2, full = false;
-  parsed.items.forEach((item, index) => {
+  function searchItem(item, start) {
     check();
     let column = 0;
     for (const field of fields(item, parsed.header)) {
@@ -146,12 +150,18 @@ export function searchItems(parsed, query, { limit = DEFAULT_MATCHES, pageChars,
       if (!found) continue;
       total++;
       if (full || matches.length >= limit) continue;
-      const match = { start: index + 1, location: { ...location(item), ...field.where }, occurrences: found.count, snippet: snippet(field.text, found) };
+      const match = { start, location: { ...location(item, field.where.column), ...field.where }, occurrences: found.count, snippet: snippet(field.text, found) };
       used += JSON.stringify(match).length + 1;
       if (used > pageChars) { full = true; continue; }
       matches.push(match);
     }
+  }
+  // CSV and TSV excerpts repeat the header even when there are no data
+  // rows. Search it first, without taking an item index away from the data.
+  parsed.header?.forEach((text, index) => {
+    searchItem({ ...parsed.headerLocation, in: "header", column_index: index + 1, text }, 1);
   });
+  parsed.items.forEach((item, index) => searchItem(item, index + 1));
   return { matches, total };
 }
 

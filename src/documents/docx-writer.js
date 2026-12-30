@@ -79,7 +79,9 @@ class Numbering {
   constructor() { this.ordered = new Map(); }
   id(block) {
     if (!block.ordered) return BULLET_LIST;
-    if (!this.ordered.has(block.list)) this.ordered.set(block.list, { id: BULLET_LIST + 1 + this.ordered.size, start: block.start });
+    if (!this.ordered.has(block.list)) {
+      this.ordered.set(block.list, { id: BULLET_LIST + 1 + this.ordered.size, level: block.level, start: block.start });
+    }
     return this.ordered.get(block.list).id;
   }
 }
@@ -170,8 +172,8 @@ function numberingXml(numbering) {
     const [format, suffix] = ORDERED_FORMATS[level % 3];
     return levelXml(level, format, `%${level + 1}${suffix}`);
   }).join("");
-  const instances = [...numbering.ordered.values()].map(({ id, start }) =>
-    `<w:num w:numId="${id}"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="${start}"/></w:lvlOverride></w:num>`).join("");
+  const instances = [...numbering.ordered.values()].map(({ id, level, start }) =>
+    `<w:num w:numId="${id}"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="${level}"><w:startOverride w:val="${start}"/></w:lvlOverride></w:num>`).join("");
   return `${HEADER}<w:numbering xmlns:w="${WORD}">` +
     `<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>${bullets}</w:abstractNum>` +
     `<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="hybridMultilevel"/>${ordered}</w:abstractNum>` +

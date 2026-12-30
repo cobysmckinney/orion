@@ -1,0 +1,1 @@
+When several tabs are busy, Gizmo reports only the downloads started by the action you asked for. It can also wait for a file from a popup that starts downloading later. Files you download in other tabs stay in the chat’s Downloads list.
