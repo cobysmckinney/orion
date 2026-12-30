@@ -657,6 +657,43 @@ test("a WinRM fan-out has the budget of all its waves, past run_shell's 300 s, a
   assert.equal(normalizeShellTimeout(900_000, 1_200_000), 900_000);
 });
 
+test("WinRM recovery distinguishes queued, issuing, running and finished hosts", async () => {
+  const snapshots = [
+    { host: "queued" },
+    { host: "issuing", issuing: true },
+    { host: "running", started: true },
+    { host: "finished", started: true, exit_code: 0, output: "done" },
+    { host: "refused", connect_failed: true, error: "Could not connect." },
+  ];
+  const list = snapshots.map(row => winHost(row.host));
+  for (const stop of [{ cancelled: true }, { timed_out: true }, { error: "Session lost." }]) {
+    const session = { run: async ({ command }) => {
+      const encoded = /\$__spec = .*FromBase64String\('([^']+)'/.exec(command)[1];
+      const spec = JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
+      snapshots.forEach((row, i) => writeFileSync(join(spec.result_dir, `host-${i}.json`), JSON.stringify(row)));
+      return stop;
+    } };
+    const winrm = remote.createWinRmTransport({ sessionFor: () => session });
+    const result = await remote.runRemote({ hosts: list.map(host => host.name), command: "'done'" }, { hosts: list, winrm });
+    const [queued, issuing, running, finished, refused] = result.results;
+    assert.equal(queued.not_executed, true);
+    assert.equal(queued.outcome_unknown, undefined);
+    for (const row of [issuing, running]) {
+      assert.equal(row.not_executed, undefined, row.host);
+      assert.equal(row.outcome_unknown, true, row.host);
+      assert.equal(row.cancelled, stop.cancelled, row.host);
+      assert.equal(row.timed_out, stop.timed_out, row.host);
+      assert.match(row.error, /outcome is unknown/);
+    }
+    assert.equal(finished.ok, true);
+    assert.equal(finished.output_head, "done");
+    assert.equal(refused.connect_failed, true);
+    assert.equal(refused.outcome_unknown, undefined);
+    assert.equal(result.outcome_unknown, true);
+    assert.match(result.error_summary, /before retrying/);
+  }
+});
+
 // Invoke-Command -AsJob as a job inside the session's own process, which is
 // what a real remoting job is. FAKE_REMOTING's Start-Job gives each host a
 // child process instead, and stopping a command ends the processes it started
@@ -689,6 +726,7 @@ function global:Invoke-Command {
   [CmdletBinding()] param($Session, [scriptblock]$ScriptBlock, $ArgumentList, [switch]$AsJob)
   $job = New-Object FakeRemotingJob ($ScriptBlock.ToString(), [object[]]@($ArgumentList))
   $PSCmdlet.JobRepository.Add($job)
+  if ($Session.ComputerName -eq $global:PauseAfterSubmit) { Start-Sleep -Seconds 120 }
   $job
 }
 `;
@@ -717,11 +755,11 @@ function global:Receive-Job {
   assert.match(rows[1].output, /done/);
 });
 
-test("a stopped WinRM fan-out keeps finished hosts and says which hosts never started", { skip: !windows, timeout: 240_000 }, async () => {
+for (const phase of ["running", "issuing"]) test(`a stopped WinRM fan-out keeps finished hosts and says which hosts never started (${phase})`, { skip: !windows, timeout: 240_000 }, async () => {
   const session = new PowerShellSession({ cwd: root, stopGraceMs: 5_000 });
   sessions.push(session);
   assert.equal((await session.run({ command: FAKE_REMOTING })).exit_code, 0);
-  const jobs = await session.run({ command: IN_PROCESS_JOBS });
+  const jobs = await session.run({ command: IN_PROCESS_JOBS + (phase === "issuing" ? "\n$global:PauseAfterSubmit = 'wave02.corp.example'" : "") });
   assert.equal(jobs.exit_code, 0, jobs.stderr);
   const winrm = remote.createWinRmTransport({ sessionFor: () => session });
   const marks = mkdtempSync(join(root, "fanout-"));
@@ -737,9 +775,11 @@ test("a stopped WinRM fan-out keeps finished hosts and says which hosts never st
   const byName = Object.fromEntries(result.results.map((row) => [row.host, row]));
   assert.equal(byName.wave01.ok, true, JSON.stringify(result.results));
   assert.equal(byName.wave02.cancelled, true, JSON.stringify(result.results));
+  assert.equal(byName.wave02.not_executed, undefined);
   assert.equal(byName.wave02.outcome_unknown, true);
   assert.equal(result.outcome_unknown, true);
   assert.equal(byName.wave03.not_executed, true, JSON.stringify(result.results));
+  assert.equal(byName.wave03.outcome_unknown, undefined);
   assert.match(byName.wave03.error, /Not started/);
 });
 
