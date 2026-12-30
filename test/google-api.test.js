@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { removeTreeSync } from "../src/core/remove-tree.js";
+import { removeTree } from "./helpers/fixture-home.js";
 import { presetModel, palantirAddress, GOOGLE_API_URL, OTHER_GOOGLE_PRESET, findPreset, presetForProvider, presetForUrl } from "../src/provider-presets.js";
 import { checkFields, saveFields, checkPassed, missingForCheck } from "../src/desktop/renderer/first-run-view.js";
 
@@ -31,7 +31,7 @@ afterEach(() => { globalThis.fetch = fetch; });
 after(() => {
   for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
   Object.assign(process.env, env);
-  removeTreeSync(home);
+  removeTree(home);
 });
 
 const SERVER = "https://gemini-fixture.invalid/v1beta";

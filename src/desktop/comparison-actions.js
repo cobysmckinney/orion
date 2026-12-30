@@ -77,7 +77,7 @@ export function createComparisonActions({ chats, displayed, lookup, choose, conf
           const current = activeReply(chats, chatId, replyId, { shown: !running });
           if (current.chat !== chat || current.agent !== agent || agent.conversationId !== conversationId ||
               current.owner !== owner || current.state.botChat !== owner || current.reply !== reply ||
-              (!running && chats.busy(chatId)) || chats.draining) throw stale();
+              (!running && (chats.busy(chatId) || chats.draining))) throw stale();
           checkLocation(path);
         } };
     });

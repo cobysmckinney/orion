@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { recoveryProcess } from './helpers/recovery-process.js';
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { removeTree } from './helpers/fixture-home.js';
+import { temporaryFolder } from './helpers/fixture-home.js';
 const run = recoveryProcess(new URL('./fixtures/linked-kill-child.js', import.meta.url));
 
-for (const mode of ['native', 'bridge']) test(`${mode} kill after linked checkpoint before receipt refuses replay and preserves zero applied`, async () => {
-  const root = mkdtempSync(join(tmpdir(), 'edith-linked-kill-'));
+for (const mode of ['native', 'bridge']) test(`${mode} kill after linked checkpoint before receipt refuses replay and preserves zero applied`, async t => {
+  // By its real path: the batch link names the output by it (a Mac's temporary folder is reached through a link).
+  const root = temporaryFolder('edith-linked-kill-', t);
   let first, second;
   try {
     first = run('hang', root, '', mode);
@@ -34,6 +34,5 @@ for (const mode of ['native', 'bridge']) test(`${mode} kill after linked checkpo
     assert.deepEqual(accountBatch(result.state.taskBatch), { collected: 1, interpreted: 1, proposed: 1, applied: 0, verified: 0, deferred: 0, untouched: 0 });
   } finally {
     await Promise.all([first?.stop(), second?.stop()]);
-    removeTree(root);
   }
 });

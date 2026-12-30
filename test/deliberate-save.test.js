@@ -14,6 +14,9 @@ const { callsWith, final, scripted } = await import("./helpers/model-replies.js"
 const { deleteMemory, listMemories, saveMemory } = await import("../src/memory.js");
 const { listSuggestions, takeSuggestion } = await import("../src/learning/state.js");
 const { createBot, readNotebook, writeNotebook } = await import("../src/bots.js");
+const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+const { forBot } = await import("../src/desktop/data.js");
+const suggestionFromDesktop = forBot((await import("../src/desktop/learning-data.js")).suggestionFromDesktop);
 const { readSkillFile, saveSkillText } = await import("../src/learning/skill-store.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
 
@@ -31,8 +34,9 @@ beforeEach(clear);
 // Sends each message and answers every prompt with allow. Returns the prompts
 // and the results the model was given.
 async function run({ mode, tools = "native", replies, messages, allow = true, headless = false, onRequest, chat }) {
-  writeFileSync(CONFIG_PATH, `API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-key\nMODEL=fixture\nTOOL_MODE=${tools}\nLEARNING=${mode}\n`);
-  Object.assign(process.env, { TOOL_MODE: tools, LEARNING: mode });
+  writeFileSync(CONFIG_PATH, `API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-key\nMODEL=fixture\nTOOL_MODE=${tools}\n${mode ? `LEARNING=${mode}\n` : ""}`);
+  process.env.TOOL_MODE = tools;
+  if (mode) process.env.LEARNING = mode; else delete process.env.LEARNING;
   const prompts = [];
   let seen = [];
   const answer = scripted(...replies);
@@ -312,6 +316,35 @@ test("a request in one chat changes another bot's notebook only after a question
     assert.equal(readNotebook(cedar.id), notebook);
     clear();
   }
+});
+
+// mode: undefined leaves the setting at its default.
+for (const mode of [undefined, "auto", "suggest", "off"]) test(`with learning ${mode ?? "at its default"} an unrequested change to another bot's notebook waits for the user`, async () => {
+  const cedar = createBot({ name: "Cedar " + mode, mission: "Compare quotes." });
+  const notebook = "- Skip newsletters.";
+  withBotKnowledge(bot.id, () => { for (const { id } of listSuggestions()) takeSuggestion(id); });
+  const propose = (id, chat) => run({ mode, chat, messages: ["Which bots do I have?"], replies: [call("bot_notebook", { id, notebook }), final("Done.")] });
+  const { prompts, transcript } = await propose(bot.id);
+  assert.equal(readNotebook(bot.id), KEPT);
+  assert.equal(prompts.length, 0);
+  const queued = () => withBotKnowledge(bot.id, listSuggestions);
+  assert.match(transcript, mode === "off" ? /Learning is off\. The notebook is unchanged/ : /Queued for review in this bot’s Skills/);
+  assert.deepEqual(queued().map(item => [item.kind, item.botId, item.notebook]), mode === "off" ? [] : [["notebook", bot.id, notebook]]);
+  assert.deepEqual(listSuggestions(), [], "the proposal belongs to the bot it changes");
+  if (mode !== "off") {
+    suggestionFromDesktop(bot.id, queued()[0].id, "approve");
+    assert.equal(readNotebook(bot.id), notebook, "approving it is what changes the notebook");
+    writeNotebook(bot.id, KEPT);
+  }
+  // A specialist's chat still cannot even suggest one.
+  await propose(bot.id, cedar.id);
+  assert.equal(readNotebook(bot.id), KEPT);
+  assert.deepEqual(queued(), []);
+  // Its own notebook takes an unrequested change only if Auto was chosen.
+  writeNotebook(cedar.id, KEPT);
+  await propose(cedar.id, cedar.id);
+  assert.equal(readNotebook(cedar.id), mode === "auto" ? notebook : KEPT);
+  assert.equal(withBotKnowledge(cedar.id, listSuggestions).length, mode === undefined || mode === "suggest" ? 1 : 0);
 });
 
 test("a skill change asked for in other words is confirmed, and one nobody asked for is not", async () => {

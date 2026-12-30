@@ -367,7 +367,9 @@ export function guardUnreadDirection(ctx, turn, message) {
   }
 }
 
-export function noteDirection(ctx, turn, message, update = false) {
+// sentAt: when the message was sent. The history can already hold a note
+// after it, such as the passage it quotes.
+export function noteDirection(ctx, turn, message, sentAt, update = false) {
   if (ctx.isHeadless() || ctx.dependencies.readOnly || ctx.learningSource()) return;
   const text = update ? followUpDirections(message) : message;
   const plan = text !== message;
@@ -416,7 +418,7 @@ export function noteDirection(ctx, turn, message, update = false) {
   if ((signal.confirm || review) && !ctx.knowledgeHolds.length) holdKnowledge(ctx, reviewKey(turn.replyRecord.id));
   turn.reviewedDirection = { ...signal, ...(review && { confirm: true }),
     ...(signal.requestedTool === "update_skill" && { skill: skill() }),
-    ...((update || turn.independent) && { at: turn.history.at(-1).sent_at }) };
+    ...((update || turn.independent) && { at: sentAt }) };
 }
 
 export function offerCorrection(ctx, turn, record) {

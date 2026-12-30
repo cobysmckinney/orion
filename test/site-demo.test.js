@@ -214,6 +214,45 @@ test("a failed lazy load leaves the task picker usable and retries only the next
   assert.deepEqual(page.submissions, ["remember"]);
 });
 
+test("a frame that takes 15 seconds to load plays the chosen task without a second click", async t => {
+  const page = await replay(t, { cached: false });
+  page.buttons.invoices.click();
+  t.mock.timers.tick(15_000);
+  assert.equal(page.error.hidden, true);
+  page.demo.dispatchEvent(new Event("load"));
+  // The answer's own limit starts with the load.
+  t.mock.timers.tick(9_000);
+  assert.equal(page.error.hidden, true);
+  page.deliver();
+  await page.finishTyping();
+  assert.equal(page.reloads(), 0);
+  assert.deepEqual(page.submissions, ["invoices"]);
+});
+
+test("a frame that loads after the message was shown appears and plays the chosen task", async t => {
+  const page = await replay(t, { cached: false });
+  page.buttons.invoices.click();
+  t.mock.timers.tick(60_000);
+  assert.deepEqual([page.error.hidden, page.demo.hidden], [false, true]);
+  page.demo.dispatchEvent(new Event("load"));
+  assert.deepEqual([page.error.hidden, page.demo.hidden], [true, false]);
+  assert.equal(page.posts.length, 1);
+  page.deliver();
+  await page.finishTyping();
+  assert.equal(page.reloads(), 0);
+  assert.deepEqual(page.submissions, ["invoices"]);
+});
+
+test("a slow frame that loads but never answers still shows the message", async t => {
+  const page = await replay(t, { cached: false, driver: false });
+  page.buttons.invoices.click();
+  t.mock.timers.tick(15_000);
+  page.demo.dispatchEvent(new Event("load"));
+  t.mock.timers.tick(10_000);
+  assert.deepEqual([page.error.hidden, page.demo.hidden], [false, true]);
+  assert.deepEqual(page.pressed(), []);
+});
+
 test("an inaccessible frame releases the picker even if the previous example already started", async t => {
   const page = await replay(t);
   page.visible();

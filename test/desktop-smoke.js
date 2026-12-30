@@ -249,6 +249,10 @@ function artifactScript(messages, response) {
     if (!results.has('call_art_ask')) return toolCall(response, 'call_art_ask', 'create_artifact', { type: 'html', title: 'Approval check', html: '<p>content-not-shown-in-approval</p>' });
     return say(response, 'Approved and made.');
   }
+  if (users.some(text => text.includes('Show the page again'))) {
+    if (!results.has('call_art_again')) return toolCall(response, 'call_art_again', 'show_artifact', { path: join(fixture, '.edith/artifacts/Supplier summary.html') });
+    return say(response, `Shown again: ${JSON.parse(results.get('call_art_again')).preview_status}.`);
+  }
   if (users.some(text => text.includes('Revise the page'))) {
     if (!results.has('call_art_revise')) {
       const path = JSON.parse(results.get('call_art_html')).path;
@@ -4156,6 +4160,28 @@ try {
     await until(oldPage + "?.textContent.includes('This version is no longer in Files')");
     assert.equal(await js(oldPage + ".querySelector('button') === null"), true);
     await js(earlier + ".querySelector('.reply-tabs button').click()");
+
+    // The file changes outside Gizmo, goes back, and the bot shows it again.
+    // Its version is the same, yet the panel loads it, and keeps a note
+    // being typed (#1555). That reply has its own card.
+    const pagePath = join(fixture, '.edith/artifacts/Supplier summary.html');
+    const pageBytes = readFileSync(pagePath, 'utf8');
+    writeFileSync(pagePath, pageBytes.replace('Supplier summary v2', 'Edited elsewhere'));
+    await selectArtifact("document.getElementById('artifact-reload').click()");
+    await pageUntil("document.getElementById('title')?.textContent === 'Edited elsewhere'");
+    await clickBot('[aria-controls=file-review]');
+    await clickBot('#file-review button[aria-expanded=false]');
+    await fill('#file-review label:first-child textarea', 'Heading');
+    await fill('#file-review label:nth-child(2) textarea', 'Half a thought');
+    writeFileSync(pagePath, pageBytes);
+    await send('Show the page again');
+    await until(`(${answerText}).includes('Shown again: shown.')`, 800);
+    await until(idle);
+    await pageUntil("document.getElementById('title')?.textContent === 'Supplier summary v2'");
+    assert.deepEqual(await js("[...document.querySelectorAll('#file-review textarea')].map(field => field.value)"), ['Heading', 'Half a thought']);
+    assert.match(await js("lastTurn().querySelector('.artifact-card[data-artifact-id=a1] .artifact-card-detail').textContent"), /version 2$/);
+    await clickBot('#file-review button[type=submit]:enabled');
+    await until("document.querySelector('#file-review li p')?.textContent === 'Half a thought'");
 
     // The approval names the document and its file without showing its content.
     askFor({ tool: 'create_artifact' });
