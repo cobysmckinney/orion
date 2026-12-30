@@ -804,7 +804,16 @@ test("an Envision task continues a bot setup once, with approvals only for accep
   configureEnvisionTask("Bot setup fixture");
   const create = name => ({ name, mission: "Review drafts." });
   const call = (id, name, args) => ({ functionCall: { id, name, args }, thoughtSignature: "sig-" + id });
-  const requests = serve((_, n) => {
+  // Each accepted creation asks for a specialty outside the chat. It must
+  // not consume a chat reply or the retry for the rejected tool call.
+  const requests = [], specialties = [];
+  serve(request => {
+    const { contents } = request.body;
+    if (contents.length === 1 && contents[0].parts[0].text?.startsWith("GIZMO BOT SPECIALTY")) {
+      specialties.push(request.body);
+      return textReply(JSON.stringify({ specific: true, specialty: "Draft editing" }));
+    }
+    const n = requests.push(request);
     if (n === 1) return sse([candidate([call("load", "load_tools", { groups: ["bots"] })], "STOP")]);
     if (n === 2) return sse([candidate([call("first", "bot_create", create("Editor"))], "STOP")]);
     if (n === 3) return sse([candidate([call("rejected", "bot_create", create("Unwanted"))]), candidate([], "MALFORMED_FUNCTION_CALL")]);
@@ -824,14 +833,18 @@ test("an Envision task continues a bot setup once, with approvals only for accep
   assert.deepEqual(events.filter(e => e.type === "finished").map(e => e.outcome), ["Finished"]);
   assert.equal(agent.conversation.at(-1).content, "Both bots are ready.");
   assert.equal(requests.length, 6);
+  assert.equal(specialties.length, 2);
+  assert.ok(specialties.every(body => !body.tools?.length));
   assert.deepEqual(approvals, ["Editor", "Reviewer"]);
   assert.deepEqual(listBots().map(bot => bot.name).sort(), ["Editor", "Reviewer"]);
   const results = agent.conversation.filter(message => message.role === "tool");
   assert.deepEqual(results.map(result => result.tool_call_id), ["load", "first", "second", "check"]);
-  assert.equal(JSON.parse(results.at(-1).content).count, 2);
+  const roster = JSON.parse(results.at(-1).content);
+  assert.equal(roster.count, 2);
+  assert.deepEqual(roster.bots.map(bot => bot.specialty), ["Draft editing", "Draft editing"]);
   assert.deepEqual(requests[3].body.contents, requests[2].body.contents);
   assert.deepEqual(requests[4].body.systemInstruction, requests[2].body.systemInstruction);
-  assert.doesNotMatch(JSON.stringify(agent.conversation), /Unwanted|one declared function call/);
+  assert.doesNotMatch(JSON.stringify(agent.conversation), /Unwanted|one declared function call|GIZMO BOT SPECIALTY/);
 });
 
 async function envisionAgent(name, uiOptions) {
