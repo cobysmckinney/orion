@@ -162,6 +162,209 @@ test("only downloads from the operation's own tab, or a tab it opened, are its o
   } finally { browser.dispose(); }
 });
 
+// Keep Enter in flight until finish() releases its DevTools reply. This
+// puts each popup and will-download on a known side of each action (#1127).
+function downloadRace(t, name, options = {}) {
+  const browser = createBrowserManager({ profilePath: join(fixture, `download-${name}`), ...options });
+  t.after(() => browser.dispose());
+  const caller = { chat: "exports" };
+  browser.showChat(caller.chat);
+  const open = label => {
+    const url = `https://${label}.example/`;
+    const tab = browser.user.open(url);
+    return { tab, contents: created.at(-1) };
+  };
+  const press = tab => browser.run("press", { tab, key: "Enter" }, caller);
+  const wait = (tab, timeout_ms = 30) => browser.run("wait_for", { tab, download: true, timeout_ms }, caller);
+  async function start({ tab, contents }) {
+    const reached = Promise.withResolvers(), release = Promise.withResolvers();
+    contents.onCommand = async (method, params) => {
+      if (method === "Input.dispatchKeyEvent" && params.type === "keyDown") {
+        reached.resolve();
+        await release.promise;
+      }
+      return {};
+    };
+    const result = press(tab);
+    assert.equal(await Promise.race([reached.promise, result]), undefined, "Enter reached the page");
+    return () => { release.resolve(); return result; };
+  }
+  return { browser, caller, open, press, wait, start };
+}
+
+for (const first of ["opener", "other"]) {
+  test(`only the action that opened a popup reports and waits for its PDF (${first} finishes first)`, { skip }, async t => {
+    const { browser, open, wait, start } = downloadRace(t, first);
+    const a = open("a"), b = open("b");
+    const finishA = await start(a), finishB = await start(b);
+    const popup = await pageOpens(a.contents, "https://a.example/report");
+    const popupTab = browser.view().activeTabId;
+    downloadFrom(popup, "report.pdf").emit("done", {}, "completed");
+    let own, other;
+    if (first === "opener") { own = await finishA(); other = await finishB(); }
+    else { other = await finishB(); own = await finishA(); }
+    assert.deepEqual(own.downloads.map(entry => entry.name), ["report.pdf"]);
+    assert.match(own.downloads_note, /report.pdf.*extract_document/);
+    assert.deepEqual(own.opened_tabs.map(entry => entry.tab), [popupTab]);
+    assert.deepEqual([other.downloads, other.downloads_note, other.opened_tabs], [undefined, undefined, undefined]);
+    const [mine, theirs] = await Promise.all([wait(a.tab), wait(b.tab)]);
+    assert.deepEqual([mine.satisfied, mine.download.name], [true, "report.pdf"]);
+    assert.deepEqual([theirs.timed_out, theirs.download], [true, undefined]);
+  });
+}
+
+test("a new user tab's PDF stays in the chat list and out of both overlapping actions and waits", { skip }, async t => {
+  const { browser, caller, open, wait, start } = downloadRace(t, "manual");
+  const a = open("a"), b = open("b");
+  const finishA = await start(a), finishB = await start(b);
+  const manual = open("manual");
+  await settle(2);
+  downloadFrom(manual.contents, "private.pdf").emit("done", {}, "completed");
+  for (const result of await Promise.all([finishA(), finishB()])) {
+    assert.equal(result.ok, true);
+    assert.deepEqual([result.downloads, result.downloads_note], [undefined, undefined]);
+    assert.doesNotMatch(JSON.stringify(result), /private.pdf/);
+  }
+  for (const result of await Promise.all([wait(a.tab), wait(b.tab)])) {
+    assert.deepEqual([result.timed_out, result.download], [true, undefined]);
+  }
+  const { downloads } = await browser.run("downloads", {}, caller);
+  assert.deepEqual(downloads.map(entry => [entry.tab, entry.name]), [[manual.tab, "private.pdf"]]);
+  assert.equal(browser.view().downloads[0].byAgent, false);
+});
+
+test("a popup download can start after both actions and finish while its opener waits", { skip }, async t => {
+  const { browser, caller, open, wait, start } = downloadRace(t, "late");
+  const a = open("a"), b = open("b");
+  const finishA = await start(a), finishB = await start(b);
+  const popup = await pageOpens(a.contents, "https://a.example/slow");
+  const popupTab = browser.view().activeTabId;
+  for (const result of await Promise.all([finishA(), finishB()])) assert.equal(result.downloads, undefined);
+  const item = await later(60_000, () => downloadFrom(popup, "late.pdf"));
+  const pending = await wait(a.tab);
+  assert.deepEqual([pending.satisfied, pending.download?.state, pending.download?.path], [false, "progressing", undefined]);
+  const mine = wait(a.tab, 150), theirs = wait(b.tab, 150);
+  await settle(2);
+  item.emit("done", {}, "completed");
+  const result = await mine;
+  assert.deepEqual([result.satisfied, result.download.name, result.download.path], [true, "late.pdf", item.path]);
+  assert.equal((await theirs).timed_out, true);
+  assert.equal((await wait(popupTab)).download.name, "late.pdf", "the actual source can also wait for its file");
+  assert.equal((await browser.run("downloads", {}, caller)).downloads[0].tab, popupTab);
+  assert.equal(browser.view().downloads[0].byAgent, true);
+});
+
+test("a queued action cannot collect a file that started before it ran", { skip }, async t => {
+  const { open, wait, start, press } = downloadRace(t, "queued");
+  const a = open("a");
+  const finish = await start(a);
+  const queued = press(a.tab);
+  await settle(2);
+  downloadFrom(a.contents, "first.pdf").emit("done", {}, "completed");
+  assert.equal((await finish()).downloads[0].name, "first.pdf");
+  assert.equal((await queued).downloads, undefined);
+  assert.equal((await wait(a.tab)).timed_out, true);
+});
+
+test("an action inside a popup owns its next file without changing the one already in flight", { skip }, async t => {
+  const { browser, open, wait, start } = downloadRace(t, "popup-action");
+  const a = open("a");
+  const finishA = await start(a);
+  const popup = await pageOpens(a.contents, "https://a.example/export");
+  const tab = browser.view().activeTabId;
+  const original = downloadFrom(popup, "original.csv");
+  const finishPopup = await start({ tab, contents: popup });
+  downloadFrom(popup, "next.csv").emit("done", {}, "completed");
+  const [opener, child] = await Promise.all([finishA(), finishPopup()]);
+  assert.deepEqual(opener.downloads.map(entry => entry.name), ["original.csv"]);
+  assert.deepEqual(child.downloads.map(entry => entry.name), ["next.csv"]);
+  assert.equal((await wait(tab)).download.name, "next.csv");
+  popup.close();
+  original.emit("done", {}, "completed");
+  assert.equal((await wait(a.tab)).download.name, "original.csv", "completion survives the popup closing");
+});
+
+test("a delayed popup transfer keeps both pages loaded until it ends", { skip }, async t => {
+  const { browser, open, wait, start } = downloadRace(t, "loaded", { maxLoadedTabs: 2 });
+  const a = open("a");
+  const finish = await start(a);
+  const popup = await pageOpens(a.contents, "https://a.example/export");
+  await finish();
+  const item = downloadFrom(popup, "slow.csv");
+  browser.showChat("elsewhere");
+  assert.throws(() => open("elsewhere"), /in use/);
+  assert.deepEqual([a.contents.isDestroyed(), popup.isDestroyed()], [false, false]);
+  item.emit("done", {}, "completed");
+  assert.equal((await wait(a.tab)).download.name, "slow.csv");
+  assert.ok(open("elsewhere").tab, "the pages can unload after completion");
+});
+
+test("a late popup from an earlier action cannot serve a newer action in the same tab", { skip }, async t => {
+  const { browser, open, wait, start } = downloadRace(t, "earlier");
+  const a = open("a");
+  const finishFirst = await start(a);
+  const pending = a.contents.openHandler({ url: "https://a.example/first" });
+  assert.equal(pending.action, "allow");
+  await finishFirst();
+  const finishSecond = await start(a);
+  const popup = pending.createWindow({});
+  await settle(2);
+  const popupTab = browser.view().activeTabId;
+  downloadFrom(popup, "earlier.pdf").emit("done", {}, "completed");
+  const second = await finishSecond();
+  assert.deepEqual([second.downloads, second.opened_tabs], [undefined, undefined]);
+  assert.equal((await wait(a.tab)).timed_out, true);
+  assert.equal((await wait(popupTab)).download.name, "earlier.pdf");
+});
+
+test("an interrupted action still reports its downloads and popups, never the user's next file", { skip }, async t => {
+  const { browser, open, wait, start, press } = downloadRace(t, "interrupted");
+  const a = open("a");
+  const finish = await start(a);
+  const popup = await pageOpens(a.contents, "https://a.example/export");
+  const popupTab = browser.view().activeTabId;
+  const item = downloadFrom(popup, "started.pdf");
+  assert.equal(browser.user.takeOver(a.tab), true);
+  downloadFrom(a.contents, "personal.pdf").emit("done", {}, "completed");
+  browser.user.handBack(a.tab);
+  const interrupted = await finish();
+  assert.equal(interrupted.outcome_unknown, true);
+  assert.deepEqual(interrupted.opened_tabs?.map(tab => tab.tab), [popupTab]);
+  assert.deepEqual(interrupted.downloads?.map(file => file.name), ["started.pdf"]);
+  assert.match(interrupted.downloads_note, /Still downloading/);
+  assert.doesNotMatch(JSON.stringify(interrupted), /personal.pdf/);
+  item.emit("done", {}, "completed");
+  assert.equal((await wait(a.tab)).download?.name, "started.pdf");
+  a.contents.onCommand = async () => ({});
+  await press(a.tab);
+  assert.equal((await wait(a.tab)).timed_out, true, "a new action ends the association");
+});
+
+test("taking over a popup ends its connection to the opener's download wait", { skip }, async t => {
+  const { browser, open, wait, start } = downloadRace(t, "takeover");
+  const a = open("a");
+  const finish = await start(a);
+  const popup = await pageOpens(a.contents, "https://a.example/manual");
+  const popupTab = browser.view().activeTabId;
+  assert.equal(browser.user.takeOver(popupTab), true);
+  downloadFrom(popup, "manual.pdf").emit("done", {}, "completed");
+  assert.equal((await finish()).downloads, undefined);
+  assert.equal(browser.view().downloads[0].byAgent, false);
+  assert.equal((await wait(a.tab)).timed_out, true);
+});
+
+test("handing a tab back cannot make a manual download from before the action current again", { skip }, async t => {
+  const { browser, open, wait, press } = downloadRace(t, "handback");
+  const a = open("a");
+  await settle(2);
+  downloadFrom(a.contents, "old.csv").emit("done", {}, "completed");
+  assert.equal((await wait(a.tab)).download.name, "old.csv");
+  await press(a.tab);
+  browser.user.takeOver(a.tab);
+  browser.user.handBack(a.tab);
+  assert.equal((await wait(a.tab)).timed_out, true);
+});
+
 test("wait_for download after a second action cannot return the first action's file", { skip }, async () => {
   const browser = createBrowserManager({ profilePath: join(fixture, "download-wait") });
   const caller = { chat: "export" };

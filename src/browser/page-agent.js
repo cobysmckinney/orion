@@ -34,6 +34,9 @@ export function pageAgent(request) {
     // Fields seen holding a secret: one a "show password" button turned into
     // a text field is still one.
     secrets: new WeakSet(),
+    // For adding text, the whole prefix before typing. It stays in this
+    // isolated world and is discarded when the operation ends.
+    prefixes: new WeakMap(),
     // The frames of other origins the latest outline met, by slot (frameSlot),
     // and the frame elements the caller has named by frame id (nameFrame).
     frameSlots: [], frameOwners: new Map(),
@@ -716,41 +719,59 @@ export function pageAgent(request) {
     return { x: Math.round(x), y: Math.round(y), target: describe(element) };
   }
 
-  function selectAll(element) {
+  function positionForTyping(element, replace) {
     if (element.tagName === "INPUT" || element.tagName === "TEXTAREA") {
-      try { element.select(); } catch { /* types without a selection (number, email) are cleared below */ }
+      try {
+        if (replace) element.select();
+        else element.setSelectionRange(element.value.length, element.value.length);
+      } catch { /* some input types have no selection */ }
       return;
     }
     const selection = element.ownerDocument.getSelection();
     selection.removeAllRanges();
     const range = element.ownerDocument.createRange();
     range.selectNodeContents(element);
+    if (!replace) range.collapse(false);
     selection.addRange(range);
   }
 
   // Why text cannot be typed into a control; null when it can.
-  function textRefusal(element) {
+  function textRefusal(element, { chars, textareaChars, replace }) {
     const tag = element.tagName;
     const typeable = tag === "TEXTAREA" || element.isContentEditable ||
       (tag === "INPUT" && !["checkbox", "radio", "button", "submit", "reset", "image", "file", "range", "color", "hidden"].includes(element.type));
     if (!typeable) return `${describe(element)} is not a text field. Click it instead, or use select for a dropdown.`;
     if (element.disabled || element.readOnly || element.getAttribute("aria-disabled") === "true") return `${describe(element)} is read-only or disabled.`;
+    // maxlength counts UTF-16 code units, like String.length. It does not
+    // apply to controls such as numbers or dates, even with the attribute.
+    const limited = tag === "TEXTAREA" || (tag === "INPUT" && ["text", "search", "url", "tel", "email", "password"].includes(element.type));
+    const added = tag === "TEXTAREA" ? textareaChars : chars;
+    if (limited && element.maxLength >= 0 && (replace ? 0 : element.value.length) + added > element.maxLength) {
+      return `${describe(element)} allows at most ${element.maxLength} character${element.maxLength === 1 ? "" : "s"}. The requested text would not fit.`;
+    }
     return null;
   }
 
+  const fieldText = element => element.tagName === "INPUT" || element.tagName === "TEXTAREA" ? element.value : element.innerText;
+
   // Focuses a text field for typing. With replace, its current text is selected
   // so the typed text takes its place.
-  function focusField({ ref, replace }) {
+  function focusField(field) {
+    const { ref, replace } = field;
     const element = resolve(ref);
-    const tag = element.tagName;
-    const refused = textRefusal(element);
+    const refused = textRefusal(element, field);
     if (refused) return { refused };
+    const original = fieldText(element);
     element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     element.focus();
     if (!hasFocus(element)) return { refused: `${describe(element)} did not take focus. Click it first.` };
-    const current = tag === "INPUT" || tag === "TEXTAREA" ? element.value : element.innerText;
-    if (replace) selectAll(element);
-    else if (tag === "INPUT" || tag === "TEXTAREA") { try { element.setSelectionRange(current.length, current.length); } catch { /* no caret for this type */ } }
+    const changed = textRefusal(element, field);
+    if (changed) return { refused: changed };
+    const current = fieldText(element);
+    if (!replace && original !== current) return { refused: "The field changed as it took focus. Check its text before adding to it." };
+    positionForTyping(element, replace);
+    if (!element.isConnected || !hasFocus(element)) return { refused: "The field went away or lost focus before typing." };
+    if (!replace) state.prefixes.set(element, original);
     return { target: describe(element), had_text: current.length > 0, password: isSecret(element) };
   }
 
@@ -767,13 +788,16 @@ export function pageAgent(request) {
     return { target: describe(element) };
   }
 
-  // What a field holds now, for the result of type. Never a password.
-  function fieldValue({ ref }) {
+  // Compare the full text here, before clipping or masking the result. Even
+  // a password's previous value stays in the page when appending to it.
+  function fieldValue({ ref, text, replace }) {
     const element = resolve(ref);
-    if (isSecret(element)) return { password: true, length: element.value.length };
-    const tag = element.tagName;
-    const value = tag === "INPUT" || tag === "TEXTAREA" ? element.value : element.innerText ?? "";
-    return { value: clip(String(value), 400), length: String(value).length };
+    const value = fieldText(element);
+    const prefix = replace ? "" : state.prefixes.get(element);
+    const added = element.tagName === "TEXTAREA" ? text.replace(/\r\n?/g, "\n") : text;
+    const verified = typeof prefix === "string" && value === prefix + added;
+    return { verified, focused: hasFocus(element), length: value.length,
+      ...(isSecret(element) ? { password: true } : { value: clip(value, 400) }) };
   }
 
   const optionLabel = (option) => clean(option.label || option.textContent);
@@ -837,7 +861,7 @@ export function pageAgent(request) {
     };
     const disabled = (element) => (element.disabled || element.getAttribute("aria-disabled") === "true" ? `${describe(element)} is disabled.` : null);
     return {
-      fields: fields.map((field) => (field.kind === "text" ? inspect(field.ref, textRefusal)
+      fields: fields.map((field) => (field.kind === "text" ? inspect(field.ref, element => textRefusal(element, field))
         : field.kind === "options" ? inspect(field.ref, (element) => matchOptions(element, field.options).refused ?? null)
         : inspect(field.ref, (element) => checkRefusal(element, field.checked), (element) => ({ checked: checkedState(element) })))),
       ...(submit ? { submit: inspect(submit, disabled) } : {}),
@@ -996,7 +1020,8 @@ export function pageAgent(request) {
     return { files: [...(element.files ?? [])].map((file) => clip(file.name, 200)) };
   }
 
-  const methods = { outline, frameSlot, nameFrame, revealFrame, framePoint, quiet, read, readTable, locate, focusField, focusRef, fieldValue, chooseOptions, choiceKind, markOptions,
+  const methods = { outline, frameSlot, nameFrame, revealFrame, framePoint, quiet, read, readTable, locate, focusField, focusRef, fieldValue,
+    forgetPrefixes: () => { state.prefixes = new WeakMap(); }, chooseOptions, choiceKind, markOptions,
     findOption, inspectFill, scroll, waitState,
     fileInput, fileNames, describeRef, pageInfo };
   const method = methods[request?.method];
