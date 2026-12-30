@@ -767,6 +767,57 @@ try {
     assert.equal(await js("document.querySelector('.bot-editor input').value"), name);
     assert.equal(await js(selectedColor), 'Pink', 'switching templates keeps the chosen appearance');
   }
+  async function checkInstructionHistory(saved) {
+    const dialog = '.instruction-history:modal';
+    const restore = dialog + ' [type=submit]';
+    const comparison = "document.querySelector('.instruction-comparison')?.innerText";
+    const original = 'Manage my calendar and schedule meetings.';
+    const current = 'Check the smoke fixture.';
+    await fill('.bot-editor textarea', 'Keep this draft.');
+    await clickBot('.bot-editor .show-instructions');
+    await until(`document.querySelector('${dialog} .page-warning')?.textContent.includes('Save or discard')`);
+    assert.equal(await js(`document.querySelector('${restore}').disabled`), true);
+    await clickBot(dialog + ' .text-button');
+    await until("!document.querySelector('.instruction-history')");
+    assert.equal(await js("document.querySelector('.bot-editor textarea').value"), 'Keep this draft.');
+    await fill('.bot-editor textarea', current);
+    await fill('.bot-editor input', 'Pending name change');
+    await clickBot('.bot-editor .show-instructions');
+    await until(`${comparison}?.includes('Current · Revision 2')`);
+    assert.equal(await js(`document.querySelector('${dialog}').ariaLabel`), 'Instruction history');
+    assert.deepEqual(await js("[...document.querySelectorAll('.instruction-comparison .row-text')].map(p=>p.innerText)"), [current, original]);
+    assert.match(await js(comparison), /Profile/);
+    assert.doesNotMatch(await js(comparison), /this bot only|Updated form bot/);
+    await shot('instruction-history');
+    // Another window changes the instructions twice while the dialog stays open.
+    for (const text of ['Include links', current]) {
+      await js(`${saved}.then(({ id, name, specialty }) => window.orion.bots.action(id, 'profile', { name, specialty, mission: ${JSON.stringify(text)} }))`);
+    }
+    await clickBot(restore);
+    await until(`document.querySelector('${dialog} [role=alert]')?.textContent.includes('Compare again')`);
+    assert.equal((await js(saved)).mission, current);
+    await clickBot(restore);
+    await until(`${comparison}?.includes('Current · Revision 4')`);
+    assert.equal(await js(`document.querySelector('${dialog} select').value`), '1', 'refresh keeps the original target');
+    await fill(dialog + ' select', '3');
+    await until(`${comparison}?.includes('Include links')`);
+    await fill(dialog + ' select', '2');
+    assert.equal(await js(`document.querySelector('${restore}').disabled`), true, 'identical text is not a restore');
+    await fill(dialog + ' select', '1');
+    await until(`document.querySelector('${restore}').textContent === 'Restore revision 1'`);
+    await clickBot(restore);
+    await until(`${comparison}?.includes('Current · Revision 5') && document.querySelector('${restore}').textContent === 'Undo'`);
+    assert.equal((await js(saved)).mission, original);
+    assert.equal(await js("document.querySelector('.bot-editor textarea').value"), original);
+    await clickBot(restore);
+    await until(`${comparison}?.includes('Current · Revision 6')`);
+    await clickBot(dialog + ' .text-button');
+    await until("!document.querySelector('.instruction-history')");
+    assert.equal((await js(saved)).mission, current);
+    assert.equal(await js("document.querySelector('.bot-editor textarea').value"), current);
+    assert.equal(await js("document.querySelector('.bot-editor input').value"), 'Pending name change');
+    await fill('.bot-editor input', 'Updated form bot');
+  }
   const clickBot = async selector => {
     const node = `document.querySelector(${JSON.stringify(selector)})`;
     await until(`!!${node}`);
@@ -1366,6 +1417,7 @@ try {
     await clickBot('.bot-editor [type=submit]');
     await until("document.querySelector('.bot-editor [role=status]')?.textContent === 'Profile saved.'");
     assert.equal(await js(`${profile}.color`), '#ff369c', 'saving the profile also saves its new color');
+    await checkInstructionHistory(saved);
     await clickBot('.bot-sections button:nth-child(3)');
     assert.equal(await js("document.querySelector('.bot-notebook-editor').value"), 'Still editing this note.');
     await clickBot('#place-back');

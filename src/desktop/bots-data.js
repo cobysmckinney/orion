@@ -2,10 +2,11 @@
 // tested directly. Every write validates its input here; the renderer is
 // never trusted.
 import { isRecord as record } from '../is-record.js';
+import { instructionHistory } from '../bot-instructions.js';
 import {
   listBots, botRemovalCheck, findBot, createBotAsync, updateBotAsync, changeBotComputer, queueBotRunAsync, deleteBotAsync, writeNotebookAsync, restorePreviousNotebookAsync, restoreNotebookVersionAsync, notebookHistory,
   readNotebook, notebookInfo, recentRuns, botTeachPrompt, unreportedRuns, unreportedRunCount, markRunsReportedAsync, runReportPost,
-  MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId,
+  MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId, restoreInstructionsAsync,
 } from '../bots.js';
 import { intactJobs, jobWorkspaceMissing, readJobs } from '../schedule.js';
 import { decideApproval, loadApprovalRules } from '../approvals.js';
@@ -342,6 +343,22 @@ export async function botActionFromDesktop(id, action, payload, { checkIdle, com
     await restoreNotebookVersionAsync(id, version, notebookRevision(payload));
   } else throw new Error('Unknown bot action.');
   return botsViewAsync();
+}
+
+// History is loaded for one comparison only, never sent with the roster.
+export function instructionHistoryView(id) {
+  const bot = validBotId(id) && findBot(id);
+  if (!bot) throw new Error('That bot no longer exists.');
+  return instructionHistory(bot);
+}
+
+export async function restoreInstructionsFromDesktop(id, version, revision, undo) {
+  if (!validBotId(id) || !Number.isSafeInteger(version) || version < 1 ||
+      typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision) || typeof undo !== 'boolean') {
+    throw new Error('Invalid instruction revision.');
+  }
+  if (!findBot(id)) throw new Error('That bot no longer exists.');
+  return instructionHistory(await restoreInstructionsAsync(id, { version, revision, undo }));
 }
 
 // The notebook history of one bot, newest first (notebookHistory in

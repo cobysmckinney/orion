@@ -2,6 +2,7 @@
 // host chooses its scope. No model-supplied paths, searches or accounts.
 import { describeArrival, documentNames } from "../automatic-work.js";
 import { botComputer, checkBotFolder } from "../bot-computer.js";
+import { restoredInstructions } from "../bot-instructions.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotJob, ownerOf } from "../bot-tasks.js";
 import { notebookUpdatedAt, readNotebook } from "../bots.js";
 import { checkEventRead, checkFolder, coveredByFileRule, eventFolder, folderSnapshot } from "../event-files.js";
@@ -30,7 +31,7 @@ export function conversationReason(bot, chat, now) {
 
 export function assignmentReason(bot, now, chat) {
   const observed = Date.parse(bot.mission_updated_at ?? bot.created_at);
-  if (!isBotJob(bot) || !Number.isFinite(observed) || now - observed < IDLE_MS ||
+  if (!isBotJob(bot) || restoredInstructions(bot) || !Number.isFinite(observed) || now - observed < IDLE_MS ||
       bot.prompt === DEFAULT_MISSION || bot.schedule || Date.parse(bot.last_run_at) >= observed ||
       (chat && recentExchange(chat.agent.conversation)?.at >= observed) || !excerpt(bot.prompt)) return null;
   return { source: "new assignment", owner: ownerKey(bot), observed, evidence: excerpt(bot.prompt, 1200),

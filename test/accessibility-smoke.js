@@ -2767,11 +2767,17 @@ async function checkBotProfiles() {
   for (const section of ['Profile', 'Tasks', 'Notebook', 'Computer']) {
     await selectBotTab(section);
     const required = { Profile: ['.bot-appearance .preview-button', '.bot-appearance .avatar-shapes button',
-      '.bot-appearance .avatar-colors button', '.bot-editor input', 'input[name=specialty]', '.bot-starters button', '.bot-editor textarea'],
+      '.bot-appearance .avatar-colors button', '.bot-editor input', 'input[name=specialty]', '.bot-starters button', '.show-instructions', '.bot-editor textarea'],
       Tasks: ['#new-task'], Notebook: ['.bot-notebook .page-header [aria-expanded]', '.bot-notebook .page-header .primary-button'],
       Computer: ['#bot-own-folder', '#bot-own-browser'] };
     await check('bot ' + section, { from: 'place-back', required: required[section] });
     if (section === 'Profile') {
+      await js("document.querySelector('.show-instructions').focus()");
+      await press(' ', 32);
+      await until("!!document.querySelector('.instruction-history:modal .instruction-comparison')", 'instruction history loads the selected bot');
+      await check('instruction history', { keys: false });
+      await press('Escape', 27);
+      await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.show-instructions')", 'Escape returns to instruction history');
       await js("document.querySelector('.delete-profile').focus()");
       await press(' ', 32);
       await until("document.activeElement.id === 'delete-bot-browser'", 'review starts on the optional switch, away from Delete');

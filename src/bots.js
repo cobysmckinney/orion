@@ -42,6 +42,7 @@ import { reportExcerpt, REPORT_NOTICE, UNSAVED_REPORT_NOTICE, REPORT_PAGE_CHARS 
 import { executionLine } from "./run-outcome.js";
 import { isBotId } from "./bot-tasks.js";
 import { checkSpecialty } from "./bot-profile.js";
+import { instructionsToRestore, recordInstructions } from "./bot-instructions.js";
 export { isBotId, BOT_ID_PATTERN } from "./bot-tasks.js";
 import { refusedStepsLine } from "./approval-wording.js";
 
@@ -131,17 +132,17 @@ function requireBot(id) {
 // approvalMode: "auto" or "ask" for its unattended runs (src/schedule.js),
 // or undefined for none (its runs then work on their own; jobRunMode).
 export function createBot(fields) {
-  return addJob(newBotJob(fields));
+  return addJob(newBotJob(fields, "tool"));
 }
 
 // The *Async writers here are for the desktop's main process: waiting for
 // the schedule file's lock never holds up the window (#915).
 export async function createBotAsync(fields) {
-  return addJobAsync(newBotJob(fields));
+  return addJobAsync(newBotJob(fields, "profile"));
 }
 
-function newBotJob({ name, mission, specialty, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask }) {
-  return { kind: "bot", name, schedule, prompt: mission, specialty, workspace, approvalMode, computer, firstTask };
+function newBotJob({ name, mission, specialty, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask }, instructionSource) {
+  return { kind: "bot", name, schedule, prompt: mission, specialty, workspace, approvalMode, computer, firstTask, instructionSource };
 }
 
 // A scheduled task becomes a bot ("Make this a bot"): the same job, so its
@@ -162,30 +163,38 @@ export async function botFromScheduledTaskAsync(id) {
 // schedule of null/"" makes the bot on-demand. approvalMode comes from the
 // Bots page only: bot_update never changes it.
 export function updateBot(id, changes = {}, now = Date.now()) {
-  const edit = botEdit(id, changes, now);
+  const edit = botEdit(id, changes, now, "tool");
   updateJobs(edit.change);
   return edit.updated();
 }
 
 export async function updateBotAsync(id, changes = {}, now = Date.now()) {
-  const edit = botEdit(id, changes, now);
+  const edit = botEdit(id, changes, now, "profile");
+  await updateJobsAsync(edit.change);
+  return edit.updated();
+}
+
+export async function restoreInstructionsAsync(id, review, now = Date.now()) {
+  const edit = botEdit(id, {}, now, review.undo ? "undo" : "restore", review);
   await updateJobsAsync(edit.change);
   return edit.updated();
 }
 
 // updateBot's change of the job list; updated() is the bot as saved.
-function botEdit(id, changes, now) {
+function botEdit(id, changes, now, by, review) {
   checkId(id);
   let updated = null;
   const change = (jobs) => jobs.map((job) => {
     if (job.id !== id || !isBotJob(job)) return job;
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name, "name must not be empty.");
-    if (changes.mission !== undefined) next.prompt = checkJobPrompt(changes.mission, { field: "mission", max: MAX_MISSION_CHARS });
+    const mission = review ? instructionsToRestore(job, review) : changes.mission;
+    if (mission !== undefined) next.prompt = checkJobPrompt(mission, { field: "mission", max: MAX_MISSION_CHARS });
     // An existing bot can receive a new assignment. Preserve its original
     // identity and leave the date alone when a form just resaves the text.
     if (next.prompt !== job.prompt) {
       next.mission_updated_at = new Date(now).toISOString();
+      recordInstructions(next, job, by, review?.version);
       delete next.specialty_ai;
     }
     if (changes.specialty !== undefined) {

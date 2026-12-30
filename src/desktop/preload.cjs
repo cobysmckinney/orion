@@ -423,6 +423,8 @@ const METHODS = [
   {"path":"bots.openFolder","channel":"bot-folder","params":[{"name":"id","check":["nullOr",["string",{"pattern":"BOT_ID"}]]},{"name":"taskId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"default":null}],"invalid":"Invalid bot."},
   {"path":"bots.action","channel":"bot-action","params":[{"name":"id","check":["string"]},{"name":"action","check":["string"]},{"name":"payload","default":null}],"invalid":"Invalid bot action."},
   {"path":"bots.notebookHistory","channel":"bot-notebook-history","params":[{"name":"id","check":["string",{"pattern":"BOT_ID"}]}],"invalid":"Invalid bot."},
+  {"path":"bots.instructionHistory","channel":"bot-instruction-history","params":[{"name":"id","check":["string",{"pattern":"BOT_ID"}]}],"invalid":"Invalid bot."},
+  {"path":"bots.restoreInstructions","channel":"bot-restore-instructions","params":[{"name":"id","check":["string",{"pattern":"BOT_ID"}]},{"name":"version","check":["integer",{"min":1}]},{"name":"revision","check":["string",{"max":64,"nonBlank":true}]},{"name":"undo","check":["boolean"]}],"invalid":"Invalid instruction revision."},
   {"path":"bots.chat","channel":"bot-chat","params":[{"name":"id","check":["string",{"pattern":"BOT_ID"}]}],"invalid":"Invalid bot."},
   {"path":"ready","channel":"ready","params":[]},
   {"path":"forceQuit","channel":"force-quit","params":[]},

@@ -519,7 +519,12 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
           (botId ? data.bots.bots.find(bot => bot.id === botId)?.workspace : data.bots.workspace);
         return { limits: {}, ...(includeFolder && { folder, unavailable: !folder }) };
       }),
-      chat: guarded(openBotChat), notebookHistory: value(() => []) },
+      chat: guarded(openBotChat), notebookHistory: value(() => []),
+      instructionHistory: guarded(id => {
+        const bot = data.bots?.bots.find(bot => bot.id === id);
+        if (!bot) throw new Error('That bot is unavailable.');
+        return { versions: [{ version: 1, at: bot.createdAt, by: 'earlier', text: bot.mission }] };
+      }), restoreInstructions: refuse },
     skills: guarded(skills),
     optionalSkills: guarded(optionalSkills),
     setOptionalSkill: guarded(setOptionalSkill),

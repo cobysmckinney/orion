@@ -189,7 +189,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     const form = main || section === 'appearance'
       ? <AvatarEditor initial={lookFor(target)} name={profile.name} onSave={saveAppearance} onCancel={onCancel} />
       : <BotEditor entry={entry} draft={focus.draft} specialist={focus.specialist} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} onBrief={profile?.runsDisabled ? null : startBrief} onSave={save} onCancel={onCancel}
-          onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => onEdit(target, 'delete')} />;
+          onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => onEdit(target, 'delete')} onInstructionsChanged={bots.reload} />;
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
     return <BotDetails key={profile.id} bot={profile} section={section} profile={form} onComputer={act} onEditTask={editTask}

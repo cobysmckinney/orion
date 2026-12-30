@@ -13,7 +13,7 @@ const { DAY, MINUTE, outreachDecision, recentExchange } = await import("../src/a
 const { createBot, deleteBot, updateBot, writeNotebook } = await import("../src/bots.js");
 const { DEFAULT_MISSION } = await import("../src/bot-tasks.js");
 const { createChatManager, createChatListStore } = await import("../src/desktop/chats.js");
-const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+const { botChatDirectory, instructionHistoryView, restoreInstructionsFromDesktop } = await import("../src/desktop/bots-data.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
 const { createBotOutreach } = await import("../src/desktop/outreach.js");
 const { actionAvailable, claimAction, claimOpportunity, finishOpportunity, outreachStore, withinLimits } = await import("../src/desktop/outreach-state.js");
@@ -152,6 +152,26 @@ test("an existing bot notices changed instructions once, even after earlier work
   assert.equal(calls[0].input.evidence, mission);
   const resaved = updateBot(bot.id, { name: "Planner", mission }, now());
   assert.equal(resaved.mission_updated_at, edited.mission_updated_at);
+  await tick(30);
+  assert.equal(calls.length, 1);
+});
+
+test("restoring instructions and undoing stay quiet, then an ordinary edit triggers once", async t => {
+  const bot = make("Coordinator", "Write three bullets.");
+  const { tick, calls, now } = await desktop(t, () => quiet);
+  updateBot(bot.id, { mission: "Write one paragraph." }, now());
+  const preview = instructionHistoryView(bot.id);
+  const restored = await restoreInstructionsFromDesktop(bot.id, 1, preview.revision, false);
+  await tick(6);
+  assert.deepEqual(calls, []);
+  assert.equal(restored.versions[0].text, "Write three bullets.");
+  await restoreInstructionsFromDesktop(bot.id, 2, restored.revision, true);
+  updateBot(bot.id, { name: "Revised name", mission: "Write one paragraph." }, now());
+  await tick(6);
+  assert.deepEqual(calls, []);
+  updateBot(bot.id, { mission }, now());
+  await tick(6);
+  assert.deepEqual(calls.map(call => call.input.evidence), [mission]);
   await tick(30);
   assert.equal(calls.length, 1);
 });

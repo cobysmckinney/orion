@@ -1,10 +1,11 @@
-import React, { useLayoutEffect, useMemo, useState } from 'react';
+import React, { useId, useLayoutEffect, useMemo, useState } from 'react';
 import { Button, Select, FormError, Field, Toggle, SettingRow, SettingsGroup, useMinute } from './ui.jsx';
 import { EditorDialog, EditorForm, useFields, useSubmission } from './EditorForm.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
 import { taskCountText } from './bots-view.js';
 import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor, AvatarPicker } from './AvatarPicker.jsx';
+import { InstructionHistory } from './InstructionHistory.jsx';
 import { WhenFields } from './ScheduleParts.jsx';
 import { BriefSources } from './SchedulePreview.jsx';
 import { previewTimes } from './schedule-preview-view.js';
@@ -14,6 +15,8 @@ import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
 import { templateSpecialty, MAX_SPECIALTY_CHARS } from '../../bot-profile.js';
 import { DEFAULT_WHEN, canBecomeBot, describeSchedule, isHealthJob, scheduleFrom } from './schedule-view.js';
 import { BOT_STARTERS, DEFAULT_MISSION, editorForm, specialtyPreview } from './bot-editor.js';
+
+const api = window.orion;
 
 // Templates are instruction drafts. Switching presets must keep the
 // identity the user chose and restore any edits when they switch back.
@@ -32,9 +35,9 @@ function Starters({ form, selected, onChoose }) {
 
 // A profile edit never rewrites a task or reschedules the original mission,
 // even when another process changed it.
-export function BotEditor({ entry, draft, specialist, duplicate, profiles, limits, onBrief, onSave, onCancel, onDuplicate, onRemove }) {
+export function BotEditor({ entry, draft, specialist, duplicate, profiles, limits, onBrief, onSave, onCancel, onDuplicate, onRemove, onInstructionsChanged }) {
   const { lookFor } = useBotProfiles();
-  const [initial] = useState(() => {
+  const [initial, setInitial] = useState(() => {
     const base = editorForm(entry, lookFor, duplicate, profiles);
     return specialist && !entry ? { ...base, name: specialist.name, instructions: specialist.instructions, label: 'Custom' } : base;
   });
@@ -45,6 +48,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
     if (draft) draft.current = form === initial ? null : { form };
   }, [draft, form]);
   const [expanded, setExpanded] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [addingInstructions, setAddingInstructions] = useState(false);
   const creating = !entry || duplicate;
   const template = form.label ?? BOT_STARTERS.find(item => item.instructions === initial.instructions)?.label ?? 'Custom';
@@ -52,6 +56,16 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
   const closePreview = () => setExpanded(false);
   const cancel = () => { if (draft) draft.current = null; onCancel(); };
   const mission = form.instructions.trim() || DEFAULT_MISSION;
+  const replaceInstructions = instructions => {
+    // Keep unsaved name, appearance and specialty changes in this editor.
+    const replace = values => ({ ...values, instructions, label: BOT_STARTERS.find(item => item.instructions === instructions)?.label ?? 'Custom' });
+    const next = replace(form);
+    setInitial(form === initial || form === saved ? next : replace(saved ?? initial));
+    setForm(next);
+    setRestored(null);
+    setSaved(null);
+    onInstructionsChanged();
+  };
   const automatic = specialtyPreview(mission, creating ? null : entry.item);
   const specialtyHint = form.specialty.trim()
     ? 'All bots see this label. Clear it for automatic suggestions.'
@@ -66,10 +80,17 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
       placeholder={automatic} />
     <span className="sr-only" aria-live="polite">{!form.specialty.trim() && automatic}</span>
   </Field>;
-  const instructionsField = <Field label="Instructions (optional)">
-    <textarea rows={creating ? 2 : 5} {...input('instructions')} autoFocus={addingInstructions} maxLength={limits?.mission ?? MAX_PROMPT_CHARS}
+  const instructionId = useId();
+  const instructionsField = <div className="field">
+    <span className="spread wrap-row">
+      <label htmlFor={instructionId}>Instructions (optional)</label>
+      {!creating && <Button className="show-instructions" variant="text" small icon="history" onClick={() => setHistoryOpen(true)}>
+        Instruction history
+      </Button>}
+    </span>
+    <textarea id={instructionId} rows={creating ? 2 : 5} {...input('instructions')} autoFocus={addingInstructions} maxLength={limits?.mission ?? MAX_PROMPT_CHARS}
       placeholder={creating ? 'e.g. Compare supplier quotes and flag price changes.' : DEFAULT_MISSION} />
-  </Field>;
+  </div>;
   const picker = <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
     compact={creating} onExpand={() => setExpanded(true)}>
     {creating && <>
@@ -136,6 +157,8 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
       </div>
       {saved === form && <p role="status" className="page-note">Profile saved.</p>}
     </EditorForm>
+    {historyOpen && <InstructionHistory api={api} id={entry.item.id} dirty={mission !== ((saved ?? initial).instructions.trim() || DEFAULT_MISSION)}
+      onRestored={replaceInstructions} onClose={() => setHistoryOpen(false)} />}
     {expanded && <EditorDialog className="avatar-dialog" label="Bot appearance" onCancel={closePreview}>
       <AvatarEditor name={form.name} initial={form.look} onCancel={closePreview} onSave={look => { change({ look }); closePreview(); }} />
     </EditorDialog>}
@@ -199,7 +222,7 @@ export function Computer({ bot, onSave }) {
     setDraft(null);
     setSaved(true);
   });
-  const open = () => window.orion.bots.openFolder(primary ? null : bot.id).catch(problem => setError(problem.message));
+  const open = () => api.bots.openFolder(primary ? null : bot.id).catch(problem => setError(problem.message));
   return <SettingsGroup id="bot-computer" title="On this computer"
     description="Runs locally with your user account’s permissions. A separate folder organizes files and does not restrict which files the bot can access.">
     <SettingRow label="Working folder" description={bot.workspace}>

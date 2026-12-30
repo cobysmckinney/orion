@@ -6,6 +6,7 @@ import { basename, dirname, extname, join, sep } from "node:path";
 import { loadApprovalRules } from "./approvals.js";
 import { accessRevision } from "./automatic-access.js";
 import { botComputer, checkBotFolder } from "./bot-computer.js";
+import { instructionVersion, restoredInstructions } from "./bot-instructions.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotId, isBotJob } from "./bot-tasks.js";
 import { notebookInfo, notebookVersion, validateNotebook } from "./bots.js";
 import { readTunables } from "./config.js";
@@ -46,7 +47,7 @@ function assignment(bot, policy, notebookRevision) {
   const { folder } = botComputer(bot);
   if (!folder) return null;
   const binding = eventFolder(checkBotFolder(folder), policy);
-  const key = digest(binding.key, bot.id, bot.name, bot.created_at, bot.mission_updated_at, bot.prompt, bot.computer,
+  const key = digest(binding.key, bot.id, bot.name, bot.created_at, bot.mission_updated_at, instructionVersion(bot), bot.prompt, bot.computer,
     bot.approval_mode, accessRevision(bot), notebookRevision ?? notebookVersion(bot.id));
   return { key, binding };
 }
@@ -142,6 +143,7 @@ function inputAliases(folder, labels) {
 
 export function automaticMission(bot, source, documents, policy, notebookRevision) {
   if (!["new assignment", "new filenames"].includes(source) || bot.last_status === "running") return null;
+  if (source === "new assignment" && restoredInstructions(bot)) return null;
   const task = assignment(bot, policy, notebookRevision);
   if (!task) return null;
   if (waitingForWorkFolder(bot, policy)) return null;

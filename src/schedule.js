@@ -14,6 +14,7 @@ import { readTunables } from "./config.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { defineStore, formatJson } from "./core/store.js";
 import { MAX_BOTS, isBotJob, isBotId, ownerOf, scheduledEntries, storedProfiles } from "./bot-tasks.js";
+import { packInstructions, recordInstructions, unpackInstructions } from "./bot-instructions.js";
 import { checkSpecialty } from "./bot-profile.js";
 import { BRIEF_SCOPE, briefFields, isBriefFollowUp, withBriefScope } from "./daily-brief.js";
 import { WATCH_KINDS, isReplyWatch } from "./outlook-watch.js";
@@ -127,7 +128,7 @@ function parseScheduleFile(text) {
   // Bind legacy starters before an edit can replace their old prompt. The
   // next ordinary store update persists the scope without a migration write.
   const refs = new Map();
-  const jobs = scheduledEntries(profiles.map(job => profileWithoutRef(job, refs))).map(withBriefScope);
+  const jobs = scheduledEntries(profiles.map(job => profileWithoutRef(job, refs))).map(unpackInstructions).map(withBriefScope);
   if (jobs.some(bounded)) throw new Error("A task with a last day must be stored separately.");
   // Earlier readers ignore the sibling lists. They must never interpret
   // a watch as an agent task or run a follow-up without its read-only guard.
@@ -182,7 +183,7 @@ function parseScheduleFile(text) {
 
 function formatSchedule(data) {
   const ordinary = data.jobs.filter(job => !supplemental(job));
-  const stored = { ...data, jobs: storedProfiles(ordinary.map(storedJobTime)) };
+  const stored = { ...data, jobs: storedProfiles(ordinary.map(storedJobTime)).map(packInstructions) };
   const limited = data.jobs.filter(bounded);
   if (limited.length) stored.boundedTasks = limited.map(storedJobTime);
   const followUps = data.jobs.filter(isBriefFollowUp);
@@ -541,6 +542,7 @@ function addJobPlan(fields, check) {
       if (job.id === task?.id || jobs.some(item => item.id === job.id || item.id === task?.id)) throw new Error("Could not assign a unique task id. Try again.");
       if (isBotJob(job)) {
         checkBotLimit(jobs);
+        if (fields.instructionSource) recordInstructions(job, null, fields.instructionSource);
         if (fields.computer !== undefined) Object.assign(job, withComputer(job, fields.computer));
         if (task) return [...jobs, job, { ...task, ownerBotId: job.id, workspace: job.workspace }];
       }

@@ -255,6 +255,14 @@ Also on `orion.bots`: `view()` (bots with mission, notebook, recent runs and
 tasks and any pending on-demand reports. `bots.action(id, 'seen', started)`
 marks the mission's own reports seen through a retained start time.
 
+`instructionHistory(id)` returns `{ revision, versions }` for the selected
+specialist. The newest of up to 30 versions is current. Each has
+`{ version, at, by, from?, text }`. A missing date or unavailable text is
+null. `restoreInstructions(id, version, revision, undo)` selects a stored
+version, checks the comparison under the schedule lock and returns the new
+history. Undo can select only the version immediately before a restore.
+Neither operation queues a run or counts as a new assignment.
+
 An editor keeps the bot’s `notebookRevision` from `view()`. It sends
 `{ text, revision }` with `notebook`, `{ version, revision }` with
 `restore-notebook-version`, and the revision alone with `restore-notebook`
@@ -1279,6 +1287,8 @@ in main.
 | `bots.openFolder(id, taskId = null)` | `bot-folder` | `id`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `taskId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) (default `null`) | Invalid bot. |
 | `bots.action(id, action, payload = null)` | `bot-action` | `id`: text; `action`: text | Invalid bot action. |
 | `bots.notebookHistory(id)` | `bot-notebook-history` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
+| `bots.instructionHistory(id)` | `bot-instruction-history` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
+| `bots.restoreInstructions(id, version, revision, undo)` | `bot-restore-instructions` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `version`: a safe integer, at least 1; `revision`: text of at most 64 characters, not blank; `undo`: a boolean | Invalid instruction revision. |
 | `bots.chat(id)` | `bot-chat` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
 | `ready()` | `ready` | none | |
 | `forceQuit()` | `force-quit` | none | |

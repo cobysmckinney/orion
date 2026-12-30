@@ -93,6 +93,15 @@ export default [
     params: [arg('id', v.string({ pattern: 'BOT_ID' }))],
     invalid: 'Invalid bot.',
   }),
+  method('bots.instructionHistory', 'bot-instruction-history', {
+    params: [arg('id', v.string({ pattern: 'BOT_ID' }))],
+    invalid: 'Invalid bot.',
+  }),
+  method('bots.restoreInstructions', 'bot-restore-instructions', {
+    params: [arg('id', v.string({ pattern: 'BOT_ID' })), arg('version', v.integer({ min: 1 })),
+      arg('revision', v.string({ max: 64, nonBlank: true })), arg('undo', v.boolean())],
+    invalid: 'Invalid instruction revision.',
+  }),
   // Shows the chat with a bot; resolves its ChatSummary.
   method('bots.chat', 'bot-chat', {
     params: [arg('id', v.string({ pattern: 'BOT_ID' }))],

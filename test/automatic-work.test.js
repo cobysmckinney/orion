@@ -49,6 +49,26 @@ function runner(t, provider, options = {}) {
   return { scheduler, events, launches, notices };
 }
 
+test("a reviewed automatic assignment cannot follow the same text through a restore in the same millisecond", async () => {
+  const { instructionHistory } = await import("../src/bot-instructions.js");
+  const { restoreInstructionsAsync } = await import("../src/bots.js");
+  const { mayStartMission } = await import("../src/automatic-work.js");
+  const now = Date.now();
+  const { id } = make();
+  const before = updateBot(id, { mission: "Make a copy of the agenda." }, now);
+  const offered = missionFor(before);
+  assert.ok(offered);
+  const edit = updateBot(id, { mission: "Prepare an outline." }, now);
+  await restoreInstructionsAsync(id, { version: 2, revision: instructionHistory(edit).revision }, now);
+  const restored = findJob(id);
+  assert.equal(restored.prompt, before.prompt);
+  assert.equal(restored.mission_updated_at, before.mission_updated_at);
+  assert.equal(missionFor(restored), null);
+  assert.equal(mayStartMission(restored, before, offered, policy), false);
+  writeFileSync(join(restored.workspace, "fresh.txt"), "New note.");
+  assert.ok(missionFor(restored, ["fresh.txt"]), "an actual new file can still trigger normal work");
+});
+
 test("the normal runner works from a fresh document, keeps the original and records a verified result", async t => {
   const bot = make();
   writeNotebook(bot.id, [rule, "Use one section for each meeting.\n".repeat(30), "Keep the original meeting date."].join("\n"));
