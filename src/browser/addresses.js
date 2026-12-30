@@ -77,11 +77,13 @@ export function linkAddress(value) {
   return url.href.slice(0, MAX_LINK_CHARS);
 }
 
-// Keeps at most max downloads, newest first: the oldest finished ones go,
-// and one still in progress stays (it is still reported and waited for).
-export function trimDownloads(entries, max) {
-  for (let index = entries.length - 1; index >= 0 && entries.length > max; index--) {
-    if (entries[index].state !== "progressing") entries.splice(index, 1);
-  }
+// Only finished transfers count toward the history limit. Sort a copy so
+// wait_for still finds the most recently started file in the original list.
+export function trimDownloads(entries, maxFinished) {
+  if (entries.length <= maxFinished) return entries;
+  const finished = entries.filter(entry => entry.state !== "progressing");
+  if (finished.length <= maxFinished) return entries;
+  finished.sort((a, b) => b.finishOrder - a.finishOrder);
+  for (const entry of finished.slice(maxFinished)) entries.splice(entries.indexOf(entry), 1);
   return entries;
 }

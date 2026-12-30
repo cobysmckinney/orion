@@ -2,12 +2,12 @@
 // connected accounts or desktop notifications are involved.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
 
 const { workspace } = agentFixture("bot-outreach");
-const { APPROVALS_PATH, ARTIFACTS_DIR, CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
+const { APPROVALS_PATH, ARTIFACTS_DIR, BOTS_DIR, CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { DAY, MINUTE, outreachDecision, recentExchange } = await import("../src/agent/outreach.js");
 const { createBot, deleteBot, updateBot, writeNotebook } = await import("../src/bots.js");
@@ -172,6 +172,46 @@ test("a new notebook commitment can start a conversation without a previous mess
   assert.equal(after.notices[0].title, bot.name);
   assert.equal(after.chats.activeChatId, after.first);
 });
+
+for (const days of [2, 14]) {
+  test(`a quiet notebook edit leaves a deferred assignment eligible on day ${days}`, async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const bot = make("Planner", mission, true);
+    const assigned = Date.parse(bot.created_at);
+    const due = assigned + days * DAY;
+    const launches = [];
+    const { calls, tick, now, store } = await desktop(t, input => {
+      if (input.source === "updated notebook") return quiet;
+      return input.reconsidering ? doMission() : later("launch slides", due);
+    }, { runMission: async (owner, _task, reserve) => {
+      if (!await reserve()) return false;
+      launches.push(owner.id);
+      return true;
+    } });
+    await tick(6);
+    const edited = new Date(assigned + 10 * MINUTE);
+    writeNotebook(bot.id, "Use wide margins.", { by: "user" });
+    utimesSync(join(BOTS_DIR, `${bot.id}.md`), edited, edited);
+    await tick(10);
+    await tick((due - now()) / MINUTE - 1);
+    assert.deepEqual(calls.map(call => call.input.source), ["new assignment", "updated notebook"]);
+    assert.ok(!calls[1].input.actions.includes("mission"));
+    assert.deepEqual(launches, []);
+    await tick(1);
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].input.source, "new assignment");
+    assert.equal(calls[2].input.reconsidering, true);
+    assert.ok(calls[2].input.actions.includes("mission"));
+    assert.equal(calls[2].input.notebook, "Use wide margins.");
+    const [first, note, revisit] = store.read().checks;
+    assert.notEqual(first.key, note.key);
+    assert.equal(first.key, revisit.key);
+    assert.equal(revisit.at, due);
+    await tick(300);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(launches, [bot.id]);
+  });
+}
 
 test("an exchange and the accompanying notebook change prompt just one check", async t => {
   const bot = make("Support", DEFAULT_MISSION);

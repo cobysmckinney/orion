@@ -1,0 +1,1 @@
+Daily briefs and Gmail reply watches now tell you to retry when Google is busy or unavailable. If Google rejects your sign-in, Gizmo explains whether to check the Desktop app client or reconnect your account.

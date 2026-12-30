@@ -398,6 +398,22 @@ test('tool warnings stay in activity but failures remain visible and metadata is
   assert.doesNotMatch(JSON.stringify(diagnosticEvents()), /private screen warning/);
 });
 
+test('desktop steps distinguish failed changes and unknown effects from missing citations (#1106)', () => {
+  const { ui, events } = harness();
+  const report = { action: 'agent_report', status: 'partial', summary: 'Done.' };
+  for (const [receipt, ok, summary] of [
+    [{ ok: false }, false, 'failed'],
+    [{ outcome_unknown: true }, false, 'outcome unknown'],
+    [{ ...report, changes: [{ state: 'outcome_unknown' }] }, false, 'partial · outcome unknown'],
+    [{ ...report, changes: [{ state: 'failed' }] }, false, 'partial · change failed or did not run'],
+    [{ ...report, changes: [{ state: 'not_executed', retried: true }, { state: 'verified' }] }, true, 'partial · Done.'],
+  ]) {
+    ui.toolFinished({ name: receipt.action ? 'delegate_task' : 'fixture', args: {} }, receipt);
+    const finish = events.findLast(event => event.type === 'step-finish');
+    assert.deepEqual([finish.ok, finish.summary], [ok, summary]);
+  }
+});
+
 test('each tool call is a step whose start and finish share an id, even when calls overlap', () => {
   const { ui, events } = harness();
   const read = { name: 'read_file', args: { filename: 'notes.md' } };

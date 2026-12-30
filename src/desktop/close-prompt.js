@@ -36,7 +36,8 @@ export function closePromptOptions(tasks, { trayPlace = null, runInFlight = fals
     ? `Gizmo keeps working in ${trayPlace}. Reopen Gizmo to check progress.`
     : "Gizmo finishes running tasks in the background, then closes.",
   ];
-  if (runInFlight) detail.push("Stop work and quit also stops the scheduled task in progress. Gizmo won’t retry this run automatically.");
+  if (runInFlight > 1) detail.push("Stop work and quit also stops both scheduled tasks. Check what they did before running them again.");
+  else if (runInFlight) detail.push("Stop work and quit also stops the scheduled task in progress. Gizmo won’t retry this run automatically.");
   if (waiting.length) {
     // A hidden window can keep a question waiting. A closed window cannot.
     const outcome = trayPlace
