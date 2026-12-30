@@ -5201,8 +5201,21 @@ try {
   assert.equal(await js("document.getElementById('messages').textContent.includes('What is this task doing?')"), false);
   assert.equal(await js("document.getElementById('stop').hidden"), false);
   await shot('side-question');
+  // A follow-up being typed there is a draft of this chat, so nothing that
+  // spares a draft leaves the page or ends the chat (#1540).
+  const holdsDraft = `window.orion.chats.list().then(view => Boolean(view.chats.find(chat => chat.id === ${JSON.stringify(await selectedChat())}).hasDraft))`;
+  await until(`${holdsDraft}.then(held => !held)`);
+  await js("[...document.querySelectorAll('#side-panel button')].find(button => button.textContent === 'Keep and continue').click()");
+  await until("!!document.querySelector('.side-follow-up input')");
+  await fill('.side-follow-up input', 'And what');
+  await until(holdsDraft);
+  await fill('.side-follow-up input', '');
+  await until(`${holdsDraft}.then(held => !held)`);
+  await fill('.side-follow-up input', 'And what comes next?');
+  await until(holdsDraft);
   await js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))");
   await until("!document.getElementById('side-panel')");
+  await until(`${holdsDraft}.then(held => !held)`);
   await js("document.getElementById('stop').click()");
   await until(`${idle} && !document.querySelector('.turn-active')`);
   assert.match(await js("[...document.querySelectorAll('#messages .message-notice')].at(-1)?.textContent ?? ''"), /Stopped.*cancelled via Stop button/s);
