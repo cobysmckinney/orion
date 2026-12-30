@@ -130,6 +130,12 @@ export function installRequests(ctx) {
     // The deadline and the model's idle timeout each say what ran out.
     if (err.name === "TimeoutError") return err.message || "The request exceeded its timeout.";
     if (err.name === "AbortError") return "The connection was interrupted.";
+    if (err.failureKind === "tool_call_rejected" && current.turn && !ctx.isHeadless()) {
+      const hint = current.turn.mode === "native"
+        ? "Send /tools bridge by itself, then send /continue."
+        : "The text bridge is already on. Try a smaller step or choose another model.";
+      return `${err.message} ${hint}`;
+    }
     return err.message;
   }
 
