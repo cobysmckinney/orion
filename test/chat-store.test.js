@@ -13,7 +13,7 @@ const {
   failedSend, resolveFailedSend, inputRestored, applyChatEvent, chatActivity, chatStatusView, chatTitle, relativeTime, foldSummary, outcomeView, turnDuration, stepParts,
   outputPreview, approvalView, liveLabel, RISK_CATEGORIES,
 } = await import("../src/desktop/renderer/chat-store.js");
-const { createReplayBuffer } = await import("../src/desktop/chats/replay-buffer.js");
+const { createReplayBuffer, REPLAY_LIMITS } = await import("../src/desktop/chats/replay-buffer.js");
 const { childSteps, groupByTurn, replyFlow, splitTurn } = await import("../src/desktop/renderer/turns.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { RISK_CATEGORIES: CLASSIFIER_RISK_CATEGORIES, classifyCommand } = await import("../src/command-safety.js");
@@ -463,6 +463,126 @@ test("replay and live updates agree on the rows of parallel steps, earlier messa
   assert.equal(rebuilt.groups[1].entry.text, "Old answer!");
   assert.equal(rebuilt.groups[3].entry.text, "Held notice");
   assert.equal(rebuilt.groups[4].entries[0].text, "Complete.");
+});
+
+test("a long live transcript keeps the same recent messages as replay, including batched and queued history", () => {
+  const rows = Array.from({ length: 100 }, (_, id) => ({ id, role: "HISTORY", text: String(id).padEnd(40_000, "x") }));
+  const events = rows.map(entry => ev(A, "message", { entry }));
+  const replay = createReplayBuffer();
+  for (const event of events) replay.push(event);
+  const snapshot = { ...replay.view(), seq: events.at(-1).seq };
+  const reopened = hydrate(twoChats(), A, snapshot, 100).chats[A];
+  assert.equal(reopened.entries.length, 75, "74 messages and the earlier messages notice");
+  const queued = receiveEvents(receiveEvent(createStore(), status([summary(A)])), events);
+  const before = receiveEvents(twoChats(), events.slice(0, 74), 100);
+  const live = receiveEvents(before, events.slice(74), 100).chats[A];
+  const batched = applyChatEvent(createChat(A), { type: "history", entries: rows }, 100);
+  for (const chat of [live, batched, hydrate(queued, A, { seq: 0, events: [] }, 100).chats[A]]) {
+    assert.deepEqual(chat.entries.map(item => item.id), reopened.entries.map(item => item.id));
+    assert.deepEqual(chat.groups, groupByTurn(chat.entries));
+    assert.ok(chat.entries.reduce((total, item) => total + item.text.length, 0) < REPLAY_LIMITS.chars);
+    assert.equal(chat.entries.at(-1).text, rows.at(-1).text);
+  }
+  assert.equal(before.chats[A].entries[0].id, 0);
+  assert.equal(live.groups[1].entry, before.chats[A].entries[26], "retained rows keep their identity");
+  assert.deepEqual(applyChatEvent(live, { type: "reset" }).entries, []);
+});
+
+test("the live window and replay both count the separate typed prompt and attachment names", () => {
+  const prompt = "📎 typed.txt".padEnd(40_000, "x");
+  const rows = Array.from({ length: 40 }, (_, id) => ({
+    id, role: "HISTORY", prompt, attachmentNames: ["notes.txt"], text: prompt + "\n\n📎 notes.txt",
+  }));
+  const events = rows.map(entry => ev(A, "message", { entry }));
+  const replay = createReplayBuffer();
+  for (const event of events) replay.push(event);
+  const reopened = hydrate(twoChats(), A, { ...replay.view(), seq: events.at(-1).seq }).chats[A];
+  const live = receiveEvents(twoChats(), events).chats[A];
+  const batched = applyChatEvent(createChat(A), { type: "history", entries: rows });
+  for (const chat of [reopened, live, batched]) {
+    assert.equal(chat.entries.length, 38, "37 messages plus the earlier messages notice");
+    assert.equal(chat.entries[1].id, 3);
+    assert.deepEqual(chat.entries.at(-1).attachmentNames, ["notes.txt"]);
+    assert.equal(chat.entries.at(-1).prompt, prompt);
+    assert.ok(chat.entryChars <= REPLAY_LIMITS.chars);
+  }
+});
+
+test("a streamed append evicts completed turns and keeps parallel steps, prompts and a held notice live", () => {
+  const message = (id, role, text) => ev(A, "message", { entry: { id, role, text } });
+  const old = [ev(A, "run-start"), message(1, "YOU", "q".repeat(500_000)), message(2, "GIZMO", "Old reply".repeat(300)), ev(A, "finished")];
+  const current = [ev(A, "run-start"), message(3, "YOU", "New request"),
+    ev(A, "step-start", { id: 1, label: "First" }), ev(A, "step-start", { id: 2, label: "Second" }),
+    message(4, "SYSTEM", "Held"), message(5, "GIZMO", "Writing"), ev(A, "prompt", { id: 7, kind: "question", label: "Continue?" })];
+  let store = receiveEvents(twoChats(), [...old, ...current]);
+  const before = store.chats[A];
+  const prior = before.entries[1].turnId;
+  assert.equal(before.turns[prior].request.text.length, 500_000);
+  store = receiveEvent(store, ev(A, "append", { id: 5, text: "a".repeat(REPLAY_LIMITS.chars - 1000) }));
+  const trimmed = store.chats[A];
+  assert.equal(Object.hasOwn(trimmed.turns, prior), false);
+  assert.equal(trimmed.turns[trimmed.currentTurn].request.text, "New request");
+  assert.equal(trimmed.prompt.id, 7);
+  assert.equal(trimmed.held.length, 1);
+  assert.equal(before.turns[prior].request.text.length, 500_000, "the previous state is intact");
+  store = receiveEvents(store, [ev(A, "append", { id: 5, text: "!" }), ev(A, "append", { id: 4, text: " notice" }),
+    ev(A, "step-finish", { id: 2, ok: true }), ev(A, "step-progress", { id: 1, text: "still running" })]);
+  assert.equal(store.chats[A].held.length, 1);
+  assert.equal(store.chats[A].entries.find(row => row.id === "step-1").live, "still running");
+  const done = receiveEvents(store, [ev(A, "step-finish", { id: 1, ok: true }), ev(A, "dismiss-prompt", { id: 7 }), ev(A, "finished")]).chats[A];
+  assert.equal(done.held.length, 0);
+  assert.equal(done.prompt, null);
+  assert.deepEqual(done.entries.filter(row => row.id === 4).map(row => row.text), ["Held notice"]);
+  assert.ok(done.entries.find(row => row.id === 5).text.endsWith("!"));
+  assert.deepEqual(done.groups, groupByTurn(done.entries));
+});
+
+test("the transcript row limit counts every restored entry and keeps one oversized latest row", () => {
+  const rows = Array.from({ length: REPLAY_LIMITS.events + 10 }, (_, id) => ({ id, role: "HISTORY", text: "x" }));
+  let chat = applyChatEvent(createChat(A), { type: "history", entries: rows });
+  assert.equal(chat.entries.length, REPLAY_LIMITS.events + 1);
+  assert.equal(chat.entries[0].id, "truncated");
+  assert.equal(chat.entries[1].id, 10);
+  chat = applyChatEvent(chat, { type: "message", entry: { id: 6000, role: "HISTORY", text: "a".repeat(REPLAY_LIMITS.chars) } });
+  assert.deepEqual(chat.entries.map(row => row.id), ["truncated", 6000]);
+  chat = applyChatEvent(chat, { type: "message", entry: { id: 6001, role: "HISTORY", text: "new" } });
+  assert.deepEqual(chat.entries.map(row => row.id), ["truncated", 6001]);
+});
+
+test("a turn loses its evicted request without offering a later correction as the original", () => {
+  const message = (id, role, text) => ev(A, "message", { entry: { id, role, text } });
+  const start = ev(A, "run-start");
+  let store = receiveEvents(twoChats(), [start, message(1, "YOU", "q".repeat(2_000_000)), message(2, "GIZMO", "a".repeat(1_200_000))]);
+  const id = store.chats[A].currentTurn;
+  assert.equal(store.chats[A].turns[id].request, null);
+  store = receiveEvents(store, [message(3, "YOU", "Correction"), message(4, "GIZMO", "Corrected"), ev(A, "finished")]);
+  const chat = store.chats[A];
+  assert.equal(chat.turns[id].request, null);
+  assert.equal(chat.groups.filter(group => group.turnId === id).length, 2);
+  store = receiveEvent(store, message(5, "SYSTEM", "s".repeat(2_000_000)));
+  assert.ok(store.chats[A].turns[id], "the second part of the same reply is still on screen");
+  store = receiveEvent(store, message(6, "SYSTEM", "n".repeat(1_000_000)));
+  assert.deepEqual(store.chats[A].turns, {});
+});
+
+test("running steps can follow a growing reply, and held and Activity messages have their own ceilings", () => {
+  const message = (id, role, text) => ev(A, "message", { entry: { id, role, text } });
+  let store = receiveEvents(twoChats(), [ev(A, "run-start"), message(1, "GIZMO", "Answer"),
+    ev(A, "step-start", { id: 9 }), ev(A, "step-start", { id: 10, parent: 9 }),
+    ev(A, "append", { id: 1, text: "a".repeat(REPLAY_LIMITS.chars) }), ev(A, "append", { id: 1, text: "!" })]);
+  const streaming = store.chats[A];
+  assert.deepEqual(streaming.entries.map(entry => entry.id), [1, "step-9", "step-10"]);
+  assert.ok(streaming.entries[0].text.endsWith("!"));
+  const large = "x".repeat(1_500_000);
+  store = receiveEvents(store, [message(2, "SYSTEM", large), message(3, "SYSTEM", "new"),
+    message(4, "TOOL HISTORY", large), message(5, "TOOL HISTORY", "new"),
+    ev(A, "append", { id: 3, text: large }), ev(A, "append", { id: 5, text: large })]);
+  assert.deepEqual(store.chats[A].held.map(row => row.id), [3]);
+  assert.deepEqual(store.chats[A].activity.map(row => row.id), [5]);
+  const stopped = receiveEvent(store, ev(A, "finished", { outcome: "Stopped" })).chats[A];
+  assert.deepEqual(stopped.held, []);
+  assert.ok(stopped.entries.every(row => row.status !== "running"));
+  assert.equal(stopped.entries.at(-1).id, 3);
 });
 
 test("step labels split into action and target; long output previews collapse", () => {

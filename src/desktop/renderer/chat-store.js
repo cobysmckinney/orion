@@ -6,6 +6,7 @@
 import { TURN_ROLES, groupByTurn, settleRunningSteps, appendCapped, splitTurn, formatElapsed, replyFlow } from './turns.js';
 import { appendTail, LIVE_TAIL_CHARS } from '../step-progress.js';
 import { isTransientEvent } from '../chats/replay-buffer.js';
+import { earlierNotice, recentMessages, rowChars, transcriptWindow } from './transcript-window.js';
 import { isBotId } from '../../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
 import { sourceDetails, taskSources } from '../../task-sources.js';
@@ -30,7 +31,7 @@ const MAX_TITLE = 80;
 export function createChat(id) {
   return {
     id, seq: 0, hydrated: false, queue: [],
-    entries: [], groups: [], turns: {}, currentTurn: null,
+    entries: [], entryChars: 0, dropped: 0, groups: [], turns: {}, currentTurn: null,
     // Messages outside the runs that arrived while a step of the running
     // reply was still running: they join `entries` when it ends (addOutsideRun).
     held: [],
@@ -79,8 +80,11 @@ export function createStore() {
 // A snapshot and queued events build a private chat in hydrateChat. Until
 // it is published, no view shares its entries or its turn index.
 const BUILDING = Symbol('building history');
-const withGroups = (chat, entries) => ({ ...chat, entries,
-  groups: chat.groups === BUILDING ? BUILDING : groupByTurn(entries, chat.groups) });
+function withGroups(chat, entries, chars) {
+  if (chat.groups === BUILDING) return { ...chat, entries };
+  const view = transcriptWindow(chat, entries, chars);
+  return { ...chat, ...view, groups: groupByTurn(view.entries, chat.groups) };
+}
 
 function withTurn(chat, id, turn) {
   const turns = chat.groups === BUILDING ? chat.turns : { ...chat.turns };
@@ -95,7 +99,7 @@ function entryIndex(entries, id) {
 }
 
 function appendEntry(chat, entry) {
-  if (chat.groups !== BUILDING) return withGroups(chat, [...chat.entries, entry]);
+  if (chat.groups !== BUILDING) return withGroups(chat, [...chat.entries, entry], chat.entryChars + rowChars(entry));
   // Replaying thousands of saved messages must not copy the growing list
   // for every message. hydrateChat groups the private list once at the end.
   chat.entries.push(entry);
@@ -111,17 +115,18 @@ function replacing(items, index, value) {
 function replaceEntry(chat, index, entry) {
   if (chat.groups === BUILDING) { chat.entries[index] = entry; return chat; }
   const entries = replacing(chat.entries, index, entry);
+  const view = transcriptWindow(chat, entries, chat.entryChars - rowChars(chat.entries[index]) + rowChars(entry));
   // Streaming text and progress change a row, never which turn it belongs
   // to. Reuse all earlier groups, including while parallel steps update.
   const last = chat.groups.at(-1);
   const start = entries.length - (last?.entries?.length ?? 1);
-  if (!last || index < start) return withGroups(chat, entries);
+  if (!last || index < start || view.entries !== entries) return { ...chat, ...view, groups: groupByTurn(view.entries, chat.groups) };
   const updated = last.entries ? { ...last, entries: replacing(last.entries, index - start, entry) } : { entry };
-  return { ...chat, entries, groups: replacing(chat.groups, chat.groups.length - 1, updated) };
+  return { ...chat, ...view, groups: replacing(chat.groups, chat.groups.length - 1, updated) };
 }
 
 function addActivity(chat, entry) {
-  return { ...chat, activity: appendCapped(chat.activity, entry, ACTIVITY_LIMIT) };
+  return { ...chat, activity: recentMessages(appendCapped(chat.activity, entry, ACTIVITY_LIMIT)) };
 }
 
 const stepRunning = (chat) => Boolean(chat.currentTurn) &&
@@ -133,7 +138,7 @@ const stepRunning = (chat) => Boolean(chat.currentTurn) &&
 // placed at once it would fold the running step away as finished work and
 // leave the steps a subagent takes next without the row they nest under.
 function addOutsideRun(chat, entry) {
-  if (stepRunning(chat)) return { ...chat, held: [...chat.held, entry] };
+  if (stepRunning(chat)) return { ...chat, held: recentMessages([...chat.held, entry]) };
   return appendEntry(chat, entry);
 }
 
@@ -148,7 +153,7 @@ function appendToHeld(chat, id, text) {
   if (index === -1) return chat;
   const held = chat.held.slice();
   held[index] = { ...held[index], text: held[index].text + text };
-  return { ...chat, held };
+  return { ...chat, held: recentMessages(held) };
 }
 
 function appendText(chat, id, text) {
@@ -159,7 +164,7 @@ function appendText(chat, id, text) {
   if (activityIndex !== -1) {
     const activity = next.activity.slice();
     activity[activityIndex] = { ...activity[activityIndex], text: activity[activityIndex].text + text };
-    next = { ...next, activity };
+    next = { ...next, activity: recentMessages(activity) };
   }
   return next;
 }
@@ -171,7 +176,7 @@ function addHistory(chat, event, now) {
   const building = chat.groups === BUILDING;
   let next = building ? chat : { ...chat, entries: chat.entries.slice(), turns: { ...chat.turns }, groups: BUILDING };
   for (const entry of event.entries) next = addMessage(next, { entry }, now);
-  return building ? next : { ...next, groups: groupByTurn(next.entries, chat.groups) };
+  return building ? next : withGroups({ ...next, groups: chat.groups }, next.entries);
 }
 
 function addMessage(chat, event, now) {
@@ -192,7 +197,7 @@ function addMessage(chat, event, now) {
   }
   // The first user message belongs to this run. Later corrections and
   // messages from earlier turns must never become its scheduled request.
-  if (chat.currentTurn && entry.role === 'YOU' && !chat.turns[chat.currentTurn]?.request) {
+  if (chat.currentTurn && entry.role === 'YOU' && !Object.hasOwn(chat.turns[chat.currentTurn], 'request')) {
     chat = { ...chat, turns: withTurn(chat, chat.currentTurn, { ...chat.turns[chat.currentTurn], request: entry }) };
   }
   if (chat.currentTurn && TURN_ROLES.has(entry.role)) return appendEntry(chat, { ...entry, turnId: chat.currentTurn });
@@ -511,7 +516,7 @@ export function hydrateChat(chat, snapshot, now = Date.now()) {
   let next = { ...createChat(chat.id), groups: BUILDING, reasoning: chat.reasoning, conversation: chat.conversation };
   const events = Array.isArray(snapshot?.events) ? snapshot.events : [];
   if (snapshot?.truncated) {
-    next = withGroups(next, [{ id: 'truncated', role: 'SYSTEM', text: 'Earlier messages are hidden.', at: now }]);
+    next = withGroups(next, [earlierNotice(now)]);
     // What is left of that run is still one turn: its steps belong to it
     // and its end settles them.
     if (beginsInsideRun(events)) next = startTurn(next, { seq: 'trimmed' }, now, true);
@@ -534,7 +539,7 @@ export function hydrateChat(chat, snapshot, now = Date.now()) {
     next = receiveChatEvent(next, event, now);
   }
   next.seq = Math.max(seq, next.seq);
-  next.groups = groupByTurn(next.entries);
+  next = withGroups({ ...next, groups: [] }, next.entries);
   // Text handed back to the message box before the snapshot came (the
   // draft a restart brings back, #736) is the window's, not the snapshot's.
   if (chat.restoreInput) {

@@ -63,6 +63,43 @@ test('the bridge accepts only a bounded query with a known filter and a valid ch
   assert.deepEqual(await search(), { items: [], next: null, incomplete: false });
 });
 
+test('an older search hit in an open chat points to the page in the save, beyond the live excerpt', async () => {
+  const messages = Array.from({ length: 100 }, (_, i) => message((i === 4 ? 'buried-needle' : 'row ' + i).padEnd(40_000, '.')));
+  const conversationId = 'long-chat';
+  const saved = saveSession({ messages, conversationId, toolMode: 'native' });
+  const live = { id: main, botId: null, lastActivity: Date.now(),
+    agent: { conversationId, conversation: messages, recoveryId: saved.id, toolMode: 'native' } };
+  const { search, call } = host(null, [live]);
+  const [match] = (await search('buried-needle', 'chats')).items;
+  assert.equal(match.chatId, main);
+  assert.equal(match.previewMatch, true);
+  assert.ok(match.page > 0);
+  const page = await call('detail', main, match.sessionId, match.page);
+  assert.match(page.report, /buried-needle/);
+  assert.ok(page.truncated && page.report.length < 40_000);
+});
+
+test('paging without a recovery file reads only the active conversation and only visible prose', async () => {
+  const agent = { recoveryId: 'unsaved-chat', toolMode: 'native', conversation: [
+    message('Earlier question'), { role: 'tool', content: 'hidden tool result' },
+    { role: 'assistant', content: 'Earlier reply' }, message('x'.repeat(150_000)),
+  ] };
+  const { call, chats, search } = host(null, [{ id: main, botId: null, lastActivity: Date.now(), agent }]);
+  chats.get = id => ({ id, agent });
+  const [match] = (await search('Earlier reply', 'chats')).items;
+  assert.equal(match.previewMatch, true);
+  assert.equal(match.sessionId, agent.recoveryId);
+  const page = await call('detail', main, match.sessionId, 0);
+  assert.match(page.report, /Earlier question[^]*Earlier reply/);
+  assert.doesNotMatch(page.report, /hidden tool result/);
+  assert.ok(page.pageCount > 2);
+  assert.throws(() => call('detail', other, agent.recoveryId, 0), /Open this bot/);
+  await assert.rejects(call('detail', main, 'different-chat', 0), /no longer available/);
+  const pending = call('detail', main, agent.recoveryId, 1);
+  agent.recoveryId = 'new-chat';
+  await assert.rejects(pending, /no longer available/);
+});
+
 test('All bots groups and joins within each owner and grants only the visible saved conversations', async () => {
   const a = profile('Books'), b = profile('Trips');
   const conversationId = 'same-conversation';

@@ -20,7 +20,7 @@ const TYPES = { chat: ['chat', 'Conversation'], report: ['doc', 'Report'], task:
   file: ['folder', 'Document'], memory: ['memory', 'Memory'], skill: ['layers', 'Skill'] };
 const profileName = bot => bot.qualifiedName ?? bot.name;
 
-function SavedChat({ chatId, row, onResume }) {
+export function SavedChat({ chatId, row, onResume }) {
   const [page, setPage] = useState(row.page ?? 0);
   const detail = useLoader(() => api.historyDetail(chatId, row.sessionId, page, row.reference), null, page);
   if (!detail.data) return <LoadError request={detail} label="saved conversation" loading />;
@@ -45,9 +45,9 @@ function HistoryRow({ row, chatId, profile, list, handlers, inspect, expanded, o
   const attached = row.type === 'file' && row.status === 'Attachment';
   const [icon, type] = attached ? ['clip', 'Attachment'] : TYPES[row.type];
   const live = historyChat(row, list, MAIN_BOT);
-  // A pinned reference can be read beside a draft even if its chat
-  // is open. Other live matches open directly, including completed work.
-  const preview = row.type === 'report' || (row.type === 'chat' && !!row.sessionId && (!live || row.pinned));
+  // An older match can be outside an open chat's window. Read that page
+  // here, with the same option to open the conversation as a pin.
+  const preview = row.type === 'report' || (row.type === 'chat' && !!row.sessionId && (!live || row.pinned || row.previewMatch));
   const folder = row.type === 'file' && !row.inChat && (!row.artifactId || !live?.ready);
   const open = useSubmission(async () => {
     if (preview) return onExpand();

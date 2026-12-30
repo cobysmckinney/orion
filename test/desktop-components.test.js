@@ -437,6 +437,27 @@ function conversationMenu({ groups = [], sessionUsage, showUsage = false, ...pro
     { act: fn => fn, chat: { groups, sessionUsage }, ...props }) });
 }
 
+test("a windowed conversation offers earlier pages beside the live messages and keeps a pending prompt", async () => {
+  const { ChatView } = await import("../src/desktop/renderer/ChatView.jsx");
+  const { createChat, hydrateChat } = await import("../src/desktop/renderer/chat-store.js");
+  const entries = Array.from({ length: 100 }, (_, id) => ({ id, role: "HISTORY", text: "a".repeat(40_000) }));
+  const chat = hydrateChat(createChat(waiting.chatId), { events: [{ type: "history", entries }, prompt] });
+  const summary = { id: chat.id, sessionId: "saved", status: "awaiting_approval" };
+  const show = summary => markup(ChatActionsContext.Provider, { value: {}, children: createElement(ChatView,
+    { chat, summary, chats: [summary], profiles: [], botGroups: [] }) });
+  const html = show(summary);
+  assert.match(html, /aria-expanded="false"[^>]*>Read earlier messages/);
+  assert.match(html, /Search history/);
+  assert.doesNotMatch(html, /class="history-body"|Earlier messages are hidden/);
+  assert.match(html, /data-prompt="open"/);
+  assert.deepEqual([...html.matchAll(/data-message-count="(\d+)"/g)].map(match => Number(match[1])), [6, 32, 32, 4]);
+  assert.match(conversationMenu({ chat, summary }), /Copy recent messages/);
+  const unsaved = show({ ...summary, sessionId: null });
+  assert.match(unsaved, /Earlier messages are hidden/);
+  assert.match(unsaved, /Search history/);
+  assert.doesNotMatch(unsaved, /Read earlier messages/);
+});
+
 test("the header offers only useful conversation actions and keeps optional totals with diagnostics", () => {
   const empty = conversationMenu({ summary: {}, groups: [{ entry: { role: "SYSTEM", text: "Welcome" } }] });
   assert.match(empty, /Activity and diagnostics/);

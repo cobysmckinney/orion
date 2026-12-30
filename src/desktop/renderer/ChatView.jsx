@@ -10,6 +10,7 @@ import { TaskQueue } from './TaskQueue.jsx';
 import { PromptCard } from './ApprovalCard.jsx';
 import { Greeting, Welcome } from './Welcome.jsx';
 import { ChatMenu } from './ChatMenu.jsx';
+import { SavedChat } from './HistoryPage.jsx';
 import { Message } from './Message.jsx';
 import { Turn, Spinner } from './Turn.jsx';
 import { restoredRequest } from './turns.js';
@@ -21,7 +22,7 @@ import { BRAND } from './brand.js';
 import { chatActivity, chatStatusView, chatTitle, pendingRestore, livePhase } from './chat-store.js';
 import { mayTakeFocus } from './focus-policy.js';
 import { sentMessages } from './composer-input.js';
-import { Button, useChange, RenameField } from './ui.jsx';
+import { Button, useChange, useLatest, RenameField } from './ui.jsx';
 import { DeleteChatPrompt } from './Dialogs.jsx';
 import { useChatActions } from './chat-actions.js';
 import { withShortcut } from '../shortcuts.js';
@@ -84,29 +85,44 @@ function useFirstMessage(count, latest) {
   return first;
 }
 
+// Read only the requested page, outside the live list. Neither paging nor
+// searching replaces the chat, its composer, or a question waiting below.
+function EarlierMessages({ chatId, sessionId }) {
+  const actions = useChatActions();
+  const [open, setOpen] = useState(false);
+  return <section className="earlier-messages" aria-label="Earlier messages">
+    <div className="wrap-row">
+      {sessionId ? <Button small aria-expanded={open} onClick={() => setOpen(value => !value)}>
+        {open ? 'Hide earlier messages' : 'Read earlier messages'}</Button> : <span className="subtext">Earlier messages are hidden.</span>}
+      <Button small variant="text" icon="search" onClick={() => actions.navigate('bot-history')}>Search history</Button>
+    </div>
+    {open && sessionId && <div className="history-body"><SavedChat chatId={chatId} row={{ sessionId }} /></div>}
+  </section>;
+}
+
 // Restored rows before the first live turn are stable across streaming
 // updates. Give Chromium a block to skip, and let React skip the whole
-// prefix. Keep the last row outside it for Retry and the next reply.
+// prefix. Keep block boundaries fixed as older messages leave so retained
+// rows stay mounted, including the reader's text selection.
 const BLOCK_ROWS = 32;
-const SavedMessages = memo(function SavedMessages({ groups, count, first, author, onLearnedAction, onHelp }) {
+const SavedMessages = memo(function SavedMessages({ groups, count, dropped, first, author, onLearnedAction, onRetry, onHelp }) {
   const blocks = [];
-  for (let start = 0; start < count; start += BLOCK_ROWS) {
+  for (let start = -(dropped % BLOCK_ROWS); start < count; start += BLOCK_ROWS) {
     const rows = [];
-    for (let index = start; index < start + BLOCK_ROWS; index++) {
+    for (let index = Math.max(0, start); index < Math.min(count, start + BLOCK_ROWS); index++) {
       const { entry } = groups[index];
       rows.push(index < first ? <div key={entry.id} className="earlier-message" aria-hidden="true" />
         : <Message key={entry.id} entry={entry} onLearnedAction={onLearnedAction} author={author}
-            request={restoredRequest(groups, index)} onRetry={null} onHelp={onHelp} />);
+            request={restoredRequest(groups, index)} onRetry={index === count - 1 ? onRetry : null} onHelp={onHelp} />);
     }
-    blocks.push(<div key={groups[start].entry.id} data-message-count={BLOCK_ROWS}
-      className="saved-messages" style={{ '--row-count': BLOCK_ROWS }}>{rows}</div>);
+    blocks.push(<div key={dropped + start} data-message-count={rows.length}
+      className="saved-messages" style={{ '--row-count': rows.length }}>{rows}</div>);
   }
   return blocks;
 }, (before, after) => {
-  if (before.count !== after.count || before.first !== after.first || before.author !== after.author ||
-      before.onLearnedAction !== after.onLearnedAction || before.onHelp !== after.onHelp) return false;
-  // restoredRequest also looks at the first entry after the block.
-  for (let index = 0; index <= before.count; index++) {
+  if (before.count !== after.count || before.dropped !== after.dropped || before.first !== after.first || before.author !== after.author ||
+      before.onLearnedAction !== after.onLearnedAction || before.onRetry !== after.onRetry || before.onHelp !== after.onHelp) return false;
+  for (let index = 0; index < before.count; index++) {
     if (before.groups[index] !== after.groups[index]) return false;
   }
   return true;
@@ -114,11 +130,10 @@ const SavedMessages = memo(function SavedMessages({ groups, count, first, author
 
 // onRetry: Try again on the last message, when it is a failed request and
 // the chat is idle (null otherwise). onHelp: opens a Help topic.
-const Conversation = memo(function Conversation({ groups, latest, turns, currentTurn, phase, phaseSince, needsUser, reasoning, onLearnedAction, onRevealFile, onOpenArtifact, onHistory, author, onRetry, onHelp }) {
+const Conversation = memo(function Conversation({ groups, dropped, latest, turns, currentTurn, phase, phaseSince, needsUser, reasoning, onLearnedAction, onRevealFile, onOpenArtifact, onHistory, author, onRetry, onHelp }) {
   const first = useFirstMessage(groups.length, latest);
   let count = 0;
-  while (count + 1 < groups.length && !groups[count].turnId) count++;
-  count -= count % BLOCK_ROWS;
+  while (count < groups.length && !groups[count].turnId) count++;
   const lastPart = new Map();
   // A verification notice can follow the last reply. Its task is still the
   // one whose evidence the main process holds.
@@ -133,8 +148,8 @@ const Conversation = memo(function Conversation({ groups, latest, turns, current
   const waitingTurn = currentTurn && turns[currentTurn] && !turns[currentTurn].finishedAt &&
     !lastPart.has(currentTurn) ? turns[currentTurn] : null;
   return <div id="messages" role="group" aria-label="Messages" onCopy={copyMessageSelection}>
-    {count > 0 && <SavedMessages groups={groups} count={count} first={first} author={author}
-      onLearnedAction={onLearnedAction} onHelp={onHelp} />}
+    {count > 0 && <SavedMessages groups={groups} count={count} dropped={dropped} first={first} author={author}
+      onLearnedAction={onLearnedAction} onRetry={count === groups.length ? onRetry : null} onHelp={onHelp} />}
     {groups.slice(count).map((group, offset) => {
       const index = count + offset;
       if (index < first) return <div key={`earlier-${index}`} className="earlier-message" aria-hidden="true" />;
@@ -265,6 +280,10 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   const conversation = useRef(null);
   const input = useRef(null);
   const following = useRef(savedScroll?.following ?? true);
+  const anchor = useRef(savedScroll?.anchor);
+  const earlier = chat.entries[0]?.id === 'truncated';
+  const groups = useMemo(() => earlier ? chat.groups.slice(1) : chat.groups, [chat.groups, earlier]);
+  const shownGroups = useLatest(groups);
   // The scroll position last seen, to tell the reader scrolling up from
   // content growing below.
   const lastTop = useRef(0);
@@ -283,8 +302,11 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
     lastTop.current = node.scrollTop;
   };
   const [atBottom, setAtBottom] = useState(savedScroll?.following ?? true);
-  const rememberScroll = node => actions.saveScroll(chat.id, following.current ? { following: true } :
-    { following: false, top: node.scrollTop, anchor: findAnchor(node, messageList()) });
+  const rememberScroll = node => {
+    anchor.current = following.current ? null : findAnchor(node, messageList(), shownGroups.current);
+    actions.saveScroll(chat.id, following.current ? { following: true } :
+      { following: false, top: node.scrollTop, anchor: anchor.current });
+  };
   // A restore stays in the store until the composer accepts it or keeps it
   // as unsent. An explicit request comes first, including when opening a chat.
   const [openingNonce] = useState(chat.restoreInput?.nonce);
@@ -321,19 +343,19 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
     actions.saveSelection(chat.id, input.current);
   }, []);
 
-  // Restore this chat's scroll position (or follow its latest output).
+  // Restore the same row after a switch or a change to the start of the window.
   useLayoutEffect(() => {
     const node = conversation.current;
     if (!node) return undefined;
     if (following.current) { pinToBottom(); return undefined; }
-    const release = scrollToAnchor(node, messageList(), savedScroll.anchor);
-    if (!release) node.scrollTop = savedScroll.top ?? 0;
+    const release = scrollToAnchor(node, messageList(), anchor.current, shownGroups.current);
+    if (!release) node.scrollTop = savedScroll?.top ?? 0;
     lastTop.current = node.scrollTop;
     if (!release) return undefined;
     // Once the view has been drawn the item is on screen and stays laid out.
     let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(release); });
     return () => { cancelAnimationFrame(frame); release(); };
-  }, []);
+  }, [chat.dropped]);
   useEffect(() => { if (!chat.prompt) input.current?.focus(); }, []);
   useEffect(() => {
     if (composeRequest) actions.consumeCompose(composeRequest);
@@ -435,8 +457,9 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
         <ErrorBoundary area="conversation">
         <SpeakingBot.Provider value={bot?.id}>
         <ReplyChat.Provider value={chat.id}>
+        {earlier && <EarlierMessages key={summary?.sessionId} chatId={chat.id} sessionId={summary?.sessionId} />}
         <Conversation key={chat.hydrated} latest={atBottom}
-          groups={chat.groups} turns={chat.turns} currentTurn={chat.currentTurn} phase={phase} phaseSince={chat.phaseSince} reasoning={chat.reasoning}
+          groups={groups} dropped={chat.dropped} turns={chat.turns} currentTurn={chat.currentTurn} phase={phase} phaseSince={chat.phaseSince} reasoning={chat.reasoning}
           needsUser={Boolean(chat.prompt || summary?.browserWait || summary?.browserPaused)} onLearnedAction={onLearnedAction} onRevealFile={onRevealFile} onOpenArtifact={onOpenArtifact} author={bot?.name}
           onHistory={busy || waiting ? null : onHistory} onRetry={busy || waiting ? null : retry} onHelp={onHelp} />
         </ReplyChat.Provider>
