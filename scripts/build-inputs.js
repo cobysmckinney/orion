@@ -8,13 +8,29 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const PROJECT_ROOT = fileURLToPath(new URL('..', import.meta.url));
+export const PROJECT_ROOT = fs.realpathSync.native(fileURLToPath(new URL('..', import.meta.url)));
 export const MANIFEST_VERSION = 1;
 // Files that shape every build without being part of its module graph (the
 // build's own Vite config is added to these).
 export const BUILD_FILES = ['scripts/build-inputs.js'];
 // Tools whose version changes the output; the bundled packages come from the graph.
 export const BUILD_TOOLS = ['vite', 'rolldown'];
+
+// The build script and tools are added even for an empty graph. Check the
+// actual entry points and dependencies independently of the recorded keys.
+const ENTRY_FILES = {
+  'src/desktop/dist-inputs.json': ['vite.config.js', 'src/desktop/index.html'],
+  'site/demo-inputs.json': ['site/vite.config.js', 'site/demo/index.html', 'site/demo/main.jsx'],
+};
+
+function missingInputs(manifest, { sources, packages }) {
+  const entries = ENTRY_FILES[toPosix(path.normalize(manifest))];
+  if (!entries) return [];
+  const files = [...BUILD_FILES, ...entries, 'src/desktop/renderer/main.jsx'];
+  const dependencies = [...BUILD_TOOLS, 'react', 'react-dom'];
+  return [...files.filter(file => !sources?.[file]), ...dependencies.filter(name => !packages?.[name])]
+    .map(key => `${manifest} is missing ${key}`);
+}
 
 // Line endings are normalized: .gitattributes makes checkouts LF, and a
 // stray CRLF copy must not read as a different source.
@@ -41,17 +57,25 @@ export function lockedVersions(root = PROJECT_ROOT) {
   return name => lock.packages?.[`node_modules/${name}`]?.version ?? null;
 }
 
+// Vite can expand a Windows 8.3 name on just one side of the comparison.
+// Resolve both through the OS before deciding what's inside the project.
+function projectFile(root, file) {
+  const relative = path.relative(root, fs.realpathSync.native(file));
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
+  return toPosix(relative);
+}
+
 // Module ids as Rollup reports them: absolute paths, possibly with a query,
 // plus virtual modules (\0...) that have no file.
 export function sourceFilesOf(moduleIds, root = PROJECT_ROOT) {
+  const project = fs.realpathSync.native(root);
   const files = new Set();
   for (const id of moduleIds) {
     if (!id || id.startsWith('\0')) continue;
     const file = id.split('?')[0];
     if (!path.isAbsolute(file) || !fs.existsSync(file)) continue;
-    const relative = toPosix(path.relative(root, file));
-    if (relative.startsWith('../')) continue;
-    files.add(relative);
+    const relative = projectFile(project, file);
+    if (relative) files.add(relative);
   }
   return [...files].sort();
 }
@@ -95,7 +119,8 @@ function sortKeys(object) {
 
 // Assets referenced with new URL(..., import.meta.url) are emitted without
 // entering the module graph; the transform hook still sees every file read.
-export function buildInputsPlugin({ manifest }) {
+export function buildInputsPlugin({ manifest, root = PROJECT_ROOT }) {
+  const project = fs.realpathSync.native(root);
   const seen = new Set();
   let outDir, configFile;
   return {
@@ -114,14 +139,18 @@ export function buildInputsPlugin({ manifest }) {
     },
     writeBundle() {
       const ids = [...seen, ...this.getModuleIds(), configFile];
-      const manifestPath = path.join(PROJECT_ROOT, manifest);
+      const manifestPath = path.join(project, manifest);
+      const output = projectFile(project, outDir);
+      if (!output) throw new Error(`Build output is outside the project: ${outDir}`);
       const record = {
         version: MANIFEST_VERSION,
         note: 'Written by the build (scripts/build-inputs.js). Checked by test/build-inputs.test.js.',
-        output: toPosix(path.relative(PROJECT_ROOT, outDir)),
-        ...describeInputs(sourceFilesOf(ids)),
+        output,
+        ...describeInputs(sourceFilesOf(ids, project), project),
         outputs: describeOutputs(outDir),
       };
+      const missing = missingInputs(manifest, record);
+      if (missing.length) throw new Error(missing.join('\n'));
       fs.writeFileSync(manifestPath, `${JSON.stringify(record, null, 2)}\n`);
     },
   };
@@ -132,7 +161,8 @@ export function buildInputsPlugin({ manifest }) {
 export function staleBuildReasons(manifest, root = PROJECT_ROOT) {
   const record = JSON.parse(fs.readFileSync(path.join(root, manifest), 'utf8'));
   if (record.version !== MANIFEST_VERSION) return [`${manifest} has version ${record.version}, not ${MANIFEST_VERSION}`];
-  const reasons = [];
+  const reasons = missingInputs(manifest, record);
+  if (reasons.length) return reasons;
   for (const [file, hash] of Object.entries(record.sources)) {
     const absolute = path.join(root, file);
     if (!fs.existsSync(absolute)) reasons.push(`${file} was removed`);

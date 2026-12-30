@@ -3,7 +3,7 @@
   "note": "Written by the build (scripts/build-inputs.js). Checked by test/build-inputs.test.js.",
   "output": "site/public/demo",
   "sources": {
-    "scripts/build-inputs.js": "f602dad4e8006004646e8a0ec5c7f679f3eb1a9223f2930c9e6669865b4dec7c",
+    "scripts/build-inputs.js": "9bbe0e376c23f81c11e49c9edf958cb7015a7c156d7a91617b0ce58fbd912f93",
     "site/demo/backend.js": "99e2a329b889e41c406300c53a8562ec71eb7d450a1645cbe9894f959f60c3a7",
     "site/demo/demo.css": "693892f1c70f37f504e0b1852c92884633b08a0e2a20cef3b64a72d7e6bd7317",
     "site/demo/driver.js": "f1a5983417f82afaf3d597796d1da975bbc34680b37fb4025a6ce8b466ca6261",
