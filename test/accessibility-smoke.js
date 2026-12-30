@@ -3246,6 +3246,78 @@ async function checkForcedColors(selector) {
   }
 }
 
+// Each shortcut starts discovery with its own connection. A refused
+// client or an offline server must leave all other routes available.
+async function checkNoKeyRoutes() {
+  await check('first run: no key', { required: ['#first-run-codex', '#first-run-claude', '#first-run-ollama', '#first-run-lmstudio', '.first-run-copy-button', '#first-run-manual'] });
+  assert.deepEqual(await js("[...document.querySelectorAll('.first-run h2')].map(h => h.textContent)"),
+    ['Use an existing sign-in', 'Connect a local server', 'Request access']);
+  const before = await js('a11yDemo.providerSaves.length');
+  await js("a11yDemo.holdRequests('provider')");
+  try {
+    for (const [service, port] of [['codex'], ['claude'], ['ollama', 11434], ['lmstudio', 1234]]) {
+      const index = await js('a11yDemo.calls.length');
+      await click(`#first-run-${service}`);
+      await until(`a11yDemo.calls.length === ${index + 1}`, `${service} starts discovery`);
+      assert.equal(await js("document.getElementById('first-run-service').value"), service);
+      assert.ok(await js("!document.querySelector('#first-run-url, #first-run-key') && !document.getElementById('first-run-model').value"));
+      const request = await js('a11yDemo.calls.last');
+      assert.equal(request.model, '');
+      if (port) assert.deepEqual([request.kind, request.apiUrl, request.apiKey], ['api', `http://localhost:${port}/v1`, 'not-needed']);
+      else assert.deepEqual([request.kind, 'apiUrl' in request, 'apiKey' in request], [service, false, false]);
+      await js(`a11yDemo.calls[${index}]()`);
+      await until("document.querySelector('.first-run .check-result')?.textContent === 'Sample refusal'", `${service} is unavailable`);
+      if (service === 'codex') await check('first run: sign-in unavailable', { required: ['#first-run-back', '#first-run-settings'] });
+      await click('#first-run-back');
+      await until("document.querySelector('.first-run')?.dataset.screen === 'no-key'", 'Back returns to the alternatives');
+    }
+    assert.equal(await js('a11yDemo.calls.length'), 4, 'no other server was queried');
+  } finally { await js('a11yDemo.calls.restore()'); }
+  await click('.first-run-option summary');
+  await check('first run: request access');
+  // Stand in for the clipboard before exercising Copy.
+  await js("Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { a11yDemo.copied = text; } } }); true");
+  try {
+    await click('.first-run-copy-button');
+    await until("a11yDemo.copied === document.getElementById('first-run-request').textContent", 'Copy gives the complete visible request');
+    assert.doesNotMatch(await js('a11yDemo.copied'), /sample-key|models\.invalid/);
+  } finally { await js('delete navigator.clipboard; delete a11yDemo.copied; true'); }
+  await click('#first-run-manual');
+  await until(`document.getElementById('first-run-url')?.value === 'https://models.invalid/v1' &&
+    document.getElementById('first-run-model').value === 'manual' && !document.getElementById('first-run-key').value`,
+    'manual setup still has the original address and model with a blank key');
+  await js("document.getElementById('first-run-model').select()");
+  await window.webContents.insertText('manual-updated');
+  await js("document.getElementById('first-run-key').focus()");
+  await window.webContents.insertText('sample-key');
+  await click('#first-run-back');
+  await until("!!document.getElementById('first-run-request')", 'return to access request');
+  assert.equal(await js('a11yDemo.providerSaves.length'), before, 'opening, checking and leaving alternatives saves nothing');
+}
+
+async function checkSignedInSetup() {
+  await js("a11yDemo.deliver({ type: 'setup-required' }); true");
+  await click('#first-run-start');
+  await click('#first-run-no-key');
+  await js("a11yDemo.holdRequests('provider')");
+  try {
+    await click('#first-run-codex');
+    await until("a11yDemo.calls.last?.kind === 'codex'", 'the existing sign-in is checked');
+    await js("a11yDemo.calls[0]({ message: 'Signed in', reachable: true, auth: 'ok', models: ['client-model'] })");
+    await until("!!document.querySelector('select#first-run-model option[value=client-model]')", 'the signed-in client lists its models');
+    await selectOption('first-run-model', 'client-model');
+    await until("a11yDemo.calls.last.model === 'client-model'", 'the client checks the selected model');
+    await js("a11yDemo.calls[1]({ message: 'Available', reachable: true, auth: 'ok', generation: 'pass' })");
+    await until("!!document.querySelector('.first-run .check-result.form-ok')", 'the client answered');
+    await click('#first-run-continue');
+    await until("!!document.getElementById('first-run-finish')", 'setup completes with a sign-in');
+    const saved = await js("a11yDemo.providerSaves.at(-1)");
+    assert.deepEqual([saved.kind, saved.model, saved.hasUrl, saved.hasKey], ['codex', 'client-model', false, false]);
+    await click('#first-run-finish');
+    await until("!document.querySelector('.first-run') && !!document.getElementById('input')", 'the signed-in client reaches the composer');
+  } finally { await js('a11yDemo.calls.restore()'); }
+}
+
 async function run() {
   // Reduced motion, which the app supports: nothing is part way through a
   // transition (a theme change, a panel sliding in) when axe measures it.
@@ -3501,17 +3573,18 @@ async function run() {
   await window.webContents.insertText('sample-key');
   await click('#first-run-no-key');
   await until("document.querySelector('.first-run')?.dataset.screen === 'no-key'", 'the no-key screen');
-  await check('first run: no key');
+  await checkNoKeyRoutes();
   await js("[...document.querySelectorAll('.first-run button')].find(button => button.textContent === 'Back').click()");
   await until("document.querySelector('.first-run')?.dataset.screen === 'connect'", 'back to Connect');
   assert.ok(await js(`document.getElementById('first-run-service').value === 'other' &&
     document.getElementById('first-run-url').value === 'https://models.invalid/v1' &&
-    document.getElementById('first-run-model').value === 'manual' && !document.getElementById('first-run-key').value`),
+    document.getElementById('first-run-model').value === 'manual-updated' && !document.getElementById('first-run-key').value`),
     'Back keeps the destination and model but clears the secret');
   const calls = 'window.a11yDemo.calls';
   await js("window.a11yDemo.holdRequests('provider')");
   try {
-    await selectOption('first-run-service', 'ollama');
+    await click('#first-run-no-key');
+    await click('#first-run-ollama');
     await until(`${calls}.length === 1 && !${calls}.last.model`, 'setup lists the local models automatically');
     await js(`${calls}[0]({ message: 'Available', reachable: true, auth: 'ok', models: ['sample-model'] })`);
     await until("!!document.querySelector('select#first-run-model option[value=sample-model]')", 'setup offers the provider’s model');
@@ -3526,6 +3599,7 @@ async function run() {
     await until("!document.getElementById('first-run-continue').disabled", 'the model is ready');
     await click('#first-run-continue');
     await until("document.querySelector('.first-run')?.dataset.screen === 'ready'", 'the last screen');
+    assert.equal(await js("a11yDemo.providerSaves.at(-1)?.toolMode"), 'bridge', 'setup saves the working text bridge');
     await check('first run: ready', { required: ['#first-run-finish'] });
   } finally { await js(`${calls}.restore()`); }
   await js("a11yDemo.holdRequests('ready')");
@@ -3538,6 +3612,7 @@ async function run() {
   } finally { await js(`${calls}.restore()`); }
   await click('#first-run-finish');
   await until("!document.querySelector('.first-run') && !!document.getElementById('input')", 'retry starts the chat');
+  await checkSignedInSetup();
 }
 
 runDemo(async view => {

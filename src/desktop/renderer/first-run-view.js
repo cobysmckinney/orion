@@ -1,5 +1,5 @@
 // First-run setup (#755), including the no-key help on the Connect step.
-import { OTHER_GOOGLE_PRESET, OTHER_NAME, DEFAULT_TOOL_MODE, findPreset, hasResource, presetAddress, presetConnection, formKey, serviceMenu, isOtherService, canQueryModels } from '../../provider-presets.js';
+import { OTHER_GOOGLE_PRESET, OTHER_NAME, DEFAULT_TOOL_MODE, findPreset, hasResource, presetAddress, presetConnection, presetModel, formKey, serviceMenu, isOtherService, canQueryModels } from '../../provider-presets.js';
 
 // The services Connect offers, in order: the offered API services, any
 // other OpenAI- or Google-compatible server (one choice, with its API
@@ -31,6 +31,19 @@ export function modelQueryReady(values) {
 
 // The form's starting values: the first preset, nothing typed.
 export const BLANK_CONNECTION = Object.freeze({ service: FIRST_RUN_SERVICES[0].id, apiUrl: '', resource: '', apiKey: '', model: '' });
+
+// Initialize the whole editor before discovery runs. A shortcut changes
+// both kind and destination. Only switching format on the same Other
+// server can carry typed credentials across a change of service.
+export function setupConnection(id, previous = BLANK_CONNECTION) {
+  const { id: service, kind } = serviceOf(id);
+  const preset = findPreset(service);
+  const same = previous.service === service || (isOtherService(previous.service) && isOtherService(service));
+  const draft = same ? previous : { ...BLANK_CONNECTION, model: presetModel(preset) };
+  const values = { ...draft, kind, service };
+  return { ...values, apiUrl: connectionAddress(values), apiKey: kind === 'api' && !preset?.keyless ? draft.apiKey : '',
+    toolMode: kind === 'api' ? preset?.toolMode ?? DEFAULT_TOOL_MODE : 'bridge' };
+}
 
 // Moving back is not a save. Keep only the fields needed to resume typing
 // and never carry a key or a URL with embedded credentials through Back.

@@ -4,7 +4,9 @@ Open the Gizmo shortcut, or run `npm start desktop` from a checkout. The desktop
 
 On first launch, choose a [model service](providers.md). Enter the address and key if your service needs them. Choose from the available models or type a model ID when the service can’t list them. You can also use a local Codex or Claude Code sign-in.
 
-**I don't have a key** offers a request you can send to whoever runs the service. **Set up in Settings instead** opens AI model in Settings. The banner there offers **Set up step by step** to return.
+Choose **I don't have a key** to try a signed-in Codex or Claude Code client, or a local model running in Ollama or LM Studio. Gizmo checks the service you select. You can also copy a request for whoever manages your service or enter a server manually. **Back** restores your address and model with the key blank.
+
+**Import setup** on the welcome screen lets you bring a setup from another computer. **Set up in Settings instead** opens AI model in Settings. The banner there offers **Set up step by step** to return.
 
 ## The window
 

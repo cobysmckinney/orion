@@ -2105,16 +2105,19 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 .first-run-card h1 { margin: 16px 0 10px; font: 600 34px/1.1 var(--display); letter-spacing: -.03em; }
 .first-run-card h1:focus { outline: 0; }
 .first-run-lead { color: var(--muted); font-size: var(--t-body); }
-.first-run-hint { margin-top: 10px; color: var(--muted); font-size: var(--t-ui); }
-.first-run-hint .wide { margin: 0; }
+.first-run-option { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.first-run-option h2 { font-size: var(--t-body); font-weight: 600; }
+.first-run-option p, .first-run-fields > .wide:not(.field) { margin-top: 4px; color: var(--muted); font-size: var(--t-ui); }
+.first-run-option .wrap-row { gap: 8px 12px; margin-top: 10px; }
+.first-run-option summary { cursor: pointer; font-size: var(--t-ui); }
 .first-run-list { margin: 20px 0 0; padding: 0; list-style: none; }
 .first-run-list li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); font-size: var(--t-ui); }
 .first-run-list svg { flex: none; color: var(--muted); }
 .first-run-fields { display: grid; gap: 12px; margin-top: 14px; }
-.first-run-fields input, .first-run-model input { width: 100%; }
-.first-run-check, .first-run-model { margin-top: 14px; }
-.first-run-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 24px; }
-.first-run-foot { margin-top: 8px; margin-left: -10px; }
+.first-run .editor { margin: 0; padding: 0; background: transparent; }
+.first-run-fields input { width: 100%; }
+.first-run-actions, .first-run .editor-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px; margin-top: 24px; }
+.first-run-foot { flex-basis: 100%; margin-left: -10px; }
 .first-run-steps { padding-bottom: 10px; }
 .first-run-copy { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--well); color: var(--ink); font: var(--t-ui)/1.5 var(--sans); white-space: pre-wrap; }
 

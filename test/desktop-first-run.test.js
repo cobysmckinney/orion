@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   FIRST_RUN_SERVICES, BLANK_CONNECTION, serviceOf, connectionAddress, missingForCheck, checkFields, saveFields, checkPassed, modelQueryReady,
-  NO_KEY_REQUEST, KEY_STORAGE_HINT, connectionDraft, checkFailed,
+  NO_KEY_REQUEST, KEY_STORAGE_HINT, connectionDraft, setupConnection, checkFailed,
 } from "../src/desktop/renderer/first-run-view.js";
 import { PROVIDER_PRESETS, PLACEHOLDER_KEY, OFFERED_PRESETS } from "../src/provider-presets.js";
 
@@ -89,6 +89,33 @@ test("Continue needs an answer from this model, independently of discovery and n
   assert.equal(checkPassed({ ...listed, generation: "pass", nativeTools: "fail", toolMode: "bridge", models: [] }), true);
   assert.equal(checkPassed({ ...listed, generation: "pass", nativeTools: "pass" }), true);
   assert.equal(checkPassed({ ...listed, generation: "pass", auth: "rejected" }), false);
+});
+
+test("no-key shortcuts initialize the editor and its first query without borrowing the managed server's fields", () => {
+  const server = connection({ service: "other", apiUrl: "https://models.example/v1", apiKey: "fixture-token", model: "manual" });
+  const draft = connectionDraft(server);
+  for (const [kind, name] of [["codex", "Codex"], ["claude", "Claude Code"]]) {
+    const client = setupConnection(kind, server);
+    assert.deepEqual([client.kind, client.service, client.apiUrl, client.apiKey, client.model], [kind, kind, "", "", ""]);
+    assert.equal(modelQueryReady(client), true);
+    assert.deepEqual(checkFields(client), { kind, name, model: "" });
+    assert.deepEqual(saveFields({ ...client, model: "chosen" }), { kind, name, model: "chosen", toolMode: "bridge" });
+  }
+  for (const [id, url] of [["ollama", "http://localhost:11434/v1"], ["lmstudio", "http://localhost:1234/v1"]]) {
+    const local = setupConnection(id, server);
+    assert.deepEqual([local.kind, local.service, local.apiUrl, local.apiKey, local.model], ["api", id, url, "", ""]);
+    assert.deepEqual([checkFields(local).apiUrl, checkFields(local).apiKey], [url, PLACEHOLDER_KEY]);
+    assert.equal(modelQueryReady(local), true);
+    assert.equal(saveFields(local).apiKey, PLACEHOLDER_KEY);
+  }
+  const resumed = setupConnection(draft.service, draft);
+  assert.deepEqual([resumed.apiUrl, resumed.model, resumed.apiKey], [server.apiUrl, server.model, ""]);
+  assert.equal(modelQueryReady(resumed), false);
+  assert.equal(missingForCheck(resumed), "Paste the key.");
+  const google = setupConnection("google-other", server);
+  assert.deepEqual([google.apiUrl, google.apiKey, google.model], [server.apiUrl, server.apiKey, server.model]);
+  assert.equal(checkFields(google).dialect, "google");
+  assert.equal(setupConnection("openai", google).apiKey, "");
 });
 
 test("Back retains non-secret fields and never carries an API key or URL credentials", () => {
