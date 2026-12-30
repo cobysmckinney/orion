@@ -24,6 +24,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runDemo } from './helpers/demo-window.js';
 import { checkAccountRetry } from './helpers/account-retry-smoke.js';
+import { checkSuggestionChoice, checkUnknownHistory } from './helpers/address-bar-smoke.js';
 
 const AXE = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8');
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
@@ -3984,7 +3985,9 @@ async function run() {
   await until("!!document.getElementById('browser-attention')", 'the offscreen tab requests help');
   await check('browser waiting tab', { required: ['#browser-attention', '#browser-more-tabs', '#browser-library-toggle'] });
   await checkAddressSuggestions();
+  await checkSuggestionChoice({ js, until, press, nextPaint, window });
   await js("window.a11yDemo.deliver({type:'browser-state', view:{tabs:[]}})");
+  await checkUnknownHistory({ js, until, click });
   await js("document.getElementById('browser-toggle').click()");
   await until("!document.getElementById('browser-panel')", 'the Browser panel closes');
 

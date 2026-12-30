@@ -20,7 +20,7 @@ const { createBookmarkStore } = await import("../src/browser/bookmarks.js");
 const { diagnosticEvents } = await import("../src/diagnostics.js");
 const { BROWSER_OPERATIONS } = await import("../src/browser/operations.js");
 const { DATA_DIR_LABEL } = await import("../src/constants.js");
-const { visitsOf, timelineOf, timelineText, byDay, dayLabel, suggestionRows } = await import("../src/desktop/renderer/browser-panel-view.js");
+const { visitsOf, timelineOf, timelineText, byDay, dayLabel, suggestionRows, chosenRow } = await import("../src/desktop/renderer/browser-panel-view.js");
 
 const DAY = 24 * 60 * 60 * 1000;
 let fileCount = 0;
@@ -303,6 +303,11 @@ test("suggestions: this chat's tabs, bookmarks, visited pages not already there,
   assert.deepEqual(rows.map((row) => row.kind), ["tab", "bookmark", "visited", "search", "ask"]);
   assert.equal(rows[2].url, "https://fabrikam.example/calculator", "a visit already open as a tab is not repeated");
   assert.equal(rows.at(-1).text, "fab");
+  const searching = suggestionRows("fab").findIndex((row) => row.kind === "search");
+  assert.equal(searching, 0, "before the visited pages arrive");
+  assert.equal(rows[chosenRow(rows, "search")].kind, "search", "a choice follows its row, not its place (#1560)");
+  assert.equal(chosenRow(rows, null), -1);
+  assert.equal(chosenRow(rows, "tab:closed"), -1);
   assert.deepEqual(suggestionRows("   ", { tabs, bookmarks, visits }), []);
   assert.deepEqual(suggestionRows("zzz", { tabs, bookmarks, visits }).map((row) => row.kind), ["search", "ask"]);
 });

@@ -562,6 +562,12 @@ export function suggestionRows(typed, { tabs = [], bookmarks = [], visits = [] }
   return [...shown, ...saved, ...visited, { kind: 'search', key: 'search', text: query }, { kind: 'ask', key: 'ask', text: query }];
 }
 
+// Which of the rows ↑ or ↓ chose. The key names it: rows arrive and leave
+// above it as the visited pages load. -1: none, or it is no longer there.
+export function chosenRow(rows, key) {
+  return key === null ? -1 : rows.findIndex(row => row.key === key);
+}
+
 // The suggestion groups' headings, by row kind.
 export const SUGGESTION_GROUPS = Object.freeze({ tab: 'Open tabs', bookmark: 'Bookmarks', visited: 'Visited', search: 'More', ask: 'More' });
 
