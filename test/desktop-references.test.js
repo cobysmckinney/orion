@@ -111,11 +111,22 @@ test('different paths with the same name include enough parent context, keeping 
   assert.deepEqual(labels('./a/Reports/ and ./b/Reports/'), ['a/Reports', 'b/Reports']);
 });
 
-test('bare filenames in prose are editable text unless quoted or uniquely recorded for this reply', () => {
+test('only invited people and unique recorded outputs become references without a display choice', () => {
   const text = 'Please do not create notes.md yet';
-  assert.deepEqual(chipRanges(text), []);
-  assert.deepEqual(chipRanges('Zip C:\\Reports excluding backups.zip').map(r => r.value), ['C:\\Reports']);
-  assert.deepEqual(chipRanges('Compare "notes.md" and ./old/notes.md').map(r => r.value), ['notes.md', './old/notes.md']);
+  const zip = 'Zip C:\\Reports excluding backups.zip';
+  const comparison = 'Compare "notes.md" and ./old/notes.md';
+  const paths = 'Compare "C:\\Team Folder\\notes.md" and "./b/notes.md"';
+  const collapsed = value => chipRanges(value, [], undefined, 0, { includePaths: true });
+  for (const value of [text, zip, comparison, paths, '/tmp/results.json', '📎 notes.txt', 'Open docs/readme.md']) {
+    assert.deepEqual(chipRanges(value), [], value);
+  }
+  assert.deepEqual(collapsed(text), []);
+  assert.deepEqual(collapsed(zip).map(r => r.value), ['C:\\Reports']);
+  assert.deepEqual(collapsed(comparison).map(r => r.value), ['./old/notes.md']);
+  assert.deepEqual(collapsed(paths).map(r => [r.label, paths.slice(r.start, r.end)]),
+    [['Team Folder\\notes.md', '"C:\\Team Folder\\notes.md"'], ['b/notes.md', '"./b/notes.md"']]);
+  const request = '@Review ' + paths;
+  assert.deepEqual(chipRanges(request, botMentions(request, peers).invited).map(r => r.value), ['@Review']);
   const files = [{ id: 1, name: 'notes.md', folder: '/work' }];
   assert.deepEqual(chipRanges(text, [], files).map(r => replyFileId(r, files)), [1]);
   files.push({ id: 2, name: 'notes.md', folder: '/other' });

@@ -25,7 +25,7 @@ function passageMap({ blocks }) {
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (node.parentElement.closest('[data-reply-control]')) continue;
       const chip = node.parentElement.closest('.reference-chip');
-      const value = chip?.dataset.quoteText ?? node.data;
+      const value = chip?.dataset.quoteText ?? node.parentElement.closest('.compact-path')?.dataset.raw ?? node.data;
       parts.push({ node, start: text.length, end: text.length + value.length, value });
       text += value;
     }
@@ -64,6 +64,9 @@ export async function readPassage({ root, range }, conversationId) {
   const map = passageMap(reply);
   const selected = map.parts.filter(part => range.intersectsNode(part.node));
   const first = selected[0], last = selected.at(-1);
+  if (selected.some(part => part.node.parentElement.closest('.compact-path'))) {
+    throw new Error('Expand paths before quoting this passage.');
+  }
   if (!first || !inSourceOrder(map.parts, selected)) {
     throw new Error('Select one continuous passage in the original reply order.');
   }
@@ -88,6 +91,10 @@ export async function showPassage(quote) {
   const first = parts.find(part => part.end > quote.start);
   const last = parts.find(part => part.end >= end);
   if (!first || !last || text.slice(quote.start, end) !== quote.text) throw new Error(changed);
+  if (parts.some(part => part.end > quote.start && part.start < end && part.node.parentElement.closest('.compact-path'))) {
+    throw new Error('Expand paths before returning to this passage.');
+  }
+  if (first.value !== first.node.data || last.value !== last.node.data) throw new Error(changed);
   const range = new Range();
   range.setStart(first.node, quote.start - first.start);
   range.setEnd(last.node, end - last.start);

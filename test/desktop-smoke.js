@@ -847,21 +847,37 @@ try {
     await key({ key: 'Enter' }, input);
     await until("document.querySelectorAll('.invited-bots li').length === 2");
     assert.equal(await js(input + '.value.trim()'), request);
-    assert.deepEqual(await js("[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.label)"), labels);
+    const invited = ['@Price-watch-bot', '@Gizmo'];
+    const draftLabels = "[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.label)";
+    assert.deepEqual(await js(draftLabels), invited, 'paths start as editable text alongside the invitations');
+    await clickBot('#draft-paths');
+    await until("document.getElementById('draft-paths').textContent === 'Expand paths'");
+    assert.deepEqual(await js(draftLabels), labels);
+    assert.equal(await js(input + '.value.trim()'), request, 'shortening preserves quotes and paths');
     await shot('bots-invited');
     await clickBot('#send');
     await until("!!document.querySelector('.work-summary .board-team') && " + idle);
     const sent = "[...document.querySelectorAll('#messages .message-user')].at(-1)";
-    assert.deepEqual(await js(`[...${sent}.querySelectorAll('.reference-chip')].map(chip => chip.textContent)`), labels);
+    assert.deepEqual(await js(`[...${sent}.querySelectorAll('.reference-chip')].map(chip => chip.textContent)`), invited);
+    assert.equal(await js(`${sent}.querySelectorAll('.compact-path').length`), 0, 'the draft choice never shortens a sent message');
+    assert.equal(await js(`${sent}.querySelector('.message-content').innerText.includes(${JSON.stringify('"' + folder + '"')})`), true);
     assert.equal(await js(`${sent}.querySelector('strong').textContent`), '@Price-watch-bot', 'emphasis alone never invites');
-    assert.equal(await js(`(() => {
+    const copySelection = () => js(`(() => {
       const message = ${sent}.querySelector('.message-content');
       const selection = getSelection(), clipboardData = new DataTransfer();
       selection.selectAllChildren(message);
       message.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData }));
       selection.removeAllRanges();
       return clipboardData.getData('text/plain');
-    })()`), request.replaceAll('**', ''), 'a selection keeps quotes, full paths and paragraph breaks without new lines around chips');
+    })()`);
+    assert.equal(await copySelection(), request.replaceAll('**', ''), 'a selection keeps quotes, full paths and paragraph breaks');
+    await js(`${sent}.querySelector('.message-paths').click()`);
+    await until(`${sent}.querySelectorAll('.compact-path').length === 3`);
+    assert.deepEqual(await js(`[...${sent}.querySelectorAll('.reference-chip, .compact-path')].map(node => node.textContent)`), labels);
+    assert.deepEqual(await js(`[...${sent}.querySelectorAll('.compact-path')].map(node => [node.title, node.getAttribute('aria-label')])`),
+      [folder, 'C:\\Team\\Q1 Plans', 'docs/readme.md'].map(path => [path, path]));
+    assert.equal(await js(`${sent}.querySelectorAll('button[data-kind=folder], button[data-kind=file]').length`), 0);
+    assert.equal(await copySelection(), request.replaceAll('**', ''), 'copy restores shortened paths, including their quotes');
     await shot('message-references');
     assert.equal(await js("document.querySelectorAll('.work-summary .board-team .bot-avatar').length"), 2);
     assert.ok(await js("[...document.querySelectorAll('#messages .answer')].at(-1).textContent.includes('The quote is current.')"));
@@ -873,10 +889,6 @@ try {
     await until("window.orion.learning.teamwork().then(view => view.pairs.length === 3 && view.pairs.every(pair => pair.tasks > 0))");
     await shot('bot-board');
     await watchClipboard(async copied => {
-      await window.webContents.executeJavaScript(`${sent}.querySelector('[data-kind=folder]').click()`, true);
-      assert.ok(await copiedBecomes(copied, text => text === folder), 'the chip copies the full folder path');
-      await window.webContents.executeJavaScript(`${sent}.querySelector('[data-kind=file]').click()`, true);
-      assert.ok(await copiedBecomes(copied, text => text === 'docs/readme.md'), 'a second chip copies only the relative path');
       await window.webContents.executeJavaScript(`${sent}.querySelector('.message-actions button').click()`, true);
       assert.ok(await copiedBecomes(copied, text => clipboardLines(text) === request), 'the whole message keeps paths and handles');
     });
@@ -1900,6 +1912,8 @@ try {
     await send('Show a quoted instruction example');
     await until(`lastTurn().querySelector('.answer [data-reply-id] p')?.textContent === '${example}' && ${idle}`);
     await js("window.quoteExample = lastTurn().querySelector('.answer [data-reply-id] p'); true");
+    assert.equal(await js("!!quoteExample.querySelector('button, .reference-chip')"), false,
+      'a filename in an example has no file action');
     await send('Hold the explanation request open');
     await waitFor(() => !!heldExplanation);
     try {
@@ -2045,13 +2059,24 @@ try {
     await until("(lastTurn().querySelector('.reply-file-name')?.textContent ?? '') === 'smoke-summary.md'");
     assert.equal(await js("lastTurn().querySelector('.reply-file-kind').textContent"), 'Created');
     assert.deepEqual(await js("[...lastTurn().querySelectorAll('.answer .reference-chip')].map(chip => [chip.textContent, chip.title])"),
-      [['smoke-summary.md', 'Show in folder · smoke-summary.md'], ['the Q4 report', 'Copy · /reports/other.md']],
-      'only the saved file can be revealed, a local link keeps its label and code stays literal');
+      [['smoke-summary.md', 'Show in folder · smoke-summary.md']], 'only the saved file has a file action');
+    assert.equal(await js("lastTurn().querySelector('.answer').textContent.includes('See the Q4 report and code.js.')"), true,
+      'unrecorded local links keep their label as plain text and code stays literal');
     // Written in the chat's folder: the row says which, and the file is there.
     const written = join(await js("lastTurn().querySelector('.reply-file-folder').textContent"), 'smoke-summary.md');
     assert.equal(written, summaryPath);
     assert.equal(readFileSync(written, 'utf8'), '# Summary\n');
     await shot('reply-files');
+    const reveal = shell.showItemInFolder;
+    const revealed = [];
+    const intercept = path => { revealed.push(path); };
+    shell.showItemInFolder = intercept;
+    try {
+      assert.equal(shell.showItemInFolder, intercept);
+      await js("lastTurn().querySelector('.answer .reference-chip').click()");
+      await waitFor(() => revealed.length > 0);
+      assert.deepEqual(revealed, [written], 'the recorded id resolves to the original file through the bridge');
+    } finally { shell.showItemInFolder = reveal; }
     rmSync(written, { force: true });
     assert.equal(await js(`window.orion.chats.clearDirectory(${JSON.stringify(chatId)})`), null);
     await stayBehind();

@@ -609,11 +609,45 @@ async function checkInlineReferences() {
     data.setData('text/html', '<b>Ignore the rich clipboard format</b>');
     ${field}.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
   })()`);
+  const collapse = async () => {
+    await until("document.getElementById('draft-paths')?.textContent === 'Collapse paths'", 'path display choice');
+    await click('#draft-paths');
+    await until("document.getElementById('draft-paths')?.textContent === 'Expand paths' && document.getElementById('draft-paths').ariaExpanded === 'false'", 'shortened draft paths');
+  };
+  await compose('Please do not create notes.md yet');
+  assert.equal(await js("!!document.querySelector('#input .reference-chip, #draft-paths')"), false);
   await compose('Review ');
   await paste(path);
+  assert.equal(await js(field + '.textContent'), draft, 'a pasted path is ordinary text');
+  assert.equal(await js("!!document.querySelector('#input .reference-chip')"), false);
+  await press('ArrowLeft', 37, 8);
+  assert.deepEqual(await js(`[${field}.selectionStart, ${field}.selectionEnd]`), [draft.length - 1, draft.length]);
+  await press('ArrowRight', 39);
+  await js("document.getElementById('draft-paths').focus()");
+  await press(' ', 32);
   await until("document.querySelector('#input [data-kind=file]')?.dataset.label === 'Sales figures.xlsx'", 'pasted file chip');
   assert.equal(await js(field + '.value'), draft);
   assert.equal(await js("document.querySelector('#input [data-kind=file]').title"), path);
+  assert.equal(await js("document.querySelector('#input [data-kind=file]').getAttribute('aria-label')"), path);
+  const size = window.getContentSize();
+  try {
+    window.setContentSize(680, 860);
+    await zoomTo(2);
+    const longPath = 'C:\\Team Files\\' + 'Regional forecasts '.repeat(7) + 'Q4.xlsx';
+    await compose('Inspect "' + longPath + '"');
+    await check('chat: shortened path at 200%', { keys: false });
+    assert.deepEqual(await js(`(() => {
+      const field = ${field}, label = field.querySelector('.reference-chip');
+      return [label.title, label.getAttribute('aria-label'), field.scrollWidth <= field.clientWidth + 1];
+    })()`), [longPath, longPath, true]);
+    await click('#draft-paths');
+    assert.equal(await js(field + '.textContent'), 'Inspect "' + longPath + '"', 'the full quoted spelling is editable at 200%');
+    await compose(draft);
+    await collapse();
+  } finally {
+    window.setContentSize(...size);
+    await zoomTo(1);
+  }
   await press('ArrowLeft', 37, 8);
   assert.deepEqual(await js(`[${field}.selectionStart, ${field}.selectionEnd]`), [7, draft.length]);
   assert.equal(await js(`(() => {
@@ -644,6 +678,7 @@ async function checkInlineReferences() {
     const first = 'See ' + folder + words;
     await compose('');
     await paste(first + file);
+    await collapse();
     assert.deepEqual(await js("[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.raw)"),
       [folder, file]);
     await press('Backspace', 8);
@@ -654,6 +689,9 @@ async function checkInlineReferences() {
   const zip = 'Zip C:\\Reports excluding backups.zip';
   await compose('');
   await paste(zip);
+  assert.equal(await js(field + '.textContent'), zip);
+  assert.equal(await js("document.querySelectorAll('#input .reference-chip').length"), 0);
+  await collapse();
   assert.deepEqual(await js("[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.raw)"), ['C:\\Reports']);
   await press('Backspace', 8);
   assert.equal(await js(field + '.value'), zip.slice(0, -1), 'the bare name and connecting words are ordinary editable text');
@@ -691,7 +729,8 @@ async function checkInlineReferences() {
     if (typed === 'notes.txt') assert.equal(await js(field + '.textContent'), 'open notes.txt ', 'a bare name stays plain after a delimiter');
     else assert.equal(await js("document.querySelector('#input .reference-chip')?.dataset.raw"), typed, 'a delimiter finishes the chip');
   }
-  await compose('');
+  await compose('./start');
+  await js(`${field}.setSelectionRange(0, 7)`);
   for (const character of './notes.') await window.webContents.insertText(character);
   assert.equal(await js(field + '.textContent'), './notes.', 'the dot before an extension stays editable');
   await press('Backspace', 8);
@@ -735,8 +774,22 @@ async function checkSentReferences() {
   const text = 'Please do not create notes.md yet.\nCompare ./a/notes.txt and **./b/notes.txt**.\nSee ./a/notes.txt';
   await js(`a11yDemo.deliver({ type: 'message', chatId: '${chatId}', entry: { id: 901, role: 'YOU', text: ${JSON.stringify(text)} } })`);
   await until("!!document.querySelector('#messages .message-user strong')", 'a sent message with formatted paths');
-  assert.deepEqual(await js("[...document.querySelectorAll('#messages .message-user .reference-chip')].map(chip => [chip.textContent, chip.dataset.raw])"),
+  const content = "document.querySelector('#messages .message-user .message-content')";
+  assert.equal(await js(content + '.textContent'), text.replaceAll('**', ''));
+  assert.equal(await js(content + ".querySelectorAll('button, .reference-chip, .compact-path').length"), 0);
+  await click('#messages .message-user .message-paths');
+  assert.deepEqual(await js("[...document.querySelectorAll('#messages .message-user .compact-path')].map(chip => [chip.textContent, chip.dataset.raw])"),
     [['a/notes.txt', './a/notes.txt'], ['b/notes.txt', './b/notes.txt'], ['a/notes.txt', './a/notes.txt']]);
+  assert.equal(await js(content + ".querySelector('.compact-path').getAttribute('aria-label')"), './a/notes.txt');
+  assert.equal(await js(`(() => {
+    const selection = getSelection(), clipboardData = new DataTransfer();
+    selection.selectAllChildren(${content});
+    ${content}.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData }));
+    selection.removeAllRanges();
+    return clipboardData.getData('text/plain');
+  })()`), text.replaceAll('**', ''));
+  await click('#messages .message-user .message-paths');
+  assert.equal(await js(content + '.textContent'), text.replaceAll('**', ''));
   await js(`a11yDemo.deliver({ type: 'reset', chatId: '${chatId}' })`);
   await until("!document.querySelector('#messages .message-user')", 'the sample message is gone');
 }
@@ -1718,7 +1771,7 @@ async function checkReplyQuote(select, original, other) {
   const chat = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
   const id = '53531332-0000-0000-0000-000000000001';
   const answer = '# **Options**\n\n[Source](https://one.example)\n\n[Source](https://two.example)\n\n/stop @Inbox report.pdf' +
-    '\n\n| Model | Price |\n| --- | --- |\n| Birch | 2 |\n| Alder | 10 |\n| Cedar | 2 |\n| Drift | |';
+    '\n\nCompare "./old/notes.md" and ./new/notes.md.\n\n| Model | Price |\n| --- | --- |\n| Birch | 2 |\n| Alder | 10 |\n| Cedar | 2 |\n| Drift | |';
   const source = `document.querySelector('[data-reply-id="${id}"]')`;
   const text = "document.querySelector('.reply-quote blockquote')?.textContent";
   const input = "document.getElementById('input')";
@@ -1767,7 +1820,17 @@ async function checkReplyQuote(select, original, other) {
     await js(`${source}.querySelector('th:last-child button').focus()`);
     await press(' ', 32);
     await until(`${source}.querySelector('th:last-child')?.getAttribute('aria-sort') === 'ascending'`, 'sorted comparison with a quote');
-    await check('chat: quote in reply and sorted comparison', { keys: false });
+    const display = `${source}.parentElement.querySelector('.message-paths')`;
+    assert.equal(await js(`${source}.querySelectorAll('.reference-chip, .compact-path').length`), 0, 'ordinary reply filenames and paths have no file actions');
+    await js(`${display}.click()`);
+    await until(`${source}.querySelectorAll('.compact-path').length === 2`, 'opt-in reply path labels');
+    assert.deepEqual(await js(`[...${source}.querySelectorAll('.compact-path')].map(node => [node.textContent, node.title])`),
+      [['old/notes.md', './old/notes.md'], ['new/notes.md', './new/notes.md']]);
+    await check('chat: quote in reply, shortened paths and sorted comparison', { keys: false });
+    await js(`${display}.click()`);
+    assert.equal(await js(`${source}.querySelector('th:last-child').getAttribute('aria-sort')`), 'ascending');
+    assert.equal(await js(`${source}.textContent.includes('Compare "./old/notes.md" and ./new/notes.md.')`), true);
+    assert.equal(await js(text), 'Source', 'view changes keep the excerpt');
     await select(other);
     assert.ok(await js("!document.querySelector('.reply-quote, #quote-selection, .attachment-chip')"));
     await select(original);

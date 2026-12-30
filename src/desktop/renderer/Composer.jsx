@@ -268,6 +268,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const [text, setText] = useState(saved?.text ?? '');
   const [clearing, setClearing] = useState(false);
   const [quote, setQuote] = useState(saved?.quote ?? null);
+  const [compactPaths, setCompactPaths] = useState(saved?.compactPaths ?? false);
   const [restoring, setRestoring] = useState(null);
   // Live words are a preview. Only a finished recording changes the draft
   // kept across chat switches and navigation.
@@ -305,14 +306,14 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     // explicit choice before readdressing the text to a different task.
     const target = chosenMode === 'update' && value.trim() ? addressed ?? staging?.addressed ?? (turn || 'new') : null;
     if (addressed !== target) setAddressed(target);
-    onDraft({ text: value, attachments, staging, mode: chosenMode, quote, review, addressed: target, choice, starter: lastStarter.current, selection: invite?.selection, scrollTop: invite?.scrollTop });
+    onDraft({ text: value, attachments, staging, mode: chosenMode, quote, compactPaths, review, addressed: target, choice, starter: lastStarter.current, selection: invite?.selection, scrollTop: invite?.scrollTop });
     // Acknowledge only after this chat has saved the committed value. If
     // typing won the race, the store keeps the other message separately.
     if (restoring) {
       onRestored(restoring.nonce, Boolean(restoring.text && restoring.text !== value));
       setRestoring(null);
     }
-  }, [text, quote, attachments, staging, chosenMode, review, addressed, turn, choice, restoring]);
+  }, [text, quote, compactPaths, attachments, staging, chosenMode, review, addressed, turn, choice, restoring]);
   // Register synchronously: one paste can start several reads before React
   // renders, and requestSubmit() can bypass a disabled Send button.
   const addAttachments = (load, count) => {
@@ -362,6 +363,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   };
   const resetDraft = (value = '') => {
     input.current?.clearHistory();
+    setCompactPaths(false);
     marker.current = null;
     recalled.current = null;
     pendingCaret.current = null;
@@ -454,9 +456,11 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const canInvite = ordinaryDraft && peers.length > 0;
   const mentions = useMemo(() => botMentions(text, canInvite ? peers : [], cursor), [text, peers, canInvite, cursor]);
   const { invited, recipients, active } = mentions;
+  const references = useMemo(() => chipRanges(displayedText, invited, undefined, 0, { includePaths: true }), [displayedText, invited]);
+  const hasPaths = references.some(range => range.kind !== 'mention');
   useLayoutEffect(() => {
-    input.current.render(displayedText, chipRanges(displayedText, invited));
-  }, [displayedText, invited]);
+    input.current.render(displayedText, compactPaths ? references : references.filter(range => range.kind === 'mention'));
+  }, [displayedText, references, compactPaths]);
   useLayoutEffect(() => {
     const field = input.current;
     if (field && saved?.selection && !draft) {
@@ -745,7 +749,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
           const field = event.currentTarget;
           marker.current = null;
           const value = field.draftValue;
-          if (!value.trim()) setChoice(null);
+          if (!value.trim()) { setChoice(null); setCompactPaths(false); }
           setText(value);
           trackCursor(field);
           recalled.current = null;
@@ -757,6 +761,13 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
         aria-label={inputLabel} aria-controls={suggestions.length ? 'suggestions' : undefined} aria-autocomplete="list"
         aria-activedescendant={suggestions.length ? `suggestion-${highlighted}` : undefined} aria-placeholder={placeholder} />
       <AttachMenu folder={folder} locked={waiting || busy || hasQueue} preview={workspaceMismatch} busy={busy} filesLocked={filesLocked} onAttach={() => addAttachments(() => api.chats.attachDialog(chatId))} />
+      {(hasPaths || compactPaths) && <Button small variant="text" id="draft-paths" aria-controls="input" aria-expanded={!compactPaths} disabled={blocked || dictating}
+        title={compactPaths ? 'Show the full paths' : 'Shorten paths in this draft without attaching files'}
+        onClick={() => {
+          input.current.finishPathEdit();
+          setCompactPaths(value => !value);
+          input.current.focus();
+        }}>{compactPaths ? 'Expand paths' : 'Collapse paths'}</Button>}
       {canInvite && profiles?.length > 1 && <IconButton id="invite-bot" label="Invite a bot or group" title="Invite a bot or group to this message (type @)" aria-haspopup="listbox"
         aria-expanded={Boolean(active && suggestions.length)} disabled={!canAddInvite}
         onMouseDown={event => event.preventDefault()} onClick={() => active ? dismissBots() : insertBot()}>@</IconButton>}

@@ -1,0 +1,1 @@
+Filenames and paths stay editable in drafts and selectable in messages. Choose **Collapse paths** to shorten paths in one draft or message, then **Expand paths** to see them in full. A typed paperclip stays part of your message when you recall it. Actual attachments and files Gizmo recorded keep their own labels.

@@ -107,27 +107,30 @@ test("Up and Down step past a recalled message of several lines; lines the user 
 });
 
 test("typed paperclips and actual attachments survive live events, replay, history and Up recall (#1150)", async t => {
-  const { storeAttachmentFromBytes } = await import("../src/attachments.js");
+  const { attachmentRecord, storeAttachmentFromBytes } = await import("../src/attachments.js");
   const { showHistory } = await import("../src/agent/history-view.js");
   const events = [];
   const ui = createDesktopUI(event => events.push(structuredClone(event)));
   const agent = createAgent(ui, { processHooks: false, executeLlmCall: async () => final("Done."), loadCustomTools: async () => [] });
   t.after(() => agent.quit());
   await agent.start();
-  const expected = [];
+  const expected = [], attachmentRecords = [];
   for (const [prompt, name] of [["Reminder", "Bring form"], ["Review", "notes.txt"]]) {
     const literal = prompt + "\n\n📎 " + name;
     const file = storeAttachmentFromBytes(name, Buffer.from("Private fixture contents"));
+    attachmentRecords.push(attachmentRecord(file));
     await agent.submit(literal);
     await agent.submit(prompt, { attachments: [file] });
     expected.push({ text: literal, attachmentNames: [] }, { text: literal, prompt, attachmentNames: [name] });
   }
   const saved = agent.sessionSnapshot().messages;
   assert.ok(saved.some(message => message.attachments?.length && message.content.includes("Private fixture contents")));
+  assert.deepEqual(saved.flatMap(message => message.attachments ?? []), attachmentRecords, "only real files keep their original metadata");
   const live = events.splice(0).filter(event => event.type === "message" && event.entry.role === "YOU");
   showHistory(ui, saved, {});
   for (const [role, source] of [["YOU", live], ["HISTORY", events.filter(event => event.type === "history")]]) {
     assert.doesNotMatch(JSON.stringify(source), /ATTACHED FILES|Private fixture contents/, "the bridge never sends the model appendix");
+    for (const record of attachmentRecords) assert.ok(!JSON.stringify(source).includes(JSON.stringify(record.path)), "the desktop only receives the name");
     const buffer = createReplayBuffer();
     for (const event of source) buffer.push(event);
     const chat = buffer.view().events.reduce((view, event) => applyChatEvent(view, event), createChat("chat-aaaaaaaaaaaa"));

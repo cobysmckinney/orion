@@ -179,11 +179,12 @@ export function referenceRanges(text, invited = [], files, from = 0) {
   return visible;
 }
 
-// A bare filename helps delimit a preceding path, but in prose it stays
-// selectable text unless quoted or backed by one file recorded for the turn.
-export function chipRanges(text, invited, files, from) {
-  return referenceRanges(text, invited, files, from).filter(range => range.kind !== 'file' ||
-    /[\\/]/.test(range.value) || QUOTES[text[range.start]] || replyFileId(range, files));
+// A path can help delimit adjacent prose, but it carries no file identity.
+// Only include unverified paths when preparing an explicit display choice.
+// A bare filename (even a quoted one) is never a candidate for shortening.
+export function chipRanges(text, invited, files, from, { includePaths = false } = {}) {
+  return referenceRanges(text, invited, files, from).filter(range =>
+    range.kind === 'mention' || replyFileId(range, files) || includePaths && /[\\/]/.test(range.value));
 }
 
 // In a reply, only a file the main process recorded for that exact turn
