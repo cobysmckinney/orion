@@ -18,7 +18,7 @@ function source(mission) {
 const nameField = /\b(?:(?<party>client|customer|company|contact|account|project|vendor|supplier|team)(?:['’]s)?|code[ -]?name|(?:private|internal|confidential|sensitive|secret|restricted)[ \t]+(?:name|alias|code|identifier|id))\b/giu;
 const namePrefix = /^[ \t]*(?:(?<kind>code[ -]?name|name|alias|identifier|id)\b[ \t]*)?(?:(?<verb>is|was|named|called)\b[ \t]*)?(?<separator>[:=–—-][ \t]*)?/iu;
 const properName = /^\p{Lu}[\p{L}\p{M}\p{N}'’_-]*(?:[ \t]+(?:(?:&|and|of)[ \t]+)?\p{Lu}[\p{L}\p{M}\p{N}'’_-]*)*/u;
-const paymentParty = /\b(?:payroll[ \t]+for|(?:invoices?|payments?)[ \t]+(?:for|to|from))[ \t]+/giu;
+const paymentParty = /\b(?:payroll[ \t]+for|(?:invoices?|payments?)[ \t]+(?:for|to|from))[ \t]+(?:(?:the|my|our)[ \t]+)?/giu;
 const declaredValue = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}'’_-]*(?:[ \t]+(?!(?:and|then|but|for|with|from|on|in|at|to|about|when|is)\b)[\p{L}\p{M}\p{N}'’_-]+)*/iu;
 // Apostrophes inside words do not open or close a quotation.
 const quoted = /"[^"]+"|“[^”]+”|„[^“]+“|«[^»]+»|「[^」]+」|『[^』]+』|`[^`]+`|(?<![\p{L}\p{M}\p{N}])['‘].*?['’](?![\p{L}\p{M}\p{N}])/gu;
@@ -54,7 +54,7 @@ function maskFields(mission, fields, collect) {
     const name = prefix ? nameValue(rest, field, prefix.groups)
       : quotedName.exec(rest)?.[0] ?? properName.exec(rest)?.[0];
     if (!name) continue;
-    collect?.(name);
+    collect?.(name, fields === paymentParty);
     output += mission.slice(cursor, start) + "[private]";
     cursor = start + name.length;
   }
@@ -112,9 +112,12 @@ function includesPrivateText(role, mission) {
   for (const [literal] of profile.matchAll(quoted)) {
     privateTerms.add(comparisonText(literal).replaceAll(" ", ""));
   }
-  maskNames(profile, value => {
+  maskNames(profile, (value, inferredParty) => {
     const words = comparisonText(value).split(" ");
     privateTerms.add(words.join(""));
+    // A business ending alone can describe the work ("cloud services").
+    // Always block the full name and every word in an explicit declaration.
+    if (inferredParty && words.length > 1 && /^(?:services|group|company|inc|corp|llc|ltd|llp)$/.test(words.at(-1))) words.pop();
     for (const word of words) privateTerms.add(word);
   });
   for (const term of privateTerms) {

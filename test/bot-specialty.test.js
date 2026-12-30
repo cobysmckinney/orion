@@ -221,6 +221,7 @@ test("AI labels cannot repeat private literals or copy a short instruction with 
 test("unquoted private names and codenames stay out of the suggestion request and the shared label", async () => {
   for (const [detail, leak] of [
     ["Run payroll for Amber Orchard.", "Amber Orchard payroll"],
+    ["Run payroll for the Amber Orchard team.", "Amber Orchard payroll"],
     ["Check invoices from Cedar Grove.", "CedarGrove billing"],
     ["Review payments to Winter Harbor.", "Payments to Harbor"],
     ['Review invoices for "Cedar Grove".', "Invoices for Cedar"],
@@ -260,6 +261,15 @@ test("private name filtering preserves ordinary subject names and the work aroun
   assert.ok(await suggestSpecialty(bot, prompt => { sent = prompt; return answer("Invoice review"); }));
   assert.doesNotMatch(sent, /Amber Orchard/);
   assert.match(sent, /invoices need review/);
+});
+
+test("a generic business suffix alone can describe the work without identifying a payment recipient", async () => {
+  const bot = create({ mission: "Prepare invoices for Amazon Web Services." });
+  let sent;
+  assert.equal(await suggestSpecialty(bot, prompt => { sent = prompt; return answer("Amazon billing"); }), false);
+  assert.doesNotMatch(sent, /Amazon Web Services/);
+  assert.ok(await suggestSpecialty(bot, () => answer("Cloud services billing")));
+  assert.equal(inferredSpecialty(findBot(bot.id)), "Cloud services billing");
 });
 
 test("name filtering keeps the task and valid cached label across launches", async () => {
