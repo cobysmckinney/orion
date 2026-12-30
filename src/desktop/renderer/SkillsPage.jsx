@@ -3,7 +3,7 @@ import { MAIN_BOT } from './bot-appearance.js';
 import { Markdown } from './Markdown.jsx';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
-import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, NavigationContext, SearchField, SettingsLink, useLoader, LineDiff } from './ui.jsx';
+import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, NavigationContext, SearchField, SettingsLink, useLoader, LineDiff, Select } from './ui.jsx';
 import { skillBadge, skillStatsText, skillSourceText, canEditSkill, suggestionChanges, filterSkills, skippedSkillFiles, LEARNING_MODE_LABELS,
   skillTitle, skillIdText, skillSummaryText } from './learning-view.js';
 
@@ -56,7 +56,7 @@ function History({ botId, name, refresh, onChanged, onError }) {
   </div>;
 }
 
-function SkillRow({ botId, skill, onUse, onChanged, onError }) {
+function SkillRow({ botId, skill, onUse, onChanged, onError, focused }) {
   const [history, setHistory] = useState(false);
   const [editing, setEditing] = useState(false);
   const saved = () => { setEditing(false); onChanged(); };
@@ -68,7 +68,7 @@ function SkillRow({ botId, skill, onUse, onChanged, onError }) {
   // The title and summary are for people (#753); the id is what /skills run
   // and the model use, shown when the title does not already say it.
   const id = skillIdText(skill);
-  return <ExpandableRow data-skill-name={skill.name}
+  return <ExpandableRow data-skill-name={skill.name} focused={focused}
     title={<><span>{skillTitle(skill)}</span>{id && <code className="skill-id truncate caption">{id}</code>}{badge && <span className={skill.builtIn ? 'sr-only' : `tag ${badge.tone}`}>{badge.label}</span>}</>}
     sub={<>
       <div className="row-sub">{skillSummaryText(skill)}</div>
@@ -182,10 +182,10 @@ function PstackDialog({ botId, onClose, onChanged }) {
       <h2>Add a pstack skill</h2>
       <p className="page-note">Review the Markdown from Cursor’s public pstack repository on GitHub. Only this bot gets the skill. Start it by name. Scripts, plugins and linked files are not installed.</p>
       <LoadError request={catalog} label="pstack skills" loading />
-      {catalog.data && <select aria-label="pstack skill" disabled={saving} defaultValue="" onChange={event => run(event.target.value)}>
+      {catalog.data && <Select aria-label="pstack skill" disabled={saving} defaultValue="" onChange={event => run(event.target.value)}>
         <option value="" disabled>Choose a skill…</option>
         {catalog.data.map(name => <option key={name}>{name}</option>)}
-      </select>}
+      </Select>}
       {review && <>
         <p className="page-note">{review.name}</p>
         <textarea readOnly rows={12} value={review.content} aria-label="Skill instructions" />
@@ -202,7 +202,7 @@ function PstackDialog({ botId, onClose, onChanged }) {
   </EditorDialog>;
 }
 
-export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, onCompose, onChanged, embedded }) {
+export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, onCompose, onChanged, embedded, focus }) {
   const navigate = useContext(NavigationContext);
   const [pstack, setPstack] = useState(false);
   const [version, setVersion] = useState(0);
@@ -216,9 +216,15 @@ export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, on
   const searching = Boolean(query.trim());
   const shown = filterSkills(data, query);
   const personal = shown.filter(skill => !skill.builtIn);
-  const builtIn = shown.filter(skill => skill.builtIn);
-  const compose = text => onCompose(botId ?? MAIN_BOT, text);
-  const use = skill => compose(`/skills run ${skill.name} `);
+  const optional = shown.filter(skill => skill.optional);
+  const builtIn = shown.filter(skill => skill.builtIn && !skill.optional);
+  const compose = (text, options) => onCompose(botId ?? MAIN_BOT, text, options);
+  // Only a normal message can invite a bot. The user picks who to share it with.
+  const use = skill => skill.builtIn && skill.name === 'ask_bot'
+    ? compose('Use ask_bot to get a second opinion. ', { invite: true })
+    : compose(`/skills run ${skill.name} `);
+  const rows = skills => <div className="rows">{skills.map(skill =>
+    <SkillRow botId={botId} key={skill.name} skill={skill} focused={skill.name === focus} onUse={use} onChanged={changed} onError={onError} />)}</div>;
   return <LibraryPanel label="Skills" embedded={embedded}>
     <PageHeader description="Ask for a skill by name or let the bot choose one that fits the task.">
       <Button icon="apps" iconSize={15} onClick={() => navigate('apps', botId ?? MAIN_BOT)}> Optional skills</Button>
@@ -231,6 +237,7 @@ export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, on
     {pstack && <PstackDialog botId={botId} onChanged={changed} onClose={() => setPstack(false)} />}
     {learning && <LearningMode mode={learning.mode} />}
     <LoadError request={skills} label="skills" />
+    {data && focus && !data.some(skill => skill.name === focus) && <p role="status">This skill is no longer in this bot’s library.</p>}
     <LoadError request={lessons} label="suggestions" />
     {learning && <Learning botId={botId} view={learning} onChanged={changed} onError={onError} />}
     {data?.length > 0 && <div className="page-toolbar">
@@ -241,12 +248,16 @@ export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, on
       <h2 className="section-title">Yours</h2>
       <SkippedFiles files={skippedSkillFiles(learning)} />
       {personal.length
-        ? <div className="rows">{personal.map(skill => <SkillRow botId={botId} key={skill.name} skill={skill} onUse={use} onChanged={changed} onError={onError} />)}</div>
+        ? rows(personal)
         : <Empty title="No skills of your own yet">Describe a task you repeat, or teach Gizmo from a document, folder or web page.</Empty>}
     </>}
-    {data && (!searching || builtIn.length > 0) && <>
-      <h2 className="section-title">Built in</h2>
-      <div className="rows">{builtIn.map(skill => <SkillRow botId={botId} key={skill.name} skill={skill} onUse={use} onChanged={changed} onError={onError} />)}</div>
+    {optional.length > 0 && <>
+      <h2 className="section-title">Optional skills in use</h2>
+      {rows(optional)}
+    </>}
+    {builtIn.length > 0 && <>
+      <h2 className="section-title">Gizmo skills</h2>
+      {rows(builtIn)}
     </>}
   </LibraryPanel>;
 });

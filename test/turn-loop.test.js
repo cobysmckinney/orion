@@ -192,15 +192,19 @@ test("/stop ends the request while a call's approval detail never settles, and n
 });
 
 // 11 and 19. Recovery saves: /continue turns are saved; one save per batch.
-test("/continue turns are saved to recovery when they finish", async () => {
+test("/continue saves the follow-up before inference, then the completed reply", async () => {
   const saves = [];
-  const { agent } = await agentWith(async () => final("ok"), [], approvingUi(), { saveRecovery: (state) => saves.push(state.messages.length) });
+  const { agent } = await agentWith(async () => final("ok"), [], approvingUi(), {
+    saveRecovery: ({ messages }) => saves.push([messages.length, messages.at(-1).role, messages.at(-1).content]),
+  });
   await agent.submit("first");
   const taskId = agent.sessionSnapshot().taskEvidence.taskId;
   const before = saves.length;
   await agent.submit(`/continue ${taskId} follow up`);
-  assert.equal(saves.length, before + 1);
-  assert.equal(saves.at(-1), agent.conversation.length);
+  assert.deepEqual(saves.slice(before), [
+    [agent.conversation.length - 1, "user", "follow up"],
+    [agent.conversation.length, "assistant", "ok"],
+  ]);
 });
 
 test("tool batches save recovery once before each dispatch and once after the reply", async () => {

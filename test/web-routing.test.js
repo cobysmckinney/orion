@@ -132,15 +132,16 @@ test("a website task's request carries no desktop-control guidance (#828)", () =
   assert.doesNotMatch(text(withOwnBrowser(() => request(withBrowserTool))), /Work alongside the user, not instead of them|computer tool/);
 });
 
-test("the built-in inbox and data-entry skills send web work to Gizmo's browser and say desktop apps are out", () => {
-  const content = (name) => readBuiltInSkills().find((skill) => skill.name === name).content;
-  for (const name of ["inbox-triage", "data-entry", "browser-research"]) {
-    assert.match(content(name), /Gizmo's own browser/, name);
-  }
-  assert.match(content("inbox-triage"), /for web mail[^.]*use browser/);
-  assert.match(content("inbox-triage"), /Gizmo does not control a desktop mail client/);
-  assert.match(content("data-entry"), /website or web app, use browser/);
-  assert.match(content("data-entry"), /Gizmo does not control desktop applications/);
+test("optional workflows use Gizmo's browser for interactive web work and leave desktop apps alone", async () => {
+  const { activeWorkflows } = await import("../src/optional-skills/workflows.js");
+  const names = ["mail-digest", "web-forms", "evidence-brief"];
+  const skills = activeWorkflows(names, []);
+  const content = (name) => skills.find((skill) => skill.name === name).content;
+  for (const name of names) assert.match(content(name), /Gizmo’s own browser/, name);
+  assert.match(content("mail-digest"), /For web mail use the browser tool/);
+  assert.match(content("mail-digest"), /cannot drive a desktop mail client/);
+  assert.match(content("web-forms"), /Never automate desktop applications/);
+  assert.match(content("web-forms"), /show with wait: true for user sign-in/);
 });
 
 test("web_fetch hints at the interactive route for a page drawn by scripts", async () => {

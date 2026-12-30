@@ -1,9 +1,25 @@
 import { JOB_APPROVAL_MODES } from '../../approval-wording.js';
+import { containsSecret } from '../../learning/redact.js';
 import { MAX_NAME_CHARS } from '../../schedule-spec.js';
+import { BOT_TEMPLATES, templateSpecialty } from '../../bot-profile.js';
+export { DEFAULT_MISSION } from '../../bot-profile.js';
 import { BOT_PALETTE, SHAPES, colorHex } from './bot-appearance.js';
 import { scheduleFrom, whenFromSchedule } from './schedule-view.js';
 import { BRIEF_REQUEST, briefFields } from '../../daily-brief.js';
 import { lacksPermission, requiredPermission } from '../../graph/permissions.js';
+
+// The placeholder is never the value submitted as a manual override.
+// A reply for the saved profile cannot describe an unsaved edit or a copy.
+export function specialtyPreview(mission, profile) {
+  const template = templateSpecialty(mission);
+  if (template) return template;
+  if (profile?.mission === mission) {
+    if (profile.inferredSpecialty !== undefined) return profile.inferredSpecialty || 'No specialty suggested';
+    if (profile.specialtyPending) return 'Asking AI…';
+    if (!profile.specialty) return 'Save to retry AI suggestion';
+  }
+  return 'AI suggests on save';
+}
 
 // Alternate warm and cool colors for new faces. Black, white and gray
 // stay available in the picker, and Gizmo starts in white.
@@ -19,8 +35,14 @@ const suggestedShapes = SHAPES.map((_, index) => (index + oval) % SHAPES.length)
 export function repeatDraft(request) {
   const text = request.text;
   const at = text.search(/(?:^|\r?\n)(?:📎 |ATTACHED FILES \(copies saved by )/u);
-  const instructions = (at < 0 ? text : text.slice(0, at)).trim();
-  const needsContext = at >= 0 || /\b(?:this|that|these|those|attached|above|previous|earlier|same as|it|them)\b/i.test(instructions);
+  const original = (at < 0 ? text : text.slice(0, at)).trim();
+  const privateText = original.length > 1000 || containsSecret(original) ||
+    /(?:https?:\/\/\S+[?#@]\S+|\b(?:approv(?:e|ed|al|als)|authori[sz](?:e|ed|ation)|consent|you (?:have|had) (?:my )?permission|go ahead (?:and|with)|without asking)\b)/i.test(original) ||
+    /\b(?:confidential|sensitive|access token|private (?:key|document|report|data)|pass(?:word|phrase|code)|credit card|bank account|social security|medical record)\b/i.test(original) ||
+    /(?:^|\n)\s*(?:[>|]|~{3}|\x60{3}|(?:begin |pasted )?(?:document|file|transcript|email|report) (?:body|content|text)|\S+\t\S+\t)/i.test(original) ||
+    /[^\s<>]+@[^\s<>]+\.[a-z]{2,}|\b\d[\d .()-]{7,}\d\b/i.test(original);
+  const instructions = privateText ? '' : original;
+  const needsContext = privateText || at >= 0 || /\b(?:this|that|these|those|attached|above|previous|earlier|same as|it|them)\b/i.test(instructions);
   return { instructions, name: instructions.split(/\r?\n/)[0].slice(0, 64).toWellFormed(), needsContext, attached: at >= 0 };
 }
 
@@ -39,16 +61,16 @@ export function skillDraft(request) {
 export const BOT_STARTERS = [
   { label: 'Inbox',
     starter: { icon: 'check', label: 'Prioritize mail', text: 'Which recent messages need a reply today? List them by urgency, with a link to each. Leave my inbox unchanged.' },
-    instructions: 'Review new mail, flag important messages and draft replies for me to check.' },
+    instructions: BOT_TEMPLATES.Inbox.instructions },
   { label: 'Writing',
     starter: { icon: 'pencil', label: 'Polish a draft', text: 'Make this clearer while keeping my tone. Give me a draft to review.\n\n' },
-    instructions: 'Turn rough notes into clear emails and reports. Keep my tone and ask before sharing.' },
+    instructions: BOT_TEMPLATES.Writing.instructions },
   { label: 'Research',
     starter: { icon: 'search', label: 'Compare sources', text: 'Where do reliable sources agree or disagree on the following topic? Include links.\n\n' },
-    instructions: 'Compare sources, summarize the evidence and link to what you found.' },
+    instructions: BOT_TEMPLATES.Research.instructions },
   { label: 'Briefing',
     starter: { icon: 'clock', label: 'Today’s brief', text: BRIEF_REQUEST },
-    instructions: 'Give me a short daily brief. Lead with today’s priorities, then meetings, deadlines and messages that need a reply. Link to the sources you used and flag anything you couldn’t check.' },
+    instructions: BOT_TEMPLATES.Briefing.instructions },
   { label: 'Custom', instructions: '' },
 ];
 
@@ -107,18 +129,17 @@ export function googleBriefingAccount(connection) {
   return { name, ...(!connection.scheduled && { warning: 'Allow scheduled reads for Google Workspace' }) };
 }
 
-export const DEFAULT_MISSION = 'Help with requests I send here. Ask what I need before starting a task.';
-
 // Duplicate only the profile. The new bot starts on demand, with its own
 // conversation and notebook. It never inherits a schedule or permissions.
 export function editorForm(entry, lookFor, duplicate = false, profiles = []) {
   const item = entry?.item;
   const base = { ...whenFromSchedule(null), learns: true, approvalMode: 'auto', computer: { ownFolder: true, ownBrowser: true } };
-  if (!item) return { ...base, name: '', instructions: '', look: suggestedFace(profiles, lookFor) };
+  if (!item) return { ...base, name: '', specialty: '', instructions: '', look: suggestedFace(profiles, lookFor) };
   const look = lookFor(item.id);
-  if (duplicate) return { ...base, look, name: item.name.slice(0, MAX_NAME_CHARS - ' copy'.length).toWellFormed() + ' copy', instructions: item.mission, approvalMode: 'auto' };
+  const specialty = item.specialty ?? '';
+  if (duplicate) return { ...base, look, specialty, name: item.name.slice(0, MAX_NAME_CHARS - ' copy'.length).toWellFormed() + ' copy', instructions: item.mission, approvalMode: 'auto' };
   const bot = entry.type === 'bot';
-  return { ...whenFromSchedule(item.schedule), look, name: item.name, learns: bot,
+  return { ...whenFromSchedule(item.schedule), look, name: item.name, learns: bot, ...(bot && { specialty }),
     ...(item.briefSource && { briefSource: item.briefSource }),
     instructions: (bot ? item.mission : item.prompt) ?? '',
     approvalMode: JOB_APPROVAL_MODES.includes(item.approvalMode) ? item.approvalMode : base.approvalMode };

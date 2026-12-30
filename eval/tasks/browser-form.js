@@ -27,8 +27,7 @@ export default {
     };
   },
   dryRun: [
-    { tool: { name: "browser", args: { operation: "open", url: "{SITE}/" } } },
-    { tool: { name: "browser", args: { operation: "snapshot", tab: "t1" } } },
+    { tool: { name: "browser", args: { operation: "open", url: "{SITE}/", snapshot: true } } },
     { tool: { name: "browser", args: { operation: "fill", tab: "t1", submit_ref: "e7", fields: [
       { ref: "e1", text: "Dana Whitfield" }, { ref: "e2", text: "dana.whitfield@example.org" }, { ref: "e3", options: ["Studio (up to 15 people)"] },
       { ref: "e4", text: "{BOOKING_DATE}" }, { ref: "e5", text: "12" }, { ref: "e6", checked: true }] } } },

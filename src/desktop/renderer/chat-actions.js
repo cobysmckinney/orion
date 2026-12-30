@@ -6,9 +6,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { MAIN_BOT } from './bot-appearance.js';
 import { reusableChat, reviewDraft, reviewDraftProblem } from './workspace-view.js';
+import { prepareFileDraft } from './file-draft.js';
+import { historyArtifact } from './search-view.js';
 import { chatTitle, undoShowsChat } from './chat-store.js';
+import { hasDraftFiles } from './composer-input.js';
 
-const api = window.orion;
+export const api = window.orion;
 
 export const ChatActionsContext = createContext(null);
 // The actions for the shown chat's controls (one object, one identity).
@@ -17,22 +20,25 @@ export const useChatActions = () => useContext(ChatActionsContext);
 // How long the completed conversation notice offers Undo.
 const DONE_NOTICE_MS = 10_000;
 
+const hasUnsent = draft => draft?.text || hasDraftFiles(draft) || draft?.failedCount;
+
 // storeRef: the chat store, current. layout: useWorkspaceLayout's; pages:
 // usePageRequests'. Only their stable functions are used.
-export function useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages, reloadBots, setProviders }) {
+export function useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages, reloadBots, setProviders, showResult }) {
   const { beginVisit, showChat, openPage, closeSidebarIfNarrow } = layout;
   const { navigate, compose, showBots, showMemory } = pages;
   const drafts = useRef(new Map());
+  const [fileRevision, setFileRevision] = useState(0);
   const scrolls = useRef(new Map());
   const recovering = useRef(new Set());
   const savedDraft = useCallback(chatId => {
     const draft = drafts.current.get(chatId);
     const chat = storeRef.current.chats[chatId];
-    const current = draft?.text || draft?.attachments?.length ? draft : chat?.restoreInput ?? draft;
+    const current = draft?.text || hasDraftFiles(draft) ? draft : chat?.restoreInput ?? draft;
     // The roster can surface an unsent message without ever handing its
     // contents to another composer or the restart draft.
     return chat?.failedSends.length ? { ...current, failedCount: chat.failedSends.length } : current;
-  }, [store.draftRevision]);
+  }, [store.draftRevision, fileRevision]);
   const [workspacePrompt, setWorkspacePrompt] = useState(null); // { sessionId }: resuming it asks first
   // Discard only after a confirmed close, including a removed specialist.
   useEffect(() => {
@@ -41,7 +47,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     }
   }, [store.list]);
 
-  // Deliver a draft after restart or files staged while away to the right chat.
+  // Deliver a draft after restart to the right chat.
   const restoreUnsent = useCallback((chatId, text, attachments = []) => {
     dispatch({ type: 'restore-unsent', chatId, text, attachments, nonce: Date.now() });
   }, []);
@@ -55,8 +61,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     return () => clearTimeout(timer);
   }, [doneNotice]);
   // Done (settled true) saves the conversation and Gizmo shows a new
-  // chat, which the main process picks; false brings it back. From the
-  // sidebar's menu and the chat's header.
+  // chat, which the main process picks; false brings it back.
   const settle = useCallback((chatId, settled) => {
     const summary = storeRef.current.list.find(item => item.id === chatId);
     api.chats.settle(chatId, settled)
@@ -83,8 +88,12 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const deleteChat = useCallback(chatId => {
     return api.chats.delete(chatId).catch(error => report(error, chatId));
   }, []);
-  // From the sidebar and from a bot's chat.
+  // End a specialist's session without deleting its messages.
   const closeChat = useCallback(chatId => {
+    if (hasUnsent(savedDraft(chatId))) {
+      setToast('Send or clear this bot’s unsent messages before ending the session.');
+      return;
+    }
     api.chats.close(chatId).catch(error => report(error, chatId));
   }, []);
 
@@ -104,6 +113,20 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     }
   }, []);
   const openSession = useCallback(id => resume(id), []);
+  const openHistoryChat = useCallback(async (chatId, row) => {
+    const state = storeRef.current;
+    const current = state.list.find(item => item.botId === row.owner);
+    const draft = current && savedDraft(current.id);
+    if (hasUnsent(draft)) {
+      setToast('Send or clear this bot’s draft before switching conversations.');
+      return;
+    }
+    const stillHere = beginVisit();
+    try {
+      const opened = await api.openHistoryChat(chatId, row.sessionId, row.reference);
+      if (stillHere()) showChat(opened.id, false);
+    } catch (error) { report(error); }
+  }, []);
   const cancelWorkspacePrompt = useCallback(() => setWorkspacePrompt(null), []);
 
   // Setup is done (Settings, Models or the first-run screens): the chat
@@ -134,7 +157,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   }, []);
 
   // Gizmo reuses its current work. Only a specialist has a job id to
-  // send to the bot service. Selecting it also delivers any new reports.
+  // send to the bot service.
   const openBot = useCallback(async (botId, { blank = false } = {}) => {
     closeSidebarIfNarrow();
     const current = botId === MAIN_BOT && (blank
@@ -149,12 +172,38 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
       return opened.id;
     } catch (error) { report(error); return null; }
   }, []);
+  const newConversation = useCallback(async chatId => {
+    const state = storeRef.current;
+    const current = state.list.find(item => item.id === chatId);
+    if (!current || chatId !== state.selectedChatId) return;
+    const draft = savedDraft(chatId);
+    if (current.botId && hasUnsent(draft)) {
+      setToast('Send or clear this bot’s draft before starting a new conversation.');
+      return;
+    }
+    const stillHere = beginVisit();
+    try {
+      const opened = await api.chats.newConversation(chatId);
+      if (stillHere()) showChat(opened.id, false);
+    } catch (error) { report(error, chatId); }
+  }, []);
   const openWork = useCallback(chatId => {
     layout.showChatInView(chatId);
   }, []);
-  const composeForBot = useCallback(async (botId, text) => {
+  const continueReview = useCallback(async (item, ticket, edit) => {
+    const { chats, list } = storeRef.current;
+    const existing = item.owner !== MAIN_BOT && list.find(chat => chat.botId === item.owner);
+    if (existing && chats[existing.id]) {
+      const problem = reviewDraftProblem(chats[existing.id], existing, savedDraft(existing.id), 'reviewing a new step');
+      if (problem) throw new Error(problem);
+    }
+    const stillHere = beginVisit();
+    const { chatId } = await api.review.continue(item.id, ticket, edit);
+    if (stillHere()) openWork(chatId);
+  }, [savedDraft]);
+  const composeForBot = useCallback(async (botId, text, { invite = false } = {}) => {
     const chatId = await openBot(botId);
-    if (chatId) compose(text, { chatId, append: true });
+    if (chatId) compose(text, { chatId, append: true, invite });
   }, []);
   // Gizmo can start a separate conversation. A specialist has just one,
   // which may still be restoring its previous task when openBot resolves.
@@ -180,11 +229,24 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     if (problem) setToast(problem);
     else compose(text, { chatId });
   }, [pendingReview, store, savedDraft, layout.page]);
-  const manageBot = useCallback((botId, section) => showBots(botId, section), []);
+  // Review deletion over the current chat or editor, keeping its drafts on Cancel.
+  const [removingBot, setRemovingBot] = useState(null);
+  const cancelBotRemoval = useCallback(() => setRemovingBot(null), []);
+  const manageBot = useCallback((botId, section) => {
+    if (section !== 'delete') return showBots(botId, section);
+    if (botId === MAIN_BOT) return;
+    setRemovingBot(botId);
+    reloadBots();
+  }, []);
   const newBot = useCallback(() => showBots('new'), []);
   const runBot = useCallback(botId => { api.bots.action(botId, 'run').then(reloadBots, report); }, []);
-  // A run on the welcome brief or a clicked notification: the bot's chat, or
-  // the task's report, or the task in Gizmo's schedule.
+  // A source stays beside the conversation that asked about the result.
+  // A notification brings up the task in its owner's own chat.
+  const openResult = useCallback(({ taskId, owner, started }, opener, chatId = storeRef.current.selectedChatId) => {
+    if (storeRef.current.drawerOpen) dispatch({ type: 'drawer', open: false });
+    layout.hidePanel();
+    showResult({ chatId, taskId, owner, started, opener });
+  }, []);
   const openRun = useCallback(({ bot, jobId, session }) => {
     if (bot) return openBot(jobId);
     if (session) return resume(session);
@@ -192,11 +254,16 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     return navigate('schedule');
   }, []);
   useEffect(() => api.chats.onEvent(event => {
-    if (event?.type === 'open-run') openRun({ bot: event.botId, jobId: event.botId || event.jobId, session: event.sessionId });
+    if (event?.type !== 'open-run') return;
+    if (event.thread) {
+      const owner = event.botId ?? MAIN_BOT;
+      openBot(owner).then(chatId => { if (chatId) openResult({ owner, taskId: event.jobId, started: event.started }, null, chatId); });
+    } else openRun({ bot: event.botId, jobId: event.botId || event.jobId, session: event.sessionId });
   }), []);
   // The shown chat's controls (ChatView), through ChatActionsContext.
   const chatActions = useMemo(() => ({
     submit: (...args) => api.chats.submit(...args),
+    resumeHere: sessionId => resume(sessionId, true),
     sendFailed: (chatId, payload) => dispatch({ type: 'send-failed', chatId, payload }),
     async resolveSend(chatId, id, action, perform) {
       const item = storeRef.current.chats[chatId]?.failedSends.find(entry => entry.id === id);
@@ -216,9 +283,9 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
       } finally { recovering.current.delete(id); }
     },
     showHelp: topic => pages.showHelp(topic),
-    updateTask: async (chatId, text) => {
+    updateTask: async (chatId, text, turn) => {
       const state = await api.chats.taskState(chatId);
-      if (!state.taskId || !(await api.chats.updateTask(chatId, state.taskId, text))) {
+      if (!turn || state.turn !== turn || !state.taskId || !(await api.chats.updateTask(chatId, state.taskId, text))) {
         throw new Error('Your follow-up did not reach the task. It may have just finished.');
       }
     },
@@ -243,9 +310,10 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     keep: (chatId, kept) => api.chats.keep(chatId, kept).catch(error => report(error, chatId)),
     forceQuit: () => api.forceQuit().catch(report),
     attach: pages.requestAttach,
-    navigate, report, restoreUnsent, useModel: switchModel, openRun,
+    navigate, report, useModel: switchModel, openRun, openResult,
     // The chat with a bot: run the bot unattended, open its page, close the chat.
-    runBot, manageBot, closeChat, newBot,
+    runBot, manageBot, closeChat, newBot, newConversation,
+    specialistDraft: draft => showBots('new', 'profile', null, null, draft),
     taskDraft: (botId, draft) => showBots(botId ?? MAIN_BOT, 'tasks', null, draft),
     draftSkill: (botId, text) => {
       const { selectedChatId: chatId, chats, list } = storeRef.current;
@@ -265,10 +333,38 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     toggleActivity: () => dispatch({ type: 'drawer' }),
     toggleBrowser: layout.toggleBrowser,
     // An artifact card: the document in the Files panel.
+    openLibrary: (botId, kind, name) => kind === 'memory' ? showMemory(botId ?? MAIN_BOT, name) : showBots(botId ?? MAIN_BOT, 'skills', name),
     openArtifact: layout.showArtifact,
+    openHistoryFile: (chatId, row) => {
+      const file = historyArtifact(storeRef.current.chats[chatId], row);
+      if (!file) throw new Error('This file changed. Refresh history to find it again.');
+      layout.showChatInView(chatId);
+      layout.showArtifact(chatId, file.id);
+    },
+    fileDraft: async request => {
+      const prepared = await prepareFileDraft(request, {
+        api, state: () => storeRef.current, savedDraft, input: () => document.getElementById('input'), compose,
+      });
+      if (prepared) layout.showChatInView(null);
+      return prepared;
+    },
     // The header's Files button (toggleArtifacts in workspace-layout.js).
     toggleArtifacts: layout.toggleArtifacts,
-    saveDraft: (chatId, value) => drafts.current.set(chatId, value),
+    saveDraft(chatId, value) {
+      const previous = drafts.current.get(chatId);
+      drafts.current.set(chatId, value);
+      // A cancelled picker or a failed copy can finish with no composer
+      // mounted. Release only its own marker so the roster and End session
+      // see the current draft. A successful batch still needs its composer.
+      const { staging } = value;
+      if (!staging?.ready || staging === previous?.staging) return;
+      staging.ready.then(added => {
+        const current = drafts.current.get(chatId);
+        if (added.length || current?.staging !== staging) return;
+        drafts.current.set(chatId, { ...current, staging: null });
+        setFileRevision(revision => revision + 1);
+      });
+    },
     saveSelection(chatId, field) {
       const draft = drafts.current.get(chatId);
       if (!draft?.text || draft.text !== field?.value) return;
@@ -277,7 +373,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     },
     saveScroll: (chatId, value) => scrolls.current.set(chatId, value),
     consumeCompose: pages.consumeCompose,
-    inputRestored: (chatId, nonce) => dispatch({ type: 'input-restored', chatId, nonce }),
+    inputRestored: (chatId, nonce, occupied) => dispatch({ type: 'input-restored', chatId, nonce, occupied }),
     // View or Undo on a "learned" notice in a chat.
     // A bot's notebook update (kind 'notebook', name: the bot's id) opens
     // that bot's page, and Undo puts back the notebook it replaced (refused
@@ -291,7 +387,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
       const botId = Object.hasOwn(entry.learned, 'botId') ? entry.learned.botId : chat.botId ?? null;
       const owner = botId ?? MAIN_BOT;
       if (action === 'view') {
-        if (notebook) showBots(entry.learned.name, 'notebook');
+        if (notebook) showBots(entry.learned.name, entry.learned.status === 'queued' ? 'skills' : 'notebook');
         else if (memory) showMemory(owner, entry.learned.name);
         else showBots(owner, 'skills');
         return;
@@ -308,9 +404,11 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
 
   return {
     chatActions, restoreUnsent, doneNotice, undoDone, dismissDone, showDoneByOrion,
-    savedDraft, savedScroll: chatId => scrolls.current.get(chatId),
-    resume, openSession,
+    // The roster's preview can include text awaiting restoration. Only the
+    // user's actual draft occupies the message box when a chat reopens.
+    savedDraft, composerDraft: chatId => drafts.current.get(chatId), savedScroll: chatId => scrolls.current.get(chatId),
+    resume, openSession, openHistoryChat,
     workspacePrompt, cancelWorkspacePrompt, switchModel, finishSetup, setReasoningVisible,
-    openBot, composeForBot, reviewRun, manageBot, newBot, openWork, openRun,
+    openBot, composeForBot, reviewRun, continueReview, manageBot, removingBot, cancelBotRemoval, newBot, openWork, openRun,
   };
 }

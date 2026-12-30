@@ -94,7 +94,7 @@ export function showToolOutput({ error, lines }, { run, ui, out, color }) {
 // it is not offered. With an effect (src/approval-wording.js) the heading is
 // its title, and effect holds the What, Where, Undo and Why lines as the
 // desktop card shows them; without one, the request's own text says it all.
-export function approvalText(tool, { allowAlways = false, alwaysScope, alwaysUnavailable, elevated: admin } = {}) {
+export function approvalText(tool, { allowAlways = false, alwaysScope, alwaysUnavailable, allowTask, allowBot, approvalOwner, elevated: admin } = {}) {
   const risky = Boolean(tool?.risk?.findings?.length);
   const elevated = admin === true || tool?.elevated === true;
   const view = effectView(tool?.effect);
@@ -102,10 +102,13 @@ export function approvalText(tool, { allowAlways = false, alwaysScope, alwaysUna
     : elevated ? `[ADMIN] Approve ${risky ? "RISKY " : ""}command as Administrator?`
       : risky ? "Approve RISKY local operation?" : "Approve local operation?";
   const always = !elevated && tool?.reviewRequired !== true && allowAlways === true && typeof alwaysScope === "string" && Boolean(alwaysScope.trim());
+  const bot = always && allowBot === true && typeof approvalOwner === "string" && Boolean(approvalOwner.trim());
+  const task = bot && allowTask === true;
   return {
-    risky, elevated, heading, always, effect: effectText(tool?.effect, tool?.reason),
+    risky, elevated, heading, always, bot, task, effect: effectText(tool?.effect, tool?.reason),
     privileges: elevated ? "Runs as Administrator (elevated, UAC); not a sandbox." : "Runs with your privileges; not a sandbox.",
-    alwaysText: always ? `skips this prompt from now on for ${alwaysScope}. Remove it in ${APPROVALS_PATH}.` : "",
+    alwaysText: bot ? `skips future prompts for ${alwaysScope}. ${task ? "t = this live task only. " : ""}` +
+      `b = only ${approvalOwner}, including scheduled work. a = all bots. Revoke in Settings, Rules.` : always ? `skips this prompt from now on for ${alwaysScope}. Remove it in ${APPROVALS_PATH}.` : "",
     unavailableText: !always && typeof alwaysUnavailable === "string" && alwaysUnavailable ? `Always allow is not offered: ${alwaysUnavailable}` : "",
   };
 }

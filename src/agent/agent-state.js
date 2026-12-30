@@ -3,13 +3,13 @@
 // functions those modules share. Modules read and write state through it
 // rather than through closures, so each can live in its own file.
 import { randomUUID } from "node:crypto";
+import { recordPlan } from "./plan-controls.js";
 import { makeSessionId } from "../sessions.js";
 import { DEFAULT_MAX_TOOL_ROUNDS } from "../constants.js";
 import { TOOL_DEFINITIONS } from "../tool-definitions.js";
 import { TOOL_REGISTRY } from "../tools.js";
 import { awaitWithSignal } from "../tool-results.js";
-import { fetchAvailableModels, fetchModelListing } from "../api.js";
-import { createWindowDetector } from "../context-window.js";
+import { fetchAvailableModels, modelWindows } from "../api.js";
 import { balancedLlmCall } from "../load-balancer.js";
 import { createAgentToolHandlers } from "../agent-tools.js";
 import { createTelemetry } from "../telemetry.js";
@@ -21,6 +21,12 @@ import { BUILT_IN_SUBAGENTS } from "../subagents/profiles.js";
 function initialState() {
   return {
     conversation: [],
+    replyRecords: [],
+    botHandoff: null,
+    knowledgeHolds: [],
+    // The single background review, if any. Its lifetime can span /new.
+    learningReview: null,
+    sourceLocations: new Map(),
     generation: 0,
     // The request in flight ({ controller, generation, id, ... }) or null.
     operation: null,
@@ -30,6 +36,9 @@ function initialState() {
     // The folder this chat works in (src/agent/directory.js); a null
     // directory is the directory Gizmo was started from.
     workspace: { directory: null },
+    // A reopened chat's previous launch folder, including "" for unknown.
+    // null once the chat can work in the current folder.
+    pendingWorkspace: null,
     // A one-time note for the model after the folder changed mid-conversation.
     directoryNote: "",
     ready: false,
@@ -104,20 +113,18 @@ function createSerialPrompts(ctx, ui) {
   return { promptSerially, confirmSerially };
 }
 
-// Context windows the endpoints' model listings report, shared by every chat
-// of the process (src/context-window.js).
-const modelWindows = createWindowDetector({ list: fetchModelListing });
-
 function createServices(ctx, ui, dependencies) {
   const usage = createUsageTracker();
+  const call = dependencies.executeLlmCall ?? ((messages, onText, signal, options = {}) =>
+    balancedLlmCall(messages, onText, signal, { selection: ctx.selection, ...options }));
+  const aliases = dependencies.inputAliases;
   return {
     ui,
     dependencies,
     // Spreads requests across every saved provider of the model when
     // balancing is on; otherwise the configured endpoint, as before.
     // A subagent on its own model passes its own selection.
-    callApi: dependencies.executeLlmCall ?? ((messages, onText, signal, options = {}) =>
-      balancedLlmCall(messages, onText, signal, { selection: ctx.selection, ...options })),
+    callApi: aliases ? (messages, ...args) => call(aliases.messages(messages), ...args) : call,
     getModels: dependencies.fetchAvailableModels ?? fetchAvailableModels,
     // An injected model call (tests, embedding hosts) has no real endpoint to
     // list, so the budget uses the configured or assumed window instead.
@@ -152,7 +159,7 @@ function createAgentHandlers(ctx, ui) {
   return createAgentToolHandlers({
     getNotes: () => ctx.taskNotes,
     setNotes(next) { ctx.taskNotes = next; },
-    setPlan(next) { ctx.plan = next; if (ctx.taskWorkspace?.taskId === ctx.activeTaskEvidence?.taskId) ctx.taskWorkspace.plan = next; ui.setPlan?.(ctx.plan); },
+    setPlan(next) { recordPlan(ctx, next); },
     findSkill: (name) => ctx.userSkills.find((skill) => skill.name.toLowerCase() === String(name ?? "").toLowerCase()),
     activateSkill: (name) => {
       ctx.activeSkills.add(name);

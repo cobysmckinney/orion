@@ -33,7 +33,7 @@ test("Markdown alone checks the manual and release notes without installing depe
 });
 
 test("Markdown the app, the tests or the evals read runs the suite", () => {
-  for (const path of ["src/skills/browser-research.md", "src/desktop/PROTOCOL.md", "test/fixtures/wingman-6.4/README.md", "eval/skills/trip-approval.md"]) {
+  for (const path of ["src/skills/ask_bot.md", "src/desktop/PROTOCOL.md", "test/fixtures/wingman-6.4/README.md", "eval/skills/trip-approval.md"]) {
     assert.deepEqual(classifyChanges([path]), { linux: true, windows: false, powershell: false }, path);
   }
   assert.equal(classifyChanges(["docs/deploying.md", "AGENTS.md", "site/README.md"]).linux, false);
@@ -206,7 +206,7 @@ test("ci.yml: each desktop check runs once and failures upload separate screensh
   const steps = read("ci.yml").split("\n      - ");
   for (const [lane, command] of [
     ["desktop", "test:desktop -- --os-focus"], ["setup", "test:desktop -- --setup --os-focus"],
-    ["review", "test:desktop -- --review"], ["review", "test:a11y"],
+    ["review", "test:desktop -- --review"], ["review", "test:desktop -- --events"], ["review", "test:a11y"],
     ["review", "design:review -- --check"], ["review", "test:desktop:kill"],
   ]) {
     const matches = steps.filter((step) => step.split("\n").some((line) => line.trim() === "run: npm run " + command));
@@ -245,7 +245,7 @@ test("nightly.yml: three runs on each PowerShell edition, a verdict, and the fla
   assert.match(nightly, /schedule:\n\s+# .*\n\s+- cron: '17 8 \* \* \*'/);
   assert.match(nightly, /edition: \[powershell-7, powershell-5\.1\]\n\s+run: \[1, 2, 3\]/);
   assert.match(nightly, /scripts\/run-tests\.js @lane --report/);
-  for (const command of ["npm run test:desktop -- --review", "npm run test:a11y", "npm run test:desktop:kill"]) {
+  for (const command of ["npm run test:desktop -- --review", "npm run test:desktop -- --events", "npm run test:a11y", "npm run test:desktop:kill"]) {
     assert.ok(nightly.includes("run: " + command), command);
   }
   assert.match(nightly, /node scripts\/nightly-verdict\.js --reports reports --runs 3/);

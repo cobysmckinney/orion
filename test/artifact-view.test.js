@@ -28,6 +28,29 @@ function panel(t, lookup = (_chatId, id) => ({ id, path, kind: "html", version: 
   return { user: manager.user, window, events, manager };
 }
 
+test("a failed PDF window constructor withdraws the print page and keeps the Files preview", { skip }, async t => {
+  const { createArtifactSession } = await import("../src/desktop/artifact-session.js");
+  const { printHtmlToPdf } = await import("../src/desktop/pdf-print.js");
+  const artifacts = createArtifactSession();
+  t.after(() => artifacts.dispose());
+  const request = ({ url }) => artifacts.session.protocol.handler({ url });
+  const preview = artifacts.publish({ body: "<p>Preview</p>", type: "text/html" }, "preview.html");
+  const publish = t.mock.method(artifacts, "publish");
+  const failure = new Error("Cannot create a native window");
+  t.mock.method(browser.StandInWindow, "createContents", ({ webPreferences }) => {
+    assert.equal(webPreferences.session, artifacts.session);
+    assert.equal(request(publish.mock.calls[0].result).status, 200);
+    throw failure;
+  });
+  const signal = new AbortController().signal;
+  await assert.rejects(printHtmlToPdf(artifacts, "<p>Print</p>", {}, { signal }), error => error === failure);
+  assert.equal(publish.mock.callCount(), 1);
+  assert.equal(request(publish.mock.calls[0].result).status, 404);
+  const remaining = request(preview);
+  assert.equal(remaining.status, 200);
+  assert.equal(await remaining.text(), "<p>Preview</p>");
+});
+
 test("a tool gets confirmation only for the version and chat actually loaded in the Files panel", { skip }, async t => {
   const { setArtifactHost } = await import("../src/artifacts/host.js");
   const { default: feature, showArtifactTool } = await import("../src/features/artifacts.js");
@@ -84,6 +107,43 @@ test("a missing document shows a problem and reload retries the saved file", { s
   assert.match((await user.show("chat", "a1")).problem, /moved or deleted/);
   writeFileSync(moved, "%PDF-1.4\n");
   assert.equal((await user.reload()).problem, "");
+});
+
+test("only a successfully shown document can be staged and the bridge never gets its path or file identity", { skip }, async t => {
+  const { createArtifactStager } = await import("../src/desktop/artifact-actions.js");
+  const { discardStagedAttachments } = await import("../src/attachments.js");
+  const { makeSessionId } = await import("../src/sessions.js");
+  const chatId = "chat-000000000001";
+  const conversationId = makeSessionId();
+  const chat = { botId: "aabbccdd", agent: { conversationId, ready: true }, staged: new Map() };
+  const chats = { activeChatId: chatId, get: () => chat, busy: () => false };
+  const document = join(home, "staged.html");
+  const lookup = () => ({ id: "a1", version: 1, updatedAt: 123, path: document, kind: "html", botId: chat.botId, conversationId: chat.agent.conversationId });
+  const { user, manager } = panel(t, lookup);
+  const stage = createArtifactStager({ chats, lookup, displayed: manager.displayed });
+  const draft = () => stage(chatId, conversationId, "a1", 1, 123);
+  t.after(() => discardStagedAttachments(chat.staged));
+  await assert.rejects(draft, /changed/);
+  assert.ok((await user.show(chatId, "a1")).problem);
+  await assert.rejects(draft, /changed/);
+  writeFileSync(document, "<p>New file</p>");
+  const view = await user.reload();
+  assert.deepEqual(Object.keys(view).sort(), ["chatId", "id", "kind", "note", "problem", "version"]);
+  assert.ok(manager.displayed().identity);
+  chat.agent.conversationId = makeSessionId();
+  // Even the correct new conversation id, with the same a1 and version,
+  // cannot turn an old preview into a copy in this conversation.
+  await assert.rejects(stage(chatId, chat.agent.conversationId, "a1", 1, 123), /changed/);
+  chat.agent.conversationId = conversationId;
+  writeFileSync(document, "<p>Edited outside the app</p>");
+  await assert.rejects(draft, /changed/);
+  await user.reload();
+  const [attachment] = await draft();
+  assert.equal(attachment.name, "staged.html");
+  assert.deepEqual(Object.keys(attachment).sort(), ["id", "kind", "name", "size"]);
+  discardStagedAttachments(chat.staged);
+  user.clear();
+  await assert.rejects(draft, /changed/);
 });
 
 test("preview workers enforce hard deadlines and stop on cancellation", async () => {

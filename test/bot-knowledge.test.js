@@ -112,6 +112,34 @@ test("versions, archives, built-in usage, curation and suggestions belong to the
   assert.deepEqual(learning.learningView().memorySuggestions, []);
 });
 
+test("overlapping skill reviews share a daily limit and record attempts and completions only for their own bot", async () => {
+  const a = bot("Research"), b = bot("Writing");
+  for (const { id } of [a, b]) {
+    forBot(skill)(id, "Check the schedule.");
+    forBot(saveSkillText)(id, { name: "other-digest", description: "Make a summary.", body: "Check the highlights." });
+  }
+  const review = (id, callModel) => withBotKnowledge(id, () => {
+    const learner = createLearner({ readConfig: () => ({ mode: "auto", dailyLimit: 2 }) });
+    return learner.curateNow({ skills: readUserSkills(), callModel });
+  });
+  const state = id => JSON.parse(readFileSync(join(knowledgeFolders(id).learning, "state.json"), "utf8"));
+  const delayed = Promise.withResolvers();
+  const first = review(a.id, () => delayed.promise);
+  assert.ok(Date.parse(state(a.id).lastCurateAttempt));
+  assert.equal(forBot(lastCurated)(a.id), 0);
+  await assert.rejects(review(a.id, () => assert.fail("already reviewing A")), /already running/);
+  await review(b.id, async () => ({ text: '{"merges":[]}' }));
+  assert.ok(forBot(lastCurated)(b.id));
+  assert.equal(forBot(lastCurated)(a.id), 0);
+  delayed.resolve({ text: '{"merges":[]}' });
+  await first;
+  assert.ok(forBot(lastCurated)(a.id));
+  assert.equal(state(null).reflections, 2);
+  assert.equal(state(null).lastCurateAttempt, undefined);
+  assert.equal(lastCurated(), 0);
+  assert.equal(takeReflectionSlot(2), false);
+});
+
 test("a delayed review writes and offers undo to the originating bot even after the host changes chats", async () => {
   const a = bot("Research"), b = bot("Writing");
   const learner = createLearner({ readConfig: () => ({ mode: "auto", dailyLimit: 10, minToolCalls: 1 }) });
@@ -139,6 +167,26 @@ test("a delayed review writes and offers undo to the originating bot even after 
   assert.equal(forBot(readMemory)(b.id, "digest").content, "Writing");
   assert.deepEqual(listMemories(), []);
   learner.close();
+});
+
+test("a memory comparison and its restore copy stay with the bot that approved the change", async () => {
+  const { applyProposal } = await import("../src/learning/apply.js");
+  const a = bot("Research"), b = bot("Writing");
+  forBot(saveMemory)(a.id, memory("Research history"));
+  forBot(saveMemory)(b.id, memory("Writing history"));
+  const proposal = { action: "save_memory", memory: { ...memory("Current digest"), replaces: "digest" } };
+  const { suggestionId } = forBot(applyProposal)(a.id, proposal, { mode: "suggest" });
+  const [item] = forBot(learning.learningView)(a.id).memorySuggestions;
+  assert.equal(item.previous.content, "Research history");
+  assert.deepEqual(forBot(learning.learningView)(b.id).memorySuggestions, []);
+  assert.throws(() => forBot(learning.suggestionFromDesktop)(a.id, suggestionId, "approve", null, "0".repeat(64)), /stale/);
+  forBot(learning.suggestionFromDesktop)(a.id, suggestionId, "approve", null, item.revision);
+  const [active] = forBot(memoriesView)(a.id);
+  assert.equal(active.content, "Current digest");
+  await assert.rejects(forBot(undoLearnedMemoryFromDesktop)(b.id, item.name, active.undoVersion), /changed/);
+  await forBot(undoLearnedMemoryFromDesktop)(a.id, item.name, active.undoVersion);
+  assert.equal(forBot(readMemory)(a.id, "digest").content, "Research history");
+  assert.equal(forBot(readMemory)(b.id, "digest").content, "Writing history");
 });
 
 test("the skills page reads the bot's usage file once for the entire list", t => {
@@ -373,7 +421,7 @@ test("moving to another computer carries the same bot ids, workflows, memories a
   const chosen = { main: { shape: 4, color: 2 }, [profile.id]: { shape: { ...shapeSettings(1), width: 115 }, color: "#47bd57" } };
   const prefs = createPreferences();
   await prefs.ensure();
-  await prefs.set({ botLooks: chosen, animateBots: false });
+  await prefs.set({ botLooks: chosen, animateBots: false, pinnedBots: [profile.id, "main"] });
   saveMemory(memory("Original"));
   withBotKnowledge(profile.id, () => {
     saveMemory(memory("Research"));
@@ -396,5 +444,6 @@ test("moving to another computer carries the same bot ids, workflows, memories a
   assert.match(read(library, "learning", "suggestions.json"), /Pending/);
   const restored = createPreferences({ path: join(target, basename(PREFERENCES_PATH)) }).read();
   assert.deepEqual(restored.botLooks, chosen);
+  assert.deepEqual(restored.pinnedBots, [profile.id, "main"]);
   assert.equal(restored.animateBots, false);
 });

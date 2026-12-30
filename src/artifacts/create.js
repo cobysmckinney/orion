@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import { ARTIFACTS_DIR } from "../constants.js";
 import { canonicalPath, describeProtection, isPrivateConfigFile, resolveAbsPath } from "../paths.js";
 import { destinationRefusal, replaceableFile, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
+import { fileRevision, fileRevisionOnDisk } from "../file-writes.js";
 import { hasChosenDirectory, workspaceDirectory } from "../workspace.js";
 import { ARTIFACT_KINDS, ARTIFACT_TYPES, CREATABLE_TYPES, MAX_VIEW_BYTES, artifactKindOf } from "./kinds.js";
 import { cleanTitle } from "./store.js";
@@ -252,16 +253,27 @@ async function build(request, { signal }) {
   if (request.type === "html") return { bytes: Buffer.from(request.html, "utf8"), facts: {}, external: externalReferences(request.html) };
   if (request.type === "pdf") {
     const bytes = await printPdf(request.html, request.page, { signal });
-    // Require the same signature the preview expects before replacing a file.
-    if (!Buffer.isBuffer(bytes) || bytes.toString("latin1", 0, 5) !== "%PDF-") {
-      refuse("The printer did not return a PDF. Nothing was saved. Try printing again or save the page as HTML.");
+    const pages = await pdfPageCount(bytes, signal);
+    if (!pages) {
+      refuse("The printer did not return a PDF that Gizmo could verify. Nothing was saved. Try printing again or save the page as HTML.");
     }
-    const pages = pdfPageCount(bytes);
-    return { bytes, facts: pages ? { pages } : {}, external: externalReferences(request.html) };
+    return { bytes, facts: { pages }, external: externalReferences(request.html) };
   }
   const result = await writeDeck(request.deck, { title: request.title, images: loadDeckImages(request.deck) });
   return { bytes: result.bytes, external: [], facts: { slides: result.slides, ...(result.charts ? { charts: result.charts } : {}),
     ...(result.tables ? { tables: result.tables } : {}), ...(result.images ? { images: result.images } : {}) } };
+}
+
+// A receipt can attest to the bytes written, never to how a page renders.
+// Bound the synchronous comparison and use the same no-follow descriptor
+// and identity checks as other file writes. A busy file stays unverified.
+function matchingBytes(path, bytes) {
+  if (bytes.length > 8 * 1024 * 1024) return undefined;
+  try {
+    const file = lstatSync(path);
+    if (!file.isFile() || file.size !== bytes.length) return false;
+    return fileRevisionOnDisk(path, file) === fileRevision(bytes);
+  } catch { return undefined; }
 }
 
 // Builds and writes the file. Resolves { path, bytes, replaced, facts,
@@ -274,7 +286,9 @@ export async function createArtifactFile(request, { signal, reviewArgs } = {}) {
   const built = await build(request, { signal });
   signal?.throwIfAborted();
   target = await writeNewFile(target, built.bytes, signal);
-  return { path: target.path, bytes: built.bytes.length, replaced: target.replaces, facts: built.facts, external: built.external };
+  const same = signal?.aborted ? undefined : matchingBytes(target.writePath, built.bytes);
+  return { path: target.path, bytes: built.bytes.length, replaced: target.replaces,
+    facts: { ...built.facts, ...(same !== undefined && { same_bytes: same }) }, external: built.external };
 }
 
 // An existing file to show: { path, kind, bytes, title }, or throws ArtifactRefusal.

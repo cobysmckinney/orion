@@ -24,6 +24,10 @@ const data = await import("../src/desktop/data.js");
 const { botStatus, runTone, botScheduleText, botSidebarView, botChatOf, chatsWithoutBots, botChatStarters, latestReport, waitingReportsText } = await import("../src/desktop/renderer/bots-view.js");
 const sessions = await import("../src/sessions.js");
 const { reviewPrompt, parseReview, createChatReviewer, botChatReviewsIdle, reviewBotChat } = await import("../src/bot-chat-review.js");
+const { saveConfig } = await import("../src/config.js");
+const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+const { listSuggestions, takeReflectionSlot } = await import("../src/learning/state.js");
+const { learningView, suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
 
 beforeEach(() => {
   removeTree(CONFIG_DIR);
@@ -231,12 +235,61 @@ test("tool handlers create, list, update, run and delete bots", () => {
   assert.equal(botsFeature.context().text, "");
 });
 
+test("a model can load create_bot, create an on-demand specialist and verify the saved id", async t => {
+  const { createDesktopUI } = await import("../src/desktop/ui.js");
+  const ui = createDesktopUI(() => {});
+  ui.confirmTool = async () => true;
+  const proposed = { name: "Editor", specialty: "Proofreading drafts", mission: "Review drafts for clarity. Leave publishing to the user." };
+  const review = TOOL_DEFINITIONS.find(def => def.function.name === "bot_create").approvalDetail(proposed);
+  assert.match(review.approval_text, /Specialty shared with all bots: Proofreading drafts/);
+  const automatic = TOOL_DEFINITIONS.find(def => def.function.name === "bot_create").approvalDetail({ ...proposed, specialty: "" });
+  assert.match(automatic.approval_text, /Specialty shared with all bots: AI will suggest/);
+  const requests = [];
+  const agent = createAgent(ui, { processHooks: false, loadCustomTools: async () => [],
+    executeLlmCall: async messages => {
+      requests.push(JSON.stringify(messages));
+      switch (requests.length) {
+        case 1: return call("use_skill", { name: "create_bot" });
+        case 2: return call("load_tools", { groups: ["bots"] });
+        case 3: return call("bot_list", {});
+        case 4: return call("bot_create", proposed);
+        case 5: {
+          const saved = JSON.parse(messages.findLast(message => message.role === "tool").content);
+          return call("bot_get", { id: saved.id });
+        }
+        default: return final("The Editor bot is ready on demand.");
+      }
+    } });
+  t.after(() => agent.quit());
+  await agent.start();
+  await agent.submit("Make me a specialist named Editor who proofreads my drafts without publishing.");
+  assert.doesNotMatch(requests[0], /# Create a specialist/);
+  assert.match(requests[1], /WORKFLOW create_bot[\s\S]*# Create a specialist/);
+  assert.equal(bots.listBots().length, 1);
+  const saved = bots.listBots()[0];
+  assert.equal(saved.prompt, proposed.mission);
+  const readBack = JSON.parse(agent.conversation.findLast(message => message.role === "tool").content);
+  assert.equal(readBack.id, saved.id);
+  assert.equal(readBack.mission, proposed.mission);
+  assert.equal(readBack.specialty, proposed.specialty);
+  assert.equal(readBack.handle, "@Editor");
+  assert.equal(readBack.browser_profile, "separate");
+  assert.equal(readBack.schedule, "manual");
+  assert.equal(readBack.task_count, 0);
+  assert.equal(readBack.runs, 0);
+});
+
 test("bot deletion through a message protects the task list shown at approval", async t => {
   const bot = bots.createBot({ name: "Price watch", mission: "Report the widget price.", schedule: "every 2h" });
   const add = () => schedule.addJob({ name: "Evening", botId: bot.id, prompt: "Read prices.", schedule: "every 1d" });
   const first = add();
   const { createDesktopUI } = await import("../src/desktop/ui.js");
-  const ui = createDesktopUI(() => {});
+  const { createPreferences } = await import("../src/desktop/preferences.js");
+  const prefs = createPreferences();
+  const team = { id: "group-12345678", name: "Admin Team", botIds: ["main", bot.id] };
+  await prefs.set({ botGroups: [team] });
+  const removals = [];
+  const ui = createDesktopUI(() => {}, undefined, id => removals.push(prefs.forgetBot(id)));
   const prompts = [];
   ui.confirmTool = async request => {
     prompts.push(request.approval_text);
@@ -253,10 +306,15 @@ test("bot deletion through a message protects the task list shown at approval", 
   assert.match(prompts[0], /Price watch and its 2 scheduled tasks/);
   assert.ok(bots.findBot(bot.id));
   assert.equal(bots.tasksOf(bot.id).length, 1);
+  assert.equal(removals.length, 0);
+  assert.deepEqual(prefs.read().botGroups, [team]);
   await agent.submit("Delete the bot and the new task.");
   assert.equal(prompts.length, 2);
   assert.equal(bots.findBot(bot.id), null);
   assert.equal(bots.tasksOf(bot.id).length, 0);
+  assert.equal(removals.length, 1);
+  await Promise.all(removals);
+  assert.deepEqual(prefs.read().botGroups, [{ ...team, botIds: ["main"] }]);
 });
 
 test("the BOTS context lists bots for the model", () => {
@@ -268,12 +326,19 @@ test("the BOTS context lists bots for the model", () => {
 
 test("a bot run reads its notebook and saves what it learned", async () => {
   const bot = bots.createBot({ name: "Price watch", mission: "Report the widget price." });
+  const peer = bots.createBot({ name: "Desk", mission: "Track orders. Keep this supplier private." });
+  const { suggestSpecialty } = await import("../src/bot-specialty.js");
+  await suggestSpecialty(peer, async () => final('{"specific":true,"specialty":"Order tracking"}'));
+  bots.writeNotebook(peer.id, "- Private customer details.");
   bots.writeNotebook(bot.id, "- Price is on the pricing page.");
   // Said in the bot's chat and not in the notebook yet: the run is shown it.
   bots.recordChatExchange(bot.id, { user: "Report the price in dollars.", reply: "Will do." });
   let firstPrompt = "";
   let step = 0;
   const api = async (messages) => {
+    const request = JSON.stringify(messages);
+    assert.match(request, /@Desk.*Order tracking/);
+    assert.doesNotMatch(request, /Keep this supplier private|Private customer details/);
     firstPrompt ||= String(messages.find((message) => message.role === "user")?.content ?? "");
     step++;
     if (step === 1) return call("bot_notebook", { id: bot.id, notebook: "- Price is on the pricing page.\n- Last seen: $4." });
@@ -538,7 +603,8 @@ test("a posted message joins the conversation: saved, resumed under its label an
   const manual = sessions.listSessions().find((entry) => !entry.recovery);
   events.length = 0;
   await agent.submit(`/resume ${manual.id}`);
-  assert.deepEqual(events.filter((event) => event.type === "message").slice(0, 3).map((event) => event.entry.role), ["RUN REPORT", "HISTORY", "ORION"]);
+  assert.deepEqual(events.filter(event => event.type === "history").flatMap(event => event.entries.map(entry => entry.role)),
+    ["RUN REPORT", "HISTORY", "ORION"]);
   await agent.quit();
 });
 
@@ -713,6 +779,107 @@ test("a quiet bot chat is reviewed into the notebook, with a notice that can be 
   assert.equal((await state.reviewer.flush()).status, "none");
   assert.equal(seen.prompts.length, 1);
   state.reviewer.close();
+});
+
+const skipNewsletters = "SUMMARY: Skip newsletters.\nNOTEBOOK:\n- Skip newsletters.";
+
+test("notebook reviews use the app's shared daily allowance only for unreviewed exchanges", async t => {
+  const { bot, state } = boundChat();
+  t.after(() => state.reviewer.close());
+  const { event, seen } = chatTurn(skipNewsletters);
+  saveConfig({ LEARNING: "suggest", LEARNING_DAILY_LIMIT: "0" });
+  botsFeature.onRequestFinished(event, { state });
+  const pending = bots.pendingChat(bot.id);
+  await state.reviewer.flush();
+  assert.deepEqual(seen.prompts, []);
+  assert.deepEqual(seen.notices, []);
+  assert.deepEqual(bots.pendingChat(bot.id), pending);
+  assert.deepEqual(withBotKnowledge(bot.id, listSuggestions), []);
+  assert.equal(bots.readNotebook(bot.id), "");
+
+  saveConfig({ LEARNING: "auto", LEARNING_DAILY_LIMIT: "1" });
+  assert.ok(takeReflectionSlot(1));
+  await state.reviewer.flush();
+  assert.deepEqual(seen.prompts, [], "another learner already used the last slot");
+  assert.deepEqual(bots.pendingChat(bot.id), pending);
+
+  saveConfig({ LEARNING_DAILY_LIMIT: "2" });
+  assert.equal((await state.reviewer.flush()).status, "updated");
+  assert.equal(seen.prompts.length, 1);
+  assert.equal(takeReflectionSlot(2), false, "the notebook used the second slot");
+  saveConfig({ LEARNING_DAILY_LIMIT: "3" });
+  assert.equal((await state.reviewer.flush()).status, "none");
+  assert.equal(takeReflectionSlot(3), true, "an empty flush is free");
+});
+
+for (const reply of [skipNewsletters, "NO CHANGE"]) {
+  test(`switching learning off during a notebook review leaves the chat untouched (${reply.split("\n")[0]})`, async t => {
+    const { bot, state } = boundChat();
+    t.after(() => state.reviewer.close());
+    const response = Promise.withResolvers();
+    const { event, seen } = chatTurn(() => response.promise);
+    botsFeature.onRequestFinished(event, { state });
+    const pending = bots.pendingChat(bot.id);
+    const review = state.reviewer.flush();
+    assert.equal(seen.prompts.length, 1);
+    saveConfig({ LEARNING: "off" });
+    response.resolve(reply);
+    await review;
+    assert.equal(bots.readNotebook(bot.id), "");
+    assert.deepEqual(bots.pendingChat(bot.id), pending);
+    assert.deepEqual(withBotKnowledge(bot.id, listSuggestions), []);
+    assert.deepEqual(seen.notices, []);
+  });
+}
+
+for (const [before, after] of [["suggest", "auto"], ["auto", "suggest"], ["suggest", "suggest"]]) {
+  test(`a notebook review from ${before} to ${after} waits for approval in this bot's library`, async t => {
+    const { bot, state } = boundChat();
+    t.after(() => state.reviewer.close());
+    saveConfig({ LEARNING: before });
+    const response = Promise.withResolvers();
+    const { event, seen } = chatTurn(() => response.promise);
+    botsFeature.onRequestFinished(event, { state });
+    const review = state.reviewer.flush();
+    assert.equal(seen.prompts.length, 1);
+    saveConfig({ LEARNING: after });
+    bots.recordChatExchange(bot.id, { user: "Keep receipts too." });
+    response.resolve(skipNewsletters);
+    assert.equal((await review).status, "queued");
+    assert.equal(bots.readNotebook(bot.id), "");
+    assert.deepEqual(bots.pendingChat(bot.id).map(entry => entry.user), ["Keep receipts too."]);
+    assert.deepEqual(listSuggestions(), [], "the main bot cannot approve this change");
+    const { suggestions } = data.forBot(learningView)(bot.id);
+    assert.equal(suggestions.length, 1);
+    const [item] = suggestions;
+    assert.equal(item.kind, "notebook");
+    assert.equal(item.preview, "- Skip newsletters.");
+    assert.match(item.title, /notebook/i);
+    assert.equal(seen.notices.length, 1);
+    assert.deepEqual([seen.notices[0].status, seen.notices[0].name, seen.notices[0].suggestionId], ["queued", bot.id, item.id]);
+    const decide = data.forBot(suggestionFromDesktop);
+    assert.throws(() => decide(null, item.id, "approve"), /no longer pending/);
+    assert.deepEqual(decide(bot.id, item.id, "approve").suggestions, []);
+    assert.equal(bots.readNotebook(bot.id), "- Skip newsletters.");
+    assert.equal(bots.restorePreviousNotebook(bot.id), "");
+  });
+}
+
+test("notebook suggestions validate the full text and refuse to overwrite a later edit", async t => {
+  const { bot, state } = boundChat();
+  t.after(() => state.reviewer.close());
+  saveConfig({ LEARNING: "suggest" });
+  bots.writeNotebook(bot.id, "- Sort client mail.");
+  botsFeature.onRequestFinished(chatTurn("NOTEBOOK:\n" + "x".repeat(bots.MAX_NOTEBOOK_CHARS + 1)).event, { state });
+  assert.equal((await state.reviewer.flush()).status, "rejected");
+  assert.deepEqual(withBotKnowledge(bot.id, listSuggestions), []);
+  botsFeature.onRequestFinished(chatTurn(skipNewsletters).event, { state });
+  const { suggestionId } = await state.reviewer.flush();
+  bots.writeNotebook(bot.id, "- Keep urgent mail.");
+  const decide = data.forBot(suggestionFromDesktop);
+  assert.throws(() => decide(bot.id, suggestionId, "approve"), /stale/);
+  assert.equal(bots.readNotebook(bot.id), "- Keep urgent mail.");
+  assert.deepEqual(decide(bot.id, suggestionId, "reject").suggestions, []);
 });
 
 test("a review changes nothing when the chat held no lesson, the reply is unusable, or the notebook moved on", async () => {

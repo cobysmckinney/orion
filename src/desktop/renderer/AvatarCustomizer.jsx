@@ -1,15 +1,16 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BotAvatar } from './BotAvatar.jsx';
+import { createBotMotion } from './bot-motion.js';
 import { EditorDialog } from './EditorForm.jsx';
-import { Button, Field } from './ui.jsx';
+import { Button, Field, Select } from './ui.jsx';
 import { EXPRESSIONS } from './bot-appearance.js';
 import { SHAPES, SHAPE_CONTROLS, shapeSettings } from './bot-shape.js';
 
 export function PreviewActivity({ pose, onChange }) {
-  return <select value={pose} aria-label="Preview activity" onChange={event => onChange(Number(event.target.value))}>
+  return <Select value={pose} aria-label="Preview activity" onChange={event => onChange(Number(event.target.value))}>
     {EXPRESSIONS.map(([id, title], index) => <option key={id} value={index}>{title}</option>)}
-  </select>;
+  </Select>;
 }
 
 function Slider({ label, value, onChange, min = 0, max = 100, unit = '%' }) {
@@ -21,12 +22,14 @@ function Slider({ label, value, onChange, min = 0, max = 100, unit = '%' }) {
   </label>;
 }
 
-function ShapeControls({ shape, onChange }) {
+function ShapeControls({ shape, color, onChange }) {
   return <>
     <Field label="Base shape">
-      <select value={shape.base} onChange={event => onChange(shapeSettings(Number(event.target.value)))}>
-        {SHAPES.map(({ name }, index) => <option key={name} value={index}>{name}</option>)}
-      </select>
+      <Select value={shape.base} onChange={event => onChange(shapeSettings(Number(event.target.value)))}>
+        {SHAPES.map(({ name }, index) => <option key={name} value={index}>
+          <BotAvatar look={{ shape: index, color }} size={22} />{name}
+        </option>)}
+      </Select>
     </Field>
     {SHAPE_CONTROLS.map(([key, label, min, max]) => <Slider key={key} label={label} min={min} max={max}
       unit={key === 'tilt' ? '°' : '%'} value={shape[key]} onChange={value => onChange({ ...shape, [key]: value })} />)}
@@ -35,6 +38,7 @@ function ShapeControls({ shape, onChange }) {
 
 // Closing this draft leaves the profile and its saved color untouched.
 export function AvatarCustomizer({ look, initialPose, onUse, onCancel }) {
+  const [motion] = useState(createBotMotion);
   const [pose, setPose] = useState(initialPose);
   const [shape, setShape] = useState(() => shapeSettings(look.shape));
   const draft = { ...look, shape };
@@ -43,11 +47,11 @@ export function AvatarCustomizer({ look, initialPose, onUse, onCancel }) {
     <h2>Custom shape</h2>
     <div className="look-grid">
       <div className="look-controls">
-        <ShapeControls shape={shape} onChange={setShape} />
+        <ShapeControls shape={shape} color={look.color} onChange={setShape} />
       </div>
       <div className="look-sample">
         <div className="avatar-preview vstack">
-          <BotAvatar look={draft} size={156} state={EXPRESSIONS[pose][0]} />
+          <BotAvatar preview={motion} look={draft} size={156} state={EXPRESSIONS[pose][0]} />
           <PreviewActivity pose={pose} onChange={setPose} />
         </div>
       </div>

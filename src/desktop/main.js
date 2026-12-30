@@ -13,15 +13,21 @@ import { providerReachable } from '../provider-reachable.js';
 import * as data from './data.js';
 import { machinePolicy } from '../machine-policy.js';
 import * as learning from './learning-data.js';
+import { createTeamChats } from '../learning/team-chats.js';
+import { teamworkView, setTeamScope, decideTeamwork } from '../learning/teamwork.js';
 import { createDesktopTransfers } from './data-move.js';
 import { createPstackImporter, pstackCatalog } from './pstack.js';
 import * as bots from './bots-data.js';
-import { ownerOf } from '../bot-tasks.js';
+import { hasTaskThread, ownerOf } from '../bot-tasks.js';
+import { isEventTask } from '../event-task.js';
+import { runStartedOf } from '../run-records.js';
 import * as subagents from './subagents-data.js';
 import { createSignInStart } from './autostart.js';
 import { stageAttachmentsFromPaths, stageAttachmentFromBytes, unstageAttachment, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from '../attachments.js';
 import { listSessions, groupSessionsByConversation } from '../sessions.js';
+import { createSpecialtyQueue } from './bot-specialties.js';
 import { installAutomationHandlers } from './automation-handlers.js';
+import { installReplyHandlers } from './replies.js';
 import { installHistoryHandlers } from './history.js';
 import { createPreferences } from './preferences.js';
 import { createLaunchTimings } from './launch-timings.js';
@@ -47,6 +53,7 @@ import { pruneRetiredCuaFolders } from '../image-store.js';
 import { readProviders } from '../providers.js';
 import { routingView } from '../load-balancer.js';
 import { createChatManager, createChatListStore } from './chats.js';
+import { createDesktopUI } from './ui.js';
 import { windowInFront } from './chats/model-done.js';
 import { SESSION_ID_PATTERN } from './ids.js';
 import { activityFields } from './activity-event.js';
@@ -66,6 +73,7 @@ import { createBrowserManager } from './browser-view.js';
 import { hardenRendererProcesses } from './page-hardening.js';
 import { setBrowserHost, browserHost } from '../browser/host.js';
 import { createArtifactManager } from './artifact-view.js';
+import { createArtifactStager } from './artifact-actions.js';
 import { requireArtifactFile, saveArtifactCopy } from './artifact-files.js';
 import { setArtifactHost } from '../artifacts/host.js';
 import { ARTIFACT_KINDS, artifactKindOf, opensInOwnApp } from '../artifacts/kinds.js';
@@ -81,6 +89,7 @@ import { createZoomStore, nextZoomLevel, scaleBounds, textSizeLevel, textSizeVie
 import { applyTheme, windowBackground } from './theme.js';
 import { contextMenuTemplate } from './context-menu.js';
 import { createAttentionNotifier } from './attention.js';
+import { startBotOutreach } from './outreach.js';
 import { closePromptOptions, closePromptAnswer, onCloseSetting } from './close-prompt.js';
 import { createWindowStateStore } from './window-state.js';
 import { APP_USER_MODEL_ID, ICON_ICO, ICON_PNG, STABLE_PNG_NAME, stableIconPath, refreshShortcuts, refreshMenuEntry, refreshLauncherCommands, refreshTerminalCommand, relaunchCommandLine, terminalCommandPaths, terminalCommandText, addGizmoCommand } from './app-identity.js';
@@ -112,7 +121,7 @@ const appIcon = process.platform === 'win32' ? ICON_ICO : ICON_PNG;
 // inBackground: the window closed while chats or a scheduled task were
 // working. They finish here, then Gizmo exits. stopEverything: a quit that
 // must not leave work running (Ctrl+C, the launcher, Force quit).
-let window, chats, scheduler, updates, transfers, browser, artifacts, dictation, power;
+let window, chats, scheduler, outreach, updates, transfers, browser, artifacts, dictation, power;
 let closing = false, inBackground = false, stopEverything = false, relaunchRequested = false;
 // The tray host (./tray-host.js), on Windows and macOS: inTray while the
 // window is hidden and Gizmo goes on in the tray. STARTED_HIDDEN: the
@@ -146,6 +155,8 @@ const closeLaunchRecord = () => { try { closeLaunch('desktop', LAUNCHED_RELEASE)
 // Teardown on quit, held back while the open window may still cancel it (#499).
 const onQuit = createQuitTeardown({ app, decided: () => !window || window.isDestroyed() || closing || stopEverything,
   onError: error => recordDiagnostic('desktop_teardown_failed', { error }) });
+const specialties = createSpecialtyQueue({ changed: () => sendEvent({ type: 'schedule-changed' }) });
+onQuit(specialties.close);
 // A channel's handler. Its declaration (src/desktop/ipc/) checks every call
 // with the same checks the preload ran before the handler sees it.
 function handle(name, handler) {
@@ -201,6 +212,10 @@ async function withBackground(view) {
 const shownNotices = new Set();
 async function notifyRun({ title, message, job, result }) {
   if (!nativeNotifications || !Notification.isSupported()) return sendRunNotification({ title, message });
+  // The user may open a notification after another match. Only the run's
+  // validated timestamp crosses the bridge, never the local report path.
+  const started = isEventTask(job) && typeof result?.runRecord === 'string'
+    ? runStartedOf(basename(result.runRecord, '.md')) : null;
   const notice = new Notification({ title, body: message });
   shownNotices.add(notice);
   const forget = () => shownNotices.delete(notice);
@@ -208,7 +223,7 @@ async function notifyRun({ title, message, job, result }) {
     forget();
     if (!bringWindowForward()) return;
     const botId = bots.validBotId(ownerOf(job)) ? ownerOf(job) : null;
-    sendEvent({ type: 'open-run', jobId: job?.id ?? null, botId, sessionId: botId ? null : result?.sessionId ?? null });
+    sendEvent({ type: 'open-run', jobId: job.id, botId, thread: hasTaskThread(job), ...(started && { started }) });
   });
   notice.on('close', forget);
   notice.on('failed', () => { forget(); sendRunNotification({ title, message }).catch(() => {}); });
@@ -397,6 +412,17 @@ const attention = createAttentionNotifier({
 // The window's own preferences (./preferences.js): automatic Done and
 // whether usage figures show.
 const preferences = createPreferences();
+const teamChats = createTeamChats({ changed: () => sendEvent({ type: 'teamwork-changed' }) });
+const writePreferences = orderedSettingsWriter(write => write());
+// The bot has already been deleted. A settings failure must not report
+// that the deletion failed, or remove any other bot from its group.
+async function onBotDeleted(id) {
+  teamChats.cancel();
+  try { await writePreferences(() => preferences.forgetBot(id)); }
+  catch { globalActivity('The bot was deleted, but its group, pin and appearance settings could not be updated.', 'warning'); }
+  sendEvent({ type: 'schedule-changed' });
+}
+
 // How often idle chats are checked for automatic Done (Settings, Behavior).
 const AUTO_DONE_CHECK_MS = 60 * 60 * 1000;
 let autoDoneTimer = null;
@@ -413,9 +439,20 @@ function runAutoDone() {
 function createChats() {
   const manager = createChatManager({
     createAgent, send: sendEvent,
+    agentDependencies: { teamChats },
+    createUI: (send, close) => createDesktopUI(send, close, onBotDeleted),
     store: createChatListStore(OPEN_CHATS_PATH),
     background: createBackgroundRegistry(),
     maxWorking: configuredMaxWorking,
+    async confirmClear({ unsaved, queued }) {
+      const detail = [
+        unsaved && "Gizmo couldn’t save the latest messages. Clearing will discard any unsaved messages.",
+        queued && "Clearing will discard the browser notes waiting for your next message.",
+      ].filter(Boolean).join("\n\n");
+      const answer = await dialog.showMessageBox(window, { type: 'warning', message: 'Clear this chat?', detail,
+        buttons: ['Cancel', 'Clear chat'], defaultId: 0, cancelId: 0 });
+      return answer.response === 1;
+    },
     onExitRequest: () => { if (!closing && window && !window.isDestroyed()) window.close(); },
     // Save and Delete find their conversations here (History's grouping).
     conversations: { history: () => sessionList() },
@@ -432,7 +469,10 @@ function createChats() {
     modelDone: () => preferences.read().modelDone,
     onScreen: () => windowInFront(window),
     browserWaiting: () => browser ? [...browser.waitingChats().map(entry => entry.chat), ...browser.pausedChats()] : [],
-    onRun: event => attention.run(event),
+    onRun(event) {
+      if (event.type === 'start') outreach?.cancel();
+      attention.run(event);
+    },
     // A report placed in a bot's chat no longer waits: the bots view changed.
     bots: { ...bots.botChatDirectory, reported(id, started) { return bots.botChatDirectory.reported(id, started).then(() => sendEvent({ type: 'schedule-changed' })); } },
     // New chats start on the default: the provider and model last chosen.
@@ -490,7 +530,7 @@ function installChatHandlers() {
     markLaunch('renderer_ready');
     rendererDidMount();
     const activeChatId = chats.start({
-      onReady: () => markLaunch('active_chat_ready'),
+      onReady: () => { markLaunch('active_chat_ready'); specialties.start(); },
       onSetupRequired: error => {
         let chat;
         try { chat = chats.get(chats.activeChatId); } catch { return; }
@@ -530,7 +570,8 @@ function installChatHandlers() {
   handle('chats:delete', chatId => chats.deleteChat(chatId));
   // The window's own preferences; a shorter automatic Done applies at once.
   handle('preferences:get', () => preferences.read());
-  handle('preferences:set', orderedSettingsWriter(async changes => {
+  handle('preferences:set', changes => writePreferences(async () => {
+    if (['automaticFollowUps', 'mutedFollowUps', 'automaticActions', 'mutedActions'].some(key => changes?.[key] !== undefined)) outreach?.cancel();
     const view = await preferences.set(changes);
     if (changes?.autoDoneDays !== undefined) runAutoDone();
     if (changes?.theme !== undefined) showTheme(view.theme);
@@ -539,6 +580,10 @@ function installChatHandlers() {
   handle('chats:activate', chatId => chats.activate(chatId));
   handle('chats:snapshot', chatId => chats.snapshot(chatId));
   handle('chats:open-session', async (id, here = false) => { checkSessionId(id); return chats.openSession(id, { here }); });
+  handle('chats:new-conversation', chatId => chats.freshConversation(chatId));
+  handle('chats:task-queue', chatId => chats.taskQueues.view(chatId));
+  handle('chats:enqueue', (...args) => chats.taskQueues.enqueue(...args));
+  handle('chats:edit-queue', (...args) => chats.taskQueues.edit(...args));
   handle('chats:submit', (...args) => chats.submitDraft(...args));
   handle('chats:cancel', chatId => chats.cancel(chatId));
   handle('chats:answer', (chatId, id, value) => chats.answer(chatId, id, value));
@@ -585,10 +630,14 @@ function installChatHandlers() {
     return chats.answerCredential(chatId, id, value === null ? null : { username: value.username, password: value.password });
   });
   handle('chats:task-state', chatId => {
-    const { agent } = chats.get(chatId);
+    const { agent, liveTurn } = chats.get(chatId);
     const { taskEvidence, taskUpdate } = agent.sessionSnapshot();
-    return { taskId: agent.busy ? taskEvidence?.taskId ?? null : null,
+    return { turn: agent.busy ? liveTurn ?? null : null, taskId: agent.busy ? taskEvidence?.taskId ?? null : null,
       status: taskEvidence && taskUpdate?.taskId === taskEvidence.taskId ? taskUpdate.status : 'none' };
+  });
+  handle('chats:control-plan', (chatId, ...args) => {
+    if (chats.activeChatId !== chatId || chats.draining) throw new Error('Open the active task to change its plan.');
+    return chats.get(chatId).agent.controlPlan(...args);
   });
   handle('chats:task-update', async (chatId, taskId, text) => {
     const { agent } = chats.get(chatId);
@@ -645,6 +694,7 @@ function installAttachmentHandlers() {
 // Saved sessions. Saving, resuming and deleting run as commands in a chat,
 // which must be idle; a session already open in another chat is focused there.
 function installSessionHandlers() {
+  installReplyHandlers({ handle, chats, reveal: path => shell.showItemInFolder(path) });
   installHistoryHandlers({ handle, chats, sessionList, reveal: path => shell.showItemInFolder(path) });
   handle('chats:resume', (chatId, id, here = false) => chats.resumeInto(chatId, id, { here }));
 }
@@ -672,6 +722,7 @@ function installSettingsHandlers() {
     if (!Object.keys(changes).length) return settingsSnapshot();
     // Another process's lock on the settings file is waited for without holding up the window.
     await saveConfigAsync(withSearchKeyOwner(changes, readSavedConfig()));
+    if (changes.LEARNING) teamChats.cancel();
     if (changes.MODEL && chats.configured) await chats.command(settingsChat().id, `/model ${changes.MODEL}`);
     else if (changes.MODEL) process.env.MODEL = changes.MODEL;
     chats.afterSettingsChange();
@@ -820,9 +871,11 @@ function panelBounds(input, panel) {
 // path stays here. Printing HTML to PDF for create_artifact runs here too.
 function installArtifactHandlers() {
   const record = (chatId, id) => {
-    const found = typeof id === 'string' && ARTIFACT_ID.test(id) ? chats.get(chatId).agent?.featureAction('artifactRecord', id) : null;
+    const chat = chats.get(chatId);
+    const found = typeof id === 'string' && ARTIFACT_ID.test(id) ? chat.agent?.featureAction('artifactRecord', id) : null;
     // A record names a file of its own kind, and nothing else is ever opened.
-    return found && artifactKindOf(found.path) === found.kind ? found : null;
+    return found && artifactKindOf(found.path) === found.kind
+      ? { ...found, conversationId: chat.agent.conversationId, botId: chat.botId ?? null } : null;
   };
   const required = async (chatId, id) => {
     const found = record(chatId, id);
@@ -836,6 +889,8 @@ function installArtifactHandlers() {
   onQuit(() => { setArtifactHost(null); artifacts.dispose(); });
   handle('artifacts:show', (chatId, id) => { chats.get(chatId); return artifacts.user.show(chatId, id); });
   handle('artifacts:reload', () => artifacts.user.reload());
+  handle('artifacts:stage', createArtifactStager({ chats, displayed: artifacts.displayed, lookup: record,
+    choose: () => dialog.showOpenDialog(window, { title: 'Compare with another file', properties: ['openFile'] }) }));
   handle('artifacts:clear', () => artifacts.user.clear());
   handle('artifacts:bounds', value => artifacts.user.setBounds(panelBounds(value, 'artifact')));
   // A copy where the user chooses: the save dialog is shown here.
@@ -968,9 +1023,16 @@ function installDataHandlers(scheduler) {
   handle('memories', data.forBot(data.memoriesView));
   handle('memory-related', data.forBot(data.relatedMemories));
   handle('memory-save', data.forBot(data.saveMemoryFromDesktop));
+  handle('memory-recall', data.forBot(data.recallFromDesktop));
   handle('memory-delete', data.forBot((name, revision) => data.deleteMemoryFromDesktop(name, undefined, revision)));
   handle('memory-undo', data.forBot(data.undoLearnedMemoryFromDesktop));
-  installAutomationHandlers({ handle, chats, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, withBackground });
+  async function chooseEventFolder() {
+    const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+      title: 'Choose a folder to watch', properties: ['openDirectory'],
+    });
+    return canceled ? null : filePaths[0];
+  }
+  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, chooseEventFolder, withBackground });
   handle('skills', data.forBot(data.skillsView));
   handle('optional-skills', data.forBot(data.optionalSkills));
   handle('optional-skill-set', data.forBot(data.changeOptionalSkill));
@@ -980,6 +1042,15 @@ function installDataHandlers(scheduler) {
   handle('pstack-install', data.forBot(pstack.install));
   // Learning loop: suggestions, history, undo/restore, mode. See learning-data.js.
   handle('learning', data.forBot(learning.learningView));
+  handle('teamwork', teamworkView);
+  handle('teamwork-scope', scope => {
+    teamChats.cancel();
+    return setTeamScope(scope);
+  });
+  handle('teamwork-decide', (id, decision) => {
+    if (decision === 'forget') teamChats.cancel();
+    return decideTeamwork(id, decision);
+  });
   handle('learning-history', data.forBot(learning.historyView));
   handle('learning-undo', data.forBot(learning.undoFromDesktop));
   handle('learning-restore', data.forBot(learning.restoreVersionFromDesktop));
@@ -991,6 +1062,7 @@ function installDataHandlers(scheduler) {
   handle('permissions', () => data.permissionsView());
   handle('permission-add', rule => data.addPermissionFromDesktop(rule));
   handle('permission-remove', (index, id) => data.removePermissionFromDesktop(index, id));
+  handle('permission-revoke', (scope, bot, id) => data.removeScopedPermission(scope, bot, id));
   handle('permission-move', (index, direction, id) => data.movePermissionFromDesktop(index, direction, id));
   handle('diagnostics', () => data.diagnosticsView());
   // An error the window caught: names and bundle positions only, checked
@@ -1136,7 +1208,7 @@ async function confirmQuit() {
   if (confirmingQuit) return false;
   confirmingQuit = true;
   try {
-    const options = quitPromptOptions(chats.runningTasks().length, scheduler.runInFlight);
+    const options = quitPromptOptions(chats.runningTasks().length, scheduler.runCount);
     const answer = await (inTray ? dialog.showMessageBox(options) : dialog.showMessageBox(window, options));
     return answer.response === 0;
   } finally { confirmingQuit = false; }
@@ -1156,12 +1228,12 @@ async function closeChoice() {
   // A quit from the Dock while in the tray: the question needs the window.
   if (inTray) bringWindowForward();
   if (window.isMinimized()) window.restore();
-  const runInFlight = scheduler.runInFlight;
+  const runInFlight = scheduler.runCount;
   const place = TRAY && !quitRequests.asked() ? trayPlace() : null;
   const options = closePromptOptions(chats.runningTasks(), { trayPlace: place, runInFlight });
   const { choice, remember } = closePromptAnswer(await dialog.showMessageBox(window, options));
   // A scheduled run could have started while the chat question was open.
-  if (choice === 'stop' && !runInFlight && scheduler.runInFlight && !await confirmQuit()) return null;
+  if (choice === 'stop' && scheduler.runCount > runInFlight && !await confirmQuit()) return null;
   // Saved without holding up the window on another process's lock (#915).
   if (remember) saveConfigAsync({ ON_CLOSE: remember }).catch(() => { /* asks again next time */ });
   recordDiagnostic('desktop_close_choice', { outcome: choice ?? 'cancel', mode: remember ? 'remembered' : 'once' });
@@ -1345,23 +1417,35 @@ app.whenReady().then(async () => {
   chats = createChats();
   if (uncleanExit) uncleanNotice = reportUncleanExit(uncleanExit, { restored: hadOpenChats });
   // A run this app starts may use its browser (src/browser/run-channel.js).
-  const runJob = (job, options) => spawnJobProcess(job, { ...options, serve: browserRunServer(browserHost, bots.computerFor(ownerOf(job))) });
-  function scheduleEvent({ type, job, result, removed }) {
-    globalActivity(type === 'started' ? `Scheduled task started: ${job.name}` : `Scheduled task ${job.name}: ${result.outcome}`);
+  const runJob = (job, options) => spawnJobProcess(job, { ...options,
+    serve: options.automatic ? null : browserRunServer(browserHost, bots.computerFor(ownerOf(job))) });
+  function scheduleEvent({ type, job, result, removed, automatic, delayText = '' }) {
+    if (type === 'started') outreach?.cancel();
+    const label = automatic ? "Automatic work" : "Scheduled task";
+    globalActivity((type === 'started' ? `${label} started: ${job.name}` : `${label} ${job.name}: ${result.outcome}`) + delayText);
     sendEvent({ type: 'schedule-changed' });
-    // A bot's run reports back in the chat with that bot: now when the chat
-    // is open, otherwise when it next opens (the bot's row shows it waiting).
-    // A bot deleted while it ran has no chat left to report to.
-    const botId = ownerOf(job);
-    if (type === 'finished' && !removed && !result.quiet && bots.validBotId(botId)) {
-      chats.botRunFinished(botId, { taskName: job.ownerBotId ? job.name : undefined,
+    // Scheduled output lives with its task. Never inject it into an idle
+    // or busy chat, including when the scheduler failed to save the file.
+    if (type === 'finished' && !removed && !result.quiet && !hasTaskThread(job)) {
+      chats.botRunFinished(job.id, {
         outcome: result.outcome, report: result.reply || result.error, recorded: Boolean(result.runRecord) });
     }
   }
   // A run that needs the model waits for the network after sleep (#777).
   scheduler = startScheduler({ notify: notifyRun, ownerNotifies: true, role: 'desktop', runJob,
+    onCheck: () => sendEvent({ type: 'schedule-changed' }),
     networkReady: providerReachable, onEvent: scheduleEvent, onRunStateChange: () => power?.notifyBusyChanged() });
   onQuit(() => scheduler.stop());
+  outreach = startBotOutreach({
+    runMission: scheduler.startMission,
+    chats, preferences, available: () => !closing && !inBackground && !scheduler.runInFlight,
+    notify(notice) {
+      // Keep the context in the conversation and quiet overnight.
+      const hour = new Date().getHours();
+      if (hour >= 8 && hour < 21 && !windowInFront(window) && readTunables().tunables.notifyChats !== false) raiseNotification(notice);
+    },
+  });
+  onQuit(() => outreach.close());
   // Waking from sleep: a run waiting for the network counts its wait from now.
   const schedulerResumed = () => scheduler.resumed();
   powerMonitor.on('resume', schedulerResumed);

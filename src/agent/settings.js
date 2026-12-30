@@ -19,6 +19,7 @@ import { readBundledSkills, readUserSkillFiles, skillLoadWarnings, loadCustomToo
 import { TOOL_REGISTRY } from "../tools.js";
 import { updateActiveProvider, findProvider, providerConfigValues, providerToolMode, sameEndpoint, keyNeededMessage, offeredEnvisionModel } from "../providers.js";
 import { CLIPBOARD_TOOL_NAMES, clipboardAvailable } from "../clipboard.js";
+import { sideRequest } from "./side-request.js";
 import { bindFeatureHandlers } from "../features/index.js";
 import { MARK_DONE_NAME, markDoneOffered } from "./mark-done.js";
 
@@ -41,7 +42,7 @@ export function installSettings(ctx) {
   async function refreshExtensions(current) {
     ensureExtensionDirs();
     const personal = readUserSkillFiles();
-    const skills = [...readBundledSkills(personal.skills), ...personal.skills];
+    const skills = [...readBundledSkills(personal.owned), ...personal.skills];
     // An extension's effect is self-declared. A read-only run must not even
     // execute the module to discover its tools.
     const tools = managed.disableCustomTools || dependencies.readOnly ? [] : await (dependencies.loadCustomTools ?? loadCustomTools)();
@@ -65,13 +66,15 @@ export function installSettings(ctx) {
     const definitions = [
       ...definitionsForSkills(skills).map((definition) => definition.function.name === delegate.function.name ? delegate : definition),
       ...customToolDefinitions(ctx.userTools),
-    ].filter(({ function: fn }) => !excluded.has(fn.name) && !toolDisabled(fn.name, managed));
+    ].filter(({ function: fn }) => !excluded.has(fn.name) && !toolDisabled(fn.name, managed) &&
+      (!dependencies.allowedTools || dependencies.allowedTools.has(fn.name)));
     // Mixed tools can offer a narrower schema. Their effect is checked
     // again at dispatch, before any saved approval rule can allow a change.
     ctx.combinedToolDefinitions = dependencies.readOnly ? definitions
       .filter(({ effect }) => effect === "read-only" || typeof effect === "function")
       .map(tool => tool.readOnlyView ? tool.readOnlyView(tool) : tool) : definitions;
     ctx.combinedToolRegistry = { ...TOOL_REGISTRY, ...bindFeatureHandlers(ctx.featureStates, ctx.agentId, { ui, ...featureAccess(),
+      callModel: (prompt, signal, options) => sideRequest(prompt, signal, options, ctx),
       taskId: () => ctx.activeTaskEvidence?.taskId ?? null, prompt: (show, options) => ctx.promptSerially(show, options),
       // A call waiting on the user outside a prompt (a browser hand-off)
       // drops a Done signal given before it, as a prompt does.
@@ -121,7 +124,7 @@ export function installSettings(ctx) {
     const warnings = [];
     let saved;
     try { saved = readSavedConfig().MAX_TOOL_ROUNDS; } catch (err) { warnings.push(err.message); }
-    ctx.maxToolRounds = parseSetting("MAX_TOOL_ROUNDS", saved, { warnings });
+    ctx.maxToolRounds = Math.min(parseSetting("MAX_TOOL_ROUNDS", saved, { warnings }), dependencies.maxToolRounds ?? Infinity);
     return warnings[0] ?? "";
   }
 
@@ -137,6 +140,7 @@ export function installSettings(ctx) {
   }
 
   function settingsChanged() {
+    ctx.resetBackgroundCompaction();
     try { dependencies.onSettingsChanged?.(); } catch (err) { ui.activity(`Settings sync failed: ${err.message}`, "warning"); }
   }
 
@@ -160,6 +164,7 @@ export function installSettings(ctx) {
   // chat with its own provider keeps it; only that provider's tool mode is
   // re-read (it may have been edited in Settings).
   function syncSettings() {
+    ctx.resetBackgroundCompaction();
     if (ctx.operation) return false;
     const provider = selectedProvider();
     if (ctx.selection && !provider) ctx.selection = null;
@@ -180,6 +185,7 @@ export function installSettings(ctx) {
     if (provider.dialect === "envision") offeredEnvisionModel(provider, chosen);
     if (!chosen) throw new Error("Choose a model.");
     ctx.selection = { providerId: provider.id, model: chosen };
+    ctx.resetBackgroundCompaction();
     ctx.toolMode = providerToolMode(provider);
     publishMeta();
     ui.activity(`Now using ${chosen} via ${provider.name} (${ctx.toolMode} tool mode)`);

@@ -179,8 +179,7 @@ runDemo(async window => {
   await click('#nav-apps');
   await capture('apps', 'Apps & skills', 'Choose a bot before turning on a skill. Connected apps are shared.', '.optional-skill input:enabled');
 
-  const style = source('../src/desktop/style.css').match(/\/\* Bot expressions\.[\s\S]*?(?=\.avatar-error \{)/)?.[0];
-  if (!style) throw new Error('The bot expressions could not be found.');
+  const style = source('../src/desktop/renderer/bot-motion.css');
   const template = source('review.html');
   if (!template.includes('/* EXPRESSIONS */') || !template.includes('<!-- SCENES -->')) {
     throw new Error('The review template needs placeholders for the bot expressions and gallery scenes.');

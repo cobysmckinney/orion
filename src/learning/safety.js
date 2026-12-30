@@ -32,7 +32,7 @@ const SETTING_NAMES = [...RETIRED_SETTING_KEYS, ...new Set(SETTINGS.flatMap((ent
 const OWN_SETTINGS = [
   // The data folder by any of its names (src/data-dir.js).
   new RegExp(String.raw`(?:${dataFolderNamePattern()})[\\/](?!(?:downloads|artifacts|outputs|tools)(?:[\\/]|\b)(?![^\s'"]*\.\.))`, "i"),
-  /\b(?:approvals\.json|providers\.json)\b/i,
+  /\b(?:approvals|providers|bot-permissions|brief-decisions)\.json\b/i,
   new RegExp(String.raw`\b(?:${SETTING_NAMES.join("|")}|LEARNING(?:_[A-Z_]+)?)\s*=`),
 ];
 
@@ -74,9 +74,11 @@ export function checkSkillSafety(skill, { builtInNames = [] } = {}) {
     if (value === undefined && !required) continue;
     if (typeof value !== "string" || (required && !value.trim()) || value.length > limit) reasons.push(`invalid_${field}`);
   }
-  if (typeof skill.name === "string" && !LEARNED_NAME.test(skill.name)) reasons.push("invalid_name");
+  if (typeof skill.name === "string") {
+    if (builtInNames.some((name) => name.toLowerCase() === skill.name.toLowerCase())) reasons.push("built_in");
+    else if (!LEARNED_NAME.test(skill.name)) reasons.push("invalid_name");
+  }
   if (reasons.length) return { ok: false, reasons: [...new Set(reasons)] };
-  if (builtInNames.some((name) => name.toLowerCase() === skill.name.toLowerCase())) reasons.push("built_in");
   const text = Object.keys(SKILL_FIELD_LIMITS).map((field) => skill[field] ?? "").join("\n");
   reasons.push(...skillTextProblems(text));
   const body = renderSkillBody(skill);

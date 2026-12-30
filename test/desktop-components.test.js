@@ -4,8 +4,8 @@
 // what each component shows for a given state, and that model text stays text.
 import test from "node:test";
 import assert from "node:assert/strict";
-import React from "react";
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
 import { markup, play } from "./fixtures/renderer-components.js";
 import { SCENARIOS } from "../site/demo/scenarios.js";
 
@@ -15,7 +15,12 @@ const { Turn } = await import("../src/desktop/renderer/Turn.jsx");
 const { ProvidersSettings, CheckResult } = await import("../src/desktop/renderer/ProvidersSettings.jsx");
 const { ANSWER_PLACEHOLDER } = await import("../src/approval-wording.js");
 const { Sidebar } = await import("../src/desktop/renderer/Sidebar.jsx");
-const { botRoster } = await import("../src/desktop/renderer/bots-view.js");
+const { ConversationActions } = await import("../src/desktop/renderer/ChatMenu.jsx");
+const { DEFAULT_MISSION } = await import("../src/desktop/renderer/bot-editor.js");
+const { PreferencesContext } = await import("../src/desktop/renderer/ui.jsx");
+const { botForShortcut, botForSummary, botRoster, groupedRoster } = await import("../src/desktop/renderer/bots-view.js");
+const { BotPanel } = await import("../src/desktop/renderer/BotPanel.jsx");
+const { ChatActionsContext } = await import("../src/desktop/renderer/chat-actions.js");
 const { RunControls, ScheduleFooter } = await import("../src/desktop/renderer/ScheduleParts.jsx");
 const { ReviewPage } = await import("../src/desktop/renderer/ReviewPage.jsx");
 const { waitingNow } = await import("../src/desktop/renderer/waiting-now.js");
@@ -143,12 +148,14 @@ test("a risky command's approval shows why, the exact command, and puts Deny fir
   assert.match(html, /and everything in them \(3 found\)/);
   assert.match(html, /Cannot be undone: deleted files skip the Recycle Bin/);
   assert.doesNotMatch(html, /Deletes files recursively|a recursive delete can remove whole folder trees/);
-  assert.match(html, /<pre id="prompt-label" class="prompt-details">[^<]*Remove-Item -Recurse -Force/);
+  assert.match(html, /<pre id="prompt-label" class="prompt-details" tabindex="0" role="group" aria-label="Exact command">[^<]*Remove-Item -Recurse -Force/);
   // "Don't allow" is the primary button; "Allow once" is the danger one and waits before it takes a click.
   assert.match(html, /<button id="cancel" type="button" class="primary-button">Don&#x27;t allow<\/button>/);
   assert.match(html, /<button id="confirm" type="button" class="danger-button" aria-disabled="true">Allow once<\/button>/);
-  // "Always allow…" opens its own step, where the scope is stated (below).
-  assert.match(html, /<button id="always"[^>]* aria-haspopup="dialog"[^>]*>Always allow…<\/button>/);
+  // Broader scopes are never granted in the first step.
+  assert.equal(prompt.allowBot, true);
+  assert.match(html, /<button id="always"[^>]* aria-haspopup="dialog"[^>]*>Allow for longer…<\/button>/);
+  assert.doesNotMatch(html, /Always allow for all bots/);
   assert.doesNotMatch(html, /skips this prompt from now on/, "the long sentence moved into the step");
 });
 
@@ -165,7 +172,7 @@ test("a described approval leads with What, Where, Undo and Why, and keeps the e
   const html = markup(PromptCard, { prompt: described, onAnswer: NOOP, onCredential: NOOP });
   assert.match(html, /<h2 id="prompt-title">Gizmo wants to delete files<\/h2>/, "the headline is Gizmo's, not the model's");
   assert.match(html, /<dl id="approval-effect" class="approval-effect" aria-label="What will happen"><dt>What<\/dt><dd>Delete every item matching &quot;2024-\*&quot; and everything in them \(3 found\)<\/dd><dt>Where<\/dt><dd>C:\\Users\\alex\\builds<\/dd><dt>Undo<\/dt><dd class="undo-no">Cannot be undone: deleted files skip the Recycle Bin<\/dd><dt>Why<\/dt><dd class="approval-why">&quot;You asked to clear out last year&#x27;s builds.&quot;<small>Gizmo&#x27;s own explanation<\/small><\/dd><\/dl>/);
-  assert.match(html, /<div class="approval-exact"><div class="approval-exact-label">Exact command<\/div><pre id="prompt-label" class="prompt-details">[^<]*Remove-Item -Recurse -Force/);
+  assert.match(html, /<div class="approval-exact"><div class="approval-exact-label">Exact command<\/div><pre id="prompt-label" class="prompt-details" tabindex="0" role="group" aria-label="Exact command">[^<]*Remove-Item -Recurse -Force/);
   assert.match(html, /<button id="cancel" type="button" class="primary-button">Don&#x27;t allow<\/button>/, "Deny still has the focus on risky prompts");
   assert.match(html, /aria-disabled="true">Allow once<\/button>/, "and Allow once still waits out the arming delay");
   assert.doesNotMatch(html, /<code class="prompt-tool">/, "the tool's name is under Details");
@@ -176,7 +183,7 @@ test("a described approval leads with What, Where, Undo and Why, and keeps the e
     effect: { kind: "create_file", what: 'Create the file "notes.txt"', where: "C:\\work", undo: "Can be undone: delete the file", undoable: "yes" } }, onAnswer: NOOP });
   assert.match(routine, /<h2 id="prompt-title">Gizmo wants to create a file<\/h2>/);
   assert.doesNotMatch(routine, /class="approval-exact"/);
-  assert.match(routine, /<details class="approval-more"><summary>Details<\/summary><div class="approval-exact-label">Exact request<\/div><pre id="prompt-label" class="prompt-details">edit_file: notes.txt/);
+  assert.match(routine, /<details class="approval-more"><summary>Details<\/summary><div class="approval-exact-label">Exact request<\/div><pre id="prompt-label" class="prompt-details" tabindex="0" role="group" aria-label="Exact request">edit_file: notes.txt/);
   assert.match(routine, /<button id="cancel" type="button" class="outline-button">Don&#x27;t allow<\/button>/);
   assert.match(routine, /class="primary-button" aria-disabled="true">Allow once<\/button>/);
 
@@ -223,15 +230,27 @@ test("an approval, a question and a credential request show the model's words as
   assert.match(login, /<input id="credential-password" type="password" maxLength="1024" autoComplete="new-password" value=""\/>/);
 });
 
+test("a specialist keeps its chat's model picker while its profile loads or is unavailable", () => {
+  const providers = { active: "p", model: "default", providers: [{ id: "p", modelCount: 2 }] };
+  const selection = { providerId: "p", model: "this-chat" };
+  for (const error of [null, new Error("offline")]) {
+    const bot = botForSummary({ botId: "assistant" }, null, error);
+    const html = markup(ChatActionsContext.Provider, { value: {}, children: createElement(BotPanel, { bot, providers, selection }) });
+    assert.match(html, /class="model-name">this-chat</);
+    assert.ok(html.includes(bot.profileStatus));
+    assert.doesNotMatch(html, /bot-panel-tabs|Set up a schedule/);
+  }
+});
+
 test("the message box: Send when idle, Follow up while a task runs, closed while a question waits (#749)", () => {
-  const base = { chatId: waiting.chatId, commands: [], onDraft: NOOP, onUnsent: NOOP, onSubmit: NOOP, onUpdate: NOOP, onSide: NOOP, onStop: NOOP, onError: NOOP,
+  const base = { chatId: waiting.chatId, commands: [], onDraft: NOOP, onSubmit: NOOP, onUpdate: NOOP, onSide: NOOP, onStop: NOOP, onError: NOOP,
     mode: "ask", onMode: NOOP };
   const idle = markup(Composer, { ...base, busy: false, waiting: false });
-  assert.match(idle, /<textarea id="input"[^>]* aria-label="Message Gizmo"[^>]* placeholder="Message Gizmo…"/);
+  assert.match(idle, /<message-input id="input" role="textbox" aria-multiline="true" contentEditable="plaintext-only"[^>]* aria-label="Message Gizmo"[^>]* aria-placeholder="Message Gizmo…"/);
   assert.match(idle, /<button id="send" class="send-button" type="submit" aria-label="Send message" disabled="">/, "nothing typed: Send waits");
   assert.match(idle, /<button id="update-task"[^>]* hidden=""/);
-  // Four controls under the box: attach (with its folder choice), the
-  // microphone (only once dictation is installed), the Rules button, and the model picker; each has a name that does not rely on title.
+  // Attach and Rules have names that don't rely on tooltips. The model
+  // picker belongs to bot details, even when there is room beside Send.
   assert.match(idle, /<div class="composer-tools">/);
   assert.match(idle, /<button id="attach" type="button" class="icon-button" aria-haspopup="menu" aria-expanded="false" aria-label="Attach files or work in a folder"/);
   assert.match(idle, /<button id="mode-chip" type="button"[^>]*>.*Review rules/);
@@ -239,38 +258,76 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   assert.doesNotMatch(idle, /folder-chip/, "no folder chip until a folder is chosen");
   const inFolder = markup(Composer, { ...base, busy: false, waiting: false, folder: { ready: true, onPick: NOOP, onClear: NOOP, directory: "C:\\Users\\Ana\\Reports" } });
   assert.match(inFolder, /<span class="folder-chip"[^>]*>[^]*?<span class="folder-name">Reports<\/span><button id="folder-clear"[^>]* aria-label="Stop working in C:\\Users\\Ana\\Reports"/);
-  const model = React.createElement("span", { id: "model-stand-in" });
-  assert.match(markup(Composer, { ...base, busy: false, waiting: false, model }), /<div class="composer-actions hstack"><span id="model-stand-in"><\/span><button id="send"/, "the model picker sits beside Send without dictation");
+  assert.match(idle, /<div class="composer-actions hstack"><button id="send"/, "only Send without dictation");
+  assert.doesNotMatch(idle, /model-trigger|model-picker/);
   const done = markup(Composer, { ...base, busy: false, waiting: false, done: true });
   assert.match(done, /placeholder="Message Gizmo to continue…"/);
 
-  const busy = markup(Composer, { ...base, busy: true, waiting: false, mode: "auto" });
+  const busy = markup(Composer, { ...base, busy: true, waiting: false, conversationId: "live", mode: "auto" });
   assert.match(busy, /class="composer-actions hstack has-follow-up"/);
+  assert.match(busy, /<button id="update-task"[^>]*>Follow up<\/button>/);
   assert.match(busy, /aria-label="Follow up on the running task"/);
-  assert.match(busy, /placeholder="Send a follow-up, or \/btw to ask a side question"/);
+  assert.match(busy, /placeholder="Add instructions to the current task…"/);
+  assert.match(busy, /aria-pressed="true">Update current task<\/button>/);
+  assert.match(busy, /aria-pressed="false">Queue next task<\/button>/);
+  assert.match(busy, /aria-pressed="false">Ask a side question<\/button>/);
   assert.match(busy, /<button id="send"[^>]* hidden=""/);
-  // The clip still opens its menu (to open the folder), but files and the
-  // folder cannot change while a task runs.
+  // Queued files are allowed. The running task's folder is still locked.
   assert.doesNotMatch(busy, /<button id="attach"[^>]* disabled=""/);
   const composerSource = readFileSync(new URL("../src/desktop/renderer/Composer.jsx", import.meta.url), "utf8");
-  assert.match(composerSource, /<MenuItem id="attach-files"[^>]* disabled={locked}/, "files cannot join a running task");
+  assert.match(composerSource, /<MenuItem id="attach-files"[^>]* disabled={filesLocked}/);
+  assert.match(composerSource, /const filesLocked = blocked \|\| busy && !conversationId/);
   assert.match(composerSource, /<MenuItem id="folder-pick"[^>]* disabled={locked}/);
-  assert.ok(composerSource.includes("<AttachMenu folder={folder} locked={waiting || busy}"));
+  assert.ok(composerSource.includes("<AttachMenu folder={folder} locked={waiting || busy || hasQueue}"));
 
   // A card waits (#742, board M3): no Send and no Follow up, and the box says where to answer.
   const asking = markup(Composer, { ...base, busy: true, waiting: true, answering: true });
-  assert.doesNotMatch(asking, /has-follow-up/);
-  assert.match(asking, new RegExp(`<textarea id="input"[^>]* placeholder="${ANSWER_PLACEHOLDER}" disabled=""`));
+  assert.match(asking, new RegExp(`<message-input id="input"[^>]* contentEditable="false" tabIndex="-1" aria-disabled="true"[^>]* aria-placeholder="${ANSWER_PLACEHOLDER}"`));
   assert.equal(ANSWER_PLACEHOLDER, "Answer the request above");
   assert.match(asking, /<button id="send"[^>]* hidden=""/);
   assert.match(asking, /<button id="update-task"[^>]* hidden=""/);
+  const waitingForReply = { ...base, busy: true, waiting: true, answering: true, conversationId: "live" };
+  const beforeChoice = markup(Composer, waitingForReply);
+  assert.match(beforeChoice, /aria-pressed="false">Queue next task<\/button>/);
+  assert.match(beforeChoice, /aria-disabled="true"[^>]* aria-placeholder="Answer the request above"/);
+  const queued = markup(Composer, { ...waitingForReply, saved: { mode: "queue", text: "A different task" } });
+  assert.match(queued, /aria-pressed="true">Queue next task<\/button>/);
+  assert.match(queued, /aria-label="Add to task queue"/);
+  assert.doesNotMatch(queued, /<message-input id="input"[^>]* aria-disabled|<button id="update-task"[^>]* (hidden|disabled)=/);
+  const changed = markup(Composer, { ...base, busy: true, turn: "turn-23", conversationId: "live",
+    saved: { mode: "update", text: "A follow-up for the first task", addressed: "turn-8" } });
+  assert.match(changed, /Choose where to send this draft/);
+  assert.match(changed, /<button id="update-task"[^>]* disabled=""/);
   // A chat another Gizmo process is finishing waits too, without a card to answer.
   const background = markup(Composer, { ...base, busy: true, waiting: true });
-  assert.match(background, /placeholder="Gizmo is finishing this task in the background…" disabled=""/);
+  assert.match(background, /aria-disabled="true"[^>]* aria-placeholder="Gizmo is finishing this task in the background…"/);
+  const closing = markup(Composer, { ...waitingForReply, answering: false, saved: { mode: "queue", text: "Still here" } });
+  assert.match(closing, /aria-disabled="true"[^>]* aria-placeholder="Gizmo is finishing this task in the background…"/);
+  assert.doesNotMatch(closing, /Queue next task/);
   // A bot's chat names the bot; the same autonomous behavior applies.
   const bot = markup(Composer, { ...base, busy: false, waiting: false, mode: undefined, recipient: "Inbox bot" });
   assert.match(bot, /aria-label="Message Inbox bot"/);
   assert.match(bot, /Review rules/);
+});
+
+test("All previews every recipient before sending and keeps the finished board compact", () => {
+  const { profiles } = botRoster({ bots: Array.from({ length: 7 }, (_, index) => ({
+    id: String(index).padStart(8, "0"), name: "Bot" + index,
+  })) }, []);
+  const draft = (text, busy = false) => markup(Composer, { chatId: "chat-a", commands: [], profiles, busy,
+    saved: { text, attachments: [{ id: "f", name: "invoice.txt" }] } });
+  const ready = draft("Check with @All");
+  assert.match(ready, /aria-label="Remove @All"/);
+  assert.match(ready, /Sharing with Bot0, Bot1, Bot2, Bot3, Bot4, Bot5, Bot6\./);
+  assert.match(ready, /7 bots see this message and board posts\. They won’t receive attachments\./);
+  assert.match(ready, /id="invite-bot"[^>]* disabled=""/);
+  assert.doesNotMatch(ready, /id="send"[^>]* disabled=""/);
+  assert.doesNotMatch(draft("@Bot0 @Bot1 @Bot2 @Bot3"), /id="invite-bot"[^>]* disabled=""/);
+  assert.doesNotMatch(draft("Check with @All", true), /class="invitation-bar"/);
+  const entries = profiles.slice(1).map(({ id }) => ({ role: "STEP", status: "done", speaker: id }));
+  const reply = markup(Turn, { entries: [...entries, entries[0]], turn: { startedAt: 1, finishedAt: 2, outcome: "Finished" } });
+  assert.match(reply, /Bot board with 7 bots[^]*>\+3<\/span>/);
+  assert.match(reply, /8 steps/);
 });
 
 test("an unsent message stays separate from the active text, files and invitees", () => {
@@ -279,14 +336,24 @@ test("an unsent message stays separate from the active text, files and invitees"
   const newer = show({ text: "Another message" });
   assert.match(newer, /Unsent message.*Check @Scout &lt;sample&gt;.*invoice.txt.*Invited bots: 1/);
   assert.doesNotMatch(newer, /attachment-chip|class="invited-bots"/);
-  assert.match(newer, /<textarea[^>]+>Another message<\/textarea>/);
+  assert.doesNotMatch(newer, /<message-input[^>]* data-empty|<button id="send"[^>]* disabled/);
   assert.match(newer, />Retry<.*disabled="">Restore<.*>Discard</);
   assert.match(show({ attachments: [{ id: "g", name: "notes.txt" }] }), /disabled="">Restore</);
+  assert.match(show({ staging: { mode: "update" } }), /disabled="">Restore</, "a pending file already occupies the draft");
   assert.match(show(), />Restore</);
   assert.doesNotMatch(show(), /disabled="">Restore</);
 });
 
 const { ScheduleRow } = await import("../src/desktop/renderer/ScheduleRow.jsx");
+
+test("the deletion review identifies the selected specialist even when two bots share a name", async () => {
+  const { BotRemoval } = await import("../src/desktop/renderer/BotsPage.jsx");
+  const directory = botRoster({ bots: [{ id: "aaaaaaaa", name: "Inbox" }, { id: "bbbbbbbb", name: "Inbox" }] }, []);
+  const review = (id) => markup(BotRemoval, { id, directory });
+  assert.match(review("bbbbbbbb"), /aria-label="Delete Inbox \(@Inbox~bbbbbbbb\)\?"/);
+  assert.equal(review("main"), "");
+  assert.equal(review("cccccccc"), "");
+});
 
 test("the sidebar offers only bots, with live status, task results and access to earlier requests", () => {
   const props = { selectedChatId: waiting.chatId, page: "chat", bots: [], featurePacks: { windowsAdmin: false }, collapsed: false,
@@ -296,6 +363,8 @@ test("the sidebar offers only bots, with live status, task results and access to
   assert.equal(pending.status, "awaiting_approval");
   const html = markup(Sidebar, { ...props, list });
   assert.match(html, /<aside id="sidebar" class="sidebar" aria-label="Bots and places">/);
+  assert.match(html, /aria-label="Compact bot list"/);
+  assert.doesNotMatch(html, /(?:Hide|Close) sidebar/);
   assert.match(html, /<input id="sidebar-search"[^>]+type="search"[^>]+aria-label="Find a bot"/);
   assert.match(html, /<button id="new-bot"[^>]*aria-label="New bot"/);
   assert.doesNotMatch(html, /new-chat|chats-list|Other conversations|New conversation/);
@@ -331,6 +400,95 @@ test("the sidebar offers only bots, with live status, task results and access to
   const onUsage = markup(Sidebar, { ...props, list, page: "usage" });
   assert.match(onUsage, /<button type="button" id="nav-usage" class="place-row" aria-current="page"/);
   assert.doesNotMatch(onUsage, /class="chat-open" aria-current="page"/);
+});
+
+function conversationMenu({ groups = [], sessionUsage, showUsage = false, ...props } = {}) {
+  return markup(PreferencesContext.Provider, { value: { showUsage }, children: createElement(ConversationActions,
+    { act: fn => fn, chat: { groups, sessionUsage }, ...props }) });
+}
+
+test("the header offers only useful conversation actions and keeps optional totals with diagnostics", () => {
+  const empty = conversationMenu({ summary: {}, groups: [{ entry: { role: "SYSTEM", text: "Welcome" } }] });
+  assert.match(empty, /Activity and diagnostics/);
+  assert.match(empty, /id="new-conversation"/);
+  assert.equal(empty.match(/<button /g).length, 2);
+  assert.doesNotMatch(empty, /separator/);
+  const groups = [{ entry: { role: "YOU", text: "Summarize this" } }];
+  const unsaved = conversationMenu({ groups });
+  assert.match(unsaved, /Copy messages/);
+  assert.doesNotMatch(unsaved, /Mark done|keep-conversation/);
+  const summary = { sessionId: "saved" };
+  const sessionUsage = "1,200 tokens";
+  const saved = conversationMenu({ summary, groups, sessionUsage });
+  assert.deepEqual([...saved.matchAll(/<button [^>]*id="([^"]+)"/g)].map(match => match[1]),
+    ["new-conversation", "copy-conversation", "settle-chat", "keep-conversation", "rename-chat", "activity-toggle", "delete-chat"]);
+  assert.doesNotMatch(saved, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|tokens|End session/);
+  assert.match(saved, /Delete conversation…/);
+  const pinned = conversationMenu({ summary: { ...summary, kept: true, settled: true }, groups, sessionUsage, showUsage: true });
+  assert.match(pinned, /aria-checked="true"[^]*Unpin/);
+  assert.doesNotMatch(pinned, /Mark done/);
+  assert.match(pinned, /Activity and diagnostics<small>1,200 tokens in this session/);
+  const preview = conversationMenu({ summary: { ...summary, workspaceMismatch: true }, groups });
+  assert.match(preview, /id="keep-conversation"[^>]*disabled/);
+  assert.match(preview, /Copy messages/);
+  const busy = conversationMenu({ summary, groups, busy: true });
+  assert.doesNotMatch(busy, /Mark done/);
+  for (const id of ["keep-conversation", "delete-chat"]) assert.match(busy, new RegExp(`id="${id}"[^>]*disabled`));
+});
+
+test("specialists keep their messages and only offer a background run for actual instructions", () => {
+  const specialist = (bot, busy = false) => conversationMenu({ bot, busy, summary: { sessionId: "saved" },
+    groups: [{ entry: { role: "RUN REPORT", text: "Done" } }] });
+  const bot = { id: "scout", mission: "Check the portal." };
+  const menu = specialist(bot);
+  assert.match(menu, /Copy messages[^]*Activity and diagnostics[^]*Run instructions now[^]*End session/);
+  assert.doesNotMatch(menu, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|Mark done|Pin|Rename|Delete/);
+  for (const mission of [undefined, "", "  ", DEFAULT_MISSION]) assert.doesNotMatch(specialist({ mission }), /Run instructions now/);
+  assert.match(specialist({ ...bot, runNow: true }), /disabled="" title="Already queued\."/);
+  assert.match(specialist({ ...bot, lastStatus: "running" }), /disabled="" title="Already running\."/);
+  assert.match(specialist(bot, true), /id="new-conversation"[^>]*disabled/);
+  assert.match(specialist(bot, true), /bot-bar-close"[^>]*disabled/);
+});
+
+test("pinned group members have one shortcut and one row without leaving the team", () => {
+  const bots = ["Scout", "Reader", "Ledger"].map((name, i) => ({ id: "1234567" + i, name }));
+  const directory = botRoster({ bots }, []);
+  const team = { id: "group-12345678", name: "Admin", botIds: ["main", bots[2].id] };
+  const roster = groupedRoster(directory.profiles, [team]);
+  const pinnedBots = [bots[2].id, bots[0].id, "main"];
+  const props = { ...directory, roster, list: [], pinnedBots };
+  const ids = html => [...html.matchAll(/data-bot-id="(\w+)"/g)].map(match => match[1]);
+  const expanded = markup(Sidebar, props);
+  const expected = [...pinnedBots, bots[1].id];
+  assert.deepEqual(ids(expanded), expected);
+  assert.deepEqual(ids(markup(Sidebar, { ...props, compact: true })), expected);
+  assert.deepEqual(expected.map((_, index) => botForShortcut(roster.ordered, null, "chat-number", index, pinnedBots)), expected);
+  assert.equal(botForShortcut(roster.ordered, bots[1].id, "next-chat", 0, pinnedBots), bots[2].id);
+  assert.match(expanded, /Pinned above/);
+  assert.doesNotMatch(expanded, /Drag bots here/);
+  assert.deepEqual(roster.groups[0].members.map(bot => bot.id), team.botIds);
+  const restored = markup(Sidebar, { ...props, pinnedBots: [] });
+  assert.doesNotMatch(restored, /Pinned above|data-tile/);
+  assert.deepEqual(ids(restored), ["main", bots[2].id, bots[0].id, bots[1].id]);
+});
+
+test("only pinned bots get tiles, and compact mode keeps their order and labels", () => {
+  const bots = ["Scout", "Reader", "Ledger"].map((name, i) => ({ id: "1234567" + i, name }));
+  const props = { ...botRoster({ bots }, []), list: [{ id: "kept", botId: bots[0].id, kept: true }] };
+  const plain = markup(Sidebar, props);
+  assert.doesNotMatch(plain, /data-tile|data-pinned|More bots|pinned-heading/);
+  assert.match(plain, /Pinned conversation/);
+  const pinnedBots = [bots[2].id, "main"];
+  const rowIds = html => [...html.matchAll(/data-bot-id="(\w+)"/g)].map(match => match[1]);
+  const pinned = markup(Sidebar, { ...props, pinnedBots });
+  assert.deepEqual(rowIds(pinned), [...pinnedBots, bots[0].id, bots[1].id]);
+  assert.equal((pinned.match(/data-tile=/g) ?? []).length, 2);
+  assert.match(pinned, /Pinned<[^]*Ledger, Pinned bot[^]*Gizmo, Main bot, Pinned bot[^]*More bots[^]*Scout/);
+  const compact = markup(Sidebar, { ...props, pinnedBots, compact: true });
+  assert.deepEqual(rowIds(compact), rowIds(pinned));
+  assert.doesNotMatch(compact, /data-tile|More bots/);
+  assert.equal((compact.match(/data-pinned=/g) ?? []).length, 2);
+  assert.match(compact, /Ledger, Pinned bot/);
 });
 
 test("the welcome screen and roster use the same current task results even when overview is older", async () => {

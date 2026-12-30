@@ -32,6 +32,7 @@ export const HELP_TOPIC_ID = /^[a-z0-9-]{1,64}$/;
 export const PERMISSION_RULE_ID = /^[0-9a-f]{16}$/;
 export const ERROR_AREA = /^[a-z][a-z-]{0,29}$/;
 export const ID_PATTERNS = Object.freeze({
+  REPLY_ID: /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/,
   CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, HISTORY_FILE_ID, BOOKMARK_ID, DOWNLOAD_ID,
   CERTIFICATE_REQUEST_ID, HELP_TOPIC_ID, PERMISSION_RULE_ID,
 });
@@ -55,6 +56,11 @@ const validFrames = list => Array.isArray(list) && list.length <= 25 && list.eve
 
 // check name -> (value, options) => boolean
 export const CHECKS = Object.freeze({
+  reviewEdit: value => isPlainObject(value) && typeof value.name === 'string' && value.name.trim().length > 0 &&
+    value.name.length <= 100 && !/[\\/:\0]/.test(value.name) && Object.keys(value).every(key => key === 'name' || key === 'text') &&
+    (!Object.hasOwn(value, 'text') || typeof value.text === 'string' && value.text.length <= 700 && !!value.text.trim()),
+  attachmentIds: value => Array.isArray(value) && value.length <= 10 && new Set(value).size === value.length &&
+    value.every(id => typeof id === 'string' && ID_PATTERNS.REPLY_ID.test(id)),
   appScopes: value => Array.isArray(value) && value.length > 0 && value.length <= 20 &&
     new Set(value).size === value.length && value.every(id => typeof id === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(id)),
   boolean: value => typeof value === 'boolean',
@@ -90,6 +96,10 @@ export const CHECKS = Object.freeze({
     && typeof value.name === 'string' && value.name.length <= 40 && validFrames(value.frames) && validFrames(value.components),
   botInvites: (ids, max) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length
     && ids.every(id => id === 'main' || (typeof id === 'string' && BOT_ID.test(id))),
+  botHandoff: (value, max) => value === 'solo' || (isPlainObject(value) &&
+    Object.keys(value).every(key => ['chatId', 'replyId', 'botIds'].includes(key)) &&
+    CHECKS.string(value.chatId, { pattern: 'CHAT_ID' }) && CHECKS.string(value.replyId, { pattern: 'REPLY_ID' }) &&
+    CHECKS.botInvites(value.botIds, max) && value.botIds.length > 0),
   samples: value => value instanceof Float32Array && value.length > 0 && value.length <= MAX_DICTATION_SAMPLES,
   // What Restart hands the next window: null, or { chatId, text }.
   restartRestore: value => value === null || (isPlainObject(value) && typeof value.chatId === 'string' && CHAT_ID.test(value.chatId)

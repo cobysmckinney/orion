@@ -64,7 +64,7 @@ Fetch models from the configured endpoint and pick one by number.
 
 ## `/skills [list|show <name>|run <name> <task>|undo <name>|curate|path]`
 
-Browse built-in and personal workflows, read one, or start a task with it. Includes ticket triage, research, inbox triage, data entry, weekly review and troubleshooting. /skills path shows this bot's skills folder. Gizmo also learns skills from finished multi-step tasks (LEARNING=auto|suggest|off in ~/.orion/config). /skills undo `<name>` restores a skill's previous version; /skills curate merges near-duplicate learned skills and archives unused ones.
+Browse built-in and personal workflows, read one, or start a task with it. Every bot can help you invite or create bots, teach them, schedule work, manage skills and memory, recall earlier work and check app access. Choose extra workflows for each bot in Apps & skills. /skills path shows this bot's skills folder. Gizmo also learns skills from finished multi-step tasks (LEARNING=auto|suggest|off in ~/.orion/config). /skills undo `<name>` restores a skill's previous version; /skills curate merges near-duplicate learned skills and archives unused ones. Comparing skills uses one daily review for up to 6 model requests.
 
 ## `/author-skill <name> [description]`
 

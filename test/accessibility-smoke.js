@@ -140,7 +140,7 @@ async function keyboard(screen, required = [], from = 'panel-browser') {
   // tested so reaching it never depends on Tab wrapping past the composer.
   await js(`document.activeElement?.blur(); window.scrollTo(0, 0);
     document.getElementById(${JSON.stringify(from)})?.focus();
-    window.a11yTabStops = new WeakSet(); true`);
+    window.a11yTabStops = new WeakSet(); window.a11yDateField = null; true`);
   const stops = [];
   const missing = new Set(required);
   for (let stop = 0; stop < MAX_TAB_STOPS; stop++) {
@@ -148,7 +148,11 @@ async function keyboard(screen, required = [], from = 'panel-browser') {
     const at = await js(`(() => {
       const node = document.activeElement;
       // Scrolling can put different rows at the same coordinates.
-      if (!node || node === document.body || window.a11yTabStops.has(node)) return null;
+      if (!node || node === document.body) return null;
+      // Chromium tabs through the day, month and year inside a date input.
+      // They share one host element. A return after leaving it is a loop.
+      if (window.a11yTabStops.has(node) && window.a11yDateField !== node) return null;
+      window.a11yDateField = node.matches('input[type=date]') ? node : null;
       window.a11yTabStops.add(node);
       const name = node.id ? '#' + node.id : node.tagName.toLowerCase() + (node.className && typeof node.className === 'string' ? '.' + node.className.trim().split(/\\s+/).join('.') : '');
       const box = node.getBoundingClientRect();
@@ -167,7 +171,7 @@ async function keyboard(screen, required = [], from = 'panel-browser') {
     if (!at.shown) failures.push(`${screen}: keyboard focus on something not shown: ${at.name}`);
     else if (!at.marked) notes.push(`${screen}: focus not marked by an outline or ring: ${at.name}`);
   }
-  await js("delete window.a11yTabStops");
+  await js("delete window.a11yTabStops; delete window.a11yDateField");
   if (missing.size || process.env.A11Y_TRACE) console.log(screen, 'Tab stops', stops.join(' → '));
   for (const selector of missing) failures.push(`${screen}: Tab did not reach ${selector}`);
   if (stops.length === 0) notes.push(`${screen}: Tab reaches nothing`);
@@ -194,9 +198,12 @@ const botMenu = id => `${botRow(id)} [role=menu]`;
 // Right-click a bot even while another one is open. The first menu item
 // gets focus and the built-in context menu must be suppressed.
 async function openBotMenu(id) {
+  // Scrolling the sidebar dismisses a menu. Let the scroll from moving
+  // or revealing the bot finish before right-clicking its new position.
+  await js(`document.querySelector('${botRow(id)} .chat-open').scrollIntoView({ block: 'nearest' })`);
+  await nextPaint();
   const prevented = await js(`(() => {
     const row = document.querySelector('${botRow(id)} .chat-open');
-    row.scrollIntoView({ block: 'nearest' });
     const { left, top, width, height } = row.getBoundingClientRect();
     return !row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true,
       button: 2, clientX: left + width / 2, clientY: top + height / 2 }));
@@ -217,77 +224,331 @@ async function checkBotMenuKeys() {
   const row = botRow('main');
   const menu = botMenu('main');
   const items = `document.querySelectorAll('${menu} [role=menuitem]')`;
+  const focusVisible = () => js(`(() => {
+    const { x, y, width, height } = document.activeElement.getBoundingClientRect();
+    return document.activeElement.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  })()`);
+  await nextPaint(); // Let focus scroll the bot into view before opening its menu.
   await press('F10', 121, 8); // Shift+F10, the keyboard equivalent of right-click.
   await until(`document.activeElement === ${items}[0]`, 'Shift+F10 opens bot options');
   const actions = await js(`[...${items}].map(item => item.textContent.trim())`);
-  if (actions.join() !== 'Bot settings,Scheduled tasks,Skills,Memory,Computer') failures.push(`Unexpected Gizmo menu: ${actions.join()}`);
+  if (actions.join() !== 'Bot settings,Scheduled tasks,Skills,Memory,Computer,Pin bot') failures.push(`Unexpected Gizmo menu: ${actions.join()}`);
   await check('bot menu at 200%', { keys: false });
   for (const [key, code, index] of [['ArrowDown', 40, 1], ['End', 35, actions.length - 1], ['Home', 36, 0]]) {
     await press(key, code);
     await until(`document.activeElement === ${items}[${index}]`, `${key} focuses ${actions[index]}`);
-    const visible = await js(`(() => {
-      const { x, y, width, height } = document.activeElement.getBoundingClientRect();
-      return document.activeElement.contains(document.elementFromPoint(x + width / 2, y + height / 2));
-    })()`);
-    if (!visible) failures.push(`bot options: ${actions[index]} is obscured at 200% zoom`);
+    if (!await focusVisible()) failures.push(`bot options: ${actions[index]} is obscured at 200% zoom`);
   }
   await press('Escape', 27);
   await until(`document.activeElement.matches('${row} .chat-open[aria-expanded=false]') && !document.querySelector('${menu}')`,
     'Escape returns focus to the bot without closing the sidebar');
+  // The last bot moves out of the scrolled list and back again. Its menu
+  // must stay usable from the keyboard without switching conversations.
+  const last = await js("document.querySelector('#bots-list .bot-item:last-child').dataset.botId");
+  await js(`document.querySelector('${botRow(last)} .chat-open').focus()`);
+  for (const label of ['Pin bot', 'Unpin bot']) {
+    await nextPaint();
+    await press('F10', 121, 8);
+    await until(`document.activeElement.matches('${botMenu(last)} [role=menuitem]')`, 'the specialist menu opens');
+    await press('End', 35);
+    await until("document.activeElement.textContent.trim() === 'Delete' && document.activeElement.getAttribute('aria-haspopup') === 'dialog'", 'End reaches the specialist deletion review');
+    if (!await focusVisible()) failures.push('Delete is obscured at 200% zoom');
+    await press('ArrowUp', 38);
+    await until(`document.activeElement.textContent.trim() === '${label}'`, `ArrowUp reaches ${label}`);
+    await press(' ', 32);
+    const tile = label === 'Pin bot' ? '[data-tile]' : ':not([data-tile])';
+    await until(`document.activeElement.matches('${botRow(last)}${tile} .chat-open')`, `${label} follows the moved bot`);
+    if (!await focusVisible()) failures.push(`${label} left the focused bot off screen`);
+    if (label === 'Pin bot') await check('pinned bot at 200%', { keys: false });
+  }
+  await js("a11yDemo.holdRequests('preferences')");
+  try {
+    await botAction(last, 'Pin bot');
+    await until(`a11yDemo.calls.length === 1 && document.activeElement.matches('${botRow(last)}[data-tile] .chat-open')`, 'the pin save is pending');
+    await js('a11yDemo.calls[0]()');
+    await until(`document.activeElement.matches('${botRow(last)}:not([data-tile]) .chat-open') &&
+      document.querySelector('#sidebar .toast[role=alert]')?.textContent.includes('save pinned bots')`, 'the failed pin returns to the list with an accessible error');
+    if (!await focusVisible()) failures.push('a failed pin left the focused bot off screen');
+    await click('#sidebar .toast [aria-label=Dismiss]');
+    await until("!document.querySelector('.toast')", 'dismiss the error from the sidebar');
+  } finally { await js('a11yDemo.calls.restore()'); }
+  // Pinning another bot while the directory is incomplete must not
+  // erase this one. Wait for both preferences and the restored list.
+  await botAction(last, 'Pin bot');
+  await until(`orion.preferences().then(view => view.pinnedBots.includes('${last}'))`, 'the specialist pin is saved');
+  await js(`(async () => {
+    const saved = orion.bots.view, view = await saved();
+    orion.bots.view = async () => { orion.bots.view = saved; return { ...view, bots: view.bots.filter(bot => bot.id !== '${last}') }; };
+    a11yDemo.deliver({ type: 'schedule-changed' });
+  })()`);
+  await until(`!document.querySelector('${botRow(last)}')`, 'a saved pin is temporarily absent');
+  await botAction('main', 'Pin bot');
+  await until("orion.preferences().then(view => view.pinnedBots.includes('main'))", 'Gizmo is pinned');
+  assert.deepEqual(await js('orion.preferences().then(view => view.pinnedBots)'), [last, 'main']);
+  await js("a11yDemo.deliver({ type: 'schedule-changed' })");
+  await until(`document.querySelector('#bots-list [data-tile]')?.dataset.botId === '${last}'`, 'the first pin returns in order');
+  await botAction('main', 'Unpin bot');
+  await botAction(last, 'Unpin bot');
+  await until("orion.preferences().then(view => !view.pinnedBots.length)", 'both test pins are removed');
+  await js(`document.querySelector('${row} .chat-open').focus()`);
 }
 
-// A centered composer has much less space below it at large text sizes.
-// Its menus must fit in the chat, even when the toolbar wraps.
+async function checkCategoryPicker() {
+  const trigger = "document.querySelector('.category-trigger')";
+  const selected = "document.activeElement.matches('.category-picker [role=menuitemradio][aria-checked=true]')";
+  await js(`${trigger}.focus()`);
+  await press('ArrowDown', 40);
+  await until(`${selected} && document.activeElement.textContent === 'All categories'`, 'the current category takes focus');
+  await check('directory categories', { keys: false });
+  await press('End', 35);
+  await until("document.activeElement.matches('.category-picker [aria-checked=false]:last-child')", 'End moves to the last category');
+  await press('Escape', 27);
+  await until(`document.activeElement === ${trigger} && ${trigger}.textContent === 'All categories'`, 'Escape keeps the filter and restores focus');
+  await press(' ', 32);
+  await until(selected, 'Space opens the category menu');
+  await press('w', 87);
+  await until("document.activeElement.textContent === 'Windows'", 'initials find a category');
+  await press(' ', 32);
+  await until(`document.activeElement === ${trigger} && ${trigger}.textContent === 'Windows'
+    && document.querySelector('[data-optional-skill=windows-client]') && !document.querySelector('[data-optional-skill=front-end-design]')`,
+    'choosing a category filters the directory and returns focus');
+  await press('ArrowUp', 38);
+  await until(`${selected} && document.activeElement.textContent === 'Windows'`, 'the menu reopens on the selected category');
+  await press('Home', 36);
+  await press(' ', 32);
+  await until(`${trigger}.textContent === 'All categories' && !!document.querySelector('.shared-apps button')`, 'All categories restores the directory');
+  const page = "document.querySelector('.apps-page')";
+  await js(`${page}.scrollTop = 10; ${trigger}.click()`);
+  await nextPaint();
+  await until(selected, 'a queued scroll from before the click leaves the menu open');
+  await js(`${page}.scrollTop = 0`);
+  await until(`document.activeElement === ${trigger} && ${trigger}.getAttribute('aria-expanded') === 'false'`, 'scrolling the directory dismisses the menu');
+}
+
+async function checkSkillBotPicker() {
+  const selected = '.skill-bot-picker [role=menuitemradio][aria-checked=true]';
+  const closed = "document.activeElement.matches('.skill-bot-trigger[aria-expanded=false]')";
+  await js("document.querySelector('.skill-bot-trigger').focus()");
+  await press(' ', 32);
+  await until(`document.activeElement.matches('${selected}')`, 'the current bot takes focus');
+  await check('skill bot picker', { keys: false });
+  await press('ArrowDown', 40);
+  await until("document.activeElement.matches('.skill-bot-picker [aria-checked=false]')", 'arrow keys move without changing the bot');
+  await press('Escape', 27);
+  await until(closed, 'Escape returns to the bot picker and keeps the directory open');
+  await press('ArrowDown', 40);
+  await until(`document.activeElement.matches('${selected}')`, 'an arrow key opens the picker');
+  await press('ArrowDown', 40);
+  const name = await js("document.activeElement.querySelector('.truncate').textContent");
+  await press(' ', 32);
+  await until(`${closed} && document.activeElement.textContent === ${JSON.stringify(name)}`, 'Space selects the bot and restores focus');
+}
+
 async function checkBotPanel() {
   const toggle = "document.getElementById('bot-panel-toggle')";
-  const docked = "!!document.querySelector('aside.bot-panel')";
-  await until(docked, 'bot details sit beside a wide chat');
+  const closed = `!document.querySelector('.bot-panel') && ${toggle}?.ariaExpanded === 'false'`;
+  const open = async () => {
+    await js(`${toggle}.focus()`);
+    await press(' ', 32);
+    await until(`${toggle}.ariaExpanded === 'true' && !!document.activeElement.closest('dialog.bot-panel:modal')`,
+      'Space opens bot details and moves focus inside');
+  };
+  const anchored = `(() => {
+    const name = ${toggle}.getBoundingClientRect();
+    const menu = document.querySelector('dialog.bot-panel').getBoundingClientRect();
+    return menu.top >= name.bottom && menu.top <= name.bottom + 18 && menu.bottom <= innerHeight &&
+      Math.abs(menu.left + menu.width / 2 - (name.left + name.width / 2)) < 2;
+  })()`;
+  await until(`${closed} && ${toggle}.ariaHasPopup === 'dialog'`, 'bot details start closed');
   const names = await js(`(() => {
     axe.setup(document);
     try { return ['#chat-title', 'main.chat'].map(selector => axe.commons.text.accessibleText(document.querySelector(selector))); }
     finally { axe.teardown(); }
   })()`);
   assert.deepEqual(names, ['Gizmo', 'Gizmo'], 'the heading and landmark name the bot independently of the details toggle');
+  const width = "document.querySelector('main.chat').clientWidth";
+  const before = await js(width);
+  await open();
+  await until(anchored, 'bot details drop down beneath the name');
+  assert.equal(await js(width), before, 'opening bot details leaves the chat at full width');
+  await check('bot details', { keys: false });
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type, x: 10, y: 10, button: 'left', clickCount: 1 });
+  }
+  await until(closed, 'clicking outside closes bot details');
   for (const kind of ['browser', 'files']) {
+    await open();
     if (kind === 'files') await click('.bot-panel-tabs button:last-child');
     const button = `[...document.querySelectorAll('.bot-panel .bot-destination')].find(item => item.textContent.toLowerCase().startsWith('${kind}'))`;
     await until(`!!${button}`, `the ${kind} shortcut`);
     await js(`${button}.focus()`);
     await press(' ', 32);
-    await until(`document.activeElement.id === 'panel-${kind}'`, `the ${kind} panel takes focus`);
-    await click('#panel-close');
-    await until(docked, 'bot details return after closing the panel');
+    await until(`${closed} && document.activeElement.id === 'panel-${kind}'`, `the ${kind} panel takes focus`);
   }
-  await click('.bot-panel-tabs button:last-child');
-  await until("!!document.querySelector('.bot-panel .bot-destination') && !document.querySelector('.bot-panel-heading')", 'the bot library opens');
+  await click('#panel-close');
+  await until(`${closed} && ${width} === ${before}`, 'closing the panel leaves bot details closed');
+  await open();
   await click('.bot-panel [aria-label="Close bot details"]');
-  await until(`document.activeElement === ${toggle} && ${toggle}.ariaExpanded === 'false'`, 'closing details focuses the bot name');
-  await press(' ', 32);
-  await until(docked, 'Space opens bot details');
+  await until(`${closed} && document.activeElement === ${toggle}`, 'closing details focuses the bot name');
+  await open();
   const size = window.getContentSize();
   window.setContentSize(880, 740);
   try {
-    await until(`!document.querySelector('.bot-panel') && ${toggle}.ariaExpanded === 'false'`, 'a smaller window keeps the chat visible');
-    await js(`${toggle}.focus()`);
-    await press(' ', 32);
-    await until("!!document.activeElement.closest('dialog.bot-panel[open]')", 'compact bot details take focus');
+    await until(`innerWidth <= 880 && ${anchored}`, 'bot details follow the name when the window shrinks');
     await check('compact bot details', { keys: false });
-    await press('Escape', 27);
-    await until(`document.activeElement === ${toggle} && !document.querySelector('.bot-panel')`, 'Escape returns to the bot name');
+    const task = "document.querySelector('dialog.bot-panel .bot-schedule [data-thread]')";
+    await js(`${task}.focus()`);
     await press(' ', 32);
-    await until("!!document.querySelector('dialog.bot-panel[open]')", 'compact details reopen');
+    await until("document.activeElement.matches('.thread-back')", 'the task history focuses its back button');
+    await check('compact task history', { keys: false });
+    await press(' ', 32);
+    await until(`document.activeElement === ${task}`, 'back restores focus to the selected task');
+    await press('Escape', 27);
+    await until(`${closed} && document.activeElement === ${toggle}`, 'Escape returns to the bot name');
+    await open();
     await js("orion.chats.list().then(({ activeChatId }) => a11yDemo.deliver({ type: 'show-chat', id: activeChatId }))");
     await until("!document.querySelector('.bot-panel') && document.activeElement.id === 'input'", 'a notification uncovers and focuses the same chat');
   } finally { window.setContentSize(...size); }
-  await until(docked, 'viewing details in a small window preserves the wide layout');
+  await until(`${closed} && ${width} === ${before}`, 'the wide chat stays at full width');
 }
 
+// A scripted click skips the blur that can move the button between press and release.
+async function clickBesideBotSearch(label) {
+  await shortcut('K', true);
+  await until("document.activeElement.id === 'sidebar-search'", 'Find a bot takes focus');
+  const point = await js(`(() => {
+    const rect = document.querySelector('.sidebar-top [aria-label="${label}"]').getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+  }
+}
+
+// Real editing in the renderer, without touching the system clipboard.
+async function checkInlineReferences() {
+  const field = "document.getElementById('input')";
+  const path = 'C:\\Team Files\\Quarterly Reports\\Sales figures.xlsx';
+  const draft = 'Review ' + path;
+  const paste = text => js(`(() => {
+    const data = new DataTransfer();
+    data.setData('text/plain', ${JSON.stringify(text)});
+    data.setData('text/html', '<b>Ignore the rich clipboard format</b>');
+    ${field}.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+  })()`);
+  await compose('Review ');
+  await paste(path);
+  await until("document.querySelector('#input [data-kind=file]')?.dataset.label === 'Sales figures.xlsx'", 'pasted file chip');
+  assert.equal(await js(field + '.value'), draft);
+  assert.equal(await js("document.querySelector('#input [data-kind=file]').title"), path);
+  await press('ArrowLeft', 37, 8);
+  assert.deepEqual(await js(`[${field}.selectionStart, ${field}.selectionEnd]`), [7, draft.length]);
+  assert.equal(await js(`(() => {
+    const clipboardData = new DataTransfer();
+    ${field}.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData }));
+    return clipboardData.getData('text/plain');
+  })()`), path);
+  await press('Backspace', 8);
+  await until(field + ".value === 'Review '", 'Backspace removes exactly the selected file');
+  await press('z', 90, process.platform === 'darwin' ? 4 : 2);
+  await until(field + '.value === ' + JSON.stringify(draft), 'undo restores the file');
+  const newLine = () => js(`${field}.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertLineBreak', bubbles: true, cancelable: true }))`);
+  await press('ArrowLeft', 37);
+  await newLine();
+  assert.equal(await js(field + '.value'), 'Review \n' + path);
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), draft, 'joining lines preserves a chip at the start of the second line');
+  await press('ArrowRight', 39);
+  await newLine();
+  await window.webContents.insertText('Keep the original.');
+  assert.equal(await js(field + '.value'), draft + '\nKeep the original.');
+  await js("document.querySelector('#input .reference-chip').click()");
+  assert.equal(await js('getSelection().toString()'), path, 'click selects the full editable path');
+  await window.webContents.insertText('the report');
+  assert.equal(await js(field + '.value'), 'Review the report\nKeep the original.');
+  const folder = 'C:\\Team\\Q4 Checklists';
+  for (const [words, file] of [[' then open ', 'docs/readme.md'], [' before opening ', 'docs\\readme.md']]) {
+    const first = 'See ' + folder + words;
+    await compose('');
+    await paste(first + file);
+    assert.deepEqual(await js("[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.raw)"),
+      [folder, file]);
+    await press('Backspace', 8);
+    assert.equal(await js(field + '.value'), first, 'Backspace leaves the first path and connecting words intact');
+    await press('z', 90, process.platform === 'darwin' ? 4 : 2);
+    assert.equal(await js(field + '.value'), first + file);
+  }
+  // Recognizing a path must not push the next character past the suffix.
+  for (const [before, after, typed] of [['open ', 'notes.txt', './'], ['open ', 'docs today', 'C:\\x\\'], ['see Reports', 'md now', '.Z']]) {
+    await compose(before + after);
+    await js(`${field}.setSelectionRange(${before.length}, ${before.length})`);
+    for (const character of typed) await window.webContents.insertText(character);
+    assert.equal(await js(field + '.value'), before + typed + after);
+    assert.equal(await js(field + '.selectionStart'), before.length + typed.length);
+  }
+  await compose('open notes.txt');
+  await js(field + '.setSelectionRange(8, 8)');
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), 'open noes.txt', 'a caret inside a path edits a single character');
+  for (const typed of ['C:\\Users\\sam\\Docum', './src/apq', 'notes.txt', './']) {
+    await compose('open ');
+    for (const character of typed) await window.webContents.insertText(character);
+    assert.equal(await js(field + '.textContent'), 'open ' + typed, 'typed paths stay visible until complete');
+    await press('Backspace', 8);
+    await press('Backspace', 8);
+    assert.equal(await js(field + '.value'), 'open ' + typed.slice(0, -2), 'Backspace corrects one character at a time');
+    for (const character of typed.slice(-2)) await window.webContents.insertText(character);
+    await window.webContents.insertText(' ');
+    assert.equal(await js("document.querySelector('#input .reference-chip')?.dataset.raw"), typed, 'a delimiter finishes the chip');
+  }
+  await compose('');
+  for (const character of './notes.') await window.webContents.insertText(character);
+  assert.equal(await js(field + '.textContent'), './notes.', 'the dot before an extension stays editable');
+  await press('Backspace', 8);
+  await press('z', 90, process.platform === 'darwin' ? 4 : 2);
+  assert.equal(await js(field + '.textContent'), './notes.', 'undo restores an unfinished path as editable text');
+  await press('Backspace', 8);
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), './note');
+  await press('Escape', 27);
+  assert.equal(await js("document.querySelector('#input .reference-chip')?.dataset.raw"), './note', 'Escape finishes a typed path');
+  await compose('open ');
+  const spaced = 'C:\\Team Files\\Review Ch';
+  for (const character of spaced) await window.webContents.insertText(character);
+  for (let left = spaced.length - 1; left >= 0; left--) {
+    await press('Backspace', 8);
+    assert.equal(await js(field + '.value'), 'open ' + spaced.slice(0, left), 'correcting across spaces keeps earlier letters');
+  }
+  // A committed IME candidate and predictive text can each insert several
+  // characters in one event. They continue the same hand-typed path.
+  const prefix = 'C:\\Users\\';
+  for (const character of prefix) await window.webContents.insertText(character);
+  await window.webContents.debugger.sendCommand('Input.imeSetComposition', { text: '文档', selectionStart: 0, selectionEnd: 2 });
+  await window.webContents.debugger.sendCommand('Input.insertText', { text: '文档' });
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), 'open ' + prefix + '文', 'correcting an IME candidate keeps the directory');
+  await window.webContents.insertText('件夹');
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), 'open ' + prefix + '文件', 'a multi-character insertion stays editable');
+  await compose('');
+  await window.webContents.insertText('ab');
+  await window.webContents.insertText('1\n2');
+  assert.equal(await js(field + '.value'), 'ab1\n2', 'a multiline text insertion keeps the line break');
+  await press('z', 90, process.platform === 'darwin' ? 4 : 2);
+  assert.equal(await js(field + '.value'), 'ab', 'a multiline insertion is one separate edit');
+  await compose('');
+}
+
+// A centered composer has much less space below it at large text sizes.
+// Its menus must fit in the chat, even when the toolbar wraps.
 async function checkNewChat() {
-  await until("!!document.getElementById('mode-chip') && !!document.querySelector('.model-trigger')", 'the chat controls load');
-  await check('new chat', { from: 'settings', required: ['#history-toggle', '#input', '#attach', '#invite-bot', '#mode-chip', '.model-trigger', '.starter', '.brief-row'] });
+  await until("!!document.getElementById('mode-chip') && !!document.getElementById('bot-panel-toggle')", 'the chat controls load');
+  assert.equal(await js("document.querySelectorAll('#composer .model-trigger').length"), 0, 'the composer has no model picker');
+  await check('new chat', { from: 'settings', required: ['#history-toggle', '#bot-panel-toggle', '#input', '#attach', '#invite-bot', '#mode-chip', '.starter', '.brief-row'] });
   await js("document.getElementById('attach').focus()");
   await press('Tab');
   await until("document.activeElement.id === 'input'", 'Tab follows the single-line composer from Add to the message box');
+  await checkInlineReferences();
   await press('Tab');
   await until("document.activeElement.id === 'invite-bot'", 'Tab moves on to Invite a bot');
   await click('#mode-chip');
@@ -302,6 +563,12 @@ async function checkNewChat() {
   await until("document.activeElement.id === 'attach-files'", 'the next frame keeps focus in the open menu');
   await press('Escape', 27);
   await until("!document.querySelector('.attach-menu')", 'the attachment menu closes');
+  await clickBesideBotSearch('Compact bot list');
+  await until("!!document.querySelector('#sidebar.compact')", 'one click compacts the list while search has focus');
+  await clickBesideBotSearch('Close sidebar');
+  await until("!!document.querySelector('#sidebar.compact') && !document.querySelector('.workspace').inert", 'one click closes the search overlay');
+  await click('.sidebar-top [aria-label="Expand bot list"]');
+  await until("!!document.getElementById('sidebar-search')", 'the expanded list restores search');
   const size = window.getContentSize();
   const draft = 'Arrange a meeting with the supplier team. '.repeat(5);
   let compactHeight;
@@ -324,10 +591,10 @@ async function checkNewChat() {
     await press('Escape', 27);
     await until("document.activeElement.matches('.show-sidebar') && !document.querySelector('.workspace').inert", 'the search shortcut returns focus');
     await press(' ', 32);
-    const sidebarFocus = "document.activeElement.matches('.sidebar-top button')";
+    const sidebarFocus = "document.activeElement.matches('.sidebar-top [aria-label=\"Close sidebar\"]')";
     await until(`${sidebarFocus} && document.querySelector('.workspace').inert`, 'the overlay has focus');
     await press('Tab');
-    await until("document.activeElement.id === 'sidebar-search'", 'Find a bot follows Hide sidebar');
+    await until("document.activeElement.id === 'sidebar-search'", 'Find a bot follows Close sidebar');
     await press('Tab');
     await until("document.activeElement.id === 'new-bot'", 'New bot follows search');
     await press('Tab');
@@ -335,6 +602,7 @@ async function checkNewChat() {
     await checkBotMenuKeys();
     await press('Tab');
     await until("document.activeElement.getAttribute('aria-label') === 'Options for Gizmo'", 'Gizmo options follow the bot');
+    await nextPaint(); // Tab can scroll the Options button even when the row was already visible.
     await press(' ', 32);
     await until("document.activeElement.matches('#bots-list [role=menuitem]')", 'Space opens bot options from the visible button');
     await press('Escape', 27);
@@ -348,8 +616,13 @@ async function checkNewChat() {
     for (const [button, popup, target, selection] of [
       ['#attach', '.attach-menu', '#attach-files'],
       ['.model-trigger', '.model-menu', 'input[type=search]', '.model-option[aria-selected=true]'],
-      ['#chat-menu-toggle', '.header-menu', '#copy-conversation'],
+      ['#chat-menu-toggle', '.header-menu', '#new-conversation'],
     ]) {
+      if (button === '.model-trigger') {
+        await js("document.getElementById('bot-panel-toggle').focus()");
+        await press(' ', 32);
+        await until("!!document.querySelector('dialog.bot-panel:modal .model-trigger')", 'bot details contain the model picker');
+      }
       await js(`document.querySelector('${button}').focus()`);
       await press(' ', 32);
       await until(`!!document.querySelector('${popup}')`);
@@ -370,6 +643,8 @@ async function checkNewChat() {
         await js(`document.querySelector('${popup} ${selection}').focus()`);
         await press(' ', 32);
         await until(`!document.querySelector('${popup}') && document.activeElement.matches('${button}')`, `choosing returns to ${button}`);
+        await press('Escape', 27);
+        await until("!document.querySelector('.bot-panel') && document.activeElement.id === 'bot-panel-toggle'", 'Escape closes bot details after choosing the current model');
       }
     }
     await js("document.getElementById('attach').focus()");
@@ -379,9 +654,8 @@ async function checkNewChat() {
     await until("document.activeElement.id === 'invite-bot' && !document.querySelector('.attach-menu')", 'Tab reaches Invite a bot');
     await press('Tab');
     await until("document.activeElement.id === 'mode-chip' && document.activeElement.textContent.trim() === 'Review rules'", 'Tab reaches Review rules');
-    await press('Tab');
-    await until("document.activeElement.matches('.model-trigger')", 'Tab reaches the model picker');
-    await js("document.getElementById('invite-bot').focus()");
+    await press('Tab', 9, 8);
+    await until("document.activeElement.id === 'invite-bot'", 'Shift+Tab returns to Invite a bot');
     await press(' ', 32);
     await until("document.activeElement.id === 'input' && !!document.querySelector('#suggestions.bot-options')", 'invite a bot by keyboard');
     await press('Escape', 27);
@@ -399,6 +673,18 @@ async function checkNewChat() {
     await js("document.getElementById('input').select()");
     await press('Backspace', 8);
     await until("!document.querySelector('.invited-bots') && !document.getElementById('input').value", 'clearing a draft removes its invitation');
+    await window.webContents.insertText('@al');
+    await until("document.querySelector('#suggestions strong')?.textContent === 'All'", 'All appears without a saved group');
+    await press('Tab');
+    const count = await js("orion.bots.view().then(view => view.bots.length)");
+    await until(`document.querySelectorAll('.group-recipients li').length === ${count}`, 'All previews every specialist');
+    await press('Tab', 9, 8);
+    await until("document.activeElement.matches('.group-recipients')", 'Shift+Tab reaches the scrollable list of recipients');
+    await check('All invitation at 200%', { keys: false });
+    await press('Tab', 9, 8);
+    await until("document.activeElement.getAttribute('aria-label') === 'Remove @All'", 'Shift+Tab reaches Remove All');
+    await press(' ', 32);
+    await until("document.activeElement.id === 'input' && !document.activeElement.value", 'removing All returns to the empty draft');
     await window.webContents.insertText('/');
     await until("!!document.getElementById('suggestions')", 'the command list');
     if (!await js("document.getElementById('suggestions').scrollWidth <= document.getElementById('suggestions').clientWidth + 1")) {
@@ -444,6 +730,15 @@ async function checkNewChat() {
   await js(`orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view,
     chats: view.chats.map(chat => chat.id === view.activeChatId ? { ...chat, background: true, status: 'working' } : chat) }))`);
   await until(`${field}.disabled && !!document.querySelector('.skip-link[href="#conversation"]')`, 'the background task has a disabled message box');
+  await js(`a11yDemo.savedRouting = orion.chats.routing;
+    orion.chats.routing = async id => ({ ...await a11yDemo.savedRouting(id), activeDisabled: true, providers: [{ name: 'Standby' }] }); true`);
+  try {
+    await click('#bot-panel-toggle');
+    await until("document.querySelector('dialog.bot-panel:modal .model-trigger:disabled .model-limited')?.textContent === 'via Standby'",
+      'a background task keeps the model fixed and shows its fallback provider');
+    await press('Escape', 27);
+    await until("!document.querySelector('.bot-panel')", 'bot details close while the task runs');
+  } finally { await js("orion.chats.routing = a11yDemo.savedRouting; delete a11yDemo.savedRouting"); }
   await js("document.querySelector('.skip-link').focus()");
   await press('Enter', 13);
   await until("document.activeElement.id === 'conversation' && getComputedStyle(document.activeElement).outlineStyle !== 'none'",
@@ -455,6 +750,87 @@ async function checkNewChat() {
   await until(`!${field}.value`, 'clear the draft');
 }
 
+// Build and address a group without a pointer. A failed write must leave
+// the editor usable and keep the member choices for the next attempt.
+async function checkBotGroups() {
+  await js("document.getElementById('new-bot-group').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.id === 'group-name'", 'a new group starts on its name');
+  await window.webContents.insertText('Admin Team');
+  await press('Tab'); // Gizmo
+  for (let i = 0; i < 2; i++) {
+    await press('Tab');
+    assert.ok(await js("document.activeElement.matches('.group-members input:not([value=main])')"));
+    await press(' ', 32);
+  }
+  await until("document.querySelectorAll('.group-members input:checked').length === 2", 'two specialists selected');
+  await check('new bot group', { keys: false });
+  await js("a11yDemo.holdRequests('preferences')");
+  try {
+    await click('.group-editor [type=submit]');
+    await until("a11yDemo.calls.length === 1 && document.querySelector('.group-editor fieldset').disabled", 'saving the group');
+    await js("a11yDemo.calls[0]()");
+    await until("!!document.querySelector('.group-editor [role=alert]') && !document.querySelector('.sidebar-group')", 'a failed save rolls back');
+    assert.equal(await js("document.querySelectorAll('.group-members input:checked').length"), 2);
+  } finally { await js('a11yDemo.calls.restore()'); }
+  await js("document.querySelector('.group-editor [type=submit]').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.matches('.group-toggle')", 'the new group receives focus');
+  await press(' ', 32);
+  await until("!document.querySelector('.sidebar-group .chat-open').offsetWidth", 'Space collapses the group');
+  await press(' ', 32);
+  await until("!!document.querySelector('.sidebar-group .chat-open').offsetWidth", 'Space expands the group');
+  await js("document.getElementById('input').focus()");
+  await compose('@adm');
+  await until("document.querySelector('#suggestions strong')?.textContent === 'Admin Team'", 'the group appears in autocomplete');
+  await press('Tab');
+  await until("document.querySelectorAll('.group-recipients li').length === 2", 'preview both recipients');
+  await check('group invitation', { from: 'sidebar-search', required: ['.group-toggle', '.group-head .icon-button', '.invited-bots button'] });
+  // A partial directory must neither narrow the invitation nor silently
+  // remove the missing member when the user edits the group.
+  const missing = await js(`(async () => {
+    const saved = orion.bots.view, view = await saved();
+    orion.bots.view = async () => { orion.bots.view = saved; return { ...view, bots: view.bots.slice(0, 1) }; };
+    a11yDemo.deliver({ type: 'schedule-changed' });
+    return view.bots[1].id;
+  })()`);
+  await until("document.getElementById('invite-scope')?.textContent.includes('unavailable') && document.getElementById('send').disabled", 'partial group cannot be sent');
+  await click('.sidebar-group .empty-group');
+  await until(`document.querySelector('.group-members input[value="${missing}"]')?.checked`, 'the unavailable member is still checked');
+  await click('.group-editor [type=submit]');
+  await until("!document.querySelector('.group-dialog')", 'save the group with the unavailable member');
+  await js("a11yDemo.deliver({ type: 'schedule-changed' })");
+  await until("document.querySelectorAll('.group-recipients li').length === 2 && !document.getElementById('send').disabled", 'both recipients return with the directory');
+  // A confirmed deletion also updates preferences. An already open
+  // editor must not write the deleted member back when saving its draft.
+  await click('.group-head .icon-button');
+  await until("document.activeElement.id === 'group-name'", 'the editor is open before deletion');
+  await js(`(async () => {
+    const saved = orion.bots.view, view = await saved();
+    const [group] = (await orion.preferences()).botGroups;
+    await orion.setPreferences({ botGroups: [{ ...group, botIds: group.botIds.filter(id => id !== '${missing}') }] });
+    orion.bots.view = async () => { orion.bots.view = saved; return { ...view, bots: view.bots.slice(0, 1) }; };
+    a11yDemo.deliver({ type: 'schedule-changed' });
+  })()`);
+  await until(`!document.querySelector('.group-members input[value="${missing}"]') &&
+    document.querySelectorAll('.group-members input:checked').length === 1`, 'a confirmed deletion also clears the open draft');
+  await click('.group-editor [type=submit]');
+  await until("!document.querySelector('.group-dialog') && document.querySelectorAll('.group-recipients li').length === 1", 'the deleted member stays removed');
+  await js("a11yDemo.deliver({ type: 'schedule-changed' })");
+  await click('.invited-bots button');
+  await until("!document.getElementById('input').value", 'removing a group removes the mention');
+  await js("document.querySelector('.group-head .icon-button').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.id === 'group-name'", 'editing starts on the group name');
+  await js("document.querySelector('.group-editor .delete-profile').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.matches('.group-editor .text-button')", 'the confirmation starts on Cancel');
+  await check('delete bot group', { keys: false });
+  await js("document.querySelector('.group-editor [type=submit]').focus()");
+  await press(' ', 32);
+  await until("!document.querySelector('.group-dialog, .sidebar-group') && document.activeElement.id === 'new-bot-group'", 'focus returns after deletion');
+}
+
 // A delayed reply to an older query must not replace a newer one. Keep
 // long names, detail, keyboard order and reflow in the same check.
 async function checkBotHistory() {
@@ -463,8 +839,8 @@ async function checkBotHistory() {
     const slow = a11yDemo.history = Promise.withResolvers();
     slow.restore = () => Object.assign(orion, { searchHistory, historyDetail });
     orion.searchHistory = async (chat, query) => !query ? slow.promise : { next: null, items: [
-      { type: 'chat', title: 'Travel quotes', sessionId: 'archive', pinned: true, at: 1700000000000, snippet: 'Discussed the refundable options.' },
-      { type: 'file', title: 'Supplier quote', name: 'A'.repeat(220) + '.pdf', sessionId: 'archive', artifactId: 'a1' },
+      { type: 'chat', owner: 'main', bot: 'Gizmo', title: 'Travel quotes', sessionId: 'archive', pinned: true, at: 1700000000000, snippet: 'Discussed the refundable options.' },
+      { type: 'file', owner: 'main', bot: 'Gizmo', title: 'Supplier quote', name: 'A'.repeat(220) + '.pdf', sessionId: 'archive', artifactId: 'a1' },
     ] };
     orion.historyDetail = async () => ({ report: 'Earlier conversation', pageCount: 1 });
   })()`);
@@ -477,7 +853,7 @@ async function checkBotHistory() {
     await nextPaint();
     await press('Enter', 13);
     await until("document.activeElement.matches('.history-hit') && document.querySelector('.history-body')?.textContent.includes('Earlier conversation')", 'the newest results remain and Enter shows the saved conversation');
-    await check('bot history', { from: 'place-back', required: ['#history-search', '[data-filter=pinned]', '.history-hit', '.history-body button'] });
+    await check('bot history', { from: 'place-back', required: ['#history-search', '#history-scope', '#history-from', '#history-through', '[data-filter=pinned]', '.history-hit', '.history-body button'] });
     await shortcut('k');
     await press('Escape', 27);
     await until("document.activeElement.id === 'history-search' && !document.activeElement.value", 'Escape clears the query first');
@@ -489,9 +865,9 @@ async function checkBotHistory() {
 // Types a request into the composer, as the demo's driver does.
 async function compose(text, send = false) {
   await js(`(() => { const input = document.getElementById('input');
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(text)});
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    if (${send}) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); return true; })()`);
+    input.value = ${JSON.stringify(text)};
+    input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  if (send) await js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
 }
 const send = text => compose(text, true);
 const idle = "document.getElementById('stop')?.hidden === true && !document.getElementById('prompt')";
@@ -517,7 +893,7 @@ async function checkDictation() {
   const button = "document.getElementById('dictate')";
   const start = () => js(`${input}.setSelectionRange(6, 9); ${button}.click()`);
   const ready = `!${input}.readOnly && ${input}.value === 'Email Bob.'`;
-  await js(`Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(${input}, 'Email Bob.');
+  await js(`${input}.value = 'Email Bob.';
     ${input}.dispatchEvent(new Event('input', { bubbles: true })); true`);
   await start();
   await until(`${input}.readOnly && !${button}.disabled`, 'starting dictation can be cancelled');
@@ -563,17 +939,125 @@ async function checkDictation() {
   await click('#settings-tab-general');
   const devices = "document.querySelector('#settings-dictation select[aria-label=Microphone]')";
   await until(`!!${devices}`, 'dictation controls in General');
-  await js(`${mic}.devices = Promise.withResolvers();
-    ${mic}.devices.resolve([{ kind: 'audioinput', deviceId: 'test', label: 'Desk microphone' }]);
-    navigator.mediaDevices.dispatchEvent(new Event('devicechange')); true`);
-  await until(`${devices}?.textContent.includes('Desk microphone')`, 'the microphone list refreshes');
+  // The default has the same value even when the system changes its name.
+  for (const name of ['Desk microphone', 'Headset']) {
+    await js(`${mic}.devices = Promise.withResolvers();
+      ${mic}.devices.resolve([{ kind: 'audioinput', deviceId: 'default', label: 'Default - ${name}' },
+        { kind: 'audioinput', deviceId: 'test', label: '${name}' }]);
+      navigator.mediaDevices.dispatchEvent(new Event('devicechange')); true`);
+    await until(`${devices}?.options[1]?.textContent === '${name}'`, 'the microphone list refreshes');
+    assert.equal(await js(`${devices}.querySelector('selectedcontent').textContent`), `System default (${name})`);
+  }
   await check('dictation settings', { keys: false });
   await js("document.getElementById('place-back').click()");
   await until(`${input}?.value === ${expected} && ${mic}.opens === 5`, 'settings leave the microphone off and the draft intact');
+  await start();
+  await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'recording before opening bot details');
+  await js(`${mic}.speak()`);
+  await until(`${input}.value.includes('preview')`, 'dictation previews words in the draft');
+  await click('#bot-panel-toggle');
+  await until(`!!document.querySelector('dialog.bot-panel:modal') && ${mic}.stops === 6 && ${input}.value === ${expected}`,
+    'opening bot details stops the microphone and restores the typed draft');
+  await press('Escape', 27);
+  await until("!document.querySelector('.bot-panel')", 'return to the draft');
+  await start();
+  await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'recording before a sidebar action');
+  const specialist = await js("window.orion.bots.view().then(data => data.bots[0].id)");
+  await botAction(specialist, 'Delete');
+  await until(`!!document.querySelector('dialog[open] .delete-bot') && ${mic}.stops === 7 && !${input}.readOnly && ${input}.value === ${expected}`,
+    'the deletion review stops the microphone and keeps the draft');
+  await press('Escape', 27);
+  // Wait through dictation's deferred focus restoration.
+  await nextPaint();
+  await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(specialist)} .chat-open')`,
+    'one Escape cancels deletion after dictation');
+  await checkDictationPanels();
+  await compose('');
+  await start();
+  await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'dictation owns the empty draft');
+  await js(`${mic}.speak();
+    a11yDemo.deliver({ type: 'follow-up', chatId: '${chat}', status: 'queued', text: 'Unread while speaking' });
+    a11yDemo.deliver({ type: 'follow-up', chatId: '${chat}', status: 'cancelled' })`);
+  await until(`${input}.value === 'preview' && document.querySelector('.failed-send-text')?.textContent === 'Unread while speaking'`,
+    'an unread follow-up stays separate from a recording');
+  await press('Escape', 27);
+  await until(`!${input}.readOnly && !${input}.value`, 'canceling dictation leaves an empty draft');
+  await click('.failed-send-actions button:nth-child(2)');
+  await until(`${input}.value === 'Unread while speaking' && !document.querySelector('.failed-send')`, 'the returned instructions are recoverable');
   await js(`${mic}.restore()`);
   await selectWork(previous);
   await until("!!document.querySelector('#messages .turn')", 'back in the original chat');
   await compose('');
+}
+
+// A whole-window panel hides the composer without unmounting it. Cover
+// both an active microphone and one still waiting for its audio worklet.
+async function checkDictationPanels() {
+  const size = window.getContentSize();
+  const mic = 'a11yDemo.mic';
+  const input = "document.getElementById('input')";
+  const button = "document.getElementById('dictate')";
+  const text = JSON.stringify(await js(`${input}.value`));
+  const split = `!!${button}.offsetHeight && !${button}.disabled && !!document.getElementById('panel-wide')`;
+  const idle = `!${input}.readOnly && ${input}.value === ${text} && ${button}.getAttribute('aria-label') === 'Dictate' &&
+    ${button}.getAttribute('aria-pressed') === 'false' && !document.querySelector('.dictation-time')`;
+  const resources = () => js(`[${mic}.opens, ${mic}.stops, ${mic}.closes, ${mic}.connections]`);
+  await click('#browser-toggle');
+  try {
+    for (const automatic of [false, true]) {
+      if (automatic) await click('#panel-files');
+      const panel = automatic ? 'Files' : 'Browser';
+      await until(`${split} && !!document.getElementById('${automatic ? 'artifact' : 'browser'}-panel')`, `${panel} beside the composer`);
+      for (const starting of [false, true]) {
+        const [opened, stopped, closed, connected] = await resources();
+        const connections = connected + Number(!starting);
+        const released = [opened + 1, stopped + 1, closed + 1, connections];
+        await js(`${mic}.worklet = ${starting ? 'Promise.withResolvers()' : 'null'};
+          ${input}.setSelectionRange(6, 9); ${button}.click()`);
+        if (starting) {
+          await until(`${mic}.worklets === ${opened + 1} && ${input}.readOnly && ${button}.getAttribute('aria-label') === 'Cancel dictation'`,
+            'the microphone is open and the worklet is pending');
+        } else {
+          await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'recording in split view');
+          await js(`${mic}.speak()`);
+          await until(`${input}.value.includes('preview')`, 'dictation has uncommitted words');
+        }
+        if (automatic) {
+          window.setContentSize(1010, size[1]);
+          await until(`innerWidth < 1180 && !!document.querySelector('#sidebar.collapsed') && ${split}`, 'the sidebar makes room for both panes');
+          await nextPaint();
+          assert.deepEqual(await resources(), [opened + 1, stopped, closed, connections], 'resizing within split view keeps dictation');
+          window.setContentSize(780, size[1]);
+        } else await click('#panel-wide');
+        await until(`!!document.getElementById('panel-chat')?.offsetHeight && !${button}.offsetHeight`, `${panel} covers the composer`);
+        await nextPaint();
+        assert.deepEqual(await resources(), released, `${panel} releases the microphone and context without waiting for startup`);
+        await until(`${button}.disabled && ${idle}`, 'hiding the controls discards only the preview and stops the timer');
+        if (starting) await js(`${mic}.worklet.resolve()`);
+        if (automatic) window.setContentSize(...size);
+        else await click('#panel-chat');
+        await until(`innerWidth >= 1180 && ${split} && ${idle}`, `the original draft returns beside ${panel}`);
+        await nextPaint();
+        assert.deepEqual(await resources(), released, 'no late connection, second release or restart on return');
+      }
+    }
+    // When the device list itself is pending, the hidden chat must never
+    // request a stream, even if the list arrives after it comes back.
+    const before = await resources();
+    await js(`${mic}.devices = Promise.withResolvers(); ${button}.click()`);
+    await until(`${input}.readOnly && ${button}.getAttribute('aria-label') === 'Cancel dictation'`, 'waiting for the device list');
+    await click('#panel-wide');
+    await until(`${button}.disabled && ${idle}`, 'expanding Files cancels device selection');
+    await click('#panel-chat');
+    await until(`${split} && ${idle}`, 'back to chat before enumeration finishes');
+    await js(`${mic}.devices.resolve([])`);
+    await nextPaint();
+    assert.deepEqual(await resources(), before, 'a cancelled start never requests the microphone');
+    await click('#panel-close');
+  } finally {
+    window.setContentSize(...size);
+    await js(`${mic}.worklet?.resolve(); ${mic}.worklet = null`);
+  }
 }
 
 // A long range still takes one Tab stop. Use the same horizontal keys a
@@ -687,7 +1171,7 @@ async function checkAttachments() {
   await send('/status');
   await until(`${files}.sent[0]?.ids.length === 0 && ${chips} === 1`, 'a control command keeps the attachment');
   await check('chat: staged attachment', { keys: false });
-  await send('/skills run ticket-triage Read the agenda');
+  await send('/skills run recall_work Read the agenda');
   await until(`${files}.sent[1]?.ids.join() === 'file1' && ${chips} === 0`, 'a workflow takes the file once');
   await js(`${files}.restore()`);
   // The first IPC promise rejects after the user has started another
@@ -731,6 +1215,208 @@ async function checkAttachments() {
     await js(`${files}.restore()`);
   }
   await checkRejectedMessages(select, original, other);
+  await checkPendingAttachments(select, original, other);
+  await checkReturnedFollowUps(select, original, other);
+}
+
+// A stopped task may hand back instructions while its chat is hidden.
+// Reopen the chat twice to catch both a lost restore and a repeated one.
+async function checkReturnedFollowUps(select, original, other) {
+  const input = "document.getElementById('input')";
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  const text = 'Also check the dates';
+  const unsent = "document.querySelectorAll('.failed-send')";
+  const stop = `a11yDemo.deliver({ type: 'follow-up', status: 'cancelled', chatId: '${chatId}' });
+    a11yDemo.deliver({ type: 'finished', outcome: 'Stopped', chatId: '${chatId}' })`;
+  await js(`a11yDemo.cancel = orion.chats.cancel; orion.chats.cancel = async id => {
+    if (id !== '${chatId}') throw new Error('Stopped the wrong chat');
+    ${stop};
+  }; true`);
+  try {
+    for (const hidden of [false, true]) {
+      for (const occupied of [true, false]) {
+        await js(`a11yDemo.deliver({ type: 'run-start', chatId: '${chatId}' });
+          a11yDemo.deliver({ type: 'state', busy: true, phase: 'Working', chatId: '${chatId}' });
+          a11yDemo.deliver({ type: 'follow-up', status: 'queued', text: '${text}', chatId: '${chatId}' })`);
+        await until("!!document.querySelector('.queued-follow-up') && !document.getElementById('stop').hidden", 'the follow-up is waiting');
+        const newer = 'A different request';
+        if (occupied) await compose(newer);
+        if (hidden) {
+          await select(other);
+          const away = await js(`${input}.value`);
+          await js(`orion.chats.cancel('${chatId}')`);
+          await nextPaint();
+          assert.equal(await js(`${input}.value`), away, 'returning text cannot change another chat');
+          assert.equal(await js(`${unsent}.length`), 0);
+          await select(original);
+        } else await click('#stop');
+        const expected = `${idle} && !document.querySelector('.queued-follow-up') &&
+          ${input}.value === '${occupied ? newer : text}' && ${unsent}.length === ${Number(occupied)}`;
+        await until(expected, 'the stopped task preserves both the follow-up and the current draft');
+        await select(other);
+        await select(original);
+        await until(expected, 'a second visit neither duplicates nor loses the returned text');
+        if (occupied) {
+          assert.equal(await js(`${unsent}[0].querySelector('strong').textContent`), 'Unsent follow-up');
+          assert.equal(await js(`${unsent}[0].querySelector('.failed-send-text').textContent`), text);
+          assert.ok(await js(`${unsent}[0].querySelector('button').disabled`), 'Retry cannot send instructions to another task');
+          await compose('');
+          await click('.failed-send-actions button:nth-child(2)');
+          await until(`${input}.value === '${text}' && !${unsent}.length`, 'Restore returns one editable copy');
+        }
+        await compose('');
+      }
+    }
+  } finally {
+    await js('orion.chats.cancel = a11yDemo.cancel; delete a11yDemo.cancel');
+  }
+}
+
+// Hold the file reads and bridge calls separately. Enter submits the form
+// even with a disabled Send button, so check the actual deliveries too.
+async function checkPendingAttachments(select, original, other) {
+  const files = 'a11yDemo.files';
+  const input = "document.getElementById('input')";
+  const chips = "document.querySelectorAll('#composer .attachment-chip').length";
+  const enter = () => js(`${input}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+  const drop = () => js(`(() => {
+    ${files}.drop = Promise.withResolvers();
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(['text'], 'notes.txt'));
+    ${input}.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+  })()`);
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  await js("a11yDemo.enableAttachments()");
+  try {
+    await js(`${files}.paste(['cells.png'], 'North\\t12')`);
+    await until(`${input}.value === 'North\\t12' && !document.getElementById('send').disabled`, 'spreadsheet text is ready immediately');
+    assert.equal(await js(`${files}.reads`), 0, 'the accompanying picture is never read');
+    await compose('Read both files');
+    await js(`${files}.read = { first: Promise.withResolvers() }; ${files}.paste(['first', 'second']);
+      ${input}.form.requestSubmit()`);
+    assert.deepEqual(await js(`${files}.sent`), [], 'a same-event submit cannot beat the pending render');
+    await until(`!!${files}.copies.second`, 'the second file is ready to copy');
+    await js(`${files}.copies.second.resolve({ id: 'two', name: 'second' })`);
+    await nextPaint();
+    await enter();
+    assert.deepEqual(await js(`${files}.sent`), [], 'Enter cannot submit just the second file');
+    assert.ok(await js(`document.getElementById('send').disabled && !!document.querySelector('#composer [role=status]')`));
+    await select(other);
+    // The teaching check later in the suite reuses this specialist's draft.
+    const specialistDraft = await js(`${input}.value`);
+    assert.match(specialistDraft, /^Unfinished note/);
+    await send('A different chat');
+    await until(`${files}.sent.length === 1 && ${chips} === 0`, 'the other chat can send');
+    assert.deepEqual(await js(`${files}.sent[0].ids`), []);
+    await compose(specialistDraft);
+    await select(original);
+    await until(`${input}.value === 'Read both files' && document.getElementById('send').disabled`, 'the pending draft survives a round trip');
+    await js(`${files}.read.first.resolve(new ArrayBuffer(1))`);
+    await until(`!!${files}.copies.first`, 'the first file is now copying');
+    await enter();
+    assert.equal(await js(`${files}.sent.length`), 1, 'the bridge is still staging the first file');
+    await js(`${files}.copies.first.resolve({ id: 'one', name: 'first' })`);
+    await until(`${chips} === 2 && !document.getElementById('send').disabled`, 'both files are ready');
+    await enter();
+    await until(`${files}.sent.length === 2 && ${chips} === 0`, 'both files went with one message');
+    assert.deepEqual(await js(`${files}.sent[1]`), { id: chatId, text: 'Read both files', ids: ['one', 'two'] });
+    await send('Unrelated');
+    assert.deepEqual(await js(`${files}.sent[2]`), { id: chatId, text: 'Unrelated', ids: [] });
+
+    await drop();
+    await send('Keep this draft');
+    await js(`${files}.drop.reject(new Error('Cannot copy notes'))`);
+    await until(`${input}.value === 'Keep this draft' && !document.getElementById('send').disabled &&
+      document.getElementById('messages').textContent.includes('Cannot copy notes')`, 'a failed copy leaves the text and explains the failure');
+    assert.equal(await js(`${files}.sent.length`), 3, 'a failure does not auto-send the draft');
+    await drop();
+    await js(`a11yDemo.deliver({ type: 'restore-input', chatId: '${chatId}', text: 'Recovered message' })`);
+    await until(`${input}.value === 'Recovered message' && !document.getElementById('send').disabled`, 'a replacement owns a fresh draft');
+    await js(`${files}.drop.resolve([{ id: 'old', name: 'old.txt' }])`);
+    await until(`${files}.removed.length === 1 && ${chips} === 0`, 'the superseded copy is released');
+    assert.deepEqual(await js(`${files}.removed`), [[chatId, 'old']]);
+    await enter();
+    assert.deepEqual(await js(`${files}.sent.at(-1)`), { id: chatId, text: 'Recovered message', ids: [] });
+    await compose('');
+
+    await js(`orion.chats.list().then(view => {
+      a11yDemo.deliver({ type: 'chats:status', ...view, chats: view.chats.map(item =>
+        item.id === '${chatId}' ? { ...item, conversationId: 'active' } : item) });
+      a11yDemo.deliver({ type: 'state', busy: true, phase: 'Working', chatId: '${chatId}' });
+    })`);
+    await until("!document.getElementById('update-task').hidden", 'a follow-up can be written');
+    await click('#attach');
+    await click('#attach-files');
+    await until(`${files}.opened`, 'the busy chat opened the picker');
+    await compose('Keep the follow-up');
+    await js(`${files}.picker.resolve([]); ${files}.picker = Promise.withResolvers(); ${files}.opened = false`);
+    await until(`${input}.value === 'Keep the follow-up' && document.getElementById('update-task').matches('[aria-label="Send follow-up"]:enabled')`,
+      'cancelling the picker keeps the old destination');
+    await click('#attach');
+    await click('#attach-files');
+    await until(`${files}.opened && ${input}.getAttribute('aria-label') === 'Next task'`, 'adding files selects the queue immediately');
+    await send('Queue the notes');
+    await click('.composer-destinations button:first-child');
+    await enter();
+    assert.ok(await js(`document.getElementById('update-task').disabled && !${files}.updates.length && !${files}.queued.length &&
+      ${input}.value === 'Queue the notes'`), 'the pending request cannot be split or redirected to the current task');
+    await js(`${files}.picker.resolve([{ id: 'notes', name: 'notes.txt' }])`);
+    await until(`${chips} === 1 && document.getElementById('update-task').matches('[aria-label="Add to task queue"]:enabled')`, 'ready for the queue');
+    await enter();
+    await until(`${files}.queued.length === 1 && !${input}.value && ${chips} === 0`, 'the queue took the complete request');
+    assert.deepEqual(await js(`${files}.queued`), [{ id: chatId, conversation: 'active', text: 'Queue the notes', ids: ['notes'] }]);
+    assert.deepEqual(await js(`${files}.updates`), []);
+    await checkStagedFollowUps(chatId, drop);
+    await drop();
+    await js("orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))");
+    await until(`!document.querySelector('#composer .attachment-note')`, 'the old conversation no longer owns this composer');
+    await js(`${files}.drop.resolve([{ id: 'stale', name: 'stale.txt' }])`);
+    await until(`${files}.removed.length === 2 && ${chips} === 0`, 'a late queue copy cannot reach a different conversation in the same chat');
+    assert.deepEqual(await js(`${files}.removed.at(-1)`), [chatId, 'stale']);
+  } finally {
+    await js(`${files}.restore(); a11yDemo.deliver({ type: 'state', busy: false, phase: 'Ready', chatId: '${chatId}' });
+      orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))`);
+  }
+}
+
+// Unread instructions belong to the stopped task. They must be recoverable
+// even when the new draft is waiting for a picker or a copy and has no text.
+async function checkStagedFollowUps(chatId, drop) {
+  const files = 'a11yDemo.files';
+  const input = "document.getElementById('input')";
+  const restore = '.failed-send-actions button:nth-child(2)';
+  for (const picker of [true, false]) {
+    const text = picker ? 'Return during the picker' : 'Return during the copy';
+    await js(`a11yDemo.deliver({ type: 'follow-up', status: 'queued', chatId: '${chatId}', text: '${text}' })`);
+    if (picker) {
+      await js(`${files}.picker = Promise.withResolvers(); ${files}.opened = false`);
+      await click('#attach');
+      await click('#attach-files');
+      await until(`${files}.opened`, 'picker is waiting');
+    } else await drop();
+    await until("!!document.querySelector('#composer .attachment-note[role=status]')", 'files are pending');
+    await js(`a11yDemo.deliver({ type: 'follow-up', status: 'cancelled', chatId: '${chatId}' })`);
+    await until(`document.querySelector('.failed-send-text')?.textContent === '${text}' &&
+      !${input}.value && document.querySelector('${restore}').disabled`, 'an unread follow-up stays separate from pending files');
+    if (picker) await js(`${files}.picker.resolve([])`);
+    else {
+      await js(`${files}.drop.resolve([{ id: 'agenda', name: 'agenda.txt' }])`);
+      await until(`!!document.querySelector('.attachment-chip') && !${input}.value`, 'a completed file never picks up the old text');
+      await js(`a11yDemo.deliver({ type: 'follow-up', status: 'queued', chatId: '${chatId}', text: 'Return after the copy' });
+        a11yDemo.deliver({ type: 'follow-up', status: 'cancelled', chatId: '${chatId}' })`);
+      await until(`document.querySelectorAll('.failed-send').length === 2 && !${input}.value`, 'a file alone occupies a draft');
+      assert.deepEqual(await js("[...document.querySelectorAll('.failed-send-text')].map(item => item.textContent)"), [text, 'Return after the copy']);
+      await click('.failed-send:nth-child(2) .failed-send-actions .text-button');
+      await until("document.querySelectorAll('.failed-send').length === 1", 'discarding one leaves the earlier follow-up');
+      await send('New request');
+      await until(`${files}.queued.length === 2`, 'the new task takes its own file');
+      assert.deepEqual(await js(`${files}.queued[1]`), { id: chatId, conversation: 'active', text: 'New request', ids: ['agenda'] });
+    }
+    await until(`document.querySelector('${restore}')?.disabled === false`, 'the follow-up can be recovered once the new draft is clear');
+    await click(restore);
+    await until(`${input}.value === '${text}' && !document.querySelector('.failed-send, .attachment-chip')`, 'only the original follow-up returns');
+    await compose('');
+  }
 }
 
 // Two sends fail out of order. A retry can span a bot switch and fail
@@ -796,6 +1482,52 @@ async function checkRejectedMessages(select, original, other) {
   }
 }
 
+// Two dropdowns inside Escape-to-close containers. Browsing a list must not
+// change a value, close the parent or submit the bookmark editor.
+async function checkBookmarkPickers() {
+  const filter = "document.querySelector('.browser-bookmark-filter')";
+  await js(`${filter}.focus()`);
+  await press('ArrowDown', 40);
+  await until(`${filter}?.matches(':open') && document.activeElement === ${filter}.selectedOptions[0]`, 'open the bookmark filter on the current choice');
+  await press('End', 35);
+  await press('Escape', 27);
+  await until(`document.activeElement === ${filter} && ${filter}.value === 'all'`, 'Escape leaves the library open and the filter unchanged');
+  await press('ArrowDown', 40);
+  await press('End', 35);
+  await press('Enter', 13);
+  await until(`${filter}?.querySelector('selectedcontent').textContent === 'Team 9'
+    && document.querySelectorAll('.browser-bookmark').length === 1`, 'the chosen folder filters the list and appears in the button');
+  await press('ArrowDown', 40);
+  await press('Home', 36);
+  await press('Enter', 13);
+  await until("document.querySelectorAll('.browser-bookmark').length === 10", 'restore all folders');
+
+  const field = "document.querySelector('#browser-bookmark-editor input[aria-label=Folder]')";
+  const list = "document.getElementById('browser-bookmark-folders')";
+  await click('[data-bookmark-id=b1] .browser-bookmark-edit');
+  await until(`!!${field}`, 'edit the first bookmark');
+  await js(`${field}.focus()`);
+  await press('ArrowUp', 38);
+  await until(`${list}?.querySelector('[aria-selected=true]')?.textContent === 'Team 0'
+    && document.getElementById(${field}.getAttribute('aria-activedescendant'))?.textContent === 'Team 9'`, 'browse folders without replacing the draft');
+  await check('bookmark folder suggestions', { keys: false });
+  await press('Escape', 27);
+  await until(`!${list} && document.activeElement === ${field} && ${field}.value === 'Team 0'`, 'dismiss only the suggestions');
+  await press('ArrowUp', 38);
+  await press('Enter', 13);
+  await until(`!${list} && ${field}?.value === 'Team 9'`, 'Enter picks a folder without saving the bookmark');
+  await js(`${field}.select()`);
+  await window.webContents.insertText('7');
+  await until(`${list}?.textContent === 'Team 7'`, 'typing narrows the suggestions');
+  await js(`${field}.select()`);
+  await window.webContents.insertText('Tea');
+  await until(`${list}?.children.length === 10`, 'show the full list of matches');
+  await press('Tab');
+  await until(`!${list} && ${field}?.value === 'Tea' && document.activeElement.matches('#browser-bookmark-editor .wide input')`, 'Tab keeps a new folder name and moves to the note');
+  await press('Escape', 27);
+  await until("!document.getElementById('browser-bookmark-editor')", 'cancel the bookmark edit');
+}
+
 async function checkBrowserBookmarks() {
   const toggle = "document.getElementById('browser-toggle').click()";
   const address = "document.activeElement.id === 'browser-address'";
@@ -807,6 +1539,7 @@ async function checkBrowserBookmarks() {
   await js("document.getElementById('browser-library-toggle').click()");
   await until(`${rows} === 10 && !document.getElementById('browser-address')`, 'the whole collection with a single search field');
   await check('browser bookmarks', { required: ['#browser-library-page', 'select.browser-bookmark-filter'] });
+  await checkBookmarkPickers();
   await js("document.querySelector('#browser-library input').focus()");
   await window.webContents.insertText('Supplier 9');
   await until(`${rows} === 1 && document.querySelector('.browser-bookmark').dataset.bookmarkId === 'b10'`, 'search past recent bookmarks');
@@ -1063,7 +1796,7 @@ async function checkProfileSave() {
     await until(`${form}.querySelector('[role=status]')?.textContent === 'Profile saved.'`, 'the profile save is confirmed');
     assert.equal(await js(`${form}.textContent.includes('Start over')`), false);
     assert.ok(await js(`${form}.querySelector('[role=status]').getBoundingClientRect().top >=
-      ${form}.querySelector('.bot-appearance').getBoundingClientRect().bottom`), 'the confirmation clears the appearance controls');
+      ${form}.querySelector('.bot-fields').getBoundingClientRect().bottom`), 'the confirmation clears the profile controls');
     await click('.bot-editor [type=submit]');
     await until(`${calls}.length === 2`, 'save the same profile again');
     await js(`${calls}[1]()`);
@@ -1158,6 +1891,43 @@ async function checkBotLibraries(id, name) {
   } finally { await js(`${owners}.restore()`); }
 }
 
+// The schedule can update before deletion finishes cleaning up the bot's files.
+async function checkBotRemovalRefresh(id, failCleanup, fromTask = false) {
+  if (fromTask) {
+    await js(`a11yDemo.deliver({ type: 'open-run', jobId: '${id}' })`);
+    await until("!!document.querySelector('.bots-page #new-task')", 'the task opens its bot’s settings');
+    await settle();
+  } else {
+    await botAction(id, 'Bot settings');
+    await until("!!document.querySelector('.bot-editor')", 'editing the bot to remove');
+  }
+  await botAction(id, 'Delete');
+  await js("a11yDemo.holdRequests('profile')");
+  try {
+    await click('.delete-bot [type=submit]');
+    await until(`a11yDemo.calls.last === '${id}'`, 'removing the selected bot');
+    await js(`(async () => {
+      const saved = orion.bots.view, view = await saved();
+      const updated = { ...view, bots: view.bots.filter(bot => bot.id !== '${id}') };
+      orion.bots.view = async () => updated;
+      a11yDemo.calls.restoreView = () => { orion.bots.view = saved; };
+      a11yDemo.calls.finish = () => a11yDemo.calls[0](${failCleanup} ? null : updated);
+      a11yDemo.deliver({ type: 'schedule-changed' });
+    })()`);
+    await until(`!document.querySelector('${botRow(id)}')`, 'the sidebar updates before the reply');
+    assert.ok(await js("!!document.querySelector('dialog[open] .delete-bot[aria-busy=true]')"), 'the review stays open until the reply');
+    await js("a11yDemo.calls.finish()");
+    if (failCleanup) {
+      await until("document.querySelector('.delete-bot .form-error')?.textContent.includes('Sample refusal') && document.querySelector('.delete-bot [type=submit]').disabled",
+        'a cleanup error stays visible without offering to remove the bot twice');
+      await click('.delete-bot .text-button');
+    }
+    await until("!document.querySelector('dialog[open], .bots-page') && !!document.querySelector('[data-bot-id=main].selected')",
+      'the completed deletion leaves the removed bot’s settings');
+  } finally { await js("a11yDemo.calls.restore(); a11yDemo.calls.restoreView?.(); a11yDemo.deliver({ type: 'schedule-changed' })"); }
+  await until(`!!document.querySelector('${botRow(id)}')`, 'restore the example bot');
+}
+
 async function checkBotProfiles() {
   await click('#new-bot');
   await until("!!document.querySelector('.bot-editor input')", 'the profile loads');
@@ -1165,7 +1935,7 @@ async function checkBotProfiles() {
   assert.ok(await js("document.querySelector('.bot-editor [type=submit]').disabled"), 'a bot needs a name');
   await window.webContents.insertText('Draft bot');
   assert.ok(await js("!document.querySelector('.creation-dialog :is(.bot-starters,textarea,#bot-own-folder,#bot-own-browser,.custom-color)')"));
-  await check('new bot', { from: 'place-back', required: ['.bot-editor input', '.preview-button', '.avatar-shapes button',
+  await check('new bot', { from: 'place-back', required: ['.bot-editor input', '.add-instructions', 'input[name=specialty]', '.preview-button', '.avatar-shapes button',
     '.custom-shape', '.avatar-colors button', '.bot-editor [type=submit]'] });
   await js("document.querySelector('.creation-dialog .avatar-shapes button').focus()");
   await press('ArrowDown', 40);
@@ -1181,6 +1951,11 @@ async function checkBotProfiles() {
   await until("document.activeElement.matches('.custom-shape')", 'Tab skips the rest of the shape grid');
   await press(' ', 32);
   await until("document.activeElement.matches('.look-controls select')", 'custom shape starts on its base');
+  await press('ArrowDown', 40);
+  await until("document.activeElement.matches('.look-controls option:checked') && !!document.activeElement.querySelector('.bot-avatar')", 'preview the current base shape in the dropdown');
+  await press('End', 35);
+  await press('Escape', 27);
+  await until("document.activeElement.matches('.look-controls select:not(:open)')", 'Escape closes the shape list and keeps the dialog open');
   await press('Tab');
   await press('ArrowLeft', 37);
   await until("document.activeElement.matches('input[aria-label=Width]') && document.activeElement.value === '99'", 'fine adjustment by keyboard');
@@ -1195,18 +1970,41 @@ async function checkBotProfiles() {
   await press('Escape', 27);
   await until("!document.querySelector('.avatar-dialog[open]') && document.activeElement.matches('.creation-dialog:modal .preview-button')", 'Escape returns to the profile');
   await checkCreation('bot');
+  await js("document.querySelector('.add-instructions').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.matches('.bot-editor textarea')", 'adding instructions focuses the new field');
+  await window.webContents.insertText('Track shipments for me.');
+  await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'AI suggests on save'", 'explain when AI suggests a specialty');
+  await check('new bot with instructions', { from: 'place-back', required: ['.bot-editor textarea', 'input[name=specialty]', '.bot-editor [type=submit]'] });
   await click('#place-back');
   const { id, name } = await js("window.orion.bots.view().then(data => data.bots[0])");
+  await openBotMenu(id);
+  await press('End', 35);
+  await until(`document.activeElement.matches('${botMenu(id)} [role=menuitem]') && document.activeElement.textContent.trim() === 'Delete'`,
+    'Delete is the last specialist action');
+  await press(' ', 32);
+  await until(`document.querySelector('dialog[open] .delete-bot h2')?.textContent === ${JSON.stringify(`Delete ${name}?`)} && document.activeElement.id === 'delete-bot-browser'`,
+    'Delete opens a review without focusing the destructive action');
+  await press('Escape', 27);
+  await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(id)} .chat-open')`,
+    'Escape keeps the specialist and returns to its sidebar row');
   await botAction(id, 'Bot settings');
-  await until("!!document.querySelector('.bot-sections')", 'a bot opens for editing');
+  await until("document.activeElement.matches('.bot-appearance .preview-button')", 'bot settings opens on the appearance preview');
+  assert.ok(await js(`(() => {
+    const picker = document.querySelector('.bot-fields > .bot-appearance:first-child .avatar-picker');
+    return picker?.checkVisibility() && !picker.closest('details') &&
+      picker.getBoundingClientRect().bottom <= document.querySelector('.bot-fields input').getBoundingClientRect().top;
+  })()`), 'Appearance is always visible above the bot name');
   const profileSize = window.getContentSize();
   window.setContentSize(520, 800);
   try { await reflow('compact bot settings'); } finally { window.setContentSize(...profileSize); }
   await until("innerWidth > 760", 'restore the bot settings window');
   for (const section of ['Profile', 'Tasks', 'Notebook', 'Computer']) {
     await selectBotTab(section);
-    const required = { Profile: ['.bot-starters button', '.bot-editor textarea', '.bot-appearance summary'],
-      Tasks: ['#new-task'], Computer: ['#bot-own-folder', '#bot-own-browser'] };
+    const required = { Profile: ['.bot-appearance .preview-button', '.bot-appearance .avatar-shapes button',
+      '.bot-appearance .avatar-colors button', '.bot-editor input', 'input[name=specialty]', '.bot-starters button', '.bot-editor textarea'],
+      Tasks: ['#new-task'], Notebook: ['.bot-notebook .page-header [aria-expanded]', '.bot-notebook .page-header .primary-button'],
+      Computer: ['#bot-own-folder', '#bot-own-browser'] };
     await check('bot ' + section, { from: 'place-back', required: required[section] });
     if (section === 'Profile') {
       await js("document.querySelector('.delete-profile').focus()");
@@ -1221,6 +2019,34 @@ async function checkBotProfiles() {
       await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.delete-profile')", 'Escape keeps the bot and returns focus');
     }
     if (section === 'Tasks') await checkTaskEditor(id, name);
+    if (section === 'Notebook') {
+      await js("document.querySelector('.bot-notebook .page-header .primary-button').focus()");
+      await press(' ', 32);
+      await until("document.activeElement.matches('.bot-notebook-editor')", 'the notebook editor receives focus');
+      await check('notebook editor', { from: 'place-back',
+        required: ['.bot-notebook .page-header .segmented button:last-child', '.bot-notebook-editor',
+          '.bot-notebook .editor-actions .text-button', '.bot-notebook .editor-actions .primary-button'] });
+      await js("document.querySelector('.bot-notebook .page-header .segmented button:last-child').focus()");
+      await press(' ', 32);
+      await until("document.querySelector('.notebook-content .notebook-notes')?.offsetWidth > 0", 'the draft preview opens');
+      await check('notebook preview', { keys: false });
+      // Leave focus on a different control if the user moved while saving.
+      await js("a11yDemo.holdRequests('profile')");
+      try {
+        const save = '.bot-notebook .editor-actions .primary-button';
+        await js(`document.querySelector('${save}').focus()`);
+        await press(' ', 32);
+        await until("a11yDemo.calls.length === 1 && !!document.querySelector('.bot-notebook[aria-busy=true]')", 'saving the notebook');
+        const preview = '.bot-notebook .page-header .segmented button:last-child';
+        await js(`document.querySelector('${preview}').focus(); a11yDemo.calls[0](null)`);
+        await until("!!document.querySelector('.notebook-notice [role=alert]')", 'a failed save reports the error');
+        await nextPaint();
+        assert.ok(await js(`document.activeElement.matches('${preview}')`), 'the save error leaves focus where the user moved it');
+      } finally { await js("a11yDemo.calls.restore()"); }
+      await js("document.querySelector('.bot-notebook .editor-actions .text-button').focus()");
+      await press(' ', 32);
+      await until("document.activeElement.matches('.bot-notebook .page-header .primary-button')", 'Cancel returns focus to Edit notebook');
+    }
   }
   await checkBotLibraries(id, name);
   await click('#place-back');
@@ -1264,6 +2090,11 @@ async function checkBotProfiles() {
     field.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
   await until("!!document.querySelector('.watch-fields .schedule-preview')", 'check time and maximum checks');
+  assert.ok(await js(`(() => {
+    const field = document.querySelector('.watch-fields select');
+    const title = field.querySelector('selectedcontent').textContent;
+    return title === field.selectedOptions[0].textContent && !title.includes(' · ');
+  })()`), 'the chosen Outlook thread shows only its subject');
   await check('Outlook reply watch', { keys: false });
   await press('Escape', 27);
   await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.task-shortcuts button')", 'Escape returns to the watch shortcut');
@@ -1272,6 +2103,9 @@ async function checkBotProfiles() {
   await check('daily brief schedule', { keys: false });
   await press('Escape', 27);
   await until("!document.querySelector('dialog[open]')", 'close brief editor');
+  await checkBotRemovalRefresh(id, false);
+  await checkBotRemovalRefresh(id, true);
+  await checkBotRemovalRefresh(id, true, true);
 }
 
 async function selectOption(id, value) {
@@ -1504,13 +2338,14 @@ async function run() {
   await until("!!document.getElementById('input') && !document.getElementById('input').disabled && !document.querySelector('.splash')", 'the demo starts');
   await js(`${AXE}\n;true`);
   await checkNewChat();
+  await checkBotGroups();
   await checkBotPanel();
   await checkBotHistory();
 
   // The chat, with a finished reply.
   await send("Remember that I prefer morning meetings and never before 9:00.");
   await until(`${idle} && !!document.querySelector('#messages .turn .answer')`, 'a finished reply');
-  await check('chat');
+  await check('chat', { required: ['#clear-chat', '#chat-menu-toggle'] });
   const summary = "document.querySelector('.turn .message-author button.work-summary')";
   await js(`${summary}.focus(); true`);
   await press(' ', 32);
@@ -1535,6 +2370,9 @@ async function run() {
   await js("document.getElementById('activity-toggle').click()");
   await until("document.getElementById('activity')?.hidden === false", 'the Activity drawer');
   await check('activity', { keys: false });
+  await js("document.getElementById('input').focus()");
+  await press('Escape', 27);
+  assert.equal(await js("document.getElementById('activity').hidden"), false, 'Escape in the composer leaves Activity open');
   await js("document.querySelector('#activity [aria-label=\"Close activity\"]').click()");
   await until("document.getElementById('activity')?.hidden !== false", 'the Activity drawer closes');
 
@@ -1662,15 +2500,17 @@ async function run() {
       if (id === 'nav-apps') {
         const choice = '[data-optional-skill=windows-client]';
         await until(`document.querySelector('${choice} input')?.disabled === false`, 'optional skills load');
+        await checkCategoryPicker();
         await click('.shared-apps button');
         await until("document.activeElement.matches('.directory-tabs button:nth-child(2)')", 'View all leaves focus on Apps');
         await until("!document.querySelector('.skill-options') && document.querySelectorAll('#settings-apps .app-row').length === 39", 'Apps shows the full app catalog');
         await click('.directory-tabs button:nth-child(3)');
         await until("!!document.querySelector('.skill-options') && !document.querySelector('.shared-apps')", 'Skills filters out accounts');
+        await checkSkillBotPicker();
         await click('.directory-tabs button:first-child');
         await click(choice + ' .app-row');
         await check('apps and optional skills', { from: 'place-back', required: [
-          '.skills-heading select', choice + ' .app-row', choice + ' input', choice + ' .related-apps button',
+          '.category-trigger', '.skill-bot-trigger', choice + ' .app-row', choice + ' input', choice + ' .related-apps button',
         ] });
         await press('Escape', 27);
         await until("!document.querySelector('.directory-dialog')", 'Escape closes the directory');

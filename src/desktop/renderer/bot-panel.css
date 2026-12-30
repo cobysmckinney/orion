@@ -1,21 +1,37 @@
-.bot-panel {
-  flex: 0 0 clamp(288px, 21vw, 320px); min-width: 0; padding: 13px 15px 24px; overflow: auto;
-  color: var(--ink); background: var(--rail); border-left: 1px solid var(--line); font-size: var(--t-ui);
-}
+#bot-panel-toggle { anchor-name: --bot-name; }
 dialog.bot-panel {
-  width: min(340px, 94vw); max-height: 94dvh; border: 1px solid var(--line);
-  border-radius: 22px; box-shadow: 0 12px 42px var(--shadow);
+  width: min(360px, 100vw - 24px); max-width: none; margin: 56px auto 12px; max-height: calc(100dvh - 68px);
+  padding: 14px 16px 16px; overflow: auto; overscroll-behavior: contain;
+  color: var(--ink); background: var(--rail); font-size: var(--t-ui);
+  border: 1px solid var(--line); border-radius: 22px; box-shadow: 0 12px 42px var(--shadow);
 }
-dialog.bot-panel::backdrop { background: var(--scrim); }
+/* The name can move with the sidebar, split panes, notices and text size. */
+@supports (position-area: bottom) {
+  dialog.bot-panel {
+    position-anchor: --bot-name; position-area: bottom span-all; inset: auto;
+    justify-self: anchor-center; align-self: start; margin: 12px; max-height: calc(100% - 24px);
+  }
+  /* Scroll the model list without moving its trigger out of view. */
+  dialog.bot-panel:has(.model-menu) { overflow: hidden; }
+}
+dialog.bot-panel::backdrop { background: color-mix(in srgb, var(--scrim) 65%, transparent); }
+@media (prefers-reduced-motion: no-preference) {
+  dialog.bot-panel[open] { animation: bot-panel-in .14s ease-out; }
+}
+@keyframes bot-panel-in { from { opacity: 0; transform: translateY(-8px); } }
+.bot-panel-actions { align-items: flex-start; }
 .bot-panel-actions .icon-button { border-radius: 50%; background: var(--panel); color: var(--ink); font-size: var(--t-page); }
-.bot-portrait { display: block; margin: 18px auto 12px; border-radius: 50%; }
-.bot-panel h2 { text-align: center; font-size: var(--t-title); font-weight: 600; letter-spacing: -.02em; overflow-wrap: anywhere; }
-.bot-panel-tabs { display: flex; justify-content: center; gap: 2px; margin: 15px auto 18px; }
+.bot-portrait { border-radius: 50%; }
+.bot-panel-status { margin: 10px 0 0; text-align: center; }
+.bot-panel h2 { margin-top: 4px; text-align: center; font-size: var(--t-title); font-weight: 600; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.bot-panel-tabs { display: flex; justify-content: center; gap: 2px; margin: 10px auto 12px; }
 .bot-panel-tabs button { padding: 4px 11px; border-radius: 20px; color: var(--muted); }
 .bot-panel-tabs button[aria-pressed=true] { background: var(--raised); color: var(--accent-ink); font-weight: 600; }
 .bot-panel-tabs button:hover { background: var(--hover); }
-.bot-panel h3 { margin: 22px 12px 8px; font-size: var(--t-ui); font-weight: 500; color: var(--muted); }
+.bot-panel h3 { margin: 16px 12px 6px; font-size: var(--t-ui); font-weight: 500; color: var(--muted); }
 .bot-panel-heading { margin: 0 4px 4px 0; }
+.bot-follow-ups { margin-bottom: 12px; }
+.bot-follow-ups .setting-toggle { padding: 8px 10px; }
 .bot-panel-heading h3 { margin-block: 0; }
 .bot-panel-group { border: 1px solid var(--line); background: var(--panel); border-radius: 14px; padding: 3px; }
 .bot-destination, .bot-schedule button { min-width: 0; flex: 1; width: 100%; text-align: left; gap: 10px; line-height: 1.4; padding: 10px; min-height: 42px; border-radius: 10px; }
@@ -25,6 +41,44 @@ dialog.bot-panel::backdrop { background: var(--scrim); }
 .bot-destination > svg:last-child { transform: rotate(-90deg); }
 .bot-schedule .switch-only { flex: none; padding: 12px 9px; }
 .bot-panel-more { width: 100%; padding: 6px; border-radius: 10px; color: var(--muted); }
+.thread-new, .task-source svg:first-child, .source-title svg { color: var(--accent-ink); }
+
+/* One unobtrusive report link for the selected bot, outside the transcript. */
+.event-ping > button {
+  width: 100%; gap: 10px; margin-bottom: 8px; padding: 9px 14px; border-radius: 15px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: var(--t-ui); text-align: left;
+}
+.event-ping > button:hover { background: var(--hover); }
+.event-ping .vstack { min-width: 0; gap: 2px; }
+.event-ping strong { font-weight: 550; }
+.event-ping svg, .ping-action { flex: none; color: var(--accent-ink); }
+.ping-action { margin-left: auto; font-size: var(--t-small); font-weight: 550; }
+.task-source {
+  gap: 5px; margin: 4px 0 0; padding: 3px 6px; max-width: 100%; font-size: var(--t-small);
+  color: var(--muted); border-radius: 8px; text-align: left;
+}
+.task-source svg, .task-source time { flex: none; }
+.task-source svg:last-child, .result-pager button:last-child svg { transform: rotate(-90deg); }
+.task-source:hover, .thread-back:hover, .result-pager button:enabled:hover, .bot-panel-more:hover { background: var(--hover); color: var(--ink); }
+.task-thread { padding: 0 2px; overflow-wrap: anywhere; }
+.task-thread .bot-panel-actions { gap: 4px; }
+.task-thread .hstack { gap: 6px; }
+.thread-back, .source-title { min-height: 32px; font-weight: 500; }
+.thread-back { border-radius: 8px; text-align: left; padding: 2px 5px; margin-left: -5px; }
+.thread-back svg, .thread-heading svg { flex: none; }
+.thread-heading, .result-copy { margin-top: 22px; }
+.task-thread h2 { text-align: left; line-height: 1.35; margin: 0 0 5px; }
+.thread-heading, .result-copy time { display: block; padding-bottom: 15px; }
+.thread-results { margin: 0; list-style: none; padding: 0; }
+.thread-results > li, .result-copy > .thread-body, .result-pager { border-top: 1px solid var(--line); padding: 13px 0; }
+.thread-results time { display: block; margin-bottom: 4px; }
+.thread-body { font-size: var(--t-ui); }
+.thread-body .message-content :is(h2,h3,h4) { font-size: var(--t-body); }
+.thread-body .row-actions { flex-wrap: wrap; }
+.thread-body .result-error { margin: 6px 0 0; color: var(--danger); }
+.result-outcome { display: block; margin-bottom: 4px; font-size: var(--t-small); }
+.result-pager button { padding: 5px 4px; font-size: var(--t-small); border-radius: 8px; }
+.result-pager button:first-child svg { transform: rotate(90deg); }
 @media (forced-colors: active) {
   .bot-panel-tabs button[aria-pressed=true] { outline: 2px solid Highlight; }
 }

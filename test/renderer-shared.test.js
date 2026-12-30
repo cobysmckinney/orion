@@ -137,11 +137,11 @@ test("a filter whose value is no longer offered applies as All, and the pages us
 
 test("Skills and Bots search their own words", () => {
   const skills = [
-    { name: "browser-research", description: "Research on the web", content: "1. Search\n2. Cite sources" },
-    { name: "inbox-triage", description: "", example: "sort my unread mail", content: "1. Open the inbox" },
+    { name: "evidence-brief", description: "Research on the web", content: "1. Search\n2. Cite sources" },
+    { name: "mail-digest", description: "", example: "sort my unread mail", content: "1. Open the inbox" },
   ];
-  assert.deepEqual(filterSkills(skills, "cite").map((skill) => skill.name), ["browser-research"]);
-  assert.deepEqual(filterSkills(skills, "unread mail").map((skill) => skill.name), ["inbox-triage"]);
+  assert.deepEqual(filterSkills(skills, "cite").map((skill) => skill.name), ["evidence-brief"]);
+  assert.deepEqual(filterSkills(skills, "unread mail").map((skill) => skill.name), ["mail-digest"]);
   assert.deepEqual(filterSkills(undefined, "x"), []);
   const jobs = [
     { id: "1", name: "Morning brief", prompt: "Summarize my unread email", schedule: "0 8 * * 1-5" },

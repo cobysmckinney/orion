@@ -104,18 +104,23 @@ export function installTurnLoop(ctx) {
           if (turn.finalRound === "deadline") sink.activity(`The request used its ${current.deadline.minutes}-minute time budget (REQUEST_DEADLINE_MS); asking for a wrap-up.`, "warning");
           turn.lastRoundOptions = policy.onLastRound?.(turn, turn.finalRound) ?? {};
         }
+        const buildingAt = Date.now();
         let request = await ctx.buildTurnRequest(turn);
         const recordUsage = usage.forRequest({ prices: turn.tunables.prices, model: turn.modelName ?? ctx.currentModel() });
         const requestedAt = Date.now();
+        const timing = { requestedAt, buildMs: requestedAt - buildingAt,
+          startToModelMs: turn.depth === 0 && round === 0 ? requestedAt - current.startedAt : undefined };
         try {
-          reply = await requestReply(turn, request.messages, request.providerTools, view, thinking);
+          reply = await requestReply(turn, request, view, thinking, timing, recordUsage);
         } catch (error) {
           // A provider that refuses Gizmo's system or developer message
           // gets the instructions as user text: built again, sent once more.
           if (!ctx.adoptUserInstructions(turn, error, request.messages, turn.apiOverrides?.selection ?? ctx.selection)) throw error;
           checkTurn(turn);
+          const rebuildingAt = Date.now();
           request = await ctx.buildTurnRequest(turn);
-          reply = await requestReply(turn, request.messages, request.providerTools, view, thinking);
+          timing.buildMs += Date.now() - rebuildingAt;
+          reply = await requestReply(turn, request, view, thinking, timing, recordUsage);
         }
         // A subagent on another model must not calibrate the chat model's
         // characters-per-token ratio.
@@ -135,7 +140,8 @@ export function installTurnLoop(ctx) {
         // A frame may fix the arguments its calls run with (a subagent's
         // one-off run_shell) before anything judges or records them.
         policy.prepareCalls?.(turn, tools);
-        telemetry.replyReceived({ round, durationMs: Date.now() - requestedAt, chars: reply.text.length, toolCalls: tools.length, usage: reply.usage });
+        telemetry.replyReceived({ round, durationMs: Date.now() - requestedAt, chars: reply.text.length,
+          toolCalls: tools.length, usage: reply.usage, timing });
         if (tools.length && (round === turn.maxRounds() || turn.finalRound) && !policy.acceptsLastCalls?.(tools, turn, reply)) {
           throw turn.finalRound === "deadline" ? budgetError(turn) : policy.roundLimitError(turn);
         }
@@ -145,6 +151,21 @@ export function installTurnLoop(ctx) {
           view.discard();
           continue;
         }
+        // A short, tool-free reply can be a question for another frame.
+        // The policy held its text back. Do not publish or save it as an
+        // answer, or count the parent's work while the other frame runs.
+        const handoff = !tools.length && policy.takeReply?.(turn, reply, round);
+        if (handoff) {
+          // The policy owns this complete reply even if the handoff is
+          // cancelled. Never replay it as incomplete streamed text.
+          committed = true;
+          turn.protocolRetries = 0;
+          work.pause();
+          try { await handoff(); } finally { work.resume(); }
+          checkTurn(turn);
+          policy.interrupt?.(turn, round);
+          continue;
+        }
         view.finish(reply.text, tools.length > 0);
         turn.history.push(storableAssistantMessage(reply.message));
         committed = true;
@@ -152,6 +173,9 @@ export function installTurnLoop(ctx) {
           answerInvalidNativeCalls(turn, tools, round);
           continue;
         }
+        // Only a committed reply can trigger optional work. A failed
+        // preparation must never turn that reply into a failed request.
+        try { request.prepare?.(); } catch { /* The hard budget still applies. */ }
         turn.protocolRetries = 0;
         // The images sent with this request have now been answered. A reply
         // that was discarded or sent back for correction above leaves them
@@ -233,7 +257,7 @@ export function installTurnLoop(ctx) {
 
   // Streams one model reply into the frame's response and reasoning views.
   // Deltas that arrive after the request was replaced or cancelled are ignored.
-  function requestReply(turn, messages, providerTools, view, thinking) {
+  function requestReply(turn, { messages, providerTools }, view, thinking, timing, recordUsage) {
     const { current, signal, sink } = turn;
     let receivedText = false;
     // What the status line says while the reply is heard from.
@@ -259,7 +283,10 @@ export function installTurnLoop(ctx) {
       warned = true;
     };
     return callApi(messages, (delta) => {
-      if (accept("Streaming")) view.write(delta);
+      if (accept("Streaming")) {
+        if (delta) timing.firstTextMs ??= Date.now() - timing.requestedAt;
+        view.write(delta);
+      }
     }, signal, {
       ...apiOptions(current, turn.tunables, sink),
       // A subagent keeps its rounds on one provider of its own, and may run
@@ -269,6 +296,8 @@ export function installTurnLoop(ctx) {
       ...(turn.lastRoundOptions ?? {}),
       mode: turn.mode,
       tools: providerTools,
+      // Only a completed reply calibrates the context window.
+      onRejectedUsage: (reported) => { if (recordUsage(reported)) publishUsage(); },
       onProvider: (label) => { if (isCurrent(current) && !signal.aborted) sink.processingProvider?.(label); },
       onSilence: silent,
       onReasoning: (delta) => {

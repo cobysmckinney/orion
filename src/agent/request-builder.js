@@ -7,7 +7,7 @@
 //   applyCompaction(history, ...)   puts a compaction in place and reports it
 //   summarizeForCompaction(turn, d) the model's summary of dropped turns
 // A subagent brings its own request context (src/agent/subagents.js).
-import { compactHistory, exceedsStorage, fitRequestHistory, leanResults, measureRequest, summaryPrompt, SUMMARY_MAX_TOKENS } from "../context.js";
+import { compactHistory, exceedsStorage, fitRequestHistory, leanResults, measureRequest, requestSizer, summarizeHistory, summaryPrompt, SUMMARY_MAX_TOKENS } from "../context.js";
 import { describeContextBudget } from "../context-window.js";
 import { addRequestExtras, buildRequestMessages, mergeConsecutiveUserMessages } from "../protocol.js";
 import { readOnlyCheck } from "../tool-definitions.js";
@@ -19,6 +19,7 @@ import { imageMessagePath } from "../agent-tools.js";
 import { LEARN_NOTE_TITLE, learnStandards } from "../learning/from-source.js";
 import { cappedTuning } from "./output-cap.js";
 import { unresolvedStepNotes } from "./unresolved-steps.js";
+import { createBackgroundCompaction } from "./background-compaction.js";
 
 // Sent in place of a screenshot that does not fit the request.
 export const OMITTED_IMAGE_NOTE = "The image from the previous step could not be attached: the request is at its size limit. " +
@@ -40,6 +41,7 @@ export function latestImageOnly(pending) {
 export function installRequestBuilder(ctx) {
   const { ui, callApi, activeSkills, telemetry, usage, publishUsage } = ctx;
   const warnedImages = new WeakSet();
+  const background = createBackgroundCompaction(ctx);
 
   // The memory index for this conversation's request prefix, taken once and
   // kept until the prefix changes anyway: a new or resumed conversation (a
@@ -70,16 +72,21 @@ export function installRequestBuilder(ctx) {
     // A tool or another window may have forgotten or replaced a fact.
     // Refresh only memory-dependent notes, preserving one-shot reminders.
     if (turn.memoryGeneration !== memory.generation) {
-      turn.memoryNotes = featureMemoryNotes(ctx.featureStates, { userText: turn.userText ?? "", memories: memory.memories });
+      turn.sentMemories = new Map();
+      turn.memoryNotes = featureMemoryNotes(ctx.featureStates, { userText: turn.userText ?? "", memories: memory.memories,
+        onRecall: (name, stamp) => turn.sentMemories.set(name, stamp) });
       turn.memoryGeneration = memory.generation;
     }
     const notes = { ...turn.notes, ...turn.memoryNotes };
     if (turn.boardNote) notes["Bot board"] = turn.boardNote();
+    if (turn.invitationHint && !turn.omitInvitations && !turn.finalRound && !turn.verificationFollowUp) {
+      notes["Bot invitations"] = turn.invitationHint;
+    }
     // A /learn task (and a /continue of it) carries its standards here, where
     // compaction of a long run cannot drop them.
     const learningSource = ctx.learningSource();
     if (learningSource) notes[LEARN_NOTE_TITLE] = learnStandards(learningSource);
-    if (ctx.latestTaskUpdate?.taskId === ctx.activeTaskEvidence?.taskId && ctx.latestTaskUpdate.status === 'applied') {
+    if (ctx.latestTaskUpdate?.status === 'applied' && ctx.latestTaskUpdate.taskId === ctx.activeTaskEvidence?.taskId) {
       notes['Task correction (continuation note)'] = `An update was applied. Current correction: ${ctx.latestTaskUpdate.text.slice(0, 500)}${ctx.latestTaskUpdate.text.length > 500 ? ' [note abbreviated; consult saved task history before acting]' : ''}. Do not replay earlier proposed actions.`;
     }
     return [...Object.entries(notes).filter(([, text]) => text && String(text).trim()).map(([name, text]) => `\n${name.toUpperCase()}\n${text}`),
@@ -105,12 +112,12 @@ export function installRequestBuilder(ctx) {
     if (memory.changes) notes.push(`\n${memory.changes}`);
     const turnState = { now: new Date(), plan: ctx.plan, taskNotes: ctx.taskNotes, activeSkills: [...activeSkills], currentImages: turn.currentImages,
       toolGroups: turn.toolset.activeGroups(), notes,
-      onSelectedSkills: (names) => { for (const name of names) turn.selectedSkills?.add(name); } };
-    const build = (items) => {
+      onSelectedSkills: (names) => { turn.sentSkills = names; for (const name of names) turn.selectedSkills?.add(name); } };
+    const build = (items, probe = false) => {
       // Correction metadata is host-owned. A compacted summary may omit or
       // paraphrase it; reserve the exact text in the budget and reattach only
       // when its user message is no longer in the request history.
-      const correction = ctx.latestTaskUpdate?.taskId === ctx.activeTaskEvidence?.taskId && ctx.latestTaskUpdate.status === 'applied'
+      const correction = ctx.latestTaskUpdate?.status === 'applied' && ctx.latestTaskUpdate.taskId === ctx.activeTaskEvidence?.taskId
         ? ctx.latestTaskUpdate.text : null;
       const protectedItems = correction && !items.some(item => item.role === 'user' && item.content === correction)
         ? [...items, { role: 'user', content: correction }] : items;
@@ -124,14 +131,18 @@ export function installRequestBuilder(ctx) {
       const lean = leanResults(observed, taskStart, tunables, readOnlyCheck(turn.toolset.definitions));
       // taskStart: where the task's workflows are sent once (#792).
       return buildRequestMessages({ history: lean, profile, skills: ctx.userSkills,
-        toolDefinitions: turn.toolset.definitions, categories, turnState, taskStart });
+        toolDefinitions: turn.toolset.definitions, categories,
+        turnState: probe ? { ...turnState, onSelectedSkills: undefined } : turnState, taskStart });
     };
     return { build };
   }
 
   async function compactRootHistory(turn, buildMessages, measuredTools) {
     const { history, tunables } = turn;
-    const summarize = tunables.compaction === "model" ? (dropped) => summarizeForCompaction(turn, dropped) : null;
+    const summarize = tunables.compaction === "model" && !background.pending ? (dropped) => summarizeForCompaction(turn, dropped) : null;
+    // Storage pressure or a large tool burst can overtake preparation.
+    // Never run a second summary for the same history.
+    background.reset();
     let compaction;
     try {
       compaction = await compactHistory(history, buildMessages, measuredTools, tunables.maxContextChars, tunables.keepRecentMessages, summarize, turn.storage,
@@ -152,16 +163,38 @@ export function installRequestBuilder(ctx) {
     return error;
   }
 
+  async function prepareRequestMemory(turn) {
+    await prepareMemorySearch(turn.userText, turn.signal);
+    ctx.checkTurn(turn);
+  }
+
+  // How much more can the lead put in its turn notes before the first
+  // reply? Probe the real request, including this platform's tools and
+  // attachments. If needed, also try the same deterministic summary as
+  // fitRequestHistory, without changing history or calling a model.
+  async function firstRequestRoom(turn, target) {
+    if (!turn.memoryGeneration) await prepareRequestMemory(turn);
+    const { history, mode, tunables } = turn;
+    const { build } = turn.requestContext();
+    const tools = mode === "native" ? turn.toolset.requestTools().provider : null;
+    const room = items => tunables.maxContextChars - measureRequest(build(items, true), tools).chars;
+    const current = room(history);
+    if (current >= target || history.length === 1) return current;
+    const summary = { role: "user", content: summarizeHistory(history.slice(0, -1)) };
+    return Math.max(current, room([summary, turn.userMessage]));
+  }
+
   // Measure the outgoing layout, including any merged bridge messages. Only
   // the required text notice can affect compaction, never a screenshot or
   // the optional paths for reopening earlier images.
   async function buildTurnRequest(turn) {
     const { history, mode, tunables } = turn;
-    if (turn.depth === 0 && !turn.memoryGeneration) {
-      await prepareMemorySearch(turn.userText, turn.signal);
-      ctx.checkTurn(turn);
-    }
-    let { build } = turn.requestContext();
+    if (turn.depth === 0 && !turn.memoryGeneration) await prepareRequestMemory(turn);
+    // An earlier round may have run out of space for the guest list.
+    if (turn.invitationHint) turn.omitInvitations = false;
+    let context = turn.requestContext();
+    let previews;
+    const build = (items, probe) => context.build(previews ? items.map(item => previews.get(item) ?? item) : items, probe);
     // Loaded tool groups can change between rounds, so this is per request.
     const providerTools = turn.toolset.requestTools().provider;
     const measuredTools = mode === "native" ? providerTools : null;
@@ -172,8 +205,8 @@ export function installRequestBuilder(ctx) {
       const combined = addRequestExtras(messages, extras, turn.modelProfile);
       return mode === "bridge" ? mergeConsecutiveUserMessages(combined) : combined;
     }
-    function outgoing() {
-      const messages = build(history);
+    function outgoing(items = history, probe = false) {
+      const messages = build(items, probe);
       if (!pending.length) return measure(messages);
       const attached = measure(withExtras(messages, pending));
       if (attached.chars <= tunables.maxContextChars) return attached;
@@ -183,16 +216,55 @@ export function installRequestBuilder(ctx) {
       }
       return measure(withExtras(messages, [note]), true);
     }
-    let request = outgoing();
+    // The guest list is optional. Try each new layout with it, including
+    // after compaction, but drop it before shortening history or omitting
+    // an image. Actual posts and decisions stay in every layout.
+    function fitInvitations(items, refresh = false) {
+      if (refresh || turn.omitInvitations) {
+        turn.omitInvitations = false;
+        context = turn.requestContext();
+      }
+      let request = outgoing(items);
+      // Try the full results first. Only this outgoing request uses the
+      // shorter copies, including any measurements made during compaction.
+      if (!previews && turn.resultPreviews && (request.omitted || request.chars > tunables.maxContextChars)) {
+        previews = turn.resultPreviews;
+        request = outgoing(items);
+      }
+      const fits = request.chars <= tunables.maxContextChars;
+      if (!turn.invitationHint || (fits && !request.omitted)) return request;
+      const withGuests = context;
+      turn.omitInvitations = true;
+      context = turn.requestContext();
+      const smaller = outgoing(items);
+      // If neither layout can carry the image, the omission notice
+      // already fits beside the list. Dropping the list gains nothing.
+      if (fits && smaller.omitted) {
+        turn.omitInvitations = false;
+        context = withGuests;
+        return request;
+      }
+      return smaller;
+    }
+    const storagePressure = turn.storage && exceedsStorage(history, turn.storage);
+    const active = storagePressure ? null : background.open(turn);
+    let items = active?.view ?? history;
+    let request = fitInvitations(items);
+    if (active && request.chars >= active.limits.apply) {
+      const next = background.adopt(turn, active.limits, request.chars, candidate => outgoing(candidate, true).chars);
+      if (next) {
+        items = next;
+        request = fitInvitations(next);
+      }
+    }
     // A frame whose history is saved (turn.storage) also compacts before the
     // saved conversation reaches its own limits.
-    if (request.chars > tunables.maxContextChars || (turn.storage && exceedsStorage(history, turn.storage))) {
+    if (request.chars > tunables.maxContextChars || storagePressure) {
       const requiredText = items => pending.length ? withExtras(build(items), [note]) : build(items);
       await turn.compact(requiredText, measuredTools);
       // A summary may have waited on the model while the user forgot or
       // changed a memory. Rebuild the index and excerpts before sending.
-      if (turn.depth === 0) build = turn.requestContext().build;
-      request = outgoing();
+      request = fitInvitations(history, turn.depth === 0);
       // If the new context grew, fit it synchronously so there is no second
       // wait on the model between reading the memories and building the request.
       if (turn.depth === 0 && request.chars > tunables.maxContextChars) {
@@ -204,17 +276,26 @@ export function installRequestBuilder(ctx) {
           throw explainBudget(error, tunables.contextBudget);
         }
         if (fitted) applyCompaction(history, { ...fitted, mode: "deterministic" });
-        request = outgoing();
+        request = fitInvitations(history);
       }
+    } else if (active && request.chars >= active.limits.prepare && !background.pending) {
+      // Start only after a successful foreground reply. A rejected request,
+      // an idle restored chat and a side question never launch paid work.
+      const historyAtRequest = items.slice();
+      request.prepare = () => {
+        let size;
+        background.prepare(turn, historyAtRequest, active.limits, candidate => (size ??= requestSizer(measuredTools))(build(candidate, true)));
+      };
     }
     if (request.omitted && !warnedImages.has(turn.pendingImages)) {
       warnedImages.add(turn.pendingImages);
       turn.sink.activity("Screenshot omitted because the complete request exceeded MAX_CONTEXT_CHARS; text results remain available.", "warning");
     }
-    ctx.recordContextRequest(turn, build, measuredTools);
+    ctx.recordContextRequest(turn, build, measuredTools, background.project);
+    turn.onRequest?.();
     // Images cost tokens unrelated to their characters, so only text-only
     // requests calibrate the characters-per-token ratio.
-    return { messages: request.messages, providerTools, textChars: request.images ? null : request.chars };
+    return { messages: request.messages, providerTools, textChars: request.images ? null : request.chars, prepare: request.prepare };
   }
 
   function applyCompaction(history, compaction) {
@@ -247,5 +328,6 @@ export function installRequestBuilder(ctx) {
     return reply.text;
   }
 
-  return { buildTurnRequest, rootRequestContext, compactRootHistory };
+  return { buildTurnRequest, rootRequestContext, firstRequestRoom, compactRootHistory,
+    resetBackgroundCompaction: background.reset, cancelBackgroundCompaction: background.cancel };
 }

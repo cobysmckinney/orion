@@ -1,19 +1,49 @@
 // Session state snapshots and crash-recovery checkpoints. A checkpoint saves
 // the conversation and task state atomically at tool and turn boundaries so a
 // crash never presents a possibly-run operation as not executed.
-import { saveRecovery, saveRecoveryAsync, releaseRecovery, sessionExists } from "../sessions.js";
+import { saveRecovery, saveRecoveryAsync, releaseRecovery, recoveryIsCurrent, sessionExists } from "../sessions.js";
 import { toolResultMessage } from "../protocol.js";
 import { reportIncident } from "../incidents.js";
-import { createTaskEvidence } from "../task-evidence.js";
+import { createTaskEvidence, savedKnowledgeHolds } from "../task-evidence.js";
+import { forgetTaskPermissions } from "../approval-scopes.js";
 import { featureSessionFields, pickFeatureSessionFields, restoreFeatureSessionFields } from "../features/index.js";
 import { normalizeTaskNotes } from "../task-notes.js";
+import { recoveryReplies } from "./reply-record.js";
 import { RECOVERY_BOUNDARY } from "../context.js";
+import { createWorkerQueue } from "../worker-queue.js";
+
+// Share cleanup across chats. Many can start or close together. A release
+// during a scan requests at most one further pass. Ownership itself always
+// changes immediately, even if shutdown leaves cleanup to the next launch.
+const prune = createWorkerQueue(new URL("../session-cleanup-worker.js", import.meta.url),
+  { label: "Recovery cleanup", timeoutMs: 120_000, cooperative: true, scoped: false });
+let scheduled = null, running = null;
+function queueCleanup() {
+  scheduled ??= new Promise(resolve => {
+    const timer = setTimeout(resolve, 500);
+    timer.unref();
+  }).then(() => running?.catch(() => {})).then(() => {
+    scheduled = null;
+    return running = prune(null);
+  });
+  return scheduled;
+}
 
 export function installRecovery(ctx) {
   const { ui, dependencies, recoveryOwner, activeSkills } = ctx;
 
+  function scheduleRecoveryCleanup() {
+    queueCleanup().catch(error => {
+      if (!ctx.closed) ui.activity(`Recovery cleanup failed: ${error.message}`, "warning");
+    });
+  }
+
   function releaseCheckpoint() {
-    try { releaseRecovery(ctx.recoveryId, recoveryOwner); }
+    // /new and quit may arrive while the final write is waiting for disk.
+    // Place that last state before relinquishing ownership. saveOrder makes
+    // the outstanding writer discard its temporary file when it catches up.
+    if (ctx.operation?.finishing) checkpoint();
+    try { releaseRecovery(ctx.recoveryId, recoveryOwner, scheduleRecoveryCleanup); }
     catch (err) { ui.activity(`Recovery release failed: ${err.message}`, "warning"); }
   }
 
@@ -23,6 +53,7 @@ export function installRecovery(ctx) {
   function conversationFields() {
     return { toolMode: ctx.toolMode, conversationId: ctx.conversationId, lastPostId: ctx.lastPostId, plan: ctx.plan, activeSkills: [...activeSkills],
       taskEvidence: ctx.activeTaskEvidence?.snapshot() ?? null, taskUpdate: ctx.latestTaskUpdate, taskWorkspace: ctx.taskWorkspace, openTask: ctx.openTask,
+      replyRecords: ctx.replyRecords, botHandoff: ctx.botHandoff, knowledgeHolds: [...ctx.knowledgeHolds],
       toolGroups: ctx.getActiveToolGroups(), taskNotes: ctx.taskNotes, directory: ctx.workspace.directory };
   }
 
@@ -35,21 +66,28 @@ export function installRecovery(ctx) {
   // it: the saved conversation's fields with these messages and the current
   // model and approval policy. A pre-switch checkpoint must never revive
   // an old policy from a saved conversation.
-  function savedSessionState(saved, messages) {
+  function savedSessionState(saved, messages, pendingWorkspace) {
     const fields = Object.fromEntries(Object.keys(conversationFields()).map((key) => [key, saved[key]]));
     return { messages, model: ctx.currentModel(), approvalMode: ctx.currentMode(), ...fields, ...pickFeatureSessionFields(saved),
-      ...conversationDetails(saved.customTitle === true ? saved.title : null, saved.kept) };
+      ...conversationDetails(saved.customTitle === true ? saved.title : null, saved.kept, pendingWorkspace) };
   }
 
-  // What the user decided about the conversation: the name they gave it
-  // (null: named after its first message) and whether it is pinned. A
-  // resume restores these choices and /new clears them.
-  function conversationDetails(title, kept) {
-    return { kept: kept === true, ...(title ? { title, customTitle: true } : {}) };
+  // Preserve the old workspace until the user chooses. Pinning the chat,
+  // receiving a bot report or quitting again doesn't accept a new folder.
+  // Otherwise serializeSession records the current workspace as usual.
+  function conversationDetails(title, kept, pendingWorkspace = ctx.pendingWorkspace) {
+    return { kept: kept === true, ...(title ? { title, customTitle: true } : {}),
+      ...(pendingWorkspace !== null ? { workspace: pendingWorkspace } : {}) };
   }
 
-  function restoreTaskState(session) {
+  function restoreTaskState(session, pendingWorkspace = null) {
     const saved = session ?? {};
+    forgetTaskPermissions(ctx.activeTaskEvidence);
+    ctx.replyRecords = saved.replyRecords ?? [];
+    ctx.botHandoff = saved.botHandoff ?? null;
+    ctx.knowledgeHolds = savedKnowledgeHolds(saved.knowledgeHolds, ctx.replyRecords, saved.taskEvidence);
+    ctx.sourceLocations.clear();
+    ctx.pendingWorkspace = pendingWorkspace;
     ctx.activeTaskEvidence = saved.taskEvidence ? createTaskEvidence(saved.taskEvidence.taskId, saved.taskEvidence) : null;
     // Per-task feature state (the batch ledger) is kept only for its task.
     restoreFeatureSessionFields(ctx.featureStates, saved, ctx.activeTaskEvidence?.taskId);
@@ -89,8 +127,9 @@ export function installRecovery(ctx) {
   // A scheduled or bot run's checkpoint names its job, like the session the
   // run saves (src/scheduler.js). Its job can then prune any checkpoint
   // left behind when the process was interrupted.
-  function recoveryState(messages) {
+  function recoveryState(messages, pending) {
     const state = sessionState(messages);
+    state.replyRecords = recoveryReplies(ctx, pending);
     return dependencies.scheduledJob
       ? { ...state, scheduled: dependencies.scheduledJob, scheduledBot: dependencies.scheduledBot } : state;
   }
@@ -99,12 +138,14 @@ export function installRecovery(ctx) {
   let recorded = null;
   // Remember which copy advanced, even if the next checkpoint fails.
   let latestId = null;
-  function noteCheckpoint(id) {
-    if (id !== ctx.recoveryId) return;
+  function noteCheckpoint(id, saved) {
+    if (ctx.closed || saved?.superseded || (saved?.previousId ?? id) !== ctx.recoveryId) return;
+    // Only switch once the same snapshot is safely in place. The desktop
+    // must reopen it even if this turn never reaches its final checkpoint.
+    if (saved?.previousId) ctx.recoveryId = saved.id;
     if (ctx.operation) ctx.operation.recoveryConflict = false;
-    const switched = latestId && latestId !== id;
-    latestId = id;
-    // A running turn may be cut short before its normal end-of-turn save.
+    const switched = saved?.previousId || (latestId && latestId !== ctx.recoveryId);
+    latestId = ctx.recoveryId;
     if (switched) {
       try { dependencies.onReopenSessionChanged?.(); } catch { /* the checkpoint itself succeeded */ }
     }
@@ -113,9 +154,10 @@ export function installRecovery(ctx) {
   function checkpoint(messages = ctx.conversation) {
     recorded = null;
     try {
-      (dependencies.saveRecovery ?? saveRecovery)(recoveryState(messages), ctx.recoveryId, recoveryOwner);
+      const id = ctx.recoveryId;
+      const saved = (dependencies.saveRecovery ?? saveRecovery)(recoveryState(messages), id, recoveryOwner, { allowNewId: true });
+      noteCheckpoint(id, saved);
       recorded = saveMark(ctx.recoveryId, messages);
-      noteCheckpoint(ctx.recoveryId);
       return true;
     } catch (err) { return checkpointFailed(err); }
   }
@@ -125,17 +167,26 @@ export function installRecovery(ctx) {
   // thread (src/sessions.js saveRecoveryAsync). Resolves true once the record
   // is on disk, false when it could not be saved. A saveRecovery supplied by
   // the host (dependencies) is used as it is.
-  async function checkpointAsync(messages = ctx.conversation) {
-    // A tool-round snapshot can include pending results. The end of the
-    // request records the full conversation synchronously.
+  async function checkpointAsync(messages = ctx.conversation, { complete = false, pending } = {}) {
+    // A tool-round snapshot can include pending results. Only a successful
+    // end-of-turn write can stand in for a save at quit.
     recorded = null;
+    const id = ctx.recoveryId, generation = ctx.generation;
+    const stillHere = () => id === ctx.recoveryId && generation === ctx.generation && !ctx.closed;
     try {
-      const state = recoveryState(messages), id = ctx.recoveryId;
-      const saved = dependencies.saveRecovery ? dependencies.saveRecovery(state, id, recoveryOwner)
-        : await saveRecoveryAsync(state, id, recoveryOwner);
-      if (!saved?.superseded) noteCheckpoint(id);
+      const state = recoveryState(messages, pending);
+      const mark = complete ? saveMark(id, messages) : null;
+      const saved = await (dependencies.saveRecovery ?? saveRecoveryAsync)(state, id, recoveryOwner, { allowNewId: true });
+      if (!stillHere() || saved?.superseded) return true;
+      noteCheckpoint(id, saved);
+      if (mark) {
+        // A rename, pin or edit to an earlier reply can arrive during the
+        // write. Only acknowledge a snapshot that still matches the chat.
+        if (!unchangedSince(mark, ctx.conversation)) return checkpoint();
+        recorded = { ...mark, id: ctx.recoveryId };
+      }
       return true;
-    } catch (err) { return checkpointFailed(err); }
+    } catch (err) { return stillHere() && checkpointFailed(err); }
   }
 
   // Snapshot-only uncertainty: pending operations are never presented as known
@@ -153,7 +204,7 @@ export function installRecovery(ctx) {
 
   // Resolves whether the checkpoint was saved; awaited before any dispatch.
   function checkpointTools(history, tools, resultStart, nextIndex, mode) {
-    return checkpointAsync(pendingSnapshot(history, tools, resultStart, nextIndex, mode));
+    return checkpointAsync(pendingSnapshot(history, tools, resultStart, nextIndex, mode), { pending: tools.slice(nextIndex) });
   }
 
   // A manual save or resumed session can still be reopened if a later
@@ -162,18 +213,22 @@ export function installRecovery(ctx) {
   // These can change between turns, without adding a message: in particular
   // /task new closes a task and /scope-drop changes its open actions.
   const detailsKey = () => JSON.stringify({ ...conversationDetails(ctx.conversationTitle, ctx.conversationKept),
-    directory: ctx.workspace.directory, toolMode: ctx.toolMode, openTask: ctx.openTask,
+    directory: ctx.workspace.directory, toolMode: ctx.toolMode, openTask: ctx.openTask, handoff: ctx.botHandoff?.replyId,
     unresolved: ctx.activeTaskEvidence?.unresolved().map(action => action.id),
     approvalMode: ctx.currentMode(), updateStatus: ctx.latestTaskUpdate?.status });
   function saveMark(id, messages) {
-    return { id, conversationId: ctx.conversationId, count: messages.length, last: messages.at(-1), details: detailsKey() };
+    // Reply edits and learning decisions replace their arrays. Compare by
+    // identity so a late Undo is caught without serializing every receipt.
+    return { id, conversationId: ctx.conversationId, count: messages.length, last: messages.at(-1), details: detailsKey(),
+      replyRecords: ctx.replyRecords, knowledgeHolds: ctx.knowledgeHolds };
   }
   function noteConversationSaved(id, { checkpointed = false } = {}) {
     kept = id ? saveMark(id, ctx.conversation) : null;
     latestId = checkpointed ? ctx.recoveryId : id;
   }
   const keptSave = () => (kept?.conversationId === ctx.conversationId && sessionExists(kept.id) ? kept : null);
-  const unchangedSince = (save, messages) => save.count === messages.length && save.last === messages.at(-1) && save.details === detailsKey();
+  const unchangedSince = (save, messages) => save.count === messages.length && save.last === messages.at(-1) &&
+    save.replyRecords === ctx.replyRecords && save.knowledgeHolds === ctx.knowledgeHolds && save.details === detailsKey();
 
   // At quit reuse a complete checkpoint if it still holds this conversation.
   function persistConversation({ unsavedOnly = false } = {}) {
@@ -185,7 +240,7 @@ export function installRecovery(ctx) {
   function persistIdle(messages, unsavedOnly = false) {
     if (!messages.length || ctx.operation) return null;
     if (unsavedOnly && recorded?.id === ctx.recoveryId && recorded.conversationId === ctx.conversationId &&
-        unchangedSince(recorded, messages) && sessionExists(ctx.recoveryId)) return ctx.recoveryId;
+        unchangedSince(recorded, messages) && recoveryIsCurrent(ctx.recoveryId, recoveryOwner)) return ctx.recoveryId;
     return checkpoint(messages) ? ctx.recoveryId : null;
   }
 
@@ -206,5 +261,6 @@ export function installRecovery(ctx) {
     return save && (latestId === save.id || !sessionExists(ctx.recoveryId)) ? save.id : ctx.recoveryId;
   }
 
-  return { persistConversation, persistIdle, updateConversation, noteConversationSaved, reopenSessionId, releaseCheckpoint, sessionState, savedSessionState, restoreTaskState, checkpoint, checkpointAsync, checkpointTools };
+  return { persistConversation, persistIdle, updateConversation, noteConversationSaved, reopenSessionId, releaseCheckpoint, scheduleRecoveryCleanup,
+    sessionState, savedSessionState, restoreTaskState, checkpoint, checkpointAsync, checkpointTools };
 }

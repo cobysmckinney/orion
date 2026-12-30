@@ -1,7 +1,11 @@
 // Storage information and the current chat's history actions.
 import { Worker } from 'node:worker_threads';
+import { randomBytes } from 'node:crypto';
+import { isBotId } from '../bot-tasks.js';
+import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
 import { updateSavedConversation, historyStorage, SESSION_ID_PATTERN } from '../sessions.js';
 import { workerStop } from '../worker-stop.js';
+import { createWorkerQueue } from '../worker-queue.js';
 import { requireArtifactFile } from './artifact-files.js';
 import { HISTORY_FILE_ID } from './ipc/contract.js';
 import { fileRevision } from '../file-writes.js';
@@ -12,10 +16,11 @@ import { listFileChanges, undoFileChange, clearFileChanges } from '../file-undo.
 // what is copied out of each live agent, even during a long streamed task.
 function liveWork(chat, includeFiles) {
   const { agent } = chat;
-  const history = agent.conversation;
+  const history = agent?.conversation ?? [];
   const messages = [];
   let room = 100_000;
-  for (let i = history.length - 1; i >= 0 && room && messages.length < 400; i--) {
+  const oldest = Math.max(0, history.length - 2_000);
+  for (let i = history.length - 1; i >= oldest && room && messages.length < 400; i--) {
     const { role, content, attachments, sent_at } = history[i];
     if (role === 'tool' || typeof content !== 'string') continue;
     messages.push({ role, content: content.slice(0, room), sent_at,
@@ -23,10 +28,10 @@ function liveWork(chat, includeFiles) {
     room -= Math.min(content.length, room);
   }
   return {
-    chatId: chat.id, sessionId: history.length ? agent.recoveryId : chat.restoreSessionId,
+    owner: chat.botId ?? null, chatId: chat.id, sessionId: history.length ? agent.recoveryId : chat.restoreSessionId,
     conversationId: history.length ? agent.conversationId : null, at: chat.lastActivity,
-    title: chat.botId ? '' : chat.title, pinned: agent.kept, done: chat.settled, toolMode: agent.toolMode,
-    messages: messages.reverse(), files: includeFiles ? liveFiles(chat) : [],
+    title: chat.botId ? '' : chat.title, pinned: agent?.kept, done: chat.settled, toolMode: agent?.toolMode,
+    messages: messages.reverse(), files: includeFiles && history.length ? liveFiles(chat) : [],
   };
 }
 
@@ -56,46 +61,130 @@ function historyOwner(chats, chatId) {
   return chat.botId ?? null;
 }
 
+// A calendar day, including across a clock change. Date.parse alone
+// accepts February 30 and interprets a bare date as midnight UTC.
+function midnight(day, following = false) {
+  if (!day) return null;
+  const date = new Date(day + 'T00:00:00');
+  const parts = [date.getFullYear(), date.getMonth() + 1, date.getDate()];
+  if (!/^\d{4}-\d\d-\d\d$/.test(day) || !day.split('-').every((part, i) => Number(part) === parts[i])) {
+    throw new Error('Choose a valid history date.');
+  }
+  if (following) date.setDate(date.getDate() + 1);
+  return date.getTime();
+}
+
+function searchRange(scope = 'current', from = '', through = '') {
+  if (!['current', 'all', MAIN_BOT_IDENTITY.id].includes(scope) && !isBotId(scope)) throw new Error('Invalid history scope.');
+  const start = midnight(from), end = midnight(through, true);
+  if (start !== null && end !== null && start >= end) throw new Error('Choose an end date on or after the start date.');
+  return { scope, start, end };
+}
+
+// A saved match outside the active bot gets a short-lived reference for
+// precisely that conversation or file. Never accept an owner supplied by
+// the window for detail or reveal. A new query retires the previous page.
+function historyReferences() {
+  const issued = new Map();
+  function grant(chatId, active, items) {
+    for (const item of items) {
+      const owner = item.owner === MAIN_BOT_IDENTITY.id ? null : item.owner;
+      const id = item.attachmentId ?? item.artifactId;
+      if (active === owner || !item.sessionId || (item.type !== 'chat' && !id)) continue;
+      item.reference = randomBytes(16).toString('hex');
+      issued.set(item.reference, { chatId, active, owner, sessionId: item.sessionId, id });
+    }
+  }
+  function resolve(chatId, active, { sessionId, id, reference }) {
+    if (reference === undefined) return active;
+    const match = issued.get(reference);
+    if (!match || match.chatId !== chatId || match.active !== active || match.sessionId !== sessionId || match.id !== id) {
+      throw new Error('This saved item is no longer available. Refresh history.');
+    }
+    return match.owner;
+  }
+  function clear(chatId) {
+    for (const [token, item] of issued) if (!chatId || item.chatId === chatId) issued.delete(token);
+  }
+  return { grant, resolve, clear };
+}
+
 // Only one search and one detail can be visible. A new query cancels the
 // previous walk, even if the storage device is slow. Never forward a path
 // or a storage exception in an IPC error.
 function historyReader(chats) {
   const running = new Map();
-  return (chatId, request) => {
-    const owner = historyOwner(chats, chatId);
+  const search = createWorkerQueue(new URL('./history-worker.js', import.meta.url),
+    { label: 'History', timeoutMs: 10_000, idleMs: 30_000, cooperative: true });
+  const references = historyReferences();
+  function cancelAll(chatId) {
+    references.clear(chatId);
+    for (const entry of running.values()) if (!chatId || entry.chatId === chatId) entry.cancel(true);
+    return true;
+  }
+  function check(chatId, request) {
+    return references.resolve(chatId, historyOwner(chats, chatId), request);
+  }
+  function read(chatId, request) {
+    const active = historyOwner(chats, chatId);
+    const owner = references.resolve(chatId, active, request);
     const { kind, sessionId } = request;
     if (kind !== 'search' && (typeof sessionId !== 'string' || !SESSION_ID_PATTERN.test(sessionId))) throw new Error('Invalid conversation.');
-    if (kind === 'search') {
-      const files = ['all', 'files'].includes(request.filter);
-      request.live = ['tasks', 'reports'].includes(request.filter) ? [] : chats.historyChats(owner).map(chat => liveWork(chat, files));
-    }
-    running.get(kind)?.(true);
+    if (kind === 'search') cancelAll();
+    else running.get(kind)?.cancel(true);
     const unavailable = kind === 'search' ? 'History could not be read. Try again.' : 'This saved item is no longer available. Refresh history.';
+    if (kind === 'search') {
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      running.set(kind, { chatId, cancel });
+      async function find() {
+        const live = [];
+        if (['all', 'chats', 'pinned', 'files', 'documents', 'attachments'].includes(request.filter)) {
+          // Let the worker validate the roster before copying live work.
+          // Ordinary single-owner searches need no directory round-trip.
+          const owners = request.scope === 'current' ? [owner]
+            : await search({ kind: 'owners', scope: request.scope, owner }, controller.signal);
+          controller.signal.throwIfAborted();
+          if (historyOwner(chats, chatId) !== active) throw new Error(unavailable);
+          const files = ['all', 'files', 'documents'].includes(request.filter);
+          for (const id of owners) for (const chat of chats.historyChats(id)) live.push(liveWork(chat, files));
+        }
+        return search({ ...request, owner, live }, controller.signal);
+      }
+      return find().then(value => {
+        if (controller.signal.aborted) return { items: [], next: null, incomplete: true };
+        if (historyOwner(chats, chatId) !== active) throw new Error(unavailable);
+        references.grant(chatId, active, value.items);
+        return value;
+      }, () => {
+        if (controller.signal.aborted) return { items: [], next: null, incomplete: true };
+        throw new Error(unavailable);
+      }).finally(() => { if (running.get(kind)?.cancel === cancel) running.delete(kind); });
+    }
     return new Promise((resolve, reject) => {
       const worker = new Worker(new URL('./history-worker.js', import.meta.url), { workerData: { ...request, owner } });
       const stop = workerStop(worker);
       function finish(result) {
-        if (running.get(kind) !== cancel) return;
+        if (running.get(kind)?.cancel !== cancel) return;
         running.delete(kind);
         clearTimeout(timer);
         try {
-          if (!result?.value || historyOwner(chats, chatId) !== owner) throw new Error(unavailable);
+          if (check(chatId, request) !== owner || !result?.value) throw new Error(unavailable);
           resolve(result.value);
         } catch (error) { reject(error); }
       }
-      const cancel = superseded => {
+      const cancel = () => {
         stop();
-        // Normal typing can supersede a slow search. The renderer already
-        // discarded it. Do not log this as a failed IPC request.
-        finish(superseded && kind === 'search' ? { value: { items: [], next: null, incomplete: true } } : null);
+        finish(null);
       };
       const timer = setTimeout(cancel, 10_000);
-      running.set(kind, cancel);
+      running.set(kind, { chatId, cancel });
       worker.once('message', finish);
       worker.once('error', () => finish(null));
       worker.once('exit', () => finish(null));
     });
-  };
+  }
+  return { read, check, cancelAll };
 }
 
 function changeScope(chats, chatId) {
@@ -116,15 +205,23 @@ function reviewed(chats, scope, expected) {
 }
 
 export function installHistoryHandlers({ handle, chats, sessionList, reveal }) {
-  const read = historyReader(chats);
-  handle('history:search', (chatId, query, filter, offset) => read(chatId, { kind: 'search', query, filter, offset }));
-  handle('history:detail', (chatId, sessionId, page) => read(chatId, { kind: 'detail', sessionId, page }));
-  handle('history:reveal', async (chatId, sessionId, id) => {
-    const owner = historyOwner(chats, chatId);
+  const { read, check, cancelAll } = historyReader(chats);
+  handle('history:search', (chatId, query, filter, offset, scope, from, through) =>
+    read(chatId, { kind: 'search', query, filter, offset, ...searchRange(scope, from, through) }));
+  handle('history:cancel', chatId => cancelAll(chatId));
+  handle('history:detail', (chatId, sessionId, page, reference) => read(chatId, { kind: 'detail', sessionId, page, reference }));
+  handle('history:open-chat', (chatId, sessionId, reference) => {
+    const expectedBot = check(chatId, { sessionId, reference });
+    if (!expectedBot) throw new Error('Choose a specialist conversation.');
+    return chats.openSession(sessionId, { expectedBot });
+  });
+  handle('history:reveal', async (chatId, sessionId, id, reference) => {
+    const request = { kind: 'file', sessionId, id, reference };
+    const owner = check(chatId, request);
     if (typeof id !== 'string' || !HISTORY_FILE_ID.test(id)) throw new Error('Invalid file.');
-    const file = await read(chatId, { kind: 'file', sessionId, id });
+    const file = await read(chatId, request);
     await requireArtifactFile(file.path);
-    if (historyOwner(chats, chatId) !== owner) throw new Error('This bot changed.');
+    if (check(chatId, request) !== owner) throw new Error('This bot changed.');
     reveal(file.path);
     return true;
   });

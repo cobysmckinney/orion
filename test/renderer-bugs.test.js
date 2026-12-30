@@ -249,7 +249,7 @@ test("refused text sent back while its chat is off screen fills the message box 
 
 // --- The message box ------------------------------------------------------------
 
-const { pasteAction, canSend, BUSY_ATTACH_MESSAGE } = await import("../src/desktop/renderer/composer-input.js");
+const { pasteAction, canSend, stageDraftFiles, BUSY_ATTACH_MESSAGE } = await import("../src/desktop/renderer/composer-input.js");
 
 // --- Pasting text that comes with a picture of itself (#107) --------------------
 
@@ -262,14 +262,38 @@ test("a paste that carries text is pasted as text, even with an image beside it"
   assert.equal(pasteAction({ hasFiles: true, text: undefined }), "attach");
 });
 
+test("overlapping attachment batches keep the original destination and wait through failed reads (#1097)", async () => {
+  const first = Promise.withResolvers(), last = Promise.withResolvers();
+  const original = { chatId: "a", mode: "queue", conversationId: "first" };
+  const errors = [];
+  const report = error => errors.push(error.message);
+  const started = stageDraftFiles(null, original, () => first.promise, report);
+  const failed = stageDraftFiles(started, { mode: "update" }, () => { throw new Error("Could not read file"); }, report);
+  const all = stageDraftFiles(failed, { mode: "side" }, () => last.promise, report);
+  const { ready, ...destination } = all;
+  assert.deepEqual(destination, original);
+  assert.notEqual(ready, started.ready);
+  let finished = false;
+  ready.then(() => { finished = true; });
+  last.resolve([{ id: "b" }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(errors, ["Could not read file"]);
+  assert.equal(finished, false, "the first read still owns the draft");
+  first.resolve([{ id: "a" }, { id: "b" }]);
+  assert.deepEqual(await ready, [{ id: "a" }, { id: "b" }], "each successful id in selection order, once");
+  const cancelled = stageDraftFiles(null, { mode: "update" }, async () => [], report);
+  assert.deepEqual(await cancelled.ready, []);
+  assert.deepEqual(errors, ["Could not read file"]);
+});
+
 // --- Files and a running task (#106) --------------------------------------------
 
-test("files pasted while a task runs are refused with a reason, and pasted text still goes in", () => {
+test("when the conversation cannot accept files, paste explains why and still accepts text", () => {
   assert.equal(pasteAction({ hasFiles: true, text: "", busy: true }), "refuse");
   assert.equal(pasteAction({ hasFiles: true, text: "", busy: false }), "attach");
   assert.equal(pasteAction({ hasFiles: true, text: "use this layout", busy: true }), "text");
   assert.equal(pasteAction({ hasFiles: false, text: "use this layout", busy: true }), "text");
-  assert.match(BUSY_ATTACH_MESSAGE, /while a task is running/);
+  assert.match(BUSY_ATTACH_MESSAGE, /Wait for this conversation to be ready/);
 });
 
 test("a follow-up can be sent while attachments staged earlier wait for the next message", () => {
@@ -409,6 +433,7 @@ test("Gizmo does not take keyboard focus from someone who is typing", async () =
   // A prompt appears. Typing in a field that still works: focus stays there.
   assert.equal(policy.promptFocus({ active: field("INPUT", { type: "url" }), lastKeyAt: NOW - 50, now: NOW }), "stay");
   assert.equal(policy.promptFocus({ active: field("TEXTAREA"), lastKeyAt: 0, now: NOW }), "stay");
+  assert.equal(policy.promptFocus({ active: field("OPTION"), lastKeyAt: 0, now: NOW }), "stay", "browsing a dropdown");
   // The message box was just disabled under the user's hands: the card gets
   // focus, where Space and Enter answer nothing.
   assert.equal(policy.promptFocus({ active: field("TEXTAREA", { disabled: true }), lastKeyAt: NOW - 200, now: NOW }), "card");
@@ -435,6 +460,7 @@ test("Gizmo does not take keyboard focus from someone who is typing", async () =
   assert.equal(policy.mayTakeFocus(field("BODY")), true);
   assert.equal(policy.mayTakeFocus(composer, { ownField: composer }), true);
   assert.equal(policy.mayTakeFocus(field("INPUT", { type: "text" })), false, "a chat being renamed, the address bar");
+  assert.equal(policy.mayTakeFocus(field("OPTION")), false, "an open dropdown");
   assert.equal(policy.mayTakeFocus({ tagName: "BUTTON", closest: (selector) => (selector.includes("dialog") ? {} : null) }), false, "the tour card");
   assert.equal(policy.mayTakeFocus({ tagName: "BUTTON", closest: (selector) => (selector.includes("menu") ? {} : null) }), false, "an open chat menu");
   assert.equal(policy.mayTakeFocus({ tagName: "BUTTON", closest: selector => selector.includes("dialog[open]") ? {} : null }), false, "a bot editor dialog");
@@ -601,13 +627,14 @@ test("a problem is shown while the browser or an artifact has the whole pane (#6
   assert.match(app, /<div className="workspace" inert=\{sidebarOverlay\}>[\s\S]*?\{!covered && browserSolo && notices\}[\s\S]*?<div className="workspace-body">/);
   assert.match(app, /<div className="main-pane">\s*\{!covered && !browserSolo && notices\}/);
   assert.match(app, /<SectionPage notices=\{dialog && notices\}/);
-  assert.match(app, /<BotPanel [^\n]*notices=\{detailsDialog && notices\}/);
+  assert.match(app, /\{detailsDialog && <ErrorBoundary [^\n]*\s+<BotPanel [^\n]*notices=\{notices\}/);
   assert.match(css, /\.browser-toast-bar \{ flex: none; /, "a row above the panel");
 });
 
 test("focus comes back after a prompt is answered, a rename ends, Escape closes a menu and Activity closes (#503)", async () => {
   const chatView = await rendererSource("ChatView.jsx");
-  assert.match(chatView, /useChange\(Boolean\(chat\.prompt\), shown => \{ if \(!shown && mayTakeFocus\(document\.activeElement, \{ ownField: input\.current \}\)\) input\.current\?\.focus\(\); \}\);/);
+  assert.match(chatView, /const waiting = Boolean\(chat\.prompt\) \|\| backgroundWork \|\| workspaceMismatch;/);
+  assert.match(chatView, /useChange\(waiting, locked => \{ if \(!locked && mayTakeFocus\(document\.activeElement, \{ ownField: input\.current \}\)\) input\.current\?\.focus\(\); \}\);/);
 
   const ui = await rendererSource("ui.jsx");
   const dismiss = componentBody(ui, "useMenu");
@@ -683,7 +710,8 @@ test("a failed send keeps newer typing and goes back to its own chat, and its er
   assert.match(chatActions, /restoreUnsent = useCallback\(\(chatId, text, attachments = \[\]\) => \{/);
   const chatView = await rendererSource("ChatView.jsx");
   assert.match(chatView, /const report = useCallback\(error => actions\.report\(error, chat\.id\), \[chat\.id\]\);/);
-  assert.match(chatView, /onUnsent=\{\(text, attached\) => actions\.restoreUnsent\(chat\.id, text, attached\)\}/);
+  assert.match(chatView, /onDraft=\{value => actions\.saveDraft\(chat\.id, value\)\}/);
+  assert.match(composer, /onDraft\(\{ text: value, attachments, staging,/, "in-flight files stay with the saved draft");
   assert.doesNotMatch(chatView, /onError=\{actions\.report\}/);
 });
 
@@ -705,8 +733,8 @@ test("useLoader tracks refresh, key and delay without reloading for a new fetche
     ["HelpPage.jsx", /api\.help\.topic\(selected\);\s+\}, null, selected\)/],
     ["SkillsPage.jsx", /useLoader\(\(\) => api\.learning\.source\(botId, name\), 0, name\)/],
     ["SkillsPage.jsx", /useLoader\(\(\) => api\.learning\.history\(botId, name\), refresh, name\)/],
-    ["window-store.js", /useLoader\(api\.overview, refresh, overviewSince\)/],
-    ["window-store.js", /welcomeSchedule\(\{ entries, profiles \}, overviewSince\)[\s\S]*?\[data, entries, profiles, overviewSince\]/],
+    ["window-store.js", /useLoader\(api\.overview, refresh\)/],
+    ["window-store.js", /welcomeSchedule\(\{ entries \}\)[\s\S]*?\[data, entries\]/],
   ];
   for (const [file, pattern] of keyed) assert.match(await rendererSource(file), pattern, file);
   // Effects that only report errors do not run again when onError changes.
@@ -818,7 +846,7 @@ test("the Skills page lists the skill files that were skipped, as text, and noth
   assert.match(list, /if \(!files\.length\) return null;/, "nothing is drawn without warnings");
   assert.match(list, /<dt>\{file\}<\/dt><dd>\{reason\}<\/dd>/, "names and reasons are text nodes");
   assert.doesNotMatch(page, /dangerouslySetInnerHTML/);
-  const yours = page.slice(page.indexOf('<h2 className="section-title">Yours</h2>'), page.indexOf('<h2 className="section-title">Built in</h2>'));
+  const yours = page.slice(page.indexOf('<h2 className="section-title">Yours</h2>'), page.indexOf('<h2 className="section-title">Optional skills in use</h2>'));
   assert.match(yours, /^<h2 className="section-title">Yours<\/h2>\n\s*<SkippedFiles files=\{skippedSkillFiles\(learning\)\} \/>/);
 });
 

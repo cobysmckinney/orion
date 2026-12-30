@@ -133,16 +133,37 @@ window.a11yDemo = {
   // The picker can finish after another chat is on screen. No real dialog,
   // file or message is used.
   enableAttachments() {
-    const { attachDialog, submit } = api.chats;
-    const files = window.a11yDemo.files = { opened: false, picker: Promise.withResolvers(), sent: [] };
+    const { attachDialog, submit, enqueue, taskState, attachFiles, attachData, removeAttachment } = api.chats;
+    const files = window.a11yDemo.files = { opened: false, picker: Promise.withResolvers(), sent: [], queued: [], updates: [],
+      reads: 0, copies: {}, removed: [] };
     api.chats.attachDialog = () => { files.opened = true; return files.picker.promise; };
     api.chats.submit = async (id, text, ids) => { files.sent.push({ id, text, ids }); };
-    files.restore = () => { Object.assign(api.chats, { attachDialog, submit }); };
+    api.chats.enqueue = async (id, conversation, _request, text, ids) => { files.queued.push({ id, conversation, text, ids }); };
+    api.chats.taskState = async id => { files.updates.push(id); return {}; };
+    api.chats.removeAttachment = async (id, file) => { files.removed.push([id, file]); };
+    api.chats.attachFiles = () => files.drop.promise;
+    api.chats.attachData = (_id, name) => {
+      const copy = files.copies[name] = Promise.withResolvers();
+      return copy.promise;
+    };
+    files.paste = (names, text = '') => {
+      const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', { value: {
+        getData: () => text,
+        files: names.map(name => ({ name, arrayBuffer() {
+          files.reads++;
+          return files.read?.[name]?.promise ?? Promise.resolve(new ArrayBuffer(1));
+        } })),
+      } });
+      document.getElementById('input').dispatchEvent(event);
+    };
+    files.restore = () => { Object.assign(api.chats, { attachDialog, submit, enqueue, taskState, attachFiles, attachData, removeAttachment }); };
   },
   // Exercise the built composer without granting microphone permission or
   // loading the speech model. The test decides when each pending step ends.
   enableDictation() {
-    const mic = window.a11yDemo.mic = { devices: Promise.withResolvers(), words: Promise.withResolvers(), opens: 0, stops: 0 };
+    const mic = window.a11yDemo.mic = { devices: Promise.withResolvers(), words: Promise.withResolvers(),
+      opens: 0, stops: 0, worklets: 0, closes: 0, connections: 0 };
     const original = { ...api.dictation };
     const model = { name: 'Test speech model', license: 'Test license', size: 1024 };
     api.dictation.status = async () => ({ supported: true, installed: true, phase: 'idle', maxSeconds: 300, model });
@@ -157,13 +178,16 @@ window.a11yDemo = {
     }) });
     const { AudioContext, AudioWorkletNode } = window;
     window.AudioContext = class {
-      audioWorklet = { addModule: async () => {} };
+      audioWorklet = { addModule: async () => { mic.worklets++; await mic.worklet?.promise; } };
       createMediaStreamSource() { return { connect: node => node }; }
-      async close() {}
+      async close() { mic.closes++; }
     };
     window.AudioWorkletNode = class {
       port = { postMessage: () => this.port.onmessage({ data: { flushed: true, samples: new Float32Array() } }) };
-      connect() { mic.speak = () => this.port.onmessage({ data: { samples: new Float32Array(16000).fill(0.1), level: 0.1 } }); }
+      connect() {
+        mic.connections++;
+        mic.speak = () => this.port.onmessage({ data: { samples: new Float32Array(16000).fill(0.1), level: 0.1 } });
+      }
     };
     mic.restore = () => {
       Object.assign(api.dictation, original);

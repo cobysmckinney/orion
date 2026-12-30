@@ -3,7 +3,7 @@
 // typed in (Escape clears or cancels there), an open menu or dialog, the
 // tour, the Activity drawer, or a handler that already took it
 // (defaultPrevented). doc: the document, for what is open; event: the keydown.
-const EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditable=true]';
+const EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditable=true], [contenteditable=plaintext-only]';
 const MENUS_AND_DIALOGS = '[role=menu], [role=dialog], [role=alertdialog], dialog[open], [aria-modal=true], .tour-card';
 const OPEN_OVER = `${MENUS_AND_DIALOGS}, #activity:not([hidden])`;
 

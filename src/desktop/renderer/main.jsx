@@ -4,12 +4,16 @@ import { App } from './App.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { reportRendererError } from './error-report.js';
 import '../style.css';
+import './pickers.css';
+import './bot-motion.css';
 import './review.css';
 import './history.css';
+import './artifact-actions.css';
 import './schedule-preview.css';
 import './app-directory.css';
 import './place-dialog.css';
 import './bot-panel.css';
+import './bot-groups.css';
 import { watchTyping } from './focus-policy.js';
 
 // A prompt must not take focus from someone who is typing.

@@ -1,0 +1,58 @@
+/* All surfaces use the bot and theme tokens so controls follow a change
+   of account, contrast or color scheme while the editor stays open. */
+.watch-mailbox { margin: 0 0 16px; }
+.watch-context + .watch-mailbox, .watch-retry { margin-top: 12px; }
+.watch-mailbox button { min-height: 32px; padding-inline: 18px; }
+.watch-fields > *, .watch-fields .field { min-width: 0; }
+.watch-fields input { max-width: 100%; }
+.event-fields { overflow-wrap: anywhere; }
+.event-fields textarea { resize: vertical; }
+.event-fields .event-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); }
+.event-folder { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; font-size: var(--t-ui); }
+.event-folder > span { flex: 1 1 180px; min-width: 0; gap: 4px; }
+.event-source-error { color: var(--attention); font-size: var(--t-ui); }
+.event-source-error button { margin-inline-start: 6px; }
+.event-response { display: flex; }
+.event-response button { flex: 1; min-height: 34px; }
+@container (max-width: 360px) {
+  .watch-fields .when-fields .field { flex: 1 1 100%; }
+  .watch-fields .watch-search { flex-wrap: wrap; }
+}
+
+.task-history {
+  margin-block: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--well);
+  font-size: var(--t-ui);
+  overflow-wrap: anywhere;
+}
+.task-history summary { cursor: pointer; color: var(--ink); padding: 9px 12px; font-weight: 550; }
+.task-history > p, .task-history > button { margin: 0 12px 12px; }
+.task-history-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 4px 12px 12px; }
+.task-history-body header { display: flex; flex-direction: column; gap: 2px; }
+.task-history-body summary { padding: 6px 0; }
+.task-history-body :is(ul, ol) { margin: 4px 0 0; padding-inline-start: 20px; }
+.task-history-body ol > li + li { margin-top: 12px; }
+.task-history-body p { margin: 3px 0 0; }
+.task-notes { color: var(--muted); }
+.task-notes strong { color: var(--ink); font-weight: 550; }
+.task-history-reset { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.task-history-reset span { flex: 1 1 210px; }
+
+.decision-brief { container-type: inline-size; }
+.brief-more { margin-top: 5px; color: var(--muted); font-size: var(--t-ui); }
+.brief-more summary { cursor: pointer; width: fit-content; padding-block: 6px; }
+.brief-more summary:is(:hover, :focus-visible), .brief-more[open] summary { color: var(--ink); }
+.brief-options, .brief-hidden { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+.brief-hidden { padding: 4px 12px; border-left: 2px solid var(--line); margin-block: 6px; }
+.brief-snooze { min-width: 0; margin: 13px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+.brief-snooze legend { padding: 0 5px; color: var(--ink); font-weight: 550; }
+.brief-snooze .brief-options + .brief-options { margin-top: 8px; }
+.brief-options > input { min-width: 0; width: min(180px, 100%); }
+.brief-options button { min-height: 32px; }
+@container (max-width: 330px) {
+  .decision-brief .brief-item { padding-inline: 8px 0; }
+  .brief-snooze { padding-inline: 7px; }
+  .brief-options > input { flex: 1 0 100%; }
+}

@@ -111,7 +111,7 @@ function cellView(cell, styles, shared, warnings) {
     text = value ?? "";
     if (!cachedString && cell.value.trim()) {
       warnings.add("Some cell text is unavailable in the preview. Open the file to check those cells.");
-      if (!cell.formula) { text = "[Text unavailable]"; kind = "error"; }
+      if (!cell.formula && !cell.sharedFormula) { text = "[Text unavailable]"; kind = "error"; }
     }
   }
   else if (cell.type === "d") text = cell.value;
@@ -129,7 +129,13 @@ function cellView(cell, styles, shared, warnings) {
   }
   // An empty cached string is a result. Only a missing result calls for
   // the formula itself, as in a workbook that has not been calculated.
-  if (text === "" && !cachedString && cell.formula) { text = `=${cell.formula}`; kind = "formula"; }
+  if (text === "" && !cachedString && (cell.formula || cell.sharedFormula)) {
+    // A shared follower has no formula text of its own. The source may
+    // be hidden, and its relative references would be wrong here.
+    kind = "formula";
+    text = cell.formula ? `=${cell.formula}` : "[Uncalculated]";
+    if (!cell.formula) warnings.add("Some shared formulas have no saved result. Open the workbook in Excel to calculate them.");
+  }
   if (text === "" && !style.fill) return null;
   if (text.length > MAX_CELL_CHARS) {
     warnings.add("Long cell values are shortened in the preview. Open the file to see the full text.");
@@ -191,6 +197,7 @@ function sheetOf(xml, styles, shared, check, warnings) {
         } else if (name === "rPh") phonetic++;
         else if (cell && (name === "v" || name === "f" || (name === "t" && !phonetic))) {
           if (name === "v") cell.hasValue = true;
+          if (name === "f") cell.sharedFormula = attribute("t") === "shared";
           capture = name; cell.textFrom = cell.inline.length;
         }
       },

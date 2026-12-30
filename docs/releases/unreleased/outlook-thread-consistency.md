@@ -1,0 +1,1 @@
+Outlook reply watches now flag an incomplete check when a conversation has duplicate messages, is missing an original message or shows a message too far in the future. Small clock differences are still allowed and your deadline stays the same.

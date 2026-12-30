@@ -14,11 +14,15 @@ export default [
     invalid: 'Invalid memory query.',
   }),
   method('saveMemory', 'memory-save', { params: [bot, arg('fields', v.plainObject())], invalid: 'Invalid memory.' }),
+  method('setMemoryRecall', 'memory-recall', {
+    params: [bot, arg('name', v.string({ min: 1, max: 64 })), arg('revision', v.string({ min: 64, max: 64 })), arg('enabled', v.boolean())],
+    invalid: 'Invalid memory preference.',
+  }),
   method('deleteMemory', 'memory-delete', {
     params: [bot, arg('name', v.string({ min: 1, max: 64 })), arg('revision', v.string({ min: 64, max: 64 }), { optional: true })],
     invalid: 'Invalid memory.',
   }),
-  // Undo on a "saved a memory" notice; version is the notice's.
+  // Undo a learned creation or update with the version shown by the host.
   method('undoMemory', 'memory-undo', {
     params: [bot, arg('name', v.string()), arg('version', v.integer())],
     invalid: 'Invalid memory.',
@@ -51,7 +55,20 @@ export default [
   learning('view', 'learning', {
     params: [bot],
     returns: '`{ mode, dailyLimit, suggestions, memorySuggestions, archived, skillWarnings }`',
-    notes: '`mode`: `auto`, `suggest` or `off` (`LEARNING` in `{dataDir}/config`). `suggestions` are for the Skills page; suggested memories are in `memorySuggestions` (`{ id, kind: \'memory\', createdAt, reason, name, title, preview }`), reviewed on the Memory page with `decide`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot\'s skills folder that did not load (too long, a malformed metadata block, unreadable): the file\'s name and the reason, never its text. The same lines go to Activity once per change; the Skills page does not show them yet.',
+    notes: '`mode`: `auto`, `suggest` or `off` (`LEARNING` in `{dataDir}/config`). `suggestions` are for the Skills page; suggested memories are in `memorySuggestions` (`{ id, kind: \'memory\', createdAt, reason, name, title, preview }`), reviewed on the Memory page with `decide`. A proposed replacement includes `replaces` plus either `previous` (description and content) and `revision`, or `stale: true`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot\'s skills folder that did not load (too long, a malformed metadata block, unreadable): the file\'s name and the reason, never its text. The same lines go to Activity once per change; the Skills page does not show them yet.',
+  }),
+  learning('teamwork', 'teamwork', {
+    returns: '`{ scope, pairs }`',
+    notes: 'Shared task counts and agreed or suggested roles for each pair of current bots. No transcripts. The pair id changes on every edit.',
+  }),
+  learning('setTeamScope', 'teamwork-scope', {
+    params: [arg('scope', v.oneOf('shared', 'all', 'off'))], invalid: 'Invalid teamwork setting.',
+    returns: 'teamwork view', notes: 'After shared tasks, allow introductions after solo tasks too, or pause background conversations and role hints.',
+  }),
+  learning('decideTeamwork', 'teamwork-decide', {
+    params: [arg('id', v.string({ pattern: 'REPLY_ID' })), arg('decision', v.oneOf('approve', 'dismiss', 'undo', 'forget'))],
+    invalid: 'Invalid teamwork decision.', returns: 'teamwork view',
+    notes: 'Approve or dismiss a suggestion, undo the last role change, or forget the pair. A stale id is refused.',
   }),
   learning('history', 'learning-history', {
     params: [bot, arg('name', v.string())],
@@ -90,7 +107,7 @@ export default [
     invalid: 'Invalid suggestion.',
     rules: [['nullUnless', 'text', 'decision', 'approve']],
     returns: 'view',
-    notes: 'Use `approve` or `reject` for a queued suggestion. With `approve`, pass the `revision` from the skill comparison. If the skill changed, approval is refused and stays pending. An optional `text` for an editable suggestion replaces the proposal after the usual checks. Check `warning` in the returned view for an incomplete archive.',
+    notes: 'Use `approve` or `reject` for a queued suggestion. With `approve`, pass the `revision` from the skill or memory comparison. If the original changed, approval is refused and stays pending. An optional `text` for an editable suggestion replaces the proposal after the usual checks. Check `warning` in the returned view for an incomplete archive.',
     signature: 'decide(botId, suggestionId, decision, text?, revision?)',
   }),
   // A personal skill's Markdown for the editor, and saving an edit of it as a new version.

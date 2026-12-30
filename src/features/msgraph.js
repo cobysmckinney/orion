@@ -16,7 +16,8 @@ import { publicCloudName, PUBLIC_CLOUD_NAMES, DEFAULT_PERMISSIONS } from "../gra
 import { SIGN_IN_METHODS, sameGraphAccount } from "../graph/session.js";
 import { sharedGraphConnection } from "../graph/connection.js";
 import { checkOutlook, watchView } from "../graph/outlook-watch.js";
-import { classifyGraphRequest, graphInspectionKey, GRAPH_METHODS, GRAPH_VERSIONS } from "../graph/policy.js";
+import { batchRequests, classifyGraphRequest, graphInspectionKey, isGraphBatch, normalizeMethod, parseGraphPath,
+  GRAPH_METHODS, GRAPH_VERSIONS } from "../graph/policy.js";
 import { sendGraphRequest, missingPermissionFor, MAX_ATTACHMENT_BYTES, MAX_UPLOAD_BYTES } from "../graph/request.js";
 import { graphApprovalDetail, graphTargetsCurrent } from "../graph/approval.js";
 import { todoListReason } from "../graph/todo-lists.js";
@@ -44,6 +45,18 @@ const REQUEST_PARAMETERS = {
   headers: { type: "object", description: "Optional headers: Prefer (an entry replaces Gizmo's default of the same name: outlook.body-content-type, outlook.timezone, IdType), If-Match, If-None-Match, ConsistencyLevel, Content-Type, Accept." },
   version: param.string("Default v1.0.", { enum: GRAPH_VERSIONS }),
 };
+
+// A batch may combine independent writes with harmless reads. Preserve
+// each declined write across individual requests and reordered batches.
+// Use the policy parser so malformed requests still reach validation.
+function approvalTargets(args) {
+  const target = ({ method, path }) => ({ method: normalizeMethod(method),
+    path: parseGraphPath(path).segments.map(part => part.toLowerCase()) });
+  if (!isGraphBatch(parseGraphPath(args.path).segments)) return [target(args)];
+  const calls = batchRequests(args.body).map(({ method, url, body }) => ({ method, path: url, body }));
+  const writes = calls.filter(call => classifyGraphRequest(call, { nested: true }).effect !== "read");
+  return (writes.length ? writes : calls).map(target);
+}
 
 function readOnlyView(tool) {
   const { path, query, headers, version } = REQUEST_PARAMETERS;
@@ -156,7 +169,7 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
   // A routine write to a To Do list asks when the list is shared (todoListReason).
   async function assessRequest(args = {}, { headless = false, signal, executing = false } = {}) {
     let verdict;
-    try { verdict = classifyGraphRequest(args); } catch (error) { return { blocked: { error: error.message, not_executed: true } }; }
+    try { verdict = classifyGraphRequest(args); } catch (error) { return { invalid: true, blocked: { error: error.message, not_executed: true } }; }
     if (verdict.effect === "read") return null;
     const { signedIn, account } = session.status();
     const review = { account: account ? { ...account } : null, forced: false, targets: [] };
@@ -177,7 +190,7 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
     return { blocked: {
       error: `Not executed: this Microsoft 365 request ${verdict.reasons.join("; ")}. That always needs the user's approval, and this unattended run has no one ` +
         "to approve it. Do not retry or work around it. Where it fits, prepare a draft instead, and tell the user what is waiting for them.",
-      denied: true, not_executed: true,
+      denied: true, not_executed: true, approval_status: "skipped",
     } };
   }
 
@@ -232,6 +245,7 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
       REQUEST_PARAMETERS, ["path"], {
         effect: (args) => classifyGraphRequest(args).effect === "read" ? "read-only" : "mutating",
         readOnlyView,
+        approvalTargets,
         inspectionKey: args => graphInspectionKey(args, session.status().account),
         approvalDetail,
       }),

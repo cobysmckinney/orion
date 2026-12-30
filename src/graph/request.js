@@ -170,12 +170,44 @@ function clipLongText(value) {
 
 const size = (value) => JSON.stringify(value)?.length ?? 0;
 
+// Check the original links against the same path limit and cloud as the
+// next GET, before either a preview or an internal read can use them.
+function continuationError(page, origin) {
+  for (const [key, label] of [["@odata.nextLink", "link to the next page"], ["@odata.deltaLink", "delta link"]]) {
+    const path = page?.[key];
+    if (path == null) continue;
+    try {
+      const { segments } = parseGraphPath(path, { origin });
+      if (path === path.trim() && !isGraphBatch(segments)) continue;
+    } catch { /* Never echo an opaque cursor in an error. */ }
+    return `Gizmo cannot use the Microsoft 365 ${label}.`;
+  }
+  return "";
+}
+
+// A bad page in a batch must not hide other reads or confirmed writes.
+function shapeBatch(data, origin) {
+  let problem;
+  const responses = data.responses.map(response => {
+    const error = continuationError(response?.body, origin);
+    if (!error) return response;
+    problem = error;
+    return { ...response, body: { error } };
+  });
+  return problem ? { data: { ...data, responses }, error: `${problem} Narrow the affected query. Do not repeat the whole batch.` } : { data };
+}
+
 // A collection becomes { items, count, next_link }, anything else { data }.
-function shapeJson(json) {
+function shapeJson(json, { origin, effect, batch }) {
   if (!json || typeof json !== "object" || Array.isArray(json)) return { data: json };
+  // Omitting an unusable continuation would make a partial read look
+  // complete, including when an Outlook watch checks for a reply.
+  const error = continuationError(json, origin);
+  if (error && effect === "read") return { error: `${error} Narrow the search and try again.` };
+  if (error) return { truncated: true, note: `Microsoft Graph accepted the request. ${error} Do not repeat the change.` };
   if (!Array.isArray(json.value)) {
     const { "@odata.context": _context, ...data } = json;
-    return { data };
+    return batch && Array.isArray(data.responses) ? shapeBatch(data, origin) : { data };
   }
   return {
     items: json.value, count: json.value.length,
@@ -187,11 +219,11 @@ function shapeJson(json) {
 
 // Keeps a large answer inside the result budget. The complete response goes
 // to a file; long texts are clipped, then items are dropped from the end.
-// Paging links stay valid because the saved file holds the whole page.
+// Never apply display clipping to opaque paging links.
 function fitToBudget(shaped, json, saveOutput) {
   if (size(shaped) <= RESULT_BUDGET_CHARS) return shaped;
   const saved = saveOutput({ kind: "graph", text: JSON.stringify(json, null, 2), extension: "json" });
-  const fitted = clipLongText(shaped);
+  const fitted = shaped.items ? { ...shaped, items: clipLongText(shaped.items) } : clipLongText(shaped);
   const notes = ["The complete response is saved at full_output_path (read_file or search_files); long texts here were clipped."];
   const room = RESULT_BUDGET_CHARS - 1_500;
   if (Array.isArray(fitted.items)) {
@@ -392,7 +424,7 @@ function batchOutcome(requests, responses) {
     ...(uncertainWrite ? { outcome_unknown: true } : {}) };
 }
 
-function successResult(response, answer, { effect, url, saveOutput, saveDownload }) {
+function successResult(response, answer, { effect, url, shaped, saveOutput, saveDownload }) {
   const { status } = response;
   const note = effect === "read" ? { content_note: CONTENT_NOTE } : {};
   if (answer.tooLarge) {
@@ -400,7 +432,7 @@ function successResult(response, answer, { effect, url, saveOutput, saveDownload
     if (effect === "read") return { error: message, status };
     return { status, truncated: true, note: `Microsoft Graph accepted the request. ${message} Check the target and do not repeat the change.` };
   }
-  if (answer.json !== undefined) return { status, ...fitToBudget(shapeJson(answer.json), answer.json, saveOutput), ...note };
+  if (shaped) return { status, ...fitToBudget(shaped, answer.json, saveOutput), ...note };
   if (answer.text !== undefined) {
     if (answer.text.length <= RESULT_BUDGET_CHARS) return { status, text: answer.text, ...note };
     const saved = saveOutput({ kind: "graph", text: answer.text, extension: "txt" });
@@ -468,7 +500,7 @@ function sameSignIn(first, second) {
 // cancellation, which the dispatcher reports.
 export async function sendGraphRequest(args = {}, {
   session, fetch = globalThis.fetch, signal, saveOutput = writeOutputFile, saveDownload = saveDocument, onRequest = () => {},
-  timeZone = localTimeZone(), expectedAccount, forReview = false,
+  timeZone = localTimeZone(), expectedAccount, forReview = false, beforeRequest,
 } = {}) {
   signal?.throwIfAborted();
   let effect;
@@ -476,6 +508,9 @@ export async function sendGraphRequest(args = {}, {
   // A renewal can serve other requests. Stop only this caller's wait.
   const accessToken = (force = false) => {
     signal?.throwIfAborted();
+    // A watch can be cancelled between pages or while a token is
+    // renewed. A fresh retry must still have permission to start.
+    beforeRequest?.();
     return waitOrAbort(session.accessToken({ force, expectedAccount }), signal);
   };
   let grant;
@@ -498,6 +533,7 @@ export async function sendGraphRequest(args = {}, {
   if (missing) return missing;
   const send = (token) => {
     signal?.throwIfAborted();
+    beforeRequest?.();
     return fetch(request.url, { method: request.method, body: request.body, redirect: "manual",
       headers: { ...request.headers, Authorization: `Bearer ${token}` }, signal: requestSignal(signal, REQUEST_TIMEOUT_MS) });
   };
@@ -541,6 +577,12 @@ export async function sendGraphRequest(args = {}, {
       answer = null;
     }
     if (request.method === "GET" && response.status >= 300 && response.status < 400 && response.headers.get("location")) {
+      // A review or mailbox watch asked for metadata, never a file.
+      // No redirect target is an authorized continuation of that read.
+      if (forReview) {
+        discard(response);
+        return { error: "Microsoft 365 redirected a metadata request. The check is incomplete." };
+      }
       timeoutMs = DOWNLOAD_TIMEOUT_MS;
       response = await followDownload(response, { fetch, signal });
       answer = await readAnswer(response, { download: true });
@@ -551,20 +593,13 @@ export async function sendGraphRequest(args = {}, {
     onRequest({ method: request.method, status: response.status, duration_ms: Date.now() - started,
       ...(outcome.error ? { error: new Error("Incomplete Microsoft 365 batch") } : {}) });
     if (!response.ok) return failedResult(response, answer, { effect, permissions, required });
-    // Internal metadata lookups never go to the model or an output file.
-    // Dropping a malformed continuation would make an incomplete read look
-    // complete, both in a daily brief and when checking a recipient list.
-    const next = answer.json?.["@odata.nextLink"];
-    const invalidPage = next != null && (typeof next !== "string" || !next.trim());
-    // Review the full recipient list even when the tool's text budget is small.
+    const shaped = answer.json === undefined ? null : shapeJson(answer.json, { origin: grant.cloud.graph, effect, batch });
+    // Internal metadata lookups need the full answer and never write an output file.
     if (forReview && effect === "read") {
-      if (!answer.json || invalidPage) return { error: "The item could not be read for review." };
-      return { status: response.status, ...shapeJson(answer.json) };
+      if (!answer.json) return { error: "The item could not be read for review." };
+      return { status: response.status, ...shaped };
     }
-    if (effect === "read" && Array.isArray(answer.json?.value) && invalidPage) {
-      return { status: response.status, error: "Microsoft 365 returned an invalid link to the next page. Narrow the search and try again." };
-    }
-    return { ...successResult(response, answer, { effect, url: request.url, saveOutput, saveDownload }), ...timeZoneNote, ...outcome };
+    return { ...successResult(response, answer, { effect, url: request.url, shaped, saveOutput, saveDownload }), ...timeZoneNote, ...outcome };
   } catch (error) {
     if (signal?.aborted) throw error;
     if (error instanceof SignInRequired) return signInRequiredResult(error);

@@ -7,6 +7,8 @@ import { approveSuggestion, rejectSuggestion } from '../learning/apply.js';
 import { renderSkillBody } from '../learning/skill-file.js';
 import { skillSource, editSkill, suggestionProposal, approveEditedSuggestion } from '../learning/skill-edit.js';
 import { recordDiagnostic } from '../diagnostics.js';
+import { findBot } from '../bots.js';
+import { listMemories, memoryRevision } from '../memory.js';
 
 const checkName = name => {
   if (typeof name !== 'string' || !SKILL_FILE_NAME.test(name)) throw new Error('Invalid skill name.');
@@ -34,9 +36,24 @@ function proposalFields(item) {
   return proposal ? { preview: proposal.text, diff: proposal.diff, revision: proposal.revision, editable: true } : {};
 }
 
-function suggestionView(item) {
+function suggestionView(item, memories) {
   const base = { id: item.id, kind: item.kind, createdAt: item.createdAt, reason: String(item.reason ?? '').slice(0, 300) };
-  if (item.kind === 'memory') return { ...base, name: item.memory?.name ?? '', title: item.memory?.description ?? '', preview: item.memory?.content ?? '' };
+  if (item.kind === 'notebook') return { ...base, name: findBot(item.botId)?.name ?? 'Notebook',
+    title: 'Replace this bot’s notebook with the proposed notes.', preview: item.notebook };
+  if (item.kind === 'memory') {
+    const { name = '', description: title = '', content: preview = '', replaces } = item.memory ?? {};
+    const proposal = { ...base, name, title, preview };
+    if (!replaces) return proposal;
+    const original = memories.get(replaces);
+    const revision = original && memoryRevision(original);
+    if (original?.status !== 'active' || (item.expectedMemoryRevision !== undefined && revision !== item.expectedMemoryRevision)) {
+      return { ...proposal, replaces, stale: true };
+    }
+    // Read the full comparison from this bot's library. Never copy the
+    // original into the queue or substitute a later edit into the preview.
+    return { ...proposal, replaces, revision,
+      previous: { description: original.description, content: original.content } };
+  }
   if (item.kind === 'archive') return { ...base, name: item.name, title: `Archive ${item.name}`, preview: '' };
   if (item.kind === 'merge') return { ...base, name: item.into, title: `Merge ${item.from.join(', ')} into ${item.into}`, preview: renderSkillBody({ ...item.skill, name: item.into }), ...proposalFields(item) };
   return { ...base, mode: item.mode, name: item.skill?.name ?? '', title: item.skill?.description ?? '', preview: item.skill ? renderSkillBody(item.skill) : '', ...proposalFields(item) };
@@ -52,11 +69,13 @@ function viewedSuggestions() {
 export function learningView() {
   const config = readLearningConfig();
   const queued = viewedSuggestions();
+  const proposals = queued.filter(item => item.kind === 'memory');
+  const memories = proposals.some(item => item.memory?.replaces) ? new Map(listMemories().map(item => [item.name, item])) : null;
   return {
     mode: config.mode, dailyLimit: config.dailyLimit,
     // Suggested memories are reviewed on the Memory page, the rest on Skills.
     suggestions: queued.filter(item => item.kind !== 'memory').map(suggestionView),
-    memorySuggestions: queued.filter(item => item.kind === 'memory').map(suggestionView),
+    memorySuggestions: proposals.map(item => suggestionView(item, memories)),
     // One row per archived copy. name is the copy's id ("<skill>" or "<skill>.<number>"): what unarchive takes.
     archived: listArchivedSkills().map(({ id, description }) => ({ name: id, description })),
     // Files in the skills folder that did not load: { file, reason }, never their text.

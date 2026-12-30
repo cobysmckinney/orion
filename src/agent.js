@@ -29,7 +29,9 @@ import { setDebugStateProvider } from "./debug.js";
 import { createAgentContext } from "./agent/agent-state.js";
 import { installDirectory } from "./agent/directory.js";
 import { installRecovery } from "./agent/recovery.js";
+import { changeReply } from "./agent/reply-record.js";
 import { installHostPosts } from "./agent/host-posts.js";
+import { canConsiderOutreach, considerOutreach } from "./agent/outreach.js";
 import { installSettings } from "./agent/settings.js";
 import { installToolGroups } from "./agent/tool-groups.js";
 import { installToolDispatch } from "./agent/tool-dispatch.js";
@@ -48,6 +50,7 @@ import { installCommandHandlers } from "./agent/command-handlers.js";
 import { installRequests } from "./agent/request.js";
 import { installCommands } from "./agent/commands.js";
 import { installLifecycle } from "./agent/lifecycle.js";
+import { startReviewAction } from "./agent/review-action.js";
 import { installLearningHook } from "./agent/learning-hook.js";
 import { installSideQuestion } from "./agent/side-question.js";
 import { installAgentModules } from "./agent/agent-contract.js";
@@ -113,6 +116,11 @@ function connectDiagnostics(ctx) {
 //   readOnly                offer only built-in reads and read-only subagents,
 //                           checking the actual effect again at dispatch
 //   admitTool(tool)         optional host limit on calls in every frame
+//   allowedTools            optional set limiting the tools this run sees
+//   inputAliases            host input references resolved before approval,
+//                           with real names masked on the way to the model
+//   maxToolRounds           optional lower ceiling for background work
+//   disableLearning         do not turn an automatic action into a new skill
 //   processHooks: false     do not claim process-wide debug/incident hooks
 //   chatId                  the desktop chat this agent serves (its browser tabs)
 //   otherWorkActive()       true while another agent in this process is working;
@@ -135,6 +143,8 @@ export function createAgent(ui, dependencies = {}) {
 
   return {
     submit: ctx.submit,
+    controlPlan: ctx.controlPlan,
+    reviewAction: request => ctx.inWorkspace(() => startReviewAction(ctx, request)),
     cancel: ctx.cancel,
     quit: ctx.quit,
     // Unattended runs, before quit(): waits up to timeoutMs for background
@@ -159,7 +169,11 @@ export function createAgent(ui, dependencies = {}) {
     // The saved session this conversation reopens from (src/agent/recovery.js).
     get reopenSessionId() { return ctx.reopenSessionId(); },
     get conversationId() { return ctx.conversationId; },
+    // Host only. The desktop lists the contributors, never their work.
+    get botHandoff() { return ctx.botHandoff; },
     sessionSnapshot() { return ctx.sessionState(); },
+    changeReply: (id, changes) => ctx.inWorkspace(() => changeReply(ctx, id, changes)),
+    replyLocation: (id, index) => ctx.sourceLocations.get(id)?.get(index),
     usageSnapshot() { return { turn: ctx.usage.turn, session: ctx.usage.session }; },
     // The context meter (src/agent/context-report.js): numbers only.
     contextSnapshot: () => ctx.inWorkspace(() => ctx.contextReport()),
@@ -176,6 +190,9 @@ export function createAgent(ui, dependencies = {}) {
     // ({ label, note, text, id? }, src/agent/host-posts.js). false while busy.
     postMessage: (post) => ctx.postMessage(post),
     get lastPostId() { return ctx.lastPostId; },
+    // Only the desktop host can initiate this optional, tool-free check.
+    get canConsiderOutreach() { return canConsiderOutreach(ctx); },
+    considerOutreach: (prompt, signal, allowDraft) => ctx.inWorkspace(() => considerOutreach(ctx, prompt, signal, allowDraft)),
     // Stops the /btw side question in flight (its panel was closed). With an
     // id, only that question. Returns whether one was stopped.
     cancelSideQuestion: (id) => ctx.cancelSideQuestion(id),

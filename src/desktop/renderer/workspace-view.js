@@ -3,6 +3,7 @@
 // new conversation or a command may use. The right panel's rules are in
 // panel-view.js; useWorkspaceLayout (workspace-layout.js) holds the state.
 import { isPlace } from './nav-view.js';
+import { hasDraftFiles } from './composer-input.js';
 
 // Return null when a navigation target isn't available.
 export function placeToShow(target) {
@@ -15,7 +16,7 @@ export function reusableChat({ chats, list, selectedChatId }, draft) {
   const current = chats[selectedChatId];
   const listed = list.find(item => item.id === selectedChatId);
   if (!current || current.entries.length || current.busy || current.prompt || current.restoreInput || current.failedSends?.length) return null;
-  return listed?.botId || listed?.sessionId || listed?.customTitle || draft?.text?.trim() || draft?.attachments?.length ? null : current;
+  return listed?.botId || listed?.sessionId || listed?.customTitle || draft?.text?.trim() || hasDraftFiles(draft) ? null : current;
 }
 
 // A task name can contain a real bot handle. The mention parser treats a
@@ -34,7 +35,7 @@ export function reviewDraftProblem(chat, summary, draft, action = 'drafting a re
   if (chat.continuation && !chat.continuation.manual) {
     return 'This chat is continuing a task. Finish it or choose “Start a new task instead” before ' + action + '.';
   }
-  if (chat.restoreInput || draft?.text?.trim() || draft?.attachments?.length) {
+  if (chat.restoreInput || draft?.text?.trim() || hasDraftFiles(draft)) {
     return 'Your existing draft is still here. Send or clear it before ' + action + '.';
   }
   return '';

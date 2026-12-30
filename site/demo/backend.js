@@ -9,6 +9,7 @@ import { APP_INFO, directoryEntry, GOOGLE_SCOPES } from '../../src/apps/director
 import { OPTIONAL_SKILL_NAMES } from '../../src/optional-skills/catalog.js';
 import { activeWorkflows } from '../../src/optional-skills/workflows.js';
 import { nextRunAfter, parseSchedule } from '../../src/schedule-spec.js';
+import { briefExpiry } from '../../src/daily-brief.js';
 
 const ISO_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
 // Pauses between recorded events are stretched so a run can be followed, and
@@ -32,7 +33,7 @@ export const DEMO_HELP = [
   { id: 'about-the-demo', title: 'About this demo', markdown: [
     'This interactive replay uses the real Gizmo interface with sample data, scripted replies and simulated search results. ' +
     'It cannot run commands or connect to your accounts.', '',
-    '### Scheduled tasks', 'Choose Scheduled tasks from a bot’s menu to see when it runs. In the desktop app, reports appear in that bot’s chat.'].join('\n') },
+    '### Scheduled tasks', 'Select a bot’s name above the chat and choose a task in Activity to read its reports. You can ask the bot about a report in chat.'].join('\n') },
 ];
 const helpHeadings = markdown => [...markdown.matchAll(/^### (.+)$/gm)].map(match => match[1]);
 export function demoHelpTopics(query = '') {
@@ -139,6 +140,25 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
   const version = data.tour?.version ?? '';
   const listeners = new Set();
   const chats = new Map();
+  // Brief choices affect only this demo page and disappear on refresh.
+  const decisions = new Map();
+  function briefStatus(owner, keys) {
+    const visible = {};
+    for (const key of keys) {
+      const decision = decisions.get(owner + '/' + key);
+      if (decision && (!decision.until || decision.until > now())) visible[key] = decision;
+    }
+    return visible;
+  }
+  function changeBrief(owner, key, action, date, expected) {
+    const id = owner + '/' + key;
+    if ((briefStatus(owner, [key])[key]?.revision ?? null) !== expected) throw new Error('The item changed. Try again.');
+    if (action === 'undo') { decisions.delete(id); return null; }
+    const until = briefExpiry(action, date, now());
+    const next = { action: until ? 'snooze' : action, until, revision: crypto.randomUUID() };
+    decisions.set(id, next);
+    return next;
+  }
   // Let visitors explore the directory. Choices are local to this page,
   // do not connect accounts, and never change the recorded chat replies.
   const selections = new Map();
@@ -170,7 +190,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
   let activeChatId = null;
   let serial = 0;
   let model = data.providers?.model ?? recording.model;
-  const preferences = { autoDoneDays: 7, showUsage: true, modelDone: true, theme: 'system' };
+  const preferences = { autoDoneDays: 7, showUsage: true, modelDone: true, theme: 'system', botGroups: [], pinnedBots: [] };
 
   const deliver = event => { for (const listener of [...listeners]) { try { listener(event); } catch { /* a view's error stays there */ } } };
   const summary = chat => ({
@@ -188,7 +208,12 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
   // A replayed Activity line happens now, not when it was recorded.
   const emit = (chat, event) => {
     const sent = { ...event, ...(event.type === 'activity' ? { at: now() } : {}), chatId: chat.id, seq: ++chat.seq };
-    if (event.type === 'reset') { chat.events = []; chat.actions = []; }
+    if (event.type === 'reset') {
+      // Snapshots still need the command list and the current model.
+      const meta = chat.events.findLast(item => item.type === 'meta');
+      chat.events = chat.events.filter(item => item.type === 'initialize' || item === meta);
+      chat.actions = [];
+    }
     chat.events.push(sent);
     chat.lastActivity = now();
     deliver(sent);
@@ -290,6 +315,15 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     if (chat.play) throw new Error('This bot is working. Wait for it to finish or stop it first.');
     if (typeof text !== 'string' || !text.trim()) throw new Error('Type a request first.');
     const request = text.trim();
+    if (/^\/new$/i.test(request)) {
+      if (!chat.botId) { chat.title = null; chat.customTitle = null; }
+      chat.settled = false; chat.settledAt = null;
+      chat.outcome = null; chat.status = 'idle'; chat.unseen = false;
+      chat.sideId = (chat.sideId ?? 0) + 1;
+      emit(chat, { type: 'reset' });
+      deliver({ type: 'focus', chatId, seq: ++chat.seq });
+      return emitStatus();
+    }
     if (/^\/schedule$/i.test(request)) return deliver({ type: 'open-schedule', chatId });
     const help = /^\/(?:help|docs)(?:\s+(.+))?$/i.exec(request);
     if (help) {
@@ -320,7 +354,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     const chat = find(chatId);
     const run = chat.play;
     if (!run?.waiting || run.waiting.id !== requestId) return false;
-    const approve = value === 'approve' || value === 'always';
+    const approve = ['approve', 'task', 'bot', 'always'].includes(value);
     const branch = run.scenario ? scenarios.find(item => item.id === run.scenario && item.branch === (approve ? 'approve' : 'deny')) : null;
     if (branch) {
       run.events = branch.events;
@@ -403,7 +437,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
 
   const api = {
     ready: guarded(() => { if (!activeChatId) createChat(); return { activeChatId }; }),
-    review: { list: value(() => ({ items: [], unreadable: 0 })), detail: refuse, mark: refuse },
+    review: { list: value(() => ({ items: [], unreadable: 0 })), detail: refuse, mark: refuse, continue: refuse },
     chats: {
       changes: guarded(chatId => ({ actions: find(chatId).actions ?? [], files: [], scope: '' })), undoChange: refuse, clearChanges: refuse,
       list: value(view),
@@ -411,6 +445,10 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
         const chat = createChat(options);
         if (chat.id === activeChatId) deliver({ type: 'show-chat', id: chat.id });
         return summary(chat);
+      }),
+      newConversation: guarded(chatId => {
+        if (chatId !== activeChatId || find(chatId).botId) return refuse();
+        return api.chats.create();
       }),
       close: guarded(close),
       rename: guarded((chatId, title) => { const chat = find(chatId); chat.customTitle = String(title).slice(0, 80); chat.title = chat.customTitle; emitStatus(); return summary(chat); }),
@@ -458,6 +496,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     },
     // A replay has no saved conversations, reports or files to search.
     searchHistory: value(() => ({ items: [], next: null })),
+    cancelHistory: value(() => true),
     historyStorage: value(() => ({ unreadable: { count: 0, folder: 'sessions/unreadable' }, conversations: 0, kept: 0, bytes: 0,
       limits: { conversations: 1000, bytes: 1_000_000_000 } })),
     // The demo shows usage figures, as an install that had them keeps them.
@@ -471,11 +510,14 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     memories: guarded(botId => botId ? [] : data.memories),
     relatedMemories: guarded(() => []), // The demo has no local embedding model.
     schedule: value(() => ({ ...data.schedule, background })),
+    taskHistory: { view: value(() => ({ revision: null })), reset: refuse },
+    brief: { status: guarded(briefStatus), change: guarded(changeBrief) },
     bots: { view: value(() => ({ ...data.bots, background })), create: refuse, openFolder: refuse, action: refuse, chat: guarded(openBotChat), notebookHistory: value(() => []) },
     skills: guarded(skills),
     optionalSkills: guarded(optionalSkills),
     setOptionalSkill: guarded(setOptionalSkill),
-    learning: { view: guarded(botId => botId ? { ...data.learning, suggestions: [], memorySuggestions: [], archived: [], skillWarnings: [] } : data.learning), history: value(() => []) },
+    learning: { view: guarded(botId => botId ? { ...data.learning, suggestions: [], memorySuggestions: [], archived: [], skillWarnings: [] } : data.learning),
+      history: value(() => []), teamwork: value(() => ({ scope: 'shared', pairs: [] })) },
     usageReport: guarded(period => data[`usage-${period}`] ?? data['usage-7d']),
     tour: { status: value(() => ({ version, seenVersion: version, notes: '' })), markSeen: value(() => ({ version, seenVersion: version, notes: '' })) },
     updates: {
@@ -486,7 +528,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     connections: { status: value(() => ({ microsoft: { signedIn: false, account: null, problem: '', saved: true, phase: 'idle', method: null, code: null,
       error: '', refreshedAt: null, refreshHours: 4, refreshError: '', clouds: ['Global', 'USGov', 'USGovDedicated'], cloud: 'Global' } })),
       apps: { status: value(() => ({ apps: Object.values(APP_INFO).map(app => directoryEntry(app)),
-        googleScopes: GOOGLE_SCOPES, pending: null, storage: null, demo: true })) },
+        googleScopes: GOOGLE_SCOPES, taniumCac: false, pending: null, storage: null, demo: true })) },
       // No GitHub CLI runs in a web page.
       github: { status: value(() => ({ installed: false, accounts: [], problem: 'In the desktop app, connect with your own GitHub CLI installation.', phase: 'idle', code: null, url: null, error: '' })) } },
     getSettings: value(() => data.settings),
@@ -533,17 +575,20 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
 // test/desktop-ipc-parity.test.js fails on
 // one that is neither (#772).
 export const DEMO_REFUSES = Object.freeze([
-  'historyDetail', 'revealHistoryFile',
-  'chats.openDirectory', 'chats.revealFile', 'chats.keep',
+  'historyDetail', 'revealHistoryFile', 'openHistoryChat',
+  'chats.openDirectory', 'chats.revealFile', 'chats.keep', 'chats.reply', 'chats.revealSource',
+  'chats.controlPlan', 'chats.taskQueue', 'chats.enqueue', 'chats.editQueue',
+  'chats.correction', 'chats.decideCorrection', 'chats.undoLearning', 'chats.workflow', 'chats.prepareWorkflow',
   ...['open', 'navigate', 'back', 'forward', 'reload', 'stop', 'close', 'activate', 'reloadFresh', 'zoom', 'historyMenu', 'tabMenu',
     'reopen', 'find', 'stopFind', 'answerDialog', 'chooseCertificate', 'handoff', 'takeOver', 'handBack', 'clearData', 'showDownload',
     'cancelDownload', 'addBookmark', 'updateBookmark', 'importBookmarks', 'removeBookmark', 'openBookmark'].map(name => `browser.${name}`),
-  ...['show', 'reload', 'saveAs', 'open', 'reveal'].map(name => `artifacts.${name}`),
+  ...['show', 'reload', 'stage', 'saveAs', 'open', 'reveal'].map(name => `artifacts.${name}`),
   'saveSettings', 'saveProvider', 'deleteProvider', 'enableProvider', 'setModelWindow', 'setBalancing', 'setQuotaFallback', 'refreshProviderCatalogs',
-  'addPermission', 'removePermission', 'movePermission', 'subagents.save', 'subagents.create', 'subagents.remove',
-  'saveMemory', 'deleteMemory', 'undoMemory',
-  ...['undo', 'restore', 'archive', 'unarchive', 'decide', 'source', 'edit', 'pstackCatalog', 'pstackPreview', 'pstackInstall'].map(name => `learning.${name}`),
-  'createScheduledTask', 'scheduleAction', 'outlook.threads', 'outlook.watch', 'debug', 'openFolder',
+  'addPermission', 'removePermission', 'removeScopedPermission', 'movePermission', 'subagents.save', 'subagents.create', 'subagents.remove',
+  'saveMemory', 'deleteMemory', 'undoMemory', 'setMemoryRecall',
+  ...['undo', 'restore', 'archive', 'unarchive', 'decide', 'source', 'edit', 'pstackCatalog', 'pstackPreview', 'pstackInstall',
+    'setTeamScope', 'decideTeamwork'].map(name => `learning.${name}`),
+  'createScheduledTask', 'scheduleAction', 'events.source', 'events.create', 'outlook.threads', 'outlook.watch', 'gmail.threads', 'gmail.watch', 'debug', 'openFolder',
   ...['setChannel', 'install', 'turnOnAutomatic', 'restart', 'retry', 'dismissFallback'].map(name => `updates.${name}`),
   ...['signIn', 'cancelSignIn', 'signOut', 'refresh'].map(name => `connections.${name}`),
   ...['signIn', 'cancelSignIn', 'switchAccount', 'signOut'].map(name => `connections.github.${name}`),

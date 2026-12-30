@@ -6,6 +6,10 @@
 // WRITTEN_FOR_64 also stays on disk until 6.4 is no longer a rollback
 // target (#826). Keep this module pure for the renderer.
 
+// Under %LOCALAPPDATA%\Programs, in the order site/public/install.ps1
+// looks for a personal copy. Uninstall keeps the runtimes it can use.
+export const WINDOWS_USER_INSTALL_FOLDERS = /* @__PURE__ */ Object.freeze(["Orion", "Wingman", "EDITH"]);
+
 // The public issue tracker kept the repository's original address. Both
 // the approval and the website that files the issue use this exact target.
 export const ISSUE_REPOSITORY = "cobysmckinney/orion";

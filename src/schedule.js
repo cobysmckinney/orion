@@ -6,14 +6,18 @@
 //   "every 30m" / "every 2h" / "every 1d"
 //   "at 2026-09-26 09:00"  once
 import { randomUUID } from "node:crypto";
-import { workspaceDirectory } from "./workspace.js";
-import { withComputer } from "./bot-computer.js";
+import { isExistingDirectory, workspaceDirectory } from "./workspace.js";
+import { botComputer, checkBotFolder, isManagedFolder, withComputer } from "./bot-computer.js";
 import { SCHEDULE_PATH } from "./constants.js";
 import { readTunables } from "./config.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { defineStore, formatJson } from "./core/store.js";
-import { MAX_BOTS, isBotJob, isBotId, scheduledEntries, storedProfiles } from "./bot-tasks.js";
-import { BRIEF_SCOPE, briefFields, withBriefScope } from "./daily-brief.js";
+import { MAX_BOTS, isBotJob, isBotId, ownerOf, scheduledEntries, storedProfiles } from "./bot-tasks.js";
+import { checkSpecialty } from "./bot-profile.js";
+import { BRIEF_SCOPE, briefFields, isBriefFollowUp, withBriefScope } from "./daily-brief.js";
+import { WATCH_KINDS, isReplyWatch } from "./outlook-watch.js";
+import { isEventTask, eventLabel, checkEventOptions } from "./event-task.js";
+import { checkNotificationMode, recurringTask } from "./task-notifications.js";
 export { isBotJob } from "./bot-tasks.js";
 import { oneLine } from "./plain-text.js";
 import { JOB_APPROVAL_MODES, UNATTENDED_MODE_NOTES, modeName } from "./approval-wording.js";
@@ -30,32 +34,116 @@ const MAX_JOBS = 100;
 // until the user fixes JSON by hand. Without a good copy the damaged file is
 // still kept and the list starts empty. Top-level fields this release does
 // not know are kept; the file stays { jobs: [...] }, as 6.4 reads it.
+// The old scheduler preserves per-job fields but writes only { jobs }.
+// Keep a random reference there, never a thread, a prompt or a runnable
+// entry. A new save, including a cancellation, invalidates the reference.
+const scheduleRefs = Symbol("schedule refs");
+const validRef = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+const WATCH_LISTS = [...WATCH_KINDS, "event"];
+const isWatch = job => isReplyWatch(job) || isEventTask(job);
+const supplemental = job => isWatch(job) || isBriefFollowUp(job);
+
+function profileWithoutRef(job, refs) {
+  if (!job || typeof job !== "object" || !("schedule_ref" in job)) return job;
+  const { schedule_ref: ref, ...profile } = job;
+  if (validRef(ref) && isBotId(job.id)) refs.set(job.id, ref);
+  return profile;
+}
+
+function reconcileSchedule(current, previous) {
+  // The older writer never produced any of the new sibling lists.
+  if (Object.keys(current).length !== 1 || !current.jobs.every(identifiedJob) || current.jobs.some(supplemental)) return;
+  const refs = current[scheduleRefs];
+  // An unreadable backup does not make an ordinary, intact schedule
+  // unavailable. When a reference needs that copy, preserve it for retry.
+  let before;
+  try { before = previous(); }
+  catch (error) { if (refs.size) throw error; return; }
+  const lost = before?.jobs.filter(supplemental) ?? [];
+  if (!refs.size && !lost.length) return;
+  const matches = new Set();
+  for (const job of current.jobs) {
+    if (!refs.has(job.id) || before?.[scheduleRefs].get(job.id) !== refs.get(job.id) ||
+        current.jobs.some(other => other !== job && other.id === job.id)) continue;
+    const prior = before.jobs.find(item => item?.id === job.id);
+    if (prior && prior.kind === job.kind && prior.created_at === job.created_at && prior.workspace === job.workspace) matches.add(job.id);
+  }
+  // No verified owner, no import. Never continue an in-flight operation,
+  // reinstate a queued run or restore prior authority to check an account.
+  const jobs = [...current.jobs];
+  let missing = !lost.length;
+  for (const task of lost) {
+    if (!matches.size || (task.ownerBotId && !matches.has(task.ownerBotId)) ||
+        jobs.some(item => item.id === task.id) || task.child_pid || task.last_status === "running") {
+      missing = true;
+      continue;
+    }
+    const { run_now_at, waiting_for_network, pause_after_run, ...entry } = task;
+    const done = isReplyWatch(task) ? task[task.kind].closed : task.disabled_reason === "completed";
+    jobs.push({ ...entry, enabled: false, next_run_at: null,
+      ...(!done && { disabled_reason: "paused", recovered_paused: true }),
+      ...(isWatch(task) && { watch_revision: randomUUID() }) });
+  }
+  return { jobs, ...(missing && { schedule_interrupted: randomUUID() }) };
+}
+
 function parseScheduleFile(text) {
   const data = JSON.parse(text);
   if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(data.jobs)) throw new Error("Not a scheduled tasks file.");
-  const { outlookWatches = [], ...rest } = data;
+  const { jobs: profiles, ...rest } = data;
   // Bind legacy starters before an edit can replace their old prompt. The
   // next ordinary store update persists the scope without a migration write.
-  const jobs = scheduledEntries(data.jobs).map(withBriefScope);
-  // Earlier readers ignore this sibling list. Never let them interpret a
-  // watch as an instruction for an agent or reject a bot's nested tasks.
-  if (!Array.isArray(outlookWatches)) throw new Error("Invalid Outlook watches.");
+  const refs = new Map();
+  const jobs = scheduledEntries(profiles.map(job => profileWithoutRef(job, refs))).map(withBriefScope);
+  // Earlier readers ignore the sibling lists. They must never interpret
+  // a watch as an agent task or run a follow-up without its read-only guard.
   const ids = new Set(jobs.map(job => job?.id));
-  for (const watch of outlookWatches) {
-    if (!isBotId(watch?.id) || ids.has(watch.id) || watch.kind !== "outlook" || !watch.outlook ||
-        (watch.ownerBotId != null && !isBotId(watch.ownerBotId))) throw new Error("Invalid Outlook watch.");
-    ids.add(watch.id);
-    const owner = watch.ownerBotId && jobs.find(job => isBotJob(job) && job.id === watch.ownerBotId);
-    if (watch.ownerBotId && !owner) continue;
-    jobs.push(owner ? { ...watch, workspace: owner.workspace } : watch);
+  const followUps = rest.briefFollowUps;
+  delete rest.briefFollowUps;
+  if (followUps !== undefined) {
+    if (!Array.isArray(followUps)) throw new Error("Invalid brief follow-ups.");
+    for (const task of followUps) {
+      if (!isBotId(task?.id) || ids.has(task.id) || task.kind !== undefined || !isBriefFollowUp(task) ||
+          typeof task.prompt !== "string" || typeof task.schedule !== "string" ||
+          (task.ownerBotId !== undefined && !isBotId(task.ownerBotId))) throw new Error("Invalid brief follow-up.");
+      ids.add(task.id);
+      const owner = task.ownerBotId && jobs.find(job => isBotJob(job) && job.id === task.ownerBotId);
+      if (task.ownerBotId && !owner) continue;
+      jobs.push(withBriefScope(owner ? { ...task, workspace: owner.workspace } : task));
+    }
   }
-  return { ...rest, jobs: jobs.map(localJobTime) };
+  for (const kind of WATCH_LISTS) {
+    const key = kind + "Watches";
+    const watches = rest[key] === undefined ? [] : rest[key];
+    delete rest[key];
+    if (!Array.isArray(watches)) throw new Error("Invalid watches.");
+    for (const watch of watches) {
+      if (!isBotId(watch?.id) || ids.has(watch.id) || watch.kind !== kind || !watch[kind] ||
+          typeof watch[kind] !== "object" || Array.isArray(watch[kind]) ||
+          (watch.ownerBotId != null && !isBotId(watch.ownerBotId))) throw new Error("Invalid watch.");
+      ids.add(watch.id);
+      const owner = watch.ownerBotId && jobs.find(job => isBotJob(job) && job.id === watch.ownerBotId);
+      if (watch.ownerBotId && !owner) continue;
+      jobs.push(owner ? { ...watch, workspace: owner.workspace } : watch);
+    }
+  }
+  return { ...rest, jobs: jobs.map(localJobTime), [scheduleRefs]: refs };
 }
 
 function formatSchedule(data) {
-  const outlookWatches = data.jobs.filter(job => job.kind === "outlook");
-  return formatJson({ ...data, jobs: storedProfiles(data.jobs.filter(job => job.kind !== "outlook").map(storedJobTime)),
-    ...(outlookWatches.length ? { outlookWatches } : {}) });
+  const ordinary = data.jobs.filter(job => !supplemental(job));
+  const stored = { ...data, jobs: storedProfiles(ordinary.map(storedJobTime)) };
+  const followUps = data.jobs.filter(isBriefFollowUp);
+  if (followUps.length) stored.briefFollowUps = followUps.map(storedJobTime);
+  for (const kind of WATCH_LISTS) {
+    const watches = data.jobs.filter(job => job.kind === kind);
+    if (watches.length) stored[kind + "Watches"] = watches;
+  }
+  if (ordinary.length !== data.jobs.length) {
+    const ref = randomUUID();
+    stored.jobs = stored.jobs.map(job => ({ ...job, schedule_ref: ref }));
+  }
+  return formatJson(stored);
 }
 
 // An automatic cron slot follows the local calendar. A manual run, interval
@@ -105,7 +193,7 @@ const scheduleStores = new Map();
 function scheduleStore(path) {
   let store = scheduleStores.get(path);
   if (!store) {
-    store = defineStore({ name: "schedule", path, parse: parseScheduleFile, format: formatSchedule, empty: () => ({ jobs: [] }) });
+    store = defineStore({ name: "schedule", path, parse: parseScheduleFile, format: formatSchedule, reconcile: reconcileSchedule, empty: () => ({ jobs: [] }) });
     scheduleStores.set(path, store);
   }
   return store;
@@ -161,7 +249,16 @@ function jobsChange(change, result) {
   return (stored) => {
     const jobs = stored.jobs.filter(identifiedJob);
     result.jobs = change(jobs);
-    return sameJobs(jobs, result.jobs) ? undefined : { ...stored, jobs: result.jobs };
+    if (sameJobs(jobs, result.jobs)) return undefined;
+    // Both profile edits and the schedule controls can resume a bot.
+    // Neither should revive work from before its pause.
+    const profiles = new Map(jobs.filter(isBotJob).map(job => [job.id, job]));
+    for (const job of result.jobs) {
+      const before = profiles.get(job.id);
+      if (!before || !isBotJob(job) || before === job || !job.enabled) continue;
+      if (!before.enabled || (jobRunMode(before) !== "auto" && jobRunMode(job) === "auto")) job.automatic_resume = randomUUID();
+    }
+    return { ...stored, jobs: result.jobs };
   };
 }
 
@@ -191,12 +288,14 @@ const foundJob = (found, id) => () => {
   return found.job;
 };
 
-// What the Schedule and Bots pages say about a damaged schedule.json: the
-// newest damaged copy that was set aside, { kept, at }, or null when there
-// is none. The jobs then run from the last good copy (or start empty).
+// Keep interruption and damage independent. An older damaged copy may
+// already have been dismissed when a watch needs to be set up again.
 export function scheduleFileNotice(path = SCHEDULE_PATH) {
-  const newest = scheduleStore(path).keptCopies().at(-1);
-  return newest ? { kept: newest.name, at: newest.at } : null;
+  const store = scheduleStore(path);
+  const ref = store.read().schedule_interrupted;
+  const newest = store.keptCopies().at(-1);
+  const damage = newest ? { kept: newest.name, at: newest.at } : null;
+  return validRef(ref) ? { kept: ref, interrupted: true, ...(damage && { damage }) } : damage;
 }
 
 const sameJobs = (before, after) => before.length === after.length && before.every((job, index) => job === after[index]);
@@ -230,7 +329,8 @@ export const jobApprovalMode = (job) => (!isDirectKind(job?.kind) && JOB_APPROVA
 // Direct jobs run no model. A job saved before this field existed has
 // always run autonomously. An unknown origin must not grant permissions.
 export function jobRunMode(job) {
-  if (isDirectKind(job?.kind)) return null;
+  if (isDirectKind(job?.kind) || (isEventTask(job) && job.event?.action !== "run")) return null;
+  if (isEventTask(job)) return jobApprovalMode(job) ?? "ask";
   return job?.approval_mode === undefined ? "auto" : jobApprovalMode(job) ?? "ask";
 }
 
@@ -240,15 +340,17 @@ export const jobModeFromChat = (chatMode) => (chatMode === "auto" ? "auto" : "as
 // shows: its name, when it runs, the mode its runs will work in (the chat's,
 // jobModeFromChat) and its instruction. The user's view only; the model
 // never reads it. A definition's approvalDetail (src/agent/tool-dispatch.js).
-export function newJobApproval({ name, schedule, instruction }, context = {}) {
+export function newJobApproval({ name, schedule, instruction, specialty }, context = {}) {
   const mode = jobModeFromChat(context.approvalMode?.());
   const when = typeof schedule === "string" && schedule.trim() ? oneLine(schedule, 120) : "only when it is run";
-  return { approval_text: [`Name: ${oneLine(String(name ?? ""), MAX_NAME_CHARS)}`, `When: ${when}`,
+  return { approval_text: [`Name: ${oneLine(String(name ?? ""), MAX_NAME_CHARS)}`,
+    ...(specialty ? [`Specialty shared with all bots: ${specialty}`] : []), `When: ${when}`,
     `Unattended runs: ${modeName(mode)}. ${UNATTENDED_MODE_NOTES[mode]}`, "", String(instruction ?? "").slice(0, MAX_PROMPT_CHARS)].join("\n") };
 }
 
 // kind "bot" jobs are persistent task bots (src/bots.js): `prompt` is the
 // bot's mission, and their schedule is optional (null: runs on demand).
+// An "event" checks for matches before it can run the approved response.
 // Any other kind is a direct job kind a feature declares (jobKinds in
 // src/features/index.js): the scheduler runs it with no model. Its options,
 // validated by that feature, are passed and stored under the kind's own name
@@ -257,33 +359,48 @@ function createJob(fields, now = Date.now()) {
   const { name, schedule, prompt, workspace = workspaceDirectory(), kind, approvalMode } = fields;
   const title = checkJobName(name);
   const instruction = checkJobPrompt(prompt);
+  const specialty = kind === "bot" && fields.specialty !== undefined ? checkSpecialty(fields.specialty) : "";
   if (kind !== undefined && (typeof kind !== "string" || !JOB_KIND.test(kind) || JOB_FIELDS.has(kind))) throw new Error(`Unknown job kind ${kind}.`);
-  const options = isDirectKind(kind) ? fields[kind] : undefined;
+  const options = isDirectKind(kind) || isEventTask(fields) ? fields[kind] : undefined;
   if (isDirectKind(kind) && (!options || typeof options !== "object" || Array.isArray(options))) throw new Error(`Jobs of kind ${kind} need their options.`);
   if (isDirectKind(kind) && approvalMode !== undefined) throw new Error(`Jobs of kind ${kind} run without a model and have no approval mode.`);
   const scoped = fields.scope !== undefined || fields.briefSource !== undefined;
-  if (scoped && (fields.scope !== BRIEF_SCOPE || isDirectKind(kind))) throw new Error("Invalid scheduled task scope.");
-  const brief = scoped ? briefFields(fields.briefSource) : null;
+  const followUp = isBriefFollowUp(fields) && fields.briefSource === undefined && kind === undefined;
+  if (scoped && !followUp && (fields.scope !== BRIEF_SCOPE || isDirectKind(kind) || isEventTask(fields))) throw new Error("Invalid scheduled task scope.");
+  if (isEventTask(fields)) {
+    const event = checkEventOptions(options);
+    if (schedule !== `every ${event.minutes}m` || (event.action === "run") !== (approvalMode !== undefined)) {
+      throw new Error("Invalid event trigger.");
+    }
+  }
+  const brief = scoped && !followUp ? briefFields(fields.briefSource) : null;
   const mode = approvalMode === undefined ? undefined : checkJobApprovalMode(approvalMode);
   const parsed = kind === "bot" && isOnDemand(schedule) ? null : parseSchedule(schedule);
+  if (fields.notificationMode !== undefined && (kind !== undefined || parsed.kind === "once")) {
+    throw new Error("Notification choices apply to recurring tasks.");
+  }
   const next = parsed ? nextRunAfter(parsed, now) : null;
   if (parsed && !next) throw new Error("That schedule never runs in the future.");
   return withBriefScope({
     id: randomUUID().slice(0, 8), name: title, ...(kind ? { kind } : {}), ...(options ? { [kind]: options } : {}),
+    ...(isEventTask(fields) && { watch_revision: randomUUID() }),
+    ...(specialty && { specialty }),
     ...(brief && { scope: brief.scope, briefSource: brief.briefSource }),
+    ...(followUp && { scope: fields.scope }),
+    ...(fields.notificationMode !== undefined && { notification_mode: checkNotificationMode(fields.notificationMode) }),
     schedule: parsed ? parsed.spec : null, prompt: instruction, workspace, ...(mode ? { approval_mode: mode } : {}),
     // Desktop control is gone (27.1); the field stays false so 6.4 reads the job as it wrote them.
     allow_computer: false, enabled: true, created_at: new Date(now).toISOString(),
-    next_run_at: next ? new Date(kind === "outlook" ? Math.min(next, options.deadline) : next).toISOString() : null,
+    next_run_at: next ? new Date(isReplyWatch(fields) ? Math.min(next, options.deadline) : next).toISOString() : null,
     last_run_at: null, last_status: null, runs: 0,
   });
 }
 
-// A job kind: "bot", or the id of a feature's direct job kind. Its options
+// A job kind: "bot", "event" or a feature's direct job kind. Its options
 // are stored under its name, so it is never one of a job's own fields.
 const JOB_KIND = /^[a-z][a-z0-9-]{0,31}$/;
-const JOB_FIELDS = new Set(["id", "name", "kind", "schedule", "prompt", "scope", "workspace", "enabled", "runs"]);
-const isDirectKind = (kind) => kind !== undefined && kind !== "bot";
+const JOB_FIELDS = new Set(["id", "name", "kind", "schedule", "prompt", "specialty", "scope", "workspace", "enabled", "runs", "continuity"]);
+const isDirectKind = (kind) => kind !== undefined && kind !== "bot" && kind !== "event";
 
 // No schedule: a bot that runs only when asked.
 export function isOnDemand(schedule) {
@@ -297,15 +414,17 @@ function checkBotLimit(jobs, max = MAX_BOTS) {
   if (jobs.filter(isBotJob).length >= max) throw new Error(`At most ${max} bots.`);
 }
 
-function addJobPlan(fields) {
+function addJobPlan(fields, check) {
   const job = createJob(fields);
   // Validate a starter task before creating the folder. Store both records
   // in one change so a failed schedule never leaves a half-created bot.
   const first = isBotJob(job) && fields.firstTask;
   const task = first ? createJob({ name: first.name, schedule: first.schedule, prompt: first.prompt,
-    approvalMode: first.approvalMode, scope: first.scope, briefSource: first.briefSource, workspace: job.workspace }) : null;
+    approvalMode: first.approvalMode, scope: first.scope, briefSource: first.briefSource, notificationMode: first.notificationMode,
+    workspace: job.workspace }) : null;
   return {
     change: (jobs) => {
+      check?.(jobs);
       if (jobs.length + (task ? 2 : 1) > MAX_JOBS) throw new Error(`At most ${MAX_JOBS} scheduled tasks.`);
       if (job.id === task?.id || jobs.some(item => item.id === job.id || item.id === task?.id)) throw new Error("Could not assign a unique task id. Try again.");
       if (isBotJob(job)) {
@@ -315,7 +434,7 @@ function addJobPlan(fields) {
       }
       if (fields.botId != null) {
         const owner = jobs.find(item => isBotJob(item) && item.id === fields.botId);
-        if (!owner || !isBotId(owner.id) || (job.kind !== undefined && job.kind !== "outlook")) throw new Error("Choose an existing bot for this task.");
+        if (!owner || !isBotId(owner.id) || (job.kind !== undefined && !isWatch(job))) throw new Error("Choose an existing bot for this task.");
         job.ownerBotId = owner.id;
         job.workspace = owner.workspace;
       }
@@ -329,12 +448,27 @@ export function addJob(fields, path = SCHEDULE_PATH) {
   return writeJobs(addJobPlan(fields), path);
 }
 
-export async function addJobAsync(fields, path = SCHEDULE_PATH) {
-  return writeJobsAsync(addJobPlan(fields), path);
+export async function addJobAsync(fields, path = SCHEDULE_PATH, check) {
+  return writeJobsAsync(addJobPlan(fields, check), path);
 }
 
 export function findJob(id, path = SCHEDULE_PATH) {
   return readJobs(path).find((job) => job.id === id) ?? null;
+}
+
+// Check the same working folder at launch and when claiming an event.
+// Under the schedule lock use the owner's profile from that very update.
+export function jobWorkspaceMissing(job, jobs) {
+  try {
+    const owner = job.ownerBotId ? (jobs ?? readJobs()).find(entry => entry.id === job.ownerBotId) : job;
+    if (job.ownerBotId && (!isBotJob(owner) || job.workspace !== owner.workspace)) return true;
+    const folder = isBotJob(owner) && botComputer(owner).folder;
+    if (folder || (ownerOf(job) && job.workspace && isManagedFolder(job.workspace))) {
+      checkBotFolder(folder || job.workspace);
+      return false;
+    }
+    return Boolean(job.workspace) && !isExistingDirectory(job.workspace);
+  } catch { return true; }
 }
 
 function removeJobPlan(id, check) {
@@ -399,7 +533,8 @@ function updateJobPlan(id, changes, now) {
   const change = (jobs) => jobs.map((job) => {
     if (job.id !== id) return job;
     if (isBotJob(job)) throw new Error(`${id} is a bot; change it with bot_update.`);
-    if (job.kind === "outlook") throw new Error("Create a new watch to change the thread, timing or alert.");
+    if (isEventTask(job)) throw new Error("Create a new trigger to change the event or response.");
+    if (isReplyWatch(job)) throw new Error("Create a new watch to change the thread, timing or alert.");
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name);
     if (changes.prompt !== undefined && !isDirectKind(job.kind)) next.prompt = checkJobPrompt(changes.prompt);
@@ -424,6 +559,21 @@ function updateJobPlan(id, changes, now) {
         // new schedule. A paused task stays paused.
         if (!isRunNow(job)) next.next_run_at = next.enabled ? new Date(slot).toISOString() : null;
       }
+    }
+    if (changes.notificationMode !== undefined) {
+      if (!recurringTask(next)) throw new Error("Notification choices apply to recurring tasks.");
+      next.notification_mode = checkNotificationMode(changes.notificationMode);
+    }
+    if (!recurringTask(next)) delete next.notification_mode;
+    if (job.notification_mode !== next.notification_mode && next.continuity?.digest) {
+      const { digest, ...history } = next.continuity;
+      next.continuity = history;
+    }
+    // A renamed task keeps its observations. Never reuse checkpoints after
+    // an instruction, account source or task type changes, even if reverted.
+    if (job.prompt !== next.prompt || job.briefSource !== next.briefSource || recurringTask(next) !== recurringTask(job)) {
+      delete next.continuity;
+      next.history_generation = randomUUID();
     }
     found.job = withBriefScope(next);
     return found.job;
@@ -450,9 +600,13 @@ function convertJobPlan(id, maxBots) {
       if (job.id !== id) return job;
       if (isBotJob(job)) throw new Error(`${job.name} is already a bot.`);
       if (job.ownerBotId) throw new Error("This task already belongs to a bot.");
+      if (isEventTask(job)) throw new Error("An event trigger cannot become a bot.");
       if (job.kind !== undefined) throw new Error("Only a task Gizmo carries out with a model can become a bot; this one runs checks directly.");
       if (job.last_status === "running") throw new Error(`${job.name} is running; make it a bot once the run has finished.`);
       found.job = { ...job, kind: "bot" };
+      delete found.job.continuity;
+      delete found.job.history_generation;
+      delete found.job.notification_mode;
       return found.job;
     });
   };
@@ -464,9 +618,10 @@ function convertJobPlan(id, maxBots) {
 // whose time is still ahead runs at it whatever ran before: that run was an
 // earlier schedule's (the job was given this time since) or a Run now.
 export function resumeSlot(job, now = Date.now()) {
-  if (job.kind === "outlook") {
-    if (job.outlook.closed) throw new Error("This watch has ended.");
-    return Math.min(nextRunAfter(job.schedule, now), Math.max(now, job.outlook.deadline));
+  if (isReplyWatch(job)) {
+    const watch = job[job.kind];
+    if (watch.closed) throw new Error("This watch has ended.");
+    return Math.min(nextRunAfter(job.schedule, now), Math.max(now, watch.deadline));
   }
   if (!job.schedule) return null;
   const schedule = parseSchedule(job.schedule);
@@ -481,6 +636,10 @@ export function setJobEnabled(id, enabled, path = SCHEDULE_PATH, now = Date.now(
 }
 
 export async function setJobEnabledAsync(id, enabled, path = SCHEDULE_PATH, now = Date.now()) {
+  if (enabled && path === SCHEDULE_PATH) {
+    const job = findJob(id, path);
+    if (isEventTask(job)) return (await import("./event-triggers.js")).resumeEventTask(job);
+  }
   return writeJobsAsync(enabledPlan(id, enabled, now), path);
 }
 
@@ -488,15 +647,17 @@ function enabledPlan(id, enabled, now) {
   const found = { job: null };
   const change = (jobs) => jobs.map((job) => {
     if (job.id !== id) return job;
-    const { pause_after_run: _queuedRun, disabled_reason: _reason, ...rest } = job;
+    const { pause_after_run: _queuedRun, disabled_reason: _reason, recovered_paused: _recovered, ...rest } = job;
     // A second Resume must not postpone a due slot or cancel Run now.
     // If this was a single run of a paused task, leave it on afterwards.
     if (enabled && job.enabled && job.next_run_at) {
       found.job = job.pause_after_run ? rest : job;
       return found.job;
     }
+    if (enabled && isEventTask(job)) throw new Error("Resume the trigger from Tasks to check its source first.");
     const next = enabled ? resumeSlot(job, now) : null;
     found.job = { ...rest, enabled, next_run_at: next ? new Date(next).toISOString() : null,
+      ...(isWatch(job) && { watch_revision: randomUUID() }),
       ...(!enabled && !isBotJob(job) && { disabled_reason: "paused" }) };
     return found.job;
   });
@@ -534,9 +695,11 @@ function queueRunPlan(id, now) {
     // waited for the schedule lock. Neither should leave a run queued.
     checkRunNow();
     if (job.last_status === "running") throw new Error(`${job.name} is already running.`);
-    if (job.kind === "outlook") throw new Error("Outlook watches check automatically until their deadline.");
+    if (isReplyWatch(job)) throw new Error("Reply watches check automatically until their deadline.");
+    if (isEventTask(job)) throw new Error("This task runs only when its event occurs.");
     const slot = new Date(now).toISOString();
     found.job = { ...job, enabled: true, next_run_at: slot, run_now_at: slot, ...(job.enabled ? {} : { pause_after_run: true }) };
+    delete found.job.recovered_paused;
     if (!job.enabled && !isBotJob(job)) found.job.disabled_reason = oneOffRan(job, now) ? "completed" : "paused";
     return found.job;
   });
@@ -557,9 +720,10 @@ export function isWaitingForNetwork(job) {
 export function describeJob(job) {
   const next = job.enabled && isWaitingForNetwork(job) ? "waiting for the network"
     : job.enabled && job.next_run_at ? new Date(job.next_run_at).toLocaleString() : job.enabled ? "not scheduled"
-    : oneOffRan(job) || job.outlook?.closed ? "none" : "paused";
+    : oneOffRan(job) || (isReplyWatch(job) && job[job.kind]?.closed) ? "none" : "paused";
   const last = job.last_run_at ? `${new Date(job.last_run_at).toLocaleString()} (${job.last_status})` : "never";
-  return `${job.id}  ${job.name}${isBotJob(job) ? " (bot)" : job.ownerBotId ? ` (bot ${job.ownerBotId})` : ""}\n  ${job.schedule ?? "on demand"} · next: ${next} · last: ${last}\n  ${job.workspace}`;
+  const timing = isEventTask(job) ? `${eventLabel(job.event)} · checks ${job.schedule}` : job.schedule ?? "on demand";
+  return `${job.id}  ${job.name}${isBotJob(job) ? " (bot)" : job.ownerBotId ? ` (bot ${job.ownerBotId})` : ""}\n  ${timing} · next: ${next} · last: ${last}\n  ${job.workspace}`;
 }
 
 // context.approvalMode(): the creating chat's mode (the dispatch context);
@@ -594,6 +758,7 @@ export function declareJobKinds(kinds = {}) {
 }
 
 function listedFieldsOf(job) {
+  if (isEventTask(job)) return { event: eventLabel(job.event), response: job.event.action, last_checked: job.event.checked };
   try {
     const fields = listedFields.get(job.kind)?.(job);
     return fields && typeof fields === "object" ? fields : {};

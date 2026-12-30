@@ -1,0 +1,1 @@
+Files, folders and @mentions now appear as small chips while you type and in the conversation. Hover to see a full path or click a chip in your draft to edit it. In the conversation, click to copy a reference or show a file Gizmo created in its folder.

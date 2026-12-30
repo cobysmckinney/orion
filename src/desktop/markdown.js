@@ -31,9 +31,11 @@ const FILE_ENDINGS = new Set(['md', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py'
   'xls', 'xlsx', 'ppt', 'pptx', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'zip', 'tar', 'gz', 'rs', 'go', 'java', 'rb', 'cs',
   'cpp', 'php', 'sql', 'lock', 'env', 'bak', 'tmp', 'mp3', 'mp4', 'wav', 'mov', 'jsonl', 'ipynb', 'vue']);
 
-function isBareSite(text) {
+export const isFileEnding = extension => FILE_ENDINGS.has(extension);
+
+export function isBareSite(text) {
   const match = BARE_SITE.exec(text);
-  return Boolean(match) && !FILE_ENDINGS.has(match[1].toLowerCase());
+  return Boolean(match) && !isFileEnding(match[1].toLowerCase());
 }
 
 // Text as it is seen: compatibility forms folded ("paypal\uff0ecom"), invisible
@@ -90,26 +92,40 @@ function link(parent, label, url) {
 // ("*.js and *.ts", "2 * 3 * 4"). A bare URL may contain balanced
 // parentheses (https://en.wikipedia.org/wiki/Foo_(bar)).
 const INLINE = /(`[^`\n]+`|\*\*(?=\S)[^*\n]+(?<=\S)\*\*|\*(?=\S)[^*\n]+(?<=\S)\*|\[[^\]\n]{1,500}\]\((?:[^()\s]|\([^()\s]*\))+\)|https?:\/\/(?:[^\s<>()`]|\([^\s<>()`]*\))*(?:[^\s<>()`.,;:!?'"*]|\([^\s<>()`]*\)))/g;
-function inline(parent, text) {
+function inline(parent, text, references, offset) {
+  // Keep source positions through table escapes, emphasis and links.
+  // Only unescape a table's literal pipes when emitting the visible text.
+  const table = parent.tagName === 'TH' || parent.tagName === 'TD';
+  const display = value => table ? value.replace(/\\\|/g, '|') : value;
+  const renderText = references?.inline?.(text, offset);
+  const plain = (node, from, to) => {
+    const value = text.slice(from, to);
+    const append = part => node.append(document.createTextNode(display(part)));
+    if (value && !renderText?.(node, value, from, append)) append(value);
+  };
   let start = 0;
   for (const match of text.matchAll(INLINE)) {
-    parent.append(document.createTextNode(text.slice(start, match.index)));
+    plain(parent, start, match.index);
     const token = match[0];
     start = match.index + token.length;
     if (token[0] === '[') {
       const split = token.indexOf('](');
-      link(parent, token.slice(1, split), token.slice(split + 2, -1));
+      const label = display(token.slice(1, split)), url = display(token.slice(split + 2, -1));
+      if (!references?.localLink(parent, label, url)) link(parent, label, url);
       continue;
     }
-    if (/^https?:/i.test(token)) { link(parent, token, token); continue; }
+    if (/^https?:/i.test(token)) { link(parent, display(token), display(token)); continue; }
     const marker = token.startsWith('**') ? 2 : 1;
     const element = document.createElement(token[0] === '`' ? 'code' : marker === 2 ? 'strong' : 'em');
-    element.textContent = token.slice(marker, -marker); parent.append(element);
+    if (token[0] === '`') element.textContent = display(token.slice(1, -1));
+    else plain(element, match.index + marker, start - marker);
+    parent.append(element);
   }
-  parent.append(document.createTextNode(text.slice(start)));
+  plain(parent, start, text.length);
 }
-// A line that opens or closes a code fence.
-const FENCE = /^\s*```/;
+// Use the same delimiters as the composer. A shorter or different marker
+// inside a fence is code, so references in it stay literal.
+const fenceMarker = line => /^\s*(\x60{3,}|~{3,})/.exec(line)?.[1];
 // Pipe tables: a header row, a separator row, then body rows.
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
 // A separator row ("| :--- | ---: |"): each cell is three or more dashes with
@@ -123,67 +139,78 @@ function isTableSeparator(line) {
 }
 const MAX_TABLE_COLUMNS = 40;
 
-function tableCells(line) {
-  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/)
-    .slice(0, MAX_TABLE_COLUMNS).map((cell) => cell.replace(/\\\|/g, '|').trim());
+function tableCells(line, offset = 0) {
+  let start = offset + line.indexOf('|') + 1;
+  return line.trim().slice(1, -1).split(/(?<!\\)\|/).slice(0, MAX_TABLE_COLUMNS).map(raw => {
+    const text = raw.trim();
+    const cell = { text, offset: start + raw.indexOf(text) };
+    start += raw.length + 1;
+    return cell;
+  });
 }
 
 function tableAlignments(separator) {
-  return tableCells(separator).map((cell) => cell.startsWith(':') && cell.endsWith(':') ? 'center' : cell.endsWith(':') ? 'right' : cell.startsWith(':') ? 'left' : '');
+  return tableCells(separator).map(({ text }) => text.startsWith(':') && text.endsWith(':') ? 'center' : text.endsWith(':') ? 'right' : text.startsWith(':') ? 'left' : '');
 }
 
-function tableRow(section, cells, tag, alignments, columns) {
+function tableRow(section, cells, tag, alignments, columns, references) {
   const row = document.createElement('tr');
   for (let index = 0; index < columns; index++) {
     const cell = document.createElement(tag);
     if (alignments[index]) cell.setAttribute('align', alignments[index]);
-    inline(cell, cells[index] ?? '');
+    if (cells[index]) inline(cell, cells[index].text, references, cells[index].offset);
     row.append(cell);
   }
   section.append(row);
 }
 
-function createTable(header, separator) {
+function createTable(header, separator, references, offset) {
   const wrapper = document.createElement('div');
   wrapper.className = 'table-wrap';
   const table = document.createElement('table');
   const head = document.createElement('thead');
   const body = document.createElement('tbody');
-  const headings = tableCells(header);
+  const headings = tableCells(header, offset);
   const alignments = tableAlignments(separator);
-  tableRow(head, headings, 'th', alignments, headings.length);
+  tableRow(head, headings, 'th', alignments, headings.length, references);
   table.append(head, body);
   wrapper.append(table);
-  return { element: wrapper, addRow: (line) => tableRow(body, tableCells(line), 'td', alignments, headings.length) };
+  return { element: wrapper, addRow: (line, from) => tableRow(body, tableCells(line, from), 'td', alignments, headings.length, references) };
 }
 
-function renderFragment(text) {
+function renderFragment(text, references, offset = 0) {
   const fragment = document.createDocumentFragment();
-  let code = null, list = null, paragraph = null, table = null;
+  let code = null, fence = '', list = null, paragraph = null, table = null;
   // CRLF text (a notebook or report written on Windows) has the same lines.
-  const lines = String(text).split(/\r?\n/);
+  const lines = String(text).split('\n');
   for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    if (FENCE.test(line)) {
+    const from = offset;
+    const line = lines[index].replace(/\r$/, '');
+    offset += lines[index].length + 1;
+    const marker = fenceMarker(line);
+    if (marker && (!code || marker.startsWith(fence))) {
       paragraph = list = table = null;
       if (code) { code = null; continue; }
+      fence = marker;
       const pre = document.createElement('pre'); code = document.createElement('code'); pre.append(code); fragment.append(pre); continue;
     }
     if (code) { code.append(document.createTextNode(line + '\n')); continue; }
-    if (table && TABLE_ROW.test(line)) { table.addRow(line); continue; }
+    if (table && TABLE_ROW.test(line)) { table.addRow(line, from); continue; }
     table = null;
     if (TABLE_ROW.test(line) && isTableSeparator(lines[index + 1] ?? '')) {
       paragraph = list = null;
-      table = createTable(line, lines[index + 1]);
+      table = createTable(line, lines[index + 1], references, from);
       fragment.append(table.element);
-      index++;
+      offset += lines[++index].length + 1;
       continue;
     }
     const heading = /^(#{1,6})\s+(.+)$/.exec(line);
     const item = /^\s*(?:([-*+])|(\d{1,9})\.)\s+(.+)$/.exec(line);
     if (heading) {
       paragraph = list = null;
-      const node = document.createElement(`h${Math.min(heading[1].length + 1, 4)}`); inline(node, heading[2]); fragment.append(node);
+      const node = document.createElement(`h${Math.min(heading[1].length + 1, 4)}`);
+      inline(node, heading[2], references, from + line.length - heading[2].length);
+      fragment.append(node);
     } else if (item) {
       paragraph = null;
       const tag = item[1] ? 'UL' : 'OL';
@@ -194,13 +221,15 @@ function renderFragment(text) {
         if (item[2] && Number(item[2]) !== 1) list.setAttribute('start', String(Number(item[2])));
         fragment.append(list);
       }
-      const li = document.createElement('li'); inline(li, item[3]); list.append(li);
+      const li = document.createElement('li');
+      inline(li, item[3], references, from + line.length - item[3].length);
+      list.append(li);
     } else if (!line.trim()) { paragraph = list = null; }
     else {
       list = null;
       if (!paragraph) { paragraph = document.createElement('p'); fragment.append(paragraph); }
       else paragraph.append(document.createTextNode('\n'));
-      inline(paragraph, line);
+      inline(paragraph, line, references, from);
     }
   }
   return fragment;
@@ -227,8 +256,8 @@ function extendsText(text, previous) {
 // appended to the open code element, so a long code block streams in linear
 // time. The result is the same DOM that renderMarkdown would produce for the
 // whole text.
-export function createMarkdownView(target) {
-  let previous = '', stableLength = 0, lineStart = 0, openCode = null, tailNodes = [];
+export function createMarkdownView(target, references) {
+  let previous = '', stableLength = 0, lineStart = 0, openCode = null, fence = '', tailNodes = [];
   const reset = () => {
     target.replaceChildren();
     stableLength = lineStart = 0;
@@ -236,19 +265,21 @@ export function createMarkdownView(target) {
     tailNodes = [];
   };
   const commitThrough = (text, end) => {
-    if (end > stableLength) target.append(renderFragment(text.slice(stableLength, end)));
+    if (end > stableLength) target.append(renderFragment(text.slice(stableLength, end), references, stableLength));
     stableLength = end;
   };
   // Consumes complete lines not yet seen.
   const consumeLines = (text) => {
     for (let newline = text.indexOf('\n', lineStart); newline !== -1; newline = text.indexOf('\n', lineStart)) {
       const line = text.slice(lineStart, newline).replace(/\r$/, ''), next = newline + 1;
+      const marker = fenceMarker(line);
       if (openCode) {
-        if (FENCE.test(line)) openCode = null;
+        if (marker?.startsWith(fence)) openCode = null;
         else openCode.append(document.createTextNode(line + '\n'));
         stableLength = next;
-      } else if (FENCE.test(line)) {
+      } else if (marker) {
         commitThrough(text, lineStart);
+        fence = marker;
         const pre = document.createElement('pre');
         openCode = document.createElement('code');
         pre.append(openCode); target.append(pre);
@@ -260,10 +291,10 @@ export function createMarkdownView(target) {
   const renderTail = (text) => {
     const tail = text.slice(stableLength);
     if (!openCode) {
-      const fragment = renderFragment(tail);
+      const fragment = renderFragment(tail, references, stableLength);
       tailNodes = [...fragment.childNodes];
       target.append(fragment);
-    } else if (!FENCE.test(tail)) {
+    } else if (!fenceMarker(tail)?.startsWith(fence)) {
       // The unfinished last line of an open fence.
       const node = document.createTextNode(tail + '\n');
       tailNodes = [node];

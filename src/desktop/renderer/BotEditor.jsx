@@ -1,16 +1,18 @@
 import React, { useLayoutEffect, useState } from 'react';
-import { Button, FormError, Field, Toggle, SettingRow, SettingsGroup } from './ui.jsx';
+import { Button, Select, FormError, Field, Toggle, SettingRow, SettingsGroup } from './ui.jsx';
 import { EditorDialog, EditorForm, useFields, useSubmission } from './EditorForm.jsx';
-import { botAccentStyle, MAIN_BOT } from './bot-appearance.js';
+import { MAIN_BOT } from './bot-appearance.js';
 import { taskCountText } from './bots-view.js';
 import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor, AvatarPicker } from './AvatarPicker.jsx';
 import { WhenFields } from './ScheduleParts.jsx';
 import { BriefSources } from './SchedulePreview.jsx';
-import { briefFields, isDailyBrief } from '../../daily-brief.js';
+import { briefFields, FOLLOW_UP_SCOPE, isBriefFollowUp, isDailyBrief } from '../../daily-brief.js';
+import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
+import { templateSpecialty, MAX_SPECIALTY_CHARS } from '../../bot-profile.js';
 import { DEFAULT_WHEN, canBecomeBot, describeSchedule, isHealthJob, scheduleFrom } from './schedule-view.js';
-import { BOT_STARTERS, DEFAULT_MISSION, editorForm } from './bot-editor.js';
+import { BOT_STARTERS, DEFAULT_MISSION, editorForm, specialtyPreview } from './bot-editor.js';
 
 // Templates are instruction drafts. Switching presets must keep the
 // identity the user chose and restore any edits when they switch back.
@@ -29,9 +31,12 @@ function Starters({ form, selected, onChoose }) {
 
 // A profile edit never rewrites a task or reschedules the original mission,
 // even when another process changed it.
-export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, onSave, onCancel, onDuplicate, onRemove }) {
+export function BotEditor({ entry, draft, specialist, duplicate, profiles, limits, onBrief, onSave, onCancel, onDuplicate, onRemove }) {
   const { lookFor } = useBotProfiles();
-  const [initial] = useState(() => editorForm(entry, lookFor, duplicate, profiles));
+  const [initial] = useState(() => {
+    const base = editorForm(entry, lookFor, duplicate, profiles);
+    return specialist && !entry ? { ...base, name: specialist.name, instructions: specialist.instructions, label: 'Custom' } : base;
+  });
   const [restored, setRestored] = useState(() => draft?.current?.form);
   const { values: form, setValues: setForm, input } = useFields(restored ?? initial);
   const [saved, setSaved] = useState(null);
@@ -39,26 +44,49 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
     if (draft) draft.current = form === initial ? null : { form };
   }, [draft, form]);
   const [expanded, setExpanded] = useState(false);
+  const [addingInstructions, setAddingInstructions] = useState(false);
   const creating = !entry || duplicate;
   const template = form.label ?? BOT_STARTERS.find(item => item.instructions === initial.instructions)?.label ?? 'Custom';
   const change = fields => setForm(previous => ({ ...previous, ...fields }));
   const closePreview = () => setExpanded(false);
   const cancel = () => { if (draft) draft.current = null; onCancel(); };
+  const mission = form.instructions.trim() || DEFAULT_MISSION;
+  const automatic = specialtyPreview(mission, creating ? null : entry.item);
+  const specialtyHint = form.specialty.trim()
+    ? 'All bots see this label. Clear it for automatic suggestions.'
+    : templateSpecialty(mission) ? 'All bots see this label. Enter your own to replace it.'
+      : 'Your AI provider reads saved instructions. All bots see the label.';
   const nameField = <Field label="Bot name">
     <input {...input('name')} maxLength={MAX_NAME_CHARS} required pattern=".*\S.*"
-      autoFocus autoComplete="off" placeholder="Name your bot" />
+      autoFocus={creating} autoComplete="off" placeholder="Name your bot" />
+  </Field>;
+  const specialtyField = <Field label="Specialty (optional)" hint={specialtyHint}>
+    <input {...input('specialty')} name="specialty" maxLength={MAX_SPECIALTY_CHARS} autoComplete="off"
+      placeholder={automatic} />
+    <span className="sr-only" aria-live="polite">{!form.specialty.trim() && automatic}</span>
+  </Field>;
+  const instructionsField = <Field label="Instructions (optional)">
+    <textarea rows={creating ? 2 : 5} {...input('instructions')} autoFocus={addingInstructions} maxLength={limits?.mission ?? MAX_PROMPT_CHARS}
+      placeholder={creating ? 'e.g. Compare supplier quotes and flag price changes.' : DEFAULT_MISSION} />
   </Field>;
   const picker = <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
-    compact={creating} onExpand={() => setExpanded(true)}>{creating && nameField}</AvatarPicker>;
+    compact={creating} onExpand={() => setExpanded(true)}>
+    {creating && <>
+      {nameField}
+      {!specialist && !duplicate && (addingInstructions || restored?.instructions ? instructionsField :
+        <Button className="add-instructions" small variant="text" icon="plus" onClick={() => setAddingInstructions(true)}>Add instructions</Button>)}
+      {specialtyField}
+    </>}
+  </AvatarPicker>;
   const submit = async () => {
     setSaved(null);
     // A new visit starts fresh while Create is pending. Only restore a
     // refused submission if another editor hasn't since claimed the slot.
     const pending = {};
     if (draft) draft.current = pending;
-    const { name, instructions, look, approvalMode, computer } = form;
+    const { name, specialty, look, approvalMode, computer } = form;
     try {
-      await onSave({ name: name.trim(), instructions: instructions.trim() || DEFAULT_MISSION, look, approvalMode, computer });
+      await onSave({ name: name.trim(), specialty: specialty.trim(), instructions: mission, look, approvalMode, computer });
       setRestored(null);
       if (!creating) setSaved(form);
     } catch (error) {
@@ -67,7 +95,7 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
     }
   };
   return <>
-    <EditorForm className="bot-editor" onSubmit={submit} style={botAccentStyle(form.look.color)} submitDisabled={!form.name.trim()}
+    <EditorForm className="bot-editor" onSubmit={submit} submitDisabled={!form.name.trim()}
       onCancel={cancel} cancelLabel={saved === form ? 'Done' : 'Cancel'} submitLabel={creating ? 'Create bot' : 'Save changes'}
       actions={!creating && <>
         <Button variant="text" className="duplicate" icon="copy" iconSize={16} onClick={onDuplicate}>Duplicate</Button>
@@ -75,27 +103,33 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
       </>}>
       {restored && <div className="page-note spread">
         <span role="status">Draft restored</span>
-        <Button small variant="text" onClick={() => { setForm(initial); setRestored(null); }}>Start over</Button>
+        <Button small variant="text" onClick={() => { setForm(initial); setRestored(null); setAddingInstructions(false); }}>Start over</Button>
       </div>}
       {duplicate && <p className="page-note">The copy starts with a fresh notebook, skills and memory. Messages and scheduled tasks stay with the original bot.</p>}
       <div className="bot-form">
         <div className="bot-fields">
-          {creating ? picker : <>
-            {nameField}
+          {creating ? <>
+            {picker}
+            {specialist && <>
+              <Field label="Workflow instructions">
+                <textarea rows={8} {...input('instructions')} required maxLength={limits?.mission ?? 8000} />
+              </Field>
+              <p className="page-note">Check the steps and remove anything private. This bot starts with its own memory and skills. Existing rules for all bots apply.</p>
+            </>}
+          </> : <>
+            <section className="bot-appearance">
+              <h3>Appearance</h3>
+              {picker}
+            </section>
+            <div className="bot-identity-fields">{nameField}{specialtyField}</div>
             <div className="profile-templates vstack">
               <span>Instruction template</span>
               <Starters form={form} selected={template} onChoose={change} />
             </div>
-            <Field label="Instructions (optional)">
-              <textarea rows={5} {...input('instructions')} maxLength={limits?.mission ?? 8000} placeholder={DEFAULT_MISSION} />
-            </Field>
+            {instructionsField}
             {onBrief && template === 'Briefing' && <div>
               <Button className="profile-brief" small icon="clock" onClick={onBrief}>Set up a daily brief</Button>
             </div>}
-            <details className="bot-appearance">
-              <summary>Appearance <BotAvatar look={form.look} size={22} /></summary>
-              {picker}
-            </details>
           </>}
         </div>
       </div>
@@ -110,19 +144,27 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
 export function DeleteBotDialog({ bot, onDelete, onCancel }) {
   const [clear, setClear] = useState(false);
   const tasks = bot.schedule ? [bot, ...bot.tasks] : bot.tasks;
+  // Live activity can refresh the list under the user's pointer. Ask
+  // the host to check the set they opened, even if the new tasks have
+  // already rendered. A failed attempt reloads the list for review.
+  const [taskIds, setTaskIds] = useState(() => tasks.map(task => task.id));
+  useLayoutEffect(() => {
+    if (!taskIds) setTaskIds(tasks.map(task => task.id));
+  }, [taskIds, tasks]);
   const remove = async () => {
+    if (!onDelete) return;
     const clearBrowser = Boolean(clear && bot.hasPrivateBrowser);
-    try { await onDelete({ tasks: tasks.length, taskIds: tasks.map(task => task.id), clearBrowser }); }
-    catch (error) { setClear(false); throw error; }
+    try { await onDelete({ tasks: taskIds.length, taskIds, clearBrowser }); }
+    catch (error) { setClear(false); setTaskIds(null); throw error; }
   };
-  const label = `Delete ${bot.name}?`;
+  const label = `Delete ${bot.qualifiedName ?? bot.name}?`;
   return <EditorDialog label={label} className="task-dialog" onCancel={onCancel}>
     <EditorForm className="delete-bot" onCancel={onCancel} submitVariant="danger" submitLabel="Delete bot" savingLabel="Deleting…"
-      onSubmit={remove}>
+      onSubmit={remove} submitDisabled={!onDelete} cancelLabel={onDelete ? 'Cancel' : 'Close'}>
       <div className="profile-header"><h2><BotAvatar id={bot.id} size={36} />{label}</h2></div>
       <p className="row-text">This stops work in progress and deletes {tasks.length ? `${taskCountText(bot)}, the notebook, skills, memory and reports` : 'the notebook, skills, memory and reports'}.</p>
       <p className="row-text">Saved messages, files and shared sign-ins stay on this computer.</p>
-      {bot.hasPrivateBrowser && <Toggle id="delete-bot-browser" label="Clear this bot’s separate browser" checked={clear} onChange={setClear}
+      {onDelete && bot.hasPrivateBrowser && <Toggle id="delete-bot-browser" label="Clear this bot’s separate browser" checked={clear} onChange={setClear}
         description="Sign out of websites and clear site data, cache and browsing history for this bot only." />}
       {tasks.length > 0 && <details>
         <summary>Review tasks</summary>
@@ -190,15 +232,20 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
   const item = entry?.item;
   const health = isHealthJob(item);
   const brief = initial?.brief || isDailyBrief(item);
-  const { values: form, input, change } = useFields(() => entry ? editorForm(entry, lookFor)
-    : { ...DEFAULT_WHEN, kind: initial?.brief ? 'daily' : DEFAULT_WHEN.kind,
-        name: initial?.name ?? '', instructions: initial?.instructions ?? '', approvalMode: 'auto', briefSource: initial?.briefSource });
+  const followUp = initial?.followUp || isBriefFollowUp(item);
+  const { values: form, input, change } = useFields(() => entry ? { ...editorForm(entry, lookFor), notificationMode: item.notificationMode ?? 'always' }
+    : { ...DEFAULT_WHEN, notificationMode: 'always', kind: initial?.brief ? 'daily' : DEFAULT_WHEN.kind,
+        name: initial?.name ?? '', instructions: initial?.instructions ?? '', approvalMode: 'auto', briefSource: initial?.briefSource,
+        ...(followUp && { kind: 'once', at: initial.at, approvalMode: 'ask' }) });
   const schedule = scheduleFrom(form);
   const convert = !mission && form.learns;
+  const recurring = !mission && !health && !convert && form.kind !== 'once';
   const submit = () => {
     if (form.instructions.length > MAX_PROMPT_CHARS) throw new Error(`Shorten the instructions to ${MAX_PROMPT_CHARS} characters.`);
     return onSave({ name: form.name.trim(), prompt: form.instructions.trim(), schedule,
       approvalMode: health ? undefined : form.approvalMode,
+      ...(recurring && { notificationMode: form.notificationMode }),
+      ...(followUp && { scope: FOLLOW_UP_SCOPE, approvalMode: 'ask' }),
       ...(brief && !mission && briefFields(form.briefSource)) }, convert);
   };
   const fixedTime = form.time && ['daily', 'weekdays', 'weekly'].includes(form.kind);
@@ -210,7 +257,9 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
     </div>
     <div className="bot-fields">
       {mission ? <p className="row-text">{item.mission}</p> : <>
-        {initial && !initial.brief && <p className="page-note">Only your original request is copied. Chat history, attachments, invited bots and approvals stay behind.</p>}
+        {initial?.workflow && <p className="page-note">Check the instructions, then choose when to run. No files or permissions carry over.</p>}
+        {followUp && <p className="page-note">Read-only follow-up · Review the item, instructions and local time before saving. The source stays unchanged.</p>}
+        {initial && !initial.brief && !initial.workflow && !followUp && <p className="page-note">Only your original request is copied. Chat history, attachments, invited bots and approvals stay behind.</p>}
         {initial?.needsContext && <label className="page-warning">
           <input type="checkbox" required /> {initial.attached ? 'The original files won’t be attached. ' : 'This may refer to earlier context. '}
           I’ve included everything this task needs in the instructions.
@@ -226,8 +275,20 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
       </>}
       {brief && <BriefSources source={form.briefSource} onChange={mission ? null : value => change('briefSource', value)} />}
       <WhenFields form={form} input={input} allowManual={mission} schedule={schedule} item={item}
-        preview={{ owner, approvalMode: form.approvalMode, direct: health, host, showAccount: Boolean(initial), brief }} />
-      {!mission && canBecomeBot(item) && <Toggle id="bot-learns" label="Make this task a bot" checked={Boolean(convert)}
+        preview={{ owner, approvalMode: form.approvalMode, direct: health, host, showAccount: Boolean(initial), brief, followUp }} />
+      {recurring && <Field label="Notifications" hint={{
+        always: 'Get a notification after each run. Every run saves a report.',
+        changes: 'The first verified check sets a baseline. Get alerts for changes, incomplete checks or work needing attention.',
+        attention: 'Only alert for problems, requests for review or outstanding work. Reports stay available.',
+        digest: 'Get a digest on the first run after 24 hours. See its results in Task history. Problems and open work still alert right away.',
+      }[form.notificationMode]}>
+        <Select {...input('notificationMode')}>
+          {Object.entries(NOTIFICATION_MODES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </Select>
+      </Field>}
+      {item?.historyRevision && (form.instructions.trim() !== item.prompt || form.briefSource !== item.briefSource || !recurring) &&
+        <p className="page-note">Saving this change resets the comparison history. Run reports stay available.</p>}
+      {!mission && !followUp && canBecomeBot(item) && <Toggle id="bot-learns" label="Make this task a bot" checked={Boolean(convert)}
         onChange={learns => change('learns', learns)} description="Give this task its own profile and notebook. Past runs stay available. You can’t undo this." />}
     </div>
   </EditorForm>;

@@ -3,10 +3,14 @@
 // explicit. An older scheduler sees the original bot record and ignores
 // the new tasks rather than running them without their bot's context.
 export const MAX_BOTS = 40;
+export const DEFAULT_MISSION = "Help with requests I send here. Ask what I need before starting a task.";
 export const BOT_ID_PATTERN = /^[a-f0-9]{8}$/;
 export const isBotId = id => typeof id === "string" && BOT_ID_PATTERN.test(id);
 export const isBotJob = job => job?.kind === "bot";
 export const ownerOf = job => isBotJob(job) ? job.id : job?.ownerBotId ?? null;
+// A named task or timed mission keeps its reports together, even if the
+// user runs it early or removes the mission's timing afterwards.
+export const hasTaskThread = job => !isBotJob(job) || Boolean(job.schedule || job.missionThread);
 
 // The scheduler keeps its existing single queue. Only this codec turns
 // the stored tree into queue entries and back, inside the schedule lock.

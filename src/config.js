@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isEnvisionAddress, apiDialect, checkEnvisionToken, envisionModel } from "./envision.js";
 import { runtimeKind } from "./model-runtimes/common.js";
 import { mkdirSync, lstatSync, realpathSync } from "node:fs";
@@ -190,6 +191,14 @@ function configLineKey(line) {
   return trimmed.slice(0, trimmed.indexOf("=")).trim();
 }
 
+// A quick pause and resume can fall between two background checks.
+// Store the revision with the switch, under the same lock. A comment
+// is ignored by older readers and never becomes a model setting.
+const scheduleMarker = /^# Gizmo scheduling resumed ([a-f0-9-]{36})$/m;
+export function schedulingRevision() {
+  return configStore.read().match(scheduleMarker)?.[1];
+}
+
 // Updates keys where they already appear (every occurrence, since the last
 // one wins on read), appends new keys, and keeps comments and ordering.
 // The file is read and replaced under its lock, so two Gizmo processes
@@ -229,7 +238,10 @@ function configChange(input, { forApiUrl, setupFrom } = {}) {
     const inFile = keptInFile(config, current);
     configDamage = null;
     const written = new Set();
+    const resumed = current.SCHEDULER_ENABLED === "0" && Object.hasOwn(config, "SCHEDULER_ENABLED") &&
+      String(config.SCHEDULER_ENABLED).trim() !== "0";
     const lines = configLines(text).flatMap((line) => {
+      if (resumed && scheduleMarker.test(line)) return [];
       const key = configLineKey(line);
       if (key === null || !Object.hasOwn(config, key)) return [line];
       if (!inFile(key)) return [];
@@ -239,6 +251,7 @@ function configChange(input, { forApiUrl, setupFrom } = {}) {
     for (const [key, value] of Object.entries(config)) {
       if (!written.has(key) && inFile(key)) lines.push(`${key}=${value}`);
     }
+    if (resumed) lines.push(`# Gizmo scheduling resumed ${randomUUID()}`);
     return lines.join("\n") + "\n";
   };
 }
@@ -301,6 +314,8 @@ export function readTunables(config = readSavedConfig()) {
     // using the characters-per-token ratio measured from recent replies.
     contextTokens: values.CONTEXT_TOKENS,
     compaction: values.COMPACTION,
+    backgroundCompaction: values.BACKGROUND_COMPACTION,
+    autoCompactTokens: values.AUTO_COMPACT_TOKENS,
     // US dollars per million tokens, for cost estimates only.
     prices: {
       input: values.PRICE_INPUT_PER_MTOK,

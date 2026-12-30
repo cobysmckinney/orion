@@ -12,7 +12,8 @@ import { shapeSettings } from "../src/desktop/renderer/bot-shape.js";
 import { temporaryFolder } from "./helpers/fixture-home.js";
 
 const fixture = temporaryFolder("orion-preferences-");
-const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null };
+const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null, botGroups: [], pinnedBots: [],
+  automaticFollowUps: true, mutedFollowUps: [], automaticActions: true, mutedActions: [] };
 let serial = 0;
 // A data folder of its own: files names what is in it before the first start.
 function dataFolder(files = {}) {
@@ -45,6 +46,57 @@ test("an upgraded install keeps its usage figures on", async () => {
   assert.equal((await createPreferences(withSessions).ensure()).showUsage, true, "saved conversations");
 });
 
+test("follow-ups work without setup, can be muted separately, and respect deletion and transfer", async () => {
+  const data = dataFolder({ config: "MODEL=fixture\n" });
+  const preferences = createPreferences(data);
+  assert.equal((await preferences.ensure()).automaticFollowUps, true);
+  await preferences.set({ automaticFollowUps: false, mutedFollowUps: ["main", "abeccbad"] });
+  for (const mutedFollowUps of ["main", ["main", "main"], ["bad"], [undefined]]) {
+    await assert.rejects(preferences.set({ automaticFollowUps: true, mutedFollowUps }));
+  }
+  await assert.rejects(preferences.set({ automaticFollowUps: 0 }));
+  const saved = createPreferences(data).read();
+  assert.equal(saved.automaticFollowUps, false);
+  assert.deepEqual(saved.mutedFollowUps, ["main", "abeccbad"]);
+  assert.deepEqual(portablePreferences(JSON.stringify({ mutedFollowUps: ["main", "main", {}], automaticFollowUps: "bad" })), { mutedFollowUps: ["main"] });
+  await preferences.forgetBot("abeccbad");
+  assert.deepEqual(preferences.read().mutedFollowUps, ["main"]);
+});
+
+test("automatic work defaults on and can be muted without losing messages", async () => {
+  const data = dataFolder({ config: "MODEL=fixture\n" });
+  const preferences = createPreferences(data);
+  assert.equal((await preferences.ensure()).automaticActions, true);
+  await preferences.set({ mutedActions: ["main", "abeccbad"] });
+  await assert.rejects(preferences.set({ automaticActions: false, mutedActions: ["main", "main"] }));
+  await assert.rejects(preferences.set({ automaticActions: "yes" }));
+  assert.equal(preferences.read().automaticActions, true);
+  assert.equal(preferences.read().automaticFollowUps, true);
+  assert.deepEqual(createPreferences(data).read().mutedActions, ["main", "abeccbad"]);
+  assert.deepEqual(portablePreferences(JSON.stringify({ mutedActions: ["main", {}, "main"], automaticActions: "yes" })), { mutedActions: ["main"] });
+  await preferences.forgetBot("abeccbad");
+  assert.deepEqual(preferences.read().mutedActions, ["main"]);
+  await preferences.set({ automaticActions: false });
+  assert.equal(createPreferences(data).read().automaticActions, false);
+});
+
+test("resuming a bot leaves its local permission revision out of the window and data transfer", async () => {
+  const data = dataFolder();
+  const preferences = createPreferences(data);
+  await preferences.ensure();
+  await preferences.set({ mutedActions: ["abeccbad"] });
+  const saved = await preferences.set({ mutedActions: [] });
+  const raw = () => JSON.parse(readFileSync(data.path, "utf8"));
+  const { automaticResumes } = raw();
+  assert.ok(automaticResumes.abeccbad);
+  assert.deepEqual(saved, defaults);
+  assert.equal(portablePreferences(readFileSync(data.path, "utf8")).automaticResumes, undefined);
+  await preferences.set({ theme: "dark", automaticActions: true, mutedActions: [] });
+  assert.deepEqual(raw().automaticResumes, automaticResumes);
+  await preferences.forgetBot("abeccbad");
+  assert.equal(raw().automaticResumes.abeccbad, undefined);
+});
+
 test("changes are checked whole, saved, and keep fields another release wrote", async () => {
   const data = dataFolder();
   const preferences = createPreferences(data);
@@ -59,6 +111,25 @@ test("changes are checked whole, saved, and keep fields another release wrote", 
   }
   await assert.rejects(preferences.set({ showUsage: false, autoDoneDays: 2 }));
   assert.deepEqual(preferences.read(), expected, "nothing of a refused change is saved");
+});
+
+test("bot groups persist, transfer only names and ids and reject malformed edits atomically", async () => {
+  const data = dataFolder(), preferences = createPreferences(data);
+  const team = { id: "group-12345678", name: "Admin Team", botIds: ["main", "abcdef01"] };
+  await preferences.set({ botGroups: [team], theme: "dark" });
+  await assert.rejects(preferences.set({ theme: "light", botGroups: [{ ...team, botIds: ["main", "main"] }] }), /bot groups/);
+  const restored = createPreferences(data).read();
+  assert.equal(restored.theme, "dark");
+  assert.deepEqual(restored.botGroups, [team]);
+  const imported = portablePreferences(JSON.stringify({ botGroups: [
+    { ...team, profiles: [{ prompt: "unrelated" }] }, { id: "bad", botIds: ["main"] },
+  ] }));
+  assert.deepEqual(imported, { botGroups: [team] });
+  const other = dataFolder();
+  restorePreferences(imported, other.path);
+  assert.deepEqual(createPreferences(other).read().botGroups, [team]);
+  await preferences.set({ botGroups: [] });
+  assert.deepEqual(createPreferences(data).read().botGroups, []);
 });
 
 test("unusable saved values read as the defaults", () => {
@@ -78,7 +149,38 @@ test("the theme is System, Light or Dark, kept in this file that 6.4 does not re
   assert.deepEqual([...THEMES], ["system", "light", "dark"]);
 });
 
+test("sidebar pins keep their order across launches, reject invalid edits and clear explicitly", async () => {
+  const data = dataFolder();
+  const prefs = createPreferences(data);
+  await prefs.ensure();
+  const pinnedBots = ["ab123456", "main", "deadbeef"];
+  await prefs.set({ pinnedBots });
+  assert.deepEqual((await createPreferences(data).ensure()).pinnedBots, pinnedBots);
+  for (const bad of [null, "main", {}, ["chat-1"], [{}], ["main", "main"], [...pinnedBots, "12345678"]]) {
+    await assert.rejects(prefs.set({ pinnedBots: bad, showUsage: true }), /different bots/);
+  }
+  assert.deepEqual(prefs.read(), { ...defaults, pinnedBots });
+  const damaged = { pinnedBots: ["bad", pinnedBots[0], pinnedBots[0], {}, "main", "deadbeef", "12345678"] };
+  assert.deepEqual(preferencesView(damaged).pinnedBots, pinnedBots);
+  assert.deepEqual(portablePreferences(JSON.stringify(damaged)), { pinnedBots });
+  await prefs.set({ pinnedBots: [] });
+  assert.deepEqual(createPreferences(data).read().pinnedBots, []);
+});
+
 const looks = { main: { shape: 2, color: 0 }, ab123456: { shape: { ...shapeSettings(3), tilt: 25 }, color: "#aabbcc" } };
+
+test("confirmed bot removal updates its appearance, membership and pin under the preferences lock", async () => {
+  const data = dataFolder(), prefs = createPreferences(data);
+  await prefs.ensure();
+  const group = { id: "group-12345678", name: "Admin Team", botIds: ["main", "ab123456", "1234abcd"] };
+  const other = { id: "group-87654321", name: "Research", botIds: ["42424242"] };
+  const saved = await prefs.set({ botGroups: [group, other], pinnedBots: ["ab123456", "main", "1234abcd"], botLooks: looks, theme: "dark" });
+  await assert.rejects(prefs.forgetBot("main"), /Invalid bot id/);
+  await prefs.forgetBot("87654321");
+  assert.deepEqual(prefs.read(), saved);
+  await Promise.all([prefs.forgetBot("ab123456"), createPreferences(data).forgetBot("1234abcd")]);
+  assert.deepEqual(prefs.read(), { ...saved, pinnedBots: ["main"], botGroups: [{ ...group, botIds: ["main"] }, other], botLooks: { main: looks.main } });
+});
 
 test("portable bot looks retain presets and custom faces and cannot carry arbitrary nested data", async () => {
   const data = dataFolder(), prefs = createPreferences(data);

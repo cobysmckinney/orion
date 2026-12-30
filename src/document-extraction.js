@@ -1,5 +1,6 @@
 // Bounded, read-only UTF-8 document views. Handles are ephemeral, not artifacts.
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, read, readFileSync, statSync } from 'node:fs';
+import { promisify } from 'node:util';
 import { extname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { resolveAbsPath, isPrivateConfigFile } from './paths.js';
@@ -12,6 +13,9 @@ import { parsePdf, withPdfSlot } from './pdf-extraction.js';
 import { MAX_ITEMS, MAX_ITEM_CHARS } from './ooxml-package.js';
 import { searchQuery, searchItems, searchNote } from './document-search.js';
 import { MAX_DOCUMENT_BYTES as MAX_BYTES } from './constants.js';
+import { createWorkerQueue } from './worker-queue.js';
+import { workspaceConversation, workspaceDirectory } from './workspace.js';
+import { botKnowledge } from './bot-knowledge.js';
 
 const MAX_RECORDS = MAX_ITEMS;
 // A page of items is at most this much JSON, like read_file's and web_fetch's
@@ -23,6 +27,8 @@ const MAX_PAGE_CHARS = 40_000;
 const MAX_HEADER_CHARS = 8_000;
 const MAX_HANDLES = 32;
 const TIME_MS = 5_000;
+const workerPage = createWorkerQueue(new URL('./document-worker.js', import.meta.url),
+  { label: 'Extraction', timeoutMs: TIME_MS, timeoutIncludesWait: false });
 // Includes worker startup and loading pdf.js, not only parsing.
 const PDF_TIME_MS = 15_000;
 const MAX_PARSED_CACHE = 6;
@@ -30,23 +36,34 @@ const handles = new Map();
 // Parsed documents by content hash, so paging with read_document_excerpt
 // does not parse the whole file again for every page.
 const parsedCache = new Map();
+const pendingPdfs = new Map();
+const cacheKey = (sha, format) => `${sha}:${format}`;
 const formats = new Map([['.txt', 'text'], ['.md', 'text'], ['.log', 'text'], ['.csv', 'csv'], ['.tsv', 'tsv'], ['.docx', 'docx'], ['.xlsx', 'xlsx'], ['.pptx', 'pptx'], ['.pdf', 'pdf']]);
 const methods = { text: 'utf8-lines', csv: 'utf8-rfc4180', tsv: 'utf8-rfc4180', docx: 'bounded-ooxml', xlsx: 'bounded-ooxml', pptx: 'bounded-ooxml', pdf: 'pdf-text-layer' };
 // PDF and Office files: read_file cannot show them, extract_document can.
 export function isBinaryDocument(path) {
   return ['pdf', 'docx', 'xlsx', 'pptx'].includes(formats.get(extname(path).toLowerCase()));
 }
-function cachedParse(sha, format, parseNow) {
-  const key = `${sha}:${format}`;
+function cachedParse(sha, format, signal, parseNow) {
+  const key = cacheKey(sha, format);
   const cached = parsedCache.get(key);
   if (cached) {
     parsedCache.delete(key);
     parsedCache.set(key, cached);
     return cached;
   }
+  // Several queries in one tool batch can arrive before the first parse
+  // finishes. Only share within the same cancellation scope. Every caller
+  // still checks its own file, deadline and handle.
+  const pending = pendingPdfs.get(key);
+  if (pending && pending.signal === signal) return pending.promise;
   const result = parseNow();
   if (result && typeof result.then === 'function') {
-    return result.then(parsed => remember(key, parsed));
+    const promise = result.then(parsed => remember(key, parsed)).finally(() => {
+      if (pendingPdfs.get(key)?.promise === promise) pendingPdfs.delete(key);
+    });
+    pendingPdfs.set(key, { signal, promise });
+    return promise;
   }
   return remember(key, result);
 }
@@ -64,16 +81,57 @@ function bound(value, fallback, maximum, label) {
   if (!Number.isInteger(value) || value < 1 || value > maximum) throw new Error(`${label} must be 1 to ${maximum}.`);
   return value;
 }
-function load(path, signal, deadline) {
+function checkSource(path, signal, deadline) {
   check(signal, deadline);
   if (isPrivateConfigFile(path)) throw new Error('Gizmo private configuration is not exposed to the model.');
-  const stats = statSync(path);
+}
+function checkSize(stats) {
   if (!stats.isFile()) throw new Error('Path is not a regular file.');
   if (stats.size > MAX_BYTES) throw new Error(`Document exceeds the ${MAX_BYTES} byte extraction limit.`);
+}
+function load(path, signal, deadline) {
+  checkSource(path, signal, deadline);
+  checkSize(statSync(path));
   const bytes = readFileSync(path);
   check(signal, deadline);
   if (bytes.length > MAX_BYTES) throw new Error('Document changed or exceeds the extraction limit.');
   return { bytes, sha: createHash('sha256').update(bytes).digest('hex') };
+}
+// A large PDF is rehashed even on a cache hit. Read and hash in chunks so
+// the desktop can handle input and cancellation between them. The dedicated
+// array can be transferred to PDF.js without copying the file again.
+const readChunk = promisify(read);
+const PDF_CHUNK_BYTES = 1 << 20;
+async function loadPdf({ path, sha }, signal, deadline) {
+  checkSource(path, signal, deadline);
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const before = fstatSync(fd, { bigint: true });
+    checkSize(before);
+    const size = Number(before.size);
+    // An excerpt already has a digest. Hold onto its cached parse while
+    // rechecking the source, so this read needs only one chunk of storage.
+    const cached = sha && parsedCache.get(cacheKey(sha, 'pdf'));
+    const bytes = new Uint8Array(cached ? Math.min(size, PDF_CHUNK_BYTES) : size);
+    const hash = createHash('sha256');
+    let offset = 0;
+    while (offset < size) {
+      const start = cached ? 0 : offset;
+      const { bytesRead } = await readChunk(fd, bytes, start, Math.min(size - offset, PDF_CHUNK_BYTES), null);
+      check(signal, deadline);
+      if (!bytesRead) break;
+      hash.update(bytes.subarray(start, start + bytesRead));
+      offset += bytesRead;
+    }
+    // An editor can replace the path while the open descriptor still reads
+    // the previous file. File IDs on Windows need all 64 bits.
+    const after = statSync(path, { bigint: true, throwIfNoEntry: false });
+    if (offset !== size || !after || after.dev !== before.dev || after.ino !== before.ino ||
+        after.size !== before.size || after.mtimeNs !== before.mtimeNs) {
+      throw new Error('Source changed while reading; extract again.');
+    }
+    return { bytes, sha: hash.digest('hex'), cached };
+  } finally { closeSync(fd); }
 }
 // A file longer than the record limit is read up to it, as a workbook is;
 // the warning names what was left out.
@@ -144,12 +202,12 @@ function csv(text, separator, signal, deadline) {
   return csvResult(rows, false, trailingBlanks);
 }
 function csvResult(rows, truncated, trailingBlanks) {
-  const header = rows.shift()?.cells ?? null;
+  const { cells: header = null, ...headerLocation } = rows.shift() ?? {};
   if (header && JSON.stringify(header).length > MAX_HEADER_CHARS) throw new Error('CSV header exceeds the extraction output limit.');
   // A blank line at the end of the file is not a record with one empty cell.
   if (header?.length > 1) rows.length -= trailingBlanks;
   for (const row of rows) if (row.cells.length !== header.length) throw new Error(`Malformed CSV: inconsistent column count at row ${row.row}.`);
-  return { header, items: rows, omitted: truncated ? recordsOmitted('CSV row', null, rows.length) + ` Rows after line ${rows.at(-1)?.end_line ?? 1} were not read.` : null };
+  return { header, headerLocation, items: rows, omitted: truncated ? recordsOmitted('CSV row', null, rows.length) + ` Rows after line ${rows.at(-1)?.end_line ?? 1} were not read.` : null };
 }
 // Adds what a text or CSV read left out to its result's warnings.
 function withOmitted({ omitted, ...result }, warnings = []) {
@@ -308,7 +366,7 @@ function itemCap(value) { return bound(value, MAX_RECORDS, MAX_RECORDS, 'max_ite
 // The first page describes the extraction: its method and its warnings.
 function firstPage(handle, path, sha, format, parsed, count) {
   return { handle, path, source_sha256: sha, format, method: methods[format], header: parsed.header ?? null,
-    complete: parsed.complete ?? true, warnings: parsed.warnings ?? (parsed.items.length ? [] : ['No extractable content.']),
+    complete: parsed.complete ?? true, warnings: parsed.warnings ?? (parsed.items.length || parsed.header?.some(Boolean) ? [] : ['No extractable content.']),
     ...page(parsed, 1, count) };
 }
 // Later pages do not repeat the method and warnings: the source hash is
@@ -317,11 +375,12 @@ function laterPage(handle, path, sha, format, parsed, start, count, offset) {
   return { handle, path, source_sha256: sha, format, ...(parsed.header ? { header: parsed.header } : {}),
     complete: parsed.complete ?? true, ...page(parsed, start, count, offset) };
 }
-function openHandle(path, sha, format) {
-  const handle = randomUUID();
+const handleScope = () => JSON.stringify([workspaceConversation(), workspaceDirectory(), botKnowledge().id]);
+
+function rememberHandle(result, scope) {
   if (handles.size >= MAX_HANDLES) handles.delete(handles.keys().next().value);
-  handles.set(handle, { path, sha, format });
-  return handle;
+  handles.set(result.handle, { path: result.path, sha: result.source_sha256, format: result.format, scope });
+  return result;
 }
 // With a query, max_items caps the matches instead.
 const DEFAULT_MATCHES = 20;
@@ -343,7 +402,7 @@ function checkArguments(args) {
 }
 // The first page or, with a query, the matches.
 function openedResult(args, path, sha, format, parsed, signal, deadline) {
-  const handle = openHandle(path, sha, format);
+  const handle = randomUUID();
   if (args.query === undefined) return firstPage(handle, path, sha, format, parsed, itemCap(args.max_items));
   return searchPage(handle, path, sha, format, parsed, searchQuery(args.query), matchCap(args.max_items), () => check(signal, deadline));
 }
@@ -351,7 +410,7 @@ function openedResult(args, path, sha, format, parsed, signal, deadline) {
 function documentOf(args, excerpt) {
   if (excerpt) {
     const entry = handles.get(args.handle);
-    if (!entry) throw new Error('Unknown or expired document handle; extract again.');
+    if (!entry || entry.scope !== handleScope()) throw new Error('Unknown or expired document handle; extract again.');
     return { path: entry.path, format: entry.format, sha: entry.sha };
   }
   if (typeof args.path !== 'string' || !args.path.trim()) throw new Error('extract_document needs a path.');
@@ -362,30 +421,48 @@ function documentOf(args, excerpt) {
 }
 const unavailable = (error, excerpt) => ({ error: error.message, complete: false, warnings: [excerpt ? 'Excerpt unavailable.' : 'Extraction unavailable.'] });
 // extract_document (excerpt false) or read_document_excerpt (true), for every
-// format. The result is a promise when the parse is one (PDF), else a value.
+// format. Handles stay with the host across worker retirement. Agent calls
+// have a signal and use the worker. Direct library calls can still run inline.
 function readDocument(args, context, excerpt) {
   try {
+    if (context.signal?.aborted) throw new Error('Extraction cancelled.');
     const document = documentOf(args, excerpt);
     const start = excerpt ? bound(args.start, 1, MAX_RECORDS, 'start') : 1;
     const count = itemCap(args.max_items);
     if (!excerpt) checkArguments(args);
+    const scope = handleScope();
+    const finish = result => excerpt ? result : rememberHandle(result, scope);
     const read = () => readSource(document, args, context.signal, excerpt, start, count);
-    if (document.format === 'pdf') return withPdfSlot(context.signal, read).catch(error => unavailable(error, excerpt));
-    return read();
+    const failed = error => unavailable(error, excerpt);
+    if (document.format === 'pdf') return withPdfSlot(context.signal, read).then(finish, failed);
+    if (context.signal) {
+      const { handle, max_items, query, offset } = args;
+      return workerPage({ document, args: { handle, max_items, query, offset }, excerpt, start, count }, context.signal).then(finish, failed);
+    }
+    return finish(read());
   } catch (error) { return unavailable(error, excerpt); }
 }
+
+// Worker entry. Always reload and hash the source before using a parsed
+// cache entry. Only the bounded result crosses the thread boundary.
+export function readDocumentPage({ document, args, excerpt, start, count }) {
+  return readSource(document, args, null, excerpt, start, count);
+}
 function readSource(document, args, signal, excerpt, start, count) {
-  const deadline = Date.now() + (document.format === 'pdf' ? PDF_TIME_MS : TIME_MS);
-  const { bytes, sha } = load(document.path, signal, deadline);
-  if (excerpt && sha !== document.sha) throw new Error('Source changed since extraction; extract again.');
-  const finish = parsed => {
-    if (excerpt && start > parsed.items.length + 1) throw new Error('Excerpt start is past the end.');
-    check(signal, deadline);
-    return excerpt ? laterPage(args.handle, document.path, sha, document.format, parsed, start, count, itemOffset(args.offset))
-      : openedResult(args, document.path, sha, document.format, parsed, signal, deadline);
+  const { path, format } = document;
+  const deadline = Date.now() + (format === 'pdf' ? PDF_TIME_MS : TIME_MS);
+  const extract = ({ bytes, sha, cached }) => {
+    if (excerpt && sha !== document.sha) throw new Error('Source changed since extraction; extract again.');
+    const finish = parsed => {
+      if (excerpt && start > parsed.items.length + 1) throw new Error('Excerpt start is past the end.');
+      check(signal, deadline);
+      return excerpt ? laterPage(args.handle, path, sha, format, parsed, start, count, itemOffset(args.offset))
+        : openedResult(args, path, sha, format, parsed, signal, deadline);
+    };
+    const parsed = cachedParse(sha, format, signal, () => cached ?? parse(bytes, format, signal, deadline));
+    return typeof parsed?.then === 'function' ? parsed.then(finish) : finish(parsed);
   };
-  const parsed = cachedParse(sha, document.format, () => parse(bytes, document.format, signal, deadline));
-  return typeof parsed?.then === 'function' ? parsed.then(finish) : finish(parsed);
+  return format === 'pdf' ? loadPdf(document, signal, deadline).then(extract) : extract(load(path, signal, deadline));
 }
 // A PDF's result is always a promise, its refusals too.
 const settled = (result, pdf) => (pdf ? Promise.resolve(result) : result);

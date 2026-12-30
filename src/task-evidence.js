@@ -19,6 +19,86 @@ function actionTarget(name, args) {
 // Untargeted actions (run_shell, custom tools, memory_save, ...) are matched
 // by their exact operation. Only a digest is kept: sessions never store arguments.
 const operationHash = (name, args) => createHash('sha256').update(toolOperationKey({ name, args })).digest('hex');
+// Do not let another frame, a cosmetic argument change or an automatic
+// continuation reopen a decision. Keep only hashes, never a second copy
+// of a command, a file body, recipients or a model's explanation.
+export function denialKey(name, args = {}) {
+  if (FILE_MUTATIONS.has(name) || name === 'copy_path') {
+    const target = args.path ?? args.file_path ?? args.source;
+    if (typeof target === 'string') return operationHash(name, {
+      path: fileTarget(target) ?? target,
+      ...(typeof args.destination === 'string' && { destination: fileTarget(args.destination) ?? args.destination }),
+    });
+  }
+  if (name === 'run_shell') {
+    return operationHash('run_shell', { command: String(args.command ?? '').trim(), cwd: fileTarget(args.cwd || '.') });
+  }
+  return operationHash(name, args);
+}
+// A denial holds this whole file against reworded retries until the user
+// revises the task. Even then the exact refused edit stays refused. Ignore
+// descriptions, preconditions and spelling variations of the same path.
+export function refusalKeys(name, args, targets) {
+  // Labels, categories and provenance can change without changing the
+  // preference. Hold the content too, but only an exact proposal is
+  // eligible for a requested retry. No text is added to the session.
+  if (name === 'memory_save' && typeof args?.content === 'string') {
+    const content = args.content.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
+    return { keys: [denialKey(name, args)], equivalent: operationHash('memory-content', { content }) };
+  }
+  if (name !== 'edit_file' || typeof args?.new_str !== 'string' || typeof args.path !== 'string') {
+    return { keys: (targets?.length ? targets : [args]).map(target => denialKey(name, target)) };
+  }
+  const lines = text => text.replace(/\r\n/g, '\n');
+  const path = fileTarget(args.path) ?? args.path;
+  const old = typeof args.old_str === 'string' ? lines(args.old_str) : '';
+  const editTarget = operationHash(name, { path });
+  const change = operationHash(name, { path, old, next: lines(args.new_str), all: args.replace_all === true });
+  return { keys: [change, editTarget], editTarget, selection: old ? operationHash(name, { path, old }) : null };
+}
+export const MAX_DENIALS = 256;
+const knowledgeWrites = new Set(['memory_save', 'save_skill', 'update_skill', 'bot_notebook']);
+export const isKnowledgeWrite = name => knowledgeWrites.has(name);
+
+// The same information can be proposed as a memory, notebook or skill
+// under a different name. Pause implicit writes in this conversation
+// until the user approves the specific draft. Only keys travel with the
+// session. Temporary directions and unresolved offers use the reply ID.
+export const correctionKey = id => operationHash('correction', { id });
+export const temporaryKey = id => operationHash('one-off', { id });
+export const reviewKey = id => operationHash('unconfirmed', { id });
+export function savedKnowledgeHolds(value, replies = [], evidence = null) {
+  if (value === undefined) {
+    // Older chats kept only action outcomes and cannot identify a rejected
+    // tool's draft. Do not infer consent from a later unrelated success.
+    if (evidence?.knowledgeHeld || evidence?.learningRefusal ||
+        replies.some(reply => reply.actions.some(action => action.state === 'denied' && isKnowledgeWrite(action.tool)))) {
+      return ['review'];
+    }
+    return replies.filter(reply => reply.correction === 'offered' || reply.correction === 'dismissed' ||
+      reply.actions.some(action => action.library && action.undoneAt)).map(reply => correctionKey(reply.id));
+  }
+  // Dropping an old decision on overflow or damage could restore automatic writes.
+  if (!Array.isArray(value) || value.length > MAX_DENIALS || !value.every(revision)) return ['review'];
+  return [...new Set(value)];
+}
+
+// Only a new decision in the originating conversation revokes its
+// background review. Switching to another conversation is not a refusal.
+export function stopLearningReview(ctx) {
+  if (ctx.learningReview?.conversationId === ctx.conversationId) ctx.learningReview = null;
+}
+
+export function holdKnowledge(ctx, key) {
+  stopLearningReview(ctx);
+  if (!ctx.knowledgeHolds.includes(key)) ctx.knowledgeHolds = savedKnowledgeHolds([...ctx.knowledgeHolds, key]);
+}
+
+export function releaseKnowledge(ctx, key) {
+  ctx.knowledgeHolds = ctx.knowledgeHolds.filter(held => held !== key);
+}
+
+const approvalStatuses = new Set(['skipped', 'denied', 'blocked']);
 const inspectionHash = key => typeof key === 'string' && key ? createHash('sha256').update(key).digest('hex') : null;
 
 // Whether a host check can ever verify this action: a file write with a
@@ -157,6 +237,8 @@ export function taskOutcome(evidence) {
 // itself (never from the model's reply): denied, did not run, effect
 // unknown, failed with its exit code, or null when it ran.
 function resultEnding(result, state) {
+  if (state === 'not_executed' && result.approval_status === 'skipped') return 'skipped, nobody to ask';
+  if (state === 'not_executed' && result.approval_status === 'blocked') return 'blocked by policy';
   if (state === 'not_executed') return result.denied ? 'denied, nothing ran' : 'did not run';
   if (state === 'outcome_unknown') return 'effect unknown';
   if (state !== 'failed') return null;
@@ -243,6 +325,7 @@ export function validTaskEvidence(value) {
           !validArtifact(action.artifact, action) || action.artifact.observedAt !== action.observedAt))) return null;
     actions.push({ id: action.id, name: action.name, target: action.target, state: action.state,
       expectedRevision: action.expectedRevision, observedAt: action.observedAt,
+      ...(action.state === 'not_executed' && approvalStatuses.has(action.approvalStatus) && { approvalStatus: action.approvalStatus }),
       ...(action.expectedPredicateHash ? { expectedPredicateHash: action.expectedPredicateHash, operation: action.operation } : {}),
       ...(action.operationHash ? { operationHash: action.operationHash } : {}),
       ...(action.inspectionHash ? { inspectionHash: action.inspectionHash } : {}),
@@ -319,7 +402,17 @@ export function validTaskEvidence(value) {
     if (subrecords.some(item => !item) || ids.includes(value.taskId) || new Set(ids).size !== ids.length ||
         nextChild < subrecords.length) return null;
   }
+  if (value.denials !== undefined && (!Array.isArray(value.denials) || value.denials.length > MAX_DENIALS || !value.denials.every(revision))) return null;
+  for (const subset of [value.heldEditTargets, value.lastRefusal]) {
+    if (subset !== undefined && (!Array.isArray(subset) || subset.length > MAX_DENIALS ||
+        !subset.every(key => value.denials?.includes(key)))) return null;
+  }
   return { version: 1, taskId: value.taskId, actions, observations,
+    ...(value.denials?.length && { denials: [...value.denials] }),
+    ...(value.heldEditTargets?.length && { heldEditTargets: [...value.heldEditTargets] }),
+    ...(value.lastRefusal && { lastRefusal: [...value.lastRefusal] }),
+    ...(value.lastRefusal?.length && value.learningRefusal === true && { learningRefusal: true }),
+    ...(value.denials?.length && value.knowledgeHeld === true && { knowledgeHeld: true }),
     ...(value.archived !== undefined ? { archived: archived.map(item => ({ id: item.id, name: item.name, target: item.target,
       verifiedAt: item.verifiedAt, predicate: item.predicate,
       ...(item.artifact ? { artifact: copyArtifact(item.artifact) } : {}),
@@ -366,6 +459,17 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   const taskObjective = own?.objective ?? storedObjective(objective);
   const excludedActionIds = own?.excludedActionIds ?? [];
   const isRoot = family === null;
+  const denials = new Set(own?.denials);
+  const heldEditTargets = new Set(own?.heldEditTargets);
+  // One prompt can cover multiple targets. "Ask me again" refers to that
+  // decision, never to all the other refusals in a long-running task.
+  let lastRefusal = own?.lastRefusal ?? (denials.size === 1 ? [...denials] : []);
+  // This bit restricts replacement drafts during a retry. It cannot
+  // grant access, and needs no operation, name or content in the session.
+  let learningRefusal = own?.learningRefusal === true;
+  // The last prompt can change. A later file decision must not reopen a
+  // knowledge write under a different name or with a rewritten body.
+  let knowledgeHeld = learningRefusal || own?.knowledgeHeld === true;
   family ??= { children: [], live: new Set(), nextChild: own?.nextChild ?? 0, clock: 0 };
   const familyRecords = () => [family.root, ...family.children];
   // The time a result is recorded. Never the same twice within one task, so
@@ -465,6 +569,18 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   }
   const ledger = {
     taskId,
+    denials,
+    heldEditTargets,
+    get learningRefusal() { return learningRefusal; },
+    get knowledgeHeld() { return knowledgeHeld; },
+    recordRefusal(keys, editTarget, name) {
+      for (const key of keys) if (denials.size < MAX_DENIALS) denials.add(key);
+      lastRefusal = [...new Set(keys)].filter(key => denials.has(key));
+      learningRefusal = lastRefusal.length > 0 && isKnowledgeWrite(name);
+      knowledgeHeld ||= learningRefusal;
+      if (editTarget && denials.has(editTarget)) heldEditTargets.add(editTarget);
+    },
+    refusedProposal() { return new Set(lastRefusal); },
     objective: taskObjective,
     actions,
     observations,
@@ -472,6 +588,11 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     snapshot() {
       if (actions.length > 90) compact();
       return { version: 1, taskId, actions, observations, archived, nextSerial: serial, verifiedCount,
+        ...(denials.size && { denials: [...denials] }),
+        ...(denials.size && { lastRefusal: [...lastRefusal] }),
+        ...(learningRefusal && { learningRefusal }),
+        ...(knowledgeHeld && !learningRefusal && { knowledgeHeld }),
+        ...(heldEditTargets.size && { heldEditTargets: [...heldEditTargets] }),
         ...(taskObjective !== undefined ? { objective: taskObjective } : {}), excludedActionIds: [...excludedActionIds],
         ...(droppedUnresolved ? { droppedUnresolved } : {}),
         ...(isRoot && family.nextChild ? { nextChild: family.nextChild, subrecords: family.children.map(child => child.snapshot()) } : {}) };
@@ -566,6 +687,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
       if (!existing) reserve();
       const action = existing ?? { id: `${taskId}:${++serial}` };
       Object.assign(action, { name, target, state, expectedRevision: revision(result.revision), observedAt });
+      if (state === 'not_executed' && approvalStatuses.has(result.approval_status)) action.approvalStatus = result.approval_status;
       delete action.artifact;
       // Only an unknown action carries an inspection mark (validTaskEvidence).
       delete action.inspectedAt;

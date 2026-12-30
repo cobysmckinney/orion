@@ -179,8 +179,12 @@ function keptCopiesOf(file) {
 // may empty on purpose), given to parse, rather than damage.
 // onDamage: for stores where missing and damaged must mean different things.
 // Without a good backup, install its safe value under the repair lock.
+// reconcile: a config can recognize fields that an earlier writer
+// omitted. Inspect the parsed previous copy only on demand and return
+// undefined for an ordinary read. A repair replaces neither file until
+// both copies have been checked under the writer's lock.
 export function defineStore({ name, path, kind = "config", parse = parseJson, format = formatJson, empty = () => ({}),
-  allowEmpty = false, onDamage, mode = 0o600, directoryMode = 0o700 } = {}) {
+  allowEmpty = false, onDamage, reconcile, mode = 0o600, directoryMode = 0o700 } = {}) {
   if (!STORE_NAME.test(String(name))) throw new Error("A store needs a short name (lower-case letters, digits and -).");
   if (!KINDS.has(kind)) throw new Error(`Unknown store kind: ${kind}.`);
   if (typeof path !== "string" && typeof path !== "function") throw new Error(`Store ${name} needs a path.`);
@@ -255,7 +259,27 @@ export function defineStore({ name, path, kind = "config", parse = parseJson, fo
     if (text === null) return { value: empty() };
     const parsed = attempt(text);
     if (parsed.ok) {
-      if (backups && !locked) keepBackup(file, text);
+      let identical = false;
+      if (backups && reconcile) {
+        let previous;
+        const next = reconcile(parsed.value, () => {
+          previous = readText(backupOf(file));
+          identical = previous === text;
+          return identical || previous === null ? null : attempt(previous).value ?? null;
+        });
+        if (next !== undefined) {
+          if (locked) write(file, next);
+          else {
+            try {
+              withStoreLock(file, () => {
+                if (readText(file) === text && readText(backupOf(file)) === previous) write(file, next);
+              }, { waitMs: 0 });
+            } catch { /* keep the previous copy and retry on the next read */ }
+          }
+          return { value: next };
+        }
+      }
+      if (backups && !locked && !identical) keepBackup(file, text);
       return { value: parsed.value, intact: true };
     }
     if (locked) return repair(file);

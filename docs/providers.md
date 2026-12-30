@@ -34,6 +34,10 @@ Choose **Google Gemini** under Service to use Google's own API with a key from G
 
 Native tool calls are on by default: Gizmo sends each tool's JSON Schema as `parametersJsonSchema`, and **Check connection** confirms that a tool call and its result get through. A server that does not take them is switched to the text bridge. Gemini's thought signatures are kept with each reply and sent back with its tool calls, as Gemini 3 models require. Gizmo ignores thought parts. With a model ID, Check connection verifies streamed text before testing tools. Leave the ID blank to request a model list. Images are sent inline. Temperature, top-p and the output cap apply as set; reasoning effort is sent as Gemini's thinking level, which Gemini 3 models take. Vertex AI, which signs in with Google Cloud credentials instead of a key, is not supported directly; reach it through a gateway that takes a key.
 
+If Gemini or a Google-compatible service reports `MALFORMED_FUNCTION_CALL` before any reply text or reasoning appears, Gizmo can ask the same provider once for a simpler call in the current tool mode. This uses one [request retry](configuration.md#request_retries) and requires tools to be enabled and room in the request. Gizmo discards the rejected reply, counts any usage the provider reports, and keeps completed results. The usual checks and approvals still apply.
+
+If the chat stops, choose **Try again** or send `/continue`. If the error keeps returning in native mode, send `/tools bridge` as a message on its own, then send `/continue`. Mentioning the command in a sentence leaves the mode unchanged. The bridge stays on until you switch back with `/tools native`. If the bridge is already on, try a smaller step or choose another model.
+
 ## Palantir LLM Proxy
 
 In Settings → AI model, choose **Palantir LLM Proxy**. Enter your Foundry URL (for example, `https://foundry.example.com`), a Foundry token, and the full model RID. Gizmo appends `/api/v2/llm/proxy/google/v1` to an origin. You can also paste the complete base URL ending in `/api/v2/llm/proxy/google/v1`, `/api/v2/llm/proxy/openai/v1` or `/api/v2/llm/proxy/xai/v1`. Gizmo saves the Google protocol for the first route and Chat Completions for the other two. The model name never selects the protocol. See [Palantir's supported endpoints and usage requirements](https://www.palantir.com/docs/foundry/aip/llm-provider-compatible-apis).
@@ -82,7 +86,7 @@ Providers are kept in `~/.orion/providers.json`. If that file cannot be read (a 
 
 ## Choosing a model per chat
 
-Each desktop chat has its own provider and model, chosen in that chat's model picker and kept across restarts. Switching needs only that chat to be idle; other chats keep theirs and may keep working. The latest choice is also the default for new chats, the terminal and scheduled runs. `/model` and `/tools` in a chat change that chat's model and its provider's tool mode.
+Each desktop chat keeps its own provider and model across restarts. To switch, select the bot’s name above the conversation, then select the current model. Only that chat needs to be idle. Other chats keep their models and may keep working. The latest choice is also the default for new chats, the terminal and scheduled runs. `/model` and `/tools` in a chat change that chat's model and its provider's tool mode.
 
 When Gizmo cannot detect a model's context window, it assumes 32,000 tokens and says so in the activity log; in the desktop the model picker shows a mark with "Set context window", and Settings, AI model lists the model under Context window. `/context window <tokens>` (or that field) saves it for that model on its provider; `CONTEXT_TOKENS` sets one for every model. See [Context and recovery](context-and-recovery.md).
 

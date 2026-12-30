@@ -3,7 +3,7 @@
 // nothing and calls no model (schedule-preview-view.js); Run now stays in
 // the task's row.
 import React, { useEffect, useMemo, useState } from 'react';
-import { SettingsLink, useMinute } from './ui.jsx';
+import { SettingsLink, useMinute, Select } from './ui.jsx';
 import { briefingAccount, googleBriefingAccount } from './bot-editor.js';
 import { previewTimes, previewFacts, previewStateText } from './schedule-preview-view.js';
 
@@ -40,11 +40,11 @@ export function BriefSources({ source = 'microsoft', onChange, compact = false }
     ? briefingAccount(microsoft) : { name: 'Unsupported source', warning: 'Check your saved account' };
   return <dl className="schedule-preview-facts brief-sources">
     <div><dt>Required sources</dt><dd>
-      <select aria-label="Briefing account" value={source} disabled={!onChange} onChange={event => onChange(event.target.value)}>
+      <Select aria-label="Briefing account" value={source} disabled={!onChange} onChange={event => onChange(event.target.value)}>
         {source !== 'microsoft' && !google && <option value={source} disabled>Unsupported source</option>}
         <option value="microsoft">Microsoft 365 · Outlook and Calendar</option>
         <option value="google">Google Workspace · Gmail and Calendar</option>
-      </select>
+      </Select>
     </dd></div>
     <div className={warning ? 'is-warning' : undefined}>
       <dt>Account</dt>
@@ -55,9 +55,9 @@ export function BriefSources({ source = 'microsoft', onChange, compact = false }
 
 // spec: the schedule the form says now; item: the task being edited, or
 // null; owner: its bot; host: the Bots page's view ({ scheduler, background }).
-export function SchedulePreview({ spec, item = null, owner = null, approvalMode = 'auto', direct = false, host = null, showAccount = false, brief = false, compact = false }) {
+export function SchedulePreview({ spec, item = null, owner = null, approvalMode = 'auto', direct = false, host = null, showAccount = false, brief = false, followUp = false, compact = false }) {
   const now = useMinute();
-  const microsoft = useMicrosoftAccount(direct || brief);
+  const microsoft = useMicrosoftAccount(direct || brief || followUp);
   const times = useMemo(() => previewTimes(spec, item, now), [spec, item, now]);
   const facts = useMemo(() => previewFacts({ owner, item, approvalMode, scheduler: host?.scheduler, background: host?.background, microsoft, direct }),
     [owner, item, approvalMode, host, microsoft, direct]);
@@ -65,7 +65,7 @@ export function SchedulePreview({ spec, item = null, owner = null, approvalMode 
   if (!times.runs.length) return null;
   const state = previewStateText({ item, scheduler: host?.scheduler, spec });
   const [first] = times.runs;
-  if (brief) return <section className="schedule-preview brief-preview" aria-label="Daily brief details">
+  if (brief || followUp) return <section className="schedule-preview brief-preview" aria-label={followUp ? 'Follow-up details' : 'Daily brief details'}>
     <h3 aria-live="polite">Next local run · <time dateTime={first.iso}>{first.text}</time></h3>
     {first.note && <span className="schedule-preview-clock">{first.note}</span>}
     {state && <p className="schedule-preview-state">{state}</p>}

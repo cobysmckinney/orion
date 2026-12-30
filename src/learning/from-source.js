@@ -77,11 +77,11 @@ function refusal(name, problem) {
 // or the validated { name, content, description, source, existing }.
 export function checkSourceSkill(args = {}, { source = "" } = {}) {
   const name = typeof args.name === "string" ? args.name.trim() : "";
-  if (!LEARNED_NAME.test(name)) {
-    return refusal("", "the skill name must be 2 to 64 lowercase letters, digits or dashes, starting with a letter or digit (for example new-hire-onboarding)");
-  }
   if (readBundledSkills().some((skill) => skill.name.toLowerCase() === name)) {
     return refusal(name, "that name belongs to a built-in skill; choose a different name");
+  }
+  if (!LEARNED_NAME.test(name)) {
+    return refusal("", "the skill name must be 2 to 64 lowercase letters, digits or dashes, starting with a letter or digit (for example new-hire-onboarding)");
   }
   const content = typeof args.content === "string" ? args.content.replace(/\r\n/g, "\n").trim() : "";
   if (!content) return refusal(name, "the skill has no content");
@@ -95,7 +95,12 @@ export function checkSourceSkill(args = {}, { source = "" } = {}) {
   const problems = skillTextProblems(content);
   if (problems.length) return refusal(name, problems.map((reason) => problemText(reason, content)).join("; "));
   try { parseSkillMetadata(content); } catch (error) { return refusal(name, error.message); }
-  return { name, content: `${content}\n`, description, source: sourceOf(content, source), existing: readSkillFile(name) };
+  try {
+    return { name, content: `${content}\n`, description, source: sourceOf(content, source), existing: readSkillFile(name) };
+  } catch (error) {
+    if (error.code === "ESKILLCONFLICT") return refusal(name, error.message);
+    throw error;
+  }
 }
 
 // ownToolArgs gives the approval and handler the same object. Bind both

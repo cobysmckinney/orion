@@ -16,9 +16,9 @@ import { SCHEDULE_RUNS_DIR } from "./constants.js";
 import { JOB_APPROVAL_MODES, refusedStepsLine } from "./approval-wording.js";
 import { archiveIssue, forgetIssues } from "./run-issues.js";
 import { executionFacts, needsReview } from "./run-outcome.js";
-import { reportExcerpt, RUNS_KEPT_PER_JOB } from "./run-report-text.js";
+import { isRunStart, reportExcerpt, runStem, RUNS_KEPT_PER_JOB } from "./run-report-text.js";
 
-export { RUNS_KEPT_PER_JOB };
+export { isRunStart, runStem, RUNS_KEPT_PER_JOB };
 const RECORD_FORMAT = 1;
 const MAX_ERRORS = 20;
 const ERROR_CHARS = 1_000;
@@ -30,18 +30,6 @@ const STARTED_STEM = /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/;
 
 const validJobId = (id) => typeof id === "string" && JOB_ID.test(id);
 const runsDirectory = (id) => join(SCHEDULE_RUNS_DIR, id);
-
-// The file name (without extension) of the run that started at `started`
-// (an ISO time).
-export const runStem = (started) => String(started).replace(/[:.]/g, "-");
-
-// A run's name orders both retention and delivery. Date.parse alone
-// normalizes impossible dates such as February 30 into the next month.
-export function isRunStart(value) {
-  if (typeof value !== "string" || value.length !== 24) return false;
-  const time = Date.parse(value);
-  return Number.isFinite(time) && new Date(time).toISOString() === value;
-}
 
 // The ISO start time a record's name stands for, or null for a name that is
 // not one (a record written by hand).
@@ -337,9 +325,11 @@ export function parseLegacyRunRecord(markdown, { requireRecord = false } = {}) {
   if (requireRecord && (!outcome || !normalized.includes(REPORT_HEADING))) return null;
   const coverage = COVERAGE.exec(field("Subagent coverage") ?? "");
   const actions = /^(\d+) attempted, (\d+) verified$/.exec(field("Actions") ?? "");
+  const review = /^(\d+) skipped, (\d+) blocked, (\d+) declined, (\d+) uncertain$/.exec(field("Review") ?? "");
   return runView({
     started: field("Started"), finished: field("Finished"), outcome, session: field("Session"),
     approval: legacyApproval(field("Approval")),
+    review: review && { skipped: Number(review[1]), blocked: Number(review[2]), denied: Number(review[3]), uncertain: Number(review[4]) },
     provider: field("Model provider"),
     actionCounts: actions && { attempted: Number(actions[1]), verified: Number(actions[2]) },
     workspace: field("Workspace"), evidence: field("Evidence"),
@@ -360,6 +350,7 @@ function runMarkdown(job, record, reply) {
     ...(record.provider ? [`- Model provider: ${record.provider}`] : []),
     ...(record.actionCounts ? [`- Actions: ${record.actionCounts.attempted} attempted, ${record.actionCounts.verified} verified`] : []),
     ...(refusedStepsLine(record.approval) ? [`- Approval: ${refusedStepsLine(record.approval)}`] : []),
+    ...(record.review ? [`- Review: ${record.review.skipped} skipped, ${record.review.blocked} blocked, ${record.review.denied} declined, ${record.review.uncertain} uncertain`] : []),
     ...(coverage ? [`- Subagent coverage: ${coverage.partial ? "partial" : "complete"}; gaps ${coverage.gaps}; sources ${coverage.artifacts}; changes ${coverage.changes} (private session refs; tool results only)`] : []),
     // Lets a reader of the Markdown alone (an older Gizmo) find where the reply ends.
     reportLengthLine(reply), "",
@@ -398,7 +389,7 @@ export function removeRunRecords(id) {
 
 // Writes the record of a run and returns the path of its Markdown. record:
 // { started, finished (ISO times), outcome, reply, errors[], sessionId,
-// workspace?, evidence?, coverage?, approval? ({ mode, refused }) }.
+// workspace?, evidence?, coverage?, approval? ({ mode, refused }), review? }.
 export function writeRunRecord(job, record) {
   if (!validJobId(job?.id)) throw new Error("Invalid job id.");
   if (!isRunStart(record.started)) throw new Error("Invalid run start time.");

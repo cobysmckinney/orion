@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLoader } from './ui.jsx';
 import { botRoster, welcomeSchedule } from './bots-view.js';
 import { scheduleLoadError } from './schedule-view.js';
-import { readStoredText, writeStoredText } from './stored-flag.js';
 import { receiveEvents, hydrate, selectChat, localError, setReasoning, chatsNeedingSnapshot, snapshotTargets, markLearnedUndone, dismissSide, inputRestored, unsentInput,
   errorNeedsToast, failedSend, resolveFailedSend } from './chat-store.js';
 
@@ -22,7 +21,7 @@ export function storeReducer(store, action) {
     case 'setup-done': return store.setupRequest === action.request ? { ...store, setupRequired: false } : store;
     case 'learned-undone': return markLearnedUndone(store, action.chatId, action.entryId);
     case 'side-dismiss': return dismissSide(store, action.chatId, action.id);
-    case 'input-restored': return inputRestored(store, action.chatId, action.nonce);
+    case 'input-restored': return inputRestored(store, action.chatId, action.nonce, action.occupied);
     case 'restore-unsent': return unsentInput(store, action.chatId, action.text, action.nonce, action.attachments);
     case 'send-failed': return failedSend(store, action.chatId, action.payload);
     case 'resolve-send': return resolveFailedSend(store, action.chatId, action.id, action.state);
@@ -30,9 +29,8 @@ export function storeReducer(store, action) {
   }
 }
 
-// Subscribes to every chat's events. Streamed text is batched to at most one
-// store update per frame; any other event flushes the batch first, so events
-// still apply in order.
+// Coalesce streamed text and restored rows once per frame. Other events
+// flush the queue first so the store applies them in order.
 export function useChatEvents(dispatch, setToast) {
   useEffect(() => {
     let queue = [], frame = 0;
@@ -45,7 +43,7 @@ export function useChatEvents(dispatch, setToast) {
     const unsubscribe = api.chats.onEvent(event => {
       if (event?.type === 'transfer-closing') { setToast('Gizmo will close when the setup transfer finishes.'); return; }
       queue.push(event);
-      if (event?.type === 'append') { if (!frame) frame = requestAnimationFrame(flush); return; }
+      if (event?.type === 'append' || event?.type === 'history') { if (!frame) frame = requestAnimationFrame(flush); return; }
       flush();
     });
     return () => { cancelAnimationFrame(frame); unsubscribe(); };
@@ -119,24 +117,10 @@ export function useProblems(storeRef, dispatch) {
   return { toast: shown.text, toastKind: shown.kind, setToast, dismissToast, report, shownRef };
 }
 
-const WELCOME_SINCE_KEY = 'orion.welcomeSince';
-const readWelcomeSince = () => readStoredText(WELCOME_SINCE_KEY);
-const writeWelcomeSince = value => writeStoredText(WELCOME_SINCE_KEY, value);
-
-// The welcome brief, which lists the runs since the user last left this window.
-export function useOverview(refresh, { entries, profiles }) {
-  const [overviewSince, setOverviewSince] = useState(readWelcomeSince);
-  useEffect(() => {
-    const leave = () => writeWelcomeSince(new Date().toISOString());
-    const back = () => setOverviewSince(readWelcomeSince());
-    window.addEventListener('blur', leave);
-    window.addEventListener('beforeunload', leave);
-    window.addEventListener('focus', back);
-    return () => { window.removeEventListener('blur', leave); window.removeEventListener('beforeunload', leave); window.removeEventListener('focus', back); };
-  }, []);
-  const { data, reload } = useLoader(api.overview, refresh, overviewSince);
-  const overview = useMemo(() => data && { ...data, ...welcomeSchedule({ entries, profiles }, overviewSince) },
-    [data, entries, profiles, overviewSince]);
+// Only upcoming work belongs here. Reports are read in the task panel.
+export function useOverview(refresh, { entries }) {
+  const { data, reload } = useLoader(api.overview, refresh);
+  const overview = useMemo(() => data && { ...data, ...welcomeSchedule({ entries }) }, [data, entries]);
   return { overview, reloadOverview: reload };
 }
 
@@ -168,9 +152,9 @@ export function useBots(refresh) {
   const members = useMemo(() => botRoster(data, tasks), [data, tasks]);
   const roster = useMemo(() => ({ ...directory, ...members }), [directory, members]);
   const reloadBots = useCallback(() => Promise.all([reload(), reloadSchedule()]), [reload, reloadSchedule]);
-  const changeSchedule = useCallback(async (bot, id, action) => {
-    if (bot.id === id) directory.setData(await api.bots.action(id, action));
-    else timetable.setData(await api.scheduleAction(id, action));
+  const changeSchedule = useCallback(async (bot, id, action, payload = null) => {
+    if (bot.id === id) directory.setData(await api.bots.action(id, action, payload));
+    else timetable.setData(await api.scheduleAction(id, action, payload));
   }, [directory, timetable]);
   return { bots: roster.bots, mainBot: roster.mainBot, reloadBots, changeSchedule, directory: roster, timetable };
 }

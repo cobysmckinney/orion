@@ -1,0 +1,4 @@
+# Only GitHub Pages publishes installers, from master.
+/install.ps1
+/install.sh
+/install.mjs

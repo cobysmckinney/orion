@@ -1,0 +1,1 @@
+On Windows, uninstalling a personal copy of Gizmo keeps the desktop runtime used by a separate installation for everyone. Gizmo also checks your personal installation and shortcuts before removing a shared runtime.

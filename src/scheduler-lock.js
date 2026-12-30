@@ -8,9 +8,12 @@ import { join, dirname, basename, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { CONFIG_DIR } from "./constants.js";
 import { readJobs, updateJobs } from "./schedule.js";
+import { isReplyWatch } from "./outlook-watch.js";
+import { isEventTask } from "./event-task.js";
 import { recordedResultSince } from "./run-records.js";
 import { recordDiagnostic } from "./diagnostics.js";
 import { processAlive, PROCESS_STARTED_AT, heartbeatStopped, beatStoppedTwice, touchLock } from "./process-owner.js";
+import { jobChildAlive } from "./scheduler-child.js";
 import { acquireLease } from "./core/lease.js";
 import { DATA_DIR_LABEL } from "./data-dir.js";
 
@@ -51,10 +54,15 @@ function runningJobs() {
 
 // A child of the dead owner that is still alive may still be causing effects.
 function liveOrphanChild(jobs) {
-  return jobs.find((job) => Number.isSafeInteger(job.child_pid) && processAlive(job.child_pid, job.child_started)) ?? null;
+  return jobs.find(jobChildAlive) ?? null;
 }
 
-export const withoutChild = ({ child_pid, child_started, ...job }) => job;
+export const withoutChild = ({ child_pid, child_started, child_identity, event_check, ...job }) => job;
+
+// Only this specific check is known to be side-effect free. An old or
+// missing marker is never sufficient to replay an interrupted action.
+export const checkingEvent = job => isEventTask(job) && typeof job.last_run_at === "string" &&
+  job.event_check?.started === job.last_run_at;
 
 // Jobs marked interrupted here whose run has not been recorded and announced
 // yet. Reclaiming a lock is synchronous; the scheduler that reclaimed it
@@ -66,18 +74,26 @@ export const interruptedRuns = [];
 // Only the holder, between runs, may recover these. Leave live children
 // and results the holder is still trying to save alone.
 export function recoverInterruptedJobs(jobs, unfinished) {
-  const abandoned = job => job.last_status === "running" && !unfinished?.has(job.id) &&
-    !processAlive(job.child_pid, job.child_started);
+  const abandoned = job => (job.last_status === "running" || job.child_pid != null) && !unfinished?.has(job.id) &&
+    !jobChildAlive(job);
   if (!jobs.some(abandoned)) return jobs;
   const interrupted = [];
   const recovered = updateJobs((entries) => entries.map((job) => {
     if (!abandoned(job)) return job;
+    // A timed-out child can leave its registration behind after its owner
+    // exits. Keep the reported result and release only the stale registration.
+    if (job.last_status !== "running") return withoutChild(job);
     const saved = recordedResultSince(job.id, job.last_run_at);
-    // A claimed slot is already spent. A watch's final slot is the one
-    // exception: its next check is capped at the same deadline until the
-    // child closes the watch. Never repeat that check automatically.
+    // An interrupted watch needs a mailbox check by the user. Never
+    // automatically replay a final slot capped at the same deadline.
     const next = withoutChild(job);
-    if (job.kind === "outlook" && Date.parse(job.next_run_at) <= Date.parse(job.last_run_at)) {
+    if (!saved && checkingEvent(job)) {
+      return { ...next, last_status: job.event_check.status, last_run_at: job.event_check.last };
+    }
+    if (isEventTask(job) && !saved) {
+      Object.assign(next, { enabled: false, next_run_at: null, disabled_reason: "paused", watch_revision: randomUUID() });
+    }
+    if (isReplyWatch(job) && (!saved || Date.parse(job.next_run_at) <= Date.parse(job.last_run_at))) {
       next.enabled = false;
       next.next_run_at = null;
     }
@@ -255,7 +271,7 @@ function blockedReason(lock) {
   let orphan = null;
   try { orphan = liveOrphanChild(runningJobs()); }
   catch { return `The scheduled tasks file is unreadable, so the previous scheduler's work cannot be checked. Fix ${DATA_DIR_LABEL}/schedule.json.`; }
-  if (orphan) return `Interrupted task ${orphan.id} still has a running process (pid ${orphan.child_pid}). Stop it; Gizmo then clears the lock automatically.`;
+  if (orphan) return `Interrupted task ${orphan.id} still has a running process (pid ${orphan.child_pid}). Gizmo clears the lock automatically when it exits.`;
   return `The previous scheduler (pid ${lock.pid}) exited without releasing its lock. On its next check, Gizmo recovers any saved result or marks the unfinished run as interrupted. It does not repeat that run.`;
 }
 

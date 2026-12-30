@@ -51,6 +51,8 @@ Before broad deployment, use a managed test computer and a disposable account wi
 
 ## Hosts to allow
 
+The websites [letgizmo.work](https://letgizmo.work/) and [agent.ascii.computer](https://agent.ascii.computer/) offer the same installation scripts. The commands below and installed copies work without access to `letgizmo.work`.
+
 A network that filters the web must allow these hosts, over HTTPS, for installs and updates:
 
 - `agent.ascii.computer`: the install script, the installer and the signed release information;

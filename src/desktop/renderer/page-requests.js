@@ -5,15 +5,17 @@ import { orion } from './bots-view.js';
 import { settingsTab } from './settings-tabs.js';
 
 const api = window.orion;
-const DEFAULT_PREFERENCES = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: 'system' };
+const DEFAULT_PREFERENCES = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: 'system', botGroups: [], pinnedBots: [],
+  automaticFollowUps: true, mutedFollowUps: [], automaticActions: true, mutedActions: [] };
 
 const warningList = value => (Array.isArray(value) ? value.filter(item => typeof item === 'string') : []);
 
 // page: what the window shows (useWorkspaceLayout); openPage shows a page;
 // closeSidebarIfNarrow makes room for it; storeRef: the chat store, current.
-export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, storeRef }) {
+export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, storeRef, scheduleVersion }) {
   const config = useLoader(api.getSettings);
-  const appearance = useLoader(api.preferences);
+  // Deleting a bot from a chat or Bot settings can also change its group.
+  const appearance = useLoader(api.preferences, scheduleVersion);
   const zoom = useLoader(api.textSize);
   const loads = useMemo(() => ({ config, appearance, zoom }), [config, appearance, zoom]);
   const { data: settings, reload: readSettings } = config;
@@ -66,6 +68,15 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
     const index = pendingSettings.indexOf(edit);
     if (index >= 0 && pendingSettings.slice(index + 1).some(next =>
       next.group === edit.group && edit.fields.every(key => Object.hasOwn(next.preview, key)))) return;
+    if (edit.group === 'preferences' && Object.hasOwn(edit.preview, 'pinnedBots')) {
+      report(new Error('Couldn’t save pinned bots. Try again in the sidebar.'));
+      return;
+    }
+    if (edit.group === 'preferences' && Object.hasOwn(edit.preview, 'botGroups')) {
+      // The editor keeps its draft and reports its own save failure.
+      if (!edit.editor) report(new Error('Couldn’t move the bot. Try dragging it again.'));
+      return;
+    }
     if (edit.group === 'preferences' && Object.hasOwn(edit.preview, 'botLooks')) {
       // A mounted editor reports its own failure beside the unsaved look.
       if (page === 'bots' && edit.editor && edit.editor === botFocus) return;
@@ -103,19 +114,21 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
   }, [settings, preferences, textSize, pendingSettings]);
 
   // The bot may have just opened, before the active id reaches the window.
-  const compose = useCallback((text, { chatId = storeRef.current.selectedChatId, append = false } = {}) => {
+  const compose = useCallback((text, { chatId = storeRef.current.selectedChatId, append = false, attachments, invite = false } = {}) => {
     if (!chatId) return;
-    setComposeRequest({ chatId, text, append });
+    setComposeRequest({ chatId, text, append, attachments, invite });
     openPage('chat');
   }, []);
   const consumeCompose = useCallback(request => setComposeRequest(current => current === request ? null : current), []);
   const requestAttach = useCallback(chatId => setAttachRequest({ chatId, nonce: Date.now() }), []);
 
-  const showBots = useStableCallback((target, section = 'profile', taskId = null, taskDraft = null) => {
+  const showBots = useStableCallback((target, section = 'profile', item = null, taskDraft = null, specialist = null) => {
     closeSidebarIfNarrow();
     if (target === 'new' && page === 'bots' && botFocus?.target === target) return;
-    const draft = target === 'new' ? newBotDraft : null;
-    setBotFocus({ target, section, taskId, draft, taskDraft, nonce: Date.now() });
+    // A workflow draft never replaces a different, unfinished New bot form.
+    const draft = target === 'new' && !specialist ? newBotDraft : null;
+    const focus = section === 'skills' ? { skillName: item } : { taskId: item };
+    setBotFocus({ target, section, ...focus, draft, taskDraft, specialist, nonce: Date.now() });
     openPage(['skills', 'memory', 'apps'].includes(section) ? section : 'bots');
   });
   const showMemory = useCallback((botId, name) => {

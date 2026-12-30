@@ -1,25 +1,67 @@
 // Scheduled tasks, task bots, and running them while Gizmo is closed
 // (PROTOCOL.md, Bot chats). Ids, actions and fields are re-validated in main.
 import { arg, method, v } from './declare.js';
+import { WATCH_MINUTES, WATCH_NOTICES } from '../../outlook-watch.js';
+import { EVENT_SOURCES } from '../../event-task.js';
 
 const run = () => arg('id', v.string({ max: 160, nonBlank: true }));
+const owner = () => arg('botId', v.nullOr(v.string({ pattern: 'BOT_ID' })));
+const threadParams = () => [arg('subject', v.string({ max: 120 })), arg('hint', v.string({ max: 2048 }), { default: '' })];
+const watchParams = () => [
+  arg('choice', v.string({ nonBlank: true, max: 64 })), owner(),
+  arg('mode', v.oneOf(...WATCH_NOTICES)), arg('minutes', v.oneOf(...WATCH_MINUTES)), arg('deadline', v.integer({ min: 1 })),
+];
 
 export default [
   method('review.list', 'review-list'),
   method('review.detail', 'review-detail', { params: [run(), arg('page', v.integer({ min: 0 }), { default: 0 })], invalid: 'Invalid run.' }),
   method('review.mark', 'review-mark', { params: [run(), arg('done', v.boolean())], invalid: 'Invalid review.' }),
+  method('review.continue', 'review-continue', {
+    params: [run(), arg('ticket', v.string({ pattern: 'PERMISSION_RULE_ID' })), arg('edit', v.reviewEdit(), { optional: true })],
+    invalid: 'Invalid review decision.',
+    notes: 'Open a fresh approval in the owning chat for a still-current proposal. An optional edit can name a leaf in the same folder and revise a short text note. Main chooses the operation and rechecks both destinations.',
+  }),
   method('schedule', 'schedule'),
+  method('events.source', 'event-source', {
+    params: [owner(), arg('source', v.oneOf(...Object.keys(EVENT_SOURCES))),
+      arg('taskId', v.nullOr(v.string({ pattern: 'BOT_ID' })), { default: null }), arg('pickFolder', v.boolean(), { default: false })],
+    invalid: 'Invalid event source.',
+    notes: 'Bind the current bot and a host-selected source to a short-lived choice. A canceled folder picker returns null.',
+  }),
+  method('events.create', 'event-create', {
+    params: [arg('choice', v.string({ nonBlank: true, max: 64 })), arg('fields', v.plainObject())],
+    invalid: 'Invalid event trigger.',
+    notes: 'Check the source, start watching for new matches only and return the updated schedule.',
+  }),
+  method('brief.status', 'brief-status', {
+    params: [owner(), arg('keys')], invalid: 'Invalid brief items.',
+    notes: 'Only fingerprints of displayed items. Main checks the list and the owner.',
+  }),
+  method('brief.change', 'brief-change', {
+    params: [owner(), arg('key', v.string({ min: 64, max: 64 })),
+      arg('action', v.oneOf('dismiss', 'resolve', 'today', 'tomorrow', 'date', 'undo')),
+      arg('date', v.string({ max: 10 })), arg('revision', v.nullOr(v.string({ min: 36, max: 36 })))],
+    invalid: 'Invalid brief decision.',
+  }),
+  method('taskHistory.view', 'task-history', {
+    params: [arg('id', v.string({ pattern: 'BOT_ID' }))], invalid: 'Invalid task.',
+  }),
+  method('taskHistory.reset', 'task-history-reset', {
+    params: [arg('id', v.string({ pattern: 'BOT_ID' })), arg('revision', v.string({ nonBlank: true, max: 64 }))],
+    invalid: 'Invalid task history.',
+  }),
   method('outlook.threads', 'outlook-threads', {
-    params: [arg('subject', v.string({ max: 120 }))],
+    params: threadParams(),
     invalid: 'Invalid Outlook subject.',
     notes: 'Read recent Outlook thread headers for selection. The returned choices expire and belong to this sign-in.',
   }),
   method('outlook.watch', 'outlook-watch', {
-    params: [arg('choice', v.string({ nonBlank: true, max: 64 })), arg('botId', v.nullOr(v.string({ pattern: 'BOT_ID' }))),
-      arg('mode', v.oneOf('reply', 'deadline')), arg('minutes', v.integer({ min: 5, max: 1440 })), arg('deadline', v.integer({ min: 1 }))],
+    params: watchParams(),
     invalid: 'Invalid Outlook watch.',
     notes: 'Confirm a selected thread and create a bounded read-only watch. Returns the updated schedule.',
   }),
+  method('gmail.threads', 'gmail-threads', { params: threadParams(), invalid: 'Invalid Gmail subject.' }),
+  method('gmail.watch', 'gmail-watch', { params: watchParams(), invalid: 'Invalid Gmail watch.' }),
   method('createScheduledTask', 'schedule-create', { params: [arg('fields')] }),
   // action payload: the task's fields for 'edit'; main re-validates them.
   method('scheduleAction', 'schedule-action', {

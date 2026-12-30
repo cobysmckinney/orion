@@ -88,6 +88,10 @@ function fakeModel(request, response, body) {
     return;
   }
   const messages = (() => { try { return JSON.parse(body).messages ?? []; } catch { return []; } })();
+  if (messages.length === 1 && textOf(messages[0].content).startsWith('GIZMO BOT SPECIALTY')) {
+    respond(response, { content: JSON.stringify({ specific: true, specialty: 'Order tracking' }) }, 0);
+    return;
+  }
   // The scenario is picked by the user's request; its round by how many
   // assistant replies the turn has had so far.
   const users = messages.map((message, index) => ({ message, index })).filter(({ message }) => message.role === 'user');
@@ -158,7 +162,7 @@ writeFileSync(join(dataFolder, 'schedule.json'), JSON.stringify({ jobs: [
   job('a2a2a2a2', 'Weekly status report', '0 16 * * 5', 'Draft my weekly status report from this week\'s chats.', { runs: 3 }),
   job('a3a3a3a3', 'Watch competitor pricing', 'every 1d', 'Check the three competitor pricing pages and tell me what changed.', { runs: 21, next_run_at: hoursFromNow(5), last_run_at: hoursFromNow(-19) }),
   job('b1b1b1b1', 'Supplier portal bot', null, 'Check the supplier portal for new orders and log them.', { kind: 'bot', next_run_at: null, runs: 9, last_run_at: hoursFromNow(-3) }),
-  job('b2b2b2b2', 'Timesheet bot', null, 'Fill in this week\'s timesheet from my calendar.', { kind: 'bot', next_run_at: null, runs: 4, last_run_at: hoursFromNow(-75) }),
+  job('b2b2b2b2', 'Timesheet bot', null, 'Fill in this week\'s timesheet from my calendar.', { kind: 'bot', specialty: 'Time reporting from calendar events', next_run_at: null, runs: 4, last_run_at: hoursFromNow(-75) }),
 ] }));
 mkdirSync(join(dataFolder, 'bots'), { recursive: true });
 writeFileSync(join(dataFolder, 'bots', 'b1b1b1b1.md'), '## Where things are\n- Orders tab, sorted newest first\n- "Export" is under the ⋯ menu, top right\n\n## What worked\n- Filter by status "New" before exporting\n');
@@ -201,6 +205,7 @@ try {
     throw new Error(`Timed out: ${code}`);
   }
   await until("window.orion.chats.list().then(view => view.chats.some(chat => chat.ready))");
+  await until("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b1b1b1b1')?.inferredSpecialty === 'Order tracking')");
   await js(`window.__events = [];
     window.orion.chats.onEvent(event => window.__events.push({ at: performance.now(), event }));
     true`);

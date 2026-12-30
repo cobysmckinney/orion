@@ -4,30 +4,33 @@
 import { isRecord as record } from '../is-record.js';
 import { readdirSync } from 'node:fs';
 import { writeWholeFile } from '../core/store.js';
-import { listMemories, memoryRevision, saveMemoryAsync, deleteMemoryAsync, MEMORY_TYPES } from '../memory.js';
+import { listMemories, memoryRevision, setMemoryRecall, saveMemoryAsync, deleteMemoryAsync, MEMORY_TYPES } from '../memory.js';
 import { isBotId } from '../bot-tasks.js';
-import { BRIEF_SCOPE, briefFields, isDailyBrief } from '../daily-brief.js';
+import { isEventTask } from '../event-task.js';
+import { eventView } from '../event-triggers.js';
+import { BRIEF_SCOPE, briefFields, isBriefFollowUp, isDailyBrief } from '../daily-brief.js';
 import { botKnowledge, knowledgeDirectory, withBotKnowledge } from '../bot-knowledge.js';
 import { recallFilter } from '../learning/recall.js';
 export { relatedMemories } from '../memory.js';
 import { readJobs, addJobAsync, setJobEnabledAsync, queueJobRunAsync, findJob, isBotJob, updateJobAsync, isWaitingForNetwork, scheduleFileNotice, jobApprovalMode, jobRunMode, isRunNow, oneOffRan } from '../schedule.js';
-import { listRunStems, runStartedOf } from '../run-records.js';
 import { botFromScheduledTaskAsync } from '../bots.js';
-import { reportHistory, seenPath } from './run-summaries.js';
+import { reportHistory, markResultsSeen, taskHistory } from './run-summaries.js';
 import { reportView } from './run-summary-reader.js';
 export { newResultCount } from './run-summaries.js';
 import { schedulerStatus, removeScheduledJobAsync } from '../scheduler.js';
-import { readBundledSkills, readUserSkills, loadCustomTools, customToolsView, customToolDefinitions } from '../extensions.js';
+import { checkNotificationMode, notificationMode, recurringTask } from '../task-notifications.js';
+import { readBundledSkills, readUserSkills, readUserSkillFiles, loadCustomTools, customToolsView, customToolDefinitions } from '../extensions.js';
 import { optionalSkillsView, setOptionalSkill } from '../optional-skills/library.js';
 import { skillDisplay } from '../skill-display.js';
 import { readApprovalRules, addApprovalRuleAsync, removeApprovalRuleAsync, moveApprovalRuleAsync, parseRules, ruleNote } from '../approvals.js';
+import { permissionScopes, revokePermission } from '../approval-scopes.js';
 import { ALL_TOOL_DEFINITIONS } from '../tool-definitions.js';
 import { usageReport, readUsageLedger, USAGE_PERIODS } from '../usage.js';
 import { listDebugPacks } from '../debug.js';
 import { eventLogSummary } from '../event-log.js';
 import { readTunables } from '../config.js';
 import { skillUseCounts } from '../learning/skill-store.js';
-import { undoLearnedMemoryAsync } from '../learning/memory-undo.js';
+import { availableMemoryUndos, undoLearnedMemoryAsync } from '../learning/memory-undo.js';
 import { listSessions } from '../sessions.js';
 import { recordDiagnostic } from '../diagnostics.js';
 import { machinePolicy, SCHEDULE_BLOCKED } from '../machine-policy.js';
@@ -82,12 +85,17 @@ function learnedFromView(id, sessions) {
 // no learned memory to attribute.
 export function memoriesView(sessions) {
   const records = listMemories();
+  const undos = records.some(memory => memory.replaces || memory.restoreVersion)
+    ? availableMemoryUndos(new Map(records.map(memory => [memory.name, memory]))) : null;
   const sources = records.some(memory => memory.learned_from) ? memorySources(sessions ?? listSessions()) : null;
   return records.map(memory => ({
     name: memory.name, description: memory.description, type: memory.type, updated: memory.updated, content: memory.content,
     provenance: memory.provenance, project: memory.project ?? null, application: memory.application ?? null,
     observedAt: memory.observed_at ?? null, status: memory.status, replaces: memory.replaces ?? null, replacedBy: memory.replaced_by ?? null,
     learnedFrom: learnedFromView(memory.learned_from, sources), revision: memoryRevision(memory),
+    ...(memory.status === 'active' && (memory.replaces || memory.restoreVersion) && undos?.has(memory.name) &&
+      { undoVersion: undos.get(memory.name) }),
+    ...(memory.auto_recall === "off" && { excluded: true }),
   })).sort((a, b) => b.updated.localeCompare(a.updated));
 }
 
@@ -122,31 +130,26 @@ export async function saveMemoryFromDesktop(fields, sessions) {
   return memoriesView(sessions);
 }
 
+export async function recallFromDesktop(name, revision, enabled) {
+  await setMemoryRecall(name, revision, enabled);
+  return memoriesView();
+}
+
 export async function deleteMemoryFromDesktop(name, sessions, revision) {
   if (!shortText(name, 64)) throw new Error('Invalid memory name.');
   await deleteMemoryAsync(name, revision);
   return memoriesView(sessions);
 }
 
-// --- New results of scheduled tasks ------------------------------------------
-// <runs>/<id>/.seen holds the start time of the newest run the user has looked
-// at (expanding the task's row); later runs are new. A task never looked at
-// has its newest run new, as a bot's chat is owed its newest report.
-
-// The user looked at the task's runs: every run so far is seen.
-function markResultsSeen(id) {
-  const newest = listRunStems(id).map(runStartedOf).find(Boolean);
-  if (!newest) return;
-  const path = seenPath(id);
-  writeWholeFile(path, `${newest}\n`);
-}
+// --- Scheduled tasks ---------------------------------------------------------
 
 // Keep legacy task restrictions in snapshots for older clients. The current
 // editor leaves this field alone, including when a task is rescheduled.
 export function jobModeView(job) {
-  if (job.kind && !isBotJob(job)) return {};
+  if (job.kind && !isBotJob(job) && !(isEventTask(job) && job.event.action === 'run')) return {};
   const own = jobApprovalMode(job);
   return { approvalMode: jobRunMode(job), approvalModeOwn: Boolean(own),
+    ...(isBriefFollowUp(job) && { scope: job.scope }),
     ...(isDailyBrief(job) && { scope: BRIEF_SCOPE, briefSource: job.briefSource ?? 'microsoft' }) };
 }
 
@@ -160,14 +163,18 @@ export function jobTimingView(job, policy = machinePolicy()) {
     waitingForNetwork: !paused && isWaitingForNetwork(job), ...(paused ? { runsDisabled: true } : {}) };
 }
 
-function jobView(job, { names, recent, lastSession, newResults }) {
+function jobView(job, history) {
+  const { names, recent, lastSession } = history;
   return {
     id: job.id, name: job.name, schedule: job.schedule, prompt: job.prompt, workspace: job.workspace,
+    ...(recurringTask(job) && { notificationMode: notificationMode(job),
+      historyRevision: typeof job.continuity?.revision === 'string' ? job.continuity.revision.slice(0, 64) : null }),
     ...(job.ownerBotId ? { botId: job.ownerBotId } : {}),
     ...jobTimingView(job),
+    ...(job.recovered_paused === true && !job.enabled && { recoveredPaused: true }),
     lastStatus: job.last_status, lastError: typeof job.last_error === 'string' ? job.last_error : null, lastSession, runs: job.runs ?? 0,
     lastReport: (recent.get(names[0])?.report ?? '').slice(0, 1_500), recentRuns: [...recent.values()],
-    newResults, createdAt: job.created_at ?? null,
+    ...taskHistory(history), createdAt: job.created_at ?? null,
     ...jobModeView(job), ...(job.kind ? directJobView(job) : {}),
   };
 }
@@ -175,6 +182,7 @@ function jobView(job, { names, recent, lastSession, newResults }) {
 // A direct (model-free) job: its kind and what that kind's feature shows of
 // it (jobKinds[kind].view, src/features/index.js).
 function directJobView(job) {
+  if (isEventTask(job)) return { kind: job.kind, event: eventView(job) };
   let extra = {};
   try { extra = featureJobKind(job.kind)?.view?.(job) ?? {}; } catch { /* the job still lists */ }
   return { ...(extra && typeof extra === 'object' ? extra : {}), kind: job.kind };
@@ -197,7 +205,9 @@ function readJobViews(prepared) {
 function scheduleFileView() {
   try {
     const notice = scheduleFileNotice();
-    return notice ? { kept: notice.kept, at: notice.at, folder: DATA_DIR_LABEL } : null;
+    const withFolder = detail => ({ ...detail, folder: DATA_DIR_LABEL });
+    if (notice?.interrupted) return notice.damage ? { ...notice, damage: withFolder(notice.damage) } : notice;
+    return notice ? withFolder(notice) : null;
   } catch { return null; }
 }
 
@@ -228,9 +238,12 @@ export function desktopTask(fields) {
     throw new Error('Invalid scheduled task.');
   }
   const { name, schedule, prompt } = fields;
-  if (fields.scope === BRIEF_SCOPE) return { name, schedule, prompt, ...briefFields(fields.briefSource) };
+  const task = { name, schedule, prompt };
+  if (fields.notificationMode !== undefined) task.notificationMode = checkNotificationMode(fields.notificationMode);
+  if (fields.scope === BRIEF_SCOPE) return { ...task, ...briefFields(fields.briefSource) };
+  if (isBriefFollowUp(fields) && fields.briefSource === undefined) return { ...task, scope: fields.scope, approvalMode: 'ask' };
   if (fields.scope !== undefined || fields.briefSource !== undefined) throw new Error('Invalid scheduled task scope.');
-  return { name, schedule, prompt, approvalMode: 'auto' };
+  return { ...task, approvalMode: 'auto' };
 }
 
 export async function createJobFromDesktop(fields, workspace) {
@@ -256,11 +269,12 @@ export async function jobActionFromDesktop(id, action, payload = null) {
     }
     await updateJobAsync(id, direct ? { name: payload.name, schedule: payload.schedule }
       : { name: payload.name, schedule: payload.schedule, prompt: payload.prompt,
+          notificationMode: payload.notificationMode,
           ...(isDailyBrief(job) && payload.briefSource !== undefined && { briefSource: payload.briefSource }) });
     return scheduleViewAsync();
   }
   if (action === 'make-bot') { await botFromScheduledTaskAsync(id); return { ...await scheduleViewAsync(), bot: id }; }
-  if (action === 'seen') { markResultsSeen(id); return scheduleViewAsync(); }
+  if (action === 'seen') { await markResultsSeen(id, payload); return scheduleViewAsync(); }
   if (action === 'pause') await setJobEnabledAsync(id, false);
   else if (action === 'resume') await setJobEnabledAsync(id, true);
   // A run in progress is stopped with the task.
@@ -274,15 +288,15 @@ export async function jobActionFromDesktop(id, action, payload = null) {
   return scheduleViewAsync();
 }
 
-export const optionalSkills = () => optionalSkillsView(readUserSkills());
-export const changeOptionalSkill = (name, enabled) => setOptionalSkill(name, enabled, readUserSkills());
+export const optionalSkills = () => optionalSkillsView(readUserSkillFiles().owned);
+export const changeOptionalSkill = (name, enabled) => setOptionalSkill(name, enabled, readUserSkillFiles().owned);
 
 // title and summary are for people (#753, src/skill-display.js); the model
 // reads the name, description and content.
 export function skillsView() {
   const counts = skillUseCounts();
-  const personal = readUserSkills();
-  return [...readBundledSkills(personal), ...personal].map(skill => ({
+  const personal = readUserSkillFiles();
+  return [...readBundledSkills(personal.owned), ...personal.skills].map(skill => ({
     name: skill.name, description: skill.description || '', ...skillDisplay(skill),
     ...(skill.optional && { optional: true }),
     builtIn: Boolean(skill.builtIn), example: skill.example || '', content: skill.content,
@@ -305,11 +319,17 @@ export function knownToolNames() {
     personal = readdirSync(TOOLS_DIR, { withFileTypes: true }).filter(entry => entry.isFile() && /\.m?js$/i.test(entry.name))
       .map(entry => entry.name.replace(/\.m?js$/i, ''));
   } catch {}
-  return [...new Set([...ALL_TOOL_DEFINITIONS.map(definition => definition.function.name), ...personal])].sort();
+  // ask_bot is added to the toolset only while a board is open.
+  return [...new Set([...ALL_TOOL_DEFINITIONS.map(definition => definition.function.name), 'ask_bot', ...personal])].sort();
 }
 
 export function permissionsView() {
-  return { ...readApprovalRules(), tools: knownToolNames() };
+  return { ...readApprovalRules(), tools: knownToolNames(), scopes: permissionScopes() };
+}
+
+export async function removeScopedPermission(scope, bot, id) {
+  await revokePermission(scope, bot ?? 'main', id);
+  return permissionsView();
 }
 
 const RULE_FIELDS = ['tool', 'decision', 'command', 'path', 'operation'];

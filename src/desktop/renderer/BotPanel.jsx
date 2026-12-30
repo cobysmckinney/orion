@@ -1,39 +1,35 @@
 import React, { memo, useCallback, useLayoutEffect, useState } from 'react';
 import { BotAvatar } from './BotAvatar.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
-import { COMPACT_SIDEBAR_WIDTH, SIDEBAR_WIDTH } from './browser-panel-view.js';
 import { useChatActions } from './chat-actions.js';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { CloseButton, Icon, IconButton } from './Icons.jsx';
+import { ModelPicker } from './ModelPicker.jsx';
+import { showsModelPicker } from './model-picker-view.js';
 import { ScheduleSwitch } from './ScheduleParts.jsx';
+import { TaskThread } from './TaskThread.jsx';
+import { taskTitle } from './task-thread.js';
 import { describeSchedule } from './schedule-view.js';
-import { FormError, useStoredFlag } from './ui.jsx';
+import { eventLabel } from '../../event-task.js';
+import { FormError, Toggle, usePreferences } from './ui.jsx';
 
-// A small window borrows the panel as a dialog. Resizing never opens a
-// dialog or changes the user's choice for larger windows.
-export function useBotPanel({ width, layout, available, chatId, showChatRequest }) {
-  const sidebar = layout.collapsed || layout.sidebarOverlay ? 0 : layout.compact ? COMPACT_SIDEBAR_WIDTH : SIDEBAR_WIDTH;
-  const beside = width - sidebar >= 940;
-  const [hidden, setHidden] = useStoredFlag('gizmo.botPanelClosed', false);
-  const [peek, setPeek] = useState(false);
-  const small = available && !beside && layout.page === 'chat';
-  // A notification can ask to see even the chat already behind the dialog.
-  useLayoutEffect(() => { setPeek(false); }, [small, chatId, showChatRequest]);
-  const toggle = useCallback(() => {
-    if (beside) setHidden(value => !value);
-    else setPeek(value => !value);
-  }, [beside]);
-  return { open: beside ? available && !hidden : small && peek, modal: !beside, toggle: available ? toggle : null };
-}
-
-// Opening Browser or Files replaces these controls. The address field or
-// a newer user action may already have taken focus by the next frame.
-function openPanel(open, kind) {
-  open();
-  requestAnimationFrame(() => {
-    const active = document.activeElement;
-    if (active === document.body || active?.id === 'bot-panel-toggle') document.getElementById('panel-' + kind)?.focus();
-  });
+// Details belong to one visit to a chat. Answer links and notifications
+// open a specific result here, without changing the bot or the draft.
+export function useBotPanel({ available, chatId, owner, showChatRequest }) {
+  const [request, setRequest] = useState(null);
+  const panel = available && request?.chatId === chatId && request?.owner === owner ? request : null;
+  useLayoutEffect(() => { if (request && !panel) setRequest(null); }, [request, panel]);
+  useLayoutEffect(() => { setRequest(null); }, [showChatRequest]);
+  const toggle = useCallback(() => setRequest(value => value ? null : { chatId, owner }), [chatId, owner]);
+  const close = useCallback(() => setRequest(null), []);
+  const showResult = useCallback(result => {
+    // Let the native dialog return focus to the exact source link.
+    if (result.opener?.isConnected) result.opener.focus({ preventScroll: true });
+    setRequest(result);
+  }, []);
+  const showActivity = useCallback(() => setRequest(value => value && { chatId: value.chatId, owner: value.owner }), []);
+  return { open: Boolean(panel), toggle: available ? toggle : null, close,
+    thread: panel?.taskId ? panel : null, showResult, showActivity };
 }
 
 function Destination({ icon, label, detail, onClick }) {
@@ -44,27 +40,54 @@ function Destination({ icon, label, detail, onClick }) {
   </button>;
 }
 
-function BotActivity({ bot, onManage, onTask, onSchedule }) {
+function FollowUpSetting({ bot, scheduler, onPreferences }) {
+  const { automaticFollowUps, mutedFollowUps = [], automaticActions, mutedActions = [] } = usePreferences();
+  const paused = bot.runsDisabled || scheduler?.runsDisabled ? 'Paused by your administrator.'
+    : bot.enabled === false ? 'This bot is paused.'
+    : automaticFollowUps === false ? 'Off for all bots in Settings → Behavior.'
+    : scheduler?.enabled === false ? 'Paused while scheduled tasks are off.' : '';
+  const follows = !paused && !mutedFollowUps.includes(bot.id);
+  const canAct = follows && automaticActions !== false && bot.approvalMode !== 'ask';
+  return <div className="bot-panel-group bot-follow-ups">
+    <Toggle id="bot-follow-ups" label="Automatic follow-ups"
+      description={paused || 'Let this bot decide when to message you first.'}
+      disabled={Boolean(paused)} checked={follows}
+      onChange={enabled => onPreferences({ mutedFollowUps: enabled ? mutedFollowUps.filter(id => id !== bot.id) : [...mutedFollowUps, bot.id] })} />
+    <Toggle id="bot-automatic-actions" label="Automatic actions"
+      description={!follows ? 'Requires automatic follow-ups.' : automaticActions === false ? 'Off for all bots in Settings → Behavior.'
+        : bot.approvalMode === 'ask' ? 'This bot’s permissions only allow messages.'
+        : bot.computer?.ownFolder && !bot.schedule ? 'Save drafts and work on new documents in this bot’s folder.'
+        : 'Save private drafts and checklists in Files.'}
+      disabled={!canAct} checked={canAct && !mutedActions.includes(bot.id)}
+      onChange={enabled => onPreferences({ mutedActions: enabled ? mutedActions.filter(id => id !== bot.id) : [...mutedActions, bot.id] })} />
+  </div>;
+}
+
+function BotActivity({ bot, onManage, onRead, onSchedule, onOpenPanel, all, setAll, scheduler, onPreferences }) {
   const actions = useChatActions();
-  const [all, setAll] = useState(false);
-  const tasks = (bot.schedule ? [bot, ...bot.tasks] : bot.tasks).filter(item => !item.watch?.closed);
+  const tasks = (bot.schedule || bot.runStarts?.length ? [bot, ...bot.tasks] : bot.tasks)
+    .filter(item => !item.watch?.closed || item.runStarts?.length);
   const { run, saving, error } = useSubmission((id, action) => onSchedule(bot, id, action));
   return <>
+    <FollowUpSetting bot={bot} scheduler={scheduler} onPreferences={onPreferences} />
     <div className="bot-panel-heading spread"><h3>Scheduled tasks</h3>
       <IconButton label="New scheduled task" icon="plus" size={18} onClick={() => actions.taskDraft(bot.id, { blank: true })} />
     </div>
     <div className="bot-panel-group">
       {tasks.length === 0 && <Destination icon="clock" label="Set up a schedule" onClick={() => onManage('tasks')} />}
       {tasks.slice(0, all ? tasks.length : 5).map(item => <div key={item.id} className="bot-schedule hstack">
-        <button type="button" className="hstack" onClick={() => onTask(bot.id, 'tasks', item.id)}>
-          <Icon name="clock" size={18} />
-          <span className="vstack"><span className="truncate" title={item.name}>{item === bot ? 'Run bot instructions' : item.name}</span>
-            <small className="caption">{item.schedule ? describeSchedule(item.schedule) : 'On demand'}</small></span>
+        <button type="button" className="hstack" data-thread={item.id} onClick={() => onRead(item.id)}>
+          <Icon name={item.event ? 'bell' : 'clock'} size={18} />
+          <span className="vstack"><span className="truncate" title={item.name}>{taskTitle(bot, item)}</span>
+            <small className="caption">{item.event ? eventLabel(item.event) : item.watch?.closed ? 'Closed' : item.schedule ? describeSchedule(item.schedule) : 'On demand'}
+              {item.newResults > 0 && <span className="thread-new"> · New</span>}</small></span>
         </button>
         <ScheduleSwitch item={item} disabled={saving} onAction={run} />
       </div>)}
       {tasks.length > 5 && <button type="button" className="bot-panel-more" aria-expanded={all}
         onClick={() => setAll(!all)}>{all ? 'Show fewer' : 'Show all ' + tasks.length}</button>}
+      {!bot.runsDisabled && <Destination icon="bell" label="New event trigger" detail="Get a ping or run a task"
+        onClick={() => actions.taskDraft(bot.id, { event: true })} />}
     </div>
     <FormError>{error}</FormError>
     <h3>Computer</h3>
@@ -72,7 +95,7 @@ function BotActivity({ bot, onManage, onTask, onSchedule }) {
       <Destination icon="monitor" label="This computer" detail={bot.computer?.ownFolder ? 'Separate working folder' : 'Shared workspace'}
         onClick={() => onManage('computer')} />
       <Destination icon="globe" label="Browser" detail={bot.computer?.ownBrowser ? 'Separate profile' : 'Shared profile'}
-        onClick={() => openPanel(actions.toggleBrowser, 'browser')} />
+        onClick={() => onOpenPanel('browser')} />
     </div>
     <h3>History</h3>
     <div className="bot-panel-group">
@@ -82,8 +105,7 @@ function BotActivity({ bot, onManage, onTask, onSchedule }) {
   </>;
 }
 
-function BotLibrary({ bot, onManage }) {
-  const actions = useChatActions();
+function BotLibrary({ bot, onManage, onOpenPanel }) {
   return <>
     <h3>Knowledge</h3>
     <div className="bot-panel-group">
@@ -93,7 +115,7 @@ function BotLibrary({ bot, onManage }) {
     </div>
     <h3>Workspace</h3>
     <div className="bot-panel-group">
-      <Destination icon="folder" label="Files" onClick={() => openPanel(actions.toggleArtifacts, 'files')} />
+      <Destination icon="folder" label="Files" onClick={() => onOpenPanel('files')} />
       <Destination icon="apps" label="Apps & skills" onClick={() => onManage('apps')} />
     </div>
   </>;
@@ -101,33 +123,63 @@ function BotLibrary({ bot, onManage }) {
 
 // The roster already contains this bot's schedules. Opening the panel
 // never reads another bot's notebook or marks a report as seen.
-export const BotPanel = memo(function BotPanel({ bot, modal, notices, onClose, onTask, onSchedule }) {
+export const BotPanel = memo(function BotPanel({ bot, notices, onClose, onOpenPanel, onTask, onSchedule,
+  chatId, providers, selection, busy, unknownWindow, source, onActivity, scheduler, onPreferences }) {
+  const actions = useChatActions();
   const [tab, setTab] = useState('Activity');
+  const [all, setAll] = useState(false);
+  const [selectedTask, select] = useState(null);
+  const thread = source ?? selectedTask;
   const manage = section => onTask(bot.id, section);
   const name = bot.qualifiedName ?? bot.name;
-  const close = () => {
+  // A specialist's chat and its model can arrive before the profile.
+  const ready = Boolean(bot.tasks);
+  // Show the destination even if it was already beside the chat. Let the
+  // address field or a newer user action keep focus if it has taken it.
+  const openPanel = kind => {
     onClose();
-    if (!modal) document.getElementById('bot-panel-toggle')?.focus();
+    onOpenPanel(kind);
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active === document.body || active?.id === 'bot-panel-toggle') document.getElementById('panel-' + kind)?.focus();
+    });
   };
-  const label = name + ' details';
-  const contents = <>
+  function back() {
+    if (source) {
+      setTab('Activity');
+      setAll(true);
+      onActivity();
+    }
+    select(null);
+    requestAnimationFrame(() => document.querySelector(`.bot-panel [data-thread="${thread.taskId}"]`)?.focus());
+  }
+  const label = name + (thread ? ' task results' : ' details');
+  if (thread && ready) return <EditorDialog className="bot-panel" label={label} onCancel={onClose} dismissOnBackdrop>
+    {notices}
+    <TaskThread key={thread.taskId + (thread.started ?? '')} bot={bot} thread={thread}
+      onClose={onClose} onBack={back} onTask={onTask} onSchedule={onSchedule} />
+  </EditorDialog>;
+  return <EditorDialog className="bot-panel" label={label} onCancel={onClose} dismissOnBackdrop>
     <div className="bot-panel-actions spread">
-      <IconButton icon="settings" size={20} label={'Settings for ' + name} onClick={() => manage('profile')} />
-      <CloseButton label="Close bot details" onClick={close} />
+      <IconButton icon="settings" size={20} label={'Settings for ' + name} disabled={!ready} onClick={() => manage('profile')} />
+      <button className="bot-portrait" type="button" disabled={!ready} onClick={() => manage('appearance')} title="Change appearance" aria-label={'Change appearance for ' + name}>
+        <BotAvatar id={bot.id} size={52} state="idle" />
+      </button>
+      <CloseButton label="Close bot details" onClick={onClose} />
     </div>
     {notices}
-    <button className="bot-portrait" type="button" onClick={() => manage('appearance')} title="Change appearance" aria-label={'Change appearance for ' + name}>
-      <BotAvatar id={bot.id} size={68} state="idle" />
-    </button>
     <h2>{name}</h2>
-    <div className="bot-panel-tabs inline-row" role="group" aria-label="Bot details">
-      {['Activity', 'Library'].map(value => <button key={value} type="button" aria-pressed={tab === value} onClick={() => setTab(value)}>{value}</button>)}
-    </div>
-    {tab === 'Activity'
-      ? <BotActivity bot={bot} onManage={manage} onTask={onTask} onSchedule={onSchedule} />
-      : <BotLibrary bot={bot} onManage={manage} />}
-  </>;
-  return modal
-    ? <EditorDialog className="bot-panel" label={label} onCancel={close}>{contents}</EditorDialog>
-    : <aside aria-label={label} className="bot-panel">{contents}</aside>;
+    {showsModelPicker(providers) && <ModelPicker chatId={chatId} view={providers} selection={selection} busy={busy} unknownWindow={unknownWindow}
+      onUse={(providerId, model) => { onClose(); actions.useModel(providerId, model, chatId); }}
+      onError={actions.report} onManage={() => actions.navigate('settings', 'models')} />}
+    {!ready ? <p role="status" className="bot-panel-status caption">{bot.profileStatus}</p> : <>
+      <div className="bot-panel-tabs inline-row" role="group" aria-label="Bot details">
+        {['Activity', 'Library'].map(value => <button key={value} type="button" aria-pressed={tab === value} onClick={() => setTab(value)}>{value}</button>)}
+      </div>
+      {tab === 'Activity'
+        ? <BotActivity bot={bot} onManage={manage} onRead={taskId => select({ taskId })} onSchedule={onSchedule}
+            onOpenPanel={openPanel} all={all} setAll={setAll} scheduler={scheduler} onPreferences={onPreferences} />
+        : <BotLibrary bot={bot} onManage={manage} onOpenPanel={openPanel} />}
+    </>}
+  </EditorDialog>;
 });

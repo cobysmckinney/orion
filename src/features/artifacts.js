@@ -118,6 +118,10 @@ export async function createArtifactTool(args = {}, context = {}) {
     recordDiagnostic("artifact_create_failed", { kind: request.type, outcome: String(error.cause?.code ?? error.code ?? "error") });
     return { error: error.message };
   }
+  if (written.facts.same_bytes === false) return {
+    path: written.path, outcome_unknown: true,
+    error: "The file changed immediately after saving. Check the current file before trying again.",
+  };
   const record = { ...registerArtifact(context.state, { kind: request.type, title: request.title, path: written.path, bytes: written.bytes }) };
   recordDiagnostic("artifact_created", { kind: request.type, bytes: written.bytes });
   const preview = await previewResult(announceArtifact(context.state, record), record, context);
@@ -206,5 +210,14 @@ export default {
   actions: {
     artifacts: (state) => listArtifacts(state),
     artifactRecord: (state, id) => { const record = findArtifact(state, id); return record ? { ...record } : null; },
+    // An unattended draft joins this chat's Files without opening a panel
+    // over the user's current work. The host post persists both together.
+    addDraft(state, file) {
+      const prior = state.items.find(item => item.path === file.path);
+      if (prior) return prior.id;
+      const record = registerArtifact(state, file);
+      void announceArtifact(state, record, { show: false, card: false });
+      return record.id;
+    },
   },
 };

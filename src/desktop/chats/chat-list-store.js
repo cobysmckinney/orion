@@ -97,7 +97,10 @@ export function createChatListStore(path) {
           directory: normalizeDirectory(entry.directory),
         }));
       const activeChatId = chats.some((entry) => entry.id === data.activeChatId) ? data.activeChatId : chats[0]?.id ?? null;
-      return { activeChatId, chats };
+      const times = data.clearedThrough;
+      const cleared = times && typeof times === "object" && !Array.isArray(times) ? Object.entries(times).slice(-MAX_BOTS)
+        .filter(([id, time]) => BOT_ID_PATTERN.test(id) && savedTime(time)) : [];
+      return { activeChatId, chats, ...(cleared.length && { clearedThrough: Object.fromEntries(cleared) }) };
     },
     save(data) {
       if (state.blocked) throw new Error("The list of open sessions could not be read. The saved list is unchanged.");

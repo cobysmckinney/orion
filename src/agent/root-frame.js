@@ -9,19 +9,31 @@
 // the last-round wrap-up, a final reply that marks the work done and the
 // final reply's warnings.
 import { randomUUID } from "node:crypto";
+import { isReadOnlyTool } from "../tool-definitions.js";
+import { noteDirection } from "../learning/corrections.js";
+import { startReply, observeRequest } from "./reply-record.js";
 import { CONFIG_PATH, MAX_SESSION_BYTES, MAX_SESSION_MESSAGES } from "../constants.js";
 import { CLIENT_NOTE_PREFIX } from "../context.js";
 import { looksLikeDetachedToolRefusal, stripStoredReasoning } from "../protocol.js";
 import { createResponseView, createThinkingView } from "../ui-helpers.js";
 import { isHostRequestStart } from "../host-requests.js";
-import { createTaskEvidence, taskOutcome, isVerifiable, openActions, describeActions } from "../task-evidence.js";
+import { createTaskEvidence, denialKey, taskOutcome, isKnowledgeWrite, holdKnowledge, releaseKnowledge, reviewKey, isVerifiable, openActions, describeActions } from "../task-evidence.js";
 import { attachmentRecord, imagePartsFor } from "../attachments.js";
 import { applyFeatureMessage, featureRequiredGroups, restoreFeatureSessionFields } from "../features/index.js";
 import { isContinuation } from "../built-in-skills.js";
+import { forgetTaskPermissions } from "../approval-scopes.js";
 import { DELEGATE_TOOL_NAME } from "./tool-dispatch.js";
+import { publishPlan, PlanPaused } from "./plan-controls.js";
+import { reconsideration } from "./refusal-review.js";
+import { dispatchReviewAction } from "./review-action.js";
 import { frameState, repetitionState } from "./turn-loop.js";
 import { startBotBoard } from "./bot-board.js";
 import { endsTurnWithDone, withoutDoneCalls } from "./mark-done.js";
+
+// Some knowledge tools use the same name to inspect an entry and to
+// replace it. Only the latter needs a fresh decision after a refusal.
+const knowledgeChange = (turn, tool) => isKnowledgeWrite(tool.name) &&
+  !isReadOnlyTool(tool.name, turn.toolset.definitions, tool.args);
 
 // The final reply's note on what is still open, naming each action by tool
 // and target (never its arguments).
@@ -79,6 +91,23 @@ export function installRootFrame(ctx) {
       // reason, leaves the task at best Partial (src/agent/request.js).
       onToolOutcome(tool, result, failed) {
         if (tool.name === DELEGATE_TOOL_NAME && result?.status !== "complete") current.helpersPartial = true;
+        // A model retry of an explicitly declined internal save is still
+        // unfinished work. The user can finish without it or start fresh.
+        if (knowledgeChange(turn, tool) && result?.approval_status === "denied") current.knowledgeDeclined = true;
+        if (turn.reviewedSaves?.has(tool)) {
+          const key = denialKey(tool.name, tool.args);
+          releaseKnowledge(ctx, reviewKey(turn.replyRecord.id));
+          if (failed || result?.not_executed || result?.outcome_unknown) {
+            // A stale preview never authorizes a retry. Preserve the
+            // intervening edit even across a new task or a restart.
+            holdKnowledge(ctx, reviewKey(key));
+            turn.reviewedDirection = { wrong: !!turn.reviewedDirection?.wrong, direction: "" };
+          } else {
+            releaseKnowledge(ctx, key);
+            releaseKnowledge(ctx, reviewKey(key));
+            current.knowledgeDeclined = false;
+          }
+        }
         // save_skill checks its own writes and stays out of task evidence.
         // A failed or denied authoring save still leaves the request blocked
         // until a successful save clears the authorized name.
@@ -89,6 +118,7 @@ export function installRootFrame(ctx) {
       checkpointTools: (history, tools, resultStart, nextIndex) => ctx.checkpointTools(history, tools, resultStart, nextIndex, mode),
       views: { response: () => createResponseView(ui, mode === "bridge"), thinking: () => createThinkingView(ui) },
       requestContext: () => ctx.rootRequestContext(turn),
+      onRequest: () => observeRequest(turn),
       compact: (buildMessages, measuredTools) => ctx.compactRootHistory(turn, buildMessages, measuredTools),
       // The conversation is what sessions and recovery checkpoints save.
       storage: SESSION_LIMITS,
@@ -97,15 +127,17 @@ export function installRootFrame(ctx) {
     return turn;
   }
 
-  async function runTurn(text, current, { attachments, attachmentText, accepted, board }, linkedTaskId = null) {
+  async function runTurn(text, current, { attachments, attachmentText, accepted, board, independent, direction }, linkedTaskId = null) {
     // Only an explicit host-validated link carries obligations across turns.
     // New tasks retain conversation history, but never inherit prior effects.
+    if (linkedTaskId && direction) current.reconsider = reconsideration(ctx.activeTaskEvidence, text);
     if (!linkedTaskId) {
+      forgetTaskPermissions(ctx.activeTaskEvidence);
       ctx.activeTaskEvidence = createTaskEvidence(randomUUID(), null, text);
       restoreFeatureSessionFields(ctx.featureStates, {}, ctx.activeTaskEvidence.taskId);
       // An unmistakable continuation ("continue", "next batch") keeps the
       // workflows loaded for the task it continues (#792).
-      const carried = isContinuation(text) ? [...activeSkills] : [];
+      const carried = !independent && isContinuation(text) ? [...activeSkills] : [];
       ctx.taskWorkspace = { taskId: ctx.activeTaskEvidence.taskId, plan: [],
         methods: carried.map((name) => ({ name, input: { name }, receipt: "skill_loaded" })) };
       ctx.plan = [];
@@ -131,6 +163,7 @@ export function installRootFrame(ctx) {
       selectedSkills: new Set(),
     });
     current.turn = turn;
+    if (linkedTaskId) publishPlan(ctx, current);
 
     if (ui.viewMode === "splash") {
       ui.enterConversation();
@@ -138,11 +171,19 @@ export function installRootFrame(ctx) {
 
     turn.history.push({ role: "user", content: text + attachmentText, sent_at: new Date().toISOString(),
       ...(attachments.length ? { attachments: attachments.map(attachmentRecord) } : {}) });
+    // A selected handoff already holds its own snapshot. A stopped,
+    // unrelated or independent turn must not revive the previous team.
+    ctx.botHandoff = null;
     accepted();
     // Where "earlier turns" end for this request: the task's first message,
     // so a continued (or automatically resumed) task keeps its own results
     // whole and only older tasks' results are shortened.
     turn.userMessage = turn.history.at(-1);
+    startReply(turn);
+    // A queued task has no correction target in the previous task, but
+    // a one-off instruction or a declined save still needs protection.
+    turn.independent = Boolean(independent);
+    noteDirection(ctx, turn, text);
     if (!linkedTaskId || !turn.history.includes(ctx.taskStartMessage)) ctx.taskStartMessage = turn.history.at(-1);
     turn.startMessage = ctx.taskStartMessage;
     ui.message("YOU", attachments.length ? `${text}\n\n${attachments.map((attachment) => `📎 ${attachment.name}`).join("\n")}` : text);
@@ -159,7 +200,14 @@ export function installRootFrame(ctx) {
     // it (src/protocol.js, deliveries).
     const required = turn.toolset.activateGroups(featureRequiredGroups(ctx.featureStates, { userText: text }));
     if (required.length) turn.userMessage.tool_groups = required;
+    // A follow-up can revoke permission while the next model request
+    // is still in flight. Save it with any new holds before that wait.
+    // Desktop chats also opt into recovery on the very first message.
+    if (ctx.dependencies.persistFirstMessage || (!ctx.isHeadless() && (turn.history.length > 1 || turn.reviewedDirection))) {
+      await ctx.checkpointAsync();
+    }
     try {
+      if (current.review) return await dispatchReviewAction(ctx, turn);
       await refreshTurnContext(turn);
       if (board) {
         await startBotBoard(ctx, turn, board);
@@ -179,14 +227,74 @@ export function installRootFrame(ctx) {
   // per turn rather than once per model round. Provider tool definitions can
   // (load_tools), so buildTurnRequest asks the toolset on every request.
   async function refreshTurnContext(turn) {
-    await ctx.refreshExtensions(turn.current);
+    await Promise.all([ctx.refreshExtensions(turn.current), ctx.refreshContextBudget(turn)]);
     ctx.checkCurrent(turn.current);
-    await ctx.refreshContextBudget(turn);
   }
 
   // The conversation's decision points: task updates, the bridge access
   // clarification, the verification follow-up and the final reply's warnings.
   const rootPolicy = {
+    // Resolve host-provided input names before preflight, evidence and
+    // approval checks, including for a call whose group is still unloaded.
+    prepareCalls(_turn, tools) {
+      ctx.dependencies.inputAliases?.prepareCalls(tools);
+    },
+    // Run before another frame can take the prompt. The permission was
+    // for one draft, not for a renamed memory or a rewritten notebook.
+    onApprovalDecision(turn, tool, approved) {
+      if (!knowledgeChange(turn, tool)) return;
+      const key = denialKey(tool.name, tool.args);
+      if (approved) {
+        // Releasing the hold also requires a successful write. A cancelled
+        // or superseded prompt must leave it in the next checkpoint.
+        // New skill drafts have their own name check and always ask
+        // outside /learn. A rejected name must not block the authorized
+        // one. Track those saves only when resolving an earlier refusal.
+        if (tool.name !== "save_skill" || ctx.knowledgeHolds.includes(key)) {
+          (turn.reviewedSaves ??= new WeakSet()).add(tool);
+        }
+        return;
+      }
+      releaseKnowledge(ctx, reviewKey(turn.replyRecord.id));
+      holdKnowledge(ctx, key);
+      turn.current.knowledgeDeclined = true;
+      if (!ctx.learningSource()) {
+        turn.reviewedDirection = { wrong: !!turn.reviewedDirection?.wrong, direction: "", declined: true };
+      }
+    },
+    // Keep a provisional correction out of durable knowledge until the
+    // user chooses to save it. This covers nested calls in the same task.
+    admitProposal(turn, tool) {
+      if (!knowledgeChange(turn, tool)) return null;
+      const direction = turn.reviewedDirection;
+      if (!direction && !ctx.knowledgeHolds.length) return null;
+      // An explicit authoring command can request a new skill. It cannot
+      // authorize a memory or notebook save, or retry a rejected draft.
+      if (tool.name === "save_skill" && !direction && !turn.taskEvidence.knowledgeHeld &&
+          (ctx.learningSource() || (ctx.skillAuthoringName && ctx.skillAuthoringName === tool.args?.name))) return null;
+      if (tool.name === direction?.requestedTool) {
+        if (tool.name !== "update_skill" || direction.skill && direction.skill === tool.args?.name) return null;
+        return { error: "This edit does not match a single requested skill. Ask the user to name the skill before proposing changes.",
+          not_executed: true, blocked_by_update: true };
+      }
+      const retry = direction?.retry;
+      // Permit only the same proposal to reach the normal, mandatory
+      // confirmation. A different skill or revised content stays blocked.
+      if (retry && retry === turn.current.reconsider && retry.matches(tool) &&
+          retry.keys.has(denialKey(tool.name, tool.args))) return null;
+      if (direction?.declined || ctx.knowledgeHolds.includes(denialKey(tool.name, tool.args))) {
+        return { error: "The user declined saving this knowledge. Do not retry without new direction.",
+          denied: true, not_executed: true, approval_status: "denied" };
+      }
+      return { error: "This knowledge change wasn’t requested. Leave it unsaved. The user can ask for a specific save or skill update.", not_executed: true, blocked_by_update: true };
+    },
+    confirmProposal(turn, tool) {
+      // A separate request to save knowledge alongside a correction may
+      // need a fresh review of the exact proposal, even under an allow rule.
+      const direction = turn.reviewedDirection;
+      return knowledgeChange(turn, tool) && (ctx.knowledgeHolds.length > 0 ||
+        Boolean(direction?.confirm && tool.name === direction.requestedTool));
+    },
     interrupt: applyRoundUpdate,
     afterTools: applyRoundUpdate,
     // A final reply that also marks the work done (mark_done and nothing
@@ -251,8 +359,16 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     const prior = ctx.latestTaskUpdate;
     current.pendingUpdate = null;
     ctx.latestTaskUpdate = { taskId: update.taskId, text: update.text, status: 'applied' };
-    turn.history.push({ role: 'user', content: update.text, sent_at: new Date().toISOString() });
+    turn.history.push({ role: 'user', content: update.text, sent_at: new Date().toISOString(), follow_up: true });
+    // Commit any protection with the user's words, before the next
+    // provider request. Keep a new hold even if storage becomes unavailable.
+    const priorDirection = turn.reviewedDirection;
+    const priorReview = current.reconsider;
+    current.reconsider = reconsideration(ctx.activeTaskEvidence, update.text);
+    noteDirection(ctx, turn, update.text, true);
     if (!ctx.checkpoint()) {
+      turn.reviewedDirection = priorDirection;
+      current.reconsider = priorReview;
       turn.history.pop();
       ctx.latestTaskUpdate = prior;
       current.pendingUpdate = update;
@@ -260,13 +376,17 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     }
     update.status = 'applied';
     current.lastUpdate = update;
+    turn.replyRecord?.updates.push(turn.history.at(-1).sent_at);
     // A saved user revision supersedes the previous answer, its read-only
     // check and any repetition stop from the old instructions. Keep the
     // evidence, approvals and remaining budget.
     ctx.dropDoneSignal();
     turn.verificationFollowUp = false;
     Object.assign(turn, repetitionState());
+    turn.invitationHint = "";
+    turn.finishBoard = null;
     if (turn.boardNote) {
+      turn.resultPreviews = null;
       turn.boardNote = () => "The bot board closed when the user updated the request. No new invitations were sent.";
       turn.toolset = ctx.rootToolset();
     }
@@ -275,6 +395,9 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     ctx.followUp('applied', update.text);
     ui.message('YOU', update.text);
     ui.activity(`Follow-up applied to task ${update.taskId}. Effects already dispatched are not undone; pending proposals need a fresh reply.`);
+    // Stop at the next safe boundary. A model checklist cannot prove
+    // which upcoming action starts the selected step.
+    if (current.planPause != null) throw new PlanPaused(current.planPause);
     return true;
   }
 

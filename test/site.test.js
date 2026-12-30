@@ -20,10 +20,12 @@ import { everyPowerShell, spawnPowerShell, spawnPowerShellSync } from "./powersh
 import { withoutPowerShell7ModulePaths } from "../src/windows-system.js";
 import { classifyCommand } from "../src/command-safety.js";
 import { createDemoBackend, readOnlyFallback, shiftDates, titleFor, SIDE_ANSWER } from "../site/demo/backend.js";
+import { detectOs, installCommand } from "../site/public/install-command.js";
 import { SCENARIOS, matchScenario } from "../site/demo/scenarios.js";
 import { assertCleanupPrompt, assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from "../site/demo/recording-checks.js";
 import { createStore, receiveEvents, hydrate } from "../src/desktop/renderer/chat-store.js";
 import { isReplyRole } from "../src/ui-roles.js";
+import { readBuiltInSkills } from "../src/built-in-skills.js";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const keys = generateReleaseKeyPair();
@@ -1146,6 +1148,15 @@ test("the website lists the real apps without collecting credentials or acceptin
   await assert.rejects(api.connections.apps.tanium("gateway.example.org", "fixture", false, false), /demo/);
 });
 
+test("the demo shows the same Gizmo workflows and examples as the desktop", async () => {
+  const { api } = createDemoBackend(recording);
+  const expected = readBuiltInSkills().map(({ name, display, description, example, content }) =>
+    ({ name, ...display, description, example, content }));
+  const actual = (await api.skills(null)).filter(skill => skill.builtIn).map(({ name, title, summary, description, example, content }) =>
+    ({ name, title, summary, description, example, content }));
+  assert.deepEqual(actual, expected, "Run npm run site:record after changing the built-in skills.");
+});
+
 test("demo skills are opt-in per bot, update the library and reset on reload", async () => {
   const { api } = createDemoBackend(recording);
   const specialist = (await api.bots.view()).bots[0].id;
@@ -1154,6 +1165,9 @@ test("demo skills are opt-in per bot, update the library and reset on reload", a
   assert.deepEqual(await enabled(specialist), []);
   await api.setOptionalSkill(specialist, "network-engineering", true);
   assert.deepEqual(await enabled(specialist), ["network-engineering"]);
+  await api.setOptionalSkill(specialist, "meeting-prep", true);
+  assert.deepEqual(await enabled(specialist), ["network-engineering", "meeting-prep"]);
+  await api.setOptionalSkill(specialist, "meeting-prep", false);
   assert.deepEqual(await enabled(null), []);
   assert.deepEqual((await createDemoBackend(recording).api.optionalSkills(specialist)).enabled, []);
   await assert.rejects(api.setOptionalSkill(null, "unknown", true));
@@ -1203,7 +1217,8 @@ test("the demo uses local calendar times for Tasks and the expanded scheduling s
   const local = (day, hour, minute = 0) => new Date(2026, 2, day, hour, minute).toISOString();
   const original = JSON.stringify(recording);
   const scenario = SCENARIOS.find(item => item.id === "schedule");
-  assert.match(scenario.rounds.at(-1).content, /this chat.*Scheduled tasks.*Gizmo’s menu/);
+  assert.match(scenario.rounds.at(-1).content, /open the task in \*\*Activity\*\* to read each digest.*ask me about it here/);
+  assert.doesNotMatch(scenario.rounds.at(-1).content, /reports will appear in this chat/i);
   const now = Date.parse(local(6, 17, 14));
   const { api, chat } = await play(scenario.request, null, () => now);
   const { jobs } = await api.schedule();
@@ -1253,6 +1268,28 @@ test("a demo bot opens one chat of its own", async () => {
   assert.equal(view.chats.filter((chat) => chat.botId === bot.id).length, 1);
   assert.equal(view.chats.filter((chat) => chat.botId === null).length, 1, "the demo's first chat is an ordinary one");
   await assert.rejects(api.bots.chat("ffffffff"), /no longer exists/);
+});
+
+test("clearing the demo chat resets its messages and leaves the other bot alone", async () => {
+  const { api, chat, store, backend } = await play("Keep this message in Gizmo");
+  const [bot] = (await api.bots.view()).bots;
+  const { id } = await api.bots.chat(bot.id);
+  await api.chats.submit(id, "A separate task");
+  await assert.rejects(api.chats.submit(id, "/new"), /working/);
+  for (let i = 0; i < 20_000 && backend.isWorking(); i++) await new Promise(resolve => setImmediate(resolve));
+  await api.chats.submit(id, "/new");
+  const view = await api.chats.list();
+  assert.equal(view.activeChatId, id);
+  const cleared = view.chats.find(item => item.id === id);
+  assert.equal(cleared.title, bot.name);
+  assert.equal(cleared.sessionId, null);
+  const snapshot = await api.chats.snapshot(id);
+  assert.ok(snapshot.events.some(event => event.type === "initialize"));
+  assert.ok(!snapshot.events.some(event => event.type === "message"));
+  assert.deepEqual(store().chats[chat.id].entries, chat.entries);
+  await api.chats.submit(chat.id, "/new");
+  assert.deepEqual(store().chats[chat.id].entries, []);
+  assert.equal(store().chats[chat.id].focusRequest, chat.focusRequest + 1);
 });
 
 test("a demo side question fills the side panel and leaves the conversation alone", async () => {
@@ -1322,13 +1359,16 @@ test("the landing page describes Gizmo bots, scopes, commands and supported plat
   }
   assert.doesNotMatch(page + script, /wingman/i);
   assert.doesNotMatch(page + script, /\bOrion\b|\bORION_/);
-  assert.match(page, /<title>Gizmo /);
-  assert.match(page, /property="og:title" content="Gizmo /);
+  assert.match(page, /<title>Let Gizmo Work<\/title>/);
+  assert.match(page, /property="og:title" content="Let Gizmo Work"/);
+  assert.match(page, /rel="canonical" href="https:\/\/letgizmo\.work\/"/);
+  assert.match(page, /property="og:image" content="https:\/\/letgizmo\.work\/og\.png"/);
   assert.match(page, /title="Gizmo interactive replay"/);
-  assert.match(page, /<h1[^>]*>Know what needs your attention\.<\/h1>/);
-  assert.match(page.split("<iframe")[0], /Interactive replay[\s\S]*real Gizmo interface with sample data, scripted responses and simulated search results/);
+  assert.match(page, /<h1[^>]*>Let Gizmo Work<\/h1>/);
+  assert.match(page, /<iframe[^>]*aria-describedby="demo-note"/);
+  assert.match(page, /id="demo-note">Interactive replay with sample data, scripted replies and simulated searches/);
   assert.match(page, /can’t access your accounts or change your files/);
-  assert.match(page, /Schedules by bot/);
+  assert.match(page, /Each bot has its own schedule/);
   assert.match(page, /Microsoft 365, Google Workspace, Slack or Notion in Settings → Accounts/);
   assert.match(page, /All bots run under your computer account/);
   assert.doesNotMatch(page, /Ask, Auto or Plan/);
@@ -1341,6 +1381,40 @@ test("the landing page describes Gizmo bots, scopes, commands and supported plat
   assert.match(page, /GIZMO_CHANNEL=beta/);
   assert.match(page, /~\/\.orion/);
   assert.match(script, /Adds the gizmo command/);
+});
+
+test("the landing page links a local film with captions and defers playback", () => {
+  const root = new URL("../site/public/", import.meta.url);
+  const page = readFileSync(new URL("index.html", root), "utf8");
+  const video = page.match(/<video\b[\s\S]*?<\/video>/)[0];
+  assert.match(video, /controls/);
+  assert.match(video, /playsinline/);
+  assert.match(video, /preload="none"/);
+  assert.doesNotMatch(video, /autoplay/);
+  const film = page.match(/href="(media\/[^"]+\.mp4)"/)[1];
+  const captions = video.match(/<track kind="captions" src="(media\/[^"]+\.vtt)"/)[1];
+  assert.equal(readFileSync(new URL(film, root)).toString("ascii", 4, 8), "ftyp");
+  assert.match(readFileSync(new URL(captions, root), "utf8"), /^WEBVTT\s+[\s\S]*letgizmo\.work/);
+});
+
+test("install commands use only the two official HTTPS addresses during the move", () => {
+  const current = "https://agent.ascii.computer";
+  const next = "https://letgizmo.work";
+  for (const origin of [next, current, "http://letgizmo.work", "https://letgizmo.work.example.org", "http://localhost:8080"]) {
+    const site = origin === next ? next : current;
+    assert.equal(installCommand("windows", origin), `irm ${site}/install.ps1 | iex`);
+    for (const os of ["macos", "linux"]) {
+      assert.equal(installCommand(os, origin), `curl -q -fsSL ${site}/install.sh | bash`);
+    }
+  }
+});
+
+test("the install picker recognises desktop platforms without treating a tablet as a Mac or Linux PC", () => {
+  assert.equal(detectOs({ userAgentData: { platform: "Windows" }, userAgent: "" }), "windows");
+  assert.equal(detectOs({ platform: "MacIntel", userAgent: "Macintosh" }), "macos");
+  assert.equal(detectOs({ platform: "Linux x86_64", userAgent: "" }), "linux");
+  assert.equal(detectOs({ platform: "MacIntel", userAgent: "Macintosh", maxTouchPoints: 5 }), null);
+  assert.equal(detectOs({ userAgent: "Linux Android" }), null);
 });
 
 // 27.1 keeps its data in ~/.orion (#765). The recording's only ~/.edith is

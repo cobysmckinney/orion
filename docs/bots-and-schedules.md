@@ -2,9 +2,41 @@
 
 **Gizmo** is your main bot. Pick it in the sidebar and send a message. Every bot has its own conversations, personal skills and memory. You can use a bot whenever you like, with or without a schedule.
 
+## When a bot messages you first
+
+Automatic follow-ups are on by default. No trigger or schedule is needed. For example, if a venue is holding a date until Friday, a bot can decide to check back on Thursday. If you tell it the booking is settled in the meantime, the old check is dropped. A specialist with a new assignment can also start its first conversation by asking for a missing decision.
+
+While the desktop app is running, including in the tray, an idle bot can use a short model request to decide whether to do some work, speak up, wait for a better time or stay quiet. A later check looks at the situation again. The bot posts in its own chat. Reply there to continue. Your current chat and unsent draft stay where they are.
+
+- A bot can consider its latest exchange, assignment and notebook, names of new files directly in its separate working folder, and the name and status of a task that still needs review an hour later. The decision uses no tools. It skips shared folders, file contents, saved reports and mailboxes.
+- These checks use your configured model and can incur usage charges. All bots together get up to 16 checks and four follow-ups in 24 hours. Each bot can send at most two, at least four hours apart. Automatic work counts toward these limits. A bot can choose to revisit something for up to 14 days.
+- Choose a bot’s name above the chat and turn off **Activity → Automatic follow-ups** to mute it. Use **Settings → Behavior → Let bots message me first** for all bots. These choices leave your explicit schedules and triggers alone. Pausing scheduled tasks also pauses automatic follow-ups.
+- **Settings → General → Bot notifications** controls desktop alerts. Follow-up alerts appear only while Gizmo is in the background, between 8 a.m. and 9 p.m. local time. The message itself stays in the chat.
+
+## When a bot takes action on its own
+
+Automatic actions are on by default. You don’t need to write a rule or message the bot first.
+
+- **Drafts and checklists** use information the bot already has. For example, after you discuss a launch, Gizmo can put together a meeting agenda. Choose **Open in Files** in its chat to read it. A draft stays private until you share it.
+- **Specialists** can start an on-demand assignment when you save new instructions or a relevant document arrives in their separate working folder. For example, a bot responsible for meeting notes can read newly arrived notes, create minutes in Word and keep a copy of the original. Choose **Open bot folder** under the report, then open **Work** to find the files. A scheduled mission keeps its own timing.
+
+A specialist waits for each new file to contain data and keep the same size and file times across two checks, even for a message about its name alone. A long pause in a download can look like a finished file.
+
+When you resume follow-ups, turn automatic actions back on or restore settings, bots or permission rules from a backup, the specialist skips files already present at its first folder check. This keeps a file that arrived during a pause from starting work later. You can still ask the bot to handle that file in chat.
+
+A bot can check back later on one group of documents while it handles other arrivals. If its folder has more than 200 files at the top level, automatic file checks pause until the count falls back to 200 or fewer. The bot keeps pending checks for up to 14 days.
+
+The bot can read up to 20 new text, Markdown, CSV, TSV, Word, Excel, PowerPoint or PDF files per run, each up to 16 MiB. It skips other file types and files already covered by one of its file triggers. If a filename looks like it contains private information, Gizmo gives the model a label such as **Document 1.xlsx**. The name on your computer stays the same.
+
+The bot can create and check up to five new files in **Work**. It can save text, Word, Excel and PowerPoint files or copy an incoming document. It cannot replace or delete existing files, run commands, use a browser or connected accounts, or send anything to someone else. Your approval rules still apply. Restricted bots can only send follow-ups.
+
+All bots together can start up to two automatic actions in 24 hours, at most one per bot. A specialist run can use additional model requests and send the relevant document text to your configured model. If you start chatting just as a draft is saved, Gizmo can show you the file when the chat is idle again. If Gizmo can’t confirm how an action ended, it won’t repeat that action automatically.
+
+For messages only, turn off **Activity → Automatic actions** for one bot or **Settings → Behavior → Let bots take action on their own** for all bots. Turning follow-ups off also pauses automatic actions. For a specific rule you want followed every time, you can still [set up an event trigger](#set-up-an-event-trigger).
+
 ## Create a specialist
 
-1. Choose **New bot** (Ctrl+N) and enter a name. Gizmo suggests a face that’s easy to tell apart from your other bots. Choose a shape and color, or select the face to preview expressions.
+1. Choose **New bot** (Ctrl+N) and enter a name. To give it a job now, choose **Add instructions**. As you type, the empty **Specialty** field previews what other bots will see. Gizmo suggests a face that’s easy to tell apart from your other bots. Choose a shape and color, or select the face to preview expressions.
 2. Select **Create bot** to start messaging. A new specialist works on demand with a separate working folder and browser profile. To change either, open **Bot settings → Computer**.
 3. In **Bot settings → Profile**, write instructions or choose **Inbox**, **Writing**, **Research** or **Briefing**. Try different templates without changing the name or face. Each keeps your edits until you leave settings. Choose **Custom** to return to your own instructions, then **Save changes**. Settings stay open so you can finish drafts on the other tabs. Save each draft before you leave.
 
@@ -18,27 +50,98 @@ Pick a bot in the sidebar to open its chat. Right-click its name or point to it 
 
 In **Bot settings**, you can switch between **Profile**, **Skills**, **Memory** and the other tabs without losing unfinished edits. Save your changes before leaving the settings page or switching bots.
 
-Specialists also have **Notebook** and **Duplicate bot**. A copy starts with the same instructions and appearance and a fresh notebook, personal skills and memory. Messages and scheduled tasks stay with the original bot.
+Specialists also have **Notebook**, **Duplicate bot** and **Delete**. A copy starts with the same instructions, specialty and appearance and a fresh notebook, personal skills and memory. Messages and scheduled tasks stay with the original bot.
+
+## Find a bot by specialty
+
+Gizmo and every specialist read the same roster at the start of each message and scheduled run. When you add, rename or delete a bot, even an open chat gets the change on the next message. Try asking “Who can compare these quotes?” or type `@quotes` and choose a bot from the suggestions.
+
+Leave **Specialty** blank and save a bot with custom instructions. Gizmo asks your AI provider for a short description of its role. For instance, a bot that identifies birds by their calls and checks observations against migration dates might get **Birdsong identification**. The label appears in the roster when it’s ready. You can start chatting right away.
+
+When Gizmo opens, it fills in missing specialties for existing bots one at a time. Each suggestion uses a model request and may count toward your provider’s usage or cost. Only the saved instructions go into that request. Gizmo keeps the result until the instructions change. Built-in templates have ready-made labels and the default bot offers **General help**. Neither needs a request.
+
+All bots see the label. The roster leaves out the instructions, notebook, chats and reports. Gizmo filters common private details, but it can miss names. If your instructions contain sensitive information, enter a **Specialty** before saving to skip the suggestion. Review suggested labels in **Bot settings → Profile**. If there’s too little information, the bot still appears by name and @handle. If the provider is unavailable, Gizmo tries again when you next save the profile or open the app.
+
+To choose your own wording, enter a **Specialty** in **Bot settings → Profile**. All bots can see it, so leave out private details. Your label stays in place when you edit instructions and skips the AI request. Clear it and save to switch back to automatic suggestions.
+
+Pausing a schedule leaves the bot available for messages. You can [invite bots](#invite-bots-to-a-message) directly or let a bot propose a guest. Only you can invite a group. Guests see the specialties of the bots on that board.
+
+## Group bots in the sidebar
+
+Choose **New group** in the expanded sidebar and name it, for example **Admin Team**. Select up to four bots or create the group empty and drag bots onto its name. You can include Gizmo. Each bot has one place in the sidebar, so dragging it to a second group moves it there.
+
+Select a group’s name to collapse or expand it. Use the pencil beside the name to rename the group, change its members or delete it. You can also drag a member to **Move out of group**. Removing a bot from a group or deleting a group leaves the bots, chats and schedules intact.
+
+If a member is unavailable, Gizmo keeps its place and pauses group invitations. Wait for it to return or uncheck it in **Edit group** before sending. Deleting a bot in the sidebar, a desktop chat or **Bot settings** removes its pin and group membership.
+
+Type **@** in any bot’s message box and choose **Admin Team**. Try “@Admin-Team check this week’s deadlines and suggest what to do first.” You can also type `@Admin Team`. If two groups share a first word, the longest complete name wins. If a bot already uses `@Admin`, use `@Admin-Team`. The group editor shows the exact handle, including a `~group` suffix if a bot has the same name as the group.
 
 ## Invite bots to a message
 
-Try “@Inbox find the latest quote. @Research check the warranty. Write a recommendation.” You can start with Gizmo or any specialist, including a bot with its own schedule.
+Keep the bots you talk to most at the top of the sidebar. Right-click a bot and choose **Pin bot**. You can pin up to three, including Gizmo. You can still message any specialist directly.
 
-1. Type **@** or select **@** in the message box. Start typing a name. Pick a bot with the arrow keys and Enter or Tab. Escape closes the list.
-2. Check the faces above the message. You can invite up to four other bots. Use **×** to remove one. To write a handle as plain text, put a backslash before it, as in `\@Inbox`.
+Start with Gizmo or any specialist and ask for what you need. You don’t have to name a bot. For example, ask “When is the supplier invoice due?” If you have a bot that checks invoices, the lead bot can ask it first. Gizmo compares your message with bot names and instructions on this computer to suggest a match. The lead can work on its own if no one fits. You can also ask it to work alone.
+
+To pick the guests yourself, try “@Inbox find the latest quote. @Research check the warranty. Write a recommendation.”
+
+To ask everyone, type `@All` or pick **All** from the **@** menu. This built-in group always includes every other bot, even if you have more than four. In a specialist’s chat, that includes Gizmo. You don’t need to set up a sidebar group. If a bot or saved group already uses the name All, it keeps its handle. Choose **All** with the handle `@All~everyone` to reach everyone.
+
+If you type the start of a name like **All Sales & Ops**, Gizmo pauses sending at `@All Sales`. Pick the bot or group from the menu to use its exact handle, or put a comma after `@All` to address everyone. A complete group mention like `@All Hands` still goes to that group.
+
+1. Type **@** or select **@** in the message box. Start typing a name. Pick a bot or group with the arrow keys and Enter or Tab. Escape closes the list.
+2. Check the names above the message. Unless you choose **All**, you can invite up to four other bots in total. The current bot leads the discussion. Mentioning a group member separately still invites that bot only once. Use **×** to remove a mention. To write a handle as plain text, put a backslash before it, as in `\@Inbox`.
 3. Send the message. The invited bots can read connected sources, post findings and ask each other for a follow-up. The bot you started with combines their work into one answer and handles any changes under your usual approval rules. Open the steps beside the reply to read the board.
 
-Only this message and the board posts are shared automatically. Files, browser hand-backs and earlier messages stay with the lead bot. Each invited bot uses its own instructions and notebook. It can use read-only web search, public pages and Microsoft 365 where connected. It cannot use your browser, change a file, send mail or invite more bots. The board runs inside Gizmo and uses your configured model service. Each bot can contribute once and reply once, so asking several bots can take more time and use more model requests.
+The lead bot and guests in their first post can ask a specialist to help with a part of the task. For example, Inbox might ask “@Calendar, is Tuesday at noon free?” Only the first handle at the start of a bot’s post can invite someone. You choose groups yourself.
 
-**Stop** cancels the whole request. A follow-up you type while the bot is working closes outstanding invitations. Invite the bots again in a new message if needed. Slash commands, bot replies and scheduled tasks cannot start a board.
+By default, Gizmo shows you who would join and the question. Choose **Allow once** for this request or **Don’t allow** to continue without that guest. To skip future prompts, choose **Always allow… → Always allow for all bots**. After the guest replies successfully, lead bots and guests can invite other bots automatically in any desktop chat, including bots you create later. To ask again, open **Settings → Rules** and remove **Bot invitations**. Blocks and required reviews still apply.
+
+Guests see your message and the board posts. Each guest uses its own instructions and notebook. It can use read-only web search, public pages and Microsoft 365 where connected. It cannot use your browser, change a file or send mail. The board runs inside Gizmo and uses your configured model service. Except when you choose **All**, the four-guest limit includes bots added along the way. Each bot can contribute once and reply once. For example, Writing can ask Calendar for a date and use the answer to finish the email. Asking several bots can take more time and use more model requests.
+
+## Revise work with the same bot
+
+Ask your usual bot to draft an email, and let Writing help. Once the reply arrives, try “Make it warmer” or “Change the date to Friday.” Look for **With Writing** above your message. Send to have Writing revise its draft and your usual bot bring back the result. You can keep making changes there.
+
+- Select the name above the message to choose a different contributor or the team. Use **×** to send to your current bot alone. If Gizmo suggests working alone based on your wording, choose **Allow suggestions** to use your usual invitation rules again.
+- If no name appears, use **Continue with a bot** beside the message box. You can also choose a contribution from another open chat or give a specialist its last direct reply to revise. You choose when to move work between chats.
+- For less obvious edits your lead can propose bringing back the previous contributor. The usual invitation rules apply.
+
+Gizmo remembers who contributed to the latest work. A quick “Thank you” keeps the draft available, even in a direct chat. If the writer can’t finish a revision, type “Try again” or choose **Continue** in the same chat. Gizmo checks invitation permissions again. A retry goes to the bots you asked for that change. If they were revising a draft together, they start from the last version they completed together.
+
+After a broadcast to more than four contributors, Gizmo can suggest the author of a draft used in the reply. Choose **All** again to share another message with everyone.
+
+A returning bot gets its own work and the original request you shared with it, when available. Other history, files and browser notes stay in their chat. A new topic replaces the previous work. **New conversation** and `/task new` clear the selection.
+
+When you use **All**, Gizmo may share shorter excerpts between bots or skip follow-up questions to fit the request. The original posts stay visible in the steps. If the model can’t fit a short contribution from everyone, Gizmo tells you before sending any invitations.
+
+**Stop** cancels the whole request. An update while the bot is working closes outstanding invitations. When you choose to work with the current bot alone, its reply stays in that chat. Slash commands and scheduled tasks cannot start a new board. A manual `/continue` without extra text or files can resume a failed revision with the same contributors.
+
+## How bots learn to work together
+
+After a shared task, Gizmo waits for 90 seconds of quiet in the desktop app. One pair can then chat about how to divide the next job. For example, @Inbox might offer to flag urgent requests and @Research might offer to check the facts. When you invite them together again, each sees those roles as suggestions. Your new request takes priority.
+
+In **Settings → Behavior → Teamwork**, expand a pair to see its roles and how many tasks it has finished in full since saving them. The bots use recent outcomes to decide whether to keep the split or try a different one.
+
+With **Learn from my work** set to **Suggest**, choose **Use these roles** or **Dismiss**. Until you approve a change, the previous roles stay in effect. **Undo role change** restores the previous roles. **Forget pair** clears that history and its roles. The pair can learn again on future tasks. Deleting a bot removes its pairs.
+
+- **After shared tasks** is the default. Only bots that worked together on your message can start a conversation.
+- **All bots** also lets a pair introduce themselves after a solo task. Gizmo gives less familiar pairs a turn.
+- **Off** pauses conversations, new counts and saved role hints. Turning off **Learn from my work** does the same. You can still invite bots with **@**.
+
+Each exchange uses your configured model and reserves two requests from the shared [daily learning limit](configuration.md#learning_daily_limit). Gizmo allows up to two attempts per UTC day, at most one for the same pair. Starting another task interrupts a conversation. Closing the app cancels pending conversations.
+
+The bots use their handles, previous roles and counts of how often they worked together, needed follow-ups or left work incomplete. They take one turn each, with no tools or access to your messages, board posts, files, missions or notebooks. Gizmo saves counts and a choice of roles on this computer. It keeps no transcript of these exchanges.
+
+If a bot’s name looks like a secret or an instruction, Teamwork shows a substitute name and pauses that bot’s conversations and role hints. You can still forget its pairs. Give the bot a new name to resume.
 
 ## Customize a face
 
 Select the avatar beside the bot’s name above its messages. This works for Gizmo and specialists.
 
 - Choose a starting shape. The **sliders** in the last tile open **Custom shape**. Adjust width, roundness, taper, slant or tilt. **Reset** restores the selected base shape.
-- Pick one of the 12 colors. The send button, switches and other controls follow the active bot’s color, adjusted for contrast in light and dark themes. A custom color saved in an earlier version stays on the bot until you pick a different color.
-- Select **Use shape** to keep the edit in the preview. **Play all** shows the expressions. **Use this look** applies the changes. When creating or editing a profile, save the profile to finish.
+- Pick one of the 12 colors. The bot’s color accents the send button, links and other controls only in its chat. Gizmo adjusts the accent for contrast in light and dark themes. A custom color saved in an earlier version stays on the bot until you pick a different color.
+- Select **Use shape** to keep the edit in the preview. **Play all** shows the five activities. Select an activity again to see another reaction, such as a wink or a little bow for **Done**.
+- Select **Use this look** to apply the changes. When creating or editing a profile, save the profile to finish.
 
 For still faces, turn off **Animate bot avatars** in Settings, General, Appearance. Gizmo also follows your computer’s reduced motion preference.
 
@@ -52,13 +155,13 @@ New specialists start with a separate working folder and browser profile. Older 
 
 Finish any work in progress before switching. Saving closes the bot's tabs and stops its active browser downloads. Switching back restores its previous folder and browser profile. Renaming or deleting the bot leaves its files in place. Clearing data in a shared profile signs out everyone using it.
 
-To remove a specialist, right-click it and choose **Bot settings → Delete bot**. Expand **Review tasks** to check what will be removed. If the task list changes during review, Gizmo stops the deletion and refreshes the list.
+To remove a specialist, right-click it in the sidebar and choose **Delete**. You can also choose **Delete bot** in **Bot settings**. Expand **Review tasks** to check what will be removed, then choose **Delete bot** to confirm. If the task list changes during review, Gizmo stops the deletion and refreshes the list.
 
-Deleting the specialist stops its work and removes its scheduled tasks, notebook, personal skills, memories and reports. Saved messages and files stay on your computer. If the bot has used a separate browser profile, you can also clear that profile’s sign-ins, cache and browsing history. Other bots’ shared sign-ins stay in place.
+Finish or remove tasks in the specialist’s **Task queue** before deleting it, including tasks held after a restart. Deleting the specialist stops its work and removes its scheduled tasks, notebook, personal skills, memories and reports. Saved messages and files stay on your computer. If the bot has used a separate browser profile, you can also clear that profile’s sign-ins, cache and browsing history. Other bots’ shared sign-ins stay in place.
 
 ## Scheduled tasks
 
-Right-click the bot that should do the work and choose **Scheduled tasks → New task**. Give it a name, instructions and timing. You can also choose **⋯ → Scheduled tasks** above the bot’s messages. Older standalone tasks appear under Gizmo.
+Right-click the bot that should do the work and choose **Scheduled tasks → New task**. Give it a name, instructions and timing. You can also select the bot’s name above its messages and use **+** beside **Scheduled tasks** on the **Activity** tab. Older standalone tasks appear under Gizmo.
 
 To repeat something you already asked, point to the completed reply or move keyboard focus to its controls. Open **Reply actions → Repeat on a schedule**. Check the bot, edit the original request and pick a time. Chat history, files, invitations and approvals stay in the chat. Replace references like “this spreadsheet” with details the bot can use each time. The editor flags likely missing context and asks you to confirm it. Review **Account, approvals and timing** before saving. **Cancel** discards the draft. Saving schedules the first run for the previewed time.
 
@@ -76,6 +179,21 @@ Edit a task in place to keep its past reports. For a standalone Gizmo task, **Ma
 
 On desktop, `/schedule` opens the selected bot’s tasks. Use `/schedule list` for that bot’s task ids or `/schedule pause|resume|run|remove <id>` to manage one. In the terminal you can manage tasks across all bots.
 
+### Compare recurring checks
+
+Expand a recurring task and open **Task history**. You can see the latest attempt, up to eight successful runs, the last verified checks and what changed. Each task keeps its own history, even when several belong to the same bot. Gizmo gives the next run a short recap, including any processed items, observations, outstanding work and progress markers the bot recorded.
+
+Gizmo compares current source results with the previous complete check. A failed read, a cached page, an incomplete list or a missing check leaves that baseline in place. A report by itself cannot establish a baseline. If the task starts checking different sources, review the reports before choosing **Reset history**. Confirm the reset to clear the recap, comparisons and pending digest. It keeps run reports and the bot’s notebook. Changing instructions or switching a brief’s source also starts a fresh history.
+
+For a browser check, ask for a full read of the same page on each run. Opening the page, taking an outline or reading just one field cannot establish a comparison. Gizmo compares fingerprints of the address and visible text. **Task history** shows whether the page changed.
+
+Choose **Notifications** when creating or editing a recurring task. Every run still saves a report.
+
+- **Always** sends an alert after every run. Existing tasks start here.
+- **Changes only** waits for a difference after the first verified check. Gizmo also alerts you if it cannot make a reliable comparison or something needs your attention.
+- **Attention only** alerts you to problems, requests for review and outstanding work.
+- **Daily digest** counts runs, changes and alerts. The first run at least 24 hours after the count starts delivers the digest. Open **Task history → Latest digest** for up to six distinct recent results. Problems and outstanding work still alert you right away.
+
 ### Set up a daily brief
 
 Choose **Tasks → Set up a daily brief** on any bot. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check the displayed account, time and next run before saving. For Google, [connect Gmail and Calendar](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**.
@@ -84,21 +202,64 @@ The scheduled brief and its helpers can only read. Editing the prompt keeps that
 
 Earlier daily brief templates continue to use Microsoft 365 until you switch them. Keep the suggested headings for an interactive list.
 
-Read the source and check time beside each item. **Could not check** lists gaps the bot found. **Show draft** reveals suggested wording to copy or revise. **Draft a reply** prepares a request in the message box. Neither action writes to your mailbox. **Dismiss** hides an item in the current view, with **Undo** to bring it back. **Watch for a reply** opens the Outlook picker. Reading a brief creates no follow-up tasks.
+Read the source and check time beside each item. **Could not check** lists gaps the bot found. **Show draft** reveals suggested wording to copy or revise. **Draft a reply** prepares a request in the message box. Neither action writes to your mailbox.
 
-### Watch for an Outlook reply
+Choose **Dismiss** to hide an item or open **Resolve, snooze or follow up** for more choices.
 
-1. Sign in to [Microsoft 365](microsoft-365.md) in **Settings → Accounts** with a connection Gizmo can save on this computer.
-2. Choose **Tasks → Watch for a reply** or use that action on a brief. Review the account and choose a recent conversation. Search by subject if needed. Each search lists conversations from up to 50 messages.
-3. Choose **Reply received** or **Still waiting at deadline**, an interval from five minutes to one day and a local deadline within 90 days. Review the next time and maximum number of checks, then confirm. The initial read establishes which messages are already there.
+- **Resolve** marks the item handled in Gizmo. You can **Undo** a decision from the brief.
+- **Later today** snoozes the item for three hours or until midnight, whichever comes first. **Tomorrow** and a date you choose bring it back at 8 a.m. local time.
+- **Follow up** opens a read-only task draft for the same bot, initially set for 9 a.m. tomorrow. Check the instructions and timing, then save or cancel. An older release that can’t enforce this restriction won’t run the follow-up.
 
-Gizmo reads headers and compares message identifiers locally, without calling a model or changing mail. It ignores drafts and sent copies. Each successful check updates **Last checked**. An incoming reply or the deadline ends the watch. The final report includes a link when Outlook provides one. Only the chosen event or a problem sends a notification.
+These decisions stay on this computer and leave the mailbox and calendar alone. Gizmo remembers the same item across briefs, even if the check time changes. An updated item, such as a meeting at a different time, reappears. The decision list stores fingerprints and status, without copying the item text, source links or drafts.
 
-Checks need scheduling on and the computer awake. **Pause** keeps the history. On resume Gizmo can still recognize a reply received during the pause. If a deadline was missed, Gizmo reports the delay and the last successful check. A failed or incomplete read creates a review item. Choose **Needs review → Open watch** to check the mailbox before resuming. A different sign-in requires a new watch. If the thread is too large to check in full (over five pages of up to 100 messages), Gizmo reports the gap.
+### Set up an event trigger
+
+For a specific rule, choose **New event trigger** in **Bot settings → Tasks**. You can also open **Activity** above the chat, or ask the bot, “Ping me whenever a PDF arrives in my Invoices folder.” In chat, review the bot, source and response before approving.
+
+Choose what counts as an event.
+
+- **New file in a folder** watches for new filenames directly in the selected folder. Set **Filename ends with** to `.pdf` to watch just PDFs. Edits to an existing filename don’t count. Gizmo skips subfolders, links, dotfiles and common temporary files. It checks after a folder change and rescans every five minutes.
+- **New Outlook email** and **New Gmail message** check the saved account’s Inbox every 5, 15, 30 or 60 minutes. [Connect the account](#watch-for-an-outlook-or-gmail-reply) first. You can match an exact **From** address, part of a subject, or both. Matching ignores case. The check reads headers only. A sender address alone doesn’t establish who sent a message.
+- **Another task finishes** watches a scheduled task belonging to this bot. Choose **Succeeded** or **Needs review**. A skipped step can mean a result needs review even when the task finished. You can’t chain event triggers.
+
+Give the trigger a name you’re comfortable seeing in notifications. Choose how to respond.
+
+- **Ping me** saves a report in Activity and alerts you without using a model. Open the report from the alert in the bot’s chat. Your draft stays in place.
+- **Run a task** gives the model your instructions and the matching filenames, email headers and message ids, or task result references. For example, “Read the new PDFs, list invoice totals and flag duplicates. Don’t pay or send anything.” Matches are grouped into one run, at most once every five minutes per trigger. The bot reports the outcome. Leave **Allow changes without asking** off to limit changes to steps that already have permission. [Unattended limits](#approvals) always apply. Check **Needs review** for skipped steps.
+
+Choose **Start watching**. Gizmo first records what’s already there. Only new matches produce reports, and checks without matches don’t use a model. Leave [scheduling on](#when-tasks-run) and Gizmo or its background scheduler running. A check can miss a short-lived file or a message that leaves the Inbox between checks. Desktop notifications depend on your system settings.
+
+For a file trigger, **Ping me** can alert you on the first check. **Run a task** waits until the same file has the same size and modification time across two checks, usually about 30 seconds apart. This gives a copy time to finish. For long transfers, use a temporary filename ending in `.part` and rename it when the transfer finishes.
+
+If the watched source is available but the bot’s working folder is disconnected, **Ping me** still works. **Run a task** checks again after the folder returns. Leave the trigger active and the file in place. If the folder disappears after Gizmo has accepted a match, check the report in Activity before running the task yourself.
+
+Save output in a separate folder. Gizmo ignores files that its built-in file tools reported creating or copying during that trigger’s run. A script or another program could still create a match and start another run.
+
+If Gizmo quits while checking a source, it can keep watching when it restarts. If it stops after accepting a match and can’t confirm the outcome, it pauses the trigger for review. It never automatically repeats the action. **Run a task** uses the same [network wait](#when-tasks-run) as other scheduled work. **Ping me** needs no model connection.
+
+In **Tasks**, expand the trigger to see **Last checked** and **Last match**. **Pause** stops future checks. **Resume** starts fresh, ignoring arrivals during the pause. To change the source or instructions, create a new trigger. Deleting the old trigger removes its saved reports. There’s no **Run now** for a trigger.
+
+If the inbox is temporarily unavailable, Gizmo tries again at the next interval, starting from the last successful check. Three failures in a row pause the trigger. An incomplete result or a change of account or permissions pauses it immediately.
+
+Gizmo also pauses if more than 20 matches arrive in one check, a folder exceeds 5,000 entries or 1,000 matching files, or an inbox check exceeds 50 messages before filtering. Check for anything missed before resuming. If the folder or account changed, create a new trigger.
+
+### Watch for an Outlook or Gmail reply
+
+1. Save the connection on this computer under **Settings → Accounts**. For Outlook, sign in to [Microsoft 365](microsoft-365.md). For Gmail, [connect Google Workspace](connected-apps.md#google-workspace) with Gmail access and turn on **Allow scheduled reads**.
+2. Choose **Tasks → Watch for a reply** or use that action on a brief. Pick **Outlook** or **Gmail**, check the account and select a conversation. Search by subject if needed. Outlook lists conversations from up to 50 messages and Gmail from up to 20. A matching brief link can highlight a conversation in the current results. Check the sender and subject before saving.
+3. Choose **Reply received**, **Still waiting at deadline** or **Reply or deadline**. The last option alerts you once, whichever happens first. Set an interval from five minutes to one day and a local deadline within 90 days. Review the next time and maximum number of checks, then confirm. The initial read establishes which messages are already there.
+
+Gizmo reads headers and compares message identifiers locally, without calling a model or changing mail. It ignores drafts, sent copies and messages from your own address. Each successful check updates **Last checked**. An incoming reply or the deadline ends the watch. The final report links to the thread when available. Only the chosen event or a problem sends a notification.
+
+Checks need scheduling on and the computer awake. **Pause** keeps the history. On resume Gizmo can still recognize a reply received during the pause. **Cancel watch** stops checks and removes the watch. If a deadline was missed, Gizmo reports the delay and the last successful check. A failed or incomplete read creates a review item. Choose **Needs review → Open watch** to check the mailbox before resuming. A different sign-in requires a new watch, even when reconnecting the same Gmail address. Gizmo reports a gap if it cannot read the complete thread within the limit of 500 messages or five Outlook pages.
+
+Version 6.4 can’t run event triggers, reply watches or read-only briefing follow-ups. If you edit the schedule there, check **Scheduled tasks** when you switch back. Gizmo restores a matching local copy paused, with any previous **Run now** request cleared. Review the source, account or instructions before resuming. If the local copy or the original owner can’t be matched, recreate the missing trigger, watch or follow-up. A switch back to 6.4 also interrupts monitoring until you return.
 
 ### When tasks run
 
 The terminal and desktop app both run the scheduler. Turn off **Run scheduled tasks** in **Settings → Behavior** or set `SCHEDULER_ENABLED=0` to pause all schedules. **Run now** is unavailable while scheduling is off. You can still message your bots. After travel, calendar schedules follow your current time zone and skip any slot that has already run.
+
+Gizmo can check one reply watch or **Ping me** trigger while another task is running. Tasks that use a model, including **Run a task** triggers, still run one at a time. If a run starts at least 30 seconds after its scheduled time or **Run now** request, the activity log shows how long it waited. This includes time asleep or offline.
 
 On Windows and macOS, installed copies of Gizmo start at sign-in in the notification area or menu bar. A startup block in Windows still applies. The desktop scheduler can use Gizmo’s browser and show notifications. The icon’s menu lets you open Gizmo, pause scheduling or quit.
 
@@ -108,13 +269,13 @@ In **Settings → Updates**, you choose when to restart while the window is open
 
 On Linux, the background scheduler starts at sign-in through `~/.config/autostart/edith-scheduler.desktop`. Closing the window lets an active scheduled run finish in its current process, even if it is the last run. The background scheduler takes over the next runs.
 
-`npm start scheduler` runs the same scheduler by hand (for a systemd user service, say); only one background scheduler runs at a time. A lock file prevents a second active runner. After a crash, a stale lock from a scheduler that exited uncleanly is reclaimed automatically unless a task process it started is still running; stop that process first, and check its uncertain effects. A claimed slot is not replayed on restart, and external writes have no exactly-once guarantee. A missed job may run at startup. An interrupted task is marked interrupted and never re-run automatically.
+`npm start scheduler` runs the same scheduler by hand. A lock prevents a second active runner. After a crash, Gizmo clears a stale lock automatically. If it can verify that a task process is still running, it waits for that process to exit. A saved process ID alone cannot hold up scheduling or cause Gizmo to stop another program. Gizmo recovers any saved result or marks the run interrupted. It never repeats that slot automatically. Check what the task changed before running it again. A missed job may run at startup.
 
 An unattended run may take as long as a request's time budget (`REQUEST_DEADLINE_MS`, 30 minutes unless changed), plus 5 minutes in which a step still running is stopped, plus 2 minutes to save its conversation and write its report: 37 minutes by default, and never less than 35. A run that reaches that limit stops itself a minute before, saves what it did, and reports "Timed out". A background scheduler started with `--detach` (the Windows sign-in entry did so before 27.1) is started again if it is killed or fails (at most 5 times an hour; each restart is in the event log as `scheduler_daemon_restart`), and an error inside it is logged without stopping it. After the computer wakes from sleep, a run that needs the model waits until the provider can be reached (a TCP connection to its address, nothing sent), for up to 15 minutes, before it starts; the slot is kept while it waits, so it runs once. While it waits, its task row (and `/schedule list`) says "Waiting for the network". Run now never waits: you are watching, so the run starts at once and, if the provider cannot be reached, fails with the usual network error.
 
 ### What a run can do
 
-Each scheduled task runs in a separate process in its working folder. If the folder has been renamed, deleted or disconnected, Gizmo reports a failure and sends a notification. The task has no clipboard access and cannot ask questions or control desktop apps. The desktop app can give it separate tabs in Gizmo’s browser, even from the tray. The terminal and Linux background scheduler have no browser access.
+Each scheduled task runs in a separate process in its working folder. If a timed task’s folder has been renamed, deleted or disconnected, Gizmo reports a failure and sends a notification. The task has no clipboard access and cannot ask questions or control desktop apps. The desktop app can give it separate tabs in Gizmo’s browser, even from the tray. The terminal and Linux background scheduler have no browser access.
 
 ### Approvals
 
@@ -122,11 +283,11 @@ Gizmo works on its own. An unattended task skips any step that requires approval
 
 Older tasks that required approval for changes keep that restriction, even if you edit the task or convert it to a bot. You can ask the bot to complete a skipped step while you’re there to review it.
 
-After a task finishes, Gizmo sends a notification with the outcome and up to 200 characters from the report. If a task times out, crashes, fails to start or is interrupted, the scheduler records what happened and what to check. Gizmo keeps the five newest scheduled sessions per task and stores reports under `~/.orion/schedule-runs/<id>`.
+Task notifications can include the outcome and up to 200 characters from the report. [Choose when to receive them](#compare-recurring-checks) for recurring tasks. If a task times out, crashes, fails to start or is interrupted, the scheduler records what happened and what to check. Gizmo keeps the five newest scheduled sessions per task and stores reports under `~/.orion/schedule-runs/<id>`.
 
 ## Working with a specialist
 
-You can ask Gizmo, “Make a bot that checks the supplier portal every weekday at 9 and lists new orders.” Agree on the instructions and timing. To run a specialist’s instructions on demand, open the **⋯** menu above its messages and choose **Run instructions now**, ask Gizmo to start it, or enter `/schedule run <id>`.
+You can ask Gizmo, “Make a bot that checks the supplier portal every weekday at 9 and lists new orders.” Agree on the instructions and timing. Once the specialist has its own instructions, choose **⋯ → Run instructions now** in the chat header to run them in the background. You can also ask Gizmo to start it or enter `/schedule run <id>`.
 
 ### Mission and notebook
 
@@ -142,21 +303,25 @@ Ask the bot what it found, tell it what to do differently or have it work while 
 
 To teach the bot, ask it to follow its instructions with you watching. Answer its questions and correct anything it should do differently. You can also tell Gizmo, “Tell the inbox bot to skip newsletters.” The usual approval rules apply to notebook edits in chat.
 
-**End session** closes a specialist’s chat while keeping its messages. Opening that bot again picks up where you left off, even after a restart. Gizmo protects its latest conversation from automatic cleanup.
+To start a fresh conversation with the same specialist, select the green checkmark beside **⋯**. The bot keeps its instructions, notebook and scheduled tasks. **End session** closes a specialist’s chat while keeping its messages. Opening that bot again picks up where you left off, even after a restart. Gizmo protects its latest conversation from automatic cleanup.
 
 ### Finding earlier work
 
-Look in the bot’s chat for reports from its scheduled tasks. Reports arrive after a reply in progress or the next time you open the bot. You can reply directly to a report. Open a scheduled task for its **Recent reports**.
+Select the bot’s name above the conversation. In **Activity → Scheduled tasks**, select a task to read its results, newest first. Choose **Show older results** for earlier runs. Gizmo keeps the last 50 reports per task. The gear opens the task’s settings. A notification opens the task for you.
 
-To revisit earlier work, ask that bot to recall it. For example, “Which supplier did we recommend last Thursday? Find the quote we used.” The bot can search its own saved conversations and scheduled work. There’s no separate **Runs** list for the bot or **History** page to search.
+Scheduled reports stay out of the conversation. You can ask the same bot, “Which supplier had the lowest price last Thursday?” When it checks a saved report, select the task name under its answer to see the original. **Older** and **Newer** move through that task’s reports. Your draft stays in the conversation.
 
-A specialist’s chat keeps its newest 20 reports without replies and reports you answered. Gizmo marks a report as delivered in `~/.orion/bots/<id>.reported` once its message is saved. It tries again if saving fails. The first delivery includes the most recent report. When many reports are waiting, the bot shows the newest five and a count of earlier ones.
+To search saved conversations and scheduled work yourself, open **History** in the bot’s header. Choose **All bots** to look across specialists. Each result names its owner.
+
+Gizmo and each specialist can still recall their own conversations and scheduled work. The **History** button in the header searches both. A specialist with instructions that only run on demand still reports back in chat when you choose **Run instructions now**.
 
 ### Learning from messages
 
 Each exchange with a specialist is queued in `~/.orion/bots/<id>.chat.json` (the last 12, each side cut to 1500 characters, with anything that looks like a credential redacted). Once the bot has been quiet for 90 seconds, one background model request reads the queue against the notebook and answers either NO CHANGE or with the complete updated notebook. An update is checked like any notebook write, keeps the previous version, and shows in its messages as "<bot> updated its notebook: ..." with View and Undo. Undo puts back the notebook that update replaced (an empty one, for a bot's first lesson); once the notebook has changed again it is refused, and you can review earlier versions under **Notebook → Versions**.
 
-The review is told to keep only what should change future runs (corrections, preferences, what to skip, where things are) and to ignore small talk and one-off requests. It never runs alongside a turn of that chat, never replaces a notebook that changed while it worked, skips a turn in which the bot already saved its notebook, and does not run with `LEARNING=off`. Whatever is still queued when an unattended run starts is included in that run's first message, so the run follows it and records it when it rewrites the notebook; the queue is cleared once the run has done so.
+Each review uses one request from the shared [daily learning limit](configuration.md#learning_daily_limit). In **Suggest** mode, open the bot’s **Skills** page to approve or reject the complete proposed notebook. If the notebook changes before you approve, Gizmo keeps the newer notes. Turning learning off stops reviews and leaves messages queued, even when a reply is on its way.
+
+The review is told to keep only what should change future runs (corrections, preferences, what to skip, where things are) and to ignore small talk and one-off requests. It never runs alongside a turn of that chat, never replaces a notebook that changed while it worked, and skips a turn in which the bot already saved its notebook. Whatever is still queued when an unattended run starts is included in that run's first message, so the run follows it and records it when it rewrites the notebook. The queue is cleared once the run has done so.
 
 ### How scheduled work is stored
 

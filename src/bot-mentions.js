@@ -1,10 +1,23 @@
-// Only an ordinary message from the composer can invite bots. Both sides
-// of the desktop bridge resolve exactly the same words before sharing it.
-export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true });
+// Both sides of the desktop bridge agree on the bots chosen in a draft.
+// A bot's own @handle proposal uses the same parser and needs approval.
+import { MAX_BOTS } from "./bot-tasks.js";
+import { templateSpecialty, savedSpecialty } from "./bot-profile.js";
+
+export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true, specialty: "General help and coordination" });
 export const MAX_INVITES = 4;
+const ALL_GROUP_ID = "group-all";
+export const invitationLimit = inviteAll => inviteAll ? MAX_BOTS : MAX_INVITES;
+
+// Use the same narrow retry wording to choose a recipient in the
+// composer and to restore that recipient's last shared direction.
+export function isBotRetry(text) {
+  if (text.length > 160) return false;
+  const request = text.trim().replace(/^@[\p{L}\p{M}\p{N}_~-]+[ ,:]+/u, "");
+  return /^(?:(?:can|could|would|will) you )?(?:please[ ,]+)?(?:try (?:that |it )?again|retry)(?:[ ,]+please)?[.!? ]*$/i.test(request);
+}
 
 const keyOf = text => text.normalize("NFKC").toLowerCase();
-const handleOf = name => Array.from(name.normalize("NFKC").replace(/[^\p{L}\p{N}\p{M}_]+/gu, "-"))
+export const handleOf = name => Array.from(name.normalize("NFKC").replace(/[^\p{L}\p{N}\p{M}_]+/gu, "-"))
   .slice(0, 40).join("").replace(/^-|-$/g, "") || "bot";
 
 // A suggested display name should also leave its @handle free.
@@ -12,8 +25,11 @@ export const botNameKey = name => keyOf(handleOf(name));
 
 // Reserve ~ for duplicate names, so a bot named "Inbox-1" can't take
 // another's handle. Renaming or reordering a duplicate never swaps them.
-export function botRosterHandles(bots) {
-  const members = [MAIN_BOT_IDENTITY, ...(bots ?? [])].map(({ id, name }) => ({ id, name, handle: handleOf(name) }));
+export function botRosterHandles(bots, suggestion = bot => bot.inferredSpecialty) {
+  const members = [MAIN_BOT_IDENTITY, ...(bots ?? [])].map(bot => ({
+    id: bot.id, name: bot.name, handle: handleOf(bot.name),
+    specialty: savedSpecialty(bot.specialty) || templateSpecialty(bot.prompt ?? bot.mission) || savedSpecialty(suggestion(bot)),
+  }));
   const counts = new Map();
   for (const { handle } of members) {
     const key = keyOf(handle);
@@ -24,6 +40,8 @@ export function botRosterHandles(bots) {
   }
   return members;
 }
+
+const endsHandle = (text, end) => end === text.length || /^[\s,;:!?)…。，、！？]|^\.(?![\p{L}\p{N}_-])/u.test(text.slice(end));
 
 // Keep original UTF-16 offsets for the textarea. Skip code and quoted
 // lines. A handle is a whole word, never part of a URL or email address.
@@ -42,7 +60,7 @@ function* tokens(text) {
           continue;
         }
         const end = match.index + match[0].length;
-        if (ticks || (end < line.length && !/^[\s,;:!?)…。，、！？]|^\.(?![\p{L}\p{N}_-])/u.test(line.slice(end)))) continue;
+        if (ticks || !endsHandle(line, end)) continue;
         yield { start: offset + end - match[2].length - 1, end: offset + end, word: match[2] };
       }
     }
@@ -50,32 +68,140 @@ function* tokens(text) {
   }
 }
 
+// A group is one editable mention, but never a seat on the board. Keep the
+// first occurrence of each recipient, even if also mentioned individually.
+export function invitationPeers(profiles = [], groups = [], leadId) {
+  const other = bot => bot.id !== (leadId ?? MAIN_BOT_IDENTITY.id);
+  const members = (profiles ?? []).filter(other);
+  const peers = [...members];
+  const reserved = new Set((profiles ?? []).map(bot => botNameKey(bot.name)));
+  for (const group of groups) {
+    const peer = { ...group, members: group.members.filter(other) };
+    // Also accept a typed "@Admin Team" when only spaces differ from
+    // the handle. Never reinterpret @Admin, even if Admin is the lead.
+    const space = group.name.indexOf(" ");
+    if (space > 0 && group.name.replaceAll(" ", "-") === group.handle) {
+      const first = keyOf(group.name.slice(0, space));
+      if (!reserved.has(first)) peer.firstWord = first;
+    }
+    peers.push(peer);
+  }
+  // All exists only in the composer. Keep existing handles and their
+  // priority in autocomplete, including when the lead is named All.
+  if (profiles?.length) {
+    const taken = reserved.has("all") || groups.some(group => keyOf(group.handle) === "all");
+    const handle = taken ? "All~everyone" : "All";
+    // Guard the lead and saved groups too. Valid group mentions win below.
+    const conflicts = new Set();
+    if (!taken) for (const { name } of [...profiles, ...groups]) {
+      const key = keyOf(name);
+      if (!key.startsWith("all")) continue;
+      const prefix = namePrefixAfterAll(key.slice(handle.length));
+      if (prefix) conflicts.add(prefix);
+    }
+    peers.push({ id: ALL_GROUP_ID, name: "All", handle, members, conflicts });
+  }
+  return peers;
+}
+
+function matchesName(text, token, name) {
+  const start = token.start + 1, end = start + name.length;
+  return text[token.end] === " " && endsHandle(text, end) && keyOf(text.slice(start, end)) === keyOf(name);
+}
+
+// "All Sales & Ops" is ambiguous as soon as the whole word "Sales"
+// appears. Keep the separator so "@All, Sales" remains an explicit
+// broadcast, and never match across a line break.
+function namePrefixAfterAll(text) {
+  const prefix = /^[^\p{L}\p{M}\p{N}_\r\n]+[\p{L}\p{M}\p{N}_]+/u.exec(text);
+  return prefix && keyOf(prefix[0].replace(/\s+/gu, " "));
+}
+
 export function botMentions(text, peers, caret = -1) {
   const invited = new Map();
   let active = null;
   if (peers.length && text.includes("@") && !text.trimStart().startsWith("/")) {
     const byHandle = new Map(peers.map(bot => [keyOf(bot.handle), bot]));
+    const names = Map.groupBy(peers.filter(bot => bot.firstWord).sort((a, b) => b.name.length - a.name.length), bot => bot.firstWord);
     for (const token of tokens(text)) {
+      const key = keyOf(token.word);
+      // Match the longest complete group name before a shorter handle.
+      // Keep the original span so removing the chip takes out both words.
+      const group = names.get(key)?.find(candidate => matchesName(text, token, candidate.name));
+      const bot = group ?? byHandle.get(key);
+      if (group) {
+        token.end = token.start + 1 + group.name.length;
+        token.word = group.name;
+      }
       if (caret > token.start && caret <= token.end) active = token;
-      const bot = byHandle.get(keyOf(token.word));
       if (!bot) continue;
       if (!invited.has(bot.id)) invited.set(bot.id, { ...bot, tokens: [] });
-      invited.get(bot.id).tokens.push(token);
+      const target = invited.get(bot.id);
+      if (bot.id === ALL_GROUP_ID && bot.conflicts.size && bot.conflicts.has(namePrefixAfterAll(text.slice(token.end)))) {
+        target.ambiguous = true;
+      }
+      target.tokens.push(token);
     }
   }
-  return { invited: [...invited.values()], active };
+  const recipients = new Map();
+  for (const target of invited.values()) {
+    for (const bot of target.members ?? [target]) {
+      if (!recipients.has(bot.id)) recipients.set(bot.id, bot);
+    }
+  }
+  return { invited: [...invited.values()], recipients: [...recipients.values()], active, inviteAll: invited.has(ALL_GROUP_ID) };
 }
 
-export function matchingBots(peers, { active, invited }) {
+export function invitationProblem({ invited, recipients, inviteAll }) {
+  if (invited.some(target => target.ambiguous)) {
+    return "That could be a bot or group name. Pick its @handle, or put a comma or a new line after @All to invite everyone.";
+  }
+  const incomplete = invited.find(target => target.members && target.unavailable);
+  if (incomplete) return `Some bots in @${incomplete.handle} are unavailable. Wait for them to return or edit the group.`;
+  const empty = invited.find(target => target.members?.length === 0);
+  if (empty?.id === ALL_GROUP_ID) return "There are no other bots to invite. Remove the mention to send this message.";
+  if (empty) return `@${empty.handle} has no other bots to invite. Edit the group or remove the mention.`;
+  if (recipients.length > invitationLimit(inviteAll)) return inviteAll ? "Too many bots to invite everyone."
+    : `Choose up to ${MAX_INVITES} other bots or pick All to invite everyone.`;
+  return "";
+}
+
+// Even if every bot was named separately, allow All to resolve an
+// over-limit draft without having to remove those mentions first.
+export function canInviteMore({ recipients, inviteAll }, available) {
+  return !inviteAll && (recipients.length < available || recipients.length > MAX_INVITES);
+}
+
+export function matchingBots(peers, mentions) {
+  const { active, invited, recipients } = mentions;
   if (!active) return [];
   const query = keyOf(active.word);
   const exact = invited.find(member => member.tokens.includes(active));
-  if (exact) return [exact];
-  if (invited.length >= MAX_INVITES) return [];
-  const matches = peers.filter(bot => !invited.some(other => other.id === bot.id) &&
-    (keyOf(bot.handle).includes(query) || keyOf(bot.name).includes(query)));
-  const starts = bot => Number(keyOf(bot.handle).startsWith(query));
-  return matches.sort((a, b) => starts(b) - starts(a));
+  if (exact) {
+    // Keep @Admin first while also offering @Admin-Team. Choosing the
+    // longer handle replaces the token under the cursor.
+    const longer = peers.filter(bot => bot.id !== exact.id && (bot.members?.length || (!bot.members && exact.id === ALL_GROUP_ID)) &&
+      keyOf(bot.handle).startsWith(query));
+    return exact.members?.length === 0 ? longer : [exact, ...longer];
+  }
+  const chosen = new Set(recipients.map(bot => bot.id));
+  const eligible = bot => bot.id === ALL_GROUP_ID ? canInviteMore(mentions, bot.members.length)
+    : recipients.length < MAX_INVITES && (bot.members ?? [bot]).some(member => !chosen.has(member.id));
+  // A specialty can suggest a bot, but only its exact handle invites it.
+  // Keep handle and name matches ahead of specialty matches.
+  const matches = [[], [], []];
+  for (const bot of peers) {
+    if (!eligible(bot)) continue;
+    const handle = keyOf(bot.handle);
+    if (handle.startsWith(query)) matches[0].push(bot);
+    else if (handle.includes(query) || keyOf(bot.name).includes(query)) matches[1].push(bot);
+    else if (query.length >= 2 && keyOf(bot.rosterSpecialty ?? bot.specialty ?? "").includes(query)) matches[2].push(bot);
+  }
+  // Empty queries put every match in the first bucket. Make All
+  // visible without making a broadcast the default on Tab.
+  const ranked = matches.flat();
+  if (!query && ranked.length > 2 && ranked.at(-1).id === ALL_GROUP_ID) ranked.splice(1, 0, ranked.pop());
+  return ranked;
 }
 
 // Complete the whole token at the cursor. Keep the rest of the draft in

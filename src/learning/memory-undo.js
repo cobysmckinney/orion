@@ -1,9 +1,9 @@
 // Undo for a memory the learning loop saved, offered on its chat notice
-// ("Gizmo saved a memory: X"). Only a memory the loop created can be undone:
-// the list names those (name, saved time and revision, never their text), and a
-// memory that changed since is left alone.
+// ("Gizmo saved a memory: X"). The list names only creations (name, saved
+// time and revision, never their text). A learned edit keeps a restore
+// copy in the same file. Either kind must still be unchanged.
 import { join } from "node:path";
-import { readMemory, memoryRevision, deleteMemory, deleteMemoryAsync } from "../memory.js";
+import { readMemory, memoryRevision, deleteMemory, deleteMemoryAsync, isMemoryEditVersion, restoreMemoryEdit } from "../memory.js";
 import { libraryStore } from "./library-store.js";
 import { botKnowledge } from "../bot-knowledge.js";
 
@@ -43,11 +43,18 @@ export function rememberLearnedMemory(saved) {
   return entry.stamp;
 }
 
+export async function rememberLearnedMemoryAsync(saved) {
+  const entry = { name: saved.name, stamp: Date.parse(saved.updated), revision: memoryRevision(saved) };
+  await changeUndoableAsync(list => [...list.filter(item => item.name !== entry.name), entry].slice(-MAX_UNDOABLE));
+  return entry.stamp;
+}
+
 const withoutEntry = (name, stamp) => list => list.filter(item => item.name !== name || item.stamp !== stamp);
 
 // Deletes the memory the loop created. If it had replaced another memory,
 // that one is current again (`reactivated`, see deleteMemory).
 export function undoLearnedMemory(name, stamp) {
+  if (isMemoryEditVersion(stamp)) return restoreMemoryEdit(name, stamp);
   const revision = checkUndoable(name, stamp);
   const { reactivated } = deleteMemory(name, revision);
   changeUndoable(withoutEntry(name, stamp));
@@ -57,6 +64,7 @@ export function undoLearnedMemory(name, stamp) {
 // The same for the desktop's main process: waiting for another process's
 // lock on the memory or the list never holds up the window (#915).
 export async function undoLearnedMemoryAsync(name, stamp) {
+  if (isMemoryEditVersion(stamp)) return restoreMemoryEdit(name, stamp, { async: true });
   const revision = checkUndoable(name, stamp);
   const { reactivated } = await deleteMemoryAsync(name, revision);
   await changeUndoableAsync(withoutEntry(name, stamp));
@@ -65,6 +73,20 @@ export async function undoLearnedMemoryAsync(name, stamp) {
 
 // Older entries carry just the stamp. For both formats pass the revision we
 // checked to the delete so an edit while waiting for the lock is caught too.
+// The desktop checks all entries in a reply from a single pair of reads.
+export function availableMemoryUndos(memories) {
+  const versions = new Map();
+  for (const entry of undoable()) {
+    const memory = memories.get(entry.name);
+    if (memory && Date.parse(memory.updated) === entry.stamp &&
+        (entry.revision === undefined || memoryRevision(memory) === entry.revision)) versions.set(entry.name, entry.stamp);
+  }
+  for (const memory of memories.values()) {
+    if (memory.status === "active" && memory.restoreVersion) versions.set(memory.name, memory.restoreVersion);
+  }
+  return versions;
+}
+
 function checkUndoable(name, stamp) {
   const memory = readMemory(name);
   if (!memory) throw new Error("That memory is already gone.");

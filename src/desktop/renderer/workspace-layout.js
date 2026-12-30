@@ -44,7 +44,7 @@ function focusChatAfterRender() {
     const arrived = prompt !== previousPrompt && prompt?.contains(active);
     if (active !== from && active !== document.body && !returned && !arrived) return;
     // A task finishing in another process has a disabled composer.
-    (prompt ?? document.querySelector('#input:enabled') ?? document.getElementById('conversation'))?.focus();
+    (prompt ?? document.querySelector('#input:not([aria-disabled=true])') ?? document.getElementById('conversation'))?.focus();
   });
 }
 
@@ -176,9 +176,12 @@ export function useWorkspaceLayout({ store, storeRef, dispatch, report, windowWi
   const followBrowser = useCallback(requested => {
     if (requested || readFlag(BROWSER_FOLLOW_KEY, true)) showBrowser();
   }, []);
+  // Replacing Browser or Files with bot details should leave automatic
+  // browser opening alone. Only the user's Close command turns it off.
+  const hidePanel = useCallback(() => updatePanel(closePanel), []);
   const closeShownPanel = useCallback(() => {
     if (panelRef.current.open && panelRef.current.kind === 'browser') writeFlag(BROWSER_FOLLOW_KEY, false);
-    updatePanel(closePanel);
+    hidePanel();
     // Closing a focused panel removes its controls. Leave focus alone if
     // the user has already moved to another control or a dialog.
     requestAnimationFrame(() => {
@@ -272,7 +275,7 @@ export function useWorkspaceLayout({ store, storeRef, dispatch, report, windowWi
     page, place, collapsed: collapsed && !finding, compact, setCompact, solo, panel, panelShown, browserShown, filesShown, artifact, canSplit,
     sidebarOverlay: finding || (narrow && !collapsed), findBot, finding,
     beginVisit: visits.start, showChat, select, openPage, back, closeFront, main, currentMain: () => lastMain.current?.id,
-    followBrowser, toggleBrowser, closeBrowser, showArtifact, toggleArtifacts, pickArtifact, toggleWide, switchPanel, showChatInView, openLink,
+    followBrowser, toggleBrowser, closeBrowser, hidePanel, showArtifact, toggleArtifacts, pickArtifact, toggleWide, switchPanel, showChatInView, openLink,
     toggleSidebar, showSidebar, hideSidebar, closeSidebarIfNarrow,
   };
 }

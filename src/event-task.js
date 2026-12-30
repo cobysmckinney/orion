@@ -1,0 +1,37 @@
+// The editor, schedule and unattended runner share these choices. An event
+// always has its own task. A timer is only a chance to check for a match.
+export const EVENT_SOURCES = Object.freeze({
+  file: "New file in a folder",
+  outlook: "New Outlook email",
+  gmail: "New Gmail message",
+  task: "Another task finishes",
+});
+export const EVENT_INTERVALS = [5, 15, 30, 60];
+export const isEventTask = job => job?.kind === "event";
+export const mailSource = source => source === "outlook" || source === "gmail";
+
+export function eventLabel(event) {
+  if (event?.source === "task") return event.condition === "review" ? "Task needs review" : "Task succeeds";
+  return EVENT_SOURCES[event?.source] ?? "Event trigger";
+}
+
+export function eventTiming(event) {
+  return mailSource(event.source) ? `Check every ${event.minutes === 60 ? "hour" : event.minutes + " minutes"}`
+    : "On change";
+}
+
+export function checkEventOptions(input) {
+  const { source, action, minutes = 5, filter = "", sender = "", condition } = input ?? {};
+  if (typeof source !== "string" || !Object.hasOwn(EVENT_SOURCES, source)) throw new Error("Choose an event.");
+  if (action !== "notify" && action !== "run") throw new Error("Choose how the bot should respond.");
+  if (!EVENT_INTERVALS.includes(minutes) || (!mailSource(source) && minutes !== 5)) throw new Error("Choose a check interval.");
+  const line = (value, max) => typeof value === "string" && value.length <= max && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value);
+  if (!line(filter, 120) || (source === "task" && filter) || (source === "file" && /[\\/*?]/.test(filter))) {
+    throw new Error("Use plain text for the filter, such as .pdf for files.");
+  }
+  if (!line(sender, 254) || (sender && (!mailSource(source) || !/^[^<>\s@,;"]+@[a-z0-9.-]+$/i.test(sender.trim())))) {
+    throw new Error("Enter one sender’s email address.");
+  }
+  if (source === "task" ? !["success", "review"].includes(condition) : condition !== undefined) throw new Error("Choose which result to watch for.");
+  return { source, action, minutes, filter: filter.trim(), sender: sender.trim().toLowerCase(), ...(condition && { condition }) };
+}

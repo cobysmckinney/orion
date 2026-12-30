@@ -45,6 +45,9 @@
 //                such a tool is not listed in readOnly.
 //                readOnlyView(definition) narrows a mixed tool's schema
 //                and optionally its effect in a host-enforced read-only run.
+//                approvalTargets(args) → object[]: the distinct operations in a
+//                request. A denied operation stays denied when repackaged in
+//                a batch or submitted separately. Only digests survive.
 //                inspectionKey(args) → string: optional resource identity for
 //                retrying an interrupted write. A read must return the same
 //                key to count as an inspection. Only a digest survives.
@@ -140,8 +143,9 @@
 //                every call; claim is undefined when prepare made none. This
 //                refusal is the call's result and is recorded in task
 //                evidence like any other not-executed result.
-//     afterEvidence(evidence, ctx): after a call's outcome was recorded in
-//                the frame's task evidence.
+//     afterEvidence(evidence, ctx): after any frame records a call's outcome.
+//                Receives the root task's evidence, whose records() includes
+//                the subagents' records.
 //   session:     per-task state saved with sessions and recovery checkpoints,
 //                optional: { field, validate, save, restore }.
 //                Declare field, validate and keepNewest in session-fields.js
@@ -414,13 +418,13 @@ export function featureRequiredGroups(states = {}, turn = {}, features = FEATURE
 }
 
 // Handlers bound to one agent's feature state. extras: { ui, headless, taskId,
-// prompt, holdDeadline } where taskId() returns the active task's id (or null) at call time
+// callModel, prompt, holdDeadline } where taskId() returns the active task's id (or null) at call time
 // and prompt is the agent's promptSerially (src/agent/agent-state.js).
-export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, allows, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
+export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, allows, callModel, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
   const bound = {};
   for (const feature of FEATURES) {
     for (const [name, handler] of Object.entries(feature.handlers ?? {})) {
-      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, allows, prompt, holdDeadline, taskId: taskId() });
+      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, allows, callModel, prompt, holdDeadline, taskId: taskId() });
     }
   }
   return bound;
@@ -540,6 +544,8 @@ export function featureToolLocation(states = {}, tool) {
 
 // Approval-time assessment of a feature tool call, or null. An assessment is
 //   { blocked: result }            refuse with this result; nothing runs
+//                                  invalid: true for input errors, to keep
+//                                  them out of the policy-block counts
 //   { findings, policy, targets }  findings ask like a risky shell command,
 //                                  policy ({ reasons }) always asks, targets
 //                                  is shown on the approval card

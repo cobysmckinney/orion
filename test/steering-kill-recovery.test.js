@@ -43,7 +43,8 @@ for (const state of ['queued', 'applied']) {
       assert.equal(resumed.after.status, 'applied');
       assert.equal(resumed.evidence.taskId, update.taskId);
       assert.deepEqual(resumed.evidence.actions.map(action => action.name), ['corrected_action']);
-      assert.match(resumed.events.join('\n'), /Nothing from it was run again/);
+      assert.ok(resumed.events.some(([role, text]) => role === 'HISTORY' && text === 'Use stale destination'));
+      assert.ok(!resumed.events.some(([role]) => role === 'SESSION'));
       assert.equal(existsSync(join(root, 'stale_action-dispatches')), false);
       assert.equal(readFileSync(join(root, 'corrected_action-dispatches'), 'utf8'), 'one\n');
     } finally {
@@ -52,3 +53,34 @@ for (const state of ['queued', 'applied']) {
     }
   });
 }
+
+test('SIGKILL during a later message preserves a withdrawal before any model reply', async () => {
+  for (const [phase, text] of [
+    ['withdraw', 'Do not remember this.'], ['withdraw', 'I take that back.'], ['withdraw', 'Please remember this.'],
+    ['replace-save', 'I take that back.'], ['replace-save', 'Please remember this.'],
+  ]) {
+    const root = mkdtempSync(join(tmpdir(), 'withdrawal-kill-'));
+    let first, second;
+    try {
+      first = childRun(phase, root, '', text);
+      const { event, id } = await first.next('inference');
+      assert.equal(event, 'inference');
+      assert.ok(id);
+      first.child.kill('SIGKILL');
+      assert.equal((await first.exit()).signal, 'SIGKILL');
+      second = childRun('retry-save', root, id);
+      const resumed = await second.next('rechecked');
+      const exit = await second.exit();
+      assert.equal(exit.code, 0, exit.errors);
+      assert.equal(phase === 'replace-save' ? resumed.update : resumed.last, text);
+      assert.equal(resumed.requests, 4, 'the restored agent received both proposals');
+      const allowed = text.startsWith('Please');
+      assert.equal(resumed.holds > 0, !allowed);
+      assert.equal(resumed.prompts, 0);
+      assert.equal(resumed.wrote, allowed);
+    } finally {
+      await Promise.all([first?.stop(), second?.stop()]);
+      removeTree(root);
+    }
+  }
+});

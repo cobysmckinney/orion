@@ -1,10 +1,10 @@
 // Lets the host page drive the demo: it types a scenario's request into the
 // real composer and sends it, as a person would. Messages come from the
 // same-origin page that embeds the demo:
-//   { source: 'edith-site', type: 'run', scenario: '<id>' }
-//   { source: 'edith-site', type: 'visible' }   (autoplays the first time)
-// and the demo reports { source: 'edith-demo', type: 'busy', busy } back while
-// it types. A previous example can keep running or wait for an answer.
+//   { source: 'edith-site', type: 'run', scenario: '<id>', requestId }
+//   { source: 'edith-site', type: 'visible', requestId }   (autoplays once)
+// The demo echoes the request id and scenario when it starts and finishes
+// typing. A previous example can keep running or wait for an answer.
 import { SCENARIOS } from './scenarios.js';
 
 const TYPE_MS = 16;
@@ -16,7 +16,7 @@ async function until(check, timeoutMs = 8000) {
 }
 
 function setValue(field, value) {
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, value);
+  field.value = value;
   field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
@@ -29,20 +29,26 @@ const composerReady = () => {
 export function startDriver() {
   let running = false;
   let autoplayed = false;
-  const report = () => window.parent?.postMessage({ source: 'edith-demo', type: 'busy', busy: running }, window.location.origin);
 
-  async function run(id) {
+  async function run(id, requestId) {
     const scenario = SCENARIOS.find(item => item.id === id);
     if (!scenario || running) return;
+    const report = () => window.parent.postMessage({
+      source: 'edith-demo', type: 'busy', busy: running, scenario: id, requestId,
+    }, window.location.origin);
     running = true; report();
     try {
       if (!await until(() => document.querySelector('.app-shell') && !document.querySelector('.splash, dialog[open]'))) return;
       // Keep earlier examples and drafts available in History. The sample
       // request belongs to Gizmo even when a visitor has opened a bot.
       const current = document.getElementById('input');
+      const chatId = document.querySelector('[data-bot-id=main].selected')?.dataset.chatId;
+      const chats = window.orion.chats;
+      // A second example can start after Enter but before the first reply
+      // renders. Don't send the example as an update to the running task.
       if (!current || current.disabled || current.value || document.querySelector('#messages .turn') ||
-          !document.querySelector('[data-bot-id=main].selected')) {
-        const { id } = await window.orion.chats.create();
+          !chatId || (await chats.taskState(chatId)).taskId) {
+        const { id } = await chats.create();
         if (!await until(() => composerReady() && document.querySelector(`[data-chat-id="${id}"].selected`))) return;
       }
       const input = document.getElementById('input');
@@ -63,8 +69,9 @@ export function startDriver() {
   }
 
   window.addEventListener('message', event => {
-    if (event.origin !== window.location.origin || event.data?.source !== 'edith-site') return;
-    if (event.data.type === 'run') run(String(event.data.scenario));
-    if (event.data.type === 'visible' && !autoplayed) { autoplayed = true; run(SCENARIOS[0].id); }
+    if (event.origin !== window.location.origin || event.source !== window.parent || event.data?.source !== 'edith-site') return;
+    const { type, scenario, requestId } = event.data;
+    if (type === 'run') run(String(scenario), requestId);
+    if (type === 'visible' && !autoplayed) { autoplayed = true; run(SCENARIOS[0].id, requestId); }
   });
 }

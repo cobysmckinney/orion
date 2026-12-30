@@ -43,13 +43,14 @@ export function createTelemetry() {
       recordDiagnostic("request_started", { request: id, mode, kind });
     },
 
-    replyReceived({ round, durationMs, chars, toolCalls, usage }) {
+    replyReceived({ round, durationMs, chars, toolCalls, usage, timing }) {
       if (request) {
         request.rounds = round + 1;
         addTokens(request.tokens, usage);
       }
       recordDiagnostic("model_reply", {
         request: request?.id, round, duration_ms: durationMs, chars, tool_calls: toolCalls,
+        build_ms: timing?.buildMs, start_to_model_ms: timing?.startToModelMs, first_text_ms: timing?.firstTextMs,
         prompt_tokens: usage?.prompt_tokens, completion_tokens: usage?.completion_tokens,
         cached_tokens: usage?.prompt_tokens_details?.cached_tokens,
         cache_write_tokens: cacheWriteTokens(usage),

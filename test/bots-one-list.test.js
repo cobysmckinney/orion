@@ -3,12 +3,37 @@
 // schedule.json with its own view and actions.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { botListEntries, entryKindText, entryKindLabel, upcomingDays, upcomingDayLabel, botStatus, botChatAfterSave }
+import { botListEntries, botRoster, entryKindText, entryKindLabel, latestEventPing, upcomingDays, upcomingDayLabel, welcomeSchedule, botStatus, botChatAfterSave }
   from "../src/desktop/renderer/bots-view.js";
 import { schedulerNotice, NETWORK_WAIT_LABEL, newResultsText } from "../src/desktop/renderer/schedule-view.js";
 
 const bot = (id, over = {}) => ({ id, name: `Bot ${id}`, mission: "Do it", schedule: null, enabled: true, nextRunAt: null, runs: 0, recentRuns: [], ...over });
 const task = (id, over = {}) => ({ id, name: `Task ${id}`, prompt: "Do it", schedule: "0 8 * * *", enabled: true, nextRunAt: null, runs: 0, newResults: 0, ...over });
+
+test("only unread event reports in the selected bot's chat can ping, and checks don't look like upcoming work", () => {
+  const first = "2026-12-01T00:00:00.000Z";
+  const second = "2026-12-01T00:01:00.000Z";
+  const event = { source: "file", action: "notify" };
+  const ping = task("a", { botId: "bot1", event, newResults: 1, runStarts: [first], nextRunAt: second,
+    recentRuns: [{ started: first, outcome: "Finished", report: "A new file arrived.\n\nPrivate.pdf" }] });
+  const later = task("b", { ...ping, id: "b", event: { ...event, action: "run" }, runStarts: [second, first],
+    recentRuns: [{ started: second, outcome: "Partial", report: "Private details." }] });
+  const regular = task("c", { newResults: 1, runStarts: [second], botId: "bot1" });
+  const { bots: [owner], mainBot, entries } = botRoster({ bots: [bot("bot1")] }, [ping, later, regular]);
+  assert.equal(latestEventPing(mainBot), null);
+  assert.equal(latestEventPing({ id: "bot2", tasks: [ping, later] }), null);
+  assert.deepEqual(latestEventPing(owner), { owner: "bot1", taskId: "b", started: second, name: later.name, summary: "Needs review" });
+  later.event.gap = "Check the source.";
+  assert.equal(latestEventPing(owner).summary, "Trigger paused");
+  later.newResults = 0;
+  assert.deepEqual(latestEventPing(owner), { owner: "bot1", taskId: "a", started: first, name: ping.name, summary: "A new file arrived." });
+  ping.newResults = 0;
+  assert.equal(latestEventPing(owner), null);
+  assert.equal(welcomeSchedule({ entries }).next, null);
+  assert.deepEqual(upcomingDays(entries, Date.parse(first)), []);
+  const primary = botRoster({ bots: [] }, [{ ...ping, botId: undefined, newResults: 1 }]).mainBot;
+  assert.equal(latestEventPing(primary).owner, primary.id);
+});
 
 test("every bot and task is listed exactly once: bots first, each in its store's order", () => {
   const entries = botListEntries([bot("b2"), bot("b1")], [task("t1"), task("t2"), { id: 7 }, null]);

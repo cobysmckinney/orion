@@ -1,12 +1,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { botRosterHandles, botMentions, matchingBots, insertMention, removeMention, MAIN_BOT_IDENTITY, MAX_INVITES } from "../src/bot-mentions.js";
+import { botRosterHandles, botMentions, matchingBots, insertMention, removeMention, MAIN_BOT_IDENTITY } from "../src/bot-mentions.js";
+import { MAX_BOTS } from "../src/bot-tasks.js";
+import { methodForChannel } from "../src/desktop/ipc/index.js";
 import { passes } from "../src/desktop/ipc/contract.js";
 
 const bot = (num, name) => ({ id: String(num).padStart(8, "0"), name });
 const inbox = bot(1, "Inbox"), research = bot(2, "Research"), desk = bot(3, "🌸 Jane’s Desk"), news = bot(4, "杭州快讯");
 const peers = botRosterHandles([inbox, research, desk, news]).slice(1);
 const ids = (text, members = peers) => botMentions(text, members).invited.map(member => member.id);
+
+test("a specialty suggests a match after name matches and never grants an invitation", () => {
+  const profiles = botRosterHandles([{ ...desk, specialty: "Contract review" }, bot(7, "Review team")]);
+  const selection = botMentions("@review", profiles, 7);
+  assert.deepEqual(selection.recipients, []);
+  assert.deepEqual(matchingBots(profiles, selection).map(bot => bot.name), ["Review team", desk.name]);
+  assert.deepEqual(ids("@Jane-s-Desk", profiles), [desk.id]);
+});
+
+test("an inferred specialty works in @ search without exposing instructions or inviting a match", () => {
+  const roster = botRosterHandles([{ ...desk, mission: "Track shipments for Northwind.", inferredSpecialty: "Order tracking" }]);
+  const selection = botMentions("@order", roster, 6);
+  assert.deepEqual(selection.recipients, []);
+  assert.deepEqual(matchingBots(roster, selection).map(bot => bot.id), [desk.id]);
+  assert.deepEqual(matchingBots(roster, botMentions("@northwind", roster, 10)), []);
+  assert.doesNotMatch(JSON.stringify(roster), /Northwind|shipments/);
+});
 
 test("bot mentions use whole handles in first-mentioned order including non-Latin names", () => {
   assert.deepEqual(peers.map(bot => bot.handle), ["Inbox", "Research", "Jane-s-Desk", "杭州快讯"]);
@@ -92,9 +111,12 @@ test("removing all of a bot's mentions maps both ends of a selection to the rema
 });
 
 test("only distinct, bounded bot ids cross the bridge", () => {
-  const valid = ids => passes(["botInvites", MAX_INVITES], ids);
+  const { check } = methodForChannel("chats:submit").params.find(param => param.name === "invitees");
+  const valid = ids => passes(check, ids);
+  const roster = Array.from({ length: MAX_BOTS }, (_, index) => bot(index, "Test").id);
   assert.equal(valid(["main", inbox.id]), true);
-  for (const list of [null, {}, "", ["@Inbox"], [inbox], [[], []], ["main", "main"], ["main", ...peers.map(bot => bot.id)]]) {
+  assert.equal(valid(roster), true);
+  for (const list of [null, {}, "", ["@Inbox"], ["group-all"], [inbox], [[], []], ["main", "main"], ["main", ...roster]]) {
     assert.equal(valid(list), false);
   }
 });

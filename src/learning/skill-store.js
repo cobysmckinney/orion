@@ -25,7 +25,46 @@ function checkName(name) {
   return name;
 }
 
-export function skillPath(name) { return join(botKnowledge().skills, `${checkName(name)}.md`); }
+// Never infer that a name or version is free from a failed directory read.
+function directoryNames(folder) {
+  try { return readdirSync(knowledgeDirectory(folder)); }
+  catch (error) { if (error.code === "ENOENT") return []; throw error; }
+}
+
+// One case-insensitive name identifies a workflow in the editor, use_skill
+// and the prompt. Resolve it before parsing either file, even if one is bad.
+export function skillFileEntries(only) {
+  const folder = botKnowledge().skills;
+  const entries = [];
+  const byName = new Map();
+  for (const filename of directoryNames(folder)) {
+    if (!/\.(md|txt)$/i.test(filename)) continue;
+    const name = filename.slice(0, filename.lastIndexOf("."));
+    const key = name.toLowerCase();
+    if (only !== undefined && key !== only) continue;
+    const entry = { name, filename, path: join(folder, filename) };
+    const other = byName.get(key);
+    if (other) {
+      other.conflict = entry.conflict = "Conflicting skill files use the same name. Rename each duplicate, changing more than the case or extension.";
+    } else byName.set(key, entry);
+    entries.push(entry);
+  }
+  return entries;
+}
+
+function activeFile(name) {
+  const [file] = skillFileEntries(checkName(name).toLowerCase());
+  if (file?.conflict) throw Object.assign(new Error(file.conflict), { code: "ESKILLCONFLICT" });
+  if (file) knowledgeFile(file.path);
+  return file ?? null;
+}
+
+// Keep the actual spelling on disk, including a mixed-case .MD extension.
+function markdownPath(name, file) {
+  return file && /\.md$/i.test(file.filename) ? file.path : join(botKnowledge().skills, `${file?.name ?? name}.md`);
+}
+
+export function skillPath(name) { return markdownPath(name, activeFile(name)); }
 const historyDir = (name) => join(botKnowledge().skills, ".history", checkName(name));
 const historyPath = (name, version) => knowledgeFile(join(historyDir(name), `${version}.md`));
 
@@ -68,37 +107,38 @@ function removeSkillFile(path) {
 // A skill's Markdown file owns the lock for both extensions and its history.
 // Decide the change from the active text under that lock, including the
 // version it replaces. A move or removal returns no text to write.
-function changeSkill(name, change) {
+function changeSkill(name, change, asyncWrite = false) {
   const path = skillPath(name);
   let result, converted;
-  skillFile(path).update((raw) => {
-    const current = raw === null ? readSkillFile(name) : { name, path, raw, ...parseLearnedSkill(raw) };
-    const { text, ...summary } = change(current);
+  const apply = (raw) => {
+    // A second file can arrive while waiting for the Markdown lock. Never
+    // make history or move a file until the name still has just one owner.
+    const file = activeFile(name);
+    if (markdownPath(name, file) !== path || (raw !== null) !== (file?.path === path)) {
+      throw Object.assign(new Error(`${name} changed since it was read. Read it again.`), { code: "ESTALESKILL" });
+    }
+    const current = file && readEntry(file, file.path === path ? raw : undefined);
+    const { text, original = current, ...summary } = change(current);
     result = summary;
-    if (text !== undefined && current && current.path !== path) converted = current;
+    if (text !== undefined && original && original.path !== path) converted = original;
     return text;
-  });
-  // Only retire a .txt original once the replacement is safely on disk.
-  if (converted && readSkillText(converted.path) === converted.raw) removeSkillFile(converted.path);
+  };
+  function afterWrite() {
+    // Only retire a .txt or archived original once the replacement is safely on disk.
+    if (converted && readSkillText(converted.path) === converted.raw) removeSkillFile(converted.path);
+  }
+  if (asyncWrite) return skillFile(path).updateAsync(apply, { afterWrite }).then(() => result);
+  skillFile(path).update(apply, { afterWrite });
   return result;
 }
 
-// The active file of a personal skill (.md, or .txt for hand-written ones).
-function activeFile(name) {
-  checkName(name);
-  for (const extension of [".md", ".txt"]) {
-    const path = join(botKnowledge().skills, `${name}${extension}`);
-    if (existsSync(knowledgeFile(path))) return path;
-  }
-  return null;
+function readEntry({ name, path }, raw = readSkillText(path)) {
+  return raw === null ? null : { name, path, raw, ...parseLearnedSkill(raw) };
 }
 
 export function readSkillFile(name) {
-  const path = activeFile(name);
-  if (!path) return null;
-  const raw = readSkillText(path);
-  if (raw === null) return null;
-  return { name, path, raw, ...parseLearnedSkill(raw) };
+  const file = activeFile(name);
+  return file && readEntry(file);
 }
 
 // A skill the user had Gizmo learn from a source (/learn) follows that
@@ -149,7 +189,19 @@ export function saveSkillText(options) {
   return changeSkill(name, (existing) => nextSkill(existing, options));
 }
 
+// Wait for another writer off the desktop thread. The caller's last
+// ownership and permission check runs under the same lock as the edit.
+export async function saveSkillTextAsync(options, check) {
+  const name = checkName(options.name);
+  if (holdsControlCharacters(options.body)) throw new Error("Remove control characters before saving.");
+  return changeSkill(name, existing => {
+    check();
+    return nextSkill(existing, options);
+  }, true);
+}
+
 function nextSkill(existing, { name, description, body, source = "", sessionId = "", mode = "create", expected = null }) {
+  name = existing?.name ?? name;
   if (expected && !skillMatches(existing, expected)) {
     throw Object.assign(new Error(`${name} changed since it was read. Read it again and repeat the correction.`), { code: "ESTALESKILL" });
   }
@@ -172,12 +224,12 @@ function nextSkill(existing, { name, description, body, source = "", sessionId =
   return { action: "created", name, version: meta.version, previousVersion: null, text: formatLearnedSkill(meta, body) };
 }
 
-// Undo can change the numbering and usage counters. Compare everything
-// else, including edits to fields only a newer release understands.
+// Undo can change the numbering and usage counters, and restoring from the
+// archive refreshes activity. Neither is a new version of the procedure.
 function historyContent(raw) {
   const { meta, body } = parseLearnedSkill(raw);
   if (!meta) return raw;
-  return formatFrontMatter({ version: undefined, previous: undefined, uses: undefined,
+  return formatFrontMatter({ version: undefined, previous: undefined, updated: undefined, uses: undefined,
     successes: undefined, failures: undefined, last_used: undefined }, raw) + body;
 }
 
@@ -194,10 +246,13 @@ function keepInHistory(name, version, raw) {
   return free;
 }
 
-// The number of a new version: above every version in history. The caller
-// keeps the active version in history first, so that one counts too.
+// Include versions reserved under another spelling of the same name. An
+// old Undo must not match a replacement just because its case changed.
 function nextVersion(name) {
-  const version = (readVersions(name)[0] ?? 0) + 1;
+  let version = 1;
+  for (const prior of directoryNames(join(botKnowledge().skills, ".history"))) {
+    if (prior.toLowerCase() === name.toLowerCase()) version = Math.max(version, (readVersions(prior)[0] ?? 0) + 1);
+  }
   if (!Number.isSafeInteger(version)) throw new Error("The skill has no available version number.");
   return version;
 }
@@ -213,8 +268,16 @@ export function undoSkillChange(name, version) {
   return changeSkill(name, (current) => undoVersion(name, version, current));
 }
 
+export async function undoReplySkill(name, version, revision) {
+  return changeSkill(name, current => {
+    if (!revision || !skillMatches(current, { version, revision })) throw new Error("This skill changed after the reply. Review its history instead.");
+    return undoVersion(name, version, current);
+  }, true);
+}
+
 function undoVersion(name, version, current) {
   if (!current) throw new Error(`No skill named ${name}.`);
+  name = current.name;
   if (!current.meta) throw new Error(`Gizmo has not changed ${name}. There is nothing to undo.`);
   const currentVersion = current.meta.version;
   if (Number.isInteger(version) && version !== currentVersion) throw new Error(`${name} changed since then (now version ${currentVersion}). Use its history instead.`);
@@ -236,7 +299,8 @@ function undoVersion(name, version, current) {
   return { action: "removed", name, version: currentVersion };
 }
 
-const statsOf = (meta) => (meta ? { uses: meta.uses, successes: meta.successes, failures: meta.failures, last_used: meta.last_used } : {});
+const statsOf = (meta) => (meta ? { uses: meta.uses, successes: meta.successes, failures: meta.failures, last_used: meta.last_used,
+  recent_successes: meta.recent_successes || undefined } : {});
 
 // Restores an earlier version's text as a new version.
 export function restoreSkillVersion(name, version) {
@@ -245,6 +309,7 @@ export function restoreSkillVersion(name, version) {
 }
 
 function restoreVersion(name, version, current) {
+  name = current?.name ?? name;
   const path = historyPath(name, version);
   if (!existsSync(path)) throw new Error(`Version ${version} of ${name} is not in history.`);
   const raw = readKeptSkill(path);
@@ -256,16 +321,9 @@ function restoreVersion(name, version, current) {
   return { action: "restored", name, version: meta.version, from: version, text: header + old.body };
 }
 
-// A listing can skip a folder it cannot read. A writer must never infer that
-// its numbers are free unless the folder really is missing.
 function readVersions(name) {
-  try {
-    return readdirSync(knowledgeDirectory(historyDir(name))).map(file => Number(/^([1-9]\d*)\.md$/.exec(file)?.[1]))
-      .filter(Number.isSafeInteger).sort((a, b) => b - a);
-  } catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  }
+  return directoryNames(historyDir(name)).map(file => Number(/^([1-9]\d*)\.md$/.exec(file)?.[1]))
+    .filter(Number.isSafeInteger).sort((a, b) => b - a);
 }
 
 export function historyVersions(name) {
@@ -283,6 +341,7 @@ function textBefore(entries, index, texts) {
 // Every version, newest first, each with a diff against the one it replaced.
 export function skillHistory(name) {
   const current = readSkillFile(name);
+  name = current?.name ?? name;
   const entries = [];
   const entry = (version, parsed, isCurrent) => ({ version, current: isCurrent, updated: parsed.meta?.updated ?? "", text: parsed.body, previous: parsed.meta?.previous ?? null });
   const currentVersion = current && (current.meta?.version ?? 1);
@@ -321,6 +380,7 @@ export function archiveSkill(name, { when } = {}) {
 
 function moveToArchive(name, current) {
   if (!current) throw new Error(`No skill named ${name}.`);
+  name = current.name;
   mkdirSync(knowledgeDirectory(archiveDir()), { recursive: true, mode: 0o700 });
   const archivedAs = freeArchiveId(name);
   // Reserve this version before moving the active file. An old Undo notice
@@ -358,7 +418,14 @@ export function restoreArchivedSkill(id) {
     if (!existsSync(archivePath(id))) throw new Error(`${id} is not archived.`);
     if (current) throw new Error(`A skill named ${name} is active; rename or archive it first.`);
     const path = archivePath(id);
-    readKeptSkill(path);
+    // Match the store's handling of a byte-order mark on the active file.
+    const raw = readKeptSkill(path).replace(/^\uFEFF/, "");
+    const { meta, body } = parseLearnedSkill(raw);
+    if (meta?.origin === "learned") {
+      // Restoring starts a fresh inactivity period without inventing a use
+      // or changing the version, source, procedure or unknown header fields.
+      return { action: "unarchived", name, original: { path, raw }, text: formatFrontMatter({ updated: now() }, raw) + body };
+    }
     renameSync(path, skillPath(name));
     return { action: "unarchived", name };
   });
@@ -379,31 +446,53 @@ export function skillUseCounts() {
 // Counts one use of a skill. Learned and learning-updated skills keep their
 // counts in their own front matter; built-in and hand-written skills in
 // ~/.edith/learning/skill-stats.json, so their files are never rewritten.
-export function recordSkillUse(name, success) {
+export function recordSkillUse(name, success, { replyId, correct } = {}) {
   const timestamp = now();
+  // A short, bounded receipt for a successful use. Consume it under the
+  // same lock as the counters. Reopening an older save or correcting the
+  // same result twice cannot turn a different success into a failure.
+  function count(stats) {
+    const marks = String(stats.recent_successes ?? "").split(",").filter(value => /^[0-9a-f]{16}$/.test(value));
+    const mark = (correct || replyId) && fileRevision(String(correct || replyId)).slice(0, 16);
+    if (correct) {
+      if (!marks.includes(mark) || !(stats.successes > 0)) return null;
+      marks.splice(marks.indexOf(mark), 1);
+      stats.successes--;
+    } else {
+      stats.uses = (stats.uses | 0) + 1;
+      stats.last_used = timestamp;
+      if (success === true) {
+        stats.successes = (stats.successes | 0) + 1;
+        if (mark) marks.push(mark);
+      }
+    }
+    if (success === false) stats.failures = (stats.failures | 0) + 1;
+    if (marks.length) stats.recent_successes = marks.slice(-12).join(",");
+    else delete stats.recent_successes;
+    return stats;
+  }
   const current = SKILL_FILE_NAME.test(String(name)) ? readSkillFile(name) : null;
+  name = current?.name ?? name;
   if (current?.meta) {
     // Counted under the file's lock: a chat and a scheduled run using the
     // skill at once both count, and neither writes over an edit made meanwhile.
     let meta = null;
     skillFile(current.path).update((raw) => {
+      if (activeFile(name)?.path !== current.path) return undefined;
       const skill = raw === null ? null : parseLearnedSkill(raw);
       if (!skill?.meta) return undefined;
-      meta = { ...skill.meta, uses: skill.meta.uses + 1, last_used: timestamp };
-      if (success === true) meta.successes++;
-      if (success === false) meta.failures++;
+      meta = count({ ...skill.meta });
+      if (!meta) return undefined;
       return formatFrontMatter(statsOf(meta), raw) + skill.body;
     });
-    if (meta) return meta;
+    if (meta || correct) return meta;
   }
   let entry;
   statsStore().update((stored) => {
     const stats = { ...stored };
     entry = Object.hasOwn(stats, name) && stats[name] && typeof stats[name] === "object" ? { ...stats[name] } : { uses: 0, successes: 0, failures: 0 };
-    entry.uses = (entry.uses | 0) + 1;
-    if (success === true) entry.successes = (entry.successes | 0) + 1;
-    if (success === false) entry.failures = (entry.failures | 0) + 1;
-    entry.last_used = timestamp;
+    entry = count(entry);
+    if (!entry) return undefined;
     stats[name] = entry;
     const names = Object.keys(stats);
     if (names.length > 500) for (const old of names.slice(0, names.length - 500)) delete stats[old];

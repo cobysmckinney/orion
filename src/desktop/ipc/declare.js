@@ -16,11 +16,14 @@ export const v = Object.freeze({
   bounds: () => ['bounds'],
   bookmarkFields: () => ['bookmarkFields'],
   signIn: () => ['signIn'],
+  attachmentIds: () => ['attachmentIds'],
+  reviewEdit: () => ['reviewEdit'],
   appScopes: () => ['appScopes'],
   credential: () => ['credential'],
   errorReport: () => ['errorReport'],
   samples: () => ['samples'],
   botInvites: max => ['botInvites', max],
+  botHandoff: max => ['botHandoff', max],
   restartRestore: () => ['restartRestore'],
 });
 

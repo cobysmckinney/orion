@@ -14,6 +14,8 @@ import { isArtifactType } from '../artifacts/kinds.js';
 import { ARTIFACT_ID } from '../artifacts/store.js';
 import { configWarningList } from './config-warnings.js';
 import { botKnowledge } from '../bot-knowledge.js';
+import { isBotId } from '../bot-tasks.js';
+import { sourceChars, taskSource } from '../task-sources.js';
 
 // A subagent's report counts as a failed step when it failed or was stopped.
 function stepFailed(result) {
@@ -120,7 +122,7 @@ const SIDE_PHASES = new Set(['start', 'delta', 'done', 'error']);
 
 // The agent's UI contract, independent of Electron so lifecycle and approval
 // behavior can be exercised without a window or a live model.
-export function createDesktopUI(send, onClose = () => {}) {
+export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {}) {
   let closed = false, viewMode = 'splash', serial = 0, pending = null, meta = null;
   let phase = 'Starting', collapsed = true;
   // The settings-file problems last sent (ui.configWarnings), as JSON.
@@ -194,6 +196,8 @@ export function createDesktopUI(send, onClose = () => {}) {
     });
   };
   const ui = {
+    reviewCorrections: true,
+    replyChanged(receipt) { emit('reply-changed', { receipt }); },
     get closed() { return closed; },
     get viewMode() { return viewMode; },
     get prompting() { return pending !== null; },
@@ -206,7 +210,10 @@ export function createDesktopUI(send, onClose = () => {}) {
     beginRun() { files.startRun(); emit('run-start'); },
     processingProvider(provider) { emit('processing-provider', { provider }); },
     setUsage(usage) { emit('usage', { text: usage.text || '', sessionText: usage.sessionText || '' }); },
-    setPlan(plan) { emit('plan', { plan: plan.map(({ text, status }) => ({ text, status })) }); },
+    setPlan(plan, control) {
+      emit('plan', { plan: plan.map(({ text, status, note, activity }) =>
+        ({ text, status, ...(note && { note }), ...(activity && { activity: activity.slice() }) })), ...(control && { control }) });
+    },
     // The chat's model does not report its context window (#742): the model
     // picker marks it and Settings, AI model lists it. null: the window is known.
     contextWindow(unknown) { emit('context-window', { unknown: windowNotice(unknown) }); },
@@ -222,18 +229,37 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     // done: the model marked the work finished (src/agent/mark-done.js); the
     // chat manager may move the chat to Done once the user has seen it.
-    endRun(outcome, { done = false, hasActions = false } = {}) {
+    endRun(outcome, { done = false, hasActions = false, receipt } = {}) {
       clearSteps();
       // The files this reply wrote, shown under it with "Show in folder".
       const written = files.finishRun();
       if (written.files.length) emit('turn-files', written);
-      emit('finished', { outcome, ...(done === true && { done: true }), ...(hasActions === true && { hasActions: true }) });
+      emit('finished', { outcome, ...(receipt && { receipt }), ...(done === true && { done: true }), ...(hasActions === true && { hasActions: true }) });
     },
     // The path behind a file id of a 'turn-files' event, or null.
     recordedFile: (id) => files.pathOf(id),
+    // Preserve row ids and order, but keep a long resume to a few IPC
+    // messages. A single large entry travels whole, as it does in message().
+    restoreMessages(history) {
+      let entries = [], chars = 0;
+      for (const { role, text, sources, receipt, artifactId } of history) {
+        const size = text.length + sourceChars(sources) + (receipt ? JSON.stringify(receipt).length : 0);
+        if (entries.length && (entries.length >= 1024 || chars + size > 256_000)) {
+          emit('history', { entries });
+          entries = [];
+          chars = 0;
+        }
+        entries.push({ id: ++serial, role: String(role), text: String(text), ...(sources?.length && { sources }),
+          ...(receipt && { receipt }), ...(artifactId && { artifactId }) });
+        chars += size;
+      }
+      if (entries.length) emit('history', { entries });
+    },
     // options.retry: a failed chat turn that "Try again" can repeat (/continue).
     message(role, text, options = {}) {
-      const entry = { id: ++serial, role: String(role), text: String(text), ...(options?.retry === true ? { retry: true } : {}) };
+      const entry = { id: ++serial, role: String(role), text: String(text), ...(options?.receipt && { receipt: options.receipt }), ...(options?.retry === true ? { retry: true } : {}) };
+      if (options?.sources?.length) entry.sources = options.sources;
+      if (options?.artifactId) entry.artifactId = options.artifactId;
       if (/ERROR/.test(entry.role)) recordDiagnostic('ui_error', { error: entry.text });
       // A copy: append() grows the returned entry, and a stored 'message'
       // event (the replay buffer) must keep the text it was sent with, or a
@@ -334,7 +360,15 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     pickModel(models) { return request('choice', { title: 'Choose a model', items: models.map(value => ({ key: value, label: value })) }); },
     pickSetting(items) { return request('choice', { title: 'Settings', items }); },
-    // Resolves true (once), "always" (and remember a rule) or false.
+    async confirmWorkspace() {
+      const answer = await request('choice', {
+        title: 'Continue in this folder?',
+        label: `Gizmo will use ${process.cwd()}. Earlier file paths may point to different files here.`,
+        items: [{ key: 'cancel', label: 'Cancel' }, { key: 'here', label: 'Continue here' }],
+      });
+      return answer === 'here';
+    },
+    // Resolves true (once), an offered permission scope or false.
     // The prompt carries the formatted label (which leads with any risk
     // warning), the tool name, a short description, and the command-safety
     // findings as data so the renderer can show them as a warning.
@@ -344,11 +378,14 @@ export function createDesktopUI(send, onClose = () => {}) {
     // agent: the subagent asking, shown on the card.
     // alwaysScope: what "Always allow" saves, shown with it; alwaysUnavailable:
     // why it is not offered for this call.
-    async confirmTool(tool, { signal, allowAlways = false, alwaysScope, alwaysUnavailable, risk, elevated = false, targets, agent } = {}) {
+    async confirmTool(tool, { signal, allowAlways = false, alwaysScope, alwaysUnavailable, allowTask, allowBot, approvalOwner,
+      risk, elevated = false, targets, agent } = {}) {
       if (signal?.aborted) return false;
       const findings = riskFindings(risk ?? tool?.risk);
       const admin = elevated === true || tool?.elevated === true;
-      if (admin) allowAlways = false;
+      if (admin || tool?.reviewRequired === true) allowAlways = false;
+      const scoped = allowAlways && typeof alwaysScope === 'string' && Boolean(alwaysScope.trim()) &&
+        typeof approvalOwner === 'string' && Boolean(approvalOwner.trim()) && allowBot === true;
       const hosts = approvalTargets(targets ?? tool?.targets);
       // What the call will do (built by Gizmo's code) and the model's
       // reason, each as bounded plain data (src/approval-wording.js).
@@ -360,8 +397,10 @@ export function createDesktopUI(send, onClose = () => {}) {
         ...(tool?.reviewRequired === true ? { reviewRequired: true } : {}),
         ...(admin ? { elevated: true } : {}), ...(hosts ? { targets: hosts } : {}),
         ...(allowAlways && typeof alwaysScope === 'string' && alwaysScope ? { alwaysScope: alwaysScope.slice(0, 2_000) } : {}),
+        ...(scoped ? { allowBot: true, allowTask: allowTask === true, approvalOwner: approvalOwner.slice(0, 100) } : {}),
         ...(!allowAlways && !admin && typeof alwaysUnavailable === 'string' && alwaysUnavailable ? { alwaysUnavailable: alwaysUnavailable.slice(0, 500) } : {}),
         ...(typeof (agent ?? tool?.agent) === 'string' ? { agent: String(agent ?? tool.agent).slice(0, 40) } : {}) }, signal);
+      if (scoped && (answer === 'bot' || answer === 'task' && allowTask === true)) return answer;
       return answer === 'approve' ? true : answer === 'always' && allowAlways ? 'always' : false;
     },
     // This chat's elevated (Administrator) session started or ended.
@@ -375,6 +414,9 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     toolFinished(tool, result, nested) {
       const failed = stepFailed(result);
+      // Only a successful, matching deletion receipt can retire a membership.
+      if (!failed && !nested && tool?.name === 'bot_delete' && result?.action === 'bot_deleted' &&
+          !result.not_executed && isBotId(result.id) && result.id === tool.args?.id) onBotDeleted(result.id);
       files.add(result);
       if (STEPLESS_TOOLS.has(tool?.name)) {
         for (const warning of result?.warnings || []) ui.activity(warning, 'warning');
@@ -383,8 +425,9 @@ export function createDesktopUI(send, onClose = () => {}) {
       const step = steps.get(tool) ?? startStep(tool, nested);
       steps.delete(tool);
       progress.drop(step.id);
+      const source = !nested && !failed && taskSource(tool.name, result);
       emit('step-finish', { id: step.id, ok: !failed, summary: toolStepSummary(tool, result, failed),
-        detail: toolStepDetail(tool, result), duration_ms: Date.now() - step.startedAt });
+        detail: toolStepDetail(tool, result), duration_ms: Date.now() - step.startedAt, ...(source && { source }) });
       for (const warning of result?.warnings || []) ui.activity(warning, 'warning');
     },
     // Output a running tool produced so far: a chunk to append to its row.

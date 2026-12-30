@@ -56,11 +56,13 @@ export function planSkillEdit({ name, text, version = null, revision }) {
 
 // Saves a correction as the skill's next version.
 // Returns { action: "updated", name, version, previousVersion }.
-export function editSkill({ name, text, version = null, revision, sessionId = "" }) {
+export function editSkill({ name, text, version = null, revision, sessionId = "", requireNoSource = false }) {
   const plan = planSkillEdit({ name, text, version, revision });
   try {
     return saveLearnedSkill({ skill: { name, description: plan.description }, text: plan.text, sessionId, mode: "update",
-      expected: { version: plan.version, revision: plan.revision } });
+      // A skill can acquire a source after the initial permission check.
+      // A silent tool update must still find an unprotected skill under lock.
+      expected: { version: plan.version, revision: plan.revision, ...(requireNoSource && { source: "" }) } });
   } catch (error) {
     if (error.code === "ESTALESKILL") throw new SkillEditError(error.message, ["stale"]);
     throw error;

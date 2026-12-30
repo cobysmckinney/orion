@@ -72,7 +72,9 @@ export function searchQuery(value) {
 function fields(item, header) {
   if (typeof item.text === "string") return [{ text: item.text, where: {} }];
   if (Array.isArray(item.cells)) {
-    return item.cells.map((text, index) => ({ text: String(text), where: { column: header?.[index] ?? index + 1 } }));
+    return item.cells.map((text, index) => ({
+      text: String(text), where: { column: header?.[index] ?? index + 1, column_index: index + 1 },
+    }));
   }
   if (item.cells && typeof item.cells === "object") {
     return Object.entries(item.cells).flatMap(([column, value]) => {
@@ -93,23 +95,24 @@ function location(item) {
 
 const SOFT_HYPHEN = "\u00ad";
 
-// Whether text may hold the query's probe. Folding drops soft hyphens, so
-// they are dropped here too: "instal(soft hyphen)lation" holds "installation".
-function mayHold(text, probe) {
-  const lowered = text.toLowerCase();
-  return (lowered.includes(SOFT_HYPHEN) ? lowered.replaceAll(SOFT_HYPHEN, "") : lowered).includes(probe);
-}
-
 // Only the first occurrence needs its original-text bounds for the snippet.
 function occurrences(text, query) {
-  if (query.probe && !mayHold(text, query.probe)) return null;
-  const { text: folded, map } = foldText(text);
+  const lowered = text.toLowerCase();
+  // Folding drops soft hyphens: "instal(soft hyphen)lation" holds "installation".
+  if (query.probe) {
+    const haystack = lowered.includes(SOFT_HYPHEN) ? lowered.replaceAll(SOFT_HYPHEN, "") : lowered;
+    if (!haystack.includes(query.probe)) return null;
+  }
+  // In plain ASCII with single spaces or line breaks, folding preserves
+  // offsets. Avoid building a character map for each page of a long PDF.
+  const simple = !/[^\x00-\x7f]/.test(text) && (query.probe === query.folded || !/\s\s/.test(text));
+  const { text: folded, map } = simple ? { text: lowered.replace(/[\t-\r]/g, " ") } : foldText(text);
   const first = folded.indexOf(query.folded);
   if (first < 0) return null;
   const end = first + query.folded.length;
   let count = 1;
   for (let at = folded.indexOf(query.folded, end); at >= 0; at = folded.indexOf(query.folded, at + query.folded.length)) count++;
-  return { count, start: map[first], end: map[end] ?? text.length };
+  return map ? { count, start: map[first], end: map[end] ?? text.length } : { count, start: first, end };
 }
 
 function snippet(text, { start, end }) {
@@ -121,7 +124,7 @@ function snippet(text, { start, end }) {
   return `${from > 0 ? "…" : ""}${text.slice(from, to).replace(/\s+/g, " ").trim()}${to < text.length ? "…" : ""}`;
 }
 
-// Matches of query in parsed.items, the first `limit` of them that fit in
+// Matches in the header and items, the first `limit` of them that fit in
 // pageChars of JSON. Each match is one item part with the query in it:
 // { start, location, occurrences, snippet }; start is the item's index for
 // read_document_excerpt.
@@ -132,7 +135,7 @@ export function searchItems(parsed, query, { limit = DEFAULT_MATCHES, pageChars,
   // the workbook cell limit. Each cell still counts and has its own location.
   const workbookValues = new Map();
   let total = 0, used = 2, full = false;
-  parsed.items.forEach((item, index) => {
+  function searchItem(item, start) {
     check();
     let column = 0;
     for (const field of fields(item, parsed.header)) {
@@ -145,12 +148,18 @@ export function searchItems(parsed, query, { limit = DEFAULT_MATCHES, pageChars,
       if (!found) continue;
       total++;
       if (full || matches.length >= limit) continue;
-      const match = { start: index + 1, location: { ...location(item), ...field.where }, occurrences: found.count, snippet: snippet(field.text, found) };
+      const match = { start, location: { ...location(item), ...field.where }, occurrences: found.count, snippet: snippet(field.text, found) };
       used += JSON.stringify(match).length + 1;
       if (used > pageChars) { full = true; continue; }
       matches.push(match);
     }
+  }
+  // CSV and TSV excerpts repeat the header even when there are no data
+  // rows. Search it first, without taking an item index away from the data.
+  parsed.header?.forEach((text, index) => {
+    searchItem({ ...parsed.headerLocation, in: "header", column_index: index + 1, text }, 1);
   });
+  parsed.items.forEach((item, index) => searchItem(item, index + 1));
   return { matches, total };
 }
 

@@ -30,5 +30,10 @@ site/demo-inputs.json linguist-generated -diff
 # The design gallery and original artwork are for developers. The app
 # reads its built icons and renderer from src/desktop.
 /design export-ignore
+# Pages copies site/public directly. Desktop installs and updates don't
+# need to download the homepage film or its captions.
+/site/public/media export-ignore
+# Only Cloudflare runs the website Worker.
+/site/worker export-ignore
 # The issue relay runs on Cloudflare only. Gizmo ships the shared report schema.
 /site/feedback export-ignore

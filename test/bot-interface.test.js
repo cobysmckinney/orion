@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import { botAccent, botAccentStyle, botLook, BOT_PALETTE, COLORS, SHAPES, MAIN_BOT, colorHex, facePaint } from "../src/desktop/renderer/bot-appearance.js";
 import { contrast, themeTokens } from "../scripts/check-contrast.js";
 import { shapeSettings, faceShape, SHAPE_CONTROLS } from "../src/desktop/renderer/bot-shape.js";
-import { BOT_STARTERS, DEFAULT_MISSION, briefingTask, editorForm, randomLook } from "../src/desktop/renderer/bot-editor.js";
-import { botChatStarters, botForShortcut, botForSummary, botPresence, botRoster, findBots, libraryOwnerProps, mainConversation, orion, filterEntries, upcomingDays } from "../src/desktop/renderer/bots-view.js";
+import { BOT_STARTERS, DEFAULT_MISSION, briefingTask, editorForm, randomLook, specialtyPreview } from "../src/desktop/renderer/bot-editor.js";
+import { botChatStarters, botForShortcut, botForSummary, botPresence, botRoster, findBots, libraryOwnerProps, mainConversation, orion, filterEntries, sidebarRoster, upcomingDays } from "../src/desktop/renderer/bots-view.js";
 import { scheduleFrom } from "../src/desktop/renderer/schedule-view.js";
+import { toggleBotPin } from "../src/desktop/renderer/bot-pins.js";
 import { panelLayout, sidebarForPanel } from "../src/desktop/renderer/panel-view.js";
 import { COMPACT_SIDEBAR_WIDTH, SIDE_BY_SIDE_MIN_WIDTH } from "../src/desktop/renderer/browser-panel-view.js";
 
@@ -122,6 +123,35 @@ test("number keys and cycling visit the same bots in roster order without stoppi
   assert.equal(next("missing"), scout.id);
   assert.equal(botForShortcut(null, null, "next-chat"), MAIN_BOT);
   assert.equal(botForShortcut([], MAIN_BOT, "previous-chat"), MAIN_BOT);
+});
+
+test("pins follow bot ids through renames and refreshes, with one stop per bot in the same shortcut order", () => {
+  const newest = { ...scout, id: "1234abcd" };
+  const list = [newest, ...bots];
+  const pins = [bots[1].id, scout.id, MAIN_BOT];
+  const order = [...pins, newest.id];
+  assert.deepEqual(sidebarRoster(orion, null, pins).pins, [MAIN_BOT]);
+  const roster = sidebarRoster(orion, list, pins);
+  assert.deepEqual(roster.entries.map(bot => bot.id), order);
+  assert.deepEqual(roster.pins, pins);
+  assert.deepEqual(sidebarRoster(orion, [{ ...scout, name: "New name" }, newest, bots[1]], pins).entries.map(bot => bot.id), order);
+  assert.deepEqual(sidebarRoster(orion, [newest, scout], pins).pins, [scout.id, MAIN_BOT], "a deleted bot frees a spot");
+  assert.deepEqual(sidebarRoster(orion, list).entries, [orion, ...list]);
+  for (const [index, id] of order.entries()) {
+    assert.equal(botForShortcut(list, MAIN_BOT, "chat-number", index, pins), id);
+    assert.equal(botForShortcut(list, id, "next-chat", null, pins), order[(index + 1) % order.length]);
+    assert.equal(botForShortcut(list, id, "previous-chat", null, pins), order.at(index - 1));
+  }
+});
+
+test("editing a pin preserves missing bots unless a new pin needs one spot", () => {
+  const saved = Object.freeze([scout.id, bots[1].id, MAIN_BOT]);
+  const visible = sidebarRoster(orion, [], saved).pins;
+  assert.deepEqual(toggleBotPin(saved, visible, MAIN_BOT), [scout.id, bots[1].id]);
+  assert.deepEqual(toggleBotPin([scout.id], [], MAIN_BOT), [scout.id, MAIN_BOT]);
+  assert.deepEqual(toggleBotPin(saved, visible, "1234abcd"), [scout.id, MAIN_BOT, "1234abcd"]);
+  assert.deepEqual(toggleBotPin(saved, [bots[1].id, MAIN_BOT], "1234abcd"), [bots[1].id, MAIN_BOT, "1234abcd"]);
+  assert.deepEqual(toggleBotPin(saved, saved, "1234abcd"), saved);
 });
 
 test("a compact roster gives up only its own width for Browser or Files", () => {
@@ -299,6 +329,34 @@ test("new profiles use all nine hues before repeating and stay distinct through 
     faces.add(look.shape + ":" + colorHex(look.color));
     assert.equal(colors.size, Math.min(9, i + 1));
     assert.equal(faces.size, i + 1);
+  }
+});
+
+test("specialties are searchable and the editor keeps overrides separate from automatic suggestions", () => {
+  const mission = BOT_STARTERS.find(item => item.label === "Writing").instructions;
+  const roster = botRoster({ bots: [{ ...scout, mission }, { ...bots[1], specialty: "Overdue invoices" }] }, []);
+  const [writer, ledger] = roster.bots;
+  assert.equal(botPresence(ledger, null).sub, "Overdue invoices");
+  assert.equal(botPresence(writer, null).sub, writer.rosterSpecialty);
+  assert.deepEqual(findBots(roster.mainBot, roster.bots, "editing"), [writer]);
+  assert.deepEqual(findBots(roster.mainBot, roster.bots, "invoices"), [ledger]);
+  const custom = botRoster({ bots: [{ ...scout, mission: "Flag overdue invoices for review.", inferredSpecialty: "Invoices and payments" }] }, []);
+  const [billing] = custom.bots;
+  assert.equal(billing.rosterSpecialty, "Invoices and payments");
+  assert.equal(specialtyPreview(billing.mission, billing), billing.rosterSpecialty);
+  assert.equal(specialtyPreview("An unsaved change.", billing), "AI suggests on save");
+  assert.equal(specialtyPreview(billing.mission, null), "AI suggests on save");
+  assert.equal(specialtyPreview(mission, null), writer.rosterSpecialty);
+  assert.equal(specialtyPreview("Custom", { mission: "Custom", specialtyPending: true }), "Asking AI…");
+  assert.equal(specialtyPreview("Custom", { mission: "Custom" }), "Save to retry AI suggestion");
+  assert.equal(specialtyPreview("Custom", { mission: "Custom", inferredSpecialty: "" }), "No specialty suggested");
+  assert.deepEqual(findBots(custom.mainBot, custom.bots, "payments"), [billing]);
+  for (const duplicate of [false, true]) {
+    const form = item => editorForm({ type: "bot", item }, botLook, duplicate);
+    assert.equal(form(writer).specialty, "");
+    assert.equal(form(billing).specialty, "");
+    assert.equal(form(billing).instructions, billing.mission);
+    assert.equal(form(ledger).specialty, ledger.specialty);
   }
 });
 

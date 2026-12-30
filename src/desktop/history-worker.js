@@ -1,23 +1,27 @@
 // All walks, session validation and text matching run off the window thread.
 // Only display data goes back to the renderer. No model, browser, document
-// bodies or second index are needed to search this bot's own history.
+// bodies or second index are needed for a desktop history search.
 import { parentPort, workerData } from 'node:worker_threads';
-import { isAbsolute, relative } from 'node:path';
-import { isBotJob, ownerOf } from '../bot-tasks.js';
+import { serveJobs } from '../worker-queue.js';
+import { lstatSync } from 'node:fs';
+import { join } from 'node:path';
+import { isBotId, isBotJob, ownerOf } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
-import { ATTACHMENTS_DIR } from '../constants.js';
-import { canonicalPath } from '../paths.js';
+import { SCHEDULE_RUNS_DIR } from '../constants.js';
+import { savedAttachmentPath } from '../attachment-path.js';
 import { fileRevision } from '../file-writes.js';
 import { intactJobs, oneOffRan } from '../schedule.js';
+import { isReplyWatch } from '../outlook-watch.js';
+import { headerText } from '../reply-watch.js';
 import { groupSessionsByConversation, loadSession, recallCandidates, sessionFileBytes, sessionTitle } from '../sessions.js';
-import { historyEntries } from '../agent/history-view.js';
+import { attachmentName, historyEntries } from '../agent/history-view.js';
 import { listArtifacts } from '../artifacts/store.js';
 import { listRunStems, readRunAsync, runStartedOf, RUNS_KEPT_PER_JOB } from '../run-records.js';
 import { reportPage, REPORT_PAGE_CHARS } from '../run-report-text.js';
+import { libraryCandidates, libraryRecord } from './history-library.js';
 
-const COLD_READS = 160;
 const MAX_RECORDS = 120;
-const MAX_SESSION_BYTES_PER_BATCH = 32_000_000;
+const MAX_BYTES_PER_BATCH = 32_000_000;
 const PAGE_SIZE = 32;
 // A record produces at most one chat, 100 files and 100 attachments
 // each from the open chat and its save. Keep the within-record position
@@ -30,6 +34,9 @@ const dateOf = value => new Date(value ?? '').getTime() || 0;
 const shortDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' });
 const localDate = new Intl.DateTimeFormat();
+const CHAT_FILTERS = ['all', 'chats', 'pinned'];
+const FILE_FILTERS = ['all', 'files', 'documents', 'attachments'];
+const inRange = (at, { start, end }) => (start == null || at >= start) && (end == null || (at && at < end));
 
 function dateWords(at) {
   if (!at) return '';
@@ -38,12 +45,17 @@ function dateWords(at) {
   return [iso, shortDate.format(date), longDate.format(date), localDate.format(date)].join(' ');
 }
 
-function directory(owner) {
+function directory(owner, scope = 'current') {
   // A fresh install has no schedule. In that case the main bot can still
   // search its chats, but no legacy scheduled record can be attributed.
   const jobs = intactJobs() ?? [];
-  if (owner && !jobs.some(job => isBotJob(job) && job.id === owner)) throw new Error('History unavailable.');
-  return new Map(jobs.filter(job => ownerOf(job) === owner).map(job => [job.id, job]));
+  const known = new Set([null, ...jobs.filter(isBotJob).map(job => job.id).filter(isBotId)]);
+  const target = scope === 'current' ? owner : scope === MAIN_BOT_IDENTITY.id ? null : scope;
+  if (!known.has(owner) || (scope !== 'all' && !known.has(target))) throw new Error('History unavailable.');
+  const selected = new Map();
+  for (const id of scope === 'all' ? known : [target]) selected.set(id, new Map());
+  for (const job of jobs) selected.get(ownerOf(job))?.set(job.id, job);
+  return selected;
 }
 
 // Filter before grouping, ranking, limiting or exposing a single title. A
@@ -60,16 +72,7 @@ function savedSession(id, owner, jobs) {
   return session;
 }
 
-const attachmentName = file => plain(file.name).split(/[\\/]/).at(-1).slice(0, 200);
 const attachmentId = (session, file) => 'h' + fileRevision(session.id + '\n' + file.path);
-
-// Stored messages include an appendix for the model with paths and inline
-// file contents. Keep the filenames people originally saw in the chat.
-function visibleMessage(message) {
-  if (message.role !== 'user' || !message.attachments?.length) return message;
-  const text = (message.content ?? '').split(/\r?\n\r?\nATTACHED FILES \(copies saved by /, 1)[0];
-  return { role: 'user', content: [text, ...message.attachments.map(file => '📎 ' + attachmentName(file))].join('\n') };
-}
 
 function* attachments(session) {
   let left = 100;
@@ -88,11 +91,7 @@ function savedFile(session, id) {
   if (document) return document.path;
   for (const file of attachments(session)) {
     if (attachmentId(session, file) !== id) continue;
-    // A conversation can be imported. Never reveal an arbitrary path from
-    // its attachment metadata, including one through a linked day folder.
-    const copy = /^\d{4}-\d\d-\d\d[\\/][a-f0-9]{8}-[^\\/]+$/;
-    if (isAbsolute(file.path) && copy.test(relative(ATTACHMENTS_DIR, file.path)) &&
-        copy.test(relative(canonicalPath(ATTACHMENTS_DIR), canonicalPath(file.path)))) return file.path;
+    if (savedAttachmentPath(file)) return file.path;
   }
   throw new Error('File unavailable.');
 }
@@ -100,7 +99,7 @@ function savedFile(session, id) {
 // Use the same prose as a restored chat. Never index a tool result,
 // reasoning, a hidden host note or a bridge command as conversation text.
 function conversationEntries(session, name) {
-  return historyEntries(session.messages.map(visibleMessage), { bridge: session.toolMode === 'bridge' })
+  return historyEntries(session.messages, { bridge: session.toolMode === 'bridge' })
     .filter(entry => !['TOOL HISTORY', 'SYSTEM'].includes(entry.role))
     .map(({ role, text }) => ({ speaker: role === 'HISTORY' ? 'You' : role === 'ORION' ? name : role, user: role === 'HISTORY', text }));
 }
@@ -151,23 +150,23 @@ function taskCandidates(jobs, filter) {
 
 // An open chat may have no record yet with recovery off. Join it to its
 // saves by conversation, including an unopened chat's restore id.
-function chatCandidates(owner, jobs, live, filter) {
-  if (['reports', 'tasks'].includes(filter)) return { rows: [], incomplete: false };
-  const { sessions, incomplete } = recallCandidates(COLD_READS);
+function chatCandidates(owner, jobs, sessions, live, filter) {
   const visible = sessions.filter(item => belongs(item, owner, jobs));
   const ordinary = groupSessionsByConversation(visible.filter(item => !item.scheduled));
-  const runs = ['files', 'all'].includes(filter) ? groupSessionsByConversation(visible.filter(item => item.scheduled)) : [];
+  const runs = FILE_FILTERS.includes(filter) ? groupSessionsByConversation(visible.filter(item => item.scheduled)) : [];
   const rows = [...ordinary, ...runs].map(saved => ({ saved, at: dateOf(saved.savedAt) }));
   for (const chat of live) {
+    if (chat.owner !== owner) continue;
     const row = rows.find(({ saved }) => saved && !saved.scheduled &&
       (saved.ids.includes(chat.sessionId) || (chat.conversationId && saved.conversationId === chat.conversationId)));
     if (row) { row.chat = chat; row.at = Math.max(row.at, chat.at); }
     else if (chat.messages.length) rows.push({ chat, at: chat.at });
   }
-  return { rows: rows.filter(({ chat, saved }) => filter !== 'pinned' || chat?.pinned || saved?.kept), incomplete };
+  return rows.filter(({ chat, saved }) => filter !== 'pinned' || chat?.pinned || saved?.kept);
 }
 
-function chatMatches({ saved, chat, at }, owner, jobs, filter, words) {
+function chatMatches({ saved, chat, at }, owner, jobs, request, words) {
+  const { filter } = request;
   const session = saved && savedSession(saved.id, owner, jobs);
   const source = chat?.messages.length ? chat : session;
   const name = jobs.get(owner)?.name || MAIN_BOT_IDENTITY.name;
@@ -175,31 +174,36 @@ function chatMatches({ saved, chat, at }, owner, jobs, filter, words) {
   const title = label && label !== '(no user message yet)' ? label.slice(0, 100) : 'Conversation with ' + name;
   const ref = { ...(session && { sessionId: session.id }), ...(chat && { chatId: chat.chatId }), conversationId: session?.conversationId || chat?.conversationId };
   const items = [];
-  if (filter !== 'files' && !session?.scheduled) {
+  if (CHAT_FILTERS.includes(filter) && !session?.scheduled && inRange(at, request)) {
     const row = { ...ref, type: 'chat', title, at, pinned: Boolean(chat?.pinned || saved?.kept), done: Boolean(chat?.done) };
     const found = conversationMatch(row, words, source, name);
     items.push(found || (source !== session && session && conversationMatch(row, words, session, name)));
   }
-  if (filter === 'all' || filter === 'files') {
+  if (['all', 'files', 'documents'].includes(filter)) {
     const files = chat?.messages.length ? chat.files : listArtifacts({ items: session?.artifacts ?? [] });
     for (const file of files) {
       const name = plain(file.name).slice(0, 255);
       const updated = dateOf(file.updatedAt) || at;
+      if (!inRange(updated, request)) continue;
       items.push(match({ ...ref, type: 'file', title: plain(file.title) || name, name, at: updated,
-        ...(file.fileId ? { fileId: file.fileId } : { artifactId: file.id }) }, words, title));
+        ...(file.fileId ? { fileId: file.fileId } : { artifactId: file.id, version: file.version }) }, words, title));
     }
+  }
+  if (['all', 'files', 'attachments'].includes(filter)) {
     // A retained copy has a checked file reference. For a message still
     // waiting for its first save, open the live conversation instead.
-    const seen = new Set();
+    const copies = new Set(), seen = new Set();
     for (const messageSource of [session, chat]) {
       if (!messageSource) continue;
       for (const file of attachments(messageSource)) {
         const name = attachmentName(file);
         const key = file.at + '/' + name;
-        if (!name || seen.has(key)) continue;
+        const id = file.path ? attachmentId(session, file) : null;
+        if (!name || (id ? copies.has(id) : seen.has(key)) || !inRange(file.at || at, request)) continue;
+        if (id) copies.add(id);
         seen.add(key);
         items.push(match({ ...ref, type: 'file', status: 'Attachment', title: name, name, at: file.at || at,
-          ...(file.path ? { attachmentId: attachmentId(session, file) } : { inChat: true }) }, words, title));
+          ...(id ? { attachmentId: id } : { inChat: true }) }, words, title));
       }
     }
   }
@@ -207,10 +211,14 @@ function chatMatches({ saved, chat, at }, owner, jobs, filter, words) {
 }
 
 async function jobMatch({ job, type, stem, at }, owner, words) {
-  const row = { type, jobId: job.id, title: plain(job.name).slice(0, 200), at };
+  // Subjects help the user identify a watch, but never enter the task
+  // names the model sees. Keep the mailbox and thread identifiers private.
+  const subject = isReplyWatch(job) && headerText(job[job.kind]?.title);
+  const title = [plain(job.name), subject].filter(Boolean).join(' · ').slice(0, 200);
+  const row = { type, jobId: job.id, title, at };
   if (type === 'task') {
     return match({ ...row, status: job.last_status === 'running' ? 'Running' : oneOffRan(job) ? 'Done' : job.enabled ? 'Scheduled' : 'Paused' }, words,
-      [job.outlook?.title, job.prompt, job.schedule].filter(Boolean).join(' · '));
+      [job.prompt, job.schedule].filter(Boolean).join(' · '));
   }
   const run = await readRunAsync(job.id, stem);
   if (!run) throw new Error('Report unavailable.');
@@ -222,41 +230,92 @@ async function jobMatch({ job, type, stem, at }, owner, words) {
   return found;
 }
 
-async function search({ owner, query, filter, offset, live }, jobs) {
-  const words = [...new Set(folded(query).split(/\s+/).filter(Boolean))];
-  const { rows, incomplete } = chatCandidates(owner, jobs, live, filter);
-  rows.push(...taskCandidates(jobs, filter));
+function candidates(request, selected, check) {
+  const { filter, live } = request;
+  const chats = CHAT_FILTERS.includes(filter) || FILE_FILTERS.includes(filter);
+  // Scan once across owners before assigning page offsets. Group only
+  // after checking ownership, even when conversation ids coincide.
+  let { sessions, incomplete } = chats ? recallCandidates(Infinity, check) : { sessions: [], incomplete: false };
+  const rows = [];
+  for (const [owner, jobs] of selected) {
+    check?.();
+    const library = libraryCandidates(owner, filter);
+    incomplete ||= library.incomplete;
+    const owned = [...taskCandidates(jobs, filter), ...library.rows];
+    if (chats) owned.push(...chatCandidates(owner, jobs, sessions, live, filter));
+    for (const row of owned) {
+      // A document or attachment can be older than the chat containing it.
+      if (row.library || (!row.job && FILE_FILTERS.includes(filter)) || inRange(row.at, request)) rows.push({ ...row, owner });
+    }
+  }
   rows.sort((a, b) => b.at - a.at);
+  return { rows, incomplete };
+}
+
+// Charge the report reader's possible legacy fallback too. The job and
+// stem came from listRunStems. A link or special file is never a report.
+function scanBytes(row) {
+  if (row.saved) return sessionFileBytes(row.saved.id);
+  if (!row.stem) return row.library?.remainingBytes ?? 0;
+  const folder = join(SCHEDULE_RUNS_DIR, row.job.id);
+  if (!lstatSync(folder).isDirectory()) throw new Error('Report unavailable.');
+  let bytes = 0;
+  for (const extension of ['json', 'md']) {
+    const file = lstatSync(join(folder, row.stem + '.' + extension), { throwIfNoEntry: false });
+    if (!file) continue;
+    if (!file.isFile() || file.nlink !== 1) throw new Error('Report unavailable.');
+    bytes += file.size;
+  }
+  return bytes;
+}
+
+async function search(request, selected, check) {
+  const { query, offset } = request;
+  const words = [...new Set(folded(query).split(/\s+/).filter(Boolean))];
+  const { rows, incomplete } = candidates(request, selected, check);
   const start = Math.floor(offset / CURSOR_STRIDE);
   let bytes = 0, index = start, skip = offset % CURSOR_STRIDE, unavailable = false;
   const items = [];
   for (; index < rows.length && index - start < MAX_RECORDS && items.length < PAGE_SIZE; index++, skip = 0) {
-    const row = rows[index];
-    bytes += row.saved ? sessionFileBytes(row.saved.id) : 0;
-    if (bytes > MAX_SESSION_BYTES_PER_BATCH && index > start) break;
+    check?.();
+    const row = rows[index], { owner } = row;
+    const jobs = selected.get(owner);
     try {
-      if (row.job) {
-        const found = await jobMatch(row, owner, words);
-        if (found) items.push(found);
+      const size = scanBytes(row);
+      if (size > MAX_BYTES_PER_BATCH) { unavailable = true; continue; }
+      if (bytes + size > MAX_BYTES_PER_BATCH) break;
+      bytes += size;
+      let hits;
+      if (row.library) {
+        const entry = libraryRecord(row);
+        if (!entry || !inRange(entry.item.at, request)) continue;
+        hits = [match(entry.item, words, entry.body, entry.preview)];
+      } else if (row.job) {
+        hits = [await jobMatch(row, owner, words)];
       } else {
-        const hits = chatMatches(row, owner, jobs, filter, words).sort((a, b) => b.at - a.at);
-        const end = skip + PAGE_SIZE - items.length;
-        items.push(...hits.slice(skip, end));
-        if (hits.length > end) { skip = end; break; }
+        hits = chatMatches(row, owner, jobs, request, words).sort((a, b) => b.at - a.at);
       }
+      const end = skip + PAGE_SIZE - items.length;
+      const bot = jobs.get(owner)?.name || MAIN_BOT_IDENTITY.name;
+      for (const hit of hits.slice(skip, end)) if (hit) items.push({ ...hit, owner: owner ?? MAIN_BOT_IDENTITY.id, bot });
+      if (hits.length > end) { skip = end; break; }
     } catch { unavailable = true; }
   }
   // A task can be converted to a bot, or removed, during the reads.
-  const current = directory(owner);
-  for (const id of jobs.keys()) if (!current.has(id)) throw new Error('History changed.');
+  const current = directory(request.owner, request.scope);
+  for (const [owner, jobs] of selected) {
+    for (const id of jobs.keys()) if (!current.get(owner)?.has(id)) throw new Error('History changed.');
+  }
   const next = index < rows.length ? index * CURSOR_STRIDE + skip : null;
   return { items: items.sort((a, b) => b.at - a.at), next, incomplete: incomplete || unavailable };
 }
 
-async function history(request) {
+async function history(request, check) {
   const { owner, sessionId, id, page } = request;
-  const jobs = directory(owner);
-  if (request.kind === 'search') return search(request, jobs);
+  const selected = directory(owner, request.scope);
+  if (request.kind === 'owners') return [...selected.keys()];
+  if (request.kind === 'search') return search(request, selected, check);
+  const jobs = selected.get(owner);
   const session = savedSession(sessionId, owner, jobs);
   if (request.kind === 'detail') {
     const name = jobs.get(owner)?.name || MAIN_BOT_IDENTITY.name;
@@ -270,7 +329,8 @@ async function history(request) {
   return { path: savedFile(session, id) };
 }
 
-if (parentPort) {
+if (parentPort && workerData === undefined) serveJobs(history);
+else if (parentPort) {
   try { parentPort.postMessage({ value: await history(workerData) }); }
   catch { parentPort.postMessage({ unavailable: true }); }
 }

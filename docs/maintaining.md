@@ -16,6 +16,7 @@ Node.js 24 or newer. Run `npm ci` once, then:
 | `npm run debug` | Save a debug pack (`node src/main.js debug`). |
 | `npm test` | The test suite. |
 | `npm run test:desktop` | The desktop smoke test: the real Electron window with an isolated home and a local fake provider (`test/desktop-smoke.js`). `-- --setup` starts without configuration and goes through first-run setup. Its checks use the page's own focus, so it passes with another window in front; `-- --os-focus` (CI) also checks what needs the operating system's focus (the system clipboard, typing into a page), and `-- --window-in-front` puts a window of its own in front of the app's to check that. |
+| `npm run test:desktop -- --events` | Create a trigger, pause and resume it, and drop a PDF into an isolated folder. Wait for the scheduler to alert the right bot without a user message. Open its report and verify that the unsent draft survives. The folder dialog and system notification are stubbed. |
 | `npm run design:review` | Generate a standalone [Gizmo gallery](../design/README.md) from the built website demo with sample work in both themes. Add `-- --check` to open every scene without saving captures. |
 | `npm run test:a11y` | The accessibility check (`test/accessibility-smoke.js`, #759) loads the built website demo (`site/public/demo`) in a sandboxed desktop window with network requests blocked. On each screen (the active bot, its menus, Activity, a risky approval, Browser, every sidebar place, each Settings tab and first-run setup's screens) it runs axe-core's WCAG 2.0–2.2 A and AA rules and best practices in the dark and the light theme and fails on a serious or critical issue; runs the naming rules again with every `title` removed, so no control is named only by its tooltip; checks the page does not scroll sideways at 200% zoom; and tabs through the screen, failing on a focus stop that is not shown. Run `npm run build:site` first. It is not a screen-reader test and not a conformance statement. |
 | `npm run budget:update` | Record the request budget snapshot again (`test/fixtures/request-budget.json`) after a change that makes requests larger or smaller on purpose. |
@@ -72,6 +73,10 @@ A clean Linux job runs `npm ci --ignore-scripts` and `npm run build:release -- -
 
 Keep the launcher and boot guard independent so a broken bundle can roll back. The installer, Electron processes and worker threads need their own paths. Register new entries in `scripts/release-app.js`, use literal dynamic imports for code loaded on demand, and check the installed copy. The package still includes the sandboxed preload, renderer, microphone worklet, signed PowerShell scripts, manual, skills and runtime pins. Its smaller lockfile covers PDF.js and the local dictation runtime. A change to the files kept from these packages also changes the dependency archive recipe.
 
+Updates leave the original launcher in place. If the active entry fails during import, a launcher with #1123 records the copy that actually starts, including the install copy if the previous entry also fails. On an older installation, a previous release with the fix can confirm the failed import and record the fallback when the launcher calls its `run(argv)`.
+
+If both the launcher and the copy it starts predate the fix, the broken entry cannot help. Its static imports fail before any of its code runs. Those installations gain this protection once a working release with the fix becomes the fallback. Launchers that always return to the original install copy on import failure (including 6.4) need a new installation to cover this case.
+
 ### Actions storage
 
 Pages keeps its deployment artifact for two days. The sealed Windows build stays available for three days. Signed builds, dry-run release state, desktop screenshots and vendored bundles last seven days. Nightly and upgrade reports last fourteen days. Rebuild an expired intermediate artifact before retrying a job that needs it. These limits have no effect on published GitHub Releases.
@@ -111,12 +116,14 @@ The manual is `README.md` and `docs/*.md`. The desktop Help page and the termina
 
 ## Releases
 
-Releases are built, signed and published by GitHub Actions as GitHub Releases, and the website is served by GitHub Pages ([Releases on GitHub](#releases-on-github)). Copies from 27.1 read `https://agent.ascii.computer/releases/<channel>.json`; copies up to 6.4 read `/content/`, a copy of the [release tree](#the-release-tree-and-manifests) that Pages serves as a bridge. For the step-by-step (publishing, taking a release back, deploying the site), see [site/README.md](../site/README.md#publishing-a-release).
+GitHub Actions builds, signs and publishes GitHub Releases. The [website Worker](../site/README.md#deploying-the-site) serves `letgizmo.work` and `agent.ascii.computer` and streams update files from GitHub Pages. Copies from 27.1 read `https://agent.ascii.computer/releases/<channel>.json`. Copies up to 6.4 read `/content/`, a copy of the [release tree](#the-release-tree-and-manifests) that Pages serves as a bridge. See [Publishing a release](../site/README.md#publishing-a-release).
+
+After deploying the website, run `node scripts/verify-site.js` from the deployed revision. Both live hosts must pass the [site release gate](../site/README.md#site-release-gate) before sharing the site or announcing the release.
 
 ### Branches
 
 - `next` is the default branch. Pull requests go to it once the suite and the desktop smoke test pass, including changes still waiting to be tried on real hardware. The nightly beta is cut from it.
-- `master` holds only what is released as stable. A stable release merges `next` into `master` and is tagged `v<version>` there; the release workflow stamps the version, so nothing on `master` is bumped. The website's pages and install scripts (`site/public`) come from `master`.
+- `master` holds only what is released as stable. A stable release merges `next` into `master` and is tagged `v<version>` there; the release workflow stamps the version, so nothing on `master` is bumped. GitHub Pages publishes the installers from `master`. Deploy the Worker separately when the page, demo or film changes.
 - `package.json` on `next` names the coming line (`27.2.0-beta` while 27.2 is being made). After a line's first stable release, a pull request to `next` moves it to the following line (`node scripts/release-version.js next-line 27.1.0` prints `27.2.0-beta`).
 - A fix for stable is made on `master`, released, and merged into `next` straight away.
 
@@ -150,7 +157,7 @@ From 27.1 a version names a year and a quarter: Wingman 27.1 is the release line
 
 GitHub Actions has built and published releases since the cut-over (phase P5 of [the GitHub Releases plan](github-releases-plan.md)). Setting `FORCE_DRY_RUN` to `'true'` at the top of a workflow makes every run of it a dry run again. A run started by hand is a dry run unless it is given `-f dry_run=false`; scheduled runs are live.
 
-`agent.ascii.computer` points at GitHub Pages (a CNAME, with that custom domain set in the repository's Pages settings; plan 4.2 and 6.2). The old release server that served it until the cut-over was deleted on 2026-12-13, so there is no other host to fall back to.
+After the [one-time switch](../site/README.md#deploying-the-site), both public addresses belong to the Worker. Keep Pages at its default `https://cobysmckinney.github.io/orion/` address. A Pages custom domain would redirect requests for the installers, `/releases/` and `/content/` back to the Worker. A release, pause or rollback reaches both sites through the Pages workflow.
 
 - `.github/workflows/release.yml`: a nightly beta from `next` (11:17 UTC, after a green nightly and from the commit it tested, or by hand; nothing when that commit is already released), stable from `master` by hand (`gh workflow run release.yml --ref master -f channel=stable -f dry_run=false`, plus `-f fix=true` for a fix), which waits for the owner in the `stable-approval` environment. Start every stable run on `master` (`--ref master`), a dry run too: that environment lets only `master` deploy, and GitHub checks the branch the run was started on, not the code it checks out. `master` has to hold the release scripts, which it does from 27.1.0 on. It plans from the `release-state` branch (`scripts/release-plan.js`, version from `scripts/release-build.js --print-version`), runs the suite on Linux and Windows, then on Windows in the `signing` environment stages the release (`scripts/release-build.js --stage`), signs its PowerShell scripts with the Artifact Signing action through OIDC (no client secret) and seals it (`--seal --sign`, which refuses a script without a valid signature).
 
@@ -174,7 +181,7 @@ The release tree (`/content/`) is content-addressed and shared by both channels.
 ```
 channels/stable.json(.sig)   signed manifest of the newest stable release
 channels/beta.json(.sig)     signed manifest of the newest beta release
-source/<sha256>.zip          a release's files (every tracked file but test/) in one
+source/<sha256>.zip          a release's files in one
                              archive, named by content (scripts/zip.js: the same
                              files always give the same archive)
 objects/<sha256>             the same files one by one, named by content, for copies
@@ -195,7 +202,7 @@ Every file is still checked against the manifest's size and SHA-256. When there 
 
 The manifest also names the oldest Node.js major the release starts on, `minimumNode`, which the release build reads from `MINIMUM_NODE_MAJOR` in the release's `src/node-floor.js` (#833). From 27.1 on, a copy on macOS or Linux whose Node.js is older does not download that release and says why in Settings, Updates (and `gizmo update` stops with the reason); 6.4 ignores the field. 27.1 keeps the floor at 22 and tells copies on an older Node.js than 24 that the next release needs 24. To raise the floor, change `MINIMUM_NODE_MAJOR` (and `NEXT_MINIMUM_NODE_MAJOR` for the one after) in a release after 27.1, never in 27.1 itself: a 6.4 copy on Node.js 22 updates to 27.1 with its own code, which reads no floor.
 
-A release is every tracked file except those `.gitattributes` marks `export-ignore` (`test/`). Installed copies read only the channel manifests, and download over HTTPS (or HTTP when `GIZMO_UPDATE_URL` names an http:// server).
+A release includes every tracked file except those `.gitattributes` marks `export-ignore` (`test/`, `design/`, `site/worker/` and `site/public/media/`). The website includes the film. Installed copies read only the channel manifests, and download over HTTPS (or HTTP when `GIZMO_UPDATE_URL` names an http:// server).
 
 ### Release notes
 

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon, IconButton } from './Icons.jsx';
 import { copyText } from './clipboard.js';
 import { settingsPointer } from './settings-tabs.js';
@@ -245,12 +245,38 @@ export function SettingRow({ label, description, children, setting, id }) {
   </div>;
 }
 
+// The browser mirrors the selected option into the button. Only that label
+// truncates, so long model and device names leave room for the chevron.
+export function Select({ children, ...props }) {
+  const label = useRef(null);
+  useLayoutEffect(() => {
+    // selectedcontent is a snapshot. A microphone name or Outlook subject can
+    // change without a new selection. Refresh the copy without firing change.
+    if (typeof HTMLSelectedContentElement === 'undefined') return;
+    const select = label.current.closest('select');
+    const option = select.selectedOptions[0];
+    if (!option) return;
+    const copy = label.current.childNodes;
+    const source = option.childNodes;
+    if (copy.length !== source.length || [...source].some((node, i) => !node.isEqualNode(copy[i]))) {
+      select.selectedIndex = option.index;
+    }
+  }, [children]);
+  return <select {...props} onKeyDown={event => {
+    // Let the open list handle Escape before the surrounding editor does.
+    if (event.key === 'Escape' && event.target.tagName === 'OPTION') event.stopPropagation();
+  }}>
+    <button type="button" tabIndex={-1} inert><selectedcontent ref={label} /><Icon name="chevron" size={16} /></button>
+    {children}
+  </select>;
+}
+
 // Match the visible and accessible names. A native select supplies a string.
 export function SettingSelect({ id, label, value, onChange, choices, children, ...row }) {
   return <SettingRow label={label} {...row}>
-    <select id={id} value={value} onChange={event => onChange(event.target.value)} aria-label={label}>
+    <Select id={id} value={value} onChange={event => onChange(event.target.value)} aria-label={label}>
       {choices ? choices.map(([key, name]) => <option key={key} value={key}>{name}</option>) : children}
-    </select>
+    </Select>
   </SettingRow>;
 }
 
@@ -356,6 +382,12 @@ export function RenameField({ title, onDone, className, label }) {
     }} />;
 }
 
+// A comparison can show the same details as an expanded row without
+// hiding either version behind a toggle.
+export function RowBody({ children }) {
+  return <div className="row-body">{children}</div>;
+}
+
 // A list row whose head opens and closes it. title: the row title's
 // contents; sub: the lines under it; meta: the note on the right (left out
 // when undefined); children: the body, shown while open; footer: shown under
@@ -384,7 +416,7 @@ export function ExpandableRow({ title, sub, meta, icon, controls, onSelect, deta
     {controls ? <div className="row-top">{heading}{controls}
       {onSelect && children && <IconButton icon="more" label={detailsLabel} aria-expanded={open} onClick={toggle} />}
     </div> : heading}
-    {(body || footer) && <div className="row-body">{body}{footer}</div>}
+    {(body || footer) && <RowBody>{body}{footer}</RowBody>}
   </div>;
 }
 

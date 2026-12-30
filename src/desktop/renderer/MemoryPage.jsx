@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, memo } from 'react';
 import { LoadError } from './LoadError.jsx';
 import { inputsFor, useSubmission } from './EditorForm.jsx';
-import { Button, LibraryPanel, PageHeader, Field, Empty, ConfirmButton, CopyButton, ExpandableRow, SearchField, useLoader, useOfferedFilter, whenLabel } from './ui.jsx';
+import { Button, LibraryPanel, PageHeader, Field, Empty, ConfirmButton, CopyButton, ExpandableRow, RowBody, SearchField, useLoader, useOfferedFilter, whenLabel, Select } from './ui.jsx';
 import {
   MEMORY_SOURCES, MEMORY_SORTS, MAX_MEMORY_DESCRIPTION, MAX_MEMORY_CONTENT,
   memorySlug, provenanceTag, scopeTags, memoryFacts, sourcesOf, scopesOf,
@@ -69,9 +69,9 @@ export function MemoryEditor({ memory, memories = [], inline = false, draft, onD
         <input {...input('description')} maxLength={MAX_MEMORY_DESCRIPTION} required autoFocus />
       </Field>
       <Field label="Kind">
-        <select {...input('type')}>
+        <Select {...input('type')}>
           {MEMORY_TYPES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        </select>
+        </Select>
       </Field>
       {!editing && <Field label="Short name"
         hint={previewSlug
@@ -107,7 +107,7 @@ export function MemoryEditor({ memory, memories = [], inline = false, draft, onD
 }
 
 // An open memory's text, facts and actions.
-export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfirm, onDelete, onOpenSession, onJump }) {
+export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfirm, onRecall, onUndo, onDelete, onOpenSession, onJump }) {
   const facts = memoryFacts(memory, memories, whenLabel);
   const related = relatedMemory(memory, memories);
   const predecessor = willReactivateOnDelete(memory, memories);
@@ -117,6 +117,10 @@ export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfir
     <p className="memory-file caption">Saved as <code>{memory.name}.md</code></p>
     <div className="row-actions">
       <Button small icon="pencil" disabled={busy} onClick={() => onEdit(memory)}> Edit</Button>
+      {onUndo && memory.undoVersion && <Button small disabled={busy} onClick={() => onUndo(memory)}>Undo memory update</Button>}
+      {onRecall && memory.status !== 'replaced' && <Button small disabled={busy} onClick={() => onRecall(memory)}>
+        {memory.excluded ? 'Include in automatic recall' : 'Exclude from automatic recall'}
+      </Button>}
       {canConfirmMemory(memory) && <Button small icon="check" disabled={busy} onClick={() => onConfirm(memory)}> Confirm</Button>}
       <CopyButton text={memory.content} label="Copy" />
       {memory.learnedFrom?.sessionId && <Button small onClick={() => onOpenSession(memory.learnedFrom.sessionId)}>Open the conversation</Button>}
@@ -129,31 +133,49 @@ export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfir
 }
 
 // focused: a nonce when the page was opened on this memory (View on its chat notice).
-export function MemoryRow({ memory, memories, focused, isEditing = false, busy = false, draft, onDraft, onEdit, onSave, onCancelEdit, onConfirm, onDelete, onOpenSession, onJump, changed, onReview }) {
+export function MemoryRow({ memory, memories, focused, isEditing = false, busy = false, draft, onDraft, onEdit, onSave, onCancelEdit, onConfirm, onRecall, onUndo, onDelete, onOpenSession, onJump, changed, onReview }) {
   const origin = provenanceTag(memory);
   return <ExpandableRow focused={focused} meta={whenLabel(memory.updated)} data-memory-name={memory.name}
     title={<>
       <span>{memory.description || memory.name}</span><span className="tag">{typeLabel(memory.type)}</span>
+      {memory.excluded && <span className="tag">Recall off</span>}
       {origin && <span className={`tag ${origin.tone}`}>{origin.label}</span>}
       {scopeTags(memory).map(label => <span className="tag" key={label}>{label}</span>)}
     </>}
     sub={<div className="row-sub row-preview">{memory.content}</div>}>
     {isEditing
       ? <MemoryEditor key={memory.name} inline memory={memory} memories={memories} draft={draft} onDraft={onDraft} onSave={onSave} onCancel={onCancelEdit} changed={changed} onReview={onReview} />
-      : <MemoryDetails memory={memory} memories={memories} busy={busy} onEdit={onEdit} onConfirm={onConfirm} onDelete={onDelete}
+      : <MemoryDetails memory={memory} memories={memories} busy={busy} onEdit={onEdit} onConfirm={onConfirm} onRecall={onRecall} onUndo={onUndo} onDelete={onDelete}
           onOpenSession={onOpenSession} onJump={onJump} />}
   </ExpandableRow>;
 }
 
-// A memory Gizmo proposes while learning is set to "suggest": nothing is saved until approved.
+// Keep the whole comparison visible with its actions. A collapsed preview
+// can hide the very facts that accepting the proposal would remove.
 export function SuggestedMemory({ item, pending = false, onDecide }) {
+  const actions = <div className="row-actions">
+    <Button variant="primary" small disabled={pending || item.stale || Boolean(item.replaces && !item.previous)} onClick={() => onDecide(item.id, 'approve', item.revision)}>
+      {item.replaces ? 'Replace memory' : 'Remember this'}
+    </Button>
+    <Button variant="text" small disabled={pending} onClick={() => onDecide(item.id, 'reject')}>Reject</Button>
+  </div>;
+  if (item.replaces) return <article className="row memory-comparison" aria-label="Suggested memory update">
+    <RowBody>
+      {item.previous ? <>
+        <p className="row-text"><strong>Current memory</strong> · {item.replaces}</p>
+        <p className="row-text">{item.previous.description}</p>
+        <p className="row-text">{item.previous.content}</p>
+      </> : <p className="form-error">The original memory changed or is no longer active. This suggestion is out of date.</p>}
+      <p className="row-text memory-proposed"><strong>Proposed replacement</strong> · {item.name}</p>
+      <p className="row-text">{item.title}</p>
+      <p className="row-text">{item.preview}</p>
+      {actions}
+    </RowBody>
+  </article>;
   return <ExpandableRow meta={whenLabel(item.createdAt)}
     title={<><span>{item.title || item.name}</span><span className="tag tag-brass">Suggested</span></>}
     sub={<div className="row-sub row-preview">{item.preview}</div>}
-    footer={<div className="row-actions">
-      <Button variant="primary" small disabled={pending} onClick={() => onDecide(item.id, 'approve')}>Remember this</Button>
-      <Button variant="text" small disabled={pending} onClick={() => onDecide(item.id, 'reject')}>Reject</Button>
-    </div>}>
+    footer={actions}>
     <p className="row-text">{item.preview}</p>
     {item.reason && <dl className="row-facts"><dt>Why</dt><dd>{item.reason}</dd></dl>}
   </ExpandableRow>;
@@ -185,17 +207,17 @@ export function MemoryFilters({ sources, source, onSource, scopes, scope, onScop
     : `${totalActive} active ${totalActive === 1 ? 'memory' : 'memories'}`;
   return <>
     <div className="memory-filters wrap-row">
-      {showSource && <select aria-label="Filter by source" value={source} onChange={event => onSource(event.target.value)}>
+      {showSource && <Select aria-label="Filter by source" value={source} onChange={event => onSource(event.target.value)}>
         <option value="">All sources</option>
         {sources.map(id => <option key={id} value={id}>{sourceLabel(id)}</option>)}
-      </select>}
-      {showScope && <select aria-label="Filter by scope" value={scope} onChange={event => onScope(event.target.value)}>
+      </Select>}
+      {showScope && <Select aria-label="Filter by scope" value={scope} onChange={event => onScope(event.target.value)}>
         <option value="">All scopes</option>
         {scopes.choices.map(id => <option key={id} value={id}>{scopes.labels[id]}</option>)}
-      </select>}
-      <select aria-label="Sort memories" value={sort} onChange={event => onSort(event.target.value)}>
+      </Select>}
+      <Select aria-label="Sort memories" value={sort} onChange={event => onSort(event.target.value)}>
         {MEMORY_SORTS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-      </select>
+      </Select>
     </div>
     <div className="memory-status-bar spread caption">
       <span>{countText}</span>
@@ -334,6 +356,15 @@ export const MemoryPage = memo(function MemoryPage({ botId, refresh, focus, onEr
     });
   });
 
+  const toggleRecall = memory => {
+    if (busyNames.has(memory.name)) return;
+    withBusy(memory.name, () => api.setMemoryRecall(botId, memory.name, memory.revision, !!memory.excluded).then(next => {
+      setData(next);
+      onChanged();
+      setNotice({ text: memory.excluded ? 'Automatic recall is back on.' : 'Excluded from automatic recall. Earlier messages stay in this conversation.' });
+    }).catch(problem => { reload(); onError(problem); }));
+  };
+
   const confirmInferred = memory => {
     if (busyNames.has(memory.name)) return;
     const payload = confirmMemoryPayload(memory);
@@ -347,6 +378,16 @@ export const MemoryPage = memo(function MemoryPage({ botId, refresh, focus, onEr
         targetLabel: 'Show it',
       });
     }).catch(problem => { reload(); onError(problem); }));
+  };
+
+  const undo = memory => {
+    if (busyNames.has(memory.name)) return;
+    withBusy(memory.name, () => api.undoMemory(botId, memory.name, memory.undoVersion).then(result => {
+      setNotice(result.action === 'memory_restored' || result.reactivated ?
+        { text: 'Restored the previous memory.', targetName: result.reactivated ?? memory.name } :
+        { text: 'Removed the new memory. The earlier memory was no longer available.' });
+      onChanged();
+    }).catch(onError).finally(() => { reload(); reloadLearning(); }));
   };
 
   const remove = name => {
@@ -377,10 +418,16 @@ export const MemoryPage = memo(function MemoryPage({ botId, refresh, focus, onEr
   };
 
   // The list is read again either way: a refused approval leaves the suggestion listed.
-  const decide = (id, decision) => {
+  const decide = (id, decision, revision) => {
     if (pendingSuggestions.has(id)) return;
+    const item = suggestions.find(suggestion => suggestion.id === id);
     setPendingSuggestions(previous => new Set(previous).add(id));
-    api.learning.decide(botId, id, decision)
+    api.learning.decide(botId, id, decision, null, revision)
+      .then(() => {
+        if (decision === 'approve' && item?.replaces) {
+          setNotice({ text: 'Updated the memory. Open it to review or undo the change.', targetName: item.name });
+        }
+      })
       .catch(onError)
       .then(() => { reload(); reloadLearning(); onChanged(); })
       .finally(() => {
@@ -414,7 +461,7 @@ export const MemoryPage = memo(function MemoryPage({ botId, refresh, focus, onEr
     changed={Boolean(editing?.revision && editing.revision !== memory.revision)}
     onReview={() => setEditing(previous => ({ ...memory, draft: previous.draft }))}
     onEdit={edit} onSave={save} onCancelEdit={() => setEditing(null)}
-    onConfirm={confirmInferred} onDelete={remove} onOpenSession={onOpenSession} onJump={jumpToMemory} />;
+    onConfirm={confirmInferred} onRecall={toggleRecall} onUndo={undo} onDelete={remove} onOpenSession={onOpenSession} onJump={jumpToMemory} />;
 
   return <LibraryPanel label="Memory" embedded={embedded}>
     <PageHeader description="Review what Gizmo remembers. Project and app memories apply only in that context.">

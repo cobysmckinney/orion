@@ -2,6 +2,7 @@
 // Settings, /tools status and test, /models, /author-skill, /learn
 // and /attach. The command table in commands.js routes to them.
 import { join } from "node:path";
+import { recordDiagnostic } from "../diagnostics.js";
 import { parseResume } from "../message-input.js";
 import { sameFile } from "../paths.js";
 import { saveSession, listSessions, loadSession, deleteSession, makeSessionId, saveRecovery, assertRecoveryAvailable, unreadableSessions } from "../sessions.js";
@@ -16,20 +17,20 @@ import { probeToolCalls, probeRequestOptions, probeDefinitions } from "../tool-p
 import { toolGroupOf, toolGroupStatusLines } from "../toolsets.js";
 import { readTunables } from "../config.js";
 import { configCommandText } from "./config-command.js";
-import { fitRequestHistory, SUMMARY_PREFIX } from "../context.js";
+import { fitRequestHistory } from "../context.js";
 import { describeContextBudget } from "../context-window.js";
 import { buildRequestMessages } from "../protocol.js";
 import { collectDebugPack, saveDebugPack, listDebugPacks } from "../debug.js";
 import { formatUsage, usageReport, USAGE_PERIODS } from "../usage.js";
 import { SHELL_HEAD_CHARS, SHELL_TAIL_CHARS } from "../shell.js";
-import { readJobs, findJob, setJobEnabled, queueJobRun, isBotJob, describeJob, scheduleFileNotice } from "../schedule.js";
+import { readJobs, findJob, setJobEnabledAsync, queueJobRun, isBotJob, describeJob, scheduleFileNotice } from "../schedule.js";
 import { updateBot } from "../bots.js";
 import { ownerOf } from "../bot-tasks.js";
 import { botKnowledge, skillFolderLabel } from "../bot-knowledge.js";
 import { schedulerStatus, removeScheduledJob } from "../scheduler.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "../machine-policy.js";
 import { discardStagedAttachments, stageAttachmentsFromPaths } from "../attachments.js";
-import { historyEntries, interruptedOperations, resumeSummary } from "./history-view.js";
+import { restoredMessages, showHistory } from "./history-view.js";
 import { DATA_DIR_LABEL } from "../data-dir.js";
 
 export function installCommandHandlers(ctx) {
@@ -37,7 +38,7 @@ export function installCommandHandlers(ctx) {
 
   // quiet: a host button outside this conversation asked (deleting from the
   // desktop's History page), so success is noted in Activity, not here.
-  async function sessionCommand(command, argument, { quiet = false } = {}) {
+  async function sessionCommand(command, argument, { quiet = false, keepToolMode = false, reopen = false, resume } = {}) {
     if (ctx.operation) return display("Sessions", "A request is active. Use /stop and wait for completion before saving, resuming or managing sessions.");
     try {
       if (command === "/save") {
@@ -57,6 +58,7 @@ export function installCommandHandlers(ctx) {
           // Check every record first so a conversation is never half deleted.
           for (const id of ids) assertRecoveryAvailable(loadSession(id), recoveryOwner);
           for (const id of ids) deleteSession(id, recoveryOwner);
+          dependencies.onSessionsDeleted?.(ids);
           const deleted = `Deleted ${ids.join(", ")}. Future turns may create new recovery checkpoints.`;
           return quiet ? ui.activity(deleted) : display("Sessions", deleted);
         }
@@ -69,22 +71,27 @@ export function installCommandHandlers(ctx) {
         return display("Sessions", unreadable ? `${unreadable}.\n\n${listing}` : listing);
       }
       const { sessionId, here } = parseResume(argument);
-      const saved = loadSession(sessionId);
+      const restoringAt = Date.now();
+      const saved = loadSession(sessionId, { resume });
       const mismatch = !saved.workspace || !sameFile(saved.workspace, process.cwd());
-      if (mismatch && !here) {
-        throw new Error(`Saved workspace: ${saved.workspace || "unknown"}\nCurrent workspace: ${process.cwd()}\nNothing changed. To explicitly continue in this workspace: /resume ${saved.id} --here`);
+      // Only the desktop restoring an open chat can show the history first.
+      // A typed /resume still needs the user's explicit choice.
+      const pendingWorkspace = mismatch && !here ? saved.workspace : null;
+      if (pendingWorkspace !== null && !reopen) {
+        const reason = saved.workspace ? "This conversation was saved in another folder." : "The original folder is unknown.";
+        throw new Error(`${reason} Add --here to your command to use the current folder.`);
       }
       assertRecoveryAvailable(saved, recoveryOwner);
-      const restored = saved.summary
-        ? [{ role: "user", content: `${SUMMARY_PREFIX}\n${saved.summary}` }, ...saved.messages] : saved.messages;
+      const restored = restoredMessages(saved);
       const nextRecoveryId = `recovery-${makeSessionId()}`;
-      (dependencies.saveRecovery ?? saveRecovery)(ctx.savedSessionState(saved, restored), nextRecoveryId, recoveryOwner);
+      (dependencies.saveRecovery ?? saveRecovery)(ctx.savedSessionState(saved, restored, pendingWorkspace), nextRecoveryId, recoveryOwner);
       ctx.releaseCheckpoint();
       ctx.cancelSideQuestion();
       ctx.generation++;
+      ctx.resetBackgroundCompaction();
       discardStagedAttachments(ctx.stagedAttachments);
       ctx.conversation = restored;
-      ctx.restoreTaskState(saved);
+      ctx.restoreTaskState(saved, pendingWorkspace);
       // The conversation continues in the folder it worked in (the default
       // workspace when it had none).
       const directoryWarning = ctx.restoreDirectory(saved.directory);
@@ -96,26 +103,29 @@ export function installCommandHandlers(ctx) {
       // The totals belong to the conversation that was just replaced.
       usage.reset();
       ctx.publishUsage();
-      const previousToolMode = ctx.toolMode;
-      ctx.toolMode = saved.toolMode;
+      // On desktop restart the chat's chosen provider sets the mode for
+      // future requests. Read old replies in the mode they were written in.
+      const previousToolMode = keepToolMode ? saved.toolMode : ctx.toolMode;
+      if (!keepToolMode) ctx.toolMode = saved.toolMode;
       // The conversation is, so far, what that session holds. A scheduled
       // run's session does not count: those are pruned per job.
       ctx.noteConversationSaved(saved.scheduled ? null : saved.id, { checkpointed: true });
       ctx.resumeNotice = "History was resumed, not executed. Saved host requests/results are historical; never replay them automatically. Unconfirmed/interrupted operations may already have had side effects. Inspect current state before retrying." +
-        (mismatch ? ` Saved workspace was ${saved.workspace || "unknown"}; user explicitly chose current workspace ${process.cwd()}. Old paths/results may not apply.` : "");
+        (mismatch ? " The original workspace was different or unknown. Old paths/results may not apply." : "");
       ui.reset();
       ui.enterConversation();
       ctx.publishMeta();
       // ui.reset() cleared the plan and the unfinished task that restoreTaskState published.
       ui.setPlan?.(ctx.plan);
       ctx.publishContinuation();
-      // The reader sees the conversation and one short line; the caution
-      // about saved requests (ctx.resumeNotice) is for the model.
-      for (const entry of historyEntries(ctx.conversation, { bridge: ctx.toolMode === "bridge" })) ui.message(entry.role, entry.text);
-      ui.message("SESSION", resumeSummary({ savedModel: saved.model, currentModel: ctx.currentModel(), savedWorkspace: saved.workspace,
-        foreignWorkspace: mismatch, toolMode: ctx.toolMode, previousToolMode, interrupted: interruptedOperations(ctx.conversation) }));
+      // The caution about saved requests (ctx.resumeNotice) is for the model.
+      const messages = showHistory(ui, ctx.conversation, { replies: ctx.replyRecords, bridge: saved.toolMode === "bridge", savedModel: saved.model, currentModel: ctx.currentModel(),
+        savedWorkspace: saved.workspace, foreignWorkspace: mismatch && !reopen, toolMode: ctx.toolMode, previousToolMode });
+      recordDiagnostic("session_restored", { duration_ms: Date.now() - restoringAt, messages });
       ui.activity(`Resumed ${saved.id}: tool mode ${ctx.toolMode} (in memory only); endpoint and key unchanged.`);
-      if (directoryWarning) ui.message("SYSTEM", directoryWarning);
+      // On automatic reopen the desktop checks the latest folder from the
+      // open-chat list, which can supersede this checkpoint's folder.
+      if (directoryWarning && !reopen) ui.message("SYSTEM", directoryWarning);
       // What features show beside the conversation (its artifacts) comes back.
       notifyConversationRestored(ctx.featureStates);
       ui.setState("Ready");
@@ -144,7 +154,7 @@ export function installCommandHandlers(ctx) {
     try { jobs = readJobs().filter(job => owner === undefined || (ownerOf(job) === owner && (!isBotJob(job) || job.schedule))); }
     catch (err) { return `Scheduled tasks could not be read: ${err.message}\n\n${runner}`; }
     const listing = jobs.length ? jobs.map(describeJob).join("\n\n")
-      : "No scheduled tasks. Ask Gizmo to schedule one, e.g. \"every weekday at 8, summarize my unread email\".";
+      : 'No scheduled tasks. Try “Every weekday at 8, summarize my unread email” or “Ping me when a PDF arrives in this folder.”';
     return `${scheduleFileText()}${listing}\n\n${runner}\n/schedule pause|resume|run|remove <id>`;
   }
 
@@ -163,7 +173,7 @@ export function installCommandHandlers(ctx) {
 
   // In the desktop the selected bot owns this list, including Gizmo
   // (null). The standalone terminal can manage tasks across all bots.
-  function scheduleCommand(argument) {
+  async function scheduleCommand(argument) {
     const [action = "list", id] = argument.split(/\s+/).filter(Boolean);
     try {
       if (!argument.trim() && ui.openSchedule) return ui.openSchedule();
@@ -173,8 +183,8 @@ export function installCommandHandlers(ctx) {
       const job = findJob(id);
       if (!job || (owner !== undefined && ownerOf(job) !== owner)) throw new Error("No such task here. Use /schedule list to see task ids.");
       if (action === "remove") return display("Schedule", removeScheduled(job));
-      if (action === "pause") return display("Schedule", `Paused ${setJobEnabled(id, false).name}.`);
-      if (action === "resume") return display("Schedule", `Resumed ${setJobEnabled(id, true).name}.`);
+      if (action === "pause") return display("Schedule", `Paused ${(await setJobEnabledAsync(id, false)).name}.`);
+      if (action === "resume") return display("Schedule", `Resumed ${(await setJobEnabledAsync(id, true)).name}.`);
       if (action === "run") {
         const queued = queueJobRun(id);
         const status = schedulerStatus();

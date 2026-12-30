@@ -3,6 +3,7 @@
 import { APP_INFO } from "./directory.js";
 import { instantMs } from "../core/instant.js";
 import { networkReason } from "../http-body.js";
+import { chooseTaniumCertificate } from "../windows-tanium.js";
 import { AppProblem, appToken } from "./request.js";
 import { action } from "./services-common.js";
 
@@ -34,21 +35,44 @@ const invalidId = () => new AppProblem("Use the ID of a specific Tanium question
 const reportId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const numericId = /^[1-9][0-9]{0,19}$/;
 
-function credential(input) {
-  const host = taniumHost(input?.host, input?.api);
+async function credential(input, { remember, scheduled, signal }, choose = chooseTaniumCertificate) {
+  const cac = input?.api === "gateway-cac";
+  const host = taniumHost(input?.host, cac ? "gateway" : input?.api);
   const accessToken = appToken(input.accessToken);
+  if (input.c2c !== undefined && (typeof input.c2c !== "boolean" || (input.c2c && !cac))) {
+    throw new AppProblem("Choose Windows CAC for cached C2C counts.", "invalid");
+  }
+  if (cac) {
+    // Only a user-initiated connection can open the picker. The selected
+    // certificate is a live, host-bound capability, never a saved grant.
+    if (remember || scheduled) throw new AppProblem("A Tanium CAC connection is for this session only.", "invalid");
+    const send = await choose("https://" + host + gatewayPath, signal);
+    signal?.throwIfAborted();
+    const granted = input.c2c ? ["gateway", "cac", "cached_compliance"] : ["gateway", "cac"];
+    return { certificateHost: host, accessToken, granted, send };
+  }
   // A Gateway-only reader must never use a Server key on the Gateway path.
   return input.api === "server" ? { serverHost: host, accessToken, granted: ["server"] } : { host, accessToken };
 }
 
-function bindEndpoint({ host, serverHost, granted }) {
+function gatewayEndpoint(host) {
+  const url = "https://" + taniumHost(host) + gatewayPath;
+  return ({ method, operation }) => method === "POST" && operation === undefined ? url : null;
+}
+
+function bindEndpoint({ host, serverHost, certificateHost, granted, send }) {
+  if (certificateHost !== undefined || send !== undefined) {
+    if (host !== undefined || serverHost !== undefined || typeof send !== "function" ||
+        !Array.isArray(granted) || granted[0] !== "gateway" || granted[1] !== "cac" ||
+        !(granted.length === 2 || (granted.length === 3 && granted[2] === "cached_compliance"))) throw invalidHost();
+    return { endpoint: gatewayEndpoint(certificateHost), send, timeout: 180_000 };
+  }
   if (serverHost === undefined && (granted === undefined || (Array.isArray(granted) && !granted.length))) {
-    const url = "https://" + taniumHost(host) + gatewayPath;
-    return ({ method, operation }) => method === "POST" && operation === undefined ? url : null;
+    return { endpoint: gatewayEndpoint(host) };
   }
   if (host !== undefined || !Array.isArray(granted) || granted.length !== 1 || granted[0] !== "server") throw invalidHost();
   const origin = "https://" + taniumHost(serverHost, "server");
-  return ({ method, operation, id, limit }) => {
+  function endpoint({ method, operation, id, limit }) {
     if (method !== "GET") return null;
     if (operation === "session") return origin + sessionPath;
     if (operation !== "question" || typeof id !== "string" || !numericId.test(id) ||
@@ -56,7 +80,8 @@ function bindEndpoint({ host, serverHost, granted }) {
     // A saved_question request can reissue the question. Only read the
     // results of one already issued question, never a saved definition.
     return origin + "/api/v2/result_data/question/" + id + "?row_start=0&row_count=" + limit;
-  };
+  }
+  return { endpoint };
 }
 
 function requestProblem(error, status, redirected) {
@@ -73,27 +98,43 @@ function requestProblem(error, status, redirected) {
     return new AppProblem("Can’t resolve the Tanium hostname. Check the spelling and connect to your organization’s network or VPN.");
   }
   if (/^(?:CERT_|UNABLE_TO_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT|ERR_TLS_|ERR_SSL_)/.test(code)) {
-    return new AppProblem("Couldn’t establish trusted HTTPS with Tanium. Ask your administrator to check the certificate chain and whether a client certificate is required.");
+    return new AppProblem("Couldn’t establish trusted HTTPS with Tanium. Check the certificate chain. If Gateway requires a client certificate, choose the Windows CAC option.");
   }
   return new AppProblem("Can’t reach Tanium. Check your network or VPN and whether the API host accepts HTTPS on port 443.");
 }
 
 async function query(request, document, variables = {}) {
-  const result = await request({ method: "POST", body: { query: document, variables } });
+  const body = document === cacIdentity ? { query: document } : { query: document, variables };
+  const result = await request({ method: "POST", body });
   if (result?.errors !== undefined && (!Array.isArray(result.errors) || result.errors.length)) {
     // GraphQL errors can embed private names, input values and a server trace.
-    if (document === identity) {
+    if (document === identity || document === cacIdentity) {
       throw new AppProblem("Tanium Gateway couldn’t verify the account. Check Gateway availability and permissions for this API token.");
+    }
+    if (document === compliance) {
+      throw new AppProblem("Tanium Gateway couldn’t read cached C2C status. Check that Tanium Data Service collects this sensor and your token can read it.");
     }
     throw new AppProblem("Tanium Gateway could not complete the query. Check the module, ID and permissions for this API token.");
   }
-  if (!result?.data || typeof result.data !== "object" || Array.isArray(result.data)) throw invalidResponse();
+  if (result?.error || !result?.data || typeof result.data !== "object" || Array.isArray(result.data)) throw invalidResponse();
   return result.data;
 }
 
 // Select just the fields used for a maintenance review. In particular, no
 // author names, device identities, group names, patch lists or raw rows.
 const identity = "query GizmoConnection { currentUserContext { user { id } } }";
+// This Gateway schema identifies the signed-in user by name. Check it
+// locally and discard it, just as we do with the numeric ID above.
+const cacIdentity = "query { currentUser { name } }";
+// Ask only for the status already held by Tanium Data Service. A live
+// source could issue a question, and selecting device fields would expose
+// identifiers that are unnecessary for this count.
+const compliance = `query GizmoC2C($first: Int!, $sensor: String!) {
+  endpoints(first: $first, source: {tds: {}}) {
+    pageInfo { hasNextPage }
+    edges { node { c2c: sensorReadings(sensors: {name: $sensor}) { columns { name values } } } }
+  }
+}`;
 const deployment = `query GizmoPatch($id: ID!) {
   patchDeployment(ref: {id: $id}) {
     id platform restart status type updatedTime stoppedTime
@@ -145,11 +186,47 @@ async function patchStatus({ id }, request) {
 // data, hostnames, user-defined status text and IDs never become output.
 const statusNames = new Set(["status", "deployment status", "patch status", "installation status", "install status",
   "update status", "reboot required", "pending reboot", "restart required", "reboot pending", "compliance status",
-  "patch compliance", "patch compliance status", "reboot status", "restart status", "deployment state", "pending restart"]);
+  "patch compliance", "patch compliance status", "reboot status", "restart status", "deployment state", "pending restart",
+  "c2c compliance status"]);
 const statuses = new Set(["installed", "not installed", "installing", "complete", "completed", "success", "succeeded",
   "failed", "error", "pending", "pending reboot", "reboot required", "restart required", "pending restart", "in progress",
   "unknown", "not applicable", "applicable", "compliant", "non-compliant", "noncompliant", "yes", "no", "true", "false"]);
 const normalize = value => typeof value === "string" ? value.trim().toLowerCase().replaceAll("_", " ") : "";
+
+// A missing reading, an unfamiliar value or contradictory observations
+// must not turn into a pass. Ignore rule descriptions and unrelated fields.
+function c2cStatus(reading) {
+  if (reading === null || reading?.columns === null) return "unknown";
+  if (!Array.isArray(reading?.columns)) throw invalidResponse();
+  // Some installations return the sensor's single value without its
+  // display name. With several columns, only the named status is usable.
+  const matches = reading.columns.length === 1 ? reading.columns : reading.columns.filter(column =>
+    ["c2c compliance status", "compliance status", "status"].includes(normalize(column?.name)));
+  const [column] = matches;
+  if (matches.length !== 1 || !Array.isArray(column?.values)) return "unknown";
+  // A failure can be followed by separate "Failed Rule - ..." values.
+  // Ignore those details only for a clear non-compliant status.
+  const values = column.values.map(normalize).filter(Boolean);
+  const statuses = values.filter(value => !value.startsWith("failed rule - "));
+  if (statuses.length !== 1) return "unknown";
+  const [value] = statuses;
+  if (value === "compliant" && values.length === 1) return "compliant";
+  if (/^(?:non[ -]?compliant|not compliant)(?:$|\s*[,:;|(-])/.test(value)) return "non_compliant";
+  return "unknown";
+}
+
+async function c2cSummary({ limit }, request) {
+  const data = await query(request, compliance, { first: limit, sensor: "C2C Compliance Status" });
+  const page = data.endpoints;
+  if (!Array.isArray(page?.edges)) throw invalidResponse();
+  const truncated = flag(page.pageInfo?.hasNextPage) || page.edges.length > limit;
+  const counts = { compliant: 0, non_compliant: 0, unknown: 0 };
+  const rows = page.edges.slice(0, limit);
+  for (const edge of rows) counts[c2cStatus(edge?.node?.c2c)]++;
+  const note = (truncated ? "Partial sample only. More endpoints exist. " : "") +
+    "Cached Tanium Data Service readings can be stale. Missing or ambiguous status counts as unknown.";
+  return { sampled: rows.length, counts, truncated, note };
+}
 
 function columnNames(columns) {
   if (!Array.isArray(columns) || !columns.length || columns.length > 256 ||
@@ -262,11 +339,15 @@ async function questionSummary({ id, limit }, request) {
 
 async function check(request, granted = []) {
   const server = granted.includes("server");
-  const name = server ? "Tanium Server" : "Tanium Gateway";
+  const cac = granted.includes("cac");
+  const name = server ? "Tanium Server" : cac ? "Tanium Gateway (CAC)" : "Tanium Gateway";
   try {
     if (server) {
       const session = serverData(await request({ operation: "session" }));
       if (!positiveDecimal(session.user?.id ?? session.user_id)) throw invalidResponse();
+    } else if (cac) {
+      const user = (await query(request, cacIdentity)).currentUser;
+      if (typeof user?.name !== "string" || !user.name.trim()) throw invalidResponse();
     } else {
       const data = await query(request, identity);
       if (!positiveDecimal(data.currentUserContext?.user?.id)) throw invalidResponse();
@@ -277,6 +358,7 @@ async function check(request, granted = []) {
       throw new AppProblem(name + " didn’t confirm a signed-in user. Check the API selection, hostname and whether this site accepts Tanium API tokens.");
     }
     if (error.reason === "missing") {
+      if (cac) throw new AppProblem("Tanium Gateway was not found. Check the approved API hostname for your CAC connection.", "missing");
       throw new AppProblem(server
         ? "The Tanium Server session API was not found. Confirm the API host and server access with your administrator."
         : "Tanium Gateway was not found. For an internal installation without Gateway, choose Tanium Server (REST).", "missing");
@@ -301,6 +383,7 @@ export const TANIUM_APP = {
     get_patch_deployment: gatewayRead("Read a known numeric Patch deployment id, restart setting and maintenance schedule. Requires Patch Deployment read.", patchStatus),
     get_report: gatewayRead("Check a known report UUID id, definition dates and recognized status columns. Requires Reporting.", reportInfo),
     get_report_summary: gatewayRead("Summarize up to limit grouped rows from report UUID id, with counts for standard status columns. Check truncated. No raw rows.", reportSummary),
+    get_c2c_summary: { scope: "cached_compliance", ...action("Count cached C2C compliance status for up to limit endpoints. Check truncated. No live scan or device details.", [], [], c2cSummary) },
     get_question_summary: { scope: "server", ...action("Summarize up to limit result rows for a known numeric ID of an already issued Tanium question. Check count_basis and truncated (null means more rows may exist).", ["id"], [], questionSummary) },
   },
 };

@@ -17,6 +17,13 @@ const root = temporaryFolder('orion-document-search-');
 function source(name, content) { const path = join(root, name); writeFileSync(path, content); return path; }
 const { extract_document: extract, read_document_excerpt: excerpt } = TOOL_REGISTRY;
 
+test('plain text searches keep the original offsets and case across single tabs and line breaks', () => {
+  const text = ' ' + 'a'.repeat(100) + 'Due\nDate' + 'b'.repeat(100) + 'DUE\tDATE';
+  const result = searchItems({ items: [{ page: 4, text }] }, searchQuery('due date'), { pageChars: 1000, check() {} });
+  assert.deepEqual(result.matches, [{ start: 1, location: { page: 4 }, occurrences: 2,
+    snippet: '…' + 'a'.repeat(80) + 'Due Date' + 'b'.repeat(80) + '…' }]);
+});
+
 test('a phrase on page 37 of a PDF is found in one call, and its start reads that page', async () => {
   const pages = Array.from({ length: 40 }, (_, index) => `Page ${index + 1} covers routine matters.`);
   pages[36] = 'Page 37: The Termination Clause allows either party to end it.';
@@ -67,8 +74,20 @@ test('which sheet mentions invoice 4471: XLSX and CSV matches name the cell', ()
   const row = extract({ path: csv, query: 'Invoice 4471' });
   assert.deepEqual(row.header, ['ID', 'Memo']);
   // CSV rows are numbered as extract_document numbers them, the header being row 1.
-  assert.deepEqual(row.matches[0].location, { row: 2, start_line: 2, end_line: 2, column: 'Memo' });
+  assert.deepEqual(row.matches[0].location, { row: 2, start_line: 2, end_line: 2, column: 'Memo', column_index: 2 });
   assert.equal(excerpt({ handle: row.handle, start: row.matches[0].start, max_items: 1 }).items[0].row, 2);
+});
+
+test('CSV and TSV data matches distinguish blank and repeated labels by column position', () => {
+  const header = ['ID', '', 'Memo', '', 'Invoice', 'Status', 'Invoice'];
+  const cells = ['A', '123', 'skip', '123', '123', 'skip', '123'];
+  for (const [extension, delimiter] of [['csv', ','], ['tsv', '\t']]) {
+    const path = source('duplicates.' + extension, header.join(delimiter) + '\n' + cells.join(delimiter));
+    const result = extract({ path, query: '123' });
+    assert.equal(result.total_matches, 4);
+    assert.deepEqual(result.matches.map(({ start, location }) => [start, location.column, location.column_index]),
+      [[1, '', 2], [1, '', 4], [1, 'Invoice', 5], [1, 'Invoice', 7]]);
+  }
 });
 
 test('a search with no match says whether the whole document was searched', () => {
@@ -107,6 +126,20 @@ test('max_items caps the matches, total_matches counts them all, and bad queries
     const refused = extract({ path, query });
     assert.match(refused.error, /query must/, JSON.stringify(query));
     assert.equal(refused.handle, undefined);
+  }
+});
+
+test('single-word file questions keep the same snippets, locations and counts as a full fold', () => {
+  const texts = [
+    '   x\tAPPLE \r\n appleApple', 'y'.repeat(220) + 'Apple', 'Apple' + 'z'.repeat(240),
+    'aPpLe\t apple'.repeat(34), '12 apples, 12 orders', 'a PpLe', 'APP\u00adLE', '😀 Apple', 'İstanbul has apples',
+    ' A\t \t B ', 'a   b', 'ababa', 'New—York', 'no matching word',
+  ];
+  const file = { items: texts.map((text, index) => ({ text, line: index + 1 })) };
+  const search = query => searchItems(file, query, { pageChars: 60_000, check() {} });
+  for (const word of ['Apple', '12', 'ap', 'aba', 'a b', 'NEW-YORK', 'is']) {
+    const query = searchQuery(word);
+    assert.deepEqual(search(query), search({ ...query, probe: '' }), word);
   }
 });
 

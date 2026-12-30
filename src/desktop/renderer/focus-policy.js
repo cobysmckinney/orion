@@ -29,7 +29,8 @@ const TEXT_INPUT_TYPES = new Set(["", "text", "search", "url", "email", "tel", "
 export function isTextEntry(element) {
   if (!element || element.disabled || element.readOnly) return false;
   const tag = String(element.tagName ?? "").toUpperCase();
-  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  // An open customizable select puts focus on the option being browsed.
+  if (tag === "TEXTAREA" || tag === "SELECT" || tag === "OPTION") return true;
   if (tag === "INPUT") return TEXT_INPUT_TYPES.has(String(element.type ?? "").toLowerCase());
   return element.isContentEditable === true;
 }

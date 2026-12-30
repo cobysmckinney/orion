@@ -26,8 +26,11 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
    saved title with `ready: false` and starts when it is first activated, sent to
    (`submit` and the other chat methods wait for it), opened as a bot's chat or
    handed a task another process finished. A chat reopens its conversation with
-   `/resume <sessionId>` when it starts. Calling `ready` again (renderer reload,
-   setup finished) is safe and re-sends `chats:status`.
+   `/resume <sessionId>` when it starts. This automatic reopen shows history
+   without accepting a workspace change. If the default workspace changed or
+   was unknown and the chat has no working folder, the first message waits
+   for a `choice` prompt. Calling `ready` again (renderer reload, setup
+   finished) is safe and re-sends `chats:status`.
 3. For each chat you show, `orion.chats.snapshot(chatId)` (or `activate`) gives
    its buffered events to rebuild the view (see Replay).
 
@@ -36,12 +39,19 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 <!-- BEGIN GENERATED ipc chats: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Returns | Notes |
 | --- | --- | --- |
+| `reply(chatId, replyId)` | Reply details | Bounded access and action records for a reply in the current conversation. No tool inputs or page contents. |
+| `workflow(chatId, replyId)` | Editable workflow | Build a local draft using the selected successful reply. No model, account or tool is called. |
+| `prepareWorkflow(chatId, replyId, destination, fields)` | | Validate the edited instructions. Only skill saves here. Schedules and specialists have a separate editor and confirmation. |
+| `correction(chatId, replyId)` | Editable proposal | Recheck the original user correction and eligible personal skills for this bot. |
+| `decideCorrection(chatId, replyId, choice, edit)` | | Dismiss or save an inspected correction. Main rechecks eligibility, owner, content, learning settings and skill revision. |
+| `undoLearning(chatId, replyId, index, version)` | | Undo the selected library change only while its saved version is still current. |
+| `revealSource(chatId, replyId, index)` | | Show a document in its folder using a live record of the read. A saved conversation cannot supply a path. |
 | `changes(chatId)` | `{ actions, files, scope }` | Latest task receipts and retained local file changes for this conversation. The opaque scope binds confirmation to the same conversation. |
 | `undoChange(chatId, scope, id)` | `{ id, undoneAt }` | After confirmation, reverse an eligible file edit or move if the target is unchanged. No paths come from the window. |
 | `clearChanges(chatId, scope)` | count | After confirmation, discard this conversation’s retained restore copies. Does not remove the task evidence. |
 | `list()` | `ChatsView` | Same payload as `chats:status`. |
 | `create({ title?, activate? = true })` | `ChatSummary` | Starts the agent once Gizmo is configured. Up to 24 general sessions can be open, plus one for each specialist. |
-| `close(chatId)` | `{ closed, sessionId, activeChatId }` | Cancels work (bounded, 5 s), saves a recovery checkpoint, quits the agent. Closing the active chat activates the most recently used remaining chat (open ones first); closing the last chat opens a new one. |
+| `close(chatId)` | `{ closed, sessionId, activeChatId }` | End session keeps a specialist open while busy, with staged files or browser notes, or if its messages and reports could not be saved. The window checks drafts and failed sends first. Closing a general chat cancels work (bounded, 5 s) and saves a checkpoint. Closing the active chat activates the most recently used remaining chat (open ones first). Closing the last chat opens a new one. |
 | `rename(chatId, title)` | `ChatSummary` | Sets a custom title (kept across restarts). |
 | `settle(chatId, settled = true)` | `{ settled, activeChatId }` | Marks the work Done or, with `false`, brings it back (Undo). Completing the active session opens an empty one with Gizmo. Rejects for a specialist, while the session is busy or when it has no conversation. Sending a message in a finished session brings it back. When Gizmo needs room for more work, the oldest finished session closes if it is idle and off screen. |
 | `inView(showing)` | `showing` | Whether the window shows the chat (`true`) or a page over it, such as Settings or Usage (`false`): a boolean, validated in the preload and main. Showing a page leaves the chat, which may let Gizmo mark it Done (see Done by Gizmo). |
@@ -49,7 +59,11 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `activate(chatId)` | `Snapshot` | Marks the chat shown (clears `done`/unseen) and returns its snapshot. |
 | `snapshot(chatId)` | `Snapshot` | Without changing the active chat. |
 | `openSession(sessionId, here = false)` | `ChatSummary` | Opens a saved conversation in a new chat, or activates the chat that already has it open. Asked again while that chat is still opening, it resolves (or rejects) with the first call. `here` resumes a session from another workspace in this one (otherwise rejects with `...different workspace...`). |
-| `submit(chatId, text, attachmentIds = [], invitees?)` | `undefined` | Starts a turn or slash command and resolves on acceptance. Watch events for completion. Optional invitees must match the @mentions in a plain message in order. They get the message text and the board for that request only. Plain messages including queued browser notes allow 50,000 characters. Send attachment ids only with messages, `/continue`, `/learn`, `/skills run` or `/author-skill`. A refusal leaves files staged. Rejects when the chat is busy or awaiting an answer, or when `maxWorking` chats are already working. |
+| `newConversation(chatId)` | ChatSummary | Start a separate general chat or save an idle specialist conversation and begin a fresh one with the same owner. |
+| `taskQueue(chatId)` | Task queue | Pending messages for the active conversation. Files are shown by name only. |
+| `enqueue(chatId, conversationId, id, text, attachmentIds = [])` | Task queue | Queue plain text and staged attachments as an independent task. A unique message id prevents duplicate acceptance. |
+| `editQueue(chatId, revision, action, id = null, text = '', attachmentIds = [])` | Task queue | Bound to the reviewed revision. Only pending messages can be moved or edited. use-folder checks a host-issued review value in text and leaves the queue paused. Interrupted claims cannot run again. |
+| `submit(chatId, text, attachmentIds = [], invitees?, handoff?)` | `undefined` | Starts a turn or slash command and resolves on acceptance. Watch events for completion. Optional invitees must match the @mentions in a plain message in order, expanding groups and skipping the lead and repeated bots. Only the built-in All group can exceed four invitees. The main process checks the full list against the current roster. The handoff is "solo" or {chatId, replyId, botIds} from an open chat’s latest handoff. With explicit mentions only a subset of those invitees from this chat may return. Main rechecks the selection and gives each returning bot only its own prior work and shared assignment. Manual `/continue` with no argument or files may resume a failed revision with only its existing contributors. The lead or a guest can propose another bot with a leading @handle. Main checks the invitation rule, asks when needed and rechecks the bot’s identity before sharing. An explicit Always allow saves the ask_bot invite operation only after a successful guest reply. Plain messages including queued browser notes allow 50,000 characters. Send attachment ids only with messages, `/continue`, `/learn`, `/skills run` or `/author-skill`. A refusal leaves files staged. Rejects when the chat is busy or awaiting an answer. The `maxWorking` limit allows `/new` to start fresh in the same chat. It saves the conversation in History and asks before discarding unsaved messages or queued browser notes. |
 | `cancel(chatId)` | `true` | Stop button: dismisses that chat's prompt and cancels its request only. |
 | `setReasoning(chatId, visible)` | `visible` | "Show reasoning in replies": a boolean (validated in the preload and main). The main process owns the flag, which `/thinking` also toggles; the chat's `reasoning-visible` event reports it. |
 | `pickDirectory(chatId)` | path or `null` | Shows a folder dialog in the main process and makes the chosen folder the chat's working folder: its relative paths, `run_shell`, approvals' workspace, and the model's `Workspace` use it (`src/workspace.js`). The renderer never supplies a path. Resolves the folder now in use; a cancelled dialog changes nothing. Rejects while the chat works or awaits an answer. The folder is `meta.directory`, is saved with the open-chat list and the conversation, and survives `/new`. Changing it ends the chat's shell (and Administrator) session. |
@@ -57,9 +71,10 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `openDirectory(chatId)` | `true` | Opens the chat's folder (`meta.directory`), or the default workspace without one, in the file manager. The folder is the chat's own; the renderer sends none. Rejects when it no longer exists. |
 | `revealFile(chatId, fileId)` | `true` | "Show in folder" for a file a reply wrote: selects it in the file manager (`shell.showItemInFolder`), never opens it. `fileId` is an id from that chat's `turn-files` events; main looks the path up in the chat's own record. Rejects any id the chat did not record (`That file is not one this chat recorded.`) and a file that is gone. |
 | `closeAdmin(chatId)` | `boolean` | Ends that chat's elevated (Administrator) PowerShell session (`true` if one was running). The header's "Admin session ×" button. |
-| `answer(chatId, requestId, value)` | `boolean` | `value`: `null` (dismiss/deny), or a string. Confirm prompts take `'approve'`, `'always'` (when `allowAlways`), anything else denies. `false` if that prompt is no longer pending. |
+| `answer(chatId, requestId, value)` | `boolean` | `value`: `null` (dismiss/deny), or a string. Confirm prompts take `'approve'`, `'always'` (all bots), `'bot'` or `'task'` only when offered. Anything else denies. `false` if that prompt is no longer pending. |
 | `answerCredential(chatId, requestId, value)` | `boolean` | Answers a `credential` prompt only. `value`: `{ username, password }` (strings, at most 256 / 1024 characters, no other keys) or `null` (cancel). Validated in the preload, in main and in the chat UI; the password stays in the main process (stored with DPAPI) and is never echoed back in any event. `answer()` cannot answer a credential prompt, and this cannot answer any other prompt. |
-| `taskState(chatId)` | `{ taskId, status }` | For in-flight follow-ups. |
+| `taskState(chatId)` | `{ taskId, status, turn }` | For in-flight follow-ups. Match turn to the displayed run-start before updating the task. |
+| `controlPlan(chatId, revision, index, action, text = '')` | boolean | Only pending steps in the displayed revision of the active task. A pause stops at the next safe boundary. Resume through the normal continuation. |
 | `updateTask(chatId, taskId, text)` | `boolean` | A follow-up for the running task (`/update`): text of at most 50,000 characters, no attachments. `true` once it is queued; the chat then gets `follow-up` events (see Events). The agent keeps one unread follow-up per task, so one sent while an earlier one is still unread is combined with it (earlier text, blank line, new text) and neither is lost. |
 | `sideQuestion(chatId, text)` | `true` | A side question (`/btw`): at most 4,000 characters, validated in the preload and main. Works whether or not the chat is working and changes neither its status, its conversation nor its task. The answer arrives as `side` events. A newer question replaces one still being answered. |
 | `dismissSide(chatId, id)` | `boolean` | The side answer's panel was closed: stops question `id` if it is still being answered (`true` when it was). |
@@ -76,8 +91,8 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 `review.list()` returns short summaries and an unreadable count across
 the current tasks. An Outlook watch also carries `watch: { id, subject }`
 for the user to open it. The subject stays out of the follow-up draft.
-`review.detail(id, page = 0)` returns a page of the report, the page count
-and errors. Pages start at zero and preserve whole Unicode characters. The
+`review.detail(id, page = 0)` returns a page of the report, its page count,
+outcome, approval summary when present, and errors. Pages start at zero and preserve whole Unicode characters. The
 action receipts and session id are available only when the saved run's
 job and owner match. `review.mark(id, done)` acknowledges one run or
 undoes its acknowledgement. None of these methods executes a task.
@@ -99,6 +114,24 @@ are 5, 15, 30, 60, 240 and 1440 minutes. A job's `watch` view contains
 `closed` outcome, `gap` or Outlook `link`. Only main resolves the conversation
 and compares the saved identifiers. The window supplies no Graph path.
 
+### Event triggers
+
+`events.source(botId, source, taskId, pickFolder)` returns a display label,
+working folder, whether the bot has its own browser and a single-use
+choice valid for ten minutes. Main binds the
+bot and its folder to the selected directory, saved Outlook or Gmail
+account, or task belonging to that bot. The native picker can choose
+another directory. Canceling it returns null.
+
+`events.create(choice, fields)` takes a name, source, response and optional
+filters, condition and interval. A run also takes an instruction and an
+explicit choice about allowing changes. Main verifies the binding again
+before saving the baseline and before submitting a matching task. The
+schedule's `event` view includes the source label, response, filters,
+check and match times, any pending inbox retry and any gap. It
+omits account references, file identities and the record of seen items.
+Pause, resume, removal and read positions use the existing task methods.
+
 ### Bot chats
 
 A bot has its own profile and zero or more scheduled tasks.
@@ -112,6 +145,16 @@ the schedule under its lock. A missing or null owner means Gizmo. A task
 in `schedule().jobs` has its own id, timing and history. A
 specialist's task has a `botId`, and its reports and notifications lead to
 that bot. A `bots.action` of `profile` changes the name and instructions.
+`bots.create` and the `profile` and `edit` actions accept `specialty`, a
+single line of up to 96 characters shared with every bot. Omit it to keep
+a saved value or send an empty string to clear the override. A built-in
+template has a fixed default. For custom instructions the main process
+requests a short public label after save and fills missing labels once
+the first chat is ready. The bot view can include `specialtyPending` or
+`inferredSpecialty` (empty when the model abstained). Both are output
+only. A `schedule-changed` event refreshes the directory after a request.
+The schedule stores the suggestion and an instruction digest separately
+from the override. A late reply cannot replace a newer profile.
 Existing task restrictions survive profile and schedule edits. A `timing` action changes only the original mission's schedule
 (text, or null to stop scheduling it). Removing a profile stops and removes
 its own tasks, retaining saved conversation records. The desktop sends
@@ -142,49 +185,55 @@ visit history stay with the profile. Bookmarks are shared.
 Each bot has one chat, the conversation the user has with that bot.
 `orion.bots.chat(botId)` resolves its `ChatSummary` (with `botId` set) and makes
 it the active chat: the chat already open for the bot, else a new chat that
-restores the bot's last conversation. It rejects for an unknown bot. The chat's
-agent is bound to the bot (it answers as the bot, from its mission, notebook
+restores the bot's last conversation. After `/new`, reopening the bot skips
+the cleared conversation even if the user ended the empty session. An unknown
+bot is rejected. The chat's agent is bound to the bot (it answers as the bot, from its mission, notebook
 and run reports; see docs/bots-and-schedules.md). Everything in the table above works
 on it by `chatId`, except `settle`, which rejects (close it instead: the bot
 keeps the conversation). `openSession`/`resume` of a conversation with a bot
 open that bot's chat. The renderer shows a bot's chat on the bot's row, not in
 the chat sections; a chat whose bot was deleted has `botId: null` again.
 
-The report of every unattended run of a bot is placed in the bot's chat: a
-`message` with role `RUN REPORT` (`**Unattended run: <outcome>** · <when>` and
-the report, at most 2,000 characters). It is part of the chat's conversation
-(`agent.postMessage`, src/agent/host-posts.js), so a restored chat shows it
-again under the same role. `postMessage` returns false, placing and showing
-nothing, when the conversation with the report in it could not be saved; the
-report stays owed. Of the reports at the end of a conversation that nobody
-replied to, only the newest 20 stay in it. An open chat gets it when the run ends (once it is
-idle, when it is working) and, when it is not the active chat, then shows as
-`done` (or `error` for a run that did not finish). A closed chat gets what it
-missed when it opens, the newest five at most; until then `BotView.unreadReports`
-counts the waiting reports and the bot's row shows them. A run that could not
-report (timed out, crashed, failed to start, interrupted when its scheduler
-stopped) is recorded by the scheduler in its place (src/scheduler.js), so it
-reaches the chat the same way, open or closed; its report is one line saying
-what happened. Only when that record cannot be written is the outcome kept in
-memory for a chat that is open then.
+Each scheduled task, including a timed mission, has one history under its
+stable job id. Opening a chat or loading the directory delivers no scheduled
+messages. The task's `runStarts` lists up to 50 retained ISO start times,
+newest first. Activity uses these and the task's own previews. The owner,
+job id and run stem identify a full report for `review.detail`. Opening the
+task marks results seen through the newest displayed start time. This leaves
+the other tasks and Needs review unchanged.
+
+A successful `read_scheduled_result` adds a `source` to its `step-finish`
+event with `{ owner, taskId, task, started }`. The renderer links the answer
+to that exact result. Restored `history` rows and individual `message` entries
+can carry `sources` rebuilt from saved tool responses. A renamed task keeps
+its id. A changed owner, missing task or expired run cannot redirect a link
+to a different result.
+
+An on-demand mission without a scheduled history can still post a message
+with role `RUN REPORT` through `agent.postMessage`. The chat saves this
+message and retries delivery when idle or after reopening. A mission that
+loses its timing keeps `missionThread: true` so old results stay in Activity.
 
 Conversation storage and window preferences (`window.orion`)
 
 <!-- BEGIN GENERATED ipc history: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Returns | Notes |
 | --- | --- | --- |
-| `searchHistory(chatId, query, filter, offset = 0)` | `{ items, next, incomplete }` | One batch of local matches for the current bot. An empty query shows recent work. Use next as the offset for older items. |
-| `historyDetail(chatId, sessionId, page = 0)` | `{ report, pageCount, truncated, entries? }` | A page of an earlier conversation with this bot. Reading it leaves the live chat and draft alone. |
-| `revealHistoryFile(chatId, sessionId, id)` | `true` | Show a saved document or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id. |
+| `searchHistory(chatId, query, filter, offset = 0, scope = 'current', from = '', through = '')` | `{ items, next, incomplete }` | Desktop only. Scope is current, all, main or a bot id. Dates are inclusive local YYYY-MM-DD days. An empty query shows recent work. Each item identifies its owner. Use next as the offset for older items. |
+| `cancelHistory(chatId)` | `true` | Stop outstanding reads for this visit and forget its result references. |
+| `historyDetail(chatId, sessionId, page = 0, reference?)` | `{ report, pageCount, truncated, entries? }` | Read a conversation without changing the chat or draft. Another bot’s conversation requires the reference from its current search result. |
+| `openHistoryChat(chatId, sessionId, reference?)` | ChatSummary | Open a saved specialist conversation in its owning bot. Uses the same scoped reference as the preview. |
+| `revealHistoryFile(chatId, sessionId, id, reference?)` | `true` | Show a saved document or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id. |
 | `historyStorage()` | `{ conversations, kept, bytes, unreadable: { count, folder }, limits: { conversations, bytes } }` | Conversation storage and limits in Settings, Data and transfer. Scheduled results also count toward storage. |
-| `preferences()` | `{ autoDoneDays, showUsage, modelDone, theme, botLooks, animateBots }` | The window's own preferences, from `~/.orion/desktop-preferences.json` (not the config, which 6.4 reads). `autoDoneDays`: a chat idle this many days becomes Done by itself, checked hourly (0: never; one of 0, 1, 3, 7, 14, 30; default 7). Never a chat that is working, waiting on the user, has an unread result, is pinned, is a bot's or is shown. `showUsage`: tokens and cost under replies and in the chat's menu; off for a new install, on for one used before. `theme`: `system`, `light` or `dark` (Settings, General, Appearance), applied by main through `nativeTheme.themeSource` before the window opens, so every page that follows `prefers-color-scheme` (the splash too) has it. |
-| `setPreferences(changes)` | the same view | Saves `{ autoDoneDays?, showUsage?, modelDone?, theme?, botLooks?, animateBots? }` after checking every value. Avatar choices in `botLooks` map a bot id or `main` to a shape and color. Motion uses a boolean. A read returns null for either field until set, so this window can migrate older choices. |
+| `preferences()` | `{ autoDoneDays, showUsage, modelDone, theme, botLooks, animateBots, botGroups, pinnedBots, automaticFollowUps, mutedFollowUps, automaticActions, mutedActions }` | The window's own preferences, from `~/.orion/desktop-preferences.json` (not the config, which 6.4 reads). `autoDoneDays`: a chat idle this many days becomes Done by itself, checked hourly (0: never; one of 0, 1, 3, 7, 14, 30; default 7). Never a chat that is working, waiting on the user, has an unread result, is pinned, is a bot's or is shown. `showUsage`: tokens and cost under replies and in the chat's menu; off for a new install, on for one used before. `theme`: `system`, `light` or `dark` (Settings, General, Appearance), applied by main through `nativeTheme.themeSource` before the window opens, so every page that follows `prefers-color-scheme` (the splash too) has it. |
+| `setPreferences(changes)` | the same view | Saves `{ autoDoneDays?, showUsage?, modelDone?, theme?, botLooks?, animateBots?, botGroups?, pinnedBots?, automaticFollowUps?, mutedFollowUps?, automaticActions?, mutedActions? }` after checking every value. Avatar choices in `botLooks` map a bot id or `main` to a shape and color. Motion uses a boolean. A read returns null for either field until set, so this window can migrate older choices. Each sidebar group has `{ id, name, botIds }`. Each bot can belong to one group. `pinnedBots` holds up to three distinct bot ids, including `main` if chosen, in sidebar order. It defaults to an empty list. Automatic follow-ups and actions default to on. `mutedFollowUps` excludes a bot from both. `mutedActions` allows messages only. Both lists accept `main`. |
 <!-- END GENERATED ipc -->
 
 Also on `orion.bots`: `view()` (bots with mission, notebook, recent runs and
 `unreadReports`), `create(fields)`, `action(id, action, payload)`,
-`notebookHistory(id)`. Loading the view gives every open, idle bot chat the
-reports it is still owed.
+`notebookHistory(id)`. `unreadReports` counts unread results across this bot's
+tasks and any pending on-demand reports. `bots.action(id, 'seen', started)`
+marks the mission's own reports seen through a retained start time.
 
 An editor keeps the bot’s `notebookRevision` from `view()`. It sends
 `{ text, revision }` with `notebook`, `{ version, revision }` with
@@ -214,8 +263,8 @@ with a line saying the notebook changed, with its version.
 `scheduleAction(id, action, payload)` takes `edit` (payload `{ name,
 schedule, prompt }`, checked as on creation; a health check
 takes `{ name, schedule }`; the id, run count and runs stay, and an
-unchanged schedule keeps the next run), `seen` (the row was expanded: its
-runs are no longer new) and `make-bot` (the task becomes a bot with the same
+unchanged schedule keeps the next run), `seen` (the optional payload is the
+latest start time shown in this task) and `make-bot` (the task becomes a bot with the same
 id, runs and saved reports. The view has `bot` with
 its id). Health checks cannot become bots. The `schedule()` and bots views
 also have `background`: `{ supported, enabled, running, current?,
@@ -227,13 +276,15 @@ runs the scheduler: `desktop`, `terminal` or `background`.
 
 `overview()` returns Gizmo's `memories` and `personalSkills` counts and, for a
 managed installation, `policy`. The welcome screen derives the next scheduled
-task and up to five recent results from the same bot and task views as the
-sidebar. Selecting the next task opens its owner's schedule.
+task from the same bot and task views as the sidebar. Selecting the next task
+opens its owner's schedule.
 
-While the desktop app runs the scheduler, it raises each run's notification
-itself; clicking one sends the global event `open-run` `{ jobId, botId,
-sessionId }`: the renderer opens that bot's chat (`botId`), else that
-task’s report (`sessionId`), else that task (`jobId`) or Gizmo’s schedule.
+While the desktop app runs the scheduler it raises each run's notification.
+Clicking sends the global event `open-run` with `{ jobId, botId, thread }`.
+For a scheduled task the renderer opens the owner's chat and its task history.
+An event trigger's notification also carries the saved report's ISO `started`
+time, so a later match can't change which result opens.
+For an on-demand mission it opens the bot's chat.
 
 Global (not per chat) on `window.orion`: `getSettings()`,
 `saveSettings(values)`, `providers()`, `saveProvider(fields)`, `deleteProvider(id)`,
@@ -334,7 +385,7 @@ accessing files. `skills(botId)` includes the built-in skills and that
 bot's personal skills. `memories(botId)`, `saveMemory(botId, fields)` and
 `deleteMemory(botId, name, revision?)` return that bot's memories, newest first:
 `{ name, description, type, updated, content, provenance, project, application,
-observedAt, status, replaces, replacedBy, learnedFrom }`. `provenance` is
+observedAt, status, replaces, replacedBy, learnedFrom, revision, undoVersion? }`. `provenance` is
 `user-explicit` (the user said or typed it), `inferred` (Gizmo's guess) or
 `legacy` (not recorded); `saveMemory` always stores `user-explicit`, and with
 `create: true` (the Add form) refuses a name that is taken instead of replacing
@@ -343,10 +394,10 @@ that memory. `status` is
 apart, folded). `learnedFrom` is `null` or `{ sessionId, title }`, the
 conversation the learning loop took the memory from; `sessionId` is `null` when
 it is no longer saved, otherwise `chats.resume`/`openSession` open it.
-`undoMemory(botId, name, version)` deletes a memory the learning loop created, with the
-`version` of its `learned` notice; it rejects when the memory changed since. If
-the memory had replaced another, that one is current again. Memory text is
-model-influenced: render it as plain text.
+`undoMemory(botId, name, version)` accepts the `version` of a learned notice
+or the Memory page’s `undoVersion`. It restores the prior file for an in-place
+update or removes a new memory, reactivating the record it replaced if present.
+It rejects a later edit. Render all memory text as plain text.
 
 ### Browser (`window.orion.browser`)
 
@@ -519,6 +570,7 @@ the renderer, in either direction.
 | --- | --- | --- |
 | `show(chatId, id)` | `ArtifactView` | Loads the artifact into the panel's page. Rejects for an id the chat does not list. |
 | `reload()` | `ArtifactView` or `null` | Reads the shown artifact's file again. |
+| `stage(chatId, conversationId, id, version, updatedAt, compare = false)` | an array of staged attachments | Copy the document on display into an unsent draft for the current conversation. For comparison, main asks for one other file and stages both together. Cancelling returns an empty list. |
 | `clear()` | `true` | The panel closed: the page shows nothing. |
 | `setBounds(bounds)` | `true` | As `browser.setBounds`: where the page is drawn, or `null` to hide it. |
 | `saveAs(chatId, id)` | file name or `null` | The main process shows a save dialog and copies the file there; `null` when cancelled. |
@@ -665,10 +717,10 @@ the user's terminal. The window receives no access token, code verifier or refre
 <!-- BEGIN GENERATED ipc connections: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Resolves to | Notes |
 | --- | --- | --- |
-| `apps.status()` | `{ apps, storage, googleScopes, pending }` | Local app directory and account labels. Poll until pending is null. No tokens or client credentials. |
+| `apps.status()` | `{ apps, storage, googleScopes, taniumCac, pending }` | Local app directory and account labels. Poll until pending is null. No tokens or client credentials. |
 | `apps.connect(app, token, remember, scheduled)` | `connections.apps.status()` result | Checks the supplied token with a built-in app before saving. Scheduled reads require secure storage. |
 | `apps.google(scopes, remember, scheduled)` | `connections.apps.status()` result | Starts the main-process client file chooser and Google consent for the selected app IDs. |
-| `apps.tanium(host, key, remember, scheduled, api?)` | `connections.apps.status()` result | Verifies the selected Tanium API (Gateway by default, or Server REST). The key stays bound to that API and HTTPS host. Neither host nor key returns to the renderer. |
+| `apps.tanium(host, key, remember, scheduled, api?, c2c?)` | `connections.apps.status()` result | Verifies Gateway (default), Gateway with a Windows CAC (session only, optional cached C2C counts), or Server REST. The API and HTTPS host are fixed at sign-in. No key, hostname or certificate details return to the renderer. |
 | `apps.cancel()` | `connections.apps.status()` result | Cancels a sign-in or a connection check. |
 | `apps.refresh(app)` | `connections.apps.status()` result | Checks the saved sign-in. |
 | `apps.disconnect(app)` | `connections.apps.status()` result | Removes access locally. |
@@ -778,12 +830,22 @@ batched per chat). Events without `chatId` are global.
                   settledByModel, // Gizmo marked it Done (see Done by Gizmo)
                   kept,         // pinned and exempt from automatic conversation pruning
                   background,   // true while another Gizmo process finishes this chat's task
+                  workspaceMismatch?, // true while showing a saved conversation for reading only
                   selection,    // the chat's own { providerId, model }, or null
+                  handoff?,     // { replyId, members: [{ id, name, handle }], authorId?, direct? } while idle
                   botId }       // the bot this chat is with (see Bot chats), or null
   status: 'idle' | 'working' | 'awaiting_approval' | 'error' | 'done'
   ```
   A `background` chat has `status: 'working'` and `phase: 'Finishing in the
   background'` (see Closing the window).
+  A handoff identifies contributors to the latest completed reply. A
+  direct reply by a specialist is offered only to other chats. The window
+  passes selected ids to `chats.submit`, never the previous work itself.
+  When an automatic reopen fails in a different workspace, the read-only
+  fallback sets `workspaceMismatch` and keeps its saved `sessionId`. Disable input
+  until the user accepts the new folder with `openSession(sessionId, true)`
+  or `resume(chatId, sessionId, true)`. Opening it again without confirmation
+  still shows the saved messages.
   `admin` is `true` while the chat has an elevated (Administrator) PowerShell
   session (`run_shell_elevated`); the header shows "Admin session" with a close
   button (`closeAdmin`).
@@ -805,6 +867,8 @@ batched per chat). Events without `chatId` are global.
   current setup transfer to finish.
 - `dictation-stop` is sent when the user closes the window to the tray.
   The composer releases the microphone and discards unfinished dictation.
+- `teamwork-changed` lets the open Teamwork settings refresh pair counts
+  and proposed roles. The event carries no messages or bot details.
 - `schedule-changed`, `setup-required`, `activity` `{ text, level, at }` (scheduler,
   debug packs; the fields are those of the per-chat `activity` event).
 - `update-status` `{ view }`: the `UpdateView` changed (a check started or
@@ -821,11 +885,12 @@ batched per chat). Events without `chatId` are global.
 | `meta` | `{ meta: { toolMode, approvalMode, directory, skillCount? }, model }`. Interactive chats always report `auto` in `approvalMode`. `directory`: the folder the chat works in (a full path), or `null` for the default workspace; show it as plain text. |
 | `state` | `{ phase, busy }` live status line |
 | `run-start` / `finished` | `finished: { outcome, done?, hasActions? }` with an outcome such as `Finished`, `Stopped`, `Needs attention`, `Verified`, `Partial` or `Paused`. The optional `done` flag records the request to mark this chat done. With `hasActions`, offer Action history on the latest reply. Read the records only when requested. |
-| `message` | `{ entry: { id, role, text, retry? } }` (`YOU`, `ORION`, `THINKING`, `ERROR`, `SYSTEM`, `HISTORY`, `RUN REPORT`, ...); `retry: true` on an `ERROR` marks a chat turn that failed (not one that was stopped or paused): while the chat is idle and it is the last message, offer Try again, which submits `/continue` (the ordinary request path, with its own retries). `ORION` is Gizmo's reply; `EDITH`, which releases before 27.1 sent, means the same (src/ui-roles.js). Render as text/safe Markdown, never raw HTML. After a `reset` from `/resume`, the saved conversation arrives as `HISTORY` (the user's messages) and `ORION` (replies, without their host requests) entries outside any run, with host results and notes as `TOOL HISTORY` (diagnostics), then one `SESSION` entry: `Conversation resumed. Nothing from it was run again.`, followed by a line each only when the saved model, workspace or tool mode differs. Show `SESSION` as a quiet divider. |
+| `message` | `{ entry: { id, role, text, retry?, sources?, artifactId? } }` (`YOU`, `ORION`, `THINKING`, `ERROR`, `SYSTEM`, `HISTORY`, `RUN REPORT`, ...); `retry: true` on an `ERROR` marks a chat turn that failed (not one that was stopped or paused): while the chat is idle and it is the last message, offer Try again, which submits `/continue` (the ordinary request path, with its own retries). `ORION` is Gizmo's reply; `EDITH`, which releases before 27.1 sent, means the same (src/ui-roles.js). Render as text/safe Markdown, never raw HTML. After a `reset` from `/resume`, the saved conversation arrives as `HISTORY` (the user's messages) and `ORION` (replies, without their host requests) entries outside any run, with host results and notes as `TOOL HISTORY` (diagnostics), and a `SESSION` entry only for interrupted operations or changes to the model, workspace or tool mode. Automatic reopen defers any workspace choice until the first message. Saved attachments appear by name. Show `SESSION` as a quiet divider. A `FOLLOW UP` is plain text. Its optional `artifactId` identifies a document in this chat’s Files. Only open the panel on request. |
 | `follow-up` | `{ status, text }` a follow-up sent while the task runs (`updateTask`). `queued`: show `text` as waiting; a newer `queued` replaces it. `applied`: Gizmo read it; remove the waiting copy (the same text follows as a `YOU` message). `cancelled`: the task stopped first; remove it and put `text` back in the message box if that is empty. A `finished` with one still waiting does the same, except for outcome `Paused` (the task continues by itself and still reads it). Replayed with the chat; a replayed `cancelled` must not refill the message box. `next: true` marks a note the user handed back with a browser tab while the chat was idle (#848): it waits for the user's next message, not a step of a task, so a `finished` leaves it, and its `applied` comes as that message is sent (the message, notes first, follows as a `YOU` message). |
 | `side` | `{ id, phase, question?, text? }` the answer to a side question (`sideQuestion`). `start` (`question`) opens the answer panel, `delta` (`text`, batched like `append`) adds to it, `done` ends it, `error` (`text`) ends it with a message. `id` is unique within the chat; ignore events whose `id` is not the question shown. Render as safe Markdown in a panel over the message box, never in the conversation. Not replayed (see Replay). |
+| `history` | `{ entries: [{ id, role, text, sources?, artifactId? }] }` restored messages in display order, counted individually in the replay budget |
 | `append` | `{ id, text }` streamed text for a message entry |
-| `step-start` / `step-finish` | `{ id, label, target?, parent?, agent?, speaker? }` / `{ id, ok, summary, detail, duration_ms }`. `label` is `<action> · <target>`, where a file or folder shows by its name; `target` (at most 2,000 characters) is then the whole path or address, for the step's details. `update_plan` has no step (the plan has its own panel). A bot board post carries `speaker` (a bot id or `main`) for its avatar. Its detail is plain text. A subagent's steps carry `parent` (the id of its `delegate_task` step, labelled `Subagent <name> · <task>`) and `agent` (the subagent's name): render them nested under that step. They never change the `state` line. A message outside the run (`SYSTEM`, `ERROR`, a `learned` notice) can arrive while a step is running, for example a subagent's approval saved as a rule: place it after the running steps have finished, so the reply is not cut in two between a step and the steps nested under it. A `delegate_task` step finishes with `summary` `<status> · <first line of its report>`; `ok` is false when the subagent failed or was stopped. |
+| `step-start` / `step-finish` | `{ id, label, target?, parent?, agent?, speaker? }` / `{ id, ok, summary, detail, duration_ms, source? }`. `label` is `<action> · <target>`, where a file or folder shows by its name; `target` (at most 2,000 characters) is then the whole path or address, for the step's details. `update_plan` has no step (the plan has its own panel). A bot board post carries `speaker` (a bot id or `main`) for its avatar. Its detail is plain text. A subagent's steps carry `parent` (the id of its `delegate_task` step, labelled `Subagent <name> · <task>`) and `agent` (the subagent's name): render them nested under that step. They never change the `state` line. A message outside the run (`SYSTEM`, `ERROR`, a `learned` notice) can arrive while a step is running, for example a subagent's approval saved as a rule: place it after the running steps have finished, so the reply is not cut in two between a step and the steps nested under it. A `delegate_task` step finishes with `summary` `<status> · <first line of its report>`; `ok` is false when the subagent failed or was stopped. |
 | `step-progress` | `{ id, text }` output a running step produced since the last event (`run_shell`, `run_shell_elevated`, `run_remote` over ssh; several hosts' lines start with `[host] `). At most one per step every 100 ms and at most 8,192 characters, ANSI sequences and control characters removed; the preload drops malformed ones. Append it to the step's live tail, keep the last 4,096 characters / 40 lines (`appendTail` in `step-progress.js`), render as plain text, and replace it with the result on `step-finish`. It is shown to the user only: never part of the model's history or diagnostics. A snapshot carries one combined `step-progress` per still-running step, after the other events. |
 | `plan` | `{ plan: [{ text, status }] }` |
 | `context-window` | `{ unknown: { providerId, provider, model, assumedTokens } }` when the chat's model does not report its context window and none is saved (Gizmo assumes `assumedTokens`), or `{ unknown: null }` once it is known. Sent before each of the chat's requests; replayed with the chat. Never a message in the conversation: mark the model picker ("Set context window") and list the model in Settings, Models, where `window.orion.setModelWindow(providerId, model, tokens)` saves it. |
@@ -836,7 +901,7 @@ batched per chat). Events without `chatId` are global.
 | `open-schedule` | `{}` `/schedule` was typed with nothing after it: show the Bots page's Upcoming view, the bots and scheduled tasks by their next run. Nothing is added to the conversation. Not replayed. |
 | `prompt` | `{ id, kind: 'confirm'|'input'|'choice'|'credential'|'question', title, label?, items?, secret?, initial?, allowAlways?, alwaysScope?, alwaysUnavailable?, ... }`. A `question` is Gizmo asking the user mid-task (`ask_user`): `label` is the question (at most 2,000 characters) and `items` up to 6 choices `{ key, label }`. Show the choices and a line for a typed answer; answer with `answer(chatId, id, text)` (a choice's `key`, or the typed text) or `null` to skip. The task goes on either way. With `allowAlways`, `alwaysScope` (at most 2,000 characters) says what the rule "Always allow" saves covers, completing "skips this prompt from now on for ...": show it next to the button before the click. Without it, `alwaysUnavailable` (at most 500 characters) may say why no rule can be saved for this call. An approval's `label` is the text to approve: first the lines that say `agent`, `targets` and `risk` in words, then a blank line, then the request itself (a command starts `$ `). A card that shows those three from their fields may drop that leading block only; every line after it is the request, which the model wrote, and must be shown even when it reads like one of them. An approval's `risk` is rebuilt as bounded plain data, never passed through: `risk: { findings: [{ category, label, reason }] }`, present only when there are findings (at most 20 of them; 40, 200 and 500 characters per field). An approval Gizmo can describe carries `effect: { kind, title, what, where, undo, undoable, count? }`, built by Gizmo's code from the call's arguments and the risk findings, never from text the model wrote (src/approval-effect.js): `kind` is one of a fixed list and `title` the fixed headline for it ("Gizmo wants to delete files"); `what` (at most 300 characters) says what happens, naming only the files, folders or pages acted on; `where` (at most 400) the folder, site or account; `undo` (at most 200) whether and how it can be undone, with `undoable` `'yes'`, `'no'` or `'unknown'`; `count` the number of items when known. Every field is one line of plain text with control and direction-changing characters removed (src/approval-wording.js `effectView`, applied again in the renderer). Show What, Where and Undo first, as plain text, with `title` as the heading. With an `effect` comes `reason` (at most 400 characters): the model's own explanation, the prose of the reply that made the call. Show it last, quoted and labelled "Gizmo's own explanation", never as the heading or merged into the effect. An approval without `effect` keeps `title`, `description` and `label` as before. `agent` (at most 40 characters) names the subagent that asked: show it on the card ("Requested by the worker subagent"). `elevated: true` marks a command that runs as Administrator: show a prominent "Runs as Administrator" badge, default to Deny; such prompts never have `allowAlways`. Approvals that concern inventory hosts (`run_remote`; `health_check_run` and `health_baseline` with a host; `health_schedule` with hosts; `host_update` and `host_add` when they would take protection away) carry `targets: { count, hosts: [{ name, production, read_only }], reasons }`: show the count and hosts prominently; `reasons` (production hosts, fan-out, a host losing its read-only or production protection, a changed address or account) mean the approval can never be skipped and `allowAlways` is false. `credential` prompts carry `{ host, address, title, label }` only; answer them with `answerCredential`. |
 | `dismiss-prompt` | `{ id }` |
-| `learned` | `{ notice: { id, botId, kind, status, action, name, version, suggestionId, text } }` from the background learning loop, after `finished`. Use `botId` to open or undo changes in the bot that learned them. `kind`: `skill`, `memory`, `merge`, `archive`, `curator`, or `notebook` (a bot's notebook, updated from the chat with it: `name` is the bot's id, `version` identifies the notebook the update produced, View opens that bot on the Bots page and Undo is `bots.action(name, 'restore-notebook', version)`, which rejects once the notebook has changed again; the Bots page's own Undo last change sends no version and always undoes the last change); `status`: `applied` or `queued`. Show as text with View (Skills page) and, for an applied skill, Undo (`learning.undo(botId, name, version)`). For `memory`, View opens the Memory page on `name` (a queued one is in its Suggested section), `action` is `created` or `updated`, and a `created` one carries a `version` for Undo (`undoMemory(botId, name, version)`); a memory the loop rewrote in place has no Undo. |
+| `learned` | `{ notice: { id, botId, kind, status, action, name, version, suggestionId, text } }` from the background learning loop, after `finished`. Use `botId` to open or undo changes in the bot that learned them. `kind`: `skill`, `memory`, `merge`, `archive`, `curator`, or `notebook` (a bot's notebook, updated from the chat with it: `name` is the bot's id, `version` identifies the notebook the update produced, View opens that bot on the Bots page and Undo is `bots.action(name, 'restore-notebook', version)`, which rejects once the notebook has changed again; the Bots page's own Undo last change sends no version and always undoes the last change); `status`: `applied` or `queued`. Show as text with View (Skills page) and, for an applied skill, Undo (`learning.undo(botId, name, version)`). For `memory`, View opens the Memory page on `name` (a queued one is in its Suggested section), `action` is `created` or `updated`, and an applied change with a `version` offers Undo (`undoMemory(botId, name, version)`). |
 | `artifact` | `{ artifact, show, card }` a document the chat created or showed (`Artifact`, see Artifacts). Keep the chat's list of artifacts by `id` (a later event for the same `id` is its new version). `card: true`: add its card to the reply in progress, shown under the answer; one card per artifact in a reply, with its newest version. `show: true`: open the Artifacts panel on it, for a live event only (not one from a snapshot). After a `/resume`, the conversation's artifacts arrive again with `show` and `card` false. A `reset` empties the list. |
 | `admin-session` | `{ active }` the chat's elevated session started (`true`) or ended (`false`); also reflected in `ChatSummary.admin` |
 | `reset` | conversation replaced (`/new`, `/resume`); clear the chat view |
@@ -849,7 +914,8 @@ batched per chat). Events without `chatId` are global.
 its last `reset`, oldest first, preceded by the chat's `initialize` event (its
 command list is sent once, at start) (consecutive `append`s merged; one-off hints
 `restore-input`, `focus`, `follow`, `activity-visible`, `open-help`, `open-schedule` and `side` answers omitted). Bounded to 5000
-events / ~3M characters; `truncated` means the oldest were dropped. What the
+events / ~3M characters. Saved `TOOL HISTORY` diagnostics are dropped first.
+`truncated` means older events beyond those diagnostics were dropped. What the
 dropped events left in effect still comes first, so a truncated snapshot
 rebuilds the same state: the latest `initialize`, `meta`, `state`, `plan`,
 `usage`, `reasoning-visible` and `continuation`; the `run-start` of a run whose `finished` was
@@ -959,12 +1025,15 @@ share its skills, memories, version history, suggestions and usage counts.
 | `pstackCatalog()` | skill names | Only on request, from the public Cursor pstack repository. |
 | `pstackPreview(botId, name)` | review | Checks the Markdown and returns the source, text, any problem and a one-use review id. Never executes plugin code. |
 | `pstackInstall(botId, id)` | skill name and version | Creates only the reviewed skill for its original bot. Refuses an existing name. |
-| `view(botId)` | `{ mode, dailyLimit, suggestions, memorySuggestions, archived, skillWarnings }` | `mode`: `auto`, `suggest` or `off` (`LEARNING` in `~/.orion/config`). `suggestions` are for the Skills page; suggested memories are in `memorySuggestions` (`{ id, kind: 'memory', createdAt, reason, name, title, preview }`), reviewed on the Memory page with `decide`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot's skills folder that did not load (too long, a malformed metadata block, unreadable): the file's name and the reason, never its text. The same lines go to Activity once per change; the Skills page does not show them yet. |
+| `view(botId)` | `{ mode, dailyLimit, suggestions, memorySuggestions, archived, skillWarnings }` | `mode`: `auto`, `suggest` or `off` (`LEARNING` in `~/.orion/config`). `suggestions` are for the Skills page; suggested memories are in `memorySuggestions` (`{ id, kind: 'memory', createdAt, reason, name, title, preview }`), reviewed on the Memory page with `decide`. A proposed replacement includes `replaces` plus either `previous` (description and content) and `revision`, or `stale: true`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot's skills folder that did not load (too long, a malformed metadata block, unreadable): the file's name and the reason, never its text. The same lines go to Activity once per change; the Skills page does not show them yet. |
+| `teamwork()` | `{ scope, pairs }` | Shared task counts and agreed or suggested roles for each pair of current bots. No transcripts. The pair id changes on every edit. |
+| `setTeamScope(scope)` | teamwork view | After shared tasks, allow introductions after solo tasks too, or pause background conversations and role hints. |
+| `decideTeamwork(id, decision)` | teamwork view | Approve or dismiss a suggestion, undo the last role change, or forget the pair. A stale id is refused. |
 | `history(botId, name)` | `[{ version, current, updated, text, diff }]` | Newest first; `diff` is plain text against the version it replaced. |
 | `undo(botId, name, version?)` | `{ action, name, version }` | Restores the version that change replaced (after an earlier undo that is not always the number below), or removes a newly learned skill (its text stays in `.history`). Rejects when the skill changed since `version`. |
 | `restore(botId, name, version)` | `{ action, name, version }` | An earlier version's text becomes a new version. Version numbers are never reused and no history file is written over. |
 | `archive(botId, name, version?)` / `unarchive(botId, name)` | `{ action, name }` | Moves to or from `.archive` in this bot's skills folder; never deletes. `unarchive` takes a `name` from the view's `archived` list: the skill's name, or `<name>.<number>` for a further archived skill of the same name (it comes back as `<name>`). |
-| `decide(botId, suggestionId, decision, text?, revision?)` | view | Use `approve` or `reject` for a queued suggestion. With `approve`, pass the `revision` from the skill comparison. If the skill changed, approval is refused and stays pending. An optional `text` for an editable suggestion replaces the proposal after the usual checks. Check `warning` in the returned view for an incomplete archive. |
+| `decide(botId, suggestionId, decision, text?, revision?)` | view | Use `approve` or `reject` for a queued suggestion. With `approve`, pass the `revision` from the skill or memory comparison. If the original changed, approval is refused and stays pending. An optional `text` for an editable suggestion replaces the proposal after the usual checks. Check `warning` in the returned view for an incomplete archive. |
 | `source(botId, name)` | `{ name, version, text, revision }` | A personal skill's Markdown for the editor, without the learning front matter. Rejects for built-in skills. |
 | `edit(botId, name, text, version, revision?)` | `{ action, name, version, previousVersion }` | Saves the edited Markdown as the skill's next version (Versions and Undo work as for any change). `version` is the one `source` returned; the edit is refused when the skill changed since. Main refuses text a learned skill may not contain (a credential, instructions to skip approvals, changes to Gizmo's settings), text over the size limit, and an `edith-skill-metadata` block added to a skill that had none. The renderer never writes skill files. |
 <!-- END GENERATED ipc -->
@@ -992,6 +1061,13 @@ in main.
 <!-- BEGIN GENERATED ipc index: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Channel | Arguments checked in the preload and in main | Refused as |
 | --- | --- | --- | --- |
+| `chats.reply(chatId, replyId)` | `chats:reply` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
+| `chats.workflow(chatId, replyId)` | `chats:workflow` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
+| `chats.prepareWorkflow(chatId, replyId, destination, fields)` | `chats:prepare-workflow` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `destination`: `'preview'`, `'skill'`, `'schedule'` or `'specialist'`; `fields`: an object | Invalid workflow. |
+| `chats.correction(chatId, replyId)` | `chats:correction` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid correction. |
+| `chats.decideCorrection(chatId, replyId, choice, edit)` | `chats:decide-correction` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `choice`: `'dismiss'`, `'memory'` or `'skill'`; `edit`: an object | Invalid correction. |
+| `chats.undoLearning(chatId, replyId, index, version)` | `chats:undo-learning` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `index`: a safe integer, from 0 to 79; `version`: a safe integer, at least 1 | Invalid saved change. |
+| `chats.revealSource(chatId, replyId, index)` | `chats:reveal-source` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `index`: a safe integer, from 0 to 79 | Invalid source. |
 | `chats.changes(chatId)` | `chats:changes` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.undoChange(chatId, scope, id)` | `chats:undo-change` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `scope`: text of at most 160 characters, not blank; `id`: text of at most 64 characters, not blank | Invalid change. |
 | `chats.clearChanges(chatId, scope)` | `chats:clear-changes` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `scope`: text of at most 160 characters, not blank | Invalid conversation. |
@@ -1005,7 +1081,11 @@ in main.
 | `chats.activate(chatId)` | `chats:activate` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.snapshot(chatId)` | `chats:snapshot` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.openSession(sessionId, here = false)` | `chats:open-session` | none | |
-| `chats.submit(chatId, text, attachmentIds = [], invitees?)` | `chats:submit` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `invitees`: up to 4 distinct bot ids (including `main` for Gizmo) (optional) | |
+| `chats.newConversation(chatId)` | `chats:new-conversation` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
+| `chats.taskQueue(chatId)` | `chats:task-queue` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
+| `chats.enqueue(chatId, conversationId, id, text, attachmentIds = [])` | `chats:enqueue` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `conversationId`: text of at most 160 characters, not blank; `id`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `text`: text of at most 50000 characters; `attachmentIds`: up to 10 distinct staged attachment IDs (default `[]`) | Check this request and its attachments. |
+| `chats.editQueue(chatId, revision, action, id = null, text = '', attachmentIds = [])` | `chats:edit-queue` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `revision`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `action`: `'pause'`, `'resume'`, `'remove'`, `'up'`, `'down'`, `'edit'`, `'files'` or `'use-folder'`; `id`: `null` or a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) (default `null`); `text`: text of at most 50000 characters (default `''`); `attachmentIds`: up to 10 distinct staged attachment IDs (default `[]`) | Check this queue change. |
+| `chats.submit(chatId, text, attachmentIds = [], invitees?, handoff?)` | `chats:submit` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `invitees`: up to 40 distinct bot ids (including `main` for Gizmo) (optional); `handoff`: "solo" or a chat ID, reply ID and 1 to 4 distinct contributor IDs (optional) | |
 | `chats.cancel(chatId)` | `chats:cancel` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.setReasoning(chatId, visible)` | `chats:set-reasoning` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `visible`: a boolean | Invalid reasoning setting. |
 | `chats.pickDirectory(chatId)` | `chats:pick-directory` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
@@ -1016,6 +1096,7 @@ in main.
 | `chats.answer(chatId, requestId, value)` | `chats:answer` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.answerCredential(chatId, requestId, value)` | `chats:answer-credential` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `value`: `{ username, password }` (text) or `null` | Invalid credential answer. |
 | `chats.taskState(chatId)` | `chats:task-state` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
+| `chats.controlPlan(chatId, revision, index, action, text = '')` | `chats:control-plan` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `revision`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `index`: a safe integer, from 0 to 29; `action`: `'instruct'`, `'skip'`, `'pause'`, `'up'` or `'down'`; `text`: text of at most 2000 characters (default `''`) | Invalid plan change. |
 | `chats.updateTask(chatId, taskId, text)` | `chats:task-update` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.sideQuestion(chatId, text)` | `chats:side-question` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `text`: text of at most 4000 characters, not blank | Type a question of at most 4,000 characters after /btw. |
 | `chats.dismissSide(chatId, id)` | `chats:side-dismiss` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `id`: a safe integer | Invalid side question. |
@@ -1029,9 +1110,11 @@ in main.
 | `chats.onEvent(cb)` | `event` (subscription) | none | |
 | `chats.routing(chatId)` | `chats:routing` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.context(chatId)` | `chats:context` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
-| `searchHistory(chatId, query, filter, offset = 0)` | `history:search` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `query`: text of at most 200 characters; `filter`: `'all'`, `'chats'`, `'pinned'`, `'reports'`, `'tasks'` or `'files'`; `offset`: a safe integer, at least 0 (default `0`) | Invalid history search. |
-| `historyDetail(chatId, sessionId, page = 0)` | `history:detail` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters, not blank; `page`: a safe integer, at least 0 (default `0`) | Invalid conversation. |
-| `revealHistoryFile(chatId, sessionId, id)` | `history:reveal` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters, not blank; `id`: a saved document or attachment id (`/^(?:a[1-9][0-9]{0,5}\|h[0-9a-f]{64})$/`) | Invalid file. |
+| `searchHistory(chatId, query, filter, offset = 0, scope = 'current', from = '', through = '')` | `history:search` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `query`: text of at most 200 characters; `filter`: `'all'`, `'chats'`, `'pinned'`, `'reports'`, `'tasks'`, `'files'`, `'documents'`, `'attachments'`, `'memories'` or `'skills'`; `offset`: a safe integer, at least 0 (default `0`); `scope`: text of at most 8 characters, not blank (default `'current'`); `from`: text of at most 10 characters (default `''`); `through`: text of at most 10 characters (default `''`) | Invalid history search. |
+| `cancelHistory(chatId)` | `history:cancel` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
+| `historyDetail(chatId, sessionId, page = 0, reference?)` | `history:detail` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters, not blank; `page`: a safe integer, at least 0 (default `0`); `reference`: text of 32 to 32 characters (optional) | Invalid conversation. |
+| `openHistoryChat(chatId, sessionId, reference?)` | `history:open-chat` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters, not blank; `reference`: text of 32 to 32 characters (optional) | Invalid conversation. |
+| `revealHistoryFile(chatId, sessionId, id, reference?)` | `history:reveal` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters, not blank; `id`: a saved document or attachment id (`/^(?:a[1-9][0-9]{0,5}\|h[0-9a-f]{64})$/`); `reference`: text of 32 to 32 characters (optional) | Invalid file. |
 | `historyStorage()` | `sessions:storage` | none | |
 | `preferences()` | `preferences:get` | none | |
 | `setPreferences(changes)` | `preferences:set` | `changes`: an object | Invalid preferences. |
@@ -1071,6 +1154,7 @@ in main.
 | `browser.openBookmark(bookmarkId, chatId?)` | `browser:bookmark-open` | `bookmarkId`: a bookmark id (`/^b[1-9][0-9]{0,8}$/`); `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) (optional) | Invalid bookmark. |
 | `artifacts.show(chatId, id)` | `artifacts:show` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `id`: an artifact id (`/^a[1-9][0-9]{0,5}$/`) | |
 | `artifacts.reload()` | `artifacts:reload` | none | |
+| `artifacts.stage(chatId, conversationId, id, version, updatedAt, compare = false)` | `artifacts:stage` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `conversationId`: text of at most 160 characters, not blank; `id`: an artifact id (`/^a[1-9][0-9]{0,5}$/`); `version`: a safe integer, at least 1; `updatedAt`: a safe integer, at least 0; `compare`: a boolean (default `false`) | Invalid file reference. |
 | `artifacts.clear()` | `artifacts:clear` | none | |
 | `artifacts.setBounds(bounds)` | `artifacts:bounds` | `bounds`: `{ x, y, width, height }` (whole numbers from 0 to 20000) or `null` | Invalid artifact bounds. |
 | `artifacts.saveAs(chatId, id)` | `artifacts:save-as` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `id`: an artifact id (`/^a[1-9][0-9]{0,5}$/`) | |
@@ -1092,6 +1176,7 @@ in main.
 | `permissions()` | `permissions` | none | |
 | `addPermission(rule)` | `permission-add` | none | |
 | `removePermission(index, id)` | `permission-remove` | `index`: a safe integer; `id`: a rule id (`/^[0-9a-f]{16}$/`) | Invalid rule removal. |
+| `removeScopedPermission(scope, bot, id)` | `permission-revoke` | `scope`: `'task'` or `'bot'`; `bot`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `id`: a rule id (`/^[0-9a-f]{16}$/`) | Invalid scoped permission. |
 | `movePermission(index, direction, id)` | `permission-move` | `index`: a safe integer; `direction`: `'up'` or `'down'`; `id`: a rule id (`/^[0-9a-f]{16}$/`) | Invalid rule move. |
 | `subagents.view()` | `subagents` | none | |
 | `subagents.save(settings)` | `subagents-save` | none | |
@@ -1101,15 +1186,19 @@ in main.
 | `memories(botId)` | `memories` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
 | `relatedMemories(botId, query)` | `memory-related` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `query`: text of at most 512 characters, not blank | Invalid memory query. |
 | `saveMemory(botId, fields)` | `memory-save` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `fields`: an object | Invalid memory. |
+| `setMemoryRecall(botId, name, revision, enabled)` | `memory-recall` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters; `enabled`: a boolean | Invalid memory preference. |
 | `deleteMemory(botId, name, revision?)` | `memory-delete` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters (optional) | Invalid memory. |
 | `undoMemory(botId, name, version)` | `memory-undo` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text; `version`: a safe integer | Invalid memory. |
 | `skills(botId)` | `skills` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
 | `optionalSkills(botId)` | `optional-skills` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
-| `setOptionalSkill(botId, name, enabled)` | `optional-skill-set` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: `'front-end-design'`, `'network-engineering'`, `'windows-client'`, `'windows-server'`, `'windows-rollout'`, `'accessibility-review'`, `'release-readiness'`, `'incident-review'`, `'spreadsheet-audit'`, `'data-visualization'`, `'user-research'`, `'project-planning'` or `'technical-writing'`; `enabled`: a boolean | Invalid optional skill. |
+| `setOptionalSkill(botId, name, enabled)` | `optional-skill-set` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: `'front-end-design'`, `'network-engineering'`, `'windows-client'`, `'windows-server'`, `'windows-rollout'`, `'accessibility-review'`, `'release-readiness'`, `'incident-review'`, `'spreadsheet-audit'`, `'data-visualization'`, `'user-research'`, `'project-planning'`, `'technical-writing'`, `'mail-digest'`, `'meeting-prep'`, `'meeting-notes'`, `'weekly-plan'`, `'evidence-brief'`, `'web-forms'`, `'document-builder'`, `'expense-report'`, `'file-organizer'` or `'project-update'`; `enabled`: a boolean | Invalid optional skill. |
 | `learning.pstackCatalog()` | `pstack-catalog` | none | |
 | `learning.pstackPreview(botId, name)` | `pstack-preview` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 57 characters | Invalid pstack skill. |
 | `learning.pstackInstall(botId, id)` | `pstack-install` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `id`: text of 36 to 36 characters | Invalid pstack review. |
 | `learning.view(botId)` | `learning` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
+| `learning.teamwork()` | `teamwork` | none | |
+| `learning.setTeamScope(scope)` | `teamwork-scope` | `scope`: `'shared'`, `'all'` or `'off'` | Invalid teamwork setting. |
+| `learning.decideTeamwork(id, decision)` | `teamwork-decide` | `id`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `decision`: `'approve'`, `'dismiss'`, `'undo'` or `'forget'` | Invalid teamwork decision. |
 | `learning.history(botId, name)` | `learning-history` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text | Invalid skill. |
 | `learning.undo(botId, name, version?)` | `learning-undo` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text; `version`: `null` or a safe integer (default `null`) | Invalid skill. |
 | `learning.restore(botId, name, version)` | `learning-restore` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text; `version`: a safe integer | Invalid version. |
@@ -1121,9 +1210,18 @@ in main.
 | `review.list()` | `review-list` | none | |
 | `review.detail(id, page = 0)` | `review-detail` | `id`: text of at most 160 characters, not blank; `page`: a safe integer, at least 0 (default `0`) | Invalid run. |
 | `review.mark(id, done)` | `review-mark` | `id`: text of at most 160 characters, not blank; `done`: a boolean | Invalid review. |
+| `review.continue(id, ticket, edit?)` | `review-continue` | `id`: text of at most 160 characters, not blank; `ticket`: a rule id (`/^[0-9a-f]{16}$/`); `edit`: a single new name (up to 100 characters) and, only for a plain text note, text up to 700 characters (optional) | Invalid review decision. |
 | `schedule()` | `schedule` | none | |
-| `outlook.threads(subject)` | `outlook-threads` | `subject`: text of at most 120 characters | Invalid Outlook subject. |
-| `outlook.watch(choice, botId, mode, minutes, deadline)` | `outlook-watch` | `choice`: text of at most 64 characters, not blank; `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `mode`: `'reply'` or `'deadline'`; `minutes`: a safe integer, from 5 to 1440; `deadline`: a safe integer, at least 1 | Invalid Outlook watch. |
+| `events.source(botId, source, taskId = null, pickFolder = false)` | `event-source` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `source`: `'file'`, `'outlook'`, `'gmail'` or `'task'`; `taskId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) (default `null`); `pickFolder`: a boolean (default `false`) | Invalid event source. |
+| `events.create(choice, fields)` | `event-create` | `choice`: text of at most 64 characters, not blank; `fields`: an object | Invalid event trigger. |
+| `brief.status(botId, keys)` | `brief-status` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | Invalid brief items. |
+| `brief.change(botId, key, action, date, revision)` | `brief-change` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `key`: text of 64 to 64 characters; `action`: `'dismiss'`, `'resolve'`, `'today'`, `'tomorrow'`, `'date'` or `'undo'`; `date`: text of at most 10 characters; `revision`: `null` or text of 36 to 36 characters | Invalid brief decision. |
+| `taskHistory.view(id)` | `task-history` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid task. |
+| `taskHistory.reset(id, revision)` | `task-history-reset` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `revision`: text of at most 64 characters, not blank | Invalid task history. |
+| `outlook.threads(subject, hint = '')` | `outlook-threads` | `subject`: text of at most 120 characters; `hint`: text of at most 2048 characters (default `''`) | Invalid Outlook subject. |
+| `outlook.watch(choice, botId, mode, minutes, deadline)` | `outlook-watch` | `choice`: text of at most 64 characters, not blank; `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `mode`: `'reply'`, `'deadline'` or `'both'`; `minutes`: `5`, `15`, `30`, `60`, `240` or `1440`; `deadline`: a safe integer, at least 1 | Invalid Outlook watch. |
+| `gmail.threads(subject, hint = '')` | `gmail-threads` | `subject`: text of at most 120 characters; `hint`: text of at most 2048 characters (default `''`) | Invalid Gmail subject. |
+| `gmail.watch(choice, botId, mode, minutes, deadline)` | `gmail-watch` | `choice`: text of at most 64 characters, not blank; `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `mode`: `'reply'`, `'deadline'` or `'both'`; `minutes`: `5`, `15`, `30`, `60`, `240` or `1440`; `deadline`: a safe integer, at least 1 | Invalid Gmail watch. |
 | `createScheduledTask(fields)` | `schedule-create` | none | |
 | `scheduleAction(id, action, payload = null)` | `schedule-action` | `id`: text; `action`: text | Invalid scheduled task action. |
 | `bots.view()` | `bots` | none | |
@@ -1165,7 +1263,7 @@ in main.
 | `connections.apps.status()` | `apps-status` | none | |
 | `connections.apps.connect(app, token, remember, scheduled)` | `apps-connect` | `app`: text of 1 to 26 characters, not blank; `token`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean | Invalid app connection. |
 | `connections.apps.google(scopes, remember, scheduled)` | `apps-google` | `scopes`: a list of 1 to 20 distinct app permission IDs; `remember`: a boolean; `scheduled`: a boolean | Invalid Google access request. |
-| `connections.apps.tanium(host, key, remember, scheduled, api?)` | `apps-tanium` | `host`: text of 4 to 320 characters, not blank; `key`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean; `api`: `'gateway'` or `'server'` (optional) | Invalid Tanium connection. |
+| `connections.apps.tanium(host, key, remember, scheduled, api?, c2c?)` | `apps-tanium` | `host`: text of 4 to 320 characters, not blank; `key`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean; `api`: `'gateway'`, `'gateway-cac'` or `'server'` (optional); `c2c`: a boolean (optional) | Invalid Tanium connection. |
 | `connections.apps.cancel()` | `apps-cancel` | none | |
 | `connections.apps.refresh(app)` | `apps-refresh` | `app`: text of 1 to 26 characters, not blank | Invalid app. |
 | `connections.apps.disconnect(app)` | `apps-disconnect` | `app`: text of 1 to 26 characters, not blank | Invalid app. |

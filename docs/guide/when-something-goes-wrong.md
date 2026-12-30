@@ -12,7 +12,7 @@ Most problems are a task that went the wrong way, a model service that does not 
 When a reply ends with an error, **Try again** repeats the request. If it keeps failing:
 
 - Open Settings, AI model and check the connection: the service may be down, the key may have changed, or a usage limit may have been reached. When a service reports a usage limit, Gizmo pauses it until the limit resets and uses another one you have connected.
-- Try another model from the model picker beside Send.
+- Select the bot’s name above the conversation, then select the current model to try another one.
 
 ## A website does not work
 
@@ -34,6 +34,6 @@ Gizmo returns a link to the new issue or to a matching recent report. If it lose
 
 ## Debug packs
 
-When something fails, Gizmo saves a debug pack on this computer: what was running, the error and recent events. It leaves out your conversations, page content, keys, passwords and what tools were asked to do. Find the packs under **Activity and diagnostics** in the bot's ⋯ menu, where each can be copied or opened. Nothing is sent anywhere: a pack is there for you, or for someone you choose to give it to.
+When something fails, Gizmo saves a debug pack on this computer with the error, recent events and what was running. It leaves out your conversations, page content, keys, passwords and what tools were asked to do. Open **⋯ → Activity and diagnostics** in the chat header to copy or open a pack. You decide whether to share it.
 
 The reference is in [Troubleshooting](../troubleshooting.md).

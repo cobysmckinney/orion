@@ -3,15 +3,18 @@ import { LoadError } from './LoadError.jsx';
 import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { Icon, IconButton } from './Icons.jsx';
 import { EditorForm, useFields } from './EditorForm.jsx';
-import { Button, Toggle, ConfirmButton, useLoader, SettingsGroup, SettingRow, SettingSelect, SearchField, onMenuKeys } from './ui.jsx';
+import { SuggestionInput } from './SuggestionInput.jsx';
+import { Button, Toggle, ConfirmButton, useLoader, SettingsGroup, SettingRow, SettingSelect, SearchField, onMenuKeys, Select } from './ui.jsx';
 import { ContextWindowSettings, ProvidersSettings } from './ProvidersSettings.jsx';
 import { UpdatesSettings } from './UpdatesSettings.jsx';
 import { SubagentsSettings } from './SubagentsSettings.jsx';
 import { ConnectionsSettings } from './ConnectionsSettings.jsx';
 import { DictationSettings } from './Dictation.jsx';
 import { CustomToolsSettings } from './CustomToolsSettings.jsx';
+import { ScopedPermissions } from './ScopedPermissions.jsx';
 import { DataTransferSettings } from './DataTransferSettings.jsx';
 import { LEARNING_MODE_LABELS } from './learning-view.js';
+import { TeamworkSettings } from './TeamworkSettings.jsx';
 import { SETTINGS_TABS, settingsTab, tabAfterKey, findSettings } from './settings-tabs.js';
 import { byteLabel } from './text-format.js';
 import { IS_MAC } from './app-shortcuts.js';
@@ -71,11 +74,12 @@ function SettingsTabs({ tab, onTab }) {
         <div role="tablist" aria-orientation="vertical" aria-label="Advanced settings">{tabs('advanced')}</div>
       </details>
     </div>
-    <select className="settings-compact" hidden={searching} value={tab} aria-label="Settings section" onChange={event => onTab(event.target.value)}>
+    <Select className="settings-compact" hidden={searching} value={tab} aria-label="Settings section" onChange={event => onTab(event.target.value)}>
       {['plain', 'advanced'].map(group => <optgroup key={group} label={group === 'plain' ? 'Settings' : 'Advanced'}>
-        {SETTINGS_TABS.filter(entry => entry[3] === group).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        {SETTINGS_TABS.filter(entry => entry[3] === group).map(([id, label, icon]) =>
+          <option key={id} value={id}><Icon name={icon} size={16} />{label}</option>)}
       </optgroup>)}
-    </select>
+    </Select>
     {searching && <div className="settings-results">
       <span className="caption" role="status">{results.length ? `${results.length} ${results.length === 1 ? 'match' : 'matches'}` : 'No settings found'}</span>
       {results.map(item => {
@@ -116,8 +120,20 @@ function TextSetting({ value, onCommit, secret = false, ...input }) {
 }
 
 function BehaviorSettings({ values, commit, preferences, onPreferences }) {
+  const follows = !values.runsDisabled && values.schedulerEnabled && preferences?.automaticFollowUps !== false;
   return <>
     <SettingsGroup id="settings-scheduling" title="All bots">
+      {preferences && onPreferences && <Toggle id="automatic-follow-ups" label="Let bots message me first"
+        description={values.runsDisabled ? 'Paused by your administrator.' : !values.schedulerEnabled ? 'Paused while scheduled tasks are off.' :
+          'Bots can follow up on chats, assignments, notes, new files or unresolved tasks. Up to 16 model checks and four follow-ups a day across all bots. Mute a bot in Activity.'}
+        disabled={values.runsDisabled || !values.schedulerEnabled}
+        checked={follows}
+        onChange={automaticFollowUps => onPreferences({ automaticFollowUps })} />}
+      {preferences && onPreferences && <Toggle id="automatic-actions" label="Let bots take action on their own"
+        description={follows ? 'Bots can save drafts in Files. Specialists can also work on documents in their own folder using their saved instructions. Up to two actions a day across all bots. Work can use additional model requests.'
+          : 'Requires automatic follow-ups and scheduled tasks to be on.'}
+        disabled={!follows} checked={follows && preferences.automaticActions !== false}
+        onChange={automaticActions => onPreferences({ automaticActions })} />}
       <Toggle setting="SCHEDULER_ENABLED" label="Run scheduled tasks" disabled={values.runsDisabled}
         description={values.runsDisabled ? 'Paused by your administrator. Your schedule is saved.' : 'Turn off to pause every schedule. You can still message your bots.'}
         checked={!values.runsDisabled && values.schedulerEnabled} onChange={value => commit({ schedulerEnabled: value })} />
@@ -127,11 +143,12 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
     </SettingsGroup>
     <SettingsGroup title="Replies">
       {preferences && onPreferences &&
-        <Toggle id="show-usage" label="Show usage and cost" description="Show totals under replies and in the bot menu."
+        <Toggle id="show-usage" label="Show usage and cost" description="Show totals under replies and in the conversation menu."
           checked={preferences.showUsage} onChange={value => onPreferences({ showUsage: value })} />
       }
     </SettingsGroup>
     <LearningSettings values={values} commit={commit} />
+    <TeamworkSettings api={api} learningMode={values.learningMode} />
   </>;
 }
 
@@ -143,7 +160,7 @@ function WindowSettings({ values, commit }) {
   return <SettingsGroup id="settings-window" title="Window and notifications">
     <SettingSelect setting="ON_CLOSE" label="When I close the window during a task"
       value={values.onClose} onChange={onClose => commit({ onClose })} choices={ON_CLOSE_LABELS} />
-    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Let me know when a bot finishes or needs me while Gizmo is in the background."
+    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Let me know when a bot finishes, follows up or needs me while Gizmo is in the background."
       checked={values.notifyChats} onChange={value => commit({ notifyChats: value })} />
   </SettingsGroup>;
 }
@@ -195,7 +212,16 @@ function ContextSettings({ values, commit }) {
         <option value="model">Summarize with the model</option>
         <option value="deterministic">Keep a plain record</option>
       </SettingSelect>
-      <SettingRow setting="CONTEXT_TOKENS" label="Context window" description="In tokens, if you know your model's limit. Empty uses a character budget.">
+      <Toggle setting="BACKGROUND_COMPACTION" label="Prepare summaries in the background"
+        description="Keep long chats responsive. A model summary can use an extra paid request. A plain record stays local."
+        checked={values.backgroundCompaction} onChange={backgroundCompaction => commit({ backgroundCompaction })} />
+      <SettingRow setting="AUTO_COMPACT_TOKENS" label="Use a prepared summary at"
+        description="Estimated input tokens. Gizmo starts preparing earlier and adjusts for smaller windows.">
+        <TextSetting inputMode="numeric" className="short-input" value={String(values.autoCompactTokens ?? 275000)}
+          disabled={!values.backgroundCompaction} onCommit={value => commit({ autoCompactTokens: Number(value) })}
+          aria-label="Automatic compaction threshold in tokens" />
+      </SettingRow>
+      <SettingRow setting="CONTEXT_TOKENS" label="Context window" description="The model's actual limit in tokens. Leave empty for automatic selection.">
         <TextSetting inputMode="numeric" className="short-input" value={values.contextTokens}
           onCommit={value => commit({ contextTokens: value })} placeholder="200000" aria-label="Context window" />
       </SettingRow>
@@ -245,21 +271,21 @@ const BLANK_RULE = { tool: '', decision: 'allow', command: '', path: '', operati
 // tools: the tool names Gizmo knows now; a rule for another name is saved
 // but matches nothing until such a tool exists.
 function RuleForm({ tools, onAdded, onCancel }) {
-  const { values: rule, input } = useFields(BLANK_RULE);
+  const { values: rule, input, change } = useFields(BLANK_RULE);
   const name = rule.tool.trim();
-  const unknown = Boolean(name) && name !== '*' && Array.isArray(tools) && tools.length > 0 && !tools.includes(name);
+  const choices = Array.isArray(tools) ? tools : [];
+  const unknown = Boolean(name) && name !== '*' && choices.length > 0 && !choices.includes(name);
   return <EditorForm aria-label="Add a rule" onSubmit={() => api.addPermission(rule).then(onAdded)} onCancel={onCancel} submitLabel="Add rule">
     <h2>Add a rule</h2>
     <div className="rule-form">
-      <input {...input('tool')} placeholder="Tool, e.g. run_shell or *" aria-label="Tool" required
-        list="permission-tools" aria-describedby={unknown ? 'permission-tool-warning' : undefined} />
-      {Array.isArray(tools) && <datalist id="permission-tools">{tools.map(tool => <option key={tool} value={tool} />)}</datalist>}
-      <select {...input('decision')} aria-label="Decision">
+      <SuggestionInput id="permission-tools" label="Tool" choices={choices} value={rule.tool} onChange={value => change('tool', value)}
+        placeholder="Tool, e.g. run_shell or *" required aria-describedby={unknown ? 'permission-tool-warning' : undefined} />
+      <Select {...input('decision')} aria-label="Decision">
         {DECISIONS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-      </select>
+      </Select>
       <input className="wide" {...input('path')} placeholder="Path, e.g. ~/Work/** (optional)" aria-label="Path pattern" />
       <input className="wide" {...input('command')} placeholder="Command pattern, e.g. ^git status$ (optional)" aria-label="Command pattern" />
-      <input className="wide" {...input('operation')} placeholder="Browser operation, e.g. click (optional)" aria-label="Browser operation" />
+      <input className="wide" {...input('operation')} placeholder={name === 'ask_bot' ? 'invite for bot invitations' : 'Tool operation, e.g. click (optional)'} aria-label="Tool operation" />
     </div>
     {unknown && <p id="permission-tool-warning" className="form-warning" role="status">
       No tool is named {name} right now. The rule can be saved, but it matches nothing until a tool with that name exists.</p>}
@@ -270,14 +296,15 @@ function RuleForm({ tools, onAdded, onCancel }) {
 // command itself, other command rules the pattern.
 function RuleRow({ item, detail, index, onRemove, onMove, first, last }) {
   const scripts = item?.scripts && typeof item.scripts === 'object' ? Object.keys(item.scripts).length : 0;
+  const invitation = item?.tool === 'ask_bot' && item.operation === 'invite';
   return <div className="rule-row hstack">
     <div className="row-main">
       <span className={`tag ${decisionTag[item?.decision] ?? ''}`}>{DECISIONS.find(([id]) => id === item?.decision)?.[1] ?? String(item?.decision ?? '')}</span>
-      <strong>{item?.tool === '*' ? 'Any tool' : String(item?.tool ?? '')}</strong>
+      <strong>{invitation ? 'Bot invitations' : item?.tool === '*' ? 'Any tool' : String(item?.tool ?? '')}</strong>
       {typeof item?.command === 'string' && (typeof detail?.exactCommand === 'string'
         ? <code>exactly: {detail.exactCommand}</code> : <code>command matches {item.command}</code>)}
       {typeof item?.path === 'string' && <code>path {item.path}</code>}
-      {typeof item?.operation === 'string' && <code>{item.operation}</code>}
+      {typeof item?.operation === 'string' && <code>{invitation ? 'ask_bot invite' : item.operation}</code>}
       {typeof item?.cwd === 'string' && <code>in {item.cwd}</code>}
       {scripts > 0 && <span className="rule-note caption">while its {scripts === 1 ? 'script file is' : `${scripts} script files are`} unchanged</span>}
       {typeof item?.note === 'string' && item.note && <span className="rule-note caption">{item.note}</span>}
@@ -312,16 +339,19 @@ function Permissions({ onError }) {
     <details className="connection-options">
       <summary>How rules work</summary>
       <p className="settings-empty">Blocks also apply to scheduled work. Use Move up or Move down to change the order of Allow and Ask rules.</p>
-      <p className="settings-empty">Always allow adds a rule at the top. Risky commands still ask unless you chose Always allow for that exact command in that folder.</p>
+      <p className="settings-empty">All-bot rules also apply to future bots. An allowance for a bot or task can answer the same Ask prompt. New matching Ask rules require a new decision.</p>
+      <p className="settings-empty">Risky commands still ask unless you allowed that exact command in that folder and its scripts are unchanged. Required reviews always ask.</p>
     </details>
     <LoadError request={request} label="saved rules" />
+    {data?.scopes && <ScopedPermissions scopes={data.scopes} request={request} onError={onError} remove={api.removeScopedPermission} />}
+    <h3 className="rule-section-head">Rules for all bots</h3>
     {adding && <RuleForm tools={data?.tools} onAdded={next => { setData(next); setAdding(false); }} onCancel={() => setAdding(false)} />}
     {blocks.length > 0 && <p className="rule-section-head">Block: apply wherever they are</p>}
     {blocks.map((entry, position) => row(entry, position, blocks))}
     {ordered.length > 0 && <p className="rule-section-head">Allow and ask: checked from the top, the first match decides</p>}
     {ordered.map((entry, position) => row(entry, position, ordered))}
     {others.map((entry, position) => row(entry, position, others))}
-    {data && !rules.length && !data.warnings.length && !adding && <p className="settings-empty">No saved rules. Gizmo works on its own and asks before sensitive actions.</p>}
+    {data && !rules.length && !data.warnings.length && !adding && <p className="settings-empty">No global rules. Gizmo follows each task’s approval settings.</p>}
     {data?.warnings.map(warning => <p key={warning} className="form-error">{warning}</p>)}
   </SettingsGroup>;
 }

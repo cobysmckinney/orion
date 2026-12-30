@@ -4,15 +4,15 @@ import React, { useState } from 'react';
 import { Briefing } from './Briefing.jsx';
 import { RunReport } from './RunReport.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
-import { Button, ConfirmButton, Field, Toggle, useLoader, useMinute, whenLabel, LineDiff, SettingsLink } from './ui.jsx';
+import { Button, ConfirmButton, Field, Toggle, useLoader, useMinute, whenLabel, LineDiff, SettingsLink, Select } from './ui.jsx';
 import { IconButton } from './Icons.jsx';
 import { MAX_INTERVAL_DAYS, MIN_INTERVAL_MINUTES, MINUTES_PER_UNIT } from '../../schedule-spec.js';
-import { schedulerNotice, DAYS,
+import { schedulerNotice, DAYS, runNowUnavailable,
   scheduleFileNoticeText, scheduleFileNoticeDismissed, dismissScheduleFileNotice } from './schedule-view.js';
 import { outcomeTagClass } from './outcome-tags.js';
 import { SchedulePreview } from './SchedulePreview.jsx';
 import { refusedStepsLine } from '../../approval-wording.js';
-import { executionLine, executionPhase } from '../../run-outcome.js';
+import { executionLine } from '../../run-outcome.js';
 
 const api = window.orion;
 
@@ -25,7 +25,7 @@ export function WhenFields({ form, input, allowManual, schedule, item, preview =
   return <>
     <div className="when-fields">
       <Field label="When to run">
-        <select {...input('kind')}>
+        <Select {...input('kind')}>
           {allowManual && <option value="manual">On demand</option>}
           <option value="weekdays">Weekdays</option>
           <option value="daily">Every day</option>
@@ -33,19 +33,19 @@ export function WhenFields({ form, input, allowManual, schedule, item, preview =
           <option value="interval">Repeat at an interval</option>
           <option value="once">Once</option>
           <option value="cron">Custom (cron)</option>
-        </select>
+        </Select>
       </Field>
       {needsTime && <Field label="Time">
         <input type="time" {...input('time')} required />
       </Field>}
       {kind === 'weekly' && <Field label="Day">
-        <select {...input('day')}>{DAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</select>
+        <Select {...input('day')}>{DAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</Select>
       </Field>}
       {kind === 'interval' && <Field label="Every">
         <div className="model-row">
           <input type="number" min={unit === 'm' ? MIN_INTERVAL_MINUTES : 1}
             max={MAX_INTERVAL_DAYS * MINUTES_PER_UNIT.d / MINUTES_PER_UNIT[unit]} required {...input('every')} />
-          <select aria-label="Interval unit" {...input('unit')}><option value="m">minutes</option><option value="h">hours</option><option value="d">days</option></select>
+          <Select aria-label="Interval unit" {...input('unit')}><option value="m">minutes</option><option value="h">hours</option><option value="d">days</option></Select>
         </div>
       </Field>}
       {kind === 'once' && <Field label="Date and time">
@@ -60,10 +60,16 @@ export function WhenFields({ form, input, allowManual, schedule, item, preview =
   </>;
 }
 
-// The quiet banner at the top of the Bots page when
-// schedule.json could not be read and was set aside (#778). notice:
-// scheduler.fileNotice from main.
+// A damaged file and an interrupted check can need separate decisions.
 export function ScheduleFileNotice({ notice }) {
+  if (!notice) return null;
+  return <>
+    <ScheduleNotice notice={notice} />
+    {notice.damage && <ScheduleNotice notice={notice.damage} />}
+  </>;
+}
+
+function ScheduleNotice({ notice }) {
   const [dismissed, setDismissed] = useState(null);
   const message = scheduleFileNoticeText(notice);
   if (!message || dismissed === notice.kept || scheduleFileNoticeDismissed(notice)) return null;
@@ -84,7 +90,7 @@ export function SchedulerLine({ scheduler, background, count = 0 }) {
   return <>
     <details className="scheduler-note page-note" open={notice.tone === 'warning'}>
       <summary>{notice.text}</summary>
-      <p>{notice.details} Each run saves a report and sends a notification. {background?.supported && <SettingsLink tab="general" anchor="window" />}</p>
+      <p>{notice.details} Each run saves a report. Choose notifications when editing a recurring task. {background?.supported && <SettingsLink tab="general" anchor="window" />}</p>
     </details>
   </>;
 }
@@ -96,22 +102,30 @@ export function NotebookDiff({ diff, label }) {
   return <LineDiff diff={diff} label={label} />;
 }
 
-export function useNotebookVersions(bot) {
-  return useLoader(() => api.bots.notebookHistory(bot.id), null, `${bot.id}:${bot.notebookRevision}`);
+export function useNotebookVersions({ id, notebookRevision }) {
+  // Refresh in place so open comparisons stay mounted. Keep the revision
+  // with the list so an older list can't restore over a newer notebook.
+  return useLoader(async () => ({
+    versions: await api.bots.notebookHistory(id), revision: notebookRevision,
+  }), notebookRevision, id);
 }
 
 // What one run changed in the notebook: the diff of the version it wrote.
 function RunNotebookChange({ bot, version }) {
   const { data, error } = useNotebookVersions(bot);
   if (error) return <p className="load-error">{error}</p>;
-  if (!data) return <p className="page-note">Loading…</p>;
-  const entry = data.find(item => item.version === version);
+  if (!data || data.revision !== bot.notebookRevision) return <p className="page-note">Loading…</p>;
+  const entry = data.versions.find(item => item.version === version);
   if (!entry) return <p className="page-note">That version of the notebook is no longer kept.</p>;
   return <NotebookDiff diff={entry.diff} label={`What this run changed in the notebook (version ${version})`} />;
 }
 
 export function useRunTime(item, empty = '') {
   const now = useMinute();
+  if (item.event && item.enabled) {
+    if (item.event.retrying) return 'Inbox unavailable';
+    return item.event.checked ? `Checked ${whenLabel(new Date(item.event.checked).toJSON(), now)}` : '';
+  }
   if (item.enabled && item.nextRunAt) return `Next ${whenLabel(item.nextRunAt, now)}`;
   return item.lastRunAt ? `Last ${whenLabel(item.lastRunAt, now)}` : empty;
 }
@@ -119,19 +133,19 @@ export function useRunTime(item, empty = '') {
 export function ScheduleSwitch({ item, onAction, disabled = false }) {
   const { id, enabled, runsDisabled } = item;
   if (item.watch?.closed || (!item.schedule && enabled)) return null;
-  return <Toggle hideLabel label={`Schedule for ${item.name}`} checked={enabled} disabled={disabled || (runsDisabled && !enabled)}
-    title={enabled ? 'Pause schedule' : 'Resume schedule'} onChange={on => onAction(id, on ? 'resume' : 'pause')} />;
+  const label = item.event ? 'trigger' : 'schedule';
+  return <Toggle hideLabel label={`${item.event ? 'Trigger' : 'Schedule'} for ${item.name}`} checked={enabled} disabled={disabled || (runsDisabled && !enabled)}
+    title={(enabled ? 'Pause ' : 'Resume ') + label} onChange={on => onAction(id, on ? 'resume' : 'pause')} />;
 }
 
 // The directory and editor offer the same actions, subject to the same
 // machine policy. A paused item can still run once without being resumed.
 export function RunControls({ item, onAction, onEdit }) {
   const { id, runsDisabled } = item;
-  const phase = executionPhase(item);
-  const unavailable = item.runNowDisabled || (phase === 'running' ? 'Already running.' : phase === 'queued' ? 'Already queued.' : '');
+  const unavailable = runNowUnavailable(item);
   return <>
     <ScheduleSwitch item={item} onAction={onAction} />
-    {!runsDisabled && !item.watch && <Button variant="text" small icon="play" onClick={() => onAction(id, 'run')} disabled={Boolean(unavailable)}
+    {!runsDisabled && !item.watch && !item.event && <Button variant="text" small icon="play" onClick={() => onAction(id, 'run')} disabled={Boolean(unavailable)}
       title={unavailable || 'Run once in the background'} aria-label={`Run now · ${item.name}`} aria-description={unavailable || undefined}> Run now</Button>}
     {onEdit && <IconButton icon="pencil" label={`Edit ${item.name}`} onClick={onEdit} />}
   </>;
@@ -141,10 +155,16 @@ export function ScheduleReports({ bot, job, onOpenSession }) {
   const item = bot ?? job;
   const { recentRuns } = item;
   const hasRuns = Array.isArray(recentRuns) && recentRuns.length > 0;
+  // A child can save a report before the scheduler publishes its counts.
+  // Earlier or transferred schedules may also lack those counters.
+  const latest = hasRuns ? recentRuns[0] : null;
+  const reported = hasRuns || job?.historyRevision || job?.lastReport;
   return <>
-    {job && !job.watch && <dl className="row-facts">
-      <dt>Last run</dt><dd>{job.lastRunAt ? `${whenLabel(job.lastRunAt)}, ${job.lastStatus}` : 'Not run yet'}</dd>
-      <dt>Times run</dt><dd>{job.runs}</dd>
+    {job && !job.watch && !job.event && <dl className="row-facts">
+      {job.lastRunAt ? <><dt>Last run</dt><dd>{whenLabel(job.lastRunAt)}{job.lastStatus && `, ${job.lastStatus}`}</dd></>
+        : latest?.started ? <><dt>Last report</dt><dd>{whenLabel(latest.started)}{latest.outcome && `, ${latest.outcome}`}</dd></>
+          : !reported && !job.runs && <><dt>Last run</dt><dd>Not run yet</dd></>}
+      {job.runs > 0 && <><dt>Times run</dt><dd>{job.runs}</dd></>}
       <dt>Workspace</dt><dd>{job.workspace}</dd>
     </dl>}
     {bot || hasRuns ? <section className="bot-section">
@@ -165,7 +185,9 @@ export function ScheduleFooter({ bot, job, onAction, onOpenSession }) {
     <div className="row-actions">
       {job?.lastSession && <Button small onClick={() => onOpenSession(job.lastSession)}>Open last run</Button>}
       {bot ? <ConfirmButton confirmLabel="Confirm removal" onConfirm={() => onAction(bot.id, 'timing', null)}>Remove schedule</ConfirmButton>
-        : <ConfirmButton confirmLabel="Confirm delete" onConfirm={() => onAction(job.id, 'remove')}>Delete task</ConfirmButton>}
+        : <ConfirmButton confirmLabel="Confirm delete" onConfirm={() => onAction(job.id, 'remove')}>
+          {job.event ? 'Delete trigger' : job.watch ? job.watch.closed ? 'Delete watch' : 'Cancel watch' : 'Delete task'}
+        </ConfirmButton>}
     </div>
   </>;
 }

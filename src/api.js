@@ -1,5 +1,6 @@
 import { checkEnvisionToken, isEnvisionAddress, apiDialect, executeEnvision, envisionTimeout } from "./envision.js";
-import { googleHeaders, googleModelPath, googleRequest, googleChunks, googleReplyResponses, googleModelEntries, googleToolHistoryAsText } from "./google-api.js";
+import { googleHeaders, googleModelPath, googleRequest, googleChunks, googleReplyResponses, googleModelEntries,
+  googleToolCallCorrection, googleToolHistoryAsText } from "./google-api.js";
 import { palantirDialect, ENVISION_MODELS, GOOGLE_API_URL } from "./provider-presets.js";
 import { isRecord } from "./is-record.js";
 import { localReply, localModels } from "./model-runtimes/index.js";
@@ -9,9 +10,11 @@ import {
   RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS, MAX_RETRY_AFTER_MS, DEFAULT_REQUEST_RETRIES,
 } from "./constants.js";
 import { TOOL_DEFINITIONS, providerToolDefinitions } from "./tool-definitions.js";
+import { measureRequest } from "./context.js";
 import { normalizeToolMode, normalizeModelId, saveConfig, isOpenAiEndpoint } from "./config.js";
 import { isUsageLimitError } from "./usage-limits.js";
 import { requestSignal } from "./request-signal.js";
+import { createWindowDetector } from "./context-window.js";
 import { abortableSleep } from "./abortable-sleep.js";
 import { classifyRequestFailure, describeRequestFailure, redactKey } from "./request-failure.js";
 
@@ -665,12 +668,36 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
     if (!clients.has(target)) clients.set(target, createClient(target.apiUrl, target.apiKey, timeoutMs, dialect));
     return clients.get(target);
   };
-  let historyRetryTarget = null;
+  // Both adjustments belong only to the route that needed them. A later
+  // failover gets the original request, and neither changes saved history.
+  let historyRetryTarget = null, correctionTarget = null;
+  function googleMessages(target, correct = target === correctionTarget) {
+    const input = target === historyRetryTarget ? googleToolHistoryAsText(messages) : messages;
+    return correct ? googleToolCallCorrection(input, mode) : input;
+  }
+  function adjustGoogleRequest(target, error) {
+    if (mode === "native" && !historyRetryTarget && error.status === 422 && palantirDialect(target.apiUrl) === "google" &&
+        classifyRequestFailure(error).kind === "bad_request" && messages.some(message => message.role === "tool")) {
+      historyRetryTarget = target;
+      return "HTTP 422. Retrying with prior tool calls and results as text";
+    }
+    // Unlike a call the agent can validate, a provider-rejected call has no
+    // usable reply. Ask once, only when tools are enabled and the note fits.
+    if (correctionTarget || error.failureKind !== "tool_call_rejected" ||
+        error.finishReason !== "MALFORMED_FUNCTION_CALL" || options.toolChoice === "none") return null;
+    const tools = options.tools ?? (mode === "native" ? TOOL_DEFINITIONS : []);
+    if (!tools.length) return null;
+    const budget = options.tuning?.maxContextChars;
+    const measured = mode === "native" ? providerToolDefinitions(tools) : null;
+    if (budget && measureRequest(googleMessages(target, true), measured).chars > budget) return null;
+    correctionTarget = target;
+    return "MALFORMED_FUNCTION_CALL. Asking the model for a corrected tool call";
+  }
   // Opens the streamed reply: chat completions, or Gemini's
   // streamGenerateContent through the same client (SSE, errors, no retries).
   const request = (target, signal) => google
     ? clientFor(target).post(googleModelPath(target.model, "streamGenerateContent"), {
-      body: buildGoogleRequest(target === historyRetryTarget ? googleToolHistoryAsText(messages) : messages, mode, options),
+      body: buildGoogleRequest(googleMessages(target), mode, options),
       query: { alt: "sse" }, stream: true,
       signal, headers: { Accept: "text/event-stream, application/json" },
     })
@@ -721,8 +748,8 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   // whichever starts first.
   async function openHedged(target, tried) {
     const first = open(target);
-    // Never duplicate a blocking query or a route-specific history retry.
-    if (envision || target === historyRetryTarget) return first.promise;
+    // Never duplicate a blocking query or a route-specific correction.
+    if (envision || target === historyRetryTarget || target === correctionTarget) return first.promise;
     const alternate = balanced && balancer ? targets.find((other) => other !== target && !tried.has(other) && balancer.isAvailable(other)) : null;
     if (!alternate) return first.promise;
     let timer;
@@ -775,6 +802,9 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
       balancer?.succeeded(handle.target, options.affinity);
       return { ...reply, provider: handle.target.name };
     } catch (error) {
+      // A discarded generation can still cost tokens. Count its final usage
+      // separately from the reply that might follow on a retry.
+      if (google && error.failureKind === "tool_call_rejected" && error.usage) options.onRejectedUsage?.(error.usage);
       if (signal?.aborted) throw signal.reason;
       if (handle?.deadline.signal.aborted) {
         // open() already accounts for timeouts before headers. A silent body
@@ -793,12 +823,9 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
       if (handle) recordFailure(error, failed);
       // A usage limit will not clear soon: never retried on the same provider.
       const limited = !emitted && error.usageLimit === true;
-      // Change the history representation once, on the rejecting route only.
-      const retryHistory = google && mode === "native" && !limited && !historyRetryTarget && error.status === 422 &&
-        palantirDialect(failed.apiUrl) === "google" && classifyRequestFailure(error).kind === "bad_request" &&
-        messages.some(message => message.role === "tool");
+      const adjustment = google && !limited && !emitted && attempt < maxRetries && adjustGoogleRequest(failed, error);
       const transientStatus = envision ? error.status === 429 || (error.status >= 500 && error.status <= 599) : isRetryableStatus(error.status);
-      const retryable = !limited && (retryHistory || transientStatus || isRetryableNetworkError(error));
+      const retryable = !limited && (adjustment || transientStatus || isRetryableNetworkError(error));
       const choices = backup && !limited ? [failed] : targets.filter((other) => !exhausted.has(other));
       const untried = choices.filter((other) => !tried.has(other));
       const movable = untried.length > 0 && (backup ? limited : !envision && balanced && (limited || isProviderSpecificStatus(error.status)));
@@ -806,14 +833,12 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
         throw limited ? Object.assign(apiError(error, mode, failed, { usageLimit: true }), { usageLimit: true }) : apiError(error, mode, failed);
       }
       // Only a move to a new provider is free of the retry budget.
-      const next = retryHistory ? { target: failed, waitMs: 0 } : pickTarget(limited ? untried : choices, tried, balancer);
+      const next = adjustment ? { target: failed, waitMs: 0 } : pickTarget(limited ? untried : choices, tried, balancer);
       if (!limited) attempt++;
-      if (retryHistory) historyRetryTarget = failed;
-      const reason = retryHistory ? "HTTP 422. Retrying with prior tool calls and results as text"
-        : retryReason(error, failed, next, balanced);
+      const reason = adjustment || retryReason(error, failed, next, balanced);
       // A retry on the same provider follows its Retry-After or our backoff.
       // The balancer's longer rest governs other requests.
-      const delay = !retryHistory && next.target === failed
+      const delay = !adjustment && next.target === failed
         ? retryDelay(attempt - 1, parseRetryAfter(error.headers?.get?.("retry-after")))
         : next.waitMs;
       if (limited && backup) onNotice(`${processing || providerLabel(failed)} reached its usage limit. Trying ${backup.name}.`);
@@ -862,14 +887,12 @@ export async function fetchAvailableModels(signal, apiUrl = process.env.API_URL,
   try {
     await loadModelSdk();
     const client = createClient(apiUrl, apiKey, timeoutMs, transport);
-    if (transport === "google") {
-      return [...new Set((await googleModels(client, combinedSignal)).map((entry) => entry.id))].sort();
-    }
-    const page = await listSdkModels(client, combinedSignal);
-    if (!Array.isArray(page.data) || page.data.some(entry => typeof entry?.id !== "string" || !entry.id.trim())) {
+    const entries = transport === "google" ? await googleModels(client, combinedSignal) : (await listSdkModels(client, combinedSignal)).data;
+    if (!Array.isArray(entries) || entries.some(entry => typeof entry?.id !== "string" || !entry.id.trim())) {
       throw new Error('Unexpected /models response: expected {"data":[{"id":"..."}]}. Use /model <model-id> to switch manually.');
     }
-    return [...new Set(page.data.map(entry => entry.id))].sort();
+    modelWindows.remember({ apiUrl, apiKey, dialect: transport }, entries);
+    return [...new Set(entries.map(entry => entry.id))].sort();
   } catch (error) {
     const reason = combinedSignal.aborted ? combinedSignal.reason : error;
     if (reason.name === "TimeoutError" || isSdkError(error, "APIConnectionTimeoutError")) {
@@ -896,6 +919,9 @@ export async function fetchModelListing(apiUrl, apiKey, signal, timeoutMs = 5000
   const page = await listSdkModels(client, requestSignal(signal, timeoutMs));
   return Array.isArray(page.data) ? page.data : [];
 }
+
+// Explicit model pickers and chat requests share validated catalog data.
+export const modelWindows = createWindowDetector({ list: fetchModelListing });
 
 // A Google-dialect endpoint's models, every page of GET /models.
 function googleModels(client, signal) {

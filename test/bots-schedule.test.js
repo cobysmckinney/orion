@@ -7,7 +7,8 @@ import { removeTreeSync } from "../src/core/remove-tree.js";
 import fs, { mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, utimesSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { agentFixture, spyOnFs } from "./helpers/fixture-home.js";
 
 agentFixture("bots-schedule");
@@ -17,7 +18,7 @@ const schedule = await import("../src/schedule.js");
 const runRecordStore = await import("../src/run-records.js");
 const bots = await import("../src/bots.js");
 const { reviewBotChat } = await import("../src/bot-chat-review.js");
-const { startScheduler, runJobHere, spawnJobProcess, stopJobRun } = await import("../src/scheduler.js");
+const { startScheduler, runJobHere, spawnJobProcess, stopJobRun, removeScheduledJob, schedulerStatus } = await import("../src/scheduler.js");
 const { createAgent } = await import("../src/agent.js");
 const { final } = await import("./helpers/model-replies.js");
 const data = await import("../src/desktop/data.js");
@@ -559,16 +560,16 @@ test("a run cut off when its scheduler died is recorded and announced by the sch
 function idleJobProcess(started) {
   return (job, { onSpawn }) => new Promise((resolve) => {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", detached: process.platform !== "win32" });
-    child.once("spawn", () => { onSpawn(child.pid); started(child); });
+    child.once("spawn", () => { onSpawn(child.pid, child); started(child); });
     child.once("close", (code) => resolve({ outcome: "Crashed", error: `Job process exited with code ${code}.` }));
   });
 }
 
 // Starts one scheduler check whose job process idles; resolves once that process runs.
-async function startIdleRun(notifications, events) {
+async function startIdleRun(notifications, events, killRun) {
   let running;
   const spawned = new Promise((resolve) => { running = resolve; });
-  const scheduler = startScheduler({ intervalMs: 60_000, runJob: idleJobProcess(running), onEvent: (event) => events.push(event),
+  const scheduler = startScheduler({ intervalMs: 60_000, runJob: idleJobProcess(running), killRun, onEvent: (event) => events.push(event),
     notify: async (args) => { notifications.push(args); } });
   const tick = scheduler.tick();
   const child = await spawned;
@@ -582,6 +583,7 @@ test("deleting a bot while its run is in progress stops the run, which leaves no
   try {
     assert.equal(bots.findBot(bot.id).last_status, "running");
     assert.equal(bots.findBot(bot.id).child_pid, child.pid);
+    if (process.platform === "linux") assert.match(bots.findBot(bot.id).child_identity, /^[0-9a-f]{64}$/);
     const closed = new Promise((resolve) => child.once("close", resolve));
     bots.deleteBot(bot.id);
     await closed;
@@ -615,6 +617,29 @@ test("removing a scheduled task while it runs stops it too, from the Schedule pa
   }
 });
 
+test("when another process removes a running task, its owner stops the child", async () => {
+  const task = schedule.addJob({ name: "Long task", schedule: "every 1h", prompt: "Work." });
+  schedule.queueJobRun(task.id, undefined, Date.now() - 1_000);
+  const notifications = [], events = [], stops = [];
+  const { scheduler, tick, child } = await startIdleRun(notifications, events, pid => {
+    stops.push(pid);
+    return child.kill("SIGKILL");
+  });
+  try {
+    const closed = once(child, "close", { signal: AbortSignal.timeout(15_000) });
+    const module = new URL("../src/scheduler.js", import.meta.url).href;
+    const guard = new URL("./helpers/machine-guard.js", import.meta.url).href;
+    execFileSync(process.execPath, ["--import", guard, "--input-type=module", "-e",
+      `import { removeScheduledJob } from ${JSON.stringify(module)}; removeScheduledJob(process.argv[1]);`, task.id]);
+    await closed;
+    await tick;
+    assert.deepEqual(stops, [child.pid]);
+    assert.equal(schedule.findJob(task.id), null);
+    assert.equal(events.at(-1).removed, true);
+    assert.deepEqual(notifications, []);
+  } finally { scheduler.stop(); child.kill("SIGKILL"); await scheduler.idle(); }
+});
+
 // #676: only deleting a bot removed its run records. A removed task left up
 // to 50 reports on disk that no page lists any more.
 test("removing a scheduled task removes its run records, from the Schedule page and from cancel_scheduled_task", async () => {
@@ -646,7 +671,7 @@ test("removing a scheduled task removes its run records, from the Schedule page 
   assert.equal(existsSync(CONFIG_DIR), true);
 });
 
-test("only a live scheduler's record of a run's process is acted on", async () => {
+test("taking the scheduler lock does not confer ownership of a recorded PID", async () => {
   const kills = [];
   const kill = async (pid) => { kills.push(pid); return true; };
   const running = { id: "aaaaaaaa", last_status: "running", child_pid: process.pid, child_started: Date.now() };
@@ -664,9 +689,54 @@ test("only a live scheduler's record of a run's process is acted on", async () =
     assert.equal(stopJobRun({ ...running, child_pid: undefined }, { kill }), false, "no process recorded yet");
     assert.equal(stopJobRun({ ...running, child_pid: 2147483646 }, { kill }), false, "the process is gone");
     assert.deepEqual(kills, []);
-    assert.equal(stopJobRun(running, { kill }), true);
-    assert.deepEqual(kills, [process.pid]);
+    assert.equal(stopJobRun(running, { kill }), false);
+    assert.deepEqual(kills, []);
   } finally { scheduler.stop(); }
+});
+
+test("a reused PID neither blocks recovery nor becomes a stop target, with or without a stale lock", async () => {
+  const other = spawn(process.execPath, ["-e", "process.on('message', value => process.send(value))"],
+    { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+  const exited = once(other, "exit");
+  try {
+    await once(other, "spawn");
+    for (const staleLock of [true, false]) {
+      const task = schedule.addJob({ name: "Interrupted", schedule: "every 1h", prompt: "Check." });
+      const claim = { ...task, last_status: "running", last_run_at: new Date().toISOString(),
+        child_pid: other.pid, child_started: Date.now() };
+      const mismatched = { ...claim, id: "bbbbbbbb", child_identity: "0".repeat(64) };
+      schedule.updateJobs(() => [claim, mismatched]);
+      if (staleLock) writeFileSync(join(CONFIG_DIR, "scheduler.lock"),
+        JSON.stringify({ pid: 2147483647, owner: "dead-owner", started: new Date().toISOString() }));
+      const notices = [], ran = [], kills = [];
+      const scheduler = startScheduler({ intervalMs: 60_000, notify: notice => notices.push(notice.job.id),
+        runJob: async entry => { ran.push(entry.id); return finishedRun(); } });
+      try {
+        await scheduler.tick();
+        await scheduler.tick();
+        assert.equal(schedulerStatus().self, true);
+        const recovered = schedule.findJob(task.id);
+        assert.equal(recovered.last_status, "Interrupted");
+        assert.equal(recovered.child_pid, undefined);
+        assert.equal(recovered.child_started, undefined);
+        assert.equal(recovered.next_run_at, task.next_run_at);
+        assert.equal(schedule.findJob(mismatched.id).last_status, "Interrupted");
+        assert.equal(schedule.findJob(mismatched.id).child_identity, undefined);
+        assert.deepEqual(notices, [task.id, mismatched.id]);
+        assert.deepEqual(ran, []);
+        assert.equal(stopJobRun(claim, { kill: pid => { kills.push(pid); return false; } }), false);
+        assert.deepEqual(kills, []);
+        // A late or restored running record can still reach Remove while
+        // the new scheduler holds the lock, before another recovery tick.
+        schedule.updateJobs(() => [claim]);
+        removeScheduledJob(task.id);
+        const reply = once(other, "message", { signal: AbortSignal.timeout(10_000) });
+        other.send(task.id);
+        const [received] = await reply;
+        assert.equal(received, task.id, "the unrelated process is still responding after removal");
+      } finally { scheduler.stop(); await scheduler.idle(); }
+    }
+  } finally { other.kill("SIGKILL"); await exited; }
 });
 
 test("a run whose job was removed meanwhile leaves no record and sends no notification", async () => {
@@ -984,6 +1054,39 @@ test("a run settles exactly the chat in its prompt, including messages received 
   assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), ["New after the prompt."]);
 });
 
+for (const edit of ["none", "before submission", "after submission"]) {
+  test(`a run that submits unchanged notes settles its prompt only if accepted and still current (edit: ${edit})`, async () => {
+    const bot = bots.createBot({ name: "Inbox", mission: "Sort mail." });
+    const { id } = bot;
+    const notes = "Skip newsletters.";
+    bots.writeNotebook(id, notes);
+    const history = bots.notebookHistory(id);
+    bots.recordChatExchange(id, { user: "Check March once." });
+    let prompt, submission;
+    const result = await runJobHere(id, { createAgent: () => ({
+      async start() {},
+      async submit(text) {
+        prompt = text;
+        bots.recordChatExchange(id, { user: "New after the prompt." });
+        if (edit === "before submission") bots.writeNotebook(id, "", { by: "user" });
+        submission = bots.writeRunNotebook(id, notes);
+        if (edit === "after submission") bots.writeNotebook(id, "Include newsletters.", { by: "user" });
+      },
+      sessionSnapshot: () => ({ messages: [{ role: "user", content: prompt }] }),
+      async quit() {},
+    }) });
+    assert.equal(result.outcome, "Finished");
+    assert.match(prompt, /USER: Check March once\./);
+    assert.doesNotMatch(prompt, /New after the prompt/);
+    assert.equal(submission.changed, false);
+    assert.equal(submission.conflict, edit === "before submission" ? "" : undefined);
+    if (edit === "none") assert.deepEqual(bots.notebookHistory(id), history);
+    const expected = edit === "none" ? ["New after the prompt."] : ["Check March once.", "New after the prompt."];
+    assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), expected);
+    assert.equal(bots.botRunPrompt(bot).includes("USER: Check March once."), edit !== "none");
+  });
+}
+
 test("a no-change review cannot settle a lesson against a notebook that has since changed", async () => {
   const { id } = bots.createBot({ name: "Inbox", mission: "Sort mail." });
   bots.writeNotebook(id, "Skip newsletters.");
@@ -1036,6 +1139,22 @@ test("a chat review keeps the queued exchange if another writer wins the noteboo
   assert.equal((await reviewBotChat(id, { callModel })).status, "conflict");
   assert.equal(bots.readNotebook(id), "From user");
   assert.equal(bots.pendingChat(id).length, 1);
+});
+
+test("notebook approval checks the original revision under lock, even for identical text", async t => {
+  const { suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
+  const { id } = bots.createBot({ name: "Shared", mission: "Sort mail." });
+  bots.writeNotebook(id, "From user");
+  bots.recordChatExchange(id, { user: "Skip newsletters" });
+  const result = await reviewBotChat(id, { readConfig: () => ({ mode: "suggest", dailyLimit: 1 }),
+    callModel: async () => ({ text: "NOTEBOOK:\nFrom review" }) });
+  assert.equal(result.status, "queued");
+  beforeNotebookLock(t, id, () => {
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(BOTS_DIR, `${id}.md`), later, later);
+  });
+  assert.throws(() => data.forBot(suggestionFromDesktop)(id, result.suggestionId, "approve"), /stale/);
+  assert.equal(bots.readNotebook(id), "From user");
 });
 
 test("a notebook save does not recreate a bot removed while waiting for the lock", async (t) => {

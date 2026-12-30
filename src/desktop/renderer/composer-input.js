@@ -33,9 +33,20 @@ export function pasteAction({ hasFiles, text, busy = false }) {
   return busy ? 'refuse' : 'attach';
 }
 
-export const BUSY_ATTACH_MESSAGE = 'Files cannot be added while a task is running. Attach them to your next message, after the task ends.';
+export const BUSY_ATTACH_MESSAGE = 'Wait for this conversation to be ready before attaching files.';
 // Shown with attachments that were staged before the task started.
-export const STAGED_ATTACHMENTS_NOTE = 'Not sent with a follow-up. These stay here for your next message.';
+export const STAGED_ATTACHMENTS_NOTE = 'Only a new task can include these files. They’ll stay here until you send one.';
+
+// An unfinished copy occupies its draft even before it has an attachment id.
+export const hasDraftFiles = draft => Boolean(draft?.staging || draft?.attachments?.length);
+
+// Start each read immediately, but keep a single completion for the whole
+// draft, in selection order. A failed read must not unlock the others.
+export function stageDraftFiles(previous, destination, load, onError) {
+  const request = Promise.resolve().then(load).catch(error => { onError(error); return []; });
+  const ready = Promise.all([previous?.ready ?? [], request]).then(([first, added]) => mergeAttachments(first, added));
+  return { ...(previous ?? destination), ready };
+}
 
 // File copies and rejected sends can finish after a chat switch. A draft
 // may already include some of those files when the message box reopens.
@@ -86,13 +97,21 @@ export function sendsAsTyped(text, suggestion) {
   return !String(suggestion.usage ?? '').trim().startsWith('<');
 }
 
-// The user's own messages in a chat, oldest first, for Up-arrow recall:
-// what they typed, without the attachment lines the conversation adds.
-const ATTACHMENT_LINES = /(?:\n\n📎 [^\n]*(?:\n📎 [^\n]*)*)$/u;
+// Both live and restored messages append the attachment names as a final
+// paragraph. A paperclip elsewhere in the message is ordinary text.
+const ATTACHMENT_LINES = /\n\n(📎 [^\n]*(?:\n📎 [^\n]*)*)$/u;
+export function sentMessageParts(text) {
+  const value = String(text ?? '');
+  const list = ATTACHMENT_LINES.exec(value);
+  if (!list) return { prompt: value, attachments: [] };
+  return { prompt: value.slice(0, list.index), attachments: list[1].split('\n').map(line => line.slice('📎 '.length)) };
+}
+
+// The user's own messages in a chat, oldest first, for Up-arrow recall.
 export function sentMessages(entries) {
   if (!Array.isArray(entries)) return [];
   return entries.filter(entry => entry?.role === 'YOU' || entry?.role === 'HISTORY')
-    .map(entry => String(entry.text ?? '').replace(ATTACHMENT_LINES, '').trim()).filter(Boolean);
+    .map(entry => sentMessageParts(entry.text).prompt.trim()).filter(Boolean);
 }
 
 // Up and Down through the sent messages, in an empty box or while a recalled

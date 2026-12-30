@@ -4,14 +4,21 @@
 import { askBefore } from "./helpers/approval-rules.js";
 import test, { beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
 import { agentFixture } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
 
 const { home, workspace } = agentFixture("task-flow");
 const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
+const { default: shellFeature } = await import("../src/features/shell-session.js");
+const { PIPE_PREFIX, PowerShellSession } = await import("../src/ps-session.js");
+const { runShellTool } = await import("../src/shell.js");
 const { finishReply } = await import("../src/api.js");
 const { final } = await import("./helpers/model-replies.js");
 const { TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
@@ -24,7 +31,7 @@ const { validOpenTask } = await import("../src/agent/continuation.js");
 const { isFailure } = await import("../src/outcomes.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { createHeadlessUI } = await import("../src/headless-ui.js");
-const { saveSession, loadSession, saveRecovery } = await import("../src/sessions.js");
+const { saveSession, loadSession, saveRecovery, sessionPath } = await import("../src/sessions.js");
 const { readBuiltInSkills } = await import("../src/extensions.js");
 const { applyChatEvent, createChat } = await import("../src/desktop/renderer/chat-store.js");
 mkdirSync(CONFIG_DIR);
@@ -55,6 +62,111 @@ async function agentWith(api, { tools = [], ui = mockUi(), deps = {} } = {}) {
 const toolResult = (agent, index = -1) => JSON.parse(agent.conversation.filter((message) => message.role === "tool").at(index).content);
 const endRuns = (ui) => ui.events.filter((event) => event[0] === "endRun").map((event) => event[1]);
 const skillName = readBuiltInSkills()[0].name;
+
+// Pause the final recovery write without blocking the event loop. A
+// synchronous save made by a concurrent command must still work normally.
+async function savingTurn(t) {
+  const waiting = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  let writes = 0;
+  const ui = mockUi();
+  ui.followUp = event => ui.events.push(["followUp", event]);
+  const { agent } = await agentWith(async () => final("Last reply."), { ui, deps: {
+    saveRecovery(state, id, owner) {
+      writes++;
+      if (writes !== 1) return saveRecovery(state, id, owner);
+      entered.resolve();
+      return waiting.promise.then(() => agent.recoveryId !== id || !agent.busy ? { superseded: true } : saveRecovery(state, id, owner));
+    },
+  } });
+  t.after(() => { waiting.resolve(); return agent.quit(); });
+  const done = agent.submit("Save the final reply.");
+  await entered.promise;
+  assert.equal(agent.busy, true);
+  assert.deepEqual(endRuns(ui), []);
+  return { agent, ui, done, waiting, writes: () => writes };
+}
+
+test("a final checkpoint that changed files is reused on quit and remains the reopen target", async t => {
+  let writes = 0;
+  const reopened = [];
+  const { agent } = await agentWith(async () => final("Last reply."), { deps: {
+    saveRecovery(...args) {
+      writes++;
+      return saveRecovery(...args);
+    },
+    onReopenSessionChanged() { reopened.push(agent.reopenSessionId); },
+  } });
+  t.after(() => agent.quit());
+  await agent.submit("First message.");
+  const old = agent.recoveryId;
+  unlinkSync(sessionPath(old));
+  await agent.submit("Save a second message.");
+  const fresh = agent.recoveryId;
+  assert.notEqual(fresh, old);
+  assert.equal(reopened.at(-1), fresh);
+  assert.equal(loadSession(fresh).messages.at(-1).content, "Last reply.");
+  const afterTurn = writes;
+  assert.equal(agent.persistConversation({ unsavedOnly: true }), fresh);
+  assert.equal(writes, afterTurn, "quit should reuse the completed write under the new id");
+  assert.equal(existsSync(sessionPath(old)), false);
+  await agent.quit();
+  const { agent: next } = await agentWith(async () => final());
+  t.after(() => next.quit());
+  await next.submit(`/resume ${fresh}`);
+  assert.equal(next.conversation.at(-1).content, "Last reply.");
+});
+
+test("a final checkpoint finishes before Ready, can be reused on quit and hands late steering back", async t => {
+  const { agent, ui, done, waiting, writes } = await savingTurn(t);
+  await agent.submit("/update Check the other invoice.");
+  assert.ok(ui.events.some(([kind, event]) => kind === "followUp" && event.status === "cancelled" && event.text === "Check the other invoice."));
+  waiting.resolve();
+  await done;
+  assert.equal(endRuns(ui).length, 1);
+  assert.equal(agent.busy, false);
+  assert.equal(agent.persistConversation({ unsavedOnly: true }), agent.recoveryId);
+  assert.equal(writes(), 1);
+  assert.equal(loadSession(agent.recoveryId).messages.at(-1).content, "Last reply.");
+});
+
+test("changing a title during final persistence saves the latest choice before ending the run", async t => {
+  const { agent, done, waiting } = await savingTurn(t);
+  agent.updateConversation({ title: "Latest title", kept: true });
+  waiting.resolve();
+  await done;
+  const saved = loadSession(agent.recoveryId);
+  assert.equal(saved.title, "Latest title");
+  assert.equal(saved.kept, true);
+});
+
+test("a learning notice arriving during the final save stays with the reply", async t => {
+  const { agent, done, waiting } = await savingTurn(t);
+  const { id } = agent.sessionSnapshot().replyRecords.at(-1);
+  assert.ok(agent.changeReply(id, { learned: { status: "applied", kind: "memory", action: "created", name: "totals", version: 1 } }));
+  waiting.resolve();
+  await done;
+  const saved = loadSession(agent.recoveryId);
+  assert.equal(saved.replyRecords.at(-1).actions.at(-1)?.name, "totals");
+});
+
+for (const operation of ["/new", "quit"]) test(operation + " during a final save releases the latest state without late UI events", async t => {
+  const { agent, ui, done, waiting } = await savingTurn(t);
+  const oldId = agent.recoveryId;
+  if (operation === "quit") await agent.quit();
+  else await agent.submit("/new");
+  const events = ui.events.length;
+  waiting.resolve();
+  await done;
+  const saved = loadSession(oldId);
+  assert.equal(saved.messages.at(-1).content, "Last reply.");
+  assert.equal(saved.owner, null);
+  assert.equal(ui.events.length, events);
+  if (operation === "/new") {
+    assert.equal(agent.busy, false);
+    assert.deepEqual(agent.conversation, []);
+  }
+});
 
 // ------------------------------------------------------------- ask_user --
 
@@ -829,6 +941,95 @@ test("a changing call whose result is too large is not run again by an identical
   assert.equal(toolResult(agent, 1).blocked_by_unknown, true);
   assert.deepEqual(agent.sessionSnapshot().taskEvidence.actions.map((action) => action.state), ["outcome_unknown"]);
   assert.deepEqual(endRuns(ui), ["Unknown"]);
+});
+
+// A host that accepts the real session request and exits after writing the
+// given receipt. Omitting the stderr marker makes exit race the pipe drain.
+const encoded = value => Buffer.from(JSON.stringify(value)).toString("base64");
+const marker = (id, payload) => `\n\u0001EDITH-END:${id}:${payload}\n`;
+function shellWithReceipt(t, { payload, stderrMarker = false, closeBeforeSend = false }) {
+  function launcher({ pipeName, token }) {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const socket = connect(PIPE_PREFIX + pipeName, () => {
+      socket.write(token + "\n");
+      stdout.write(marker(token, encoded({ ready: true })));
+    });
+    createInterface({ input: socket }).once("line", line => {
+      const { id } = JSON.parse(Buffer.from(line, "base64").toString());
+      stdout.write("10 rows saved");
+      if (stderrMarker) stderr.write(marker(id, ""));
+      if (payload !== undefined) stdout.write(marker(id, payload));
+      socket.end();
+    });
+    return {
+      stdout, stderr, exited: new Promise(resolve => socket.once("close", resolve)), kill: async () => socket.destroy(),
+      onConnected(pipe) { if (closeBeforeSend) pipe.destroy(); },
+    };
+  }
+  const session = new PowerShellSession({ cwd: workspace, launcher, onStartFailure(error) { throw error; } });
+  t.after(() => session.dispose());
+  return session;
+}
+
+function signalledShell(args, context) {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  const result = runShellTool(args, context, { spawn: () => child });
+  child.stdout.end("10 rows saved");
+  child.emit("exit", null, "SIGTERM");
+  child.emit("close", null, "SIGTERM");
+  return result;
+}
+
+for (const [reason, receipt] of [
+  ["the host exited before its receipt", {}],
+  ["the host exited with a malformed receipt", { payload: "!" }],
+  ["both markers arrived without a result", { payload: encoded({}), stderrMarker: true }],
+  ["the exit code was missing", { payload: encoded({ exit_code: null, stopped: false }) }],
+  ["the exit code was not numeric", { payload: encoded({ exit_code: "0" }) }],
+  ["the receipt contradicted itself", { payload: encoded({ exit_code: 0, stopped: true }) }],
+  ["the host reported an internal error", { payload: encoded({ error: "host error" }) }],
+  ["a one-off process ended by signal", null],
+]) {
+  test(`a shell change is held for inspection when ${reason} (#1117)`, async t => {
+    const session = receipt && shellWithReceipt(t, receipt);
+    const run = t.mock.method(shellFeature.handlers, "run_shell", session ? session.run.bind(session) : signalledShell);
+    const args = { command: "echo saved" };
+    const replies = [call("run_shell", args), call("run_shell", args), final()];
+    const { agent, ui } = await agentWith(async () => replies.shift());
+    t.after(() => agent.quit());
+    await agent.submit("Save the rows");
+    const first = toolResult(agent, 0);
+    assert.equal(first.stdout, "10 rows saved");
+    assert.equal(first.exit_code, null);
+    assert.ok(first.error);
+    assert.equal(first.outcome_unknown, true);
+    if (!session) assert.equal(first.terminated_by_signal, "SIGTERM");
+    assert.equal(run.mock.callCount(), 1);
+    assert.equal(toolResult(agent, 1).blocked_by_unknown, true);
+    assert.deepEqual(agent.sessionSnapshot().taskEvidence.actions.map(action => action.state), ["outcome_unknown"]);
+    assert.deepEqual(endRuns(ui), ["Unknown"]);
+  });
+}
+
+test("a valid shell exit code survives host exit while stderr drains (#1117)", async t => {
+  for (const exitCode of [0, 7]) {
+    const session = shellWithReceipt(t, { payload: encoded({ exit_code: exitCode, stopped: false }) });
+    const result = await session.run({ command: "echo saved" });
+    assert.equal(result.exit_code, exitCode);
+    assert.equal(result.error, undefined);
+    assert.equal(result.outcome_unknown, undefined);
+  }
+});
+
+test("a lost session pipe before dispatch leaves the command unexecuted (#1117)", async t => {
+  const session = shellWithReceipt(t, { closeBeforeSend: true });
+  const result = await session.run({ command: "echo saved" });
+  assert.equal(result.not_executed, true);
+  assert.equal(result.outcome_unknown, undefined);
+  assert.equal(result.stdout, "");
 });
 
 // ------------------------------------------- an edit that changes nothing --

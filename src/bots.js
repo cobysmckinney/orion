@@ -12,17 +12,19 @@
 // with who wrote it, for its diffs and Restore.
 //
 // Each bot also has a chat (botChatBrief below): the user talks to the bot
-// about its work, corrects it, or has it do the task while they watch. The
-// report of every unattended run is placed in that chat (unreportedRuns).
+// about its work, corrects it, or has it do the task while they watch. Each
+// schedule keeps its own reports. Only manual-only missions post to chat.
 import { readFileSync, rmSync, readdirSync, statSync } from "node:fs";
 import { removeTree, removeTreeSync } from "./core/remove-tree.js";
 import { knowledgeRoot } from "./bot-knowledge.js";
+import { eventLabel, isEventTask } from "./event-task.js";
 import { pruneFileChanges } from "./file-undo-store.js";
+import { checkBotQueues } from "./task-queue.js";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { workspaceDirectory } from "./workspace.js";
 import { scheduleSlot } from "./schedule-spec.js";
-import { isDailyBrief, withBriefScope } from "./daily-brief.js";
+import { isBriefFollowUp, isDailyBrief, withBriefScope } from "./daily-brief.js";
 import { withComputer } from "./bot-computer.js";
 import { processAlive } from "./process-owner.js";
 import { BOTS_DIR } from "./constants.js";
@@ -30,6 +32,7 @@ import { readJobs, updateJobs, updateJobsAsync, addJob, addJobAsync, findJob, qu
 import { isRunStart, listRunStems, readRun as readRunRecord, runStartedOf, runStem, summarizeRun } from "./run-records.js";
 import { removeScheduledJob, removeScheduledJobAsync } from "./scheduler.js";
 import { containsSecret, redactText } from "./learning/redact.js";
+import { forgetTeamBot } from "./learning/teamwork.js";
 import { lineDiff } from "./learning/skill-file.js";
 import { recordDiagnostic } from "./diagnostics.js";
 import { defineStore, writeWholeFile } from "./core/store.js";
@@ -38,6 +41,7 @@ import { clipLine } from "./plain-text.js";
 import { reportExcerpt, REPORT_NOTICE, UNSAVED_REPORT_NOTICE, REPORT_PAGE_CHARS } from "./run-report-text.js";
 import { executionLine } from "./run-outcome.js";
 import { isBotId } from "./bot-tasks.js";
+import { checkSpecialty } from "./bot-profile.js";
 export { isBotId, BOT_ID_PATTERN } from "./bot-tasks.js";
 import { refusedStepsLine } from "./approval-wording.js";
 
@@ -52,14 +56,14 @@ const RUN_SUMMARY_CHARS = 240;
 let activeBotRun = null;
 let activeRunStarted = null;
 // The notebook the run has been given (its prompt, its own last save, or a
-// refused save), and whether the run itself saved the current text.
+// refused save), and whether the run's last submission was accepted.
 let activeRunNotebook = null;
-let activeRunSaved = false;
+let activeRunAccepted = false;
 export function setActiveBotRun(id, { started = null } = {}) {
   activeBotRun = id ?? null;
   activeRunStarted = activeBotRun && isRunStart(started) ? started : null;
   activeRunNotebook = null;
-  activeRunSaved = false;
+  activeRunAccepted = false;
 }
 export function getActiveBotRun() { return activeBotRun; }
 export function activeBotRunStarted() { return activeRunStarted; }
@@ -136,8 +140,8 @@ export async function createBotAsync(fields) {
   return addJobAsync(newBotJob(fields));
 }
 
-function newBotJob({ name, mission, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask }) {
-  return { kind: "bot", name, schedule, prompt: mission, workspace, approvalMode, computer, firstTask };
+function newBotJob({ name, mission, specialty, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask }) {
+  return { kind: "bot", name, schedule, prompt: mission, specialty, workspace, approvalMode, computer, firstTask };
 }
 
 // A scheduled task becomes a bot ("Make this a bot"): the same job, so its
@@ -154,7 +158,7 @@ export async function botFromScheduledTaskAsync(id) {
   return convertJobToBotAsync(id);
 }
 
-// changes: { name?, mission?, schedule?, enabled?, approvalMode? }. A
+// changes: { name?, mission?, specialty?, schedule?, enabled?, approvalMode? }. A
 // schedule of null/"" makes the bot on-demand. approvalMode comes from the
 // Bots page only: bot_update never changes it.
 export function updateBot(id, changes = {}, now = Date.now()) {
@@ -178,6 +182,17 @@ function botEdit(id, changes, now) {
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name, "name must not be empty.");
     if (changes.mission !== undefined) next.prompt = checkJobPrompt(changes.mission, { field: "mission", max: MAX_MISSION_CHARS });
+    // An existing bot can receive a new assignment. Preserve its original
+    // identity and leave the date alone when a form just resaves the text.
+    if (next.prompt !== job.prompt) {
+      next.mission_updated_at = new Date(now).toISOString();
+      delete next.specialty_ai;
+    }
+    if (changes.specialty !== undefined) {
+      const specialty = checkSpecialty(changes.specialty);
+      if (specialty) next.specialty = specialty;
+      else delete next.specialty;
+    }
     if (changes.enabled !== undefined) next.enabled = changes.enabled === true;
     if (changes.approvalMode !== undefined) next.approval_mode = checkJobApprovalMode(changes.approvalMode);
     if (changes.schedule !== undefined) {
@@ -194,6 +209,9 @@ function botEdit(id, changes, now) {
     // real change moves the next run (renaming an "every 1d" bot must not
     // push it a day out).
     const scheduleChanged = changes.schedule !== undefined && next.schedule !== job.schedule;
+    // Removing the timing must not suddenly deliver the old schedule's
+    // backlog to chat. Keep its history available under Activity.
+    if (scheduleChanged && !next.schedule) next.missionThread = true;
     const enabledChanged = changes.enabled !== undefined && next.enabled !== job.enabled;
     if (scheduleChanged || enabledChanged) {
       // A queued run (Run now) survives a schedule edit; otherwise the next
@@ -254,6 +272,7 @@ export function botRemovalCheck(bot, review, profile) {
     const current = bots.find(other => other.id === bot.id);
     if (!current || (removed && current !== removed)) throw new Error("That bot no longer exists.");
     if (current.name !== bot.name) throw new Error("The bot was renamed. Review it before deleting.");
+    checkBotQueues(bot.id);
     const ids = tasksOf(bot.id, jobs).map(task => task.id);
     if (current.schedule) ids.push(bot.id);
     expected ??= new Set(review?.taskIds ?? ids);
@@ -277,6 +296,8 @@ export function deleteBot(id, check) {
   for (const store of botStores(id)) withStoreLock(store.path(), store.remove);
   removeTreeSync(historyDirectory(id));
   withStoreLock(root, () => removeTreeSync(root));
+  try { forgetTeamBot(id); }
+  catch { recordDiagnostic("teamwork_cleanup_failed", {}); }
   return removed;
 }
 
@@ -291,6 +312,8 @@ export async function deleteBotAsync(id, check) {
   await withStoreLockAsync(root, () => {});
   await removeTree(historyDirectory(id));
   await removeTree(root);
+  try { await forgetTeamBot(id, true); }
+  catch { recordDiagnostic("teamwork_cleanup_failed", {}); }
   return removed;
 }
 
@@ -317,6 +340,11 @@ function notebookStat(id) {
   try { return statSync(notebookPath(id)); } catch { return null; }
 }
 
+// The desktop can look for changed notes without opening every notebook.
+export function notebookUpdatedAt(id) {
+  return Math.floor(notebookStat(id)?.mtimeMs ?? 0);
+}
+
 function notebookStamp(id, text, info = notebookStat(id)) {
   if (!text) return 0;
   return createHash("sha256").update(`${info?.mtimeMs ?? 0}\n${text}`).digest().readUIntBE(0, 6) || 1;
@@ -327,7 +355,7 @@ export function notebookInfo(id) {
   return { text, revision: notebookStamp(id, text, file), updated: file?.mtime.toISOString() ?? null, hasPrevious: readPreviousNotebook(id) !== null };
 }
 
-function validateNotebook(text) {
+export function validateNotebook(text) {
   if (typeof text !== "string") throw new Error("notebook must be text.");
   const trimmed = text.trim();
   if (trimmed.length > MAX_NOTEBOOK_CHARS) throw new Error(`The notebook is limited to ${MAX_NOTEBOOK_CHARS} characters; condense it (merge duplicates, drop stale details).`);
@@ -454,7 +482,7 @@ function notebookVersionsByRun(id) {
 // notebook's lock. A run, a review and the Bots page can all write at once.
 // The desktop waits for that lock asynchronously. The previous copy has
 // its own lock for older writers, which never hold the notebook lock too.
-function changeNotebook(id, choose, { desktop = false, expect = null } = {}) {
+function changeNotebook(id, choose, { desktop = false, expect = null, waitMs } = {}) {
   const store = notebookStore(notebookPath(id));
   let result;
   let recordChange;
@@ -468,7 +496,10 @@ function changeNotebook(id, choose, { desktop = false, expect = null } = {}) {
     }
     const { text, author, expected = null } = choose(current);
     const notebook = validateNotebook(text);
-    if (expected !== null && current !== expected && (author?.by === "review" || current !== notebook)) {
+    // A run merges against the text it saw. A review, including one
+    // approved later, belongs to a particular revision (0 if empty).
+    const observed = typeof expected === "number" ? notebookStamp(id, current) : current;
+    if (expected !== null && observed !== expected && (author?.by === "review" || current !== notebook)) {
       result = { changed: false, conflict: current };
       return;
     }
@@ -476,7 +507,7 @@ function changeNotebook(id, choose, { desktop = false, expect = null } = {}) {
     if (!result.changed) return;
     const written = notebookStat(id)?.mtime.toISOString() ?? null;
     // Even an empty notebook is a real Undo target.
-    previousNotebookStore(id).replace(current ? `${current}\n` : "", desktop ? { waitMs: 0 } : {});
+    previousNotebookStore(id).replace(current ? `${current}\n` : "", { waitMs: desktop ? 0 : waitMs });
     recordChange = () => {
       const version = recordNotebookVersion(id, current, notebook, author, written);
       if (version) result.version = version;
@@ -487,7 +518,7 @@ function changeNotebook(id, choose, { desktop = false, expect = null } = {}) {
     store.remove();
     recordChange();
   }
-  const options = { afterWrite: () => recordChange() };
+  const options = { waitMs, afterWrite: () => recordChange() };
   if (desktop) return store.updateAsync(change, options).then(() => result);
   store.update(change, options);
   return result;
@@ -500,7 +531,10 @@ function writeResult({ text, ...result }) {
 // Replaces the notebook, keeping the version it replaces for undo and the
 // new one in the history. author: { by, run? } (NOTEBOOK_AUTHORS).
 export function writeNotebook(id, text, author = { by: "chat" }, expected = null) {
-  return writeResult(changeNotebook(id, () => ({ text, author, expected })));
+  // Review and approval can run on the desktop thread. If a writer is
+  // busy, leave the chat or the suggestion pending for a later attempt.
+  const waitMs = author?.by === "review" ? 0 : undefined;
+  return writeResult(changeNotebook(id, () => ({ text, author, expected }), { waitMs }));
 }
 
 export async function writeNotebookAsync(id, text, author = { by: "chat" }, expect = null) {
@@ -511,7 +545,9 @@ export async function writeNotebookAsync(id, text, author = { by: "chat" }, expe
 // run was given, return that change to merge instead of replacing it.
 export function writeRunNotebook(id, text) {
   const result = writeNotebook(id, text, { by: "run", run: activeRunStarted }, activeRunNotebook);
-  if (result.changed || result.conflict !== undefined) activeRunSaved = result.changed;
+  // A one-off request may leave no lasting notes. Even an empty string
+  // is a conflict when another writer cleared the notebook.
+  activeRunAccepted = result.conflict === undefined;
   activeRunNotebook = result.conflict ?? text.trim();
   return result;
 }
@@ -602,10 +638,10 @@ function recentRunLines(id) {
 }
 
 // ---------------------------------------------------------------------------
-// Run reports in the bot's chat. The report of every unattended run is placed
-// in the chat with the bot, whenever that chat is next open and idle
-// (src/desktop/chats.js). ~/.edith/bots/<id>.reported holds the start time of
-// the newest run the chat has been given; later runs are still owed to it.
+// The older, merged delivery marker. The desktop now uses it only for a
+// manual mission, passing just that profile as the set of jobs. Scheduled
+// tasks use the per-task markers beside their own run records instead.
+// ~/.edith/bots/<id>.reported holds the newest run given to the chat.
 // ---------------------------------------------------------------------------
 
 export const MAX_REPORTS_AT_ONCE = 5;
@@ -642,8 +678,8 @@ export function unreportedRunCount(id, jobs, history) {
 // The reports the chat is owed: { runs, earlier }. runs: the newest ones,
 // oldest first, at most MAX_REPORTS_AT_ONCE; earlier: how many older ones are
 // left out (they stay in the bot's run history).
-export function unreportedRuns(id) {
-  const names = unreportedNames(id, { options: DELIVERY_READ });
+export function unreportedRuns(id, jobs) {
+  const names = unreportedNames(id, { jobs, options: DELIVERY_READ });
   if (!names.length) return { runs: [], earlier: 0 };
   const written = notebookVersionsByRun(id);
   const runs = names.slice(0, MAX_REPORTS_AT_ONCE).reverse()
@@ -700,7 +736,7 @@ export function runReportPost(run = {}) {
 // a bot's chat is queued here (~/.edith/bots/<id>.chat.json: bounded, with
 // secrets redacted) until a review folds it into the notebook
 // (src/bot-chat-review.js) or an unattended run, which is shown the queue,
-// rewrites the notebook.
+// successfully submits the notebook.
 // ---------------------------------------------------------------------------
 
 export const MAX_PENDING_EXCHANGES = 12;
@@ -794,8 +830,8 @@ export function chatExchangeLines(exchanges) {
 }
 
 // An unattended run is shown the queue (botRunPrompt). Returns done(), to
-// call when the run ends: it drops what the run was shown once the run has
-// rewritten the notebook, and keeps it queued otherwise.
+// call when the run ends: it drops what the run was shown if its accepted
+// notebook is still current, even if the text needed no changes.
 export function handOffPendingChat(id, exchanges = pendingChat(id)) {
   const through = exchanges.at(-1);
   const ownRun = activeBotRun === id;
@@ -803,7 +839,7 @@ export function handOffPendingChat(id, exchanges = pendingChat(id)) {
   return () => {
     // A chat or the user may have rewritten the notebook while the run
     // worked. Only a successful save of this run can settle its prompt.
-    if (!through || (ownRun && (activeBotRun !== id || !activeRunSaved))) return;
+    if (!through || (ownRun && (activeBotRun !== id || !activeRunAccepted))) return;
     try {
       const current = readNotebook(id);
       const settled = ownRun ? current === activeRunNotebook : current !== before;
@@ -832,7 +868,7 @@ export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pend
   if (bot.id === activeBotRun) activeRunNotebook = notebook;
   const firstRun = !notebook && !(task.runs > 0);
   const scheduledTask = task.id !== bot.id;
-  const readOnly = isDailyBrief(task);
+  const readOnly = isDailyBrief(task) || isBriefFollowUp(task);
   return [
     `BOT RUN: "${bot.name}" (bot id ${bot.id}), run ${(task.runs ?? 0) + 1}, started by Gizmo's scheduler at ${now.toLocaleString()}.`,
     "Nobody is watching. Do not ask questions or wait for replies. Operations requiring approval are denied. Report blocked steps and any sign-in the user needs to complete.",
@@ -848,9 +884,10 @@ export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pend
     "NOTEBOOK (what earlier runs of this bot learned; written by the bot, so check it against what you observe)",
     notebook || (readOnly ? "(empty)" : "(empty: this is the first run, or nothing has been learned yet. Work out how to do the task and record what you learn.)"),
     "",
-    "RECENT RUNS (newest first)",
-    recentRunLines(task.id),
-    "",
+    // A task with its own checkpoints gets bounded context from the
+    // scheduler. Replaying older reports here would defeat its reset.
+    ...(scheduledTask && (task.continuity || task.history_generation) ? [] :
+      ["RECENT RUNS (newest first)", recentRunLines(task.id), ""]),
     ...pendingChatSection(exchanges, readOnly),
     "HOW TO WORK",
     "1. Use the notebook to skip rediscovery: where things are, steps that worked, what to skip, and where the last run left off.",
@@ -912,7 +949,7 @@ export function botChatBrief(bot) {
     botBrowserLine(bot),
     botStateLine(bot, tasks.length > 0),
     ...(tasks.length ? [`YOUR SCHEDULED TASKS (${tasks.length}, use list_scheduled_tasks for details)`,
-      ...tasks.slice(0, 12).map(task => `- ${task.id} ${clipLine(task.name, 80)} (${task.schedule}${task.enabled ? "" : ", paused"})`)] : []),
+      ...tasks.slice(0, 12).map(task => `- ${task.id} ${clipLine(task.name, 80)} (${isEventTask(task) ? eventLabel(task.event) : task.schedule}${task.enabled ? "" : ", paused"})`)] : []),
     "",
     "MISSION (set by the user)",
     bot.prompt,
@@ -924,13 +961,13 @@ export function botChatBrief(bot) {
     chatRunLines(bot.id),
     "",
     "IN THIS CHAT",
-    "- Gizmo places the report of each unattended run in this chat as a message of yours headed \"Unattended run\". The user may reply to one; it is your own report.",
-    "- Asked what you did or found: answer from the run reports and the notebook (bot_get has older runs). When no run covers it, say so; never invent a result.",
+    "- Scheduled reports stay with each task in Activity. When asked about a scheduled result, use read_scheduled_result to check and link the run. For a scheduled mission use your bot id.",
+    "- Answer from the run reports and the notebook. If no run covers the question, say so. Never invent a result.",
     `- Your unattended runs start from the mission and the notebook, not from this conversation. When the user corrects you, states a preference or ` +
       `teaches you something that should hold for future runs, save it before you reply: bot_notebook with id "${bot.id}" and the complete ` +
       "updated notebook (keep what is still true). Gizmo also reviews this chat into the notebook later, but saving it yourself is what makes it " +
       "certain. Change the mission or its schedule with bot_update only when the user asks for that.",
-    "- Use schedule_task for a separate task of yours. Use update_scheduled_task to change one, keeping its history.",
+    "- Use watch_event for new files, inbox mail or task results. Use schedule_task for timed work and update_scheduled_task to keep its history.",
     "- Asked to do the task now: do the mission here, with the user watching. Unlike an unattended run you may ask questions and request " +
       "approvals. Finish by updating the notebook. Use bot_run only when the user wants an unattended run in the background.",
     "- Anything else the user asks: help as usual with every tool you have.",

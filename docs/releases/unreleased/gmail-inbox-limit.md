@@ -1,0 +1,1 @@
+Gmail event triggers now check up to 50 messages before filtering by sender or subject. If a trigger paused during a busy period, check for missed mail before choosing Resume. Gizmo starts watching from that point.

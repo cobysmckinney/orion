@@ -1,0 +1,1 @@
+On the Gizmo website, “Try the invoice demo” now waits for the opening example to finish typing and then starts Invoices once. The task picker highlights each example when it starts. If the demo can’t load, choose a task to try again.

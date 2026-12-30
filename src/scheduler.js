@@ -7,20 +7,27 @@
 import { deleteEnv, childEnv, readEnv } from "./env-names.js";
 import { spawn } from "node:child_process";
 import { killProcessTree, stopChildTree } from "./process-tree.js";
-import { statSync } from "node:fs";
+import { watchFile, unwatchFile } from "node:fs";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
-import { ownerOf } from "./bot-tasks.js";
-import { botComputer, checkBotFolder, isManagedFolder } from "./bot-computer.js";
-import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, isBotJob, isRunNow, jobRunMode } from "./schedule.js";
+import { hasTaskThread, ownerOf } from "./bot-tasks.js";
+import { mayStartMission, missionArgument, parseMissionArgument, prepareAutomaticWork } from "./automatic-work.js";
+import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, isBotJob, isRunNow, jobRunMode, jobWorkspaceMissing } from "./schedule.js";
 import { slotAfterStart } from "./schedule-spec.js";
 import { writeRunRecord, recordedResultSince, removeRunRecords } from "./run-records.js";
 import { reportExcerpt } from "./run-report-text.js";
 import { isSuccess, isCompleted } from "./outcomes.js";
 import { executionOutcome } from "./run-outcome.js";
-import { isDailyBrief } from "./daily-brief.js";
+import { isBriefFollowUp, isDailyBrief } from "./daily-brief.js";
+import { isReplyWatch } from "./outlook-watch.js";
+import { isEventTask } from "./event-task.js";
+import { folderSignals } from "./event-files.js";
+import { eventReady, checkEventTask } from "./event-triggers.js";
+import { recurringTask } from "./task-notifications.js";
+import { observeTask } from "./task-observations.js";
+import { saveTaskRun, taskContext } from "./task-continuity.js";
 import { readTunables } from "./config.js";
 import { DEFAULT_REQUEST_DEADLINE_MS } from "./settings-registry.js";
 import { DEADLINE_GRACE_MS } from "./agent/request.js";
@@ -28,9 +35,10 @@ import { recordDiagnostic } from "./diagnostics.js";
 import { reportIncident } from "./incidents.js";
 import { taskActionCounts, taskReceiptReport } from "./task-evidence.js";
 import { CLIPBOARD_TOOL_NAMES } from "./clipboard.js";
-import { processAlive } from "./process-owner.js";
-import { LOCK_PATH, INTERRUPTED_STATUS, INTERRUPTED_NOTE, interruptedRuns, recoverInterruptedJobs, withoutChild, acquireSchedulerLock, beatSchedulerLock,
-  releaseSchedulerLock, schedulerStatus } from "./scheduler-lock.js";
+import { SCHEDULE_PATH } from "./constants.js";
+import { childRunning, jobChildAlive, ownedChild, trackChild } from "./scheduler-child.js";
+import { LOCK_PATH, INTERRUPTED_STATUS, INTERRUPTED_NOTE, interruptedRuns, recoverInterruptedJobs, withoutChild, checkingEvent, acquireSchedulerLock, beatSchedulerLock,
+  releaseSchedulerLock } from "./scheduler-lock.js";
 // Their callers import them from here, as before the lock had a module.
 export { acquireSchedulerLock, beatSchedulerLock, schedulerStatus } from "./scheduler-lock.js";
 import { HOST_RESULT_PREFIX, startsWithMarker } from "./context.js";
@@ -99,27 +107,12 @@ function parseJobResult(stdout) {
   try { return line ? JSON.parse(line.slice(RESULT_MARKER.length)) : null; } catch { return null; }
 }
 
-// Whether the job names a folder to work in that is not there now (renamed,
-// deleted, or on a drive that is not connected).
-function workspaceMissing(job) {
-  try {
-    const owner = job.ownerBotId ? findJob(job.ownerBotId) : job;
-    if (job.ownerBotId && (!isBotJob(owner) || job.workspace !== owner.workspace)) return true;
-    const folder = isBotJob(owner) && botComputer(owner).folder;
-    if (folder || (ownerOf(job) && job.workspace && isManagedFolder(job.workspace))) {
-      checkBotFolder(folder || job.workspace);
-      return false;
-    }
-    return Boolean(job.workspace) && !statSync(job.workspace).isDirectory();
-  } catch { return true; }
-}
-
 // A timeout report need not mean the child exited. Keep its actual handle
 // until exit so a later stop never acts on a recycled timed-out PID.
 const stoppingChildren = new Map();
 
 function watchTimedOutChild(job, child) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (!childRunning(child)) return;
   stoppingChildren.set(job.id, child);
   child.once("exit", () => {
     if (stoppingChildren.get(job.id) !== child) return;
@@ -140,21 +133,22 @@ function watchTimedOutChild(job, child) {
 // owner raises the run's notification itself).
 // serve(child): the owner serves the run over its IPC channel (the desktop's
 // browser, src/browser/run-channel.js); only such a run is told it may ask.
-export function spawnJobProcess(job, { onSpawn = () => {}, timeoutMs = scheduledRunTimeoutMs(), killGraceMs = KILL_GRACE_MS, env = {}, serve = null,
+export function spawnJobProcess(job, { onSpawn = () => {}, timeoutMs = scheduledRunTimeoutMs(), killGraceMs = KILL_GRACE_MS, env = {}, serve = null, automatic = null,
   stop = stopChildTree } = {}) {
   return new Promise((settle) => {
     let settled = false;
     const resolve = (result) => { if (!settled) { settled = true; settle(result); } };
-    // A run whose folder is gone starts at home only to record that and stop (runJobHere).
-    const cwd = job.workspace && !workspaceMissing(job) ? job.workspace : homedir();
+    // A missing workspace still permits a source check or failure report.
+    // runJobHere checks the folder again before starting an agent.
+    const cwd = job.workspace && !jobWorkspaceMissing(job) ? job.workspace : homedir();
     const runEnv = deleteEnv({ ...process.env, ...env }, "BROWSER_CHANNEL");
     const offers = serve ? childEnv("BROWSER_CHANNEL", "1") : {};
-    const child = spawn(process.execPath, [MAIN_PATH, "run-job", job.id], {
+    const child = spawn(process.execPath, [MAIN_PATH, "run-job", automatic ? missionArgument(job.id, automatic) : job.id], {
       cwd, env: { ...runEnv, ...offers, ELECTRON_RUN_AS_NODE: "1", ...childEnv("SCHEDULED_CHILD", "1"), [JOB_TIMEOUT_ENV]: String(timeoutMs) }, stdio: ["ignore", "pipe", "pipe", "ipc"],
       windowsHide: true, detached: process.platform !== "win32",
     });
     if (child.pid) {
-      try { onSpawn(child.pid); } catch (error) { recordDiagnostic("scheduled_job_spawn_record_failed", { job: job.id, phase: "scheduler", error }); }
+      try { onSpawn(child.pid, child); } catch (error) { recordDiagnostic("scheduled_job_spawn_record_failed", { job: job.id, phase: "scheduler", error }); }
     }
     if (serve) {
       try { serve(child); } catch (error) { recordDiagnostic("scheduled_job_serve_failed", { job: job.id, phase: "scheduler", error }); }
@@ -171,7 +165,7 @@ export function spawnJobProcess(job, { onSpawn = () => {}, timeoutMs = scheduled
     // goes on to its next check.
     const timer = setTimeout(() => {
       timedOut = true;
-      Promise.resolve().then(() => stop(child)).catch(() => {});
+      Promise.resolve().then(() => childRunning(child) && stop(child)).catch(() => {});
       grace = setTimeout(() => {
         recordDiagnostic("scheduled_job_kill_unconfirmed", { job: job.id, phase: "scheduler" });
         watchTimedOutChild(job, child);
@@ -202,27 +196,20 @@ function jobExists(id) {
   return jobs === null || jobs.some(job => job.id === id);
 }
 
-// Stops the run a job has in progress. Only a live scheduler's entry is
-// acted on: it recorded the run's process when it started the run and clears
-// the entry when that process ends. After a scheduler died, the recorded id
-// may belong to another program by now, and the run has been stopped by its
-// own fence (installScheduledJobFence), so nothing is killed then.
-// Returns whether a process was told to stop.
-export function stopJobRun(job, { kill = killProcessTree } = {}) {
-  if (!Number.isSafeInteger(job?.child_pid)) return false;
-  const stopping = stoppingChildren.get(job.id);
-  if (stopping ? stopping.pid !== job.child_pid : job.last_status !== "running") return false;
-  if (!schedulerStatus().running || !processAlive(job.child_pid, job.child_started)) return false;
-  Promise.resolve(kill(job.child_pid)).then((stopped) => {
-    // The tree kill failed (taskkill missing or refused): stop the run itself.
-    if (!stopped) {
-      try {
-        if (stopping) stopping.kill("SIGKILL");
-        else process.kill(job.child_pid, "SIGKILL");
-      } catch { /* already gone */ }
-    }
+// The tree stop can finish after the child has exited. Even the fallback
+// must use the live handle, never a PID read from a task or saved earlier.
+function stopRunChild(child, kill) {
+  if (!childRunning(child)) return false;
+  Promise.resolve(kill(child.pid)).then((stopped) => {
+    if (!stopped && childRunning(child)) child.kill("SIGKILL");
   }).catch(() => {});
   return true;
+}
+
+export function stopJobRun(job, { kill = killProcessTree } = {}) {
+  const child = ownedChild(job);
+  if (!child || (job.last_status !== "running" && stoppingChildren.get(job.id) !== child)) return false;
+  return stopRunChild(child, kill);
 }
 
 // Removes a job and stops its run when one is in progress, so a task or bot
@@ -247,9 +234,17 @@ function afterJobRemoved(job) {
   return job;
 }
 
-function recordChildProcess(job, pid) {
-  updateJobs((jobs) => jobs.map((entry) => entry.id === job.id && entry.last_status === "running"
-    ? { ...entry, child_pid: pid, child_started: Date.now() } : entry));
+function recordChildProcess(job, started, child, kill) {
+  if (!childRunning(child)) return;
+  const fields = trackChild(job.id, started, child);
+  // A different Gizmo process can remove the task. Only this owner can
+  // stop its child, so watch the store even during a long run.
+  const checkRemoval = () => { if (!jobExists(job.id)) stopRunChild(child, kill); };
+  watchFile(SCHEDULE_PATH, { persistent: false, interval: 500 }, checkRemoval);
+  child.once("exit", () => unwatchFile(SCHEDULE_PATH, checkRemoval));
+  const entries = updateJobs(jobs => jobs.map(entry => entry.id === job.id && entry.last_status === "running" && entry.last_run_at === started
+    ? { ...entry, ...fields } : entry));
+  if (!entries.some(entry => entry.id === job.id)) stopRunChild(child, kill);
 }
 
 // The next slot of a stored schedule as an ISO time, or null when it has
@@ -259,7 +254,7 @@ function nextSlotTime(job, now) {
   // An early Run now does not spend a future one-off. Intervals still
   // count from now, and a one-off already due has no future slot.
   const next = slotAfterStart(job.schedule, now, isRunNow(job));
-  if (job.kind === "outlook") return new Date(Math.min(next, job.outlook.deadline)).toISOString();
+  if (isReplyWatch(job)) return new Date(Math.min(next, job[job.kind].deadline)).toISOString();
   return next ? new Date(next).toISOString() : null;
 }
 
@@ -271,15 +266,28 @@ function unreadableSchedule(entry, error) {
     last_error: `Its schedule can no longer be read: ${error.message} Change the schedule, then turn it back on.` };
 }
 
-function markStarted(job, now) {
+function jobDue(job, jobs, signals, now) {
+  if (!job.enabled || !job.next_run_at || job.last_status === "running") return false;
+  return isEventTask(job) ? eventReady(job, jobs, signals, now) : Date.parse(job.next_run_at) <= now;
+}
+
+// Only these checks can overlap a task. In particular, a matching event
+// action can start a model, and a direct health job can take many minutes.
+const alertOnly = job => isReplyWatch(job) || (isEventTask(job) && job.event?.action === "notify");
+
+function markStarted(job, now, signals, automatic, policy) {
   let claimed = null;
   let unreadable = false;
   updateJobs((jobs) => jobs.map((entry) => {
     if (entry.id !== job.id) return entry;
-    if (!entry.enabled || entry.next_run_at !== job.next_run_at || Date.parse(entry.next_run_at) > now) return entry;
+    if (automatic) {
+      // Never consume a queued Run now or change a timed mission, even
+      // if the user edited this slot while the model was deciding.
+      if (!mayStartMission(entry, job, automatic, policy)) return entry;
+    } else if (alertOnly(entry) !== alertOnly(job) || entry.next_run_at !== job.next_run_at || !jobDue(entry, jobs, signals, now)) return entry;
     // A previous run may have timed out without leaving yet, including
     // under another scheduler. Leave its next slot intact until it exits.
-    if (stoppingChildren.has(job.id) || processAlive(entry.child_pid, entry.child_started)) return entry;
+    if (stoppingChildren.has(job.id) || jobChildAlive(entry)) return entry;
     // A new run starts clean: an earlier run's error note no longer applies.
     // pause_after_run: a paused bot queued with Run now (queueBotRun) runs
     // this once and stays paused. The slot's Run now and network-wait marks
@@ -297,7 +305,9 @@ function markStarted(job, now) {
     // A bot with no further slot stays active and waits to be run again.
     const enabled = !pauseAfterRun && Boolean(next || isBotJob(entry));
     const paused = pauseAfterRun && stoppedFor !== "completed";
-    return { ...withoutChild(rest), last_run_at: new Date(now).toISOString(), last_status: "running",
+    const started = new Date(now).toISOString();
+    return { ...withoutChild(rest), last_run_at: started, last_status: "running",
+      ...(isEventTask(entry) && { event_check: { started, last: entry.last_run_at, status: entry.last_status } }),
       next_run_at: next, enabled, ...(!enabled && !isBotJob(entry) && { disabled_reason: paused ? "paused" : "completed" }) };
   }));
   if (unreadable) recordDiagnostic("scheduled_job_schedule_unreadable", { job: job.id, phase: "scheduler" });
@@ -319,16 +329,21 @@ function markWaitingForNetwork(job) {
 // kept: bounded fields a direct job's kind keeps on the job (keptFields).
 function markFinished(job, result, kept = {}) {
   const stopping = stoppingChildren.get(job.id);
+  const quiet = isEventTask(job) && result.quiet;
+  const interrupted = isEventTask(job) && !result.runRecord && !result.quiet;
   updateJobs((jobs) => jobs.map((entry) => entry.id === job.id
     ? { ...(stopping && entry.child_pid === stopping.pid ? entry : withoutChild(entry)),
-      last_status: result.outcome, runs: (entry.runs ?? 0) + 1, last_session: result.sessionId ?? null,
+      last_status: quiet ? job.last_status : result.outcome, runs: (entry.runs ?? 0) + (quiet ? 0 : 1),
+      last_session: quiet ? entry.last_session : result.sessionId ?? null,
+      ...(quiet && { last_run_at: job.last_run_at }),
+      ...(interrupted && { enabled: false, next_run_at: null, disabled_reason: "paused", watch_revision: randomUUID() }),
       ...kept } : entry));
 }
 
-// Prompt jobs and bots run through an agent. Any other kind is a direct
+// Prompt jobs, bots and matching event actions can use an agent. Any other kind is a direct
 // job: a feature declares how it runs, with no agent or model (jobKinds in
 // src/features/index.js; the Windows admin pack's health checks are one).
-const AGENT_JOB_KINDS = new Set([undefined, "bot"]);
+const AGENT_JOB_KINDS = new Set([undefined, "bot", "event"]);
 export const isDirectJob = (job) => Boolean(job) && !AGENT_JOB_KINDS.has(job.kind);
 
 async function directJobKind(kind) {
@@ -351,8 +366,18 @@ function markFailed(job) {
     ? { ...withoutChild(entry), last_status: "Failed", last_error: "Gizmo's scheduler hit an internal error while running this task." } : entry));
 }
 
-function dueJobs(jobs, now = Date.now()) {
-  return jobs.filter((job) => job.last_status !== "running" && job.enabled && job.next_run_at && Date.parse(job.next_run_at) <= now);
+function dueJobs(jobs, signals, now = Date.now()) {
+  return jobs.filter(job => jobDue(job, jobs, signals, now));
+}
+
+// Include downtime and network waits. A folder signal can precede its
+// next scheduled poll. Keep normal delays within the 30s poll out of the UI.
+function startDelay(job, started) {
+  const delayMs = Math.max(0, started - Date.parse(job.next_run_at)) || 0;
+  const seconds = Math.floor(delayMs / 1000);
+  if (seconds < 30) return { delayMs };
+  const elapsed = [seconds >= 60 && `${Math.floor(seconds / 60)}m`, seconds % 60 && `${seconds % 60}s`].filter(Boolean).join(" ");
+  return { delayMs, delayText: ` · started ${elapsed} after ${isRunNow(job) ? "Run now" : "the scheduled time"}` };
 }
 
 // ---------------------------------------------------------------------------
@@ -383,8 +408,12 @@ async function reportSilentRun(job, run, notify) {
   const note = silentRunNote(run.outcome, run.error, run.timeoutMs);
   let path = null;
   try {
-    path = writeRunRecord(job, { started: run.started, finished: new Date().toISOString(), outcome: run.outcome, reply: note,
-      errors: run.error ? [String(run.error)] : [], sessionId: null, workspace: job.workspace });
+    const saved = await saveTaskRun({ ...job, last_run_at: run.started }, {
+      started: run.started, finished: new Date().toISOString(), outcome: run.outcome, reply: note,
+      errors: run.error ? [String(run.error)] : [], sessionId: null, workspace: job.workspace,
+    }, null, null, writeRunRecord);
+    if (!saved) return null;
+    path = saved.runRecord;
   } catch (error) { recordDiagnostic("scheduled_run_record_failed", { job: job.id, phase: "scheduler", error }); }
   if (notify) {
     try { await notify({ title: noticeTitle(job), message: `${run.outcome}. ${note}`.slice(0, 480), job: noticeJob(job), result: { outcome: run.outcome, runRecord: path } }); } catch {}
@@ -399,8 +428,12 @@ async function reportSilentRun(job, run, notify) {
 // what needs the user's attention, so that is what a failure shows. Subagent
 // coverage, when a run used helpers, follows it.
 const NOTICE_REPORT_CHARS = 200;
-const noticeTitle = (job) => `Gizmo · ${job.name}`.slice(0, 200);
+function noticeTitle(job) {
+  const bot = isEventTask(job) && job.ownerBotId && findJob(job.ownerBotId);
+  return [ "Gizmo", bot?.name, job.name ].filter(Boolean).join(" · ").slice(0, 200);
+}
 const noticeJob = (job) => ({ id: job.id, name: job.name, kind: job.kind ?? null,
+  ...(isBotJob(job) && hasTaskThread(job) && { missionThread: true }),
   ...(job.ownerBotId ? { ownerBotId: job.ownerBotId } : {}) });
 
 export function reportOpening(reply, limit = NOTICE_REPORT_CHARS) {
@@ -449,33 +482,42 @@ export async function sendRunNotification(args) {
 // notify (the desktop app's, which a click opens); runs then show none.
 // role: who runs the scheduler ("desktop", "terminal" or "background"),
 // stated in the lock for schedulerStatus.
+// onCheck(): refresh the time of a quiet event check without announcing a run.
 // networkReady(): resolves whether the model provider can be reached (the
 // apps pass providerReachable, src/provider-reachable.js; without it nothing
 // is checked). A due run that needs the model waits while it
 // cannot, up to networkWaitMs of waking time, without using its slot: the
 // slot is taken only when the run starts (markStarted). now: the clock.
-export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalMs = 30_000, runJob = spawnJobProcess, keepAlive = false, notify = null, ownerNotifies = false, role = null,
+export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, intervalMs = 30_000, runJob = spawnJobProcess, keepAlive = false, notify = null, ownerNotifies = false, role = null,
   networkReady = null, networkWaitMs = NETWORK_WAIT_MS, now = Date.now, killRun = killProcessTree, policy = machinePolicy() } = {}) {
-  let running = false;
+  // One queue for ordinary work and one for lightweight alerts. A tick
+  // can fill either free queue while the same owner is busy in the other.
+  const tasks = { busy: false }, alerts = { busy: false };
+  let polling = false;
+  const running = () => polling || tasks.busy || alerts.busy;
   // A window may restart during an idle check, but not between claiming
   // a due slot and finishing its report.
-  let runInFlight = false;
-  function setRunInFlight(active) {
-    runInFlight = active;
-    try { onRunStateChange?.(active); }
+  const active = new Set();
+  function runStateChanged() {
+    try { onRunStateChange?.(active.size > 0); }
     catch (error) { recordDiagnostic("scheduled_run_listener_failed", { phase: "scheduler", error }); }
   }
   // A closed window must not cost a task the slot we just claimed or
   // prevent the remaining interruption reports from being delivered.
   function announce(event) {
-    try { onEvent(event); }
+    // A poll with no match is invisible in the activity feed and terminal.
+    if (isEventTask(event.job) && event.type === "started") return;
+    try {
+      if (isEventTask(event.job) && event.result?.quiet) onCheck?.();
+      else onEvent(event);
+    }
     catch (error) { recordDiagnostic("scheduled_run_listener_failed", { phase: "scheduler", error }); }
   }
-  let acquiring = false;
   let stopped = false;
-  // The process of the run in progress, and whether stop({ endRun }) ended it.
-  let runPid = null;
-  let runEnded = false;
+  let endRuns = false;
+  function stopRun(run) {
+    if (!run.ended) run.ended = stopRunChild(run.child, killRun);
+  }
   // idle() callers, told once no check is running or taking the lock.
   const idleWaiters = new Set();
   // The lock's release after stop() (the file, then its lease): idle() waits
@@ -488,8 +530,14 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
     }
     return released;
   }
-  const tellIdle = () => { for (const done of idleWaiters) done(true); idleWaiters.clear(); };
+  async function finishIfIdle() {
+    if (running()) return;
+    if (stopped) { clearInterval(timer); await releaseLock(); }
+    for (const done of idleWaiters) done(true);
+    idleWaiters.clear();
+  }
   const owner = randomUUID();
+  const signals = folderSignals();
   // Runs waiting for the network: "<job id> <slot>" -> when the wait began.
   const waitingForNetwork = new Map();
   let lastTick = null;
@@ -511,21 +559,37 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
     for (const { job, result, kept } of [...unfinished.values()]) finishJob(job, result, kept);
   }
 
-  async function runDue(candidate) {
+  async function runDue(candidate, automatic, run) {
     const started = Date.now();
-    const job = markStarted(candidate, started);
+    const began = new Date(started).toISOString();
+    const job = markStarted(candidate, started, signals, automatic, policy);
     if (!job) return;
-    recordDiagnostic("scheduled_job_started", { job: job.id });
-    announce({ type: "started", job });
+    signals.checking(job.id);
+    const timing = automatic ? { automatic: true } : startDelay(job, started);
+    recordDiagnostic("scheduled_job_started", { job: job.id, duration_ms: timing.delayMs });
+    announce({ type: "started", job, ...timing });
     let result;
-    try { result = await runJob(job, { onSpawn: (pid) => { runPid = pid; recordChildProcess(job, pid); }, ...(ownerNotifies && notify ? { env: childEnv("OWNER_NOTIFIES", "1") } : {}) }); }
+    try {
+      result = await runJob(job, {
+        onSpawn: (_pid, child) => {
+          run.child = child;
+          if (endRuns) stopRun(run);
+          recordChildProcess(job, began, child, killRun);
+        },
+        ...(ownerNotifies && notify ? { env: childEnv("OWNER_NOTIFIES", "1") } : {}),
+        ...(automatic && { automatic: { ...automatic, started: began }, timeoutMs: 4 * 60_000 }),
+      });
+    }
     catch (error) { result = { outcome: "Failed to start", error: error.message }; }
-    finally { runPid = null; }
-    // Quit ended it (stop({ endRun })): recorded as interrupted, never retried.
-    if (runEnded) { runEnded = false; result = { outcome: INTERRUPTED_STATUS, error: INTERRUPTED_NOTE }; }
+    finally { run.child = null; }
+    // Quitting before an event has been claimed only stopped a read.
+    // Everything else is recorded as interrupted and never retried.
+    if (run.ended) {
+      result = isEventTask(job) && checkingEvent(findJob(job.id)) ? { outcome: "Finished", quiet: true }
+        : { outcome: INTERRUPTED_STATUS, error: INTERRUPTED_NOTE };
+    }
     // A process can die after writing its report but before handing the
     // outcome back. Its saved status and session also belong in the task.
-    const began = new Date(started).toISOString();
     if (!result.runRecord && !result.quiet) result = recordedResultSince(job.id, began) ?? result;
     const kept = await keptFields(job, result);
     // The job was removed while it ran, and its process stopped with it
@@ -536,18 +600,20 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
       return;
     }
     finishJob(job, result, kept);
-    if (ownerNotifies && notify && result.notice?.message) {
+    if (!automatic && ownerNotifies && notify && result.notice?.message) {
       try { await notify({ title: noticeTitle(job), message: String(result.notice.message).slice(0, 480), job: noticeJob(job), result }); } catch {}
     }
     if (!result.runRecord && !result.quiet) {
-      const runRecord = await reportSilentRun(job, { started: began, outcome: result.outcome, error: result.error, timeoutMs: result.timeoutMs }, notify);
+      const runRecord = await reportSilentRun(job, { started: began, outcome: result.outcome, error: result.error, timeoutMs: result.timeoutMs }, automatic ? null : notify);
       if (runRecord) result = { ...result, runRecord };
     }
     recordDiagnostic("scheduled_job_finished", { job: job.id, outcome: String(result.outcome).replace(/\s+/g, "_").toLowerCase(), ok: isSuccess(result.outcome) });
     if (!isCompleted(result.outcome)) {
       reportIncident("scheduled_job_failed", { error: result.error || result.outcome, phase: "scheduler" });
     }
-    announce({ type: "finished", job, result });
+    // A matching event has no start announcement, so show its delay here.
+    announce({ type: "finished", job, result, ...((isEventTask(job) || automatic) && timing) });
+    return true;
   }
 
   // The runs a dead scheduler left behind (recoverInterruptedJobs): each is
@@ -577,7 +643,7 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
   // the failure itself. The wait is marked on the job (markWaitingForNetwork),
   // so the Bots and Schedule pages say so whichever process runs the scheduler.
   async function networkAllows(job) {
-    if (!networkReady || isDirectJob(job) || isRunNow(job)) return true;
+    if (!networkReady || jobRunMode(job) === null || isRunNow(job)) return true;
     networkCheck ??= Promise.resolve().then(() => networkReady()).then((ready) => ready !== false, () => true);
     const ready = await networkCheck;
     if (stopped) return false;
@@ -598,58 +664,93 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
     return false;
   }
 
-  async function tick() {
-    if (policy.disableScheduledRuns || (stopped && !runInFlight)) return;
+  // Reserve the whole queue across awaits, including provider checks and
+  // notifications. A later tick never joins, restarts or drains a busy queue.
+  async function runQueue(queue, jobs, automatic) {
+    if (queue.busy || (!jobs.length && !automatic)) return;
+    queue.busy = true;
+    try {
+      if (automatic) return await runIsolated(automatic.bot, automatic.mission);
+      if (queue === tasks) networkCheck = null;
+      for (const job of jobs) {
+        if (stopped) break;
+        if (queue === tasks && !await networkAllows(job)) continue;
+        // Pause scheduling applies even to jobs already listed as due.
+        if (stopped || !readTunables().tunables.schedulerEnabled || !beatSchedulerLock(LOCK_PATH, owner)) break;
+        await runIsolated(job);
+        if (queue === tasks) networkCheck = null;
+      }
+    } finally {
+      queue.busy = false;
+      await finishIfIdle();
+    }
+  }
+
+  async function tick(request) {
+    if (policy.disableScheduledRuns || (stopped && !active.size)) return;
     // Keep the lock fresh through the final run, including a long run
     // finishing after the window closed and we stopped taking new work.
-    beatSchedulerLock(LOCK_PATH, owner);
+    const held = beatSchedulerLock(LOCK_PATH, owner);
     if (stopped) return;
     const time = now();
     if (lastTick !== null && time - lastTick > intervalMs * SLEEP_GAP_INTERVALS) resumed();
     lastTick = time;
-    if (running || acquiring) return;
-    if (!readTunables().tunables.schedulerEnabled) return;
-    // Taking the lock waits for its lease: no other tick starts meanwhile.
-    acquiring = true;
-    let held = false;
-    try { held = await acquireSchedulerLock(LOCK_PATH, owner, role, intervalMs); } finally { acquiring = false; }
-    if (!held) { tellIdle(); return; }
-    // Stopped while the lock was being taken: it is given back at once.
-    if (stopped) { await releaseLock(); tellIdle(); return; }
-    running = true;
-    networkCheck = null;
+    if (polling || (tasks.busy && alerts.busy)) return;
+    const busy = running();
+    if (busy && (request || !held)) return;
+    if (!readTunables().tunables.schedulerEnabled) { signals.dispose(); return; }
+    polling = true;
+    let dispatched;
     try {
+      if (!busy && !await acquireSchedulerLock(LOCK_PATH, owner, role, intervalMs)) { signals.dispose(); return; }
+      if (stopped) return;
       retryUnfinished();
-      const jobs = recoverInterruptedJobs(readJobs(), unfinished);
-      await reportInterruptedRuns();
-      const due = dueJobs(jobs);
+      let jobs = readJobs();
+      // A live run can have no child yet, or be saving its final report
+      // after exit. Only look for abandoned claims between queues.
+      if (!busy) {
+        jobs = recoverInterruptedJobs(jobs, unfinished);
+        await reportInterruptedRuns();
+        if (stopped) return;
+      }
+      signals.sync(jobs);
+      const due = dueJobs(jobs, signals);
       // Waits whose slot is no longer due (run, removed, rescheduled) end.
       const slots = new Set(due.map((job) => `${job.id} ${job.next_run_at}`));
       for (const key of waitingForNetwork.keys()) if (!slots.has(key)) waitingForNetwork.delete(key);
-      for (const job of due) {
-        if (stopped) break;
-        if (!await networkAllows(job) || stopped) continue;
-        // Pause scheduling applies even to jobs already listed as due.
-        if (!readTunables().tunables.schedulerEnabled) break;
-        await runIsolated(job);
-        networkCheck = null;
+      // The desktop can offer one action while idle. Scheduled work
+      // always wins, and only the lease holder can spend the action.
+      if (request && !due.length) {
+        if (await request.reserve() && !stopped && readTunables().tunables.schedulerEnabled) {
+          dispatched = runQueue(tasks, [], request);
+        }
+      } else {
+        dispatched = Promise.all([
+          runQueue(tasks, due.filter(job => !alertOnly(job))),
+          runQueue(alerts, due.filter(alertOnly)),
+        ]).then(() => undefined);
       }
     } finally {
-      running = false;
-      if (stopped) { clearInterval(timer); await releaseLock(); }
-      tellIdle();
+      polling = false;
+      await finishIfIdle();
     }
+    return dispatched;
   }
 
   // One bad job must not stop the others or leave itself marked running.
-  async function runIsolated(job) {
-    setRunInFlight(true);
-    try { await runDue(job); }
+  async function runIsolated(job, automatic) {
+    const run = { child: null, ended: false };
+    active.add(run);
+    if (active.size === 1) runStateChanged();
+    try { return await runDue(job, automatic, run); }
     catch (error) {
       recordDiagnostic("scheduled_job_error", { job: typeof job?.id === "string" ? job.id : undefined, phase: "scheduler", error });
       try { if (!unfinished.has(job.id)) markFailed(job); }
       catch (markError) { recordDiagnostic("scheduled_job_finish_failed", { job: job.id, phase: "scheduler", error: markError }); }
-    } finally { setRunInFlight(false); }
+    } finally {
+      active.delete(run);
+      if (!active.size) runStateChanged();
+    }
   }
 
   const safeTick = () => tick().catch((error) => recordDiagnostic("scheduler_tick_failed", { phase: "scheduler", error }));
@@ -657,7 +758,8 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
   const first = setTimeout(safeTick, Math.min(5_000, intervalMs));
   if (!keepAlive) { timer.unref?.(); first.unref?.(); }
   return {
-    tick,
+    tick: () => tick(),
+    startMission: (bot, mission, reserve) => tick({ bot, mission, reserve }),
     // Called when the computer wakes from sleep (the desktop's powerMonitor).
     resumed,
     // Starts nothing more; the lock is released once no check is running.
@@ -665,18 +767,13 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
     // its process tree is ended, and it is recorded as interrupted.
     stop({ endRun = false } = {}) {
       stopped = true;
-      if (!runInFlight) clearInterval(timer);
+      signals.dispose();
+      if (!active.size) clearInterval(timer);
       clearTimeout(first);
-      // A tick taking the lock right now gives it back itself.
-      if (!running && !acquiring) { releaseLock(); return; }
-      if (!running) return;
-      if (endRun && !runEnded && Number.isSafeInteger(runPid)) {
-        const pid = runPid;
-        runEnded = true;
-        Promise.resolve(killRun(pid)).then((ended) => {
-          // The tree kill failed (taskkill missing or refused): end the run itself.
-          if (!ended) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
-        }).catch(() => {});
+      if (!running()) { releaseLock(); return; }
+      if (endRun) {
+        endRuns = true;
+        for (const run of active) stopRun(run);
       }
     },
     // Resolves true once no check is running or taking the lock (and, after
@@ -684,7 +781,7 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
     // timeoutMs. A windowless desktop finishing a run waits for the run's
     // own time limit and final report (timeoutMs: null).
     idle({ timeoutMs = 10_000 } = {}) {
-      if (!running && !acquiring) return Promise.resolve(released).then(() => true);
+      if (!running()) return Promise.resolve(released).then(() => true);
       return new Promise((resolve) => {
         const done = (value) => { clearTimeout(limit); idleWaiters.delete(done); resolve(value); };
         const limit = timeoutMs === null ? null : setTimeout(() => done(false), timeoutMs);
@@ -692,8 +789,9 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
         idleWaiters.add(done);
       });
     },
-    get running() { return running; },
-    get runInFlight() { return runInFlight; },
+    get running() { return running(); },
+    get runInFlight() { return active.size > 0; },
+    get runCount() { return active.size; },
   };
 }
 
@@ -820,19 +918,24 @@ export async function runDirectJobHere(job, { notify, kind, policy = machinePoli
 // A task whose folder is gone does not run: in another folder, relative paths
 // and the "inside the workspace" approval checks would reach files the task
 // was never meant to work on. The run is recorded and announced as failed.
-async function failMissingWorkspace(job, { notify }) {
+async function failMissingWorkspace(job, { notify, eventReport }) {
   const error = `The task's folder no longer exists: ${job.workspace}. Nothing was run. Restore or reconnect the folder, ` +
     "or set the task up again from the folder it should work in.";
   const started = new Date().toISOString();
+  // If the folder disappeared just after a claim, keep the matches in
+  // the private report. Never include them in the desktop notification.
+  const reply = eventReport ? `${error}\n\n${eventReport}` : error;
   // The record names the task's folder, not the one this process was started in.
-  const runRecord = writeRunRecord(job, { started, finished: started, outcome: "Failed", reply: error, errors: [error], sessionId: null,
-    workspace: job.workspace, evidence: "not run" });
+  const saved = await saveTaskRun(job, { started, finished: started, outcome: "Failed", reply, errors: [error], sessionId: null,
+    workspace: job.workspace, evidence: "not run" }, null, null, writeRunRecord);
+  if (!saved) return removedRunResult(null);
+  const { runRecord } = saved;
   recordDiagnostic("scheduled_job_workspace_missing", { job: job.id, phase: "run-job" });
   const message = runNoticeMessage("Failed", error);
   if (notify) {
     try { await notify({ title: noticeTitle(job), message }); } catch {}
   }
-  return { outcome: "Failed", sessionId: null, runRecord, reply: error.slice(0, 2_000), error, notice: { message } };
+  return { outcome: "Failed", sessionId: null, runRecord, reply: reply.slice(0, 2_000), error, notice: { message } };
 }
 
 // With LEARNING_SCHEDULED=1 a run starts a learning review as its task ends,
@@ -888,23 +991,45 @@ const stoppedAtLimitNote = (limitMs) => `The run reached its time limit (about $
 // now (runJobCli: from the owner's ORION_JOB_TIMEOUT_MS); the run stops its
 // own work RESULT_MARGIN_MS before that. stopWaitMs: how long a stopped run
 // may take to wind down, and to quit.
-export async function runJobHere(jobId, { createAgent, notify, limitMs = scheduledRunTimeoutMs(), stopWaitMs = STOP_WAIT_MS, policy = machinePolicy() } = {}) {
+export async function runJobHere(jobId, { createAgent, notify, limitMs = scheduledRunTimeoutMs(), stopWaitMs = STOP_WAIT_MS, policy = machinePolicy(), eventSources, automatic } = {}) {
   const startedAt = Date.now();
   if (policy.disableScheduledRuns) return { outcome: "Blocked", error: SCHEDULE_BLOCKED };
   const job = findJob(jobId);
   if (!job) return { outcome: "Missing", error: `No scheduled task with id ${jobId}.` };
+  let work;
+  if (automatic) {
+    try {
+      const { createPreferences } = await import("./desktop/preferences.js");
+      work = await prepareAutomaticWork(job, automatic, policy, createPreferences());
+    } catch {
+      return { outcome: "Blocked", error: "Automatic work stopped because its assignment, files or permissions could not be verified." };
+    }
+  }
   if (isDirectJob(job)) return runDirectJobHere(job, { notify });
-  if (workspaceMissing(job)) return failMissingWorkspace(job, { notify });
+  const event = isEventTask(job) ? await checkEventTask(job, { ...eventSources, policy }) : null;
+  if (event?.quiet) return event;
+  if (event && !event.context) return runDirectJobHere(job, { notify, policy,
+    kind: { label: "Event trigger", evidence: "event check (no model)", run: () => event } });
+  if (jobWorkspaceMissing(job)) return failMissingWorkspace(job, { notify, eventReport: event?.report });
   const { createHeadlessUI } = await import("./headless-ui.js");
   const started = new Date(startedAt).toISOString();
-  const brief = isDailyBrief(job) ? (await import("./briefing-run.js")).createBriefingRun(job) : null;
-  const ui = createHeadlessUI({ onToolFinished: brief?.observe });
+  const observations = recurringTask(job) ? observeTask(startedAt, isDailyBrief(job)) : null;
+  const brief = isDailyBrief(job) ? (await import("./briefing-run.js")).createBriefingRun(job, { onItems: observations?.briefItems }) : null;
+  const ui = createHeadlessUI({ job, started, onToolFinished(tool, result) {
+    brief?.observe(tool, result);
+    observations?.observe(tool, result);
+    event?.observe(tool, result);
+    work?.observe(tool, result);
+  } });
   // Nobody is at the computer during a run: it never gets the clipboard.
+  createAgent ??= (await import("./agent.js")).createAgent;
   const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job),
     scheduledApprovalMode: jobRunMode(job), excludeTools: CLIPBOARD_TOOL_NAMES,
-    ...(brief && { readOnly: true, admitTool: brief.admit }) });
+    ...((brief || isBriefFollowUp(job)) && { readOnly: true, admitTool: brief?.admit }),
+    ...work?.dependencies });
   let sessionId = null;
   let evidence = 'unavailable';
+  let notes;
   let actionCounts;
   function captureActions(task) {
     if (!task) return;
@@ -917,7 +1042,9 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   let stoppedAtLimit = false;
   // The bot being run may write its own notebook, and nothing else (features/bots.js).
   const owner = ownerOf(job);
-  const bots = owner ? await import("./bots.js") : null;
+  // Acting on an assignment must not consume a queued conversation or
+  // update the notebook used by later follow-up decisions.
+  const bots = owner && !work ? await import("./bots.js") : null;
   bots?.setActiveBotRun(owner, { started });
   let chatTakenIn;
   try {
@@ -928,17 +1055,21 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     // Use one snapshot for the prompt and the cutoff for clearing it.
     const exchanges = bots?.pendingChat(owner);
     chatTakenIn = bots?.handOffPendingChat(owner, exchanges);
-    const prompt = desktopControlNote(job) + runPrompt(job, bots, exchanges) + (brief ? `\n\n${brief.instruction}` : "");
+    const prompt = work?.prompt ?? (desktopControlNote(job) + runPrompt(job, bots, exchanges) + taskContext(job) +
+      (brief ? `\n\n${brief.instruction}` : "") + (event?.context ?? ""));
     const remaining = limitMs - RESULT_MARGIN_MS - (Date.now() - startedAt);
     if (remaining <= 0) {
       stoppedAtLimit = true;
       throw new Error("The run reached its time limit before the task could start. Nothing was run.");
     }
+    event?.beforeSubmit();
+    work?.verify();
     submitted = true;
     stoppedAtLimit = await submitWithinLimit(agent, prompt, remaining, stopWaitMs);
     if (stoppedAtLimit) errors.push(stoppedAtLimitNote(limitMs));
     const snapshot = agent.sessionSnapshot();
     captureActions(snapshot.taskEvidence);
+    notes = snapshot.taskNotes;
     coverage = helperCoverage(snapshot.messages);
     try { sessionId = await saveRunSession(agent, job); }
     catch (error) { errors.push(`Session not saved: ${error.message}`); }
@@ -970,6 +1101,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     if (sessionId) await discardRunCheckpoint(checkpoint, job);
   }
   if (!jobExists(job.id)) return removedRunResult(sessionId);
+  if (event) await event.rememberOutputs();
   // The request's own outcome, as the terminal and the desktop chat show it
   // (src/agent/request.js); a helper's partial report is already in it. Only
   // a run that never reported one is judged from its session.
@@ -978,20 +1110,23 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   // Filter the complete text before an excerpt can split a page reference.
   const reportText = brief?.reportText ?? (text => text);
   const answer = reportText(ui.finalReply ?? "");
-  const reply = sources ? [sources.text, answer].filter(Boolean).join("\n\n") : answer;
+  const report = [work?.report(), sources?.text, answer, event?.report].filter(Boolean).join("\n\n");
   const reportErrors = [...errors, ...ui.errors].map(reportText);
   // The mode the run worked in and how many steps it refused (counts only).
   const approval = submitted ? { mode: agent.approvalMode, refused: ui.refusedSteps } : null;
-  const facts = { errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, sourceChecks: sources?.checks };
-  const outcome = executionOutcome({ ...facts, outcome: reported });
-  const runRecord = writeRunRecord(job, { started, finished: new Date().toISOString(), outcome, reply, sessionId,
-    workspace: job.workspace, evidence, ...facts });
+  const facts = { errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, sourceChecks: sources?.checks, review: ui.review };
+  const saved = await saveTaskRun(job, { started, finished: new Date().toISOString(), outcome: executionOutcome({ ...facts, outcome: reported }),
+    reply: report, sessionId, workspace: job.workspace, evidence, ...facts }, observations?.result(), notes, writeRunRecord);
+  if (!saved) return removedRunResult(sessionId);
+  const { record: { outcome, reply }, runRecord } = saved;
+  if (sessionId && !stoppedAtLimit && !reportErrors.length) await ui.saveReview(sessionId);
   // Keep a complete brief's most important item in the notification.
-  const message = runNoticeMessage(outcome, (isSuccess(outcome) && answer) || reply || (reportErrors[0] ?? ""), coverage);
-  if (notify) {
+  const opening = runNoticeMessage(outcome, (isSuccess(outcome) && reply === report && answer) || reply || (reportErrors[0] ?? ""), coverage);
+  const message = !work && saved.notify && (event ? event.notice(outcome) : [saved.summary, opening].filter(Boolean).join(" ").slice(0, 480));
+  if (notify && message) {
     try { await notify({ title: noticeTitle(job), message }); } catch {}
   }
-  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: reportErrors[0], notice: { message } };
+  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: reportErrors[0], ...(message && { notice: { message } }) };
 }
 
 async function useOwnersBrowser() {
@@ -1018,12 +1153,13 @@ export async function runJobCli(jobId) {
     // The scheduler's owner may raise this run's notification itself.
     const notify = readEnv(process.env, "OWNER_NOTIFIES") === "1" ? null : sendRunNotification;
     // Direct jobs (health checks) never load the agent (and so never reach a model).
-    const job = findJob(jobId);
+    const automatic = parseMissionArgument(jobId);
+    const job = automatic ? null : findJob(jobId);
     // The run's browser tool asks the desktop app that started it, or says
     // that none did (src/browser/run-channel.js).
-    if (disarm && !isDirectJob(job)) await useOwnersBrowser();
+    if (disarm && !automatic && !isDirectJob(job)) await useOwnersBrowser();
     const result = isDirectJob(job) ? await runDirectJobHere(job, { notify })
-      : await runJobHere(jobId, { createAgent: (await import("./agent.js")).createAgent, notify, limitMs: runTimeLeft() });
+      : await runJobHere(automatic?.id ?? jobId, { notify: automatic ? null : notify, limitMs: runTimeLeft(), automatic: automatic?.mission });
     await new Promise((resolve) => process.stdout.write(`\n${RESULT_MARKER}${JSON.stringify(result)}\n`, () => resolve()));
     return result;
   } finally {

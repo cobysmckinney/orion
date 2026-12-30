@@ -21,6 +21,11 @@ test('SIGKILL after durable pre-dispatch checkpoint preserves unknown effect and
     assert.equal(saved.recovery, true);
     assert.equal(saved.owner.pid, first.child.pid);
     assert.equal(saved.taskEvidence.actions.length, 1);
+    const interrupted = saved.replyRecords.at(-1);
+    assert.equal(interrupted.taskId, saved.taskEvidence.taskId);
+    assert.equal(interrupted.outcome, 'Interrupted');
+    assert.deepEqual(interrupted.actions.map(item => item.state), ['unknown']);
+    assert.ok(!Object.hasOwn(interrupted.actions[0], 'args'));
     assert.equal(saved.taskEvidence.actions[0].state, 'outcome_unknown');
     assert.equal(saved.taskEvidence.actions[0].id, `${saved.taskEvidence.taskId}:1`);
     first.child.kill('SIGKILL');
@@ -31,7 +36,7 @@ test('SIGKILL after durable pre-dispatch checkpoint preserves unknown effect and
     const completed = await second.exit();
     assert.equal(completed.code, 0, completed.errors);
     assert.equal(resumed.event, 'restored');
-    assert.match(resumed.events.join('\n'), /Nothing from it was run again/);
+    assert.ok(resumed.events.some(([role, text]) => role === 'SESSION' && text.startsWith('Outcome unknown: fixture_hang was still running')));
     const { evidence } = resumed;
     assert.equal(evidence.actions[0].state, 'outcome_unknown');
     assert.deepEqual(evidence.actions.map(item => item.id), [`${evidence.taskId}:1`, `${evidence.taskId}:2`], JSON.stringify(resumed));

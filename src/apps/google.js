@@ -1,7 +1,7 @@
 // The app transport owns bearer authentication and response limits. Neither
 // caller input nor any link from Google can choose a request destination.
 import { APP_INFO } from "./directory.js";
-import { AppProblem } from "./request.js";
+import { AppProblem, GMAIL_INBOX_LIMIT } from "./request.js";
 import { documentText, header, list, messageBody, presentationText, text } from "./google-content.js";
 export { GOOGLE_SCOPES } from "./directory.js";
 export { googleAccess, googleSignIn } from "./google-oauth.js";
@@ -78,15 +78,77 @@ function hasMore(result, limit, rows = result.items) {
   return Boolean(result.nextPageToken || result.incompleteSearch) || list(rows).length > limit;
 }
 
+// Google can omit an empty collection. Validate a present page before
+// clipping it or starting any of the per-message requests.
+function identifiedRows(rows = [], validId = id => typeof id === "string" && id.trim()) {
+  if (!Array.isArray(rows)) throw new AppProblem("Google returned an invalid response.");
+  if (rows.some(row => !validId(row?.id))) throw new AppProblem("Invalid Google Workspace ID.");
+  return rows;
+}
+
 async function searchMail({ query, limit }, request) {
   const result = await get(request, MAIL, { q: query, maxResults: limit, fields: "messages(id),nextPageToken" });
   // messages.list only returns IDs. Bound both fan-out and total requests.
-  const ids = list(result.messages).slice(0, limit).map(item => item?.id);
+  const ids = identifiedRows(result.messages, isGmailId).slice(0, limit).map(item => item.id);
   const items = [];
   for (let i = 0; i < ids.length; i += 4) {
     items.push(...await Promise.all(ids.slice(i, i + 4).map(id => message(request, id, false))));
   }
   return { items, more: hasMore(result, limit, result.messages) };
+}
+
+// Reply watches never request snippets, bodies, attachments or a URL
+// supplied by a message. The chooser is bounded to 21 GETs. Each later
+// check is one metadata-only read of the selected thread.
+export const isGmailId = value => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+const mailFields = "id,threadId,labelIds,internalDate,payload(headers(name,value))";
+const invalidMail = () => new AppProblem("Gmail returned incomplete thread metadata.", "incomplete");
+
+async function gmailHeaders(request, { threadId, subject, inboxSince }) {
+  if (threadId !== undefined) {
+    if (!isGmailId(threadId)) throw invalidMail();
+    const thread = await get(request, "https://gmail.googleapis.com/gmail/v1/users/me/threads/" + threadId, {
+      format: "metadata", metadataHeaders: ["From", "Sender"], fields: `id,messages(${mailFields})`,
+    });
+    if (thread.id !== threadId || !Array.isArray(thread.messages) || thread.nextPageToken ||
+        thread.truncated || thread.incompleteSearch || !thread.messages.length || thread.messages.length > 500) throw invalidMail();
+    return thread.messages;
+  }
+  // Only the host chooses the inbox and time window. Sender and subject
+  // filters are literal comparisons on the returned headers.
+  if (inboxSince !== undefined) {
+    if (!Number.isSafeInteger(inboxSince) || inboxSince < 0) throw invalidMail();
+    const page = await get(request, MAIL, { labelIds: "INBOX", q: "after:" + Math.floor(inboxSince / 1000),
+      maxResults: GMAIL_INBOX_LIMIT, fields: "messages(id,threadId),nextPageToken" });
+    if (page.nextPageToken || page.truncated || page.incompleteSearch) throw invalidMail();
+    return messageHeaders(request, page, GMAIL_INBOX_LIMIT, ["From", "Sender", "Subject"]);
+  }
+  if (typeof subject !== "string" || subject.length > 120 || /[\x00-\x1f\x7f]/.test(subject)) throw invalidMail();
+  // Quote the whole subject. A term pasted into the search field cannot
+  // turn into additional Gmail operators or direct a request elsewhere.
+  const phrase = subject.replace(/["\\]/g, " ").trim();
+  if (subject.trim() && !phrase) throw invalidMail();
+  const list = await get(request, MAIL, { maxResults: 20, fields: "messages(id,threadId)",
+    ...(phrase && { q: `subject:"${phrase}"` }) });
+  return messageHeaders(request, list, 20, ["From", "Subject"]);
+}
+
+async function messageHeaders(request, list, limit, headers) {
+  const messages = list.messages === undefined ? [] : list.messages;
+  if (!Array.isArray(messages) || messages.length > limit) throw invalidMail();
+  const rows = [];
+  for (let start = 0; start < messages.length; start += 4) {
+    const batch = messages.slice(start, start + 4);
+    rows.push(...await Promise.all(batch.map(async item => {
+      if (!isGmailId(item?.id) || !isGmailId(item.threadId)) throw invalidMail();
+      const row = await get(request, MAIL + "/" + item.id, {
+        format: "metadata", metadataHeaders: headers, fields: mailFields,
+      });
+      if (row.id !== item.id || row.threadId !== item.threadId) throw invalidMail();
+      return row;
+    })));
+  }
+  return rows;
 }
 
 function instant(value) {
@@ -124,10 +186,10 @@ async function events({ query, parent = "primary", limit }, request) {
     ...range, maxResults: limit, singleEvents: true, orderBy: "startTime",
     fields: "timeZone,nextPageToken,items(id,summary,status,start,end,location,organizer(email),htmlLink)",
   });
-  const items = list(result.items).slice(0, limit).map(event => ({
-    id: text(event?.id), title: text(event?.summary), status: text(event?.status, 32), location: text(event?.location),
-    start: text(event?.start?.dateTime || event?.start?.date, 48), end: text(event?.end?.dateTime || event?.end?.date, 48),
-    allDay: Boolean(event?.start?.date), organizer: text(event?.organizer?.email), url: eventUrl(event?.htmlLink),
+  const items = identifiedRows(result.items).slice(0, limit).map(event => ({
+    id: text(event.id), title: text(event.summary), status: text(event.status, 32), location: text(event.location),
+    start: text(event.start?.dateTime || event.start?.date, 48), end: text(event.end?.dateTime || event.end?.date, 48),
+    allDay: Boolean(event.start?.date), organizer: text(event.organizer?.email), url: eventUrl(event.htmlLink),
   }));
   return { items, ...range, timeZone: text(result.timeZone, 80), more: hasMore(result, limit) };
 }
@@ -238,7 +300,7 @@ export const GOOGLE_APP = {
   ...APP_INFO.google, auth: "bearer",
   setup: "In Google Cloud, enable the APIs you want, configure OAuth consent and add yourself as a test user if needed. Create a Desktop app OAuth client, download its JSON file and select it here.",
   help: "https://developers.google.com/identity/protocols/oauth2/native-app",
-  hosts, check,
+  hosts, check, gmailHeaders,
   actions: {
     gmail_search: action("gmail", "Search Gmail with query in Gmail search syntax. Returns headers and message IDs.", ["query"], [], searchMail),
     gmail_read: action("gmail", "Read one message by id as text, without attachments.", ["id"], [],

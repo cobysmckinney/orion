@@ -1,0 +1,1 @@
+Gizmo keeps background learning and skill reviews within your model’s input limit. It compares large skill libraries in smaller groups and asks you to review changes when a full procedure doesn’t fit. Memories that don’t fit stay untouched.

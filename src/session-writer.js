@@ -6,10 +6,10 @@
 import { parentPort } from "node:worker_threads";
 import { hash } from "node:crypto";
 import { openSync, writeFileSync, fsyncSync, closeSync, unlinkSync } from "node:fs";
+import { sessionText } from "./session-encoding.js";
 
 function writeFile(temporary, payload, maxBytes) {
-  const text = JSON.stringify(payload);
-  if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error(`Session exceeds ${maxBytes} byte limit. Start /new or reduce context.`);
+  const text = sessionText(payload, maxBytes);
   const revision = hash("sha256", text);
   const fd = openSync(temporary, "wx", 0o600);
   try {
