@@ -141,7 +141,7 @@ export async function assertSourcesPublished(state, raw, { head = headRequest, a
 }
 
 // The hooks of scripts/release-manifests.js for one tree of the state.
-export function stateHooks(state, tree, { privateKey, publicKeys, head, assetBase, log = console.log } = {}) {
+export function stateHooks(state, tree, { privateKey, publicKeys, head, assetBase, now, log = console.log } = {}) {
   if (!TREES.includes(tree)) throw new Error("--tree is releases or content.");
   const open = tree === "releases" ? openRelease : openSigned;
   return {
@@ -149,7 +149,7 @@ export function stateHooks(state, tree, { privateKey, publicKeys, head, assetBas
     history: (channel) => readHistory(historyPath(state, tree), channel, publicKeys, { open }),
     sign: (channel, value) => (tree === "releases" ? signReleaseManifest : signManifest)(value, channel, privateKey, publicKeys),
     publish: async (channel, signed) => { writeLive(state, channel, tree, signed); },
-    keep: (channel, signed, action) => { keepManifest(historyPath(state, tree), channel, signed, action); },
+    keep: (channel, signed, action) => { keepManifest(historyPath(state, tree), channel, signed, action, now); },
     filesPublished: (raw) => assertSourcesPublished(state, raw, { head, assetBase }),
     log,
   };

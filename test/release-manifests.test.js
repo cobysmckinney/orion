@@ -212,6 +212,22 @@ test("pause and rollback go back one release, skip a withdrawn one, and need --f
   assert.throws(() => target(fixed, { to: "bbbbbbb" }), /bbbbbbb was itself paused or rolled back/);
 });
 
+test("replaying a kept manifest or renewing a withdrawn commit cannot republish it", () => {
+  const publication = { action: "publish", raw: { commit: "bbbbbbbbbbbb", releasedAt: "2026-12-02T00:00:00Z" } };
+  const previous = { action: "publish", raw: { commit: "aaaaaaaaaaaa", releasedAt: "2026-12-01T00:00:00Z" } };
+  for (const action of ["pause", "rollback"]) {
+    const history = [previous, publication, { action, raw: previous.raw }];
+    const later = { ...publication.raw, releasedAt: "2026-12-03T00:00:00Z" };
+    for (const repeat of [publication, { action: "renew", raw: later }, { action: "live", raw: later }]) {
+      assert.equal(channelReleases([...history, repeat]).at(-1).withdrawn, true);
+    }
+    const fresh = { action: "publish", raw: later };
+    const releases = channelReleases([...history, fresh, publication]);
+    assert.equal(releases.length, 2);
+    assert.deepEqual(releases.at(-1), { commit: later.commit, entry: fresh, withdrawn: false });
+  }
+});
+
 test("a rollback moves every copy on the bad release back, and a copy with it on disk does not stage it again", async (t) => {
   const content = await contentServer(t);
   const server = releaseServer(t, content);
