@@ -83,7 +83,8 @@ function desktop(scheduler, tray) {
 // record every irreversible step.
 async function desktopWithChat(t, failure, { tray = false, reply = async () => final("Saved.") } = {}) {
   saveConfig({ RECOVERY_ENABLED: "0" });
-  const scheduler = { runInFlight: false, runCount: 0, stop: t.mock.fn(), idle: async () => true };
+  const scheduler = { runInFlight: false, runTokens: [], get runCount() { return this.runTokens.length; },
+    stop: t.mock.fn(), idle: async () => true };
   const host = desktop(scheduler, tray);
   const store = { load: () => null, save: data => { host.saved = data; } };
   const manager = createChatManager({
@@ -179,11 +180,11 @@ test("only an explicit Quit without saving can discard a failed save", async t =
 test("a second scheduled run starting during the save warning keeps the app open", async t => {
   const { host, chat, restore } = await desktopWithChat(t, "conversation");
   host.scheduler.runInFlight = true;
-  host.scheduler.runCount = 1;
+  host.scheduler.runTokens = [Symbol()];
   host.app.emit("before-quit");
   host.dialog.showMessageBox = async (_window, options) => {
     if (!options.buttons.includes("Quit without saving")) return { response: 0 };
-    host.scheduler.runCount = 2;
+    host.scheduler.runTokens = [...host.scheduler.runTokens, Symbol()];
     return { response: 2 };
   };
   try {
@@ -195,6 +196,140 @@ test("a second scheduled run starting during the save warning keeps the app open
     assert.match(host.prompts[0].message, /new task/);
     assert.deepEqual(host.calls, []);
   } finally { restore(); }
+});
+
+// Two ordinary bots in one scheduler tick share a queue. Exactly one run
+// is active on either side of the handoff, even though it is a different run.
+async function queuedBots(t) {
+  const runs = ["First", "Second"].map((name, index) => {
+    const job = createBot({ name, mission: "Check.", workspace });
+    queueJobRun(job.id);
+    return { id: job.id, pid: 4242 + index, started: Promise.withResolvers(), finish: Promise.withResolvers() };
+  });
+  const [first, second] = runs, killed = [];
+  const scheduler = startScheduler({ role: "desktop", intervalMs: 60_000,
+    runJob: async (job, { onSpawn }) => {
+      const run = runs.find(item => item.id === job.id);
+      const exit = scheduledChild(run.pid, onSpawn);
+      run.started.resolve();
+      await run.finish.promise;
+      exit();
+      return { outcome: "Finished", quiet: true };
+    },
+    killRun: async pid => {
+      killed.push(pid);
+      runs.find(item => item.pid === pid).finish.resolve();
+      return true;
+    },
+  });
+  const tick = scheduler.tick();
+  t.after(async () => {
+    scheduler.stop();
+    for (const run of runs) run.finish.resolve();
+    await tick;
+    await scheduler.idle();
+  });
+  await first.started.promise;
+  assert.equal(scheduler.runCount, 1);
+  async function advance() {
+    first.finish.resolve();
+    await second.started.promise;
+    assert.equal(findJob(first.id).last_status, "Finished");
+    assert.equal(findJob(second.id).last_status, "running");
+    assert.equal(scheduler.runCount, 1);
+  }
+  async function finish() {
+    second.finish.resolve();
+    await tick;
+    assert.equal(findJob(second.id).last_status, "Finished");
+  }
+  return { scheduler, killed, advance, finish };
+}
+
+for (const [response, button] of ["Retry", "Cancel", "Quit without saving"].entries()) {
+  test(`${button} at a failed save cannot stop a replacement scheduled run`, async t => {
+    const { host, manager, id, chat, restore } = await desktopWithChat(t, "conversation");
+    const runs = await queuedBots(t);
+    host.scheduler = runs.scheduler;
+    const answer = Promise.withResolvers();
+    host.dialog.showMessageBox = async (_window, options) => {
+      host.prompts.push(options);
+      return host.prompts.length === 1 ? { response: 0 } : answer.promise;
+    };
+    host.app.emit("before-quit");
+    host.window.close();
+    await turn();
+    assert.match(host.prompts[0].message, /scheduled task/);
+    assert.equal(host.prompts[1].buttons[response], button);
+    await runs.advance();
+    if (button === "Retry") restore();
+    answer.resolve({ response });
+    await turn();
+    assert.deepEqual(runs.killed, []);
+    assert.deepEqual(host.calls, []);
+    assert.equal(host.quitRequests.asked(), false);
+    assert.equal(chat.ui.closed, false);
+    assert.equal(host.scheduler.runCount, 1);
+    if (button === "Cancel") assert.equal(host.prompts.length, 2);
+    else assert.match(host.prompts[2].message, /new task/);
+    if (button !== "Retry") restore();
+    await manager.submit(id, "Still working").done;
+    await runs.finish();
+  });
+}
+
+test("a replacement run that already finished does not block a successful save retry", async t => {
+  const { host, chat, restore } = await desktopWithChat(t, "list");
+  const runs = await queuedBots(t);
+  host.scheduler = runs.scheduler;
+  host.dialog.showMessageBox = async (_window, options) => {
+    if (options.buttons.includes("Quit without saving")) {
+      await runs.advance();
+      await runs.finish();
+      restore();
+    }
+    return { response: 0 };
+  };
+  assert.equal(await host.forceQuit(), true);
+  await runs.scheduler.idle();
+  await turn();
+  assert.deepEqual(runs.killed, []);
+  assert.equal(chat.ui.closed, true);
+  assert.deepEqual(host.calls, ["exit"]);
+});
+
+test("an explicit Quit confirmation cannot stop a replacement scheduled run", async t => {
+  const runs = await queuedBots(t);
+  const host = desktop(runs.scheduler, true);
+  host.inTray = true;
+  host.dialog.showMessageBox = async options => {
+    assert.match(options.message, /scheduled task/);
+    await runs.advance();
+    return { response: 0 };
+  };
+  await host.quitFromTray();
+  assert.deepEqual(runs.killed, []);
+  assert.deepEqual(host.calls, []);
+  assert.equal(host.stopEverything, false);
+  assert.match(host.prompts[0].message, /new task/);
+  await runs.finish();
+});
+
+test("Stop work and quit asks again for a replacement scheduled run", async t => {
+  const runs = await queuedBots(t);
+  const host = desktop(runs.scheduler, false);
+  host.chats.anyTaskRunning = () => true;
+  host.chats.runningTasks = () => [{ id: "working", title: "Chat" }];
+  host.dialog.showMessageBox = async (_window, options) => {
+    host.prompts.push(options);
+    if (host.prompts.length === 1) await runs.advance();
+    return { response: 1 }; // Stop the original work, then cancel the new confirmation.
+  };
+  assert.equal(await host.closeChoice(), null);
+  assert.equal(host.prompts.length, 2);
+  assert.match(host.prompts[1].detail, /scheduled tasks/);
+  assert.deepEqual(runs.killed, []);
+  await runs.finish();
 });
 
 test("a task started during the save warning cannot be discarded by an earlier quit", async t => {
@@ -453,7 +588,7 @@ test("confirmed Force quit lets the scheduler record the interruption before exi
 });
 
 test("a run starting while the chat question was open gets a separate chance to cancel", async () => {
-  const scheduler = { runInFlight: false, get runCount() { return Number(this.runInFlight); } };
+  const scheduler = { runInFlight: false, get runTokens() { return this.runInFlight ? ["task"] : []; } };
   const host = desktop(scheduler, true);
   host.chats.anyTaskRunning = () => true;
   host.chats.runningTasks = () => [{ title: "Chat" }];

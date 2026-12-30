@@ -1222,16 +1222,30 @@ async function askAboutQuit(options) {
   } finally { confirmingQuit = false; }
 }
 
+// Only runs still active need permission to stop. A replacement can
+// leave the count unchanged while a native question is on screen.
+function newScheduledRunSince(shown) {
+  return scheduler.runTokens.some(token => !shown.includes(token));
+}
+
+function stayOpenForNewTask() {
+  dialog.showErrorBox('Gizmo stayed open', 'A new task started. Review the work in progress before quitting again.');
+  return false;
+}
+
 async function confirmQuit() {
-  const options = quitPromptOptions(chats.runningTasks().length, scheduler.runCount);
-  return (await askAboutQuit(options)).response === 0;
+  const scheduled = scheduler.runTokens;
+  const options = quitPromptOptions(chats.runningTasks().length, scheduled.length);
+  if ((await askAboutQuit(options)).response !== 0) return false;
+  if (newScheduledRunSince(scheduled)) return stayOpenForNewTask();
+  return true;
 }
 
 // Only a person quitting can choose to lose unsaved work. Keep the
 // scheduler, recovery ownership and window intact throughout retries.
 async function retryFinalSave() {
   const running = new Set(chats.runningTasks().map(task => task.id));
-  const scheduled = scheduler.runCount;
+  const scheduled = scheduler.runTokens;
   for (;;) {
     const { response } = await askAboutQuit({
       type: 'warning', title: 'Gizmo', message: CHAT_SAVE_FAILED,
@@ -1241,10 +1255,7 @@ async function retryFinalSave() {
     if (response !== 0 && response !== 2) return false;
     if (closing || stopEverything || relaunchRequested || transfers.pending || transfers.busy || window.isDestroyed()) return false;
     // The previous choice to stop work cannot apply to a newly started task.
-    if (scheduler.runCount > scheduled || chats.runningTasks().some(task => !running.has(task.id))) {
-      dialog.showErrorBox('Gizmo stayed open', 'A new task started. Review the work in progress before quitting again.');
-      return false;
-    }
+    if (newScheduledRunSince(scheduled) || chats.runningTasks().some(task => !running.has(task.id))) return stayOpenForNewTask();
     if (response === 2 || chats.prepareQuit()) return true;
   }
 }
@@ -1264,12 +1275,12 @@ async function closeChoice() {
   // A quit from the Dock while in the tray: the question needs the window.
   if (inTray) bringWindowForward();
   if (window.isMinimized()) window.restore();
-  const runInFlight = scheduler.runCount;
+  const scheduled = scheduler.runTokens;
   const place = TRAY && !quitRequests.asked() ? trayPlace() : null;
-  const options = closePromptOptions(chats.runningTasks(), { trayPlace: place, runInFlight });
+  const options = closePromptOptions(chats.runningTasks(), { trayPlace: place, runInFlight: scheduled.length });
   const { choice, remember } = closePromptAnswer(await askAboutQuit(options));
   // A scheduled run could have started while the chat question was open.
-  if (choice === 'stop' && scheduler.runCount > runInFlight && !await confirmQuit()) return null;
+  if (choice === 'stop' && newScheduledRunSince(scheduled) && !await confirmQuit()) return null;
   // Saved without holding up the window on another process's lock (#915).
   if (remember) saveConfigAsync({ ON_CLOSE: remember }).catch(() => { /* asks again next time */ });
   recordDiagnostic('desktop_close_choice', { outcome: choice ?? 'cancel', mode: remember ? 'remembered' : 'once' });
