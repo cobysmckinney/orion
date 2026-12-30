@@ -3,7 +3,7 @@ import { Icon, CloseButton, IconButton } from './Icons.jsx';
 import { BRAND } from './brand.js';
 import { BotAvatar, BotBadge, BotOwner } from './BotAvatar.jsx';
 import { followUpChoices, followUpTarget, mentionedFollowUp } from './bot-follow-up.js';
-import { MAIN_BOT_IDENTITY, botMentions, canInviteMore, insertMention, matchingBots, removeMention, invitationPeers, invitationProblem } from '../../bot-mentions.js';
+import { ALL_GROUP_ID, MAIN_BOT_IDENTITY, botMentions, canInviteMore, insertMention, matchingBots, removeMention, invitationPeers, invitationProblem } from '../../bot-mentions.js';
 import { DictationButton } from './Dictation.jsx';
 import { Button, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
 import { mayTakeFocus } from './focus-policy.js';
@@ -166,6 +166,12 @@ function BotDescription({ bot }) {
   return <span className="truncate" title={detail}>{detail}</span>;
 }
 
+function groupDescription(group, highlighted) {
+  const count = group.members.length === 1 ? '1 bot' : `${group.members.length} bots`;
+  if (group.id === ALL_GROUP_ID) return `${count} · @${group.handle}` + (highlighted < 0 ? ' · ↓ to select' : '');
+  return `Group · @${group.handle} · ${count}`;
+}
+
 function Suggestions({ items, highlighted, choose }) {
   if (!items.length) return null;
   const bots = Boolean(items[0].handle);
@@ -176,7 +182,7 @@ function Suggestions({ items, highlighted, choose }) {
       {item.members ? <>
         <Icon name="agents" size={28} />
         <strong className="truncate">{item.name}</strong>
-        <span className="truncate">Group · @{item.handle} · {item.members.length === 1 ? '1 bot' : `${item.members.length} bots`}</span>
+        <span className="truncate">{groupDescription(item, highlighted)}</span>
       </> : bots ? <>
         <BotAvatar id={item.id} size={28} />
         <strong className="truncate">{item.name}</strong>
@@ -282,7 +288,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const dictating = preview !== null;
   const displayedText = preview ?? text;
   const [attachments, setAttachments] = useState(saved?.attachments ?? []);
-  const [selected, setSelected] = useState(0);
+  const [selected, setSelected] = useState(null);
   const [cursor, setCursor] = useState(-1);
   const pendingCaret = useRef(null);
   const [dragging, setDragging] = useState(false);
@@ -362,7 +368,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     recalled.current = null;
     pendingCaret.current = null;
     setCursor(-1);
-    setSelected(0);
+    setSelected(null);
     setText(value);
   };
   const restoreIfEmpty = value => {
@@ -485,7 +491,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       selection: source === text ? [at, field.selectionEnd, field.selectionDirection] : [at, at] };
     pendingCaret.current = [replacement.caret, replacement.caret];
     setCursor(bot ? -1 : replacement.caret);
-    setSelected(0);
+    setSelected(null);
     recalled.current = null;
   };
   const removeBot = bot => {
@@ -501,17 +507,22 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const trackCursor = field => {
     const [start, end] = field.selection;
     setCursor(start === end ? start : -1);
-    setSelected(0);
+    setSelected(null);
   };
-  // The list can shrink under the highlight (a task starts, the commands change).
-  const highlighted = activeSuggestion(selected, suggestions.length);
+  // All can be the only match, or move under a previous highlight when
+  // the roster shrinks. Only an arrow onto All or its full handle opts in.
+  const index = activeSuggestion(selected?.index ?? 0, suggestions.length);
+  const pendingAll = suggestions[index]?.id === ALL_GROUP_ID && selected?.id !== ALL_GROUP_ID && !mentions.inviteAll;
+  const highlighted = pendingAll ? -1 : index;
+  const scope = invited.length ? 'invite-scope' : showTarget ? 'follow-up-scope' : '';
+  const description = [review && 'restart-review', scope, pendingAll && `suggestion-${index}`].filter(Boolean).join(' ');
   // The highlighted command stays in view while the arrows move through a long list.
   useEffect(() => { document.getElementById(`suggestion-${highlighted}`)?.scrollIntoView?.({ block: 'nearest' }); }, [highlighted, suggestions.length]);
   const choose = index => {
     const item = suggestions[index];
     if (!item) return;
     if (item.handle) { insertBot(item); return; }
-    editDraft(`${item.command} `); setSelected(0); input.current?.focus();
+    editDraft(`${item.command} `); setSelected(null); input.current?.focus();
   };
   const pasteFiles = event => {
     const files = Array.from(event.clipboardData?.files ?? []);
@@ -640,10 +651,17 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && recall(event)) return;
     if (suggestions.length && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && ['ArrowDown', 'ArrowUp', 'Tab'].includes(event.key)) {
       event.preventDefault();
-      if (event.key === 'Tab') choose(highlighted);
-      else setSelected((highlighted + (event.key === 'ArrowDown' ? 1 : -1) + suggestions.length) % suggestions.length);
+      if (event.key === 'Tab') {
+        if (!pendingAll) choose(highlighted);
+      } else {
+        const down = event.key === 'ArrowDown';
+        const next = pendingAll ? (down ? 0 : suggestions.length - 1)
+          : (highlighted + (down ? 1 : -1) + suggestions.length) % suggestions.length;
+        setSelected({ index: next, id: suggestions[next].id });
+      }
     } else if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
+      if (pendingAll) return;
       if (suggestions.length && !sendsAsTyped(text, suggestions[highlighted])) choose(highlighted);
       else event.currentTarget.form?.requestSubmit();
     } else if (event.key === 'Escape' && suggestions.length) {
@@ -724,10 +742,10 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
         }}
         onKeyDown={keyDown} onPaste={pasteFiles}
         onClick={event => { event.currentTarget.edit(event.target); trackCursor(event.currentTarget); }}
-        onBlur={dismissBots} aria-describedby={[review && 'restart-review', invited.length ? 'invite-scope' : showTarget && 'follow-up-scope'].filter(Boolean).join(' ') || undefined}
+        onBlur={dismissBots} aria-describedby={description || undefined}
         onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) trackCursor(event.currentTarget); }}
         aria-label={inputLabel} aria-controls={suggestions.length ? 'suggestions' : undefined} aria-autocomplete="list"
-        aria-activedescendant={suggestions.length ? `suggestion-${highlighted}` : undefined} aria-placeholder={placeholder} />
+        aria-activedescendant={suggestions.length && !pendingAll ? `suggestion-${highlighted}` : undefined} aria-placeholder={placeholder} />
       <AttachMenu folder={folder} locked={waiting || busy || hasQueue} preview={workspaceMismatch} busy={busy} filesLocked={filesLocked} onAttach={() => addAttachments(() => api.chats.attachDialog(chatId))} />
       {canInvite && profiles?.length > 1 && <IconButton id="invite-bot" label="Invite a bot or group" title="Invite a bot or group to this message (type @)" aria-haspopup="listbox"
         aria-expanded={Boolean(active && suggestions.length)} disabled={!canAddInvite}

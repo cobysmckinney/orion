@@ -1022,6 +1022,8 @@ try {
     await fill('#input', 'Check in with @al');
     await until("document.querySelector('#suggestions strong')?.textContent === 'All'");
     await key({ key: 'Tab' }, input);
+    assert.equal(await js(input + '.value'), 'Check in with @al');
+    await clickBot('#suggestion-0');
     await until(`${input}.value === 'Check in with @All ' && document.querySelectorAll('.group-recipients li').length === 4`);
     const id = await js("window.orion.bots.create({ name: 'Calendar', mission: 'Check dates.', schedule: null }).then(view => view.created)");
     window.webContents.send('orion:event', { type: 'schedule-changed' });

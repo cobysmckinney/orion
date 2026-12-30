@@ -5,7 +5,7 @@ import { templateSpecialty, savedSpecialty } from "./bot-profile.js";
 
 export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true, specialty: "General help and coordination" });
 export const MAX_INVITES = 4;
-const ALL_GROUP_ID = "group-all";
+export const ALL_GROUP_ID = "group-all";
 export const invitationLimit = inviteAll => inviteAll ? MAX_BOTS : MAX_INVITES;
 
 // Strip the same conversational opening when recognizing an edit in

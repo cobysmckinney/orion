@@ -870,6 +870,55 @@ async function checkWelcomeCounts() {
   await until("!document.querySelector('.managed-notice') && !document.querySelector('#welcome')?.textContent.includes('Eligible task')", 'the original brief returns');
 }
 
+// All stays available at the four-name limit, but neither completion key
+// should widen the audience or fall through to sending the draft.
+async function checkBroadcastKeys() {
+  const draft = '@Bot0 @Bot1 @Bot2 @Bot3 @';
+  await js(`(async () => {
+    const saved = orion.bots.view, view = await saved();
+    const bots = Array.from({ length: 40 }, (_, i) => ({ ...view.bots[0], id: String(i).padStart(8, '0'), name: 'Bot' + i }));
+    orion.bots.view = async () => ({ ...view, bots });
+    const controller = new AbortController();
+    a11yDemo.submits = 0;
+    document.getElementById('composer').addEventListener('submit', () => a11yDemo.submits++, { signal: controller.signal });
+    a11yDemo.restoreBots = () => { controller.abort(); orion.bots.view = saved; a11yDemo.deliver({ type: 'schedule-changed' }); };
+    a11yDemo.deliver({ type: 'schedule-changed' });
+  })()`);
+  try {
+    await until("!!document.querySelector('[data-bot-id=\"00000039\"]')", 'the broadcast roster loads');
+    await window.webContents.insertText(draft);
+    await until("document.querySelectorAll('.invited-bots li').length === 4 && document.querySelector('#suggestions')?.textContent.includes('40 bots')",
+      'the only remaining option shows its full audience');
+    for (const [key, code] of [['Tab', 9], ['Enter', 13]]) {
+      await press(key, code);
+      assert.equal(await js("document.activeElement.value"), draft, key + ' leaves the draft alone');
+      assert.equal(await js("document.querySelectorAll('.invited-bots li').length"), 4);
+      assert.ok(await js("!document.querySelector('#suggestions [aria-selected=true]') && !document.activeElement.hasAttribute('aria-activedescendant')"));
+      assert.equal(await js("a11yDemo.submits"), 0);
+    }
+    await press('ArrowDown', 40);
+    await until("document.activeElement.getAttribute('aria-activedescendant') === 'suggestion-0' && document.querySelector('#suggestion-0').ariaSelected === 'true'",
+      'Down explicitly selects All even with a single suggestion');
+    await press('Enter', 13);
+    await until("document.querySelectorAll('.group-recipients li').length === 40 && document.getElementById('invite-scope').textContent.includes('40 bots')",
+      'Enter previews all 40 recipients once');
+    const over = draft + 'Bot4 @';
+    await compose(over);
+    await until("document.getElementById('send').disabled && document.querySelectorAll('.invited-bots li').length === 5", 'five names need correction');
+    await press('ArrowUp', 38);
+    await window.webContents.insertText('a');
+    await press('Tab');
+    assert.equal(await js("document.activeElement.value"), over + 'a', 'typing resets an earlier selection');
+    await press('ArrowDown', 40);
+    await press('Tab');
+    await until("!document.getElementById('send').disabled && document.querySelectorAll('.group-recipients li').length === 40",
+      'selecting All can still correct an over-limit draft');
+    assert.equal(await js("a11yDemo.submits"), 0);
+    await compose('');
+  } finally { await js("a11yDemo.restoreBots()"); }
+  await until("!document.querySelector('[data-bot-id=\"00000039\"]') && !document.querySelector('.invited-bots')", 'the ordinary roster returns');
+}
+
 // A centered composer has much less space below it at large text sizes.
 // Its menus must fit in the chat, even when the toolbar wraps.
 async function checkNewChat() {
@@ -1030,8 +1079,12 @@ async function checkNewChat() {
     await js("document.getElementById('input').select()");
     await press('Backspace', 8);
     await until("!document.querySelector('.invited-bots') && !document.getElementById('input').value", 'clearing a draft removes its invitation');
+    await checkBroadcastKeys();
     await window.webContents.insertText('@al');
     await until("document.querySelector('#suggestions strong')?.textContent === 'All'", 'All appears without a saved group');
+    await press('Tab');
+    assert.equal(await js("document.activeElement.value"), '@al', 'a partial name does not select All');
+    await press('ArrowDown', 40);
     await press('Tab');
     const count = await js("orion.bots.view().then(view => view.bots.length)");
     await until(`document.querySelectorAll('.group-recipients li').length === ${count}`, 'All previews every specialist');
