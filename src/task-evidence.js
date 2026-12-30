@@ -210,12 +210,17 @@ const serialOf = action => Number(String(action.id).slice(String(action.id).last
 // Whether `later` was recorded after `action`. Within one record the serial
 // says so. Between two records of one task (the task's own and a subagent's)
 // the time each result was recorded does: those times never repeat within a
-// task (stamp, in createTaskEvidence). An archived action has only the time
-// it was verified.
-const cameAfter = (later, action, sameRecord) => sameRecord ? serialOf(later) > serialOf(action)
-  : (later.observedAt ?? later.verifiedAt) > action.observedAt;
+// task (stamp, in createTaskEvidence). Older archives may have the result
+// time only on the artifact. A later read proves nothing about write order.
+function cameAfter(later, action, sameRecord) {
+  if (sameRecord) return serialOf(later) > serialOf(action);
+  const at = later.observedAt ?? later.artifact?.observedAt;
+  return Date.parse(at) > Date.parse(action.observedAt);
+}
 const RETRIED_STATES = new Set(['failed', 'not_executed']);
 const LATER_SETTLED_STATES = new Set(['submitted', 'verified']);
+const canSettle = action => RETRIED_STATES.has(action.state) ||
+  (action.state === 'submitted' && Boolean(action.target) && isVerifiable(action));
 // These tools multiplex unrelated requests and destinations. For example,
 // updating an inbox category cannot settle a denied send. Their receipts
 // already carry an operation digest, so no addresses or bodies are needed.
@@ -234,6 +239,7 @@ function sameOperation(action, later) {
 // that was verified and archived still settles the attempt before it.
 export function wasRetried(action, actions, archived = [], sameRecord = true) {
   if (!RETRIED_STATES.has(action.state)) return false;
+  if (sameRecord && action.settledBy === 'self') return true;
   return [...actions, ...archived].some(later => LATER_SETTLED_STATES.has(later.state ?? 'verified') &&
     sameOperation(action, later) && cameAfter(later, action, sameRecord));
 }
@@ -248,6 +254,7 @@ const wroteNothing = action => action.unchanged === true;
 // actions were verified.
 export function wasSuperseded(action, actions, archived = [], sameRecord = true) {
   if (action.state !== 'submitted' || !FILE_MUTATIONS.has(action.name) || !action.target) return false;
+  if (sameRecord && action.settledBy === 'self') return true;
   return [...actions, ...archived].some(later => FILE_MUTATIONS.has(later.name) && later.target === action.target &&
     LATER_SETTLED_STATES.has(later.state ?? 'verified') && !wroteNothing(later) && cameAfter(later, action, sameRecord));
 }
@@ -267,6 +274,7 @@ export function unresolvedReceipts(record, excludedIds = record.excludedActionId
 }
 const settledIn = (action, record, sameRecord) => {
   if (action.state === 'outcome_unknown') return false;
+  if (action.settledBy) return true;
   const actions = recordedActions(record);
   return wasRetried(action, actions, record.archived, sameRecord) || wasSuperseded(action, actions, record.archived, sameRecord);
 };
@@ -380,6 +388,8 @@ export function validTaskEvidence(value) {
           !action.target?.startsWith('window:') || typeof action.operation !== 'string' || action.operation.length > 64)) ||
         !validFileIdentity(action) || (action.operationHash !== undefined && (!revision(action.operationHash) || action.target !== null)) ||
         (action.inspectionHash !== undefined && (!revision(action.inspectionHash) || action.target !== null || action.state !== 'outcome_unknown')) ||
+        (action.settledBy !== undefined && (pending || !canSettle(action) ||
+          (action.settledBy !== 'self' && action.settledBy !== 'other'))) ||
         (action.unchanged !== undefined && (action.unchanged !== true || action.name !== 'edit_file' ||
           action.state !== 'submitted' || action.expectedRevision !== null)) ||
         (action.inspectedAt !== undefined && (action.state !== 'outcome_unknown' || typeof action.inspectedAt !== 'string' ||
@@ -397,6 +407,7 @@ export function validTaskEvidence(value) {
       ...(action.operationHash ? { operationHash: action.operationHash } : {}),
       ...(action.inspectionHash ? { inspectionHash: action.inspectionHash } : {}),
       ...(action.inspectedAt ? { inspectedAt: action.inspectedAt } : {}),
+      ...(action.settledBy && { settledBy: action.settledBy }),
       ...(pending && action.excluded && { excluded: true }),
       ...(action.unchanged ? { unchanged: true } : {}),
       ...(action.artifact ? { artifact: copyArtifact(action.artifact) } : {}),
@@ -440,6 +451,9 @@ export function validTaskEvidence(value) {
     typeof item.name !== 'string' || !/^[a-zA-Z0-9_]{1,64}$/.test(item.name) ||
     (item.target !== null && (typeof item.target !== 'string' || item.target.length > MAX_TARGET_CHARS)) ||
     !validFileIdentity(item) || typeof item.verifiedAt !== 'string' ||
+    (item.observedAt !== undefined && (typeof item.observedAt !== 'string' || item.observedAt.length > 40 ||
+      !(Date.parse(item.observedAt) <= Date.parse(item.verifiedAt)) ||
+      (item.artifact && item.artifact.observedAt !== item.observedAt))) ||
     (item.predicate === 'revision_equal' ? !FILE_MUTATIONS.has(item.name) || !revision(item.expectedRevision)
       : item.name !== 'computer' || !item.target?.startsWith('window:') || !revision(item.expectedPredicateHash)) ||
     (item.artifact !== undefined && (!validArtifact(item.artifact, { ...item, expectedRevision: item.expectedRevision }) ||
@@ -484,6 +498,7 @@ export function validTaskEvidence(value) {
     ...(value.lastRefusal?.length && value.learningRefusal === true && { learningRefusal: true }),
     ...(value.denials?.length && value.knowledgeHeld === true && { knowledgeHeld: true }),
     ...(value.archived !== undefined ? { archived: archived.map(item => ({ id: item.id, name: item.name, target: item.target,
+      ...(item.observedAt && { observedAt: item.observedAt }),
       verifiedAt: item.verifiedAt, predicate: item.predicate, ...fileIdentityFields(item),
       ...(item.artifact ? { artifact: copyArtifact(item.artifact) } : {}),
       ...(item.predicate === 'revision_equal' ? { expectedRevision: item.expectedRevision } : { expectedPredicateHash: item.expectedPredicateHash }) })) } : {}),
@@ -547,7 +562,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   // Resume after the last result in every record. A rapid restart can
   // otherwise give a retry the same timestamp as the worker's failure.
   if (own) for (const item of [...pendingActions, ...actions, ...observations, ...archived]) {
-    const at = item.observedAt ?? item.verifiedAt;
+    const at = item.verifiedAt ?? item.observedAt;
     const time = Date.parse(at);
     if (time > family.clock && /^\d{4}-/.test(at)) family.clock = time;
   }
@@ -571,7 +586,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
           : observation.revision === action.expectedRevision))) {
         list.splice(i, 1);
         archived.push({ id: action.id, name: action.name, target: action.target, ...fileIdentityFields(action),
-          verifiedAt: action.verification.observation.observedAt, predicate: action.verification.predicate,
+          observedAt: action.observedAt, verifiedAt: action.verification.observation.observedAt, predicate: action.verification.predicate,
           ...(action.artifact ? { artifact: action.artifact } : {}),
           ...(action.name === 'computer' ? { expectedPredicateHash: action.expectedPredicateHash }
             : { expectedRevision: action.expectedRevision }) });
@@ -580,7 +595,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     }
     archived.sort((a, b) => Number(a.id.slice(taskId.length + 1)) - Number(b.id.slice(taskId.length + 1)));
     // The archive rolls too; verifiedCount still counts what it let go.
-    if (archived.length > MAX_ARCHIVED) archived.splice(0, archived.length - MAX_ARCHIVED);
+    if (archived.length > MAX_ARCHIVED) retainSettlements(archived.splice(0, archived.length - MAX_ARCHIVED));
     pruneObservations();
   }
   // Observations nothing retained refers to any more.
@@ -617,6 +632,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   }
   function drop(index) {
     const action = actions[index];
+    if (LATER_SETTLED_STATES.has(action.state)) retainSettlements([action]);
     const excluded = excludedActionIds.indexOf(action.id);
     if (needsRetention(action)) {
       // Keep only the receipt. The artifact repeats the path and revision,
@@ -629,6 +645,21 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     actions.splice(index, 1);
     if (excluded >= 0) excludedActionIds.splice(excluded, 1);
     callNotes.delete(action.id);
+  }
+  // Before a successful call leaves the history, remember what it settled.
+  // Keep each attempt's original result for the history. A helper's report
+  // can credit only its own retries, even when another record settled it.
+  function retainSettlements(retiring, owner = ledger) {
+    if (!retiring.length) return;
+    for (const record of familyRecords()) {
+      const same = record === owner;
+      for (const action of record.actions) {
+        if (!canSettle(action) || action.settledBy === 'self') continue;
+        if (wasRetried(action, retiring, [], same) || wasSuperseded(action, retiring, [], same)) {
+          action.settledBy = same ? 'self' : 'other';
+        }
+      }
+    }
   }
   // A successful retry or replacement in any frame settles the earlier
   // obligation permanently, even after the retry itself rolls out.
@@ -719,6 +750,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
         const old = family.children[i];
         if (family.live.has(old) || !old.canRetire()) { i++; continue; }
         family.children.splice(i, 1);
+        retainSettlements([...old.actions, ...old.archived], old);
         droppedUnresolved += old.ownUnresolved().filter(isUnchecked).length + old.droppedUnresolved();
         verifiedCount += old.snapshot().verifiedCount + old.actions.filter(action => action.state === 'verified').length;
       }
@@ -788,7 +820,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
             // A refusal never reached the file. An uncertain write still might have.
             const action = recordedActions(ledger).findLast(item => item.target === target &&
               item.state !== 'not_executed' && !wroteNothing(item));
-            if (action?.state === 'submitted' && action.expectedRevision === observedRevision) {
+            if (action?.state === 'submitted' && !action.settledBy && action.expectedRevision === observedRevision) {
               action.state = 'verified';
               action.verification = { observation, predicate: 'revision_equal' };
               observations.push(observation);

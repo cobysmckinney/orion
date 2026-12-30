@@ -337,7 +337,8 @@ test('verified archive retains concrete receipt references across recovery witho
   const saved = ledger.snapshot();
   assert.equal(saved.archived.length + saved.actions.filter(a => a.state === 'verified').length, 160);
   assert.deepEqual(saved.archived[0], { id: 'task-archive:2', name: 'edit_file', target: fileTarget('/tmp/archive-0'),
-    expectedRevision: revisionA, verifiedAt: saved.archived[0].verifiedAt, predicate: 'revision_equal',
+    expectedRevision: revisionA, observedAt: saved.archived[0].artifact.observedAt,
+    verifiedAt: saved.archived[0].verifiedAt, predicate: 'revision_equal',
     artifact: { version: 1, sourceActionId: 'task-archive:2', kind: 'file', uri: fileTarget('/tmp/archive-0'),
       revision: revisionA, observedAt: saved.archived[0].artifact.observedAt, privacy: 'private' } });
   assert(saved.archived[0].artifact.observedAt <= saved.archived[0].verifiedAt);
@@ -1010,6 +1011,161 @@ function verifiedEdit(record, path, revision) {
   const action = record.record("edit_file", { path }, { path, action: "modified", revision }, "mutating");
   record.record("read_file", { path }, { revision }, "read-only");
   return action;
+}
+
+for (const viaHelper of [true, false]) {
+  test(`settled attempts stay settled after ${viaHelper ? 'helper retirement' : 'archive rollover'} (#1179)`, () => {
+    const task = createTaskEvidence('settled');
+    const worker = viaHelper ? task.startChild() : task;
+    const attempts = [
+      ['failed', { error: 'disk full' }],
+      ['not_executed', { denied: true }],
+      ['submitted', { revision: revisionA }],
+    ];
+    const ids = new Set(), retries = new Set();
+    for (const [name, result] of attempts) {
+      ids.add(task.record('edit_file', { path: name }, result, 'mutating').id);
+      retries.add(verifiedEdit(worker, name, revisionB).id);
+    }
+    assert.equal(taskOutcome(task), 'Verified');
+    if (viaHelper) {
+      worker.close();
+      for (let i = 0; i < 20; i++) task.startChild().close();
+      assert.equal(task.records().includes(worker), false);
+    } else {
+      for (let i = 0; i < 200; i++) {
+        verifiedEdit(task, `other-${i}`, revisionA);
+        task.snapshot();
+      }
+      assert.equal(task.archived.length, 100);
+      assert.ok(task.archived.every(item => !retries.has(item.id)));
+    }
+    for (const record of [task, restart(task)]) {
+      const changes = changesFrom(record, ids);
+      assert.deepEqual(changes.map(item => item.state), attempts.map(([name]) => name));
+      assert.deepEqual(changes.filter(item => item.retried).map(item => item.state), viaHelper ? [] : ['failed', 'not_executed']);
+      assert.deepEqual(openActions(record), []);
+      assert.equal(taskOutcome(record), 'Verified');
+      record.record('read_file', { path: 'submitted' }, { revision: revisionA });
+      assert.equal(record.actions[2].state, 'submitted', 'a read cannot verify a superseded write');
+      unrelatedEdits(record, 101);
+      assert.equal(record.pendingActions.length, 0, 'settled attempts do not reappear in pending receipts');
+      assert.equal(taskOutcome(restart(record)), 'Verified');
+    }
+  });
+}
+
+test('a rolled no-op retries a failure without superseding an earlier write (#1179)', () => {
+  const task = createTaskEvidence('rolled-noop');
+  task.record('edit_file', { path: 'failed' }, { error: 'disk full' }, 'mutating');
+  const edit = task.record('edit_file', { path: 'edit' }, { revision: revisionA }, 'mutating');
+  const helper = task.startChild();
+  for (const path of ['failed', 'edit']) helper.record('edit_file', { path }, { action: 'unchanged' }, 'mutating');
+  unrelatedEdits(helper, 100);
+  const resumed = restart(task);
+  assert.deepEqual(openActions(resumed).map(item => item.id), [edit.id]);
+  assert.equal(taskOutcome(resumed), 'Partial');
+});
+
+test('a successful retry never settles an unknown receipt when its helper retires (#1179)', () => {
+  const task = createTaskEvidence('unknown-retry');
+  const args = { path: 'doc' };
+  const unknown = task.record('edit_file', args, { outcome_unknown: true }, 'mutating');
+  const helper = task.startChild();
+  verifiedEdit(helper, args.path, revisionA);
+  helper.close();
+  for (let i = 0; i < 20; i++) task.startChild().close();
+  assert.equal(task.records().includes(helper), false);
+  for (const record of [task, restart(task)]) {
+    assert.deepEqual(openActions(record).map(item => item.id), [unknown.id]);
+    assert.equal(taskOutcome(record), 'Unknown');
+  }
+});
+
+test('only a failed, refused or superseded recent action can carry a settlement (#1179)', () => {
+  const task = createTaskEvidence('validate-settled');
+  task.record('edit_file', { path: 'lost' }, { timed_out: true }, 'mutating');
+  task.record('edit_file', { path: 'noop' }, { action: 'unchanged' }, 'mutating');
+  task.record('edit_file', { path: 'failed' }, { error: 'disk full' }, 'mutating');
+  const saved = task.snapshot();
+  for (const [index, settledBy] of [[0, 'self'], [0, 'other'], [1, 'other'], [2, 'private data']]) {
+    const invalid = structuredClone(saved);
+    invalid.actions[index].settledBy = settledBy;
+    assert.equal(validTaskEvidence(invalid), null);
+  }
+});
+
+test('archiving a helper write preserves its order before a later failure, even when verified last (#1179)', () => {
+  const task = createTaskEvidence('archive-order');
+  const helper = task.startChild();
+  const args = { path: 'doc' };
+  const first = helper.record('edit_file', args, { revision: revisionA }, 'mutating');
+  const failed = task.record('edit_file', args, { error: 'disk full' }, 'mutating');
+  task.record('read_file', args, { revision: revisionA });
+  assert.equal(taskOutcome(task), 'Blocked');
+  for (let i = 0; i < 91; i++) verifiedEdit(helper, `other-${i}`, revisionB);
+  helper.snapshot();
+  assert.equal(taskOutcome(task), 'Blocked');
+  const saved = validTaskEvidence(structuredClone(task.snapshot()));
+  const archived = saved.subrecords[0].archived[0];
+  assert.equal(archived.id, first.id);
+  assert.equal(archived.observedAt, first.observedAt);
+  assert.ok(archived.observedAt < failed.observedAt && failed.observedAt < archived.verifiedAt);
+  assert.equal(taskOutcome(restart(task)), 'Blocked');
+  archived.observedAt = failed.observedAt;
+  assert.equal(validTaskEvidence(saved), null, 'an archived write time must match its artifact');
+  // Previous records have just the artifact's write time and the verification time.
+  delete archived.observedAt;
+  assert.equal(taskOutcome(createTaskEvidence(task.taskId, saved)), 'Blocked');
+});
+
+test('old receipts without a write time cannot establish order across records (#1179)', t => {
+  t.mock.method(Date, 'now', () => 1_800_000_000_000);
+  const task = createTaskEvidence('old-archive');
+  const helper = task.startChild();
+  const args = { path: 'doc' };
+  task.record('edit_file', args, { error: 'disk full' }, 'mutating');
+  helper.record('edit_file', args, { revision: revisionA }, 'mutating');
+  unrelatedEdits(helper, 100);
+  task.record('read_file', args, { revision: revisionA });
+  const saved = structuredClone(task.snapshot());
+  const archived = saved.subrecords[0].archived[0];
+  // An earlier reader might have discarded the optional settlement field.
+  delete saved.actions[0].settledBy;
+  const restored = createTaskEvidence(task.taskId, saved);
+  assert.equal(taskOutcome(restored), 'Verified', 'the write followed the failure');
+  assert.ok(restored.begin('custom').observedAt > archived.verifiedAt, 'the clock resumes after the last read');
+  for (const time of [null, 'invalid', restored.actions.at(-1).observedAt]) {
+    archived.observedAt = time;
+    assert.equal(validTaskEvidence(saved), null);
+  }
+  // Before these fields existed, a pending receipt had no artifact either.
+  delete archived.observedAt;
+  assert.ok(validTaskEvidence(saved));
+  assert.equal(taskOutcome(createTaskEvidence(task.taskId, saved)), 'Blocked', 'a read alone cannot prove a retry');
+});
+
+for (const fillers of [0, 100]) {
+  test(`a read of a helper's ${fillers ? 'pending' : 'recent'} edit cannot resolve a later parent failure (#1179)`, () => {
+    const task = createTaskEvidence('pending-order');
+    const helper = task.startChild();
+    const args = { path: 'doc' };
+    const first = helper.record('edit_file', args, { revision: revisionA }, 'mutating');
+    unrelatedEdits(helper, fillers);
+    assert.equal(helper.pendingActions.length, fillers ? 1 : 0);
+    const failed = task.record('edit_file', args, { error: 'disk full' }, 'mutating');
+    task.record('read_file', args, { revision: revisionA });
+    for (const record of [task, restart(task)]) {
+      assert.equal(taskOutcome(record), 'Blocked');
+      assert.deepEqual(openActions(record).map(item => item.id), [failed.id]);
+      const child = record.records()[1];
+      assert.equal(child.pendingActions.length, 0);
+      if (fillers) {
+        assert.equal(child.archived[0].observedAt, first.observedAt);
+        assert.equal(child.archived[0].artifact, undefined);
+      } else assert.equal(child.actions[0].state, 'verified');
+    }
+  });
 }
 
 test("a retry that was verified and archived still settles the attempt before it (#643)", () => {
