@@ -5,6 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { setTimeout as wait } from "node:timers/promises";
 import { standInBrowser } from "./helpers/browser-stand-in.js";
 import { join } from "node:path";
 import { fixtureHome } from "./helpers/fixture-home.js";
@@ -128,14 +129,201 @@ test("a window a run's page opens long after its last action is still the run's 
 });
 
 // A download as Electron's will-download hands it over.
-function downloadFrom(contents, name) {
+function downloadFrom(contents, name, overrides = {}) {
   const item = Object.assign(new EventEmitter(), {
     getFilename: () => name, getTotalBytes: () => 10, getReceivedBytes: () => 10, setSavePath(path) { this.path = path; },
     cancels: 0, cancel() { this.cancels++; this.emit("done", {}, "cancelled"); },
+    ...overrides,
   });
   sessionEvents.emit("will-download", { preventDefault() { item.prevented = true; } }, item, contents);
   return item;
 }
+
+test("reload, back and forward report main-frame load failures, even after a delay", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "history-failure") });
+  try {
+    const url = "https://history.example/current";
+    const { tab } = await browser.run("open", { url });
+    const page = contentsOf(url);
+    await page.loadURL("https://history.example/next");
+    await page.loadURL("https://history.example/last");
+    const history = page.navigationHistory;
+    history.goToIndex(2);
+    const fail = () => {
+      page.emit("did-start-navigation", { isMainFrame: true, url });
+      setTimeout(() => page.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", url, true), 240);
+    };
+    page.reload = history.goBack = history.goForward = fail;
+    for (const operation of ["reload", "back", "forward"]) {
+      const result = await browser.run(operation, { tab, snapshot: true }, { signal: AbortSignal.timeout(2_000) });
+      assert.equal(result.ok, undefined, operation);
+      assert.match(result.error, /ERR_NAME_NOT_RESOLVED/);
+      assert.equal(result.page, undefined);
+      assert.equal(result.page_note, undefined);
+      assert.equal(browser.view().tabs[0].failed.error, "ERR_NAME_NOT_RESOLVED");
+    }
+    history.goBack = () => page.emit("did-fail-provisional-load", {}, -3, "ERR_ABORTED", url, true);
+    const aborted = await browser.run("back", { tab, snapshot: true }, { signal: AbortSignal.timeout(1_000) });
+    assert.match(aborted.error, /ERR_ABORTED/);
+    assert.equal(aborted.outcome_unknown, true);
+    assert.equal(aborted.page, undefined);
+    // A failed subframe and the previous attempt's error do not block a
+    // later, confirmed history traversal within the same document.
+    history.goForward = () => {
+      page.emit("did-start-navigation", { isMainFrame: true, url });
+      page.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", url, false);
+      page.url += "#result";
+      page.emit("did-navigate-in-page", {}, page.url, true);
+    };
+    const next = await browser.run("forward", { tab }, { signal: AbortSignal.timeout(1_000) });
+    assert.deepEqual([next.ok, next.navigated, next.url], [true, true, page.url]);
+  } finally { browser.dispose(); }
+});
+
+for (const operation of ["navigate", "reload"]) {
+  test(`an outgoing document's history change cannot confirm a pending ${operation}`, { skip }, async t => {
+    const browser = createBrowserManager({ profilePath: join(fixture, `old-history-${operation}`) });
+    t.after(() => browser.dispose());
+    const old = "https://previous.example/current";
+    const { tab } = await browser.run("open", { url: old });
+    const page = contentsOf(old);
+    const target = operation === "navigate" ? "https://new.example/" : old;
+    const started = Promise.withResolvers(), loading = Promise.withResolvers();
+    const address = operation === "navigate" ? { url: target } : {};
+    page.loadURL = page.reload = () => {
+      page.emit("did-start-navigation", { isMainFrame: true, url: target });
+      page.url = old + "#progress";
+      page.emit("did-navigate-in-page", {}, page.url, true);
+      started.resolve();
+      if (operation === "navigate") return loading.promise;
+    };
+    const pending = browser.run(operation, { tab, ...address, snapshot: true }, { signal: AbortSignal.timeout(2_000) });
+    await started.promise;
+    // Allow the old page's ordinary settling delay to pass before the
+    // pending main-frame load fails. It must never supply an outline.
+    await wait(250);
+    page.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", target, true);
+    if (operation === "navigate") loading.reject(Object.assign(new Error("offline"), { code: "ERR_NAME_NOT_RESOLVED" }));
+    const result = await pending;
+    assert.equal(result.ok, undefined);
+    assert.match(result.error, /ERR_NAME_NOT_RESOLVED/);
+    assert.equal(result.page, undefined);
+    assert.equal(result.page_note, undefined);
+    assert.equal(browser.view().tabs[0].failed.url, target);
+  });
+}
+
+test("a stopped load's late commit cannot complete a later navigation", { skip }, async t => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "late-navigation") });
+  t.after(() => browser.dispose());
+  const { tab } = await browser.run("open", { url: "https://steps.example/" });
+  const navigate = url => browser.run("navigate", { tab, url, snapshot: true }, { signal: AbortSignal.timeout(2_000) });
+  const first = "https://steps.example/first", second = "https://steps.example/second";
+  const starting = holdNextLoad(first);
+  const stopped = navigate(first);
+  const old = await starting;
+  browser.user.stop(tab);
+  assert.match((await stopped).error, /stopped/i);
+  const next = holdNextLoad(second);
+  const pending = navigate(second);
+  const current = await next;
+  old.resolve();
+  await wait(250);
+  current.reject(Object.assign(new Error("offline"), { code: "ERR_NAME_NOT_RESOLVED" }));
+  const result = await pending;
+  assert.equal(result.ok, undefined);
+  assert.match(result.error, /ERR_NAME_NOT_RESOLVED/);
+  assert.equal(result.page, undefined);
+  assert.equal(result.page_note, undefined);
+});
+
+test("an explicit fragment navigation can still finish through its own load promise", { skip }, async t => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "fragment-load") });
+  t.after(() => browser.dispose());
+  const url = "https://fragment.example/";
+  const { tab } = await browser.run("open", { url });
+  const page = contentsOf(url);
+  page.loadURL = async target => {
+    page.url = target;
+    page.emit("did-navigate-in-page", {}, target, true);
+  };
+  const result = await browser.run("navigate", { tab, url: url + "#details" }, { signal: AbortSignal.timeout(1_000) });
+  assert.equal(result.ok && result.url, url + "#details");
+});
+
+test("panel Stop ends a pending navigation even when the load promise never answers", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "navigation-stop") });
+  try {
+    const url = "https://stop.example/start";
+    const { tab } = await browser.run("open", { url });
+    const page = contentsOf(url);
+    const started = Promise.withResolvers(), loading = Promise.withResolvers();
+    page.loadURL = () => { started.resolve(); return loading.promise; };
+    const pending = browser.run("navigate", { tab, url: "https://stop.example/slow", snapshot: true }, { signal: AbortSignal.timeout(1_500) });
+    await started.promise;
+    browser.user.stop(tab);
+    const result = await pending;
+    assert.equal(result.ok, undefined);
+    assert.equal(result.page, undefined);
+    assert.equal(result.url, url);
+    assert.match(result.error, /stopped/i);
+    // Neither the Stop nor a late result from the old operation applies to this one.
+    page.reload = () => {
+      loading.reject(Object.assign(new Error("late failure"), { code: "ERR_FAILED" }));
+      setImmediate(() => page.emit("did-navigate", {}, url, 200));
+    };
+    assert.equal((await browser.run("reload", { tab }, { signal: AbortSignal.timeout(1_000) })).ok, true);
+
+    // Stop can also come after commit, as the driver waits for loading to end.
+    const settling = Promise.withResolvers();
+    page.isLoadingMainFrame = () => { settling.resolve(); return true; };
+    page.reload = () => page.emit("did-navigate", {}, url, 200);
+    const reload = browser.run("reload", { tab, snapshot: true }, { signal: AbortSignal.timeout(1_500) });
+    await settling.promise;
+    browser.user.stop(tab);
+    const stopped = await reload;
+    assert.equal(stopped.ok, undefined);
+    assert.match(stopped.error, /stopped/i);
+    assert.equal(stopped.page, undefined);
+  } finally { browser.dispose(); }
+});
+
+test("an abort succeeds only with a confirmed redirect or this tab's download", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "navigation-download") });
+  try {
+    const url = "https://export.example/start";
+    const { tab } = await browser.run("open", { url });
+    const page = contentsOf(url);
+    const other = "https://other.example/";
+    browser.user.open(other);
+    await settle(3);
+    const navigate = () => browser.run("navigate", { tab, url: "https://export.example/report", snapshot: true }, { signal: AbortSignal.timeout(1_500) });
+    const abort = action => async () => {
+      page.emit("did-fail-load", {}, -3, "ERR_ABORTED", url, true);
+      setImmediate(action);
+      throw Object.assign(new Error("aborted"), { code: "ERR_ABORTED" });
+    };
+    page.loadURL = abort(() => downloadFrom(contentsOf(other), "other.pdf").emit("done", {}, "completed"));
+    const failed = await navigate();
+    assert.equal(failed.ok, undefined);
+    assert.equal(failed.outcome_unknown, true);
+    assert.equal(failed.downloads, undefined);
+    assert.match(failed.error, /ERR_ABORTED/);
+    page.loadURL = abort(() => downloadFrom(page, "report.csv").emit("done", {}, "completed"));
+    const downloaded = await navigate();
+    assert.equal(downloaded.ok, true);
+    assert.equal(downloaded.downloads[0].name, "report.csv");
+    assert.match(downloaded.note, /download/i);
+    assert.equal(downloaded.page, undefined);
+    assert.equal(downloaded.page_note, undefined, "the previous document was never outlined");
+    page.loadURL = abort(() => {
+      page.url = "https://export.example/redirect";
+      page.emit("did-navigate", {}, page.url, 200);
+    });
+    const redirected = await navigate();
+    assert.deepEqual([redirected.ok, redirected.url], [true, "https://export.example/redirect"]);
+  } finally { browser.dispose(); }
+});
 
 test("only downloads from the operation's own tab, or a tab it opened, are its own (#516)", { skip }, async () => {
   const browser = createBrowserManager({ profilePath: join(fixture, "browser-516") });
@@ -393,6 +581,295 @@ test("wait_for download after a second action cannot return the first action's f
   } finally { browser.dispose(); }
 });
 
+test("a rejected download destination reaches the action, wait and owning chat's list (#1263)", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "download-refused"),
+    computerForChat: chat => chat === "missing" ? { folder: join(fixture, "absent-bot-folder") } : null });
+  try {
+    for (const chat of ["refused", "missing"]) {
+      browser.showChat(chat);
+      const url = `https://${chat}.example/`;
+      const { tab } = await browser.run("open", { url }, { chat });
+      const contents = contentsOf(url);
+      const first = chat === "refused" && downloadFrom(contents, "first.csv");
+      if (first) first.emit("done", {}, "completed");
+      let item, attempts = 0;
+      contents.onCommand = async method => {
+        if (method === "Input.dispatchKeyEvent" && !item) {
+          item = downloadFrom(contents, "../report.csv", {
+            setSavePath(path) { attempts++; throw new Error(`private reason at ${path}`); },
+          });
+        }
+        return {};
+      };
+      const action = await browser.run("press", { tab, key: "Enter" }, { chat });
+      assert.equal(item.prevented, true);
+      assert.equal(attempts, first ? 1 : 0, "an unavailable bot folder never falls back to another destination");
+      assert.equal(item.listenerCount("done"), 0);
+      assert.equal(action.downloads?.length, 1);
+      const [failed] = action.downloads;
+      assert.equal(failed.name, "report.csv");
+      assert.equal(failed.state, "interrupted");
+      assert.equal(failed.bytes, 0);
+      assert.match(failed.error, /destination|folder/i);
+      assert.doesNotMatch(failed.error, /private reason|absent-bot-folder|report\.csv/);
+      assert.equal("path" in failed, false);
+      assert.equal(action.downloads_note, undefined);
+      const waited = await browser.run("wait_for", { tab, download: true, timeout_ms: 1 }, { chat });
+      assert.equal(waited.satisfied, true);
+      assert.deepEqual(waited.download, failed);
+      assert.equal(waited.note, undefined);
+      const { downloads } = await browser.run("downloads", {}, { chat });
+      assert.deepEqual(downloads[0], { ...failed, tab });
+      assert.equal(downloads.length, first ? 2 : 1);
+      if (first) assert.equal(downloads[1].path, first.path);
+      const [shown] = browser.view().downloads;
+      assert.equal(shown.state, failed.state);
+      assert.equal(browser.user.cancelDownload(shown.id), false);
+      assert.throws(() => browser.user.showDownload(shown.id), /not available/);
+    }
+    assert.deepEqual((await browser.run("downloads", {}, { chat: "another" })).downloads, []);
+  } finally { browser.dispose(); }
+});
+
+test("a rejected popup download stays with its opener's action even while another tab is busy", { skip }, async t => {
+  const { browser, caller, open, wait, start } = downloadRace(t, "rejected-popup");
+  const opener = open("export"), other = open("other");
+  const finish = await start(opener), finishOther = await start(other);
+  const popup = await pageOpens(opener.contents, "https://export.example/report");
+  const popupTab = browser.view().activeTabId;
+  const item = downloadFrom(popup, "report.csv", { setSavePath() { throw new Error("private reason"); } });
+  assert.equal(item.prevented, true);
+  assert.equal((await finishOther()).downloads, undefined);
+  const [failed] = (await finish()).downloads;
+  assert.equal(failed.state, "interrupted");
+  assert.match(failed.error, /destination/);
+  assert.equal("path" in failed, false);
+  assert.deepEqual((await wait(opener.tab)).download, failed);
+  assert.deepEqual((await wait(popupTab)).download, failed);
+  assert.equal((await wait(other.tab)).download, undefined);
+  assert.deepEqual((await browser.run("downloads", {}, caller)).downloads, [{ ...failed, tab: popupTab }]);
+});
+
+for (const active of [18, 19, 20]) for (const rejected of [false, true]) {
+  test(`a rejected popup survives a second ${rejected ? "rejection" : "download"} with ${active} transfers active (#1263)`, { skip }, async t => {
+    const { browser, caller, open, wait, start } = downloadRace(t, `busy-${active}-${rejected}`);
+    const busy = open("busy"), opener = open("export"), other = open("other");
+    for (let i = 0; i < active; i++) downloadFrom(busy.contents, `active-${i}.csv`);
+    const finish = await start(opener), finishOther = await start(other);
+    const popup = await pageOpens(opener.contents, "https://export.example/report");
+    const popupTab = browser.view().activeTabId;
+    const refuse = { setSavePath(path) { throw new Error(`private reason at ${path}`); } };
+    assert.equal(downloadFrom(popup, "report.csv", refuse).prevented, true);
+    const second = downloadFrom(other.contents, "other.csv", rejected ? refuse : {});
+    if (rejected) assert.equal(second.prevented, true);
+    else second.emit("done", {}, "completed");
+    const [own, theirs] = await Promise.all([finish(), finishOther()]);
+    const [fromOpener, fromPopup, fromOther] = await Promise.all([wait(opener.tab), wait(popupTab), wait(other.tab)]);
+    assert.deepEqual([own.downloads?.[0]?.state, fromOpener.satisfied, fromPopup.satisfied], ["interrupted", true, true]);
+    assert.deepEqual(own.downloads.map(item => item.name), ["report.csv"]);
+    const [failed] = own.downloads;
+    assert.match(failed.error, /destination/);
+    assert.doesNotMatch(failed.error, /private reason|report\.csv/);
+    assert.equal("path" in failed, false);
+    assert.equal(own.downloads_note, undefined);
+    assert.deepEqual(fromOpener.download, failed);
+    assert.deepEqual(fromPopup.download, failed);
+    assert.deepEqual(theirs.downloads.map(item => item.name), ["other.csv"]);
+    const [otherFile] = theirs.downloads;
+    assert.equal(fromOther.satisfied, true);
+    assert.deepEqual(fromOther.download, otherFile);
+    if (rejected) assert.deepEqual(otherFile, { ...failed, name: "other.csv" });
+    else {
+      assert.equal(otherFile.state, "completed");
+      assert.ok(second.path);
+      assert.equal(otherFile.path, second.path);
+      assert.match(theirs.downloads_note, /other\.csv.*extract_document/);
+    }
+    const { downloads } = await browser.run("downloads", {}, caller);
+    assert.deepEqual(downloads.slice(0, 2), [{ ...otherFile, tab: other.tab }, { ...failed, tab: popupTab }]);
+    assert.equal(downloads.filter(item => item.state === "progressing").length, active);
+    assert.deepEqual((await browser.run("downloads", {}, { chat: "another" })).downloads, []);
+    assert.ok(browser.view().downloads.every(item => !("path" in item) && !("finishOrder" in item)));
+  });
+}
+
+for (const prior of [false, true]) {
+  test(`a rejected popup survives 20 later finishes${prior ? ", including its own earlier file" : ""} (#1263)`, { skip }, async t => {
+    const { browser, caller, open, wait, start } = downloadRace(t, `evicted-${prior}`);
+    const busy = open("busy"), opener = open("export"), other = open("other");
+    const finish = await start(opener), finishOther = await start(other);
+    const pending = Array.from({ length: prior ? 18 : 19 }, (_, i) => downloadFrom(busy.contents, `busy-${i}.csv`));
+    const popup = await pageOpens(opener.contents, "https://export.example/report");
+    const popupTab = browser.view().activeTabId;
+    const earlier = prior && downloadFrom(popup, "prior.csv");
+    const failed = downloadFrom(popup, "report.csv", { setSavePath() { throw new Error("private reason"); } });
+    assert.equal(failed.prevented, true);
+    for (const item of pending) item.emit("done", {}, "completed");
+    const otherFile = downloadFrom(other.contents, "other.csv");
+    otherFile.emit("done", {}, "completed");
+    if (earlier) earlier.emit("done", {}, "completed");
+    const [own, theirs] = await Promise.all([finish(), finishOther()]);
+    const [fromOpener, fromPopup, fromOther] = await Promise.all([wait(opener.tab), wait(popupTab), wait(other.tab)]);
+    const { downloads } = await browser.run("downloads", {}, caller);
+    assert.equal(downloads.length, 20);
+    assert.ok(downloads.every(item => item.state === "completed"));
+    assert.deepEqual(browser.view().downloads.map(item => item.name), downloads.map(item => item.name));
+    assert.deepEqual(theirs.downloads.map(item => item.name), ["other.csv"]);
+    assert.equal(fromOther.download.path, otherFile.path);
+    assert.deepEqual([own.downloads?.[0]?.name, fromOpener.download?.name, fromPopup.download?.name],
+      ["report.csv", "report.csv", "report.csv"]);
+    assert.deepEqual(own.downloads.map(item => item.name), prior ? ["report.csv", "prior.csv"] : ["report.csv"]);
+    const [report] = own.downloads;
+    assert.equal(report.state, "interrupted");
+    assert.match(report.error, /destination/);
+    assert.doesNotMatch(report.error, /private reason/);
+    assert.equal("path" in report, false);
+    if (earlier) assert.equal(own.downloads[1].path, earlier.path);
+    for (const result of [fromOpener, fromPopup]) {
+      assert.equal(result.satisfied, true);
+      assert.deepEqual(result.download, report);
+      assert.equal(result.note, undefined);
+    }
+  });
+}
+
+test("an action reports its newest 20 starts, and each popup can still wait for its own file (#1263)", { skip }, async t => {
+  const { browser, open, wait, start } = downloadRace(t, "multiple-sources");
+  const opener = open("export");
+  const finish = await start(opener);
+  const first = await pageOpens(opener.contents, "https://export.example/first");
+  const firstTab = browser.view().activeTabId;
+  const second = await pageOpens(opener.contents, "https://export.example/second");
+  const secondTab = browser.view().activeTabId;
+  const original = downloadFrom(first, "original.csv");
+  original.emit("done", {}, "completed");
+  const files = Array.from({ length: 21 }, (_, index) => downloadFrom(second, `part-${index}.csv`));
+  for (const file of files.toReversed()) file.emit("done", {}, "completed");
+  const result = await finish();
+  assert.ok(files.every(file => file.path));
+  assert.deepEqual(result.downloads.map(item => item.path), files.slice(1).reverse().map(file => file.path));
+  assert.doesNotMatch(result.downloads_note, /original\.csv|part-0\.csv/);
+  assert.equal(browser.view().downloads.length, 20);
+  assert.equal((await wait(firstTab)).download.path, original.path);
+  assert.equal((await wait(secondTab)).download.path, files.at(-1).path);
+  assert.equal((await wait(opener.tab)).download.path, files.at(-1).path);
+});
+
+test("a late popup file survives closing the popup and history turning over during a wait (#1263)", { skip }, async t => {
+  const { browser, open, wait, start } = downloadRace(t, "late-after-eviction");
+  const opener = open("export"), busy = open("busy");
+  const finish = await start(opener);
+  const popup = await pageOpens(opener.contents, "https://export.example/late");
+  assert.equal((await finish()).downloads, undefined);
+  const late = downloadFrom(popup, "late.csv");
+  const pending = wait(opener.tab, 150);
+  await settle(2);
+  popup.close();
+  late.emit("done", {}, "completed");
+  for (let i = 0; i < 20; i++) downloadFrom(busy.contents, `other-${i}.csv`).emit("done", {}, "completed");
+  assert.equal(browser.view().downloads.some(item => item.name === "late.csv"), false);
+  const result = await pending;
+  assert.equal(result.satisfied, true);
+  assert.equal(result.download.path, late.path);
+  assert.equal((await wait(opener.tab)).download.path, late.path);
+});
+
+test("closing a chat retires an outstanding action's files even if the chat id is reused (#1263)", { skip }, async t => {
+  const { browser, caller, open, wait, start } = downloadRace(t, "profile-reset");
+  const old = open("old");
+  const finish = await start(old);
+  downloadFrom(old.contents, "old.csv").emit("done", {}, "completed");
+  browser.endChat(caller.chat);
+  const fresh = open("fresh");
+  const current = downloadFrom(fresh.contents, "fresh.csv");
+  current.emit("done", {}, "completed");
+  const result = await finish();
+  assert.equal(result.downloads, undefined);
+  assert.equal(result.downloads_note, undefined);
+  assert.equal((await wait(fresh.tab)).download.path, current.path);
+  assert.deepEqual(browser.view().downloads.map(item => item.name), ["fresh.csv"]);
+});
+
+for (const end of ["chat", "run", "dispose"]) {
+  test(`a pending download wait drops its result when its scope ends (${end}, #1263)`, { skip }, async t => {
+    const { browser } = downloadRace(t, `retire-${end}`);
+    const caller = end === "run" ? { run: "work" } : { chat: "exports" };
+    const url = "https://ending.example/";
+    const { tab } = await browser.run("open", { url }, caller);
+    const item = downloadFrom(contentsOf(url), "ending.csv");
+    const pending = browser.run("wait_for", { tab, download: true, timeout_ms: 150 }, caller);
+    await settle(2);
+    if (end === "run") browser.endRun(caller.run);
+    else if (end === "chat") browser.endChat(caller.chat);
+    else browser.dispose();
+    const result = await pending;
+    assert.equal(item.cancels, 1);
+    assert.equal(result.tab_closed, true);
+    assert.equal(result.download, undefined);
+  });
+}
+
+test("download history bounds finished items without losing a slow file as it finishes (#1263)", { skip }, async t => {
+  const { browser, caller, open, wait } = downloadRace(t, "bounded-history");
+  const slow = open("slow"), busy = open("busy");
+  const first = downloadFrom(slow.contents, "slow.csv");
+  const pending = downloadFrom(busy.contents, "pending.csv");
+  const list = async () => (await browser.run("downloads", {}, caller)).downloads;
+  for (let i = 0; i < 21; i++) {
+    downloadFrom(busy.contents, `refused-${i}.csv`, { setSavePath() { throw new Error("refused"); } });
+  }
+  const recent = Array.from({ length: 20 }, (_, index) => `refused-${20 - index}.csv`);
+  assert.deepEqual((await list()).map(item => item.name), [...recent, "pending.csv", "slow.csv"]);
+  first.emit("done", {}, "completed");
+  const waited = await wait(slow.tab);
+  assert.equal(waited.satisfied, true);
+  assert.equal(waited.download.path, first.path);
+  assert.deepEqual((await list()).map(item => item.name), [...recent.slice(0, 19), "pending.csv", "slow.csv"]);
+  const cancel = browser.view().downloads.find(item => item.name === "pending.csv");
+  assert.equal(browser.user.cancelDownload(cancel.id), true);
+  assert.equal(pending.cancels, 1);
+  const remaining = await list();
+  assert.deepEqual(remaining.map(item => item.name), [...recent.slice(0, 18), "pending.csv", "slow.csv"]);
+  assert.deepEqual(remaining.filter(item => "path" in item).map(item => item.path), [first.path]);
+  assert.equal((await wait(busy.tab)).download.name, "refused-20.csv", "wait follows start order even after a late cancellation");
+});
+
+test("the downloads list only gives a path for a completed file (#1263)", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "download-paths") });
+  try {
+    const url = "https://files.example/";
+    const { tab } = await browser.run("open", { url });
+    const contents = contentsOf(url);
+    for (const state of ["progressing", "cancelled", "interrupted", "completed"]) {
+      const item = downloadFrom(contents, `${state}.csv`);
+      if (state !== "progressing") item.emit("done", {}, state);
+      const [listed] = (await browser.run("downloads", {})).downloads;
+      assert.equal(listed.tab, tab);
+      assert.equal(listed.state, state);
+      if (state === "completed") assert.equal(listed.path, item.path);
+      else assert.equal("path" in listed, false, state);
+    }
+  } finally { browser.dispose(); }
+});
+
+test("a full list of ongoing downloads still records a late destination failure (#1263)", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "download-busy") });
+  try {
+    const url = "https://busy.example/";
+    const { tab } = await browser.run("open", { url });
+    const contents = contentsOf(url);
+    for (let i = 0; i < 20; i++) downloadFrom(contents, `active-${i}.csv`);
+    await browser.run("press", { tab, key: "Enter" });
+    const refused = downloadFrom(contents, "late.csv", { setSavePath() { throw new Error("refused"); } });
+    assert.equal(refused.prevented, true);
+    const waited = await browser.run("wait_for", { tab, download: true, timeout_ms: 1 });
+    assert.equal(waited.satisfied, true);
+    assert.equal(waited.download.name, "late.csv");
+    assert.match(waited.download.error, /destination/);
+    assert.equal(browser.view().downloads.filter(item => item.state === "progressing").length, 20);
+  } finally { browser.dispose(); }
+});
+
 test("closing a chat or ending a run stops only its unfinished downloads, including a late start", { skip }, async () => {
   const browser = createBrowserManager({ profilePath: join(fixture, "download-lifetime") });
   try {
@@ -418,6 +895,7 @@ test("closing a chat or ending a run stops only its unfinished downloads, includ
     assert.deepEqual([first.cancels, second.cancels, finished.cancels], [1, 0, 0]);
     assert.deepEqual((await browser.run("downloads", {}, { chat: "a" })).downloads, [], "a new profile starts with an empty list");
     assert.equal(downloadFrom(undefined, "unowned.pdf").prevented, true);
+    assert.deepEqual((await browser.run("downloads", {})).downloads, [], "unowned and late events leave no download record");
     browser.endChat("b");
     assert.equal(second.cancels, 1);
   } finally { browser.dispose(); }
@@ -457,6 +935,34 @@ test("an action that fails once its input was sent is reported as of unknown eff
     assert.equal(result.outcome_unknown, true);
     assert.equal(result.not_executed, undefined);
     assert.match(result.error, /did not respond in time.*not known whether the page received it/);
+  } finally { browser.dispose(); }
+});
+
+test("a rejected dialog answer is uncertain to the agent and an error in the panel", { skip }, async () => {
+  const { DIALOG_PATH } = await import("../src/browser/page-dialogs.js");
+  const browser = createBrowserManager({ profilePath: join(fixture, "dialog-delivery") });
+  try {
+    const tab = browser.user.open("https://shop.example/");
+    const page = created.at(-1);
+    let token;
+    page.onCommand = async (method, params) => {
+      if (method === "Page.addScriptToEvaluateOnNewDocument") token = /"([a-f0-9]{24})"/.exec(params.source)[1];
+      if (method === "Fetch.fulfillRequest") throw new Error("private debugger details");
+      return {};
+    };
+    await settle(3);
+    const question = encodeURIComponent(JSON.stringify({ type: "prompt", message: "Name?" }));
+    const url = `https://shop.example${DIALOG_PATH}${token}?d=${question}`;
+    page.debugger.emit("message", {}, "Fetch.requestPaused", { requestId: "first", request: { url } });
+    const { id } = browser.view().tabs[0].dialog;
+    const result = await browser.run("dialog", { tab, accept: true, text: "private answer", snapshot: true }, { dialogId: id });
+    assert.equal(result.outcome_unknown, true);
+    assert.equal(result.ok, undefined);
+    assert.equal(result.answered, undefined);
+    assert.equal(result.page, undefined);
+    assert.doesNotMatch(JSON.stringify(result), /private/);
+    await assert.rejects(browser.user.answerDialog(tab, id, true), /dialog answer/i);
+    assert.equal(browser.view().tabs[0].dialog.id, id);
   } finally { browser.dispose(); }
 });
 

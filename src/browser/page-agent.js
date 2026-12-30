@@ -752,7 +752,55 @@ export function pageAgent(request) {
     return null;
   }
 
-  const fieldText = element => element.tagName === "INPUT" || element.tagName === "TEXTAREA" ? element.value : element.innerText;
+  // Chromium puts each new line in a block and leaves a placeholder <br>
+  // at an empty caret position. innerText counts that break too, and can
+  // collapse several stored spaces into one. Read the simple editor shapes
+  // directly. Keep the rendered text for other markup, including hidden nodes.
+  function editorText(element, blocks = true) {
+    const lines = [];
+    let line = null;
+    const children = element.childNodes;
+    for (const node of children) {
+      if (node.nodeType === 3) {
+        line = (line ?? "") + node.nodeValue;
+      } else if (node.nodeType !== 1 || isHidden(node)) {
+        return null;
+      } else if (node.tagName === "BR") {
+        line ??= "";
+        if (node !== children[children.length - 1]) line += "\n";
+      } else if (blocks && (node.tagName === "DIV" || node.tagName === "P") && getComputedStyle(node).display === "block") {
+        const block = editorText(node, false);
+        if (block === null) return null;
+        if (line !== null) lines.push(line);
+        lines.push(block);
+        line = null;
+      } else return null;
+    }
+    if (line !== null) lines.push(line);
+    return lines.join("\n");
+  }
+
+  const nativeField = element => element.tagName === "INPUT" || element.tagName === "TEXTAREA";
+  const fieldText = element => nativeField(element) ? element.value : editorText(element) ?? element.innerText;
+
+  // In an editable box Chromium protects spaces at line edges and in runs
+  // with nonbreaking spaces. Appending can also rebalance the spaces right
+  // before the caret. No space, tab, line break or other character may go.
+  function editorMatches(value, prefix, added) {
+    const expected = prefix + added;
+    if (value.length !== expected.length) return false;
+    const space = char => char === " " || char === "\u00a0";
+    const edge = char => char === undefined || char === "\n" || space(char);
+    let boundary = prefix.length;
+    while (boundary && space(prefix[boundary - 1])) boundary--;
+    for (let i = 0; i < expected.length; i++) {
+      if (value[i] === expected[i]) continue;
+      if (i < prefix.length) {
+        if (i < boundary || !space(value[i])) return false;
+      } else if (expected[i] !== " " || value[i] !== "\u00a0" || !(edge(expected[i - 1]) || edge(expected[i + 1]))) return false;
+    }
+    return true;
+  }
 
   // Focuses a text field for typing. With replace, its current text is selected
   // so the typed text takes its place.
@@ -794,8 +842,9 @@ export function pageAgent(request) {
     const element = resolve(ref);
     const value = fieldText(element);
     const prefix = replace ? "" : state.prefixes.get(element);
-    const added = element.tagName === "TEXTAREA" ? text.replace(/\r\n?/g, "\n") : text;
-    const verified = typeof prefix === "string" && value === prefix + added;
+    const added = element.tagName === "INPUT" ? text : text.replace(/\r\n?/g, "\n");
+    const verified = typeof prefix === "string" && (nativeField(element) ? value === prefix + added
+      : element.isContentEditable && editorMatches(value, prefix, added));
     return { verified, focused: hasFocus(element), length: value.length,
       ...(isSecret(element) ? { password: true } : { value: clip(value, 400) }) };
   }
@@ -988,14 +1037,14 @@ export function pageAgent(request) {
     };
   }
 
-  // What wait_for checks, and only that: the page's text is read for text,
-  // and its size (text and element count) for settled.
+  // A settled page needs more than a stable size. Replacing a status with
+  // equally long text also resets the document's quiet interval.
   function waitState({ text, settled }) {
     const body = document.body;
     const content = () => (body ? body.innerText ?? "" : "");
     return {
       url: location.href, ready: document.readyState,
-      ...(settled ? { size: `${content().length}:${document.getElementsByTagName("*").length}` } : {}),
+      ...(settled ? { ...quiet(), size: `${content().length}:${document.getElementsByTagName("*").length}` } : {}),
       ...(text ? { found: content().toLowerCase().includes(text.toLowerCase()) } : {}),
     };
   }

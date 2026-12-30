@@ -35,7 +35,9 @@ class StandInContents extends EventEmitter {
     };
     // What the page's DevTools connection answers: (method, params) => result.
     this.onCommand = async () => ({});
-    this.debugger = { on() {}, isAttached: () => true, attach() {}, detach() {}, sendCommand: (method, params) => this.onCommand(method, params) };
+    this.debugger = Object.assign(new EventEmitter(), {
+      isAttached: () => true, attach() {}, detach() {}, sendCommand: (method, params) => this.onCommand(method, params),
+    });
   }
   once(name, handler) { if (name === "dom-ready") { setImmediate(handler); return this; } return super.once(name, handler); }
   // A load: the page's address and title change, and it navigates (as Electron says it did).
@@ -73,8 +75,12 @@ class StandInContents extends EventEmitter {
 }
 
 class StandInWindow extends EventEmitter {
+  constructor(options) {
+    super();
+    this.webContents = StandInWindow.createContents(options);
+  }
+  static createContents() { return { focus() {} }; }
   contentView = { addChildView() {}, removeChildView(view) { removed.push(view); } };
-  webContents = { focus() {} };
   isDestroyed() { return false; }
   isVisible() { return true; }
   isMinimized() { return false; }
@@ -116,7 +122,10 @@ export async function standInBrowser() {
     },
     session: {
       fromPath: () => standInSession,
-      fromPartition: () => ({ ...standInSession, setProxy: async () => {}, protocol: { handle() {} } }),
+      fromPartition: () => ({
+        ...standInSession, setProxy: async () => {},
+        protocol: { handle(_scheme, handler) { this.handler = handler; } },
+      }),
     },
   };
   const canStandIn = typeof module.registerHooks === "function";

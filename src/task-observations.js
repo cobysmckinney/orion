@@ -1,10 +1,14 @@
 // Compare complete, current host reads. A report or task_notes entry can
 // explain what was found, but can never establish or advance a baseline.
 import { createHash } from "node:crypto";
+import { relative } from "node:path";
+import { resolveAbsPath } from "./paths.js";
+import { workspaceDirectory } from "./workspace.js";
 import { canonicalJson, isToolFailure, toolOperationKey } from "./tool-results.js";
 import { partialSource, unavailableSource } from "./source-coverage.js";
 
 export const MAX_CHECKS = 16;
+const MAX_FILE_RANGES = 64;
 export const fingerprint = value => createHash("sha256").update(canonicalJson(value)).digest("base64url");
 const sources = {
   read_file: "File", file_info: "File details", list_files: "Folder", find_files: "File search",
@@ -13,8 +17,7 @@ const sources = {
 };
 
 function incomplete(result, paged) {
-  return isToolFailure(result) || result?.denied || result?.not_executed || result?.outcome_unknown ||
-    unavailableSource(result) || partialSource(result, paged);
+  return isToolFailure(result) || unavailableSource(result) || partialSource(result, paged);
 }
 
 function stale(result, start) {
@@ -23,13 +26,59 @@ function stale(result, start) {
     at != null && !(Date.parse(at) >= start && Date.parse(at) <= Date.now()));
 }
 
+// A page size and cursor identify a call for loop detection, but never a
+// separate file. Prefer the path the host actually read. A plain relative
+// path keeps the key of a previous read without paging arguments.
+function sourceKey(tool, result) {
+  const { name, args } = tool;
+  if (!Object.hasOwn(sources, name)) return null;
+  if (name === "browser") return args?.operation === "read" ? fingerprint([name, "read", result?.url]) : null;
+  if (name === "graph_request" && (args?.method ?? "GET").toUpperCase() !== "GET") return null;
+  if (name === "read_file") {
+    const path = result?.path || args?.path || args?.filename;
+    if (typeof path !== "string" || !path) throw new Error("Missing file identity.");
+    return fingerprint(toolOperationKey({ name, args: { path: relative(workspaceDirectory(), resolveAbsPath(path)) } }));
+  }
+  return fingerprint(toolOperationKey(tool));
+}
+
+// Retain only ranges of complete lines for the latest revision. A cursor
+// may advance past a line too long to return, so it cannot prove coverage.
+function fileReading(result, files, key, args) {
+  if (typeof result.content !== "string") return null;
+  const { revision, start_line: first, returned_lines: count, total_lines: total } = result;
+  const previous = files.get(key);
+  if (previous && (previous.revision !== revision || previous.total !== total)) files.delete(key);
+  if (first == null && count == null && total == null) {
+    files.delete(key);
+    return !result.truncated && result.next_start == null && !(args?.start_line > 1) ? revision || result.content : null;
+  }
+  if (![first, count, total].every(n => Number.isSafeInteger(n) && n > 0) || count > total - first + 1) return null;
+  const last = first + count - 1;
+  if ((result.next_start != null && (result.next_start !== last + 1 || last === total)) ||
+      (result.truncated && last === total)) return null;
+  if (typeof revision !== "string" || !revision) return first === 1 && last === total ? result.content : null;
+  const file = files.get(key) ?? { revision, total, ranges: [] };
+  files.set(key, file);
+  // Pages may overlap, repeat or finish out of order. The intervals stay
+  // disjoint, so reading a file in sequence needs only one pair of numbers.
+  let from = first, to = last;
+  file.ranges = file.ranges.filter(([start, end]) => {
+    if (end < from - 1 || start > to + 1) return true;
+    from = Math.min(from, start);
+    to = Math.max(to, end);
+    return false;
+  });
+  if (file.ranges.length >= MAX_FILE_RANGES) throw new Error("Too many disjoint file ranges.");
+  file.ranges.push([from, to]);
+  return from === 1 && to === total ? revision : null;
+}
+
 // Use the returned data, including source dates and revisions. Exclude only
 // transport metadata (for example checked_at). Never store the payload,
 // credentials, URLs, shell commands or the operation's arguments.
 function reading({ name, args }, result) {
   switch (name) {
-    case "read_file": return result.start_line > 1 || result.returned_lines < result.total_lines ||
-      typeof result.content !== "string" ? null : result.revision || result.content;
     case "file_info": return result.exists === true && result.type && Number.isFinite(Date.parse(result.modified)) &&
       Number.isSafeInteger(result.size_bytes) ? [result.type, result.modified, result.size_bytes, result.entries] : null;
     case "list_files":
@@ -59,17 +108,57 @@ function reading({ name, args }, result) {
   }
 }
 
+// Tanium returns a single record. A full question page can have
+// truncated: null, so only an explicit false establishes a complete summary.
+function completeTaniumRead({ action, id }, data) {
+  if (typeof id !== "string" || !id || data?.id !== id || data.items !== undefined) return false;
+  const count = value => Number.isSafeInteger(value) && value >= 0;
+  const date = value => value === null || (typeof value === "string" && Number.isFinite(Date.parse(value)));
+  if (action === "get_patch_deployment") {
+    const { schedule } = data;
+    return [data.status, data.type, data.platform].every(value => typeof value === "string" && value) &&
+      typeof data.restart === "boolean" && date(data.updated_at) && date(data.stopped_at) &&
+      (schedule === null || (typeof schedule?.type === "string" && date(schedule.start) && date(schedule.end) &&
+        typeof schedule.overrides_maintenance_windows === "boolean"));
+  }
+  if (action === "get_report") {
+    return date(data.created_at) && date(data.definition_modified_at) && count(data.column_count) &&
+      data.column_count > 0 && Array.isArray(data.status_columns) && data.status_columns.length <= data.column_count &&
+      data.status_columns.every(name => typeof name === "string" && name);
+  }
+  if (data.truncated !== false || !count(data.rows) || !Array.isArray(data.counts)) return false;
+  if (action === "get_report_summary") {
+    if (!count(data.grouped_rows) || data.grouped_rows > data.rows || (!data.grouped_rows && data.rows)) return false;
+  } else if (action === "get_question_summary") {
+    if (!count(data.total) || data.total < data.rows || (!data.rows && data.total) ||
+        (data.count_basis === "result_rows" ? data.total !== data.rows : data.count_basis !== "tanium_count")) return false;
+  } else return false;
+  // Each recognized status column accounts for the entire sample. There
+  // can be none, in which case Tanium supplies only the overall total.
+  const total = action === "get_report_summary" ? data.rows : data.total;
+  return data.counts.every(entry => {
+    if (!entry || typeof entry.column !== "string" || !count(entry.position) || entry.position < 1 ||
+        !entry.totals || typeof entry.totals !== "object" || Array.isArray(entry.totals)) return false;
+    const values = Object.values(entry.totals);
+    return values.every(count) && values.reduce((sum, value) => sum + value, 0) === total;
+  });
+}
+
 function invalidAppRead(args, result) {
   const data = result.data;
-  return !result.checked_at || result.app !== args?.app || result.action !== args?.action ||
-    !Array.isArray(data?.items) || data.more_fields || (data.more === null && data.note) ||
+  if (!result.checked_at || result.app !== args?.app || result.action !== args?.action ||
+      data?.more_fields || (data?.more === null && data.note)) return true;
+  if (result.app === "tanium") return !completeTaniumRead(args, data);
+  return !Array.isArray(data?.items) ||
     data.items.some(row => row?.truncated || row?.partial || row?.stale || row?.bodyUnavailable || row?.outcome_unknown);
 }
 
 export function observeTask(start, brief) {
   const checks = new Map();
+  const files = new Map();
+  const aliases = new Map();
   const pages = new Map();
-  let problem;
+  let runProblem;
   // A daily brief checks mail and calendar, even as the local date range
   // and opaque page links change. Compare returned items by source. Only
   // the brief's coverage tracker knows when all pages have been read.
@@ -78,7 +167,7 @@ export function observeTask(start, brief) {
     const collection = pages.get(source);
     const key = fingerprint(query);
     if (!collection.has(key) && collection.size >= 32) {
-      problem = "Too many pages for a complete comparison.";
+      runProblem = "Too many pages for a complete comparison.";
       return;
     }
     collection.set(key, { count: items.length, hash: fingerprint(items) });
@@ -87,44 +176,60 @@ export function observeTask(start, brief) {
     try {
       const name = tool.name;
       const graph = name === "graph_request";
+      const key = !brief && sourceKey(tool, result);
+      if (key && checks.size >= MAX_CHECKS && !checks.has(key)) {
+        runProblem = "This run checked too many sources for a complete comparison.";
+        return;
+      }
+      // Only the line coverage check may consume these two page markers.
+      // Keep every other partial, stale and unavailable signal intact.
+      const file = key && name === "read_file" && result;
+      if (file) result = { ...file, truncated: false, next_start: null };
+      let problem;
       // The brief's coverage tracker follows exact next links and checks
       // individual batch responses. Elsewhere an unfinished page is a gap.
       const paged = graph && brief;
       if (stale(result, start) || stale(result?.data, start)) {
         problem = "A source returned stale or cached information.";
-        return;
       }
       if (!result || incomplete(result, paged) || incomplete(result?.data, paged) ||
           (name === "browser" && (result.page_note || partialSource(result.page))) ||
           (name === "app_read" && invalidAppRead(tool.args, result)) ||
           (graph && result.data?.responses?.some(row => incomplete(row, paged) || incomplete(row?.body, paged)))) {
         problem = "A step failed or returned incomplete information.";
+      }
+      if (!problem && !key) return;
+      const value = problem ? null : file ? fileReading(file, files, key, tool.args) : reading(tool, result);
+      if (value == null) {
+        // A fresh read can replace only its own unresolved receipt. A
+        // refusal, action or unknown effect still needs review.
+        if (problem && checks.get(key)?.hash) files.delete(key);
+        problem ??= "A source did not return a comparable result.";
+        if (!key || name === "run_shell" || result?.denied || result?.approval_status || result?.outcome_unknown) runProblem = problem;
+        else checks.set(key, { problem });
         return;
       }
-      if (brief || !Object.hasOwn(sources, name)) return;
-      if (name === "browser" && tool.args?.operation !== "read") return;
-      if (graph && !paged && (tool.args?.method ?? "GET").toUpperCase() !== "GET") return;
-      const value = reading(tool, result);
-      if (value == null) { problem = "A source did not return a comparable result."; return; }
-      const key = fingerprint(name === "browser" ? [name, "read", result.url] : toolOperationKey(tool));
-      if (checks.size >= MAX_CHECKS && !checks.has(key)) {
-        problem = "This run checked too many sources for a complete comparison.";
-        return;
+      // Accept the old, argument-specific key when this exact read repeats
+      // after an upgrade. Only the new source key goes into the next save.
+      if (file && aliases.size < MAX_CHECKS && (tool.args?.path || tool.args?.filename) && sourceKey(tool) === key) {
+        const legacyKey = fingerprint(toolOperationKey(tool));
+        if (legacyKey !== key) aliases.set(legacyKey, key);
       }
       const items = result.files ?? result.items ?? result.results ?? result.matches ?? result.data?.items;
       const label = name === "app_read" && /^[a-z0-9_]{1,36}$/.test(result.action) ? result.action.replaceAll("_", " ") : sources[name];
       checks.set(key, { key, label, hash: fingerprint(value), ...(Array.isArray(items) && { count: items.length }) });
-    } catch { problem = "A source could not be compared."; }
+    } catch { runProblem = "A source could not be compared."; }
   }
   function result() {
-    if (brief && (!pages.has("mail") || !pages.has("calendar"))) problem ??= "The brief did not verify both mail and calendar.";
+    if (brief && (!pages.has("mail") || !pages.has("calendar"))) runProblem ??= "The brief did not verify both mail and calendar.";
     for (const [source, collection] of pages) {
       const rows = [...collection.values()];
       const key = fingerprint(source);
       checks.set(key, { key, label: source === "mail" ? "Mail" : "Calendar",
         hash: fingerprint(rows.map(page => page.hash).sort()), count: rows.reduce((total, page) => total + page.count, 0) });
     }
-    return { problem, checks: [...checks.values()] };
+    const entries = [...checks.values()];
+    return { problem: runProblem ?? entries.find(entry => entry.problem)?.problem, checks: entries.filter(entry => !entry.problem), aliases };
   }
   return { observe, briefItems, result };
 }
@@ -133,13 +238,18 @@ export function describeCheck(check) {
   return check.label + (check.count == null ? "" : " · " + check.count + (check.count === 1 ? " item" : " items"));
 }
 
-export function compareChecks(previous, { problem, checks }) {
+export function compareChecks(previous, { problem, checks, aliases }) {
   if (problem) return { problem };
   if (!checks.length) return { problem: previous && "No fresh check was recorded this time." };
   if (!previous) return { comparison: "First verified check", changes: [] };
-  const current = new Map(checks.map(check => [check.key, check]));
-  const earlier = new Map(previous.checks.map(check => [check.key, check]));
-  if (previous.checks.some(check => !current.has(check.key))) {
+  const current = new Set(checks.map(check => check.key));
+  const earlier = new Map(previous.checks.map(check => [aliases?.get(check.key) ?? check.key, check]));
+  // A search can ask a different question each day. Only new, complete
+  // searches can replace earlier queries, one for one. Never compare their
+  // contents as though the same question had been asked.
+  const missing = [...earlier.keys()].filter(key => !current.has(key));
+  const searches = checks.filter(check => check.label === sources.web_search && !earlier.has(check.key));
+  if (missing.length > searches.length || missing.some(key => earlier.get(key).label !== sources.web_search)) {
     return { problem: "The run did not repeat all previously verified checks." };
   }
   const changes = [];
@@ -149,5 +259,6 @@ export function compareChecks(previous, { problem, checks }) {
     else if (prior.hash !== check.hash) changes.push(check.label + (prior.count != null && check.count != null && prior.count !== check.count
       ? " · " + prior.count + " → " + check.count + " items" : " · contents changed"));
   }
+  if (missing.length) return { comparison: "Search criteria changed since the last verified check", changes };
   return { comparison: changes.length ? "Changed since the last verified check" : "No change in verified checks", changes };
 }

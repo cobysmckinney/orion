@@ -145,8 +145,8 @@ test("the background handoff finishes idle chats at once and tells the next wind
     chats: open, background: { publish: (entries) => published.push(entries), stopRequests: () => [], others: () => [], remove() {} },
     pollMs: 1000, now: () => 1, loadSession: () => ({}), isWorking: (chat) => chat.agent.busy, hasTask: (chat) => chat.agent.busy,
     titleOf: (chat) => chat.id, reportRun: () => {}, recordChat: (action) => recorded.push(action), persistList: () => {}, emitStatus: () => {},
-    keepIdleConversations: () => { kept++; }, shutdownComputer: async () => {}, ensureStarted: async () => {}, run: async () => {}, restoreConversation: async () => {},
-    isConfigured: () => true, activeChatId: () => idle.id, markQuitting: () => { quitting = true; },
+    prepareQuit: () => { kept++; quitting = true; }, ensureStarted: async () => {}, run: async () => {}, restoreConversation: async () => {},
+    isConfigured: () => true, activeChatId: () => idle.id,
   });
   busy.agent.busy = true;
   assert.equal(handoffs.drain({ onDone: () => { done++; }, pollMs: 5 }), 1);

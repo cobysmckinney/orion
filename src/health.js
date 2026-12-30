@@ -742,6 +742,7 @@ export async function runHealthChecks({ checks, thresholds: overrides, signal, r
 // ---------------------------------------------------------------------------
 
 const SEVERITY = { ok: 0, warn: 1, fail: 2 };
+export const isMeasurement = (result) => Object.hasOwn(SEVERITY, result.status);
 
 function compactResult(result) {
   const compact = { status: result.status, message: String(result.message ?? "").slice(0, 300) };
@@ -775,7 +776,7 @@ export function diffResults(reference, current) {
       else if (SEVERITY[now.status] > SEVERITY[was.status]) describe(was.status === "ok" ? "new_failure" : "worsened", `${was.status} → ${now.status} (${now.message})`);
       else describe(now.status === "ok" ? "recovered" : "improved", `${was.status} → ${now.status} (${now.message})`);
     }
-    if (was && Array.isArray(was.items) && Array.isArray(now.items) && !["error", "skipped"].includes(now.status) && !["error", "skipped"].includes(was.status)) {
+    if (was && Array.isArray(was.items) && Array.isArray(now.items) && isMeasurement(now) && isMeasurement(was)) {
       const old = new Set(was.items);
       const fresh = new Set(now.items);
       const added = now.items.filter((item) => !old.has(item));
@@ -824,12 +825,20 @@ export function hostBaselineNames(directory = HOST_BASELINES_DIR) {
   } catch { return []; }
 }
 
-// Saves results as the baseline. A partial run updates only those checks.
-export function saveBaseline(run, path = BASELINE_PATH) {
-  return baselineStore(path).update((stored) => {
-    const checks = { ...(usableBaseline(stored)?.checks ?? {}), ...compactResults(run.results) };
+// A skip or collection error says nothing about the last measurement.
+// Report exactly the rows we write, leaving even the dates alone if none ran.
+export function saveBaselineWithDetails(run, path = BASELINE_PATH) {
+  const { saved = [], notSaved = [] } = Object.groupBy(run.results, result => isMeasurement(result) ? "saved" : "notSaved");
+  if (!saved.length) return { baseline: null, saved, notSaved };
+  const baseline = baselineStore(path).update((stored) => {
+    const checks = { ...(usableBaseline(stored)?.checks ?? {}), ...compactResults(saved) };
     return { created_at: run.at, updated_at: new Date().toISOString(), computer: run.computer, ...(run.ps_edition ? { ps_edition: run.ps_edition } : {}), checks };
   });
+  return { baseline, saved, notSaved };
+}
+
+export function saveBaseline(run, path = BASELINE_PATH) {
+  return saveBaselineWithDetails(run, path).baseline;
 }
 
 // ---------------------------------------------------------------------------
