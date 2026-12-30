@@ -520,7 +520,8 @@ export async function startBotBoard(ctx, turn, offered) {
   // A correction restored with the task precedes this draft. Only a new
   // update can retire the invitations the user has just chosen.
   const priorUpdate = turn.current.lastUpdate;
-  const ready = () => !turn.current.pendingUpdate && turn.current.lastUpdate === priorUpdate && !turn.current.deadline?.expired;
+  const corrected = () => turn.current.pendingUpdate || turn.current.lastUpdate !== priorUpdate;
+  const ready = () => !corrected() && !turn.current.deadline?.expired;
   function interrupted() {
     if (!members.length) return;
     turn.current.helpersPartial = true;
@@ -666,13 +667,17 @@ export async function startBotBoard(ctx, turn, offered) {
   // A guest asking a question can finish its own work after the answer.
   // Use the same single reply that ask_bot would spend. A final post
   // cannot invite anyone, so even a cycle stays within two visits each.
+  let outstanding;
   async function contribute(queue) {
     const waiting = [];
-    for (const item of queue) {
+    let index = 0;
+    for (; index < queue.length; index++) {
       ctx.checkTurn(turn);
       if (!ready()) break;
+      const item = queue[index];
       const admitted = item.member ? item : await invitations.admit(item, fitsTeam);
-      if (!admitted || !ready()) continue;
+      if (!ready()) break;
+      if (!admitted) continue;
       const { member, remember } = admitted;
       if (item.sender === lead) {
         board.assigned.add(member.id);
@@ -702,16 +707,19 @@ export async function startBotBoard(ctx, turn, offered) {
       replies.delete(member.id);
       await visit(member, true);
     }
+    // A correction supersedes the posts. A deadline still allows the
+    // lead to use them, including a guest invited later in the task.
+    // The queue also knows about guests that never reached approval.
+    if (corrected()) return false;
+    if (turn.current.deadline?.expired) {
+      turn.current.helpersPartial = true;
+      followUps = false;
+      replies.clear();
+      outstanding = queue.slice(index).map(item => item.member ?? item.target);
+    }
+    return true;
   }
-  await contribute(members.map(member => ({ member })));
-  if (turn.current.pendingUpdate || turn.current.lastUpdate !== priorUpdate) return interrupted();
-  // An expired request can still summarize completed contributions.
-  let outstanding;
-  if (turn.current.deadline?.expired) {
-    turn.current.helpersPartial = true;
-    replies.clear();
-    outstanding = members.filter(member => !posts.some(post => post.from === tag(member)));
-  }
+  if (!await contribute(members.map(member => ({ member })))) return interrupted();
   // Keep questions in guest briefs. The lead already sees its own tool
   // calls in history. A direct invitation exists only on the board.
   const askedByLead = new WeakSet();
@@ -748,6 +756,13 @@ export async function startBotBoard(ctx, turn, offered) {
     if (participants.size > 1) turn.teamTask = { ids: [...participants],
       followUps: questionsAsked.filter(([, target]) => participants.has(target)) };
   }
+  function fitOutstanding() {
+    if (!outstanding || !budget) return;
+    // A long list of missing names can cost more than the usual notice.
+    // Keep every name and fit excerpts in the room actually left.
+    const probe = { ...turn, boardNote: () => boardNote("") };
+    leadSpace = Math.min(budget.lead, ctx.rootRequestRoom(probe, turn.history, budget.lead));
+  }
   function refreshBoard() {
     updateTeamTask();
     if (posts.length || outstanding || invitations.notices.length) turn.boardNote = boardNote;
@@ -756,6 +771,7 @@ export async function startBotBoard(ctx, turn, offered) {
     turn.invitationHint = ready() ? hint(true) : "";
     if (replies.size) turn.toolset = ctx.rootToolset({ definition: questionTool(members), handler });
     else if (budget) turn.toolset = ctx.rootToolset();
+    fitOutstanding();
   }
 
   const canInvite = () => turn.invitationHint && ready() && !turn.finalRound && !turn.verificationFollowUp;
@@ -767,8 +783,7 @@ export async function startBotBoard(ctx, turn, offered) {
     const request = invitations.reserve(lead, addressedTo(message, invitations.available()), message);
     if (!request) return null;
     return async () => {
-      await contribute([request]);
-      if (!ready()) return interrupted();
+      if (!await contribute([request])) return interrupted();
       refreshBoard();
     };
   }
@@ -802,9 +817,15 @@ export async function startBotBoard(ctx, turn, offered) {
     return null;
   }
 
+  function onLastRound(frame, reason) {
+    const options = policy.onLastRound(frame, reason);
+    // A late invitation can also incur the root's wrap-up message.
+    fitOutstanding();
+    return options;
+  }
   // Each retry has its own step. Dispatch passes this exact argument
   // object to the handler, even when several calls name the same bot.
-  turn.policy = { ...policy, takeReply, resultPreviewMessage, onCalls, prepareCalls(_turn, tools) {
+  turn.policy = { ...policy, takeReply, resultPreviewMessage, onCalls, onLastRound, prepareCalls(_turn, tools) {
     policy.prepareCalls(_turn, tools);
     for (const tool of tools) {
       if (!isReadOnlyTool(tool.name, turn.toolset.definitions, tool.args)) onlyReads = false;

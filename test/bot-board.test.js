@@ -1176,8 +1176,11 @@ for (const mode of ["native", "bridge"]) {
     const [lead, ...bots] = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
     const text = "@All check the plan.".padEnd(mode === "bridge" ? 22_000 : 46_000, "a");
     const board = invitedBots(text, lead.id, ["main", ...bots.map(bot => bot.id)]);
-    const { agent, requests } = await setup(t, ({ bot }) =>
-      answer(bot ? ("Checked by " + bot + ".").padEnd(1_600, "x") : "Combined."));
+    let expire = false;
+    const { agent, requests } = await setup(t, ({ bot }) => {
+      if (expire && bot) t.mock.timers.tick(DEFAULT_REQUEST_DEADLINE_MS);
+      return answer(bot ? ("Checked by " + bot + ".").padEnd(1_600, "x") : "Combined.");
+    });
     agent.featureAction("bindBotChat", lead.id);
     // Leave slightly less room than Windows has at the default limit.
     // The ordinary request includes this machine's tools and the long task.
@@ -1196,6 +1199,19 @@ for (const mode of ["native", "bridge"]) {
       assert.ok(final.text.includes("Checked by " + guest.bot + "."));
     }
     assert.equal(agent.conversation.at(-1).content, "Combined.");
+
+    // When only the first guest replies, all 39 outstanding names
+    // must fit beside that post in the very same window.
+    await agent.submit("/new");
+    requests.length = 0;
+    expire = true;
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    await agent.submit(text, { board });
+    assert.deepEqual(requests.map(request => request.bot), ["Gizmo", null]);
+    const wrap = requests.at(-1);
+    assert.ok(wrap.chars + 1_024 <= limit);
+    assert.match(wrap.text, /Checked by Gizmo\./);
+    assert.ok(wrap.text.includes("Outstanding: " + bots.map(bot => "@" + bot.name).join(", ")));
   });
 
   test("four long drafts from bots invited by the lead leave room for synthesis in " + mode, async t => {
@@ -1545,21 +1561,74 @@ test("a busy board keeps each addressed question intact and gives the lead every
   assert.equal(agent.conversation.at(-1).content, "Combined.");
 });
 
-test("an expired board gives the lead completed posts and names the outstanding checks", async t => {
-  const bots = [make("Inbox"), make("Calendar")];
-  const { agent, requests, events } = await setup(t, ({ bot }) => {
-    if (bot) t.mock.timers.tick(DEFAULT_REQUEST_DEADLINE_MS);
-    return answer(bot ? "The parcel shipped." : "Calendar is outstanding.");
+for (const text of ["@All please check.", "@Inbox and @Calendar please check."]) {
+  test("an expired board keeps completed posts and names the outstanding checks for " + text, async t => {
+    const bots = [make("Inbox"), make("Calendar")];
+    const { agent, requests, events } = await setup(t, ({ bot }) => {
+      if (bot) t.mock.timers.tick(DEFAULT_REQUEST_DEADLINE_MS);
+      return answer(bot ? "The parcel shipped." : "Calendar is outstanding.");
+    });
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+    assert.deepEqual(requests.map(request => request.bot), ["Inbox", null]);
+    assert.match(requests[1].text, /The parcel shipped\./);
+    assert.match(requests[1].text, /Outstanding: @Calendar/);
+    assert.equal(requests[1].tools.includes("ask_bot"), false);
+    assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
   });
-  const text = "@All please check.";
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
-  await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
-  assert.deepEqual(requests.map(request => request.bot), ["Inbox", null]);
-  assert.match(requests[1].text, /The parcel shipped\./);
-  assert.match(requests[1].text, /Outstanding: @Calendar/);
-  assert.equal(requests[1].tools.includes("ask_bot"), false);
-  assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
-});
+}
+
+for (const mode of ["native", "bridge"]) {
+  for (const event of ["deadline", "queued guest at deadline", "correction", "correction at deadline", "no interruption"]) {
+    test(`a guest invited by the lead finishes at a safe boundary in ${mode}: ${event}`, { timeout: 10_000 }, async t => {
+      process.env.TOOL_MODE = mode;
+      const guest = make("Inbox");
+      make("Calendar");
+      const offers = [], approvals = [];
+      const started = Promise.withResolvers(), finish = Promise.withResolvers();
+      const { agent, requests } = await setup(t, ({ bot }, index) => {
+        if (bot) { started.resolve(); return finish.promise; }
+        return answer(index === 1 ? "@Inbox, did it ship?" : "Here is the latest.");
+      }, {
+        chatId: "chat-000000000001", teamChats: { offer: job => offers.push(job.board) },
+        approval: async tool => { approvals.push(tool.args.bot); return true; },
+      });
+      const text = "Check the parcel.";
+      const board = botChatDirectory.invitationOptions(text, null);
+      const expired = event.endsWith("deadline");
+      const corrected = event.startsWith("correction");
+      if (expired) t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+      const work = agent.submit(text, { board });
+      await started.promise;
+      if (expired) t.mock.timers.tick(DEFAULT_REQUEST_DEADLINE_MS);
+      if (corrected) await agent.submit("/update Use the replacement order.");
+      const pending = event === "queued guest at deadline";
+      finish.resolve(answer((pending ? "@Calendar, when will it arrive? " : "") + "The parcel shipped."));
+      await work;
+      assert.deepEqual(approvals, ["@Inbox"]);
+      assert.deepEqual(requests.map(request => request.bot), [null, "Inbox", null]);
+      const last = requests.at(-1);
+      if (corrected) {
+        assert.match(last.text, /replacement order/);
+        assert.doesNotMatch(last.text, /The parcel shipped|Available to invite/);
+        assert.deepEqual(offers, []);
+        return;
+      }
+      assert.match(last.text, /The parcel shipped\./);
+      if (expired) {
+        assert.match(last.text, pending ? /Outstanding: @Calendar/ : /Outstanding: none/);
+        assert.doesNotMatch(last.text, /Collaboration was interrupted|Available to invite/);
+        assert.ok(!last.tools.includes("ask_bot"));
+      }
+      const saved = loadSession(agent.recoveryId);
+      assert.equal(saved.replyRecords.at(-1).outcome, expired ? "Partial" : "Finished");
+      assert.equal(offers.length, 1);
+      assert.deepEqual(offers[0].ids, [board.lead.id, guest.id]);
+      assert.deepEqual(offers[0].followUps, []);
+      assert.equal(offers[0].partial, expired);
+    });
+  }
+}
 
 test("a large @All board can return a delivered draft to its author without inviting everyone again", async t => {
   const [writer, ...peers] = ["Writer", "Orders", "Research", "Calendar", "Sales"].map(make);
