@@ -119,7 +119,7 @@ export function createBookmarkStore({ path = BOOKMARKS_PATH, now = Date.now } = 
 
   // What save, update, importMany and remove change, for either lock. Each
   // puts its answer in out.value.
-  function saveEdit({ title, note, folder, by }, key, out) {
+  function saveEdit({ title, pageTitle, note, folder, by }, key, out) {
     return (list) => {
       const existing = list.bookmarks.find((bookmark) => bookmark.url === key);
       if (existing) {
@@ -130,7 +130,7 @@ export function createBookmarkStore({ path = BOOKMARKS_PATH, now = Date.now } = 
         return { ...list, bookmarks: list.bookmarks.map((bookmark) => (bookmark === existing ? changed : bookmark)) };
       }
       if (list.bookmarks.length >= MAX_BOOKMARKS) throw new Error(`There are ${MAX_BOOKMARKS} bookmarks, the most Gizmo keeps. Remove one first.`);
-      const bookmark = newBookmark(list.nextId, key, { title, note, folder, by });
+      const bookmark = newBookmark(list.nextId, key, { title: title ?? pageTitle, note, folder, by });
       out.value = { bookmark: { ...bookmark }, updated: false };
       return { ...list, nextId: list.nextId + 1, bookmarks: [bookmark, ...list.bookmarks] };
     };
@@ -189,22 +189,23 @@ export function createBookmarkStore({ path = BOOKMARKS_PATH, now = Date.now } = 
       return found ? { ...found } : null;
     },
     // Saves a page, or gives the one already saved a new title, note or
-    // folder (one left undefined stays as it was). Returns { bookmark,
+    // folder (one left undefined stays as it was). The page's own title
+    // is a default only for a new bookmark. Returns { bookmark,
     // updated }, or null when the address is not a page a bookmark keeps.
     // Throws when the list is full or cannot be written.
-    save({ url, title, note, folder, by = "user" }) {
+    save({ url, title, pageTitle, note, folder, by = "user" }) {
       const key = bookmarkUrl(url);
       if (!key) return null;
       const out = { value: null };
-      change(saveEdit({ title, note, folder, by }, key, out));
+      change(saveEdit({ title, pageTitle, note, folder, by }, key, out));
       return out.value;
     },
     // save() for the desktop's main process: resolves the same.
-    async saveAsync({ url, title, note, folder, by = "user" }) {
+    async saveAsync({ url, title, pageTitle, note, folder, by = "user" }) {
       const key = bookmarkUrl(url);
       if (!key) return null;
       const out = { value: null };
-      await changeAsync(saveEdit({ title, note, folder, by }, key, out));
+      await changeAsync(saveEdit({ title, pageTitle, note, folder, by }, key, out));
       return out.value;
     },
     // The user's edit of one bookmark: its title, note and folder (one left
