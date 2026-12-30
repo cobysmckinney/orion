@@ -1185,6 +1185,7 @@ export function createChatManager(options) {
     if (!chat || chatId !== activeChatId || !chatInView || !windowVisible) return "The user is looking at something else in Gizmo.";
     if (hasDraft(chat)) return "The user has an unsent message here.";
     if (chat.ui.prompting) return "A question here is waiting for the user.";
+    if (browserWaiting().includes(chatId)) return "The browser beside this conversation is waiting for the user, in their hands or downloading.";
     return null;
   }
 

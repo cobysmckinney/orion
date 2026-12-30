@@ -23,7 +23,7 @@ const { gizmoStatus } = await import("../src/self/status.js");
 const { MAX_SECTION_CHARS } = await import("../src/self/manual.js");
 const { setGizmoHost } = await import("../src/self/host.js");
 const { PREFERENCE_KEYS } = await import("../src/desktop/preferences.js");
-const { settingsDestination, settingsTab } = await import("../src/desktop/renderer/settings-tabs.js");
+const { SETTINGS_TABS, settingsDestination, settingsTab } = await import("../src/desktop/renderer/settings-tabs.js");
 const { SETTINGS } = await import("../src/settings-registry.js");
 const { parseMachinePolicy } = await import("../src/machine-policy.js");
 const { setLab } = await import("../src/labs/store.js");
@@ -58,8 +58,9 @@ test("a setting comes with its value, default, source and the page that changes 
   writeFileSync(join(CONFIG_DIR, "desktop-zoom.json"), JSON.stringify({ zoomLevel: 1 }));
   assert.notEqual(one("change text size").value, one("textSize").default);
 
+  assert.equal(one("GRAPH_TENANT").value, "not set");
   process.env.GRAPH_TENANT = "contoso.example";
-  try { assert.deepEqual([one("GRAPH_TENANT").value, one("GRAPH_TENANT").source], ["contoso.example", "environment variable GRAPH_TENANT"]); }
+  try { assert.deepEqual([one("GRAPH_TENANT").value, one("GRAPH_TENANT").source], ["set", "environment variable GRAPH_TENANT"]); }
   finally { delete process.env.GRAPH_TENANT; }
   assert.match(JSON.stringify(settings({ search: "zebra" })), /No setting matches/);
   assert.doesNotMatch(JSON.stringify([settings({}), ...allSettings()]), new RegExp(MARK));
@@ -91,6 +92,47 @@ test("secrets are only configured or not, and an address is only its host", () =
   writeFileSync(CONFIG_PATH, "MODEL=fixture\n");
   delete process.env.API_KEY;
   try { assert.equal(one("API_KEY").value, "not configured"); } finally { Object.assign(process.env, modelEnv); configure(); }
+});
+
+test("a tenant, a local model's folder and a private address are not repeated", () => {
+  const readAll = (context = {}) => JSON.stringify([settings({}), ...SETTINGS.map(({ key }) => settings({ search: key })), status({}, context)]);
+  const env = { ...process.env };
+  try {
+    for (const key of ["GRAPH_TENANT", "GRAPH_CLIENT_ID", "GRAPH_CLOUD"]) process.env[key] = MARK;
+    assert.deepEqual([one("GRAPH_TENANT").value, one("GRAPH_CLIENT_ID").value], ["set", "set"]);
+    for (const [model, shown] of [[`C:\\Users\\${MARK}\\models\\qwen3.gguf`, "qwen3.gguf"], [`/home/${MARK}/models/qwen3/`, "qwen3"],
+      [`~/${MARK}/qwen3.gguf`, "qwen3.gguf"], [`file:///C:/Users/${MARK}/qwen3.gguf`, "qwen3.gguf"], [`Users/${MARK}/qwen3.gguf`, "qwen3.gguf"],
+      ["meta-llama/llama-4", "meta-llama/llama-4"], ["accounts/fireworks/models/glm-5", "accounts/fireworks/models/glm-5"]]) {
+      process.env.MODEL = model;
+      const context = { model: () => ({ model, providerId: null }) };
+      assert.deepEqual([one("MODEL").value, status({}, context).model.name], [shown, shown], model);
+      assert.doesNotMatch(readAll(context), new RegExp(MARK), model);
+    }
+    for (const host of ["localhost:8080", "127.0.0.1", "10.1.2.3", "192.168.1.20:11434", "100.70.1.2", "[fd00::1]:80", "[::ffff:10.0.0.1]",
+      `${MARK}-pc:1234`, `llm.${MARK}.internal`, `${MARK}.corp`, `${MARK}.local`, `${MARK}.lan.`, `ai.${MARK}.ts.net`]) {
+      process.env.API_URL = `http://${host}/v1`;
+      assert.equal(one("API_URL").value, "a custom address", host);
+      // A provider without a name of its own is called by its host.
+      writeFileSync(join(CONFIG_DIR, "providers.json"), JSON.stringify({ version: 1, active: "p1", providers: [{ id: "p1", apiUrl: process.env.API_URL, model: "fixture", apiKey: "k" }] }));
+      assert.equal(status({}, { model: () => ({ model: "fixture", providerId: null }) }).model.provider, "a custom address", host);
+      assert.doesNotMatch(readAll(), new RegExp(MARK), host);
+    }
+    process.env.API_URL = "https://api.openai.com/v1";
+    assert.equal(one("API_URL").value, "api.openai.com");
+  } finally {
+    for (const key of ["GRAPH_TENANT", "GRAPH_CLIENT_ID", "GRAPH_CLOUD", "MODEL", "API_URL"]) { if (key in env) process.env[key] = env[key]; else delete process.env[key]; }
+    rmSync(join(CONFIG_DIR, "providers.json"), { force: true });
+  }
+});
+
+test("a name for Settings as a whole opens General, and a page's name its page", () => {
+  for (const name of ["Settings", "settings", "the settings page", "Gizmo settings", "Settings, General", "General settings"]) assert.equal(settingsTarget(name)?.tab, "general", name);
+  assert.equal(settingsTarget("Settings").anchor, undefined);
+  for (const [tab, label] of SETTINGS_TABS) {
+    for (const name of [label, `Settings, ${label}`, `${label} settings`]) assert.equal(settingsTarget(name)?.tab, tab, name);
+  }
+  assert.deepEqual(settingsTarget("Settings, General, Text size"), settingsTarget("Text size"));
+  assert.equal(settingsTarget("zebra settings"), null);
 });
 
 test("status says why scheduled tasks do not run", () => {

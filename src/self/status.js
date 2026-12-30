@@ -21,6 +21,7 @@ import { activeVersionRoot, installRoot, isInstalledCopy, readActive } from "../
 import { gizmoHost } from "./host.js";
 import { recentProblems } from "./problems.js";
 import { allSettings, settingsPlace, settingsTarget } from "./settings.js";
+import { shownModel, shownProvider } from "./shown-values.js";
 
 const place = (name) => settingsTarget(name)?.where;
 const shown = (release) => `Gizmo ${displayVersion(release.version, release)}`;
@@ -61,7 +62,7 @@ function modelPart({ model }) {
   const { model: name, providerId } = model?.() ?? {};
   const state = readProviders();
   const provider = state.providers.find((entry) => entry.id === (providerId ?? state.active));
-  return { name: name || "none chosen", ...(provider && { provider: provider.name }), chosen: providerId ? "for this conversation" : "the default",
+  return { name: shownModel(name) || "none chosen", ...(provider && { provider: shownProvider(provider) }), chosen: providerId ? "for this conversation" : "the default",
     ...(state.balance?.enabled === true && { balancing: "Requests can go to other saved providers of the same model." }),
     change: "the model picker in bot details", providers: place("providers") };
 }

@@ -1,17 +1,19 @@
 // Gizmo's own settings as its model may read them (#1540): the config
 // (src/settings-registry.js) and the window's preferences, each with its value,
 // default, where the value came from and the Settings page that changes it.
-// A secret is only ever "configured" or "not configured", an address only its
-// host, and an unusable saved value is reported without repeating it.
+// A secret is only ever "configured" or "not configured", a Microsoft 365 value
+// only "set" or not, an address or a model at most what ./shown-values.js
+// allows, and an unusable saved value is reported without repeating it.
 import { configuredApiKey, readSavedConfig } from "../config.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "../machine-policy.js";
 import { searchKeyConfigured } from "../search-key.js";
 import { DATA_DIR_LABEL } from "../data-dir.js";
 import { plainLine } from "../approval-wording.js";
 import { SETTINGS, parseSetting, settingDefault, settingSource } from "../settings-registry.js";
-import { changedInTab, findSettings, settingsDestination, settingsPointer, settingsTab, settingWords } from "../desktop/renderer/settings-tabs.js";
+import { changedInTab, findSettings, SETTINGS_TABS, settingsDestination, settingsPointer, settingsTab, settingWords } from "../desktop/renderer/settings-tabs.js";
 import { findLab, labAnchor } from "../labs/rules.js";
 import { readPreferences, readTextSize } from "./preferences.js";
+import { shownAddress, shownModel } from "./shown-values.js";
 
 const MAX_FOUND = 12;
 const MAX_PAGES = 4;
@@ -33,13 +35,14 @@ function placeOf(entry, tab, row) {
   return settingsPlace(tab, /\(([^)]+)\)/.exec(entry.changedIn)?.[1] ?? (found === tab ? label : ""));
 }
 
-const hostOf = (address) => { try { return new URL(address).host || "configured"; } catch { return "configured"; } };
-
 function shownValue(entry, value) {
   if (entry.type === "secret") return value ? "configured" : "not configured";
   if (value === null || value === undefined || value === "") return "not set";
   if (entry.type === "boolean" || entry.type === "flag") return value ? "on" : "off";
-  return entry.type === "url" ? hostOf(value) : plainLine(String(value), MAX_VALUE);
+  // An application or tenant names the organization.
+  if (entry.key.startsWith("GRAPH_")) return "set";
+  if (entry.type === "url") return shownAddress(value);
+  return plainLine(entry.key === "MODEL" ? shownModel(value) : String(value), MAX_VALUE);
 }
 
 function secretSet(key, saved, env) {
@@ -124,19 +127,31 @@ export function describeSettings(search = "", options = {}) {
     ...(found.settings.length > MAX_FOUND && { more: found.settings.length - MAX_FOUND }) };
 }
 
+// What says only that Settings is meant: "Settings, General", "the web page".
+const SETTINGS_WORDS = /\b(settings?|preferences?|page)\b/gi;
+
 // Where a name leads in Settings: { tab, anchor?, where }, or null. Takes a
-// setting's key or name, a row or tab of the Settings index, or a Lab's id.
+// setting's key or name, a row or tab of the Settings index, a Lab's id, or a
+// place as the tools give it. "Settings" alone is its first page.
 export function settingsTarget(name) {
   const wanted = String(name ?? "").trim();
-  if (!wanted) return null;
-  const tab = settingsTab(wanted.toLowerCase());
+  const exact = wanted && exactTarget(wanted);
+  if (!wanted || exact) return exact || null;
+  const rest = wanted.replace(SETTINGS_WORDS, " ").replace(/^[\s,]+|[\s,]+$/g, "");
+  if (rest !== wanted && !settingWords(rest).length) return exactTarget(SETTINGS_TABS[0][0]);
+  const named = exactTarget(rest) ?? exactTarget(rest.split(",").at(-1).trim());
+  if (named) return named;
+  const [first] = findSettings(rest);
+  return first ? { tab: first[0], ...(first[1] && { anchor: first[1] }), where: settingsPlace(first[0], first[2]) } : null;
+}
+
+function exactTarget(wanted) {
+  const tab = settingsTab(wanted.toLowerCase()) ?? SETTINGS_TABS.find(([, label]) => sameKey(label, wanted));
   if (tab) return { tab: tab[0], where: settingsPlace(tab[0]) };
   const row = settingsDestination(findLab(wanted) ? labAnchor(wanted) : wanted);
   if (row) return { tab: row[0], anchor: row[1], where: settingsPlace(row[0], row[2]) };
   let known = [];
-  try { known = allSettings(); } catch { /* only the index below */ }
+  try { known = allSettings(); } catch { /* only the index */ }
   const setting = known.find((entry) => entry.tab && (sameKey(entry.setting, wanted) || sameKey(entry.name, wanted)));
-  if (setting) return { tab: setting.tab, anchor: setting.anchor, where: setting.where };
-  const [first] = findSettings(wanted);
-  return first ? { tab: first[0], ...(first[1] && { anchor: first[1] }), where: settingsPlace(first[0], first[2]) } : null;
+  return setting ? { tab: setting.tab, anchor: setting.anchor, where: setting.where } : null;
 }

@@ -29,6 +29,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const { navigate, compose, showBots, showMemory } = pages;
   const drafts = useRef(new Map());
   const deliveries = useRef(new Map());
+  const sideDrafts = useRef(new Set()); // chats with text in a side question's follow-up box
   const [fileRevision, setFileRevision] = useState(0);
   const scrolls = useRef(new Map());
   const recovering = useRef(new Set());
@@ -39,7 +40,8 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     // The roster can surface an unsent message without ever handing its
     // contents to another composer or the restart draft.
     const result = chat?.failedSends.length ? { ...current, failedCount: chat.failedSends.length } : current;
-    return deliveries.current.has(chatId) ? { ...result, sending: true } : result;
+    return !deliveries.current.has(chatId) && !sideDrafts.current.has(chatId) ? result
+      : { ...result, ...(deliveries.current.has(chatId) && { sending: true }), ...(sideDrafts.current.has(chatId) && { sideText: true }) };
   }, [store.draftRevision, fileRevision]);
   // Main needs to protect every draft, including a failed send or a
   // restored message whose composer isn't mounted. Never send its contents.
@@ -83,8 +85,8 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     if (chat?.hydrated === false || chat?.attachmentRequests?.length) return false;
     const draft = savedDraft(id);
     // A quote points at a reply in this window. The restored draft can't
-    // carry it, so the user sends or removes it first.
-    return id === restoreId ? !draft?.failedCount && !draft?.quote : !hasUnsent(draft);
+    // carry it, so the user sends or removes it first. Nor a side question's text.
+    return id === restoreId ? !draft?.failedCount && !draft?.quote && !draft?.sideText : !hasUnsent(draft);
   }), []);
   const restoreUnsent = useCallback(({ chatId, text, mode, review }) => {
     dispatch({ type: 'restore-unsent', chatId, text, mode, review, nonce: Date.now() });
@@ -480,6 +482,10 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
         noteDraft(chatId);
         setFileRevision(revision => revision + 1);
       });
+    },
+    sideDraft(chatId, typed) {
+      if (typed) sideDrafts.current.add(chatId); else sideDrafts.current.delete(chatId);
+      noteDraft(chatId);
     },
     saveSelection(chatId, field) {
       const draft = drafts.current.get(chatId);

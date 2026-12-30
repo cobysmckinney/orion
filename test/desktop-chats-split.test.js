@@ -211,9 +211,9 @@ const conversations = {
   history: () => groupSessionsByConversation(listSessions()).map(({ id, ids }) => ({ id, ids })),
 };
 
-async function managerWithSessions() {
+async function managerWithSessions(options = {}) {
   const manager = chats.createChatManager({
-    createAgent, send: () => {}, conversations,
+    createAgent, send: () => {}, conversations, ...options,
     agentDependencies: { executeLlmCall: async () => final("ok"), loadCustomTools: async () => [] },
   });
   const first = manager.start();
@@ -222,8 +222,13 @@ async function managerWithSessions() {
 }
 
 test("another page may open only over the chat in view, with nothing unsent and no question (#1540)", async () => {
-  const { manager, first } = await managerWithSessions();
+  const browserWaits = [];
+  const { manager, first } = await managerWithSessions({ browserWaiting: () => browserWaits });
   assert.equal(manager.interruption(first), null);
+  // The user has taken over a tab beside the chat, or answers a question there.
+  browserWaits.push(first);
+  assert.match(manager.interruption(first), /browser/);
+  browserWaits.length = 0;
   manager.setDraft(first, true);
   assert.match(manager.interruption(first), /unsent/);
   manager.setDraft(first, false);
