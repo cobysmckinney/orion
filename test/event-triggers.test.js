@@ -16,7 +16,7 @@ const { armEventTask, checkEventTask, eventDefinition, eventReady, resumeEventTa
 const { checkEventOptions } = await import("../src/event-task.js");
 const { addJob, updateJobs, findJob, queueJobRun, setJobEnabled, setJobEnabledAsync, updateJob, removeJob,
   readJobs, listScheduledTasksTool, jobRunMode } = await import("../src/schedule.js");
-const { createBot, deleteBot, recordChatExchange, pendingChat, writeNotebook } = await import("../src/bots.js");
+const { createBot, deleteBot, recordChatExchange, pendingChat, writeNotebook, WITHHELD } = await import("../src/bots.js");
 const { startScheduler, runJobHere } = await import("../src/scheduler.js");
 const { writeRunRecord, listRuns, lastRun } = await import("../src/run-records.js");
 const { addApprovalRule } = await import("../src/approvals.js");
@@ -615,17 +615,19 @@ test("a finished chat waits for review with its corrections. Scheduled and trigg
   const corrected = pendingChat(owner.id);
   await chat.submit("Use a purple cover for all reports.");
   assert.deepEqual(outcomes, ["Finished", "Stopped"]);
-  assert.deepEqual(pendingChat(owner.id), corrected);
+  assert.deepEqual(pendingChat(owner.id).slice(0, -1), corrected);
+  assert.deepEqual(waiting(owner).at(-1), [WITHHELD], "the stopped request leaves no words");
   await chat.submit("/task new");
   await chat.submit("Send a copy to the warehouse.");
   await chat.submit("Only this time, use a yellow cover.");
   assert.deepEqual(outcomes, ["Finished", "Stopped", "Finished", "Finished"]);
 
   const queued = pendingChat(owner.id);
-  assert.deepEqual(waiting(owner), [...said, "Send a copy to the warehouse.", ["Only this time, use a yellow cover."]]);
+  assert.deepEqual(waiting(owner), [...said, [WITHHELD], "Send a copy to the warehouse.", ["Only this time, use a yellow cover."]]);
   saveConfig({ LEARNING: "off" });
   await chat.submit("Always use a silver cover.");
-  assert.deepEqual(pendingChat(owner.id), queued, "nothing is recorded while learning is off");
+  assert.deepEqual(pendingChat(owner.id).slice(0, -1), queued);
+  assert.deepEqual(waiting(owner).at(-1), [WITHHELD], "no words are recorded while learning is off");
   await checkUnattended(owner, scheduled, /Sort delivery dates|(?:orange|green|purple|yellow|silver) cover|copy to the warehouse/i, "- Use green covers.");
 });
 

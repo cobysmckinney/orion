@@ -14,7 +14,7 @@
 import {
   listBots, tasksOf, botRemovalCheck, findBot, createBot, updateBot, queueBotRun, deleteBot, readNotebook, writeNotebook, writeRunNotebook,
   notebookInfo, notebookVersion, validateNotebook, writeNotebookAsync, inferNotebook,
-  recentRuns, getActiveBotRun, botChatBrief, recordChatExchanges, pendingChat, awaitsReview, MAX_NOTEBOOK_CHARS, isBotId,
+  recentRuns, getActiveBotRun, botChatBrief, recordChatExchanges, openChatTurn, pendingChat, awaitsReview, MAX_NOTEBOOK_CHARS, isBotId,
 } from "../bots.js";
 import { createChatReviewer } from "../bot-chat-review.js";
 import { asContext, notebookExchanges } from "../learning/corrections.js";
@@ -333,7 +333,10 @@ function chatBot(state) {
 // Binds this chat to a bot, or unbinds it (null). Returns the bound id.
 function bindBotChat(state, id) {
   if (id !== null && !isBotId(id)) throw new Error("Invalid bot id.");
-  if (state.botId !== id) state.reviewer.pause();
+  if (state.botId !== id) {
+    state.reviewer.pause();
+    state.turnEntry = null;
+  }
   state.botId = id;
   return state.botId;
 }
@@ -344,6 +347,7 @@ function botChatNotes(state) {
   state?.reviewer?.pause();
   const bot = chatBot(state);
   if (bot) {
+    try { state.turnEntry = openChatTurn(bot.id); } catch { state.turnEntry = null; }
     const { text, revision } = notebookInfo(bot.id);
     state.notebookRevision = revision;
     return { "Bot chat": botChatBrief(bot, text) };
@@ -359,23 +363,25 @@ function botChatNotes(state) {
 // (src/bot-chat-review.js), which runs once the chat has gone quiet. A turn
 // that already offered or saved its lesson, or that a hold covers, is no lesson
 // here. It still goes along as context if it follows a message that waits for
-// review, which must never be read without what the user said next.
+// review, which must never be read without what the user said next. A task that
+// didn't finish leaves only a sign that the user said something.
 function chatTurnFinished(event, state) {
-  if (event.kind !== "turn" || event.headless || !isSuccess(event.outcome)) return;
+  if (event.kind !== "turn" || event.headless || !event.info) return;
   const bot = chatBot(state);
-  const info = event.info ?? {};
+  const { info } = event;
   if (!bot) return;
+  const finished = isSuccess(event.outcome);
   const settled = !!info.feedback || info.reviewCorrection && !info.notebookDirectionsOnly;
   try {
     const eligible = () => state.botId === bot.id && event.canReviewChat?.() !== false;
     const mode = learningGuard({ initial: event.initialMode, readConfig: readNotebookLearning, policy: event.policy, tool: "bot_notebook",
       ...(!settled && { eligible }) })();
-    if (mode === "off") return;
     const savedThrough = (info.toolLog ?? []).findLastIndex(call =>
       call.name === "bot_notebook" && !call.failed && call.args?.id === bot.id);
-    const exchanges = notebookExchanges(info, savedThrough);
-    if (exchanges.length) recordChatExchanges(bot.id, settled ? exchanges.map(asContext) : exchanges, mode);
-    if (settled) return;
+    const exchanges = finished ? notebookExchanges(info, savedThrough) : [{ withheld: true }];
+    recordChatExchanges(bot.id, settled ? exchanges.map(asContext) : exchanges, mode, undefined, state.turnEntry);
+    state.turnEntry = null;
+    if (settled || !finished || mode === "off") return;
     if (pendingChat(bot.id).some(awaitsReview)) state.reviewer.schedule(bot.id, {
       callModel: event.callModel, notify: event.notify, activity: event.activity, eligible, policy: event.policy,
     });

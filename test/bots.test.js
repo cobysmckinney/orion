@@ -842,32 +842,28 @@ test("a one-time limit or a withdrawal of an earlier rule reaches the review as 
   assert.match(reviewPrompt(bot, "", bots.pendingChat(bot.id)), /USER: Always use a green cover\.\n\[[^\]]+\] USER \(context only\): Only this time/);
 });
 
-test("a full queue drops separate requests before an unreviewed rule, and never the message that changes one", () => {
-  const rule = "Always use an orange cover.";
-  const requests = ["Omit the appendix.", "Skip the second page.", "Skip Monday's meeting.", "Send a copy to the warehouse.",
-    "Include the Q3 figures.", "Use the file I just sent.", "What did the report say?", "Thanks!"];
-  const corrections = ["Forget that rule.", "Change it to green.", "Make the cover green.", "Green would look better.", "No, green.",
-    "Skip the orange one.", "Switch to a green cover.", "Include the first color again."];
-  const fill = (...said) => {
-    const bot = bots.createBot({ name: "Full queue", mission: "Do it." });
-    for (const user of said) bots.recordChatExchange(bot.id, { user });
-    return bots.pendingChat(bot.id).map(entry => entry.user);
-  };
+test("a full queue drops the oldest message first, whatever it says", () => {
+  const rules = Array.from({ length: bots.MAX_PENDING_EXCHANGES - 1 }, (_, index) => `Always check shelf ${index}.`);
+  for (const later of ["Show me the lot.", "Include the marketing mail.", "Omit the appendix.", "Thanks!"]) {
+    assert.deepEqual(reviewAfter(["Always skip newsletters.", later, ...rules].map(text => [text])), [later, ...rules]);
+  }
+});
+
+test("a long message keeps its start and its end, marks what is missing and leaves earlier rules queued", () => {
   const rules = Array.from({ length: bots.MAX_PENDING_EXCHANGES - 2 }, (_, index) => `Always check shelf ${index}.`);
-  for (const request of requests) {
-    assert.deepEqual(fill(rule, request, ...rules, "Sort by date."), [rule, ...rules, "Sort by date."], request);
+  for (const length of [1_500, 1_600, 3_000, 3_001, 17_000, 200_000]) {
+    const paste = `Always use an orange cover. ${"word ".repeat(length / 5)}`.slice(0, length - 18) + " Use green instead.".slice(1);
+    assert.equal(paste.length, length);
+    const said = reviewAfter([...rules, paste].map(text => [text]));
+    assert.deepEqual(said.slice(0, rules.length), rules);
+    const kept = said.slice(rules.length);
+    assert.equal(kept.length, length > 1_500 ? 2 : 1);
+    assert.ok(kept.every(text => text.length <= 1_500));
+    assert.match(kept[0], /^Always use an orange cover\./);
+    assert.match(kept.at(-1), /Use green instead\.$/);
+    assert.equal(kept.at(-1).startsWith("(Part of this message was left out"), length > 3_000);
+    if (length <= 3_000) assert.equal(kept.join(""), paste);
   }
-  for (const correction of corrections) {
-    assert.deepEqual(fill(rule, correction, ...rules, "Sort by date."), [correction, ...rules, "Sort by date."], correction);
-  }
-  // A flood of requests leaves the rule in place. So does a flood of replies.
-  assert.equal(fill(rule, ...Array.from({ length: 30 }, (_, index) => `Send the invoice to desk ${index}.`))[0], rule);
-  assert.equal(fill(rule, ...Array(30).fill("Thanks!"))[0], rule);
-  // Entries already reviewed go first.
-  const bot = bots.createBot({ name: "Reviewed", mission: "Do it." });
-  bots.markChatReviewed(bot.id, bots.recordChatExchange(bot.id, { user: "Always skip offers." })[0].at);
-  for (const user of [rule, "Omit the appendix.", ...rules]) bots.recordChatExchange(bot.id, { user });
-  assert.deepEqual(bots.pendingChat(bot.id).map(entry => entry.user), [rule, "Omit the appendix.", ...rules]);
 });
 
 test("privacy wording keeps the whole exchange out of the queue", () => {
@@ -875,16 +871,16 @@ test("privacy wording keeps the whole exchange out of the queue", () => {
     "Don't add this to your notebook.", "Leave your notebook alone.", "Keep this between us."]) {
     assert.deepEqual(reviewAfter([["Always skip invoices.", wording]]), [], wording);
     assert.deepEqual(reviewAfter([[`${wording} Always skip invoices.`]]), [], wording);
-    assert.deepEqual(reviewAfter([["Always skip letters."], [`Always skip invoices. ${wording}`]]), ["Always skip letters."], wording);
+    // A rule that waits already shows that something followed, without the words.
+    assert.deepEqual(reviewAfter([["Always skip letters."], [`Always skip invoices. ${wording}`], [wording]]), ["Always skip letters.", bots.WITHHELD], wording);
   }
   const kept = "Always keep confidential reports in the private folder.";
   assert.deepEqual(reviewAfter([[kept]]), [kept]);
 });
 
-test("added rules stay out of the queue when the chat is stopped, paused, failed or private", () => {
+test("the words of a stopped, paused, failed or private chat stay out of the queue, but not that something was said", () => {
   const { bot, state } = boundChat();
   bots.recordChatExchange(bot.id, { user: "Sort by sender." });
-  const before = readFileSync(join(BOTS_DIR, `${bot.id}.chat.json`), "utf8");
   const finish = (outcome, ...updates) => {
     const { event } = chatTurn("NO CHANGE", { userText: "Always skip newsletters." });
     event.info.appliedUpdates = updates.map(text => ({ text }));
@@ -894,7 +890,7 @@ test("added rules stay out of the queue when the chat is stopped, paused, failed
   finish("Finished", "Never include promotions.", "Don't save this.");
   finish("Finished", "Never include promotions.\n\nDon't remember any of this.");
   state.reviewer.close();
-  assert.equal(readFileSync(join(BOTS_DIR, `${bot.id}.chat.json`), "utf8"), before);
+  assert.deepEqual(bots.pendingChat(bot.id).map(entry => [entry.user, !!entry.context]), [["Sort by sender.", false], [bots.WITHHELD, true]]);
 });
 
 async function specialistChat(t, bot, executeLlmCall) {
@@ -1234,7 +1230,7 @@ test("the review stays out of the way: not during a turn, not when learning is o
   botsFeature.turnNotes(state);
   assert.equal(await interrupted, null);
   assert.equal(state.reviewer.pending, false);
-  assert.equal(bots.pendingChat(bot.id).length, 1);
+  assert.deepEqual(bots.pendingChat(bot.id).map(entry => entry.user), ["Skip newsletters from Acme.", bots.WITHHELD], "until the new turn finishes");
   assert.deepEqual(slow.seen.activity, [], "a stopped review is not reported as a failure");
 
   // The bot saved its notebook in the turn itself: only context for the message before it.

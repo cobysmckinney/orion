@@ -9,7 +9,7 @@ import { recordingUi } from "./helpers/agent-ui.js";
 
 const { workspace } = agentFixture("plan-controls");
 const { createAgent } = await import("../src/agent.js");
-const { createBot, pendingChat, recordChatExchange, botRunPrompt } = await import("../src/bots.js");
+const { createBot, pendingChat, recordChatExchange, botRunPrompt, WITHHELD } = await import("../src/bots.js");
 const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { callsWith, final } = await import("./helpers/model-replies.js");
 const { saveSession, loadSession, saveRecovery } = await import("../src/sessions.js");
@@ -48,7 +48,9 @@ function bindWithPreference(agent) {
   agent.featureAction("bindBotChat", bot.id);
   const queue = recordChatExchange(bot.id, { user: "Keep totals in dollars." });
   return () => {
-    assert.deepEqual(pendingChat(bot.id), queue);
+    // An unfinished task leaves no words, only a sign that something was said.
+    assert.deepEqual(pendingChat(bot.id).slice(0, 1), queue);
+    assert.deepEqual(pendingChat(bot.id).slice(1).map(entry => entry.user), [WITHHELD]);
     const prompt = botRunPrompt(bot);
     // Only a review of the queue can change what runs are given (#1346).
     assert.doesNotMatch(prompt, /Keep totals in dollars|Work through the plan|pause before step|Run the checks|Preserve this instruction/);

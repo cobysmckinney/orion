@@ -13,7 +13,7 @@ const { saveConfig } = await import("../src/config.js");
 const { eventTarget } = await import("../src/event-sources.js");
 const { armEventTask, eventDefinition } = await import("../src/event-triggers.js");
 const { addJob, readJobs, removeJob } = await import("../src/schedule.js");
-const { createBot, pendingChat, readNotebook } = await import("../src/bots.js");
+const { createBot, pendingChat, readNotebook, WITHHELD } = await import("../src/bots.js");
 const { reviewBotChat } = await import("../src/bot-chat-review.js");
 const { runJobHere } = await import("../src/scheduler.js");
 const { createAgent } = await import("../src/agent.js");
@@ -154,10 +154,9 @@ test("a correction reaches the review even after a one-time or private message, 
     const last = said => said.at(-1)[0];
     assert.equal(last(await say(rule, "Only this time, use a yellow cover.", correction)), correction);
     const said = await say(rule, "Off the record, Sam is leaving.", correction);
-    assert.deepEqual(said, [rule, [correction]], "the private message itself is never kept");
+    assert.deepEqual(said, [rule, [WITHHELD], [correction]], "the private message itself is never kept");
     // Personal details stay out. The review still learns that something changed.
-    const [, [masked]] = await say(rule, "Don't remember this.", "Actually, use the covers from alerts@example.test.");
-    assert.match(masked, /may change what was said before/);
+    assert.deepEqual(await say(rule, "Don't remember this.", "Actually, use the covers from alerts@example.test."), [rule, [WITHHELD]]);
     // With no rule waiting there is nothing to explain.
     assert.deepEqual(await say("Off the record, Sam is leaving.", correction), []);
   }
@@ -177,4 +176,128 @@ test("a correction the bot saved itself still follows the queued rule it changes
   await chat.submit("Update your notebook: use green covers.");
   assert.equal(readNotebook(owner.id), "- Use green covers.");
   assert.deepEqual(waiting(owner), [orange, ["Update your notebook: use green covers."]]);
+});
+
+// The review started from a second chat of the same bot, by a reviewer that
+// does as it is told: later words win, and a rule goes when words after it
+// were not kept. It saves the old rule if nothing shows that it changed.
+async function secondChatReview(t, owner, rule, changed, later = ["Sort by date."]) {
+  const chat = await openChat(t, owner);
+  for (const text of later) await chat.submit(text);
+  let seen;
+  const result = await reviewBotChat(owner.id, { callModel: async prompt => {
+    seen = prompt.slice(prompt.indexOf("CHAT (oldest first)"));
+    const at = seen.indexOf(rule);
+    const keep = at >= 0 && !changed.some(text => seen.indexOf(text, at) > at);
+    return { text: keep ? `SUMMARY: Kept.\nNOTEBOOK:\n- ${rule}` : "NO CHANGE" };
+  } });
+  return { seen, result };
+}
+
+async function openChat(t, owner, executeLlmCall = async () => final("Done."), ui = {}) {
+  const chat = createAgent(recordingUi(ui), { processHooks: false, loadCustomTools: async () => [], executeLlmCall });
+  t.after(() => chat.quit());
+  await chat.start();
+  chat.featureAction("bindBotChat", owner.id);
+  return chat;
+}
+
+async function checkNoRun(owner, rule, file) {
+  const scheduled = addJob({ botId: owner.id, name: "Daily list", prompt: "List deliveries.", schedule: "every 1d", workspace });
+  for (const prompt of await unattendedPrompts(owner, scheduled, file)) assert.ok(!prompt.includes(rule), rule);
+  for (const job of readJobs()) if (job.id !== owner.id) removeJob(job.id);
+}
+
+for (const [index, next] of ["Don't save that.", "Forget that preference.", "Don't remember that rule.", "Keep that confidential.", "Off the record.",
+  "Please don't store any of that.", "Leave your notebook alone.", "That stays between us, so keep it private."].entries()) {
+  test(`a second chat's review does not save a rule followed by "${next}", and never sees those words`, async t => {
+    const rule = "Use orange covers.";
+    for (const inline of [false, true]) {
+      saveConfig({ LEARNING: "auto" });
+      const owner = bot("Covers");
+      const chat = await openChat(t, owner, undefined, { reviewCorrections: inline });
+      await chat.submit(rule);
+      await chat.submit(next);
+      assert.deepEqual(waiting(owner), [rule, [WITHHELD]]);
+      const { seen } = await secondChatReview(t, owner, rule, [WITHHELD]);
+      assert.ok(!seen.includes(next));
+      assert.equal(readNotebook(owner.id), "");
+      if (!inline) await checkNoRun(owner, rule, `restricted-${index}.pdf`);
+    }
+  });
+}
+
+for (const ending of ["stopped", "failed", "abandoned", "new", "off"]) {
+  test(`a rule does not wait alone when its correction came in a task that ended: ${ending}`, async t => {
+    const rule = "Use orange covers.", correction = "Actually, use green covers.";
+    saveConfig({ LEARNING: "auto" });
+    const owner = bot("Covers");
+    const started = Promise.withResolvers(), held = Promise.withResolvers();
+    let round = 0;
+    const chat = await openChat(t, owner, async () => {
+      if (++round === 1 || ending === "off") return final("Done.");
+      if (ending === "failed") throw new Error("The provider refused the request.");
+      started.resolve();
+      return held.promise;
+    });
+    await chat.submit(rule);
+    assert.deepEqual(waiting(owner), [rule]);
+    if (ending === "off") saveConfig({ LEARNING: "off" });
+    const run = chat.submit(correction);
+    if (["stopped", "abandoned", "new"].includes(ending)) {
+      await started.promise;
+      assert.deepEqual(waiting(owner), [rule, [WITHHELD]], "another window can already see it");
+      if (ending === "stopped") chat.cancel();
+      if (ending === "abandoned") await chat.quit();
+      if (ending === "new") { chat.cancel(); await chat.submit("/new"); }
+      held.resolve(final("Late."));
+    }
+    await run;
+    saveConfig({ LEARNING: "auto" });
+    assert.deepEqual(waiting(owner), [rule, [WITHHELD]]);
+    await secondChatReview(t, owner, rule, [WITHHELD]);
+    assert.equal(readNotebook(owner.id), "");
+    await checkNoRun(owner, rule, `ended-${ending}.pdf`);
+  });
+}
+
+for (const [index, next] of ["Show me the lot.", "Include the marketing mail.", "Include the weekly digests.", "Send me the usual digests.",
+  "List the subscriptions."].entries()) {
+  test(`a full queue does not keep a rule without "${next}" after it`, async t => {
+    const rule = "Always skip newsletters.";
+    saveConfig({ LEARNING: "auto" });
+    const owner = bot("Mail");
+    const chat = await openChat(t, owner);
+    await chat.submit(rule);
+    await chat.submit(next);
+    const { seen } = await secondChatReview(t, owner, rule, [next], Array.from({ length: 11 }, (_, shelf) => `Always check shelf ${shelf}.`));
+    assert.ok(!seen.includes(rule) && seen.includes(next));
+    assert.equal(readNotebook(owner.id), "");
+    await checkNoRun(owner, rule, `full-${index}.pdf`);
+  });
+}
+
+test("a long paste leaves earlier rules for a second chat's review and a gap is never saved without approval", async t => {
+  saveConfig({ LEARNING: "auto" });
+  const owner = bot("Mail"), rule = "Always skip newsletters.";
+  const chat = await openChat(t, owner);
+  await chat.submit(rule);
+  await chat.submit("Check this list. " + "item ".repeat(3_400) + "Then sort by date.");
+  const { seen, result } = await secondChatReview(t, owner, rule, []);
+  assert.match(seen, /Always skip newsletters\.[\s\S]*Check this list[\s\S]*Part of this message was left out[\s\S]*Then sort by date/);
+  assert.equal(result.status, "queued", "the reviewer cannot see everything, so the user decides");
+  await checkNoRun(owner, rule, "long.pdf");
+});
+
+test("a review started before another window's turn does not save the rule that turn may change", async t => {
+  saveConfig({ LEARNING: "auto" });
+  const owner = bot("Covers");
+  const chat = await openChat(t, owner);
+  await chat.submit(orange);
+  const result = await reviewBotChat(owner.id, { callModel: async () => {
+    await chat.submit("Off the record.");
+    return { text: `SUMMARY: Orange.\nNOTEBOOK:\n- ${orange}` };
+  } });
+  assert.equal(result.status, "conflict");
+  assert.equal(readNotebook(owner.id), "");
 });

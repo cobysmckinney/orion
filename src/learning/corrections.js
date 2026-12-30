@@ -69,20 +69,22 @@ function safeNotebookText(text) {
 // notebook review. The reviewer decides what a later message changes. Never
 // drop an earlier one here because its wording looks superseded. context: the
 // message was handled already or applied once. It can explain what changed
-// but is no lesson itself.
+// but is no lesson itself. withheld: a restriction covers the turn, so the
+// review learns only that the user said something.
 export function notebookExchanges({ userText, finalText, appliedUpdates = [], restricted }, savedThrough = -1) {
-  if (restricted) return [];
+  const withheld = [{ withheld: true }];
+  if (restricted) return withheld;
   const entries = [];
   let once = false;
   for (const [index, message] of [{ text: userText }, ...appliedUpdates].entries()) {
     const text = (index ? followUpDirections(message.text) : message.text)?.trim();
     // Moving or skipping a plan step says nothing about the user's rules.
-    if (index && !text && message.text?.trim()) continue;
+    if (!text) continue;
     // An update such as "never mind" withdraws this turn. As a message of
     // its own it is about an earlier one, which may be waiting for review.
     const withdraws = index > 0 || /\b(?:sav(?:e|ing)|stor(?:e|ing)|remember|memory|notebook|notes?)\b/i.test(text);
-    if (!text || saveWithdrawn(text, withdraws) || noLearning(withoutRecallQuestions(privacyWords(text))) ||
-        protectedKnowledge(text) || notebookInstruction(text) === false) return [];
+    if (saveWithdrawn(text, withdraws) || noLearning(withoutRecallQuestions(privacyWords(text))) ||
+        protectedKnowledge(text) || notebookInstruction(text) === false) return withheld;
     once ||= temporaryDirection(text, !!index);
     if (!isRoutineReply(text)) entries.push({ user: text, ...((message.afterTools ?? 0) <= savedThrough && { context: true }) });
   }
@@ -94,8 +96,7 @@ export function notebookExchanges({ userText, finalText, appliedUpdates = [], re
 
 // Context is kept only to explain an earlier message. It never needs the
 // personal details or unsafe wording that keep a message out of review.
-export const asContext = ({ user }) => ({ context: true,
-  user: safeDirection(user.replace(/\r?\n/g, " ")) ? user : "(Left out because of its content. It may change what was said before.)" });
+export const asContext = ({ user }) => user && safeDirection(user.replace(/\r?\n/g, " ")) ? { user, context: true } : { withheld: true };
 
 // Keep compound names intact. For example, "profit-and-loss" names
 // one skill and does not start a new instruction after "profit".
