@@ -18,7 +18,7 @@ import { botStatus, findBots, orion } from "../src/desktop/renderer/bots-view.js
 const root = fileURLToPath(new URL("..", import.meta.url));
 
 test("a Settings pointer names a tab by its id", () => {
-  assert.deepEqual(SETTINGS_TABS.map(([id]) => id), ["general", "models", "connections", "updates", "system", "permissions", "behavior", "model-details", "web", "subagents"]);
+  assert.deepEqual(SETTINGS_TABS.map(([id]) => id), ["general", "models", "connections", "updates", "system", "permissions", "behavior", "model-details", "web", "subagents", "labs"]);
   // Everyday sections, followed by Advanced.
   assert.deepEqual(SETTINGS_TABS.filter((entry) => entry[3] === "plain").map(([, label]) => label),
     ["General", "AI model", "Accounts", "Updates", "Data and transfer", "Rules"]);
@@ -30,7 +30,7 @@ test("a Settings pointer names a tab by its id", () => {
   assert.throws(() => settingsPointer("providers"), /Unknown Settings tab/);
   // The panel shows the same list.
   const panel = readFileSync(join(root, "src/desktop/renderer/SettingsPanel.jsx"), "utf8");
-  assert.match(panel, /import \{ SETTINGS_TABS, settingsTab, tabAfterKey, findSettings \} from '\.\/settings-tabs\.js';/);
+  assert.match(panel, /import \{ SETTINGS_TABS, settingsTab, shownTabs, tabAfterKey, findSettings \} from '\.\/settings-tabs\.js';/);
 });
 
 test("remembered flags are '1' or '0', and survive storage that is missing or throws", () => {
