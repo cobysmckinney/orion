@@ -7,6 +7,7 @@ import { MAX_BOTS } from '../../bot-tasks.js';
 const chats = methodsFor('chats');
 const quote = arg('quote', v.replyQuote(), { optional: true, message: 'Select a passage of up to 4,000 characters in one completed reply.' });
 const replyId = arg('replyId', v.string({ min: 36, max: 36, pattern: 'REPLY_ID' }));
+const sideId = arg('id', v.integer({ min: 1 }));
 
 export default [
   chats('reply', 'chats:reply', {
@@ -228,6 +229,26 @@ export default [
     invalid: 'Invalid side question.',
     returns: '`boolean`',
     notes: 'The side answer\'s panel was closed: stops question `id` if it is still being answered (`true` when it was).',
+  }),
+  chats('listSides', 'chats:side-list', {
+    params: [chat()], returns: '`[{ id, title, count }]`',
+    notes: 'Kept side questions for this conversation and bot. No answers or original context.',
+  }),
+  chats('openSide', 'chats:side-open', {
+    params: [chat(), arg('threadId', v.string({ pattern: 'REPLY_ID' }))], invalid: 'Invalid kept side question.',
+    returns: '`true`', notes: 'Show a kept exchange in a new side panel without a model request.',
+  }),
+  chats('keepSide', 'chats:side-keep', {
+    params: [chat(), sideId], invalid: 'Invalid side question.',
+    returns: '`true`', notes: 'Keep the completed answer in the displayed panel with a local excerpt captured when the question began.',
+  }),
+  chats('continueSide', 'chats:side-continue', {
+    params: [chat(), sideId, arg('text', v.string({ nonBlank: true, max: 4000 }))], invalid: 'Invalid side question or follow-up.',
+    returns: '`true`', notes: 'Answer in the open kept exchange only. Saves the question and visible reply together on completion.',
+  }),
+  chats('forgetSide', 'chats:side-forget', {
+    params: [chat(), sideId], invalid: 'Invalid side question.',
+    returns: '`true`', notes: 'Delete only the open kept exchange and its excerpt.',
   }),
   chats('attachDialog', 'chats:attach-dialog', {
     params: [chat()],

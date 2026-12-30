@@ -20,6 +20,12 @@ let report, release, attempts = 0;
 // step. Only the test can release this reply, not a renderer IPC method.
 export function continuityResponse(messages, lastText, response, { say, toolCall }) {
   if (!report) return false;
+  if (messages.some(item => item.role === 'user' && String(item.content).includes('SIDE QUESTION'))) {
+    const again = lastText.includes('Which order was cancelled?');
+    say(response, again && messages.some(item => item.content === 'A row represents **one order**.')
+      ? 'Order B was cancelled.' : 'A row represents **one order**.');
+    return true;
+  }
   // The host may append its own note after a tool result.
   const requests = [firstRequest, correction, planRequest, approvalRequest, folderRequest, revisedRequest,
     preferenceRequest, followUpRequest, 'For the current plan,', 'Continue the unfinished'];
@@ -154,6 +160,30 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   await send(firstRequest);
   await has('#messages', 'Two orders appear');
   await until(idle);
+  await send('/btw What does one row represent?');
+  await has('.side-body strong', 'one order');
+  await has('#side-storage', 'on this computer');
+  await capture('side-answer');
+  await click('.side-actions button', 'Keep and continue');
+  await until('document.activeElement?.matches(".side-follow-up input")');
+  await capture('kept-side');
+  await press('Escape', 27);
+  await until('!document.querySelector("#side-panel") && document.activeElement.id === "input"');
+  await until('document.querySelector(".kept-sides select")?.options.length === 2');
+  await fill('#input', 'Unsent main draft');
+  await js('const select = document.querySelector(".kept-sides select"); select.selectedIndex = 1; select.dispatchEvent(new Event("change", { bubbles: true }))');
+  await until('document.activeElement?.getAttribute("aria-label") === "Follow up on this side question"');
+  await fill('.side-follow-up input', 'Which order was cancelled?');
+  await click('.side-follow-up button', 'Ask here');
+  await has('.side-body', 'Order B was cancelled.');
+  await has('.side-earlier', 'one order');
+  assert.equal(await js('document.getElementById("input").value'), 'Unsent main draft');
+  assert.doesNotMatch(await js('document.getElementById("messages").textContent'), /one row represent|Which order was cancelled/);
+  await click('.side-actions button', 'Forget');
+  await click('.side-actions button', 'Confirm forget');
+  await until('!document.querySelector("#side-panel")');
+  assert.deepEqual(await js('window.orion.chats.listSides(' + quoted(await selectedChat()) + ')'), []);
+  await fill('#input', '');
   await click('.reply-tabs button', 'Sources and context · 1');
   await has('.reply-panel', 'weekly-orders.txt');
   await has('.reply-panel', 'read');

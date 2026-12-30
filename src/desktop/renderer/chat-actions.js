@@ -361,10 +361,10 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
       }
     },
     // A side question (/btw): its answer arrives as 'side' events. Closing
-    // the panel discards the answer and stops a question still in flight.
+    // the panel stops a question at once. Only the view waits for the animation.
     sideQuestion: (chatId, question) => api.chats.sideQuestion(chatId, question),
-    dismissSide: (chatId, id) => {
-      dispatch({ type: 'side-dismiss', chatId, id });
+    dismissSide: (chatId, id, delay) => {
+      setTimeout(() => dispatch({ type: 'side-dismiss', chatId, id }), delay);
       api.chats.dismissSide(chatId, id).catch(() => { /* already answered or closed */ });
     },
     stop: chatId => { api.chats.cancel(chatId).catch(error => report(error, chatId)); },

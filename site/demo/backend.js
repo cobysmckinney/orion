@@ -500,6 +500,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       taskState: guarded(chatId => { const chat = find(chatId); return { taskId: chat.play ? `demo-${chat.id}` : null, status: chat.play ? 'running' : 'idle' }; }),
       updateTask: refuse,
       sideQuestion: guarded(sideQuestion),
+      listSides: value(() => []),
       // Closing the panel stops the answer still streaming into it.
       dismissSide: guarded((chatId, id) => { const chat = find(chatId); if (chat.sideId !== id) return false; chat.sideId = id + 1; return true; }),
       attachDialog: refuse, attachFiles: refuse, attachData: refuse,
@@ -603,6 +604,7 @@ export const DEMO_REFUSES = Object.freeze([
   'historyDetail', 'revealHistoryFile', 'openHistoryChat',
   'chats.openDirectory', 'chats.revealFile', 'chats.keep', 'chats.reply', 'chats.revealSource',
   'chats.controlPlan', 'chats.taskQueue', 'chats.enqueue', 'chats.editQueue',
+  'chats.openSide', 'chats.keepSide', 'chats.continueSide', 'chats.forgetSide',
   'chats.correction', 'chats.decideCorrection', 'chats.undoLearning', 'chats.workflow', 'chats.prepareWorkflow',
   ...['open', 'navigate', 'back', 'forward', 'reload', 'stop', 'close', 'activate', 'reloadFresh', 'zoom', 'historyMenu', 'tabMenu',
     'reopen', 'find', 'stopFind', 'answerDialog', 'chooseCertificate', 'handoff', 'takeOver', 'handBack', 'clearData', 'showDownload',

@@ -128,6 +128,10 @@ Choose where a message goes while the bot works.
 - **Queue next task** keeps a separate request and its files with this conversation. Open **Task queue** to edit, replace attachments, move or remove pending tasks. **Pause queue** leaves the current task running. Queued work starts in order after successful completion, when a worker is available.
 - **Ask a side question** opens a separate answer without adding it to the conversation. Escape closes the answer and cancels an unfinished question. If there’s no conversation yet, the question stays above the message box. Choose **Send normally** to start the conversation with just the question, or **Edit as message** to change it first. Files already in the box stay there.
 
+Side answers are temporary by default. Choose **Keep and continue** to save the exchange and a short excerpt from when you asked on this computer. Use **Ask here** in the side panel to follow up. Each completed exchange is saved with it. The bot uses the original excerpt and earlier side replies, without tools or later chat messages. Usage counts as usual.
+
+Open **Kept side questions** above the message box in the original conversation to return to an exchange. **Forget** removes that exchange and its excerpt. Deleting the last saved copy of the conversation also removes its side questions.
+
 While a question or approval is open, **Queue next task** lets you set aside another request without answering the card. If the original task finishes while you’re typing a follow-up, Gizmo keeps the draft and asks you to choose where it should go.
 
 After a failure or interruption, resolve the earlier task before choosing **Resume queue**. Reopening the app holds pending work for review. An entry marked **Outcome unknown** may already have started. Check its results, then remove that entry. Gizmo won’t run it twice.

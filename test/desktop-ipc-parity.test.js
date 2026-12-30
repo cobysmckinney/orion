@@ -152,6 +152,23 @@ test("main checks every call with the same table before its handler runs", () =>
   }
 });
 
+test("both IPC boundaries reject malformed kept side questions and follow-ups", async () => {
+  const { chats } = exposedBridge();
+  const id = "chat-0123456789ab";
+  for (const [method, channel, args] of [
+    ["listSides", "list", ["../other"]],
+    ["openSide", "open", [id, "../another-conversation"]],
+    ["keepSide", "keep", [id, { id: 1, answer: "forged" }]],
+    ["continueSide", "continue", [id, 0, "question"]],
+    ["continueSide", "continue", [id, 1, "   "]],
+    ["continueSide", "continue", [id, 1, "x".repeat(4001)]],
+    ["forgetSide", "forget", [id, "1"]],
+  ]) {
+    await assert.rejects(chats[method](...args), /Invalid/);
+    assert.throws(() => contract.checkArguments(methodForChannel("chats:side-" + channel), args), /Invalid/);
+  }
+});
+
 test("browser calls reject malformed arguments in main even if the caller skipped the preload", () => {
   const check = (name, ...args) => contract.checkArguments(methodForChannel("browser:" + name), args);
   assert.deepEqual(check("find", "t2", "text"), ["t2", "text", true, false]);

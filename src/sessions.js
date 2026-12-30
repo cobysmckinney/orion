@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sessionText } from "./session-encoding.js";
 import { hasPendingTasks, forgetTaskQueue } from "./task-queue.js";
+import { removeSideQuestions } from "./side-questions.js";
 import { retryWhileBusy, withStoreLock } from "./store-file.js";
 import { fileRevision, readFileRevision, writeExclusiveFile } from "./file-writes.js";
 import { defineStore, jsonObjectParser } from "./core/store.js";
@@ -630,6 +631,7 @@ function dropStoredResults(conversations) {
   for (const id of gone) {
     removeConversationResults(id);
     forgetTaskQueue(id);
+    removeSideQuestions(id);
   }
   if (gone.size) pruneFileChanges({ conversations: gone });
 }

@@ -326,6 +326,8 @@ export function createChatManager(options) {
         return;
       case "side":
         if (event.phase === "start") chat.sideAnswer = chat.sideRequest = event.id;
+        // Opening a kept answer ends the question it replaced, which sends no event.
+        else if (event.phase === "open") { chat.sideAnswer = event.id; chat.sideRequest = null; }
         else if (event.phase !== "delta" && chat.sideRequest === event.id) chat.sideRequest = null;
         else return;
         break;
@@ -1206,11 +1208,16 @@ export function createChatManager(options) {
 
   // A side question (/btw): answered beside the conversation, whether or not
   // the chat is working. It changes neither the chat's status nor its task.
-  function sideQuestion(chatId, question) {
+  function sideChat(chatId) {
     const chat = getForInput(chatId);
     if (chat.background) throw new Error(BACKGROUND_BUSY);
     if (chat.workspaceMismatch) throw new Error(WORKSPACE_PENDING);
     if (!configured || !chat.agent.ready || chat.starting) throw new Error(STARTING);
+    return chat;
+  }
+
+  function sideQuestion(chatId, question) {
+    const chat = sideChat(chatId);
     // Wait only for acceptance. The composer owns the unsent question,
     // including when a workspace prompt is cancelled before /btw runs.
     return chat.agent.submit(`/btw ${question}`, { draft: "", housekeeping: true }).then(accepted => {
@@ -1899,6 +1906,11 @@ export function createChatManager(options) {
     browserTabsChanged() { if (!quitting) emitStatus(); },
     outreachReady, prepareOutreach, postFollowUp,
     pickAttachments, stageAttachments, removeAttachment, submitDraft, setDraft, taskQueues, freshConversation, closeIdle, reviewAction,
+    listSides: chatId => sideChat(chatId).agent.listSides(),
+    openSide: (chatId, threadId) => sideChat(chatId).agent.openSide(threadId),
+    keepSide: (chatId, id) => sideChat(chatId).agent.keepSide(id),
+    continueSide: (chatId, id, text) => sideChat(chatId).agent.continueSide(id, text),
+    forgetSide: (chatId, id) => sideChat(chatId).agent.forgetSide(id),
     list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
     openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, forgetMissingBots,
     botRunFinished: reports.botRunFinished, deliverBotReports: reports.deliverBotReports, anyWorking, anyTaskRunning, assertNoneWorking, providersInUse, settingsChat, afterSettingsChange, quitAll, debugState,

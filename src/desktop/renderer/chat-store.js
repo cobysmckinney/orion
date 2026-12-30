@@ -363,11 +363,16 @@ const SIDE_ANSWER_LIMIT = 100_000;
 // Events for a question other than the one shown are ignored.
 function applySide(chat, event) {
   if (!Number.isSafeInteger(event.id)) return chat;
-  if (event.phase === 'start') return { ...chat, side: { id: event.id, question: String(event.question ?? ''), text: '', status: 'answering', error: '' } };
+  if (event.phase === 'open' && event.turns?.length) {
+    const { question, answer } = event.turns.at(-1);
+    return { ...chat, side: { id: event.id, question, text: answer, status: 'done', error: '', previous: event.turns.slice(0, -1) } };
+  }
+  if (event.phase === 'start') return { ...chat, side: { id: event.id, question: String(event.question ?? ''), text: '', status: 'answering', error: '',
+    ...(event.previous && { previous: event.previous }) } };
   const side = chat.side;
   if (!side || side.id !== event.id || side.status !== 'answering') return chat;
   if (event.phase === 'delta') return { ...chat, side: { ...side, text: (side.text + String(event.text ?? '')).slice(0, SIDE_ANSWER_LIMIT) } };
-  if (event.phase === 'done') return { ...chat, side: { ...side, status: 'done' } };
+  if (event.phase === 'done') return { ...chat, side: { ...side, status: 'done', ...(event.canKeep && { canKeep: true }) } };
   if (event.phase === 'error') return { ...chat, side: { ...side, status: 'error', error: String(event.text ?? '') } };
   return chat;
 }

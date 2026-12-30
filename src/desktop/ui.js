@@ -127,7 +127,8 @@ export function artifactNotice(view) {
 
 export const APPEND_FLUSH_MS = 16;
 const FOLLOW_UP_STATES = new Set(['queued', 'applied', 'cancelled']);
-const SIDE_PHASES = new Set(['start', 'delta', 'done', 'error']);
+const SIDE_PHASES = new Set(['start', 'delta', 'done', 'error', 'open']);
+const sideTurns = turns => turns.map(({ question, answer }) => ({ question, answer }));
 
 // The agent's UI contract, independent of Electron so lifecycle and approval
 // behavior can be exercised without a window or a live model.
@@ -302,8 +303,8 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
       emit('follow-up', { status, text: String(text ?? ''), ...(quote && { quote }), ...(next === true ? { next: true } : {}) });
     },
     // The answer to a side question (/btw), shown beside the conversation:
-    // { id, type: 'start' (question) | 'delta' (text) | 'done' | 'error' (text) }.
-    sideAnswer({ id, type, question, text } = {}) {
+    // Open and continue expose only the visible exchange, never its context.
+    sideAnswer({ id, type, question, text, canKeep, turns, previous } = {}) {
       if (closed || !Number.isSafeInteger(id) || !SIDE_PHASES.has(type)) return;
       if (type === 'delta') {
         if (typeof text !== 'string' || !text) return;
@@ -313,6 +314,9 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
         return;
       }
       emit('side', { id, phase: type, ...(type === 'start' ? { question: String(question ?? '').slice(0, MAX_SIDE_QUESTION_CHARS) } : {}),
+        ...(type === 'start' && previous && { previous: sideTurns(previous) }),
+        ...(type === 'open' && { turns: sideTurns(turns) }),
+        ...(type === 'done' && canKeep === true && { canKeep: true }),
         ...(type === 'error' ? { text: String(text ?? '').slice(0, 1000) } : {}) });
     },
     reset() { ui.cancelModal(); viewMode = 'splash'; collapsed = true; files.clear(); clearSteps(); emit('reset'); },

@@ -16,7 +16,7 @@ import { Turn, Spinner } from './Turn.jsx';
 import { restoredRequest } from './turns.js';
 import { ChatReferences, copyMessageSelection, Markdown } from './Markdown.jsx';
 import { invitationPeers } from '../../bot-mentions.js';
-import { SidePanel, SIDE_CLOSE_MS } from './SidePanel.jsx';
+import { KeptSides, SidePanel, SIDE_CLOSE_MS } from './SidePanel.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { BRAND } from './brand.js';
 import { canSettle, chatActivity, chatStatusView, chatTitle, pendingRestore, livePhase } from './chat-store.js';
@@ -357,13 +357,13 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   // path, so its retries are the only ones (no second retry budget).
   const retry = useCallback(() => actions.submit(chat.id, '/continue', []).catch(error => actions.report(error, chat.id)), [chat.id]);
   const onHelp = useCallback(topic => actions.showHelp?.(topic), []);
-  // The side answer (/btw) slides away, then is discarded.
+  // Dismiss the live request now, even while the panel slides away.
   const [closingSide, setClosingSide] = useState(null);
   const sideId = chat.side?.id ?? null;
   const closeSide = useCallback(() => {
     if (sideId === null) return;
     setClosingSide(sideId);
-    setTimeout(() => actions.dismissSide(chat.id, sideId), SIDE_CLOSE_MS);
+    actions.dismissSide(chat.id, sideId, SIDE_CLOSE_MS);
   }, [chat.id, sideId]);
 
   // Layout may have changed since the last scroll event. Record the actual
@@ -544,9 +544,11 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
           onCredential={value => actions.answerCredential(chat.id, chat.prompt.id, value)} /></ErrorBoundary>}
       </div>
     </div>
-    <SidePanel key={sideId ?? 'none'} side={chat.side} closing={closingSide !== null && closingSide === sideId} onClose={closeSide} author={bot?.name} />
+    <SidePanel key={sideId ?? 'none'} chatId={chat.id} side={chat.side} usage={chat.sessionUsage} closing={closingSide !== null && closingSide === sideId} onClose={closeSide} author={bot?.name} />
     <footer className="chat-footer">
       {!atBottom && <button type="button" className="jump-latest inline-row" onClick={jumpToLatest}><Icon name="chevron" size={14} /> Jump to latest</button>}
+      {!chat.side && summary?.ready && summary.conversationId && !backgroundWork && !workspaceMismatch &&
+        <KeptSides key={summary.conversationId} chatId={chat.id} />}
       <TaskQueue chatId={chat.id} pending={summary?.pending} />
       <PlanPanel chatId={chat.id} control={chat.planControl} plan={chat.plan} busy={busy} waiting={waiting} />
       <StuckStop phase={chat.phase} busy={busy} onForceQuit={actions.forceQuit} />

@@ -196,6 +196,11 @@ export function createAgent(ui, dependencies = {}) {
     // Stops the /btw side question in flight (its panel was closed). With an
     // id, only that question. Returns whether one was stopped.
     cancelSideQuestion: (id) => ctx.cancelSideQuestion(id),
+    listSides: () => ctx.inWorkspace(ctx.listSides),
+    openSide: id => ctx.inWorkspace(() => ctx.openSide(id)),
+    keepSide: id => ctx.inWorkspace(() => ctx.keepSide(id)),
+    continueSide: (id, text) => ctx.inWorkspace(() => ctx.continueSide(id, text)),
+    forgetSide: id => ctx.inWorkspace(() => ctx.forgetSide(id)),
     // Ends this chat's elevated (Administrator) session, if any.
     // (Only the Windows admin pack has one; elsewhere nothing is running.)
     closeAdminSession: async () => (await runFeatureAction(ctx.featureStates, "closeAdminSession")) ?? { closed: false },

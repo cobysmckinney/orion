@@ -653,6 +653,14 @@ function installChatHandlers() {
     return chats.sideQuestion(chatId, validateSideQuestion(text));
   });
   handle('chats:side-dismiss', (chatId, id) => chats.dismissSide(chatId, id));
+  handle('chats:side-list', async chatId => {
+    await chats.whenStarted(chatId);
+    return chats.listSides(chatId);
+  });
+  handle('chats:side-open', (chatId, threadId) => chats.openSide(chatId, threadId));
+  handle('chats:side-keep', (chatId, id) => chats.keepSide(chatId, id));
+  handle('chats:side-continue', (chatId, id, text) => chats.continueSide(chatId, id, validateSideQuestion(text)));
+  handle('chats:side-forget', (chatId, id) => chats.forgetSide(chatId, id));
   handle('chats:usage', chatId => data.usageView(chats.get(chatId).agent.usageSnapshot().session));
   // Numbers only (src/agent/context-report.js); no conversation content.
   handle('chats:context', chatId => chats.get(chatId).agent.contextSnapshot());
