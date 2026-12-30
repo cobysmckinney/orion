@@ -162,6 +162,11 @@ test("a job whose hosts all fail needs attention, and notify: failures counts an
   assert.match(down.notify, /web01: could not be checked \(WinRM cannot complete the operation\)/);
   const again = await health.runScheduledHealth(job, options);
   assert.ok(again.notify, "still down: a failures policy keeps notifying");
+  const mixed = await health.runScheduledHealth({ ...job, id: "mixed", health: { ...job.health, hosts: ["web01", "web02"] } },
+    { ...options, resolveHosts: names => names.map(target), runChecks: fakeRun({ web01: { cpu: "error" }, web02: { cpu: "ok" } }).run });
+  assert.equal(mixed.outcome, "Finished");
+  assert.deepEqual(mixed.health.hosts, { total: 2, unreachable: 1 });
+  assert.match(mixed.notify, /web01: could not be checked/, "a reachable host does not silence another host's collection failure");
   const quiet = await health.runScheduledHealth({ ...job, id: "down2", health: { ...job.health, notify: "changes" } }, options);
   assert.ok(quiet.notify, "first run: the outage is a change");
   assert.equal((await health.runScheduledHealth({ ...job, id: "down2", health: { ...job.health, notify: "changes" } }, options)).notify, null);

@@ -466,6 +466,8 @@ test("notify policy: changes only, failures, always", () => {
   assert.equal(health.shouldNotify("changes", failing), false);
   assert.equal(health.shouldNotify("failures", failing), true);
   assert.equal(health.shouldNotify("failures", changed), false);
+  assert.equal(health.shouldNotify("failures", { ...quiet, collectionFailed: true }), true);
+  assert.equal(health.shouldNotify("changes", { ...quiet, collectionFailed: true }), false);
   assert.equal(health.shouldNotify("always", quiet), true);
   assert.ok(health.notificationText({ summary: { ok: 1, fail: 2 }, changes: [{ message: "a".repeat(600) }] }).length <= 480);
   assert.throws(() => health.normalizeHealthJobOptions({ notify: "sometimes" }), /notify must be/);
@@ -492,6 +494,32 @@ function fakeRun(statuses) {
     return { at: new Date().toISOString(), computer: "pc", is_admin: false, summary: health.summarize(results), results };
   };
 }
+
+test("failure notifications agree for local jobs and explicit localhost, including repeated collection errors", async () => {
+  const historyDir = join(root, "history-failures");
+  const baselinePath = join(root, "no-baseline.json");
+  for (const hosts of [undefined, ["localhost"]]) {
+    const id = hosts ? "explicit" : "local";
+    const job = { id, name: id, kind: "health", health: health.normalizeHealthJobOptions({ hosts, notify: "failures" }) };
+    const check = statuses => health.runScheduledHealth(job, { historyDir, baselinePath, runChecks: fakeRun(statuses),
+      resolveHosts: entries => entries.map(name => ({ name })) });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const down = await check({ disk_space: "error", cpu: "error" });
+      assert.equal(down.outcome, "Needs attention", id);
+      if (attempt) assert.deepEqual(down.changes, []);
+      assert.match(down.notify, /error/, id);
+    }
+    for (const statuses of [{ disk_space: "ok", cpu: "error" }, { disk_space: "skipped", cpu: "skipped" }, { disk_space: "warn" }]) {
+      const quiet = await check(statuses);
+      assert.equal(quiet.outcome, "Finished", id);
+      assert.equal(quiet.notify, null, id);
+    }
+    const unhealthy = await check({ disk_space: "fail", cpu: "error" });
+    assert.equal(unhealthy.outcome, "Finished", id);
+    assert.match(unhealthy.notify, /1 fail/, id);
+    assert.equal((await check({})).notify, null, "an empty check list is not an all-error collection");
+  }
+});
 
 test("scheduled health compares with the previous run and notifies only on changes", async () => {
   const historyDir = join(root, "history-job");
