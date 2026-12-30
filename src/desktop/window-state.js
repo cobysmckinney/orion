@@ -2,9 +2,8 @@
 // kept in ~/.edith/desktop-window.json: { version, bounds: { x, y, width,
 // height }, maximized }. Numbers only; no content. Main process only.
 //
-// A saved place is used only while it is still on a display: a window whose
-// title bar is off every display (a monitor that is gone, a changed layout)
-// opens at the default size, where the system puts it.
+// Fit the saved window to the work area that still has its title bar.
+// When no display has enough of it left, let the system choose the place.
 import { readJsonFile, writeJsonAtomic } from "./json-file.js";
 
 export const DEFAULT_SIZE = Object.freeze({ width: 1100, height: 800 });
@@ -22,11 +21,19 @@ function cleanBounds(value) {
   return { x, y, width, height };
 }
 
-function overlap(a, b) {
-  return {
-    width: Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x),
-    height: Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y),
-  };
+// A title bar can straddle two displays. Prefer the one showing more of
+// it. The work areas and window bounds are already in the same units.
+function titleBarArea(bounds, areas) {
+  let home = null, widest = 0;
+  for (const area of areas) {
+    if (bounds.y < area.y || bounds.y + REACHABLE.height > area.y + area.height) continue;
+    const visible = Math.min(bounds.x + bounds.width, area.x + area.width) - Math.max(bounds.x, area.x);
+    if (visible >= REACHABLE.width && visible > widest) {
+      home = area;
+      widest = visible;
+    }
+  }
+  return home;
 }
 
 // The BrowserWindow options for a saved state on these displays (Electron's
@@ -37,16 +44,17 @@ export function windowPlacement(saved, displays = []) {
   const areas = displays.map((display) => display?.workArea)
     .filter((area) => area && [area.x, area.y, area.width, area.height].every(integer) && area.width > 0 && area.height > 0);
   if (!bounds) return { ...DEFAULT_SIZE, maximized: false };
-  const titleBar = { x: bounds.x, y: bounds.y, width: bounds.width, height: REACHABLE.height };
-  const home = areas.find((area) => {
-    const shared = overlap(titleBar, area);
-    return shared.width >= Math.min(REACHABLE.width, bounds.width) && shared.height >= REACHABLE.height;
-  });
-  if (home) return { ...bounds, maximized };
-  // Off every display: the saved size where it fits, at the system's place.
-  const largest = areas.reduce((best, area) => (!best || area.width * area.height > best.width * best.height ? area : best), null);
+  const home = titleBarArea(bounds, areas);
+  const target = home ?? areas.reduce((best, area) => (!best || area.width * area.height > best.width * best.height ? area : best), null);
   const fit = (size, room, minimum) => Math.max(minimum, Math.min(size, room ?? size));
-  return { width: fit(bounds.width, largest?.width, MIN_SIZE.width), height: fit(bounds.height, largest?.height, MIN_SIZE.height), maximized };
+  const width = fit(bounds.width, target?.width, MIN_SIZE.width);
+  const height = fit(bounds.height, target?.height, MIN_SIZE.height);
+  if (!home) return { width, height, maximized };
+  // Fit before positioning, including the normal bounds behind a maximized
+  // window. If even the minimum won't fit, keep the top left accessible.
+  const x = Math.max(home.x, Math.min(bounds.x, home.x + home.width - width));
+  const y = Math.max(home.y, Math.min(bounds.y, home.y + home.height - height));
+  return { x, y, width, height, maximized };
 }
 
 // load(displays) -> placement; track(window) saves after each change (moved,

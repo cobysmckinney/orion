@@ -420,11 +420,15 @@ export function holdsConfigDirectory(path) {
 // from a dotfiles repository, or the whole skills folder linked) is that
 // folder's own entry wherever it points: deleting, moving or editing it
 // changes what Gizmo reads, so these forms are protected like the target.
-function entryForms(absolute) {
-  const fold = (value) => (process.platform === "win32" ? value.toLowerCase() : value);
+export function canonicalEntryPath(absolute) {
   const parent = dirname(absolute);
   const withParentResolved = parent === absolute ? absolute : join(canonicalPath(parent), basename(absolute));
-  return [fold(_resolve(absolute)), fold(withParentResolved)];
+  return process.platform === "win32" ? withParentResolved.toLowerCase() : withParentResolved;
+}
+
+function entryForms(absolute) {
+  const resolved = _resolve(absolute);
+  return [process.platform === "win32" ? resolved.toLowerCase() : resolved, canonicalEntryPath(absolute)];
 }
 
 export function isProtectedPath(path) {

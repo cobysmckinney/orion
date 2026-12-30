@@ -11,8 +11,10 @@
 // refuse or read differently is never saved.
 import { lstatSync, readFileSync, existsSync } from "node:fs";
 import { basename, dirname, extname } from "node:path";
-import { resolveAbsPath, describeProtection } from "../paths.js";
+import { isDeepStrictEqual } from "node:util";
+import { canonicalPath, resolveAbsPath, describeProtection } from "../paths.js";
 import { fileRevision } from "../file-writes.js";
+import { createWorkerQueue } from "../worker-queue.js";
 import { destinationRefusal, rememberDestination, replaceableFile, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
 import { parseDocx } from "../docx-extraction.js";
 import { MAX_ITEMS, MAX_ITEM_CHARS } from "../ooxml-package.js";
@@ -32,6 +34,8 @@ const MAX_MARKDOWN_CHARS = 1_000_000;
 const MAX_PARAGRAPHS = MAX_ITEMS;
 const MAX_PARAGRAPH_CHARS = MAX_ITEM_CHARS;
 const READ_BACK_MS = 10_000;
+const workbook = createWorkerQueue(new URL("../documents/xlsx-worker.js", import.meta.url),
+  { label: "Workbook preparation", timeoutMs: READ_BACK_MS, scoped: false });
 const MAX_OUTLINE_HEADINGS = 30;
 const MAX_PREVIEW_CELLS = 8;
 
@@ -53,11 +57,13 @@ function docxContent(markdown) {
   return { bytes, outline: docxOutline(blocks, texts), readBack: (check) => readBackDocx(bytes, texts, check) };
 }
 
-function xlsxContent(sheets) {
+// The worker only deals in workbook content. The host keeps the approval,
+// destination and exact bytes to publish. Never clone the 10,000-cell parse
+// tree back to the host, or depend on the worker surviving an approval wait.
+export function workbookJob({ sheets, bytes }, check) {
   const normalized = normalizeSheets(sheets);
-  const bytes = buildXlsx(normalized);
-  const cells = expectedCells(normalized);
-  return { bytes, outline: xlsxOutline(normalized, cells.length), readBack: (check) => readBackXlsx(bytes, cells, check) };
+  if (!bytes) return { bytes: buildXlsx(normalized), outline: xlsxOutline(normalized) };
+  return readBackXlsx(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), expectedCells(normalized), check);
 }
 
 function docxOutline(blocks, texts) {
@@ -76,17 +82,21 @@ function docxOutline(blocks, texts) {
 
 const previewCell = (cell) => (!cell ? "" : clip(String(cell.value).replace(/\s+/g, " "), 24));
 
-function xlsxOutline(sheets, cellCount) {
-  const lines = [`Excel workbook: ${sheets.length} sheet${sheets.length === 1 ? "" : "s"}, ${cellCount} filled cells.`];
+function xlsxOutline(sheets) {
+  const lines = [];
+  let cellCount = 0;
   for (const sheet of sheets) {
-    // A loop, not Math.max(...rows): a sheet may have more rows than one call takes arguments.
-    const columns = sheet.rows.reduce((widest, row) => Math.max(widest, row.length), 0);
+    let columns = 0;
+    for (const row of sheet.rows) {
+      columns = Math.max(columns, row.length);
+      for (const cell of row) if (cell) cellCount++;
+    }
     const first = sheet.rows[0] ?? [];
     const preview = first.slice(0, MAX_PREVIEW_CELLS).map(previewCell).join(" | ") + (first.length > MAX_PREVIEW_CELLS ? " | …" : "");
     lines.push(`- ${sheet.name}: ${sheet.rows.length} rows × ${columns} columns` +
       (preview.replace(/[ |]/g, "") ? `; ${sheet.header ? "header" : "first row"}: ${preview}` : ""));
   }
-  return lines.join("\n");
+  return [`Excel workbook: ${sheets.length} sheet${sheets.length === 1 ? "" : "s"}, ${cellCount} filled cells.`, ...lines].join("\n");
 }
 
 const NOT_READ_BACK = "Gizmo's own reader did not read the document back as it was written, so nothing was saved. This is a fault in Gizmo; " +
@@ -122,7 +132,7 @@ function existingTarget(path, format, overwrite) {
     extension: `.${format}`, refuse: (message) => { throw new Error(message); } });
 }
 
-// Everything about a call except writing it. Throws with a message for the model.
+// Recheck the destination without rebuilding the document.
 function plan(args = {}) {
   if (typeof args.path !== "string" || !args.path.trim()) throw new Error(`${TOOL} needs a path ending in .docx or .xlsx.`);
   const path = resolveAbsPath(args.path);
@@ -134,34 +144,42 @@ function plan(args = {}) {
   const protection = describeProtection(path);
   if (protection) throw new Error(protection);
   const existing = existingTarget(path, format, args.overwrite === true);
-  return { path, format, existing, ...contentOf(format, args) };
+  return { path, format, existing };
 }
 
-// The built document of the last call. preflight, the approval prompt and
-// the handler each plan the same call; the destination is checked again each
-// time, but the document is built (and deflated) once.
-let lastContent = null;
-function contentOf(format, args) {
-  let key = null;
-  try { key = JSON.stringify([format, args.markdown, args.sheets]); } catch { /* not cached */ }
-  if (key !== null && lastContent?.key === key) return lastContent.content;
-  const content = format === "docx" ? docxContent(args.markdown) : xlsxContent(args.sheets);
-  lastContent = key === null ? null : { key, content };
-  return content;
+// ownToolArgs gives all three stages the same object. Concurrent approvals
+// keep their own bytes without stringifying every cell on the host.
+const prepared = new WeakMap();
+function preparedContent(args) {
+  const entry = prepared.get(args);
+  return entry && entry.markdown === args.markdown && entry.sheets === args.sheets ? entry.content : null;
 }
-const forgetContent = () => { lastContent = null; };
+
+function buildContent(format, args, signal) {
+  return format === "docx" ? docxContent(args.markdown) : workbook({ sheets: args.sheets }, signal);
+}
 
 // A call that would be refused is refused before anyone is asked.
-function preflight(args = {}) {
-  try { plan(args); return null; }
-  catch (error) { return { blocked: true, message: `Not executed: ${error.message}`, errors: [], diagnostic: "write_document_refused" }; }
+async function preflight(args = {}, { signal } = {}) {
+  prepared.delete(args);
+  try {
+    const { format } = plan(args);
+    const { markdown, sheets } = args;
+    const content = await buildContent(format, args, signal);
+    prepared.set(args, { markdown, sheets, content });
+    return null;
+  } catch (error) { return { blocked: true, message: `Not executed: ${error.message}`, errors: [], diagnostic: "write_document_refused" }; }
 }
 
 const destination = ({ path, existing }) => existing ?? { writePath: path, previous: null };
 
 function approvalDetail(args = {}) {
   rememberDestination(args, null);
-  const { path, format, existing, outline } = plan(args);
+  const { path, format, existing } = plan(args);
+  // Dispatch has already prepared the document. A standalone request for
+  // approval text can still get an outline without compressing a workbook.
+  const outline = preparedContent(args)?.outline ?? (format === "docx" ? docxContent(args.markdown).outline
+    : xlsxOutline(normalizeSheets(args.sheets)));
   rememberDestination(args, destination({ path, existing }));
   return { approval_text: `Save ${FORMAT_NAMES[format]} to ${path}${existing ? " (replaces the existing file)" : ""}.\n\n${outline}`,
     effect: saveEffect(path, format, existing) };
@@ -181,12 +199,23 @@ function writeFailure(error, path, replacing) {
     busy: `Could not replace ${path}: it may be open in Word or Excel. Ask the user to close it, then try again.` });
 }
 
+function recheckDestination(args, originalPath, previous) {
+  // The approval is keyed by the original args, never a worker's copy.
+  // Even a save that needed no prompt must keep its original destination.
+  const current = destination(plan(args));
+  const refusal = destinationRefusal(args, current);
+  if (refusal) throw new Error(refusal);
+  if (canonicalPath(current.writePath) !== originalPath || !isDeepStrictEqual(current.previous, previous)) {
+    throw new Error("The destination changed while the workbook was being checked. Nothing was saved.");
+  }
+}
+
 async function writeDocument(args = {}, context = {}) {
+  const content = preparedContent(args);
+  prepared.delete(args);
   let planned;
   try { planned = plan(args); } catch (error) { return { path: args.path, error: error.message }; }
-  // The call is being carried out: its document is not kept after it.
-  forgetContent();
-  const { path, format, existing, bytes } = planned;
+  const { path, format, existing } = planned;
   const refusal = destinationRefusal(args, destination(planned));
   if (refusal) return { path, error: refusal, not_executed: true };
   const deadline = Date.now() + READ_BACK_MS;
@@ -194,10 +223,21 @@ async function writeDocument(args = {}, context = {}) {
     if (context.signal?.aborted) throw new Error("Cancelled before the document was saved.");
     if (Date.now() > deadline) throw new Error("Reading the document back took too long; nothing was saved.");
   };
-  let readBack;
-  try { readBack = planned.readBack(check); check(); } catch (error) { return { path, error: error.message, not_executed: true }; }
-  const target = existing?.writePath ?? path;
-  try { await writeDocumentBytes(target, bytes, existing?.previous ?? null, context.signal); }
+  const { writePath: target, previous } = destination(planned);
+  let bytes, readBack;
+  try {
+    check();
+    const original = format === "xlsx" && canonicalPath(target);
+    const built = content ?? await buildContent(format, args, context.signal);
+    bytes = built.bytes;
+    if (format === "xlsx") {
+      readBack = await workbook({ sheets: args.sheets, bytes }, context.signal);
+      check();
+      recheckDestination(args, original, previous);
+    } else readBack = built.readBack(check);
+    check();
+  } catch (error) { return { path, error: error.message, not_executed: true }; }
+  try { await writeDocumentBytes(target, bytes, previous, context.signal); }
   catch (error) {
     if (context.signal?.aborted) throw error;
     return { path, error: writeFailure(error, path, Boolean(existing)) };

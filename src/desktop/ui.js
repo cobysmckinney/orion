@@ -17,11 +17,6 @@ import { botKnowledge } from '../bot-knowledge.js';
 import { isBotId } from '../bot-tasks.js';
 import { sourceChars, taskSource } from '../task-sources.js';
 
-// A subagent's report counts as a failed step when it failed or was stopped.
-function stepFailed(result) {
-  return isToolFailure(result) || (result?.action === 'agent_report' && ['failed', 'stopped'].includes(result.status));
-}
-
 // Command-safety findings as plain, bounded strings: { category, label, reason }.
 const MAX_RISK_FINDINGS = 20;
 const riskText = (value, limit) => (typeof value === 'string' ? value.slice(0, limit) : '');
@@ -413,7 +408,7 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
       if (!nested) ui.setState(stepLabel(tool).label, true);
     },
     toolFinished(tool, result, nested) {
-      const failed = stepFailed(result);
+      const failed = isToolFailure(result, tool);
       // Only a successful, matching deletion receipt can retire a membership.
       if (!failed && !nested && tool?.name === 'bot_delete' && result?.action === 'bot_deleted' &&
           !result.not_executed && isBotId(result.id) && result.id === tool.args?.id) onBotDeleted(result.id);
