@@ -72,10 +72,14 @@ function approvedMember(target) {
 
 function boardFor(text, lead, roster, bots, members = []) {
   const seated = new Set([lead.id, ...members.map(member => member.id)]);
+  // An unavailable guest must not claim a topic before a working alternative
+  // can match it. Keep the lead and seated guests in the ranking.
+  const unavailable = new Set(bots.filter(bot => !seated.has(bot.id) && botFolderUnavailable(bot)).map(bot => bot.id));
+  const candidates = roster.filter(bot => !seated.has(bot.id) && !unavailable.has(bot.id));
   // Match locally only if this turn allows new guests. Never pass other
   // bots' instructions, notebooks or scheduled tasks to the deciding bot.
-  return { lead, members, text: text.trim(), candidates: roster.filter(bot => !seated.has(bot.id)), approvedMember,
-    specialists: signal => matchSpecialists(text, bots, signal) };
+  return { lead, members, text: text.trim(), candidates, approvedMember,
+    specialists: signal => matchSpecialists(text, bots.filter(bot => !unavailable.has(bot.id)), signal) };
 }
 
 // The composer authorizes only the selected ids. Resolve them from one
