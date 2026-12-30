@@ -839,6 +839,86 @@ test('Gmail triggers require a saved account with scheduled access, and stale re
   assert.deepEqual(listRunStems(job.id), []);
 });
 
+test('Gmail rules survive two failed renewals, catch up once and pause immediately on a rejected grant', async () => {
+  const { armEventTask, eventDefinition, eventView } = await import('../src/event-triggers.js');
+  const { eventTarget } = await import('../src/event-sources.js');
+  const { messageStamp } = await import('../src/reply-watch.js');
+  const { runJobHere } = await import('../src/scheduler.js');
+  const box = await mailbox();
+  const deps = { service: box.service, now: () => box.now };
+  box.messages.push(message('existing', box.now));
+  const job = await armEventTask(eventDefinition(eventTarget({ source: 'gmail' }, deps),
+    { name: 'Mail', source: 'gmail', action: 'notify' }), deps);
+  assert.deepEqual(job.event.seen, [messageStamp('existing')]);
+  const run = () => {
+    box.now += 5 * minute;
+    return runJobHere(job.id, { eventSources: deps, notify: notice => box.notices.push(notice) });
+  };
+  await box.expire();
+  const before = box.calls.length;
+  box.messages.push(message('missed', box.start + minute));
+  for (const [index, status] of [429, 503].entries()) {
+    box.tokenResponse = () => new Response(null, { status });
+    assert.equal((await run()).quiet, true);
+    const saved = findJob(job.id);
+    assert.equal(saved.enabled, true);
+    assert.ok(saved.next_run_at);
+    assert.equal(saved.watch_revision, job.watch_revision);
+    assert.equal(saved.event.checked, job.event.checked);
+    assert.deepEqual(saved.event.seen, job.event.seen);
+    assert.equal(saved.event.failures, index + 1);
+    assert.equal(eventView(saved).retrying, true);
+  }
+  assert.deepEqual(box.calls.slice(before).map(call => call.options.method), ['POST', 'POST']);
+  assert.deepEqual(box.notices, []);
+  assert.deepEqual(listRunStems(job.id), []);
+  box.tokenResponse = () => Response.json({ access_token: 'renewed-access', expires_in: 3600 });
+  assert.match((await run()).reply, /New invoice/);
+  const caughtUp = findJob(job.id);
+  assert.equal(caughtUp.event.failures, undefined);
+  assert.equal(caughtUp.watch_revision, job.watch_revision);
+  assert.equal(caughtUp.event.checked, box.now);
+  assert.deepEqual(caughtUp.event.seen, [...job.event.seen, messageStamp('missed')]);
+  const windows = box.calls.filter(call => call.url.pathname.endsWith('/messages')).map(call => call.url.searchParams.get('q'));
+  assert.deepEqual(windows, Array(2).fill('after:' + Math.floor((job.event.checked - 2 * minute) / 1000)));
+  assert.equal((await run()).quiet, true);
+  assert.equal(box.notices.length, 1);
+
+  const current = findJob(job.id);
+  await box.expire();
+  box.tokenResponse = () => Response.json({ error: 'invalid_grant', error_description: 'private details' }, { status: 400 });
+  const calls = box.calls.length;
+  const result = await run();
+  assert.equal(result.outcome, 'Partial');
+  const paused = findJob(job.id);
+  assert.equal(paused.enabled, false);
+  assert.equal(paused.next_run_at, null);
+  assert.notEqual(paused.watch_revision, current.watch_revision);
+  assert.equal(paused.event.checked, current.event.checked);
+  assert.deepEqual(paused.event.seen, current.event.seen);
+  assert.equal(paused.event.failures, undefined);
+  assert.match(paused.event.gap, /Reconnect Google Workspace/);
+  assert.doesNotMatch(result.reply, /private|test-offline|renewed-access|@gmail/);
+  assert.equal((await run()).quiet, true);
+  assert.deepEqual(box.calls.slice(calls).map(call => call.options.method), ['POST']);
+  assert.equal(box.notices.length, 2);
+});
+
+test('a confirmed Gmail grant rejection takes precedence over a simultaneous check timeout', async t => {
+  const { gmailInbox } = await import('../src/apps/gmail-watch.js');
+  const { AppProblem } = await import('../src/apps/request.js');
+  const timeout = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => timeout.signal);
+  const service = {
+    gmailAccount: () => ({ address, ref: 'fixture' }),
+    gmailHeaders: async () => {
+      timeout.abort(new DOMException('Check timed out', 'TimeoutError'));
+      throw new AppProblem('Access revoked', 'expired');
+    },
+  };
+  await assert.rejects(gmailInbox(null, { service }).read(0), { reason: 'expired' });
+});
+
 test('a Gmail outage preserves the window, recovers once and raises one review after three consecutive failures', async () => {
   const { armEventTask, eventDefinition, eventView } = await import('../src/event-triggers.js');
   const { eventTarget } = await import('../src/event-sources.js');

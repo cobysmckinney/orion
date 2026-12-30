@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { addJobAsync, checkJobName, checkJobPrompt, findJob, jobWorkspaceMissing, readJobs, resumeSlot, updateJobsAsync } from "./schedule.js";
 import { sameWatch, headerText, InboxUnavailable } from "./reply-watch.js";
+import { AppProblem } from "./apps/request.js";
 import { checkEventOptions, eventLabel, isEventTask, mailSource } from "./event-task.js";
 import { BotComputerChanged, eventSnapshot, verifyTarget } from "./event-sources.js";
 import { MAX_FILES, outputStamp } from "./event-files.js";
@@ -20,6 +21,9 @@ const canRun = () => readTunables().tunables.schedulerEnabled;
 
 function problemFor(source, error) {
   if (error instanceof BotComputerChanged) return error.message;
+  if (source === "gmail" && error instanceof AppProblem && error.reason === "expired") {
+    return "Google access expired or was revoked. Reconnect Google Workspace in Settings → Accounts and create a new trigger.";
+  }
   if (source === "file") return "Check the folder and its permissions. A trigger needs a regular folder with at most 5,000 entries and 1,000 matching files.";
   if (source === "task") return "Check that the original task and its results are still available to this bot.";
   return "Check the saved mailbox, scheduled access and approval rules in Settings. A partial inbox or more than 50 messages in a check needs review.";
