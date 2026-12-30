@@ -617,8 +617,14 @@ test("clearing can discard unsaved work and browser notes only after a current c
   await manager.submit(first, "Original request").done;
   const { agent } = manager.get(first);
   await manager.handBackNote(first, "First note");
+  const previous = agent.conversationId;
+  confirmClear.mock.mockImplementationOnce(() => false);
+  assert.deepEqual(await manager.submitDraft(first, "/new"), { cleared: false });
+  assert.equal(agent.conversationId, previous);
+  assert.deepEqual(manager.get(first).heldNotes, ["First note"]);
+  assert.ok(userSaid(agent.conversation, "Original request"));
   const clearing = manager.submitDraft(first, "/new");
-  await until(() => confirmClear.mock.callCount() === 1);
+  await until(() => confirmClear.mock.callCount() === 2);
   assert.deepEqual(confirmClear.mock.calls[0].arguments, [{ unsaved: false, queued: true }]);
   await manager.handBackNote(first, "Later note");
   pending.resolve(true);
@@ -626,8 +632,9 @@ test("clearing can discard unsaved work and browser notes only after a current c
   assert.ok(userSaid(agent.conversation, "Original request"));
   assert.equal(manager.get(first).heldNotes.length, 2);
   t.mock.method(agent, "persistConversation", () => null);
-  await manager.submitDraft(first, "/new");
-  assert.deepEqual(confirmClear.mock.calls[1].arguments, [{ unsaved: true, queued: true }]);
+  assert.deepEqual(await manager.submitDraft(first, "/new"), { cleared: true });
+  assert.deepEqual(confirmClear.mock.calls[2].arguments, [{ unsaved: true, queued: true }]);
+  assert.notEqual(agent.conversationId, previous);
   await until(() => statusOf(manager, first) === "idle");
   assert.deepEqual(agent.conversation, []);
   assert.deepEqual(manager.get(first).heldNotes, []);

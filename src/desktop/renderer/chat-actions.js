@@ -383,6 +383,10 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     navigate, report, useModel: switchModel, openRun, openResult,
     // The chat with a bot: run the bot unattended, open its page, close the chat.
     runBot, manageBot, closeChat, newBot, newConversation,
+    // Read the active composer at click time, even before its occupancy
+    // has made a round trip to main.
+    hasDraft: chatId => hasUnsent(savedDraft(chatId)),
+    isBlank: chatId => reusableChat(storeRef.current, savedDraft(chatId))?.id === chatId,
     specialistDraft: draft => showBots('new', 'profile', null, null, draft),
     taskDraft: (botId, draft) => showBots(botId ?? MAIN_BOT, 'tasks', null, draft),
     draftSkill: (botId, text) => {

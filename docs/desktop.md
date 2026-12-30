@@ -44,9 +44,11 @@ An empty message area shows the bot's face, a message box and a few ways to star
 
 The header puts **History** on the left and **Browser** and **Files** on the right. Open **⋯** in the header to copy messages, manage the conversation or check **Activity and diagnostics**. **Stop** interrupts a running task. A specialist’s messages, notebook and reports stay with it when you end a session.
 
-Between tasks, select the green checkmark beside **⋯** to start a fresh conversation with the same bot. Your draft stays in the message box. The bot keeps its settings and working folder. You can read the previous conversation in that bot’s **History**. Gizmo asks before discarding any messages it couldn’t save or browser notes still waiting to be sent.
+Select the pencil (**New conversation**) to start fresh with the same bot and working folder. Gizmo opens a blank conversation. Your earlier messages, draft, browser tabs and running or queued work stay together in **History → Open conversations**. A specialist saves its previous messages in History and starts fresh in its own chat, keeping its tabs. Finish or set aside its current task and handle any draft, files, browser notes or queued work first.
 
-Choose **New conversation** in the header or **⋯** to start fresh with the same bot. **New bot** creates a separate specialist. Earlier messages stay in History. A specialist keeps its own instructions, memory and skills. Finish or save unfinished work and review pending tasks before replacing a specialist conversation.
+Open **⋯ (Conversation actions)** and choose **Start a new task in this conversation** to keep your messages, draft, working folder and tabs while ending the earlier task’s permissions. Your next message starts a new task. **Finish** saves eligible conversations and closes their tabs. **New bot** in the roster (Ctrl+N or Cmd+N) creates a separate specialist.
+
+You can still type `/task new` to start another task here, or `/new` to reset this chat in place. The reset keeps the working folder, tabs and staged files. Gizmo asks before discarding unsaved messages or browser notes. Cancel keeps the conversation, notes and draft intact.
 
 Open **Browser** or **Files** beside the bot’s messages. Use the switch at the top of the panel to change views. **Expand** fills the window, and the back arrow returns to the bot. If a request needs an answer, the panel offers a way back to it.
 

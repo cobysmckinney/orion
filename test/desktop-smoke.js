@@ -1610,10 +1610,21 @@ try {
   const selectedChat = () => js("document.querySelector('[data-chat-id].selected')?.dataset.chatId ?? null");
   async function clearChat() {
     const before = await js("window.orion.chats.list()");
-    await until("!!document.querySelector('#clear-chat:enabled + .chat-menu-root #chat-menu-toggle')");
-    await js("document.getElementById('clear-chat').focus(); document.getElementById('clear-chat').click()");
+    assert.equal(await js("!!document.getElementById('clear-chat')"), false);
+    if (await js("document.getElementById('input').value")) {
+      // A task starts over the existing draft. Exercise the legacy reset
+      // bridge separately without typing over the draft we want to protect.
+      await chooseInMenu('new-chat-task');
+      await clickBot('#task-start-confirm:enabled');
+      await until("document.querySelector('#messages')?.textContent.includes('next message starts a new task')");
+      assert.equal(await js("document.getElementById('input').value"), 'A draft for later');
+      assert.deepEqual(await js(`window.orion.chats.submit('${before.activeChatId}', '/new')`), { cleared: true });
+    } else {
+      await send('/new');
+      await until("document.getElementById('input').value === ''");
+    }
     await until("!!document.querySelector('.landing #messages:empty') && document.activeElement?.id === 'input'");
-    assert.equal(await js("document.getElementById('clear-chat').disabled"), true);
+    assert.equal(await js("!!document.querySelector('#start-conversation:enabled')"), true);
     const after = await js("window.orion.chats.list()");
     assert.equal(after.activeChatId, before.activeChatId);
     assert.equal(after.chats.length, before.chats.length);
@@ -2810,13 +2821,19 @@ try {
     const originalMessageBox = dialog.showMessageBox;
     let clearWarning;
     try {
+      const prior = await selectedChat();
+      const earlier = await js(`window.orion.chats.list().then(view => view.chats.find(chat => chat.id === '${prior}').conversationId)`);
       dialog.showMessageBox = async (_window, options) => { clearWarning = options; return { response: 0 }; };
-      await until("!!document.querySelector('#clear-chat:enabled')");
-      await js("document.getElementById('clear-chat').click()");
+      await send('/new');
       await waitFor(() => clearWarning);
       assert.match(clearWarning.detail, /browser note/);
       assert.equal(clearWarning.buttons[clearWarning.defaultId], 'Cancel');
+      await until("document.getElementById('input').value === '/new' && !document.getElementById('send').disabled");
+      assert.equal(await selectedChat(), prior);
+      assert.equal(await js(`window.orion.chats.list().then(view => view.chats.find(chat => chat.id === '${prior}').conversationId)`), earlier);
+      assert.equal((await browserState()).activeTabId, handedTab);
       assert.equal(await js("document.querySelector('.queued-note')?.textContent"), 'Use the blue folder');
+      await fill('#input', '');
     } finally { dialog.showMessageBox = originalMessageBox; }
     for (let index = 2; index <= 5; index++) {
       assert.equal(await js(`window.orion.browser.takeOver(${quotedTab})`), true);
@@ -3353,7 +3370,8 @@ try {
     await shot('folder');
     if (process.argv.includes('--conversations')) {
       const { checkOpenConversations } = await import('./desktop-conversations.js');
-      await checkOpenConversations({ js, fill, idle, until, selectedChat, browserState, send, shot, shotAcross, click: clickBot, projectFolder });
+      await checkOpenConversations({ js, fill, idle, until, selectedChat, browserState, send, shot, shotAcross, click: clickBot, projectFolder,
+        waitForRequest: () => waitFor(() => cancellationPending) });
       assert.deepEqual(errors, []);
       result = 0;
       console.log('Open conversations, drafts, browser tabs and safe closing at capacity passed.');
@@ -4029,7 +4047,9 @@ try {
   assert.equal(await js("document.getElementById('messages').textContent.includes('Hello from the second chat')"), false);
   assert.equal(await js("!!document.getElementById('prompt')"), false);
   assert.equal(await js("document.getElementById('input').value"), 'draft kept for later');
-  assert.equal(await js("document.getElementById('clear-chat').disabled"), true, 'a running task cannot be cleared');
+  await openMenuFor('new-chat-task');
+  assert.equal(await js("document.getElementById('new-chat-task').disabled"), true, 'a running task cannot be replaced');
+  await closeMenu();
   await shot('first-chat-working');
   await fill('#input', '');
   await js("document.getElementById('stop').click()");
@@ -4044,7 +4064,9 @@ try {
   await until("!!document.querySelector('#prompt.approval-risky')");
   assert.equal(await selectedChat(), secondChat);
   assert.equal(await statusOf(secondChat), 'awaiting_approval');
-  assert.equal(await js("document.getElementById('clear-chat').disabled"), true, 'a pending approval cannot be cleared');
+  await openMenuFor('new-chat-task');
+  assert.equal(await js("document.getElementById('new-chat-task').disabled"), true, 'a pending approval cannot be replaced');
+  await closeMenu();
   await js("document.getElementById('cancel').click()");
   await until(`!document.getElementById('prompt') && ${idle} && (${answerText}).includes('not run')`);
   // The finished reply folds its work into one line above the answer.
@@ -4647,7 +4669,7 @@ try {
     await until("!document.querySelector('.place') && !!document.getElementById('conversation')");
   };
   await checkScheduleFor('Price watch bot');
-  await shotAcross('clear-chat');
+  await shotAcross('conversation-header');
   await clearChat();
   await until("document.querySelector('.landing .welcome h1')?.textContent === 'Price watch bot'");
   assert.equal(await js(hasRunReport), false);

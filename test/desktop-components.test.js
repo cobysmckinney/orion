@@ -553,7 +553,9 @@ test("a windowed conversation offers earlier pages beside the live messages and 
 test("the header offers only useful conversation actions and keeps optional totals with diagnostics", () => {
   const empty = conversationMenu({ summary: {}, groups: [{ entry: { role: "SYSTEM", text: "Welcome" } }] });
   assert.match(empty, /Activity and diagnostics/);
-  assert.match(empty, /id="new-conversation"/);
+  assert.match(empty, /aria-label="Conversation actions"/);
+  assert.match(empty, /id="new-chat-task"[^]*Start a new task in this conversation…<small>Keep messages, draft and tabs/);
+  assert.doesNotMatch(empty, /New conversation|clear-chat/);
   assert.equal(empty.match(/<button /g).length, 2);
   assert.doesNotMatch(empty, /separator/);
   const groups = [{ entry: { role: "YOU", text: "Summarize this" } }];
@@ -564,7 +566,7 @@ test("the header offers only useful conversation actions and keeps optional tota
   const sessionUsage = "1,200 tokens";
   const saved = conversationMenu({ summary, groups, sessionUsage });
   assert.deepEqual([...saved.matchAll(/<button [^>]*id="([^"]+)"/g)].map(match => match[1]),
-    ["new-conversation", "copy-conversation", "settle-chat", "keep-conversation", "rename-chat", "activity-toggle", "delete-chat"]);
+    ["new-chat-task", "copy-conversation", "settle-chat", "keep-conversation", "rename-chat", "activity-toggle", "delete-chat"]);
   assert.doesNotMatch(saved, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|tokens|End session/);
   assert.match(saved, /Delete conversation…/);
   assert.match(saved, /Finish…<small>Save in History and close tabs/);
@@ -580,7 +582,7 @@ test("the header offers only useful conversation actions and keeps optional tota
   assert.match(preview, /Copy messages/);
   const busy = conversationMenu({ summary, groups, busy: true });
   assert.doesNotMatch(busy, /Finish…/);
-  for (const id of ["keep-conversation", "delete-chat"]) assert.match(busy, new RegExp(`id="${id}"[^>]*disabled`));
+  for (const id of ["new-chat-task", "keep-conversation", "delete-chat"]) assert.match(busy, new RegExp(`id="${id}"[^>]*disabled`));
 });
 
 test("specialists keep their messages and only offer a background run for actual instructions", () => {
@@ -593,7 +595,7 @@ test("specialists keep their messages and only offer a background run for actual
   for (const mission of [undefined, "", "  ", DEFAULT_MISSION]) assert.doesNotMatch(specialist({ mission }), /Run instructions now/);
   assert.match(specialist({ ...bot, runNow: true }), /disabled="" title="Already queued\."/);
   assert.match(specialist({ ...bot, lastStatus: "running" }), /disabled="" title="Already running\."/);
-  assert.match(specialist(bot, true), /id="new-conversation"[^>]*disabled/);
+  assert.match(specialist(bot, true), /id="new-chat-task"[^>]*disabled/);
   assert.match(specialist(bot, true), /bot-bar-close"[^>]*disabled/);
 });
 

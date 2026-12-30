@@ -264,6 +264,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const blocked = workspaceMismatch || waiting && !(canQueueAside && queueing);
   const filesLocked = blocked || busy && !conversationId || !hydrated;
   const [text, setText] = useState(saved?.text ?? '');
+  const [clearing, setClearing] = useState(false);
   const [restoring, setRestoring] = useState(null);
   // Live words are a preview. Only a finished recording changes the draft
   // kept across chat switches and navigation.
@@ -617,6 +618,16 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       if (action === 'refuse') { onError(new Error(BUSY_COMMAND_MESSAGE)); return; }
     }
     if (queueing && !conversationId) { onError(new Error('Wait for this conversation to open before adding a task.')); return; }
+    // Keep the command and staged files in place during the native discard
+    // prompt. Cancellation is a normal response. A later edit also wins.
+    if (!busy && !queueing && value.toLowerCase() === '/new') {
+      setClearing(true);
+      const sent = onSending?.();
+      onSubmit(value, []).then(result => {
+        if (result?.cleared) setText(current => current === text ? '' : current);
+      }).catch(onError).finally(() => { setClearing(false); sent?.(); });
+      return;
+    }
     const attached = queueing || (!busy && acceptsAttachments(value)) ? attachments : [];
     if (attached.length) setAttachments([]);
     sendMessage(queueing ? 'queue' : busy ? 'update' : 'submit', value, attached, recipients.length ? recipients.map(member => member.id) : undefined);
@@ -657,7 +668,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   };
   const aside = mode === 'side' || !queueing && sideQuestion(text) !== null;
   const changedTask = !aside && !queueing && !!addressed && addressed !== (turn || 'new') && !!text.trim();
-  const sendLocked = blocked || changedTask || !!review || !!staging || dictating || Boolean(problem);
+  const sendLocked = blocked || changedTask || !!review || !!staging || dictating || clearing || Boolean(problem);
   const showModes = !waiting && (busy || mode !== 'update' || changedTask);
   const showFollowUp = canQueueAside && queueing || showModes && !answering && (busy || mode !== 'update');
   const queue = queueing && !aside;

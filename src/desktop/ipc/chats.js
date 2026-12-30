@@ -114,7 +114,7 @@ export default [
   }),
   chats('newConversation', 'chats:new-conversation', {
     params: [chat()], returns: 'ChatSummary',
-    notes: 'Reuse an untouched general conversation in the same working folder before allocating another one. Save an idle specialist conversation and begin a fresh one with the same owner.',
+    notes: 'Reuse an untouched general conversation in the same working folder before allocating another one. Its predecessor keeps its draft, work and tabs. Save an idle specialist conversation and begin a fresh one with the same owner, folder and tabs. Refuse if unfinished work or a draft would be lost.',
   }),
   chats('taskQueue', 'chats:task-queue', {
     params: [chat()], returns: 'Task queue',
@@ -138,7 +138,7 @@ export default [
     params: [chat(), arg('text'), arg('attachmentIds', null, { default: [] }),
       arg('invitees', v.botInvites(MAX_BOTS), { optional: true, message: 'Check the bots mentioned in your message.' }),
       arg('handoff', v.botHandoff(MAX_INVITES), { optional: true, message: 'Check who should continue this work.' })],
-    returns: '`undefined`',
+    returns: '`{ cleared: boolean }` for `/new` (false on Cancel), otherwise `undefined`',
     notes: 'Starts a turn or slash command and resolves on acceptance. Watch events for completion. Optional invitees must match the @mentions in a plain message in order, expanding groups and skipping the lead and repeated bots. Only the built-in All group can exceed four invitees. The main process checks the full list against the current roster. The handoff is "solo" or {chatId, replyId, botIds} from an open chat’s latest handoff. With explicit mentions only a subset of those invitees from this chat may return. Main rechecks the selection and gives each returning bot only its own prior work and shared assignment. Manual `/continue` with no argument or files may resume a failed revision with only its existing contributors. The lead or a guest can propose another bot with a leading @handle. Main checks the invitation rule, asks when needed and rechecks the bot’s identity before sharing. An explicit Always allow saves the ask_bot invite operation only after a successful guest reply. Plain messages including queued browser notes allow 50,000 characters. Send attachment ids only with messages, `/continue`, `/learn`, `/skills run` or `/author-skill`. A refusal leaves files staged. Rejects when the chat is busy or awaiting an answer. The `maxWorking` limit allows `/new` to start fresh in the same chat. It saves the conversation in History and asks before discarding unsaved messages or queued browser notes.',
   }),
   chats('cancel', 'chats:cancel', {

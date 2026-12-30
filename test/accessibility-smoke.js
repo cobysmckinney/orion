@@ -960,7 +960,7 @@ async function checkNewChat() {
     for (const [button, popup, target, selection] of [
       ['#attach', '.attach-menu', '#attach-files'],
       ['.model-trigger', '.model-menu', 'input[type=search]', '.model-option[aria-selected=true]'],
-      ['#chat-menu-toggle', '.header-menu', '#new-conversation'],
+      ['#chat-menu-toggle', '.header-menu', '#new-chat-task'],
     ]) {
       if (button === '.model-trigger') {
         await js("document.getElementById('bot-panel-toggle').focus()");
@@ -2115,7 +2115,32 @@ async function checkRejectedMessages(select, original, other) {
     await until("!!document.querySelector('.invited-bots') && document.querySelector('.attachment-chip')?.textContent.includes('file-1.txt')", 'restore recovers the original invitation and document');
     await click('#send');
     await until(`${sent}.length === 5 && JSON.stringify(${sent}[0].args) === JSON.stringify(${sent}[4].args)`, 'restored message keeps its exact original payload');
+    // A specialist must also decline replacement for a rejected file-only
+    // message, even before the desktop learns that the draft is occupied.
+    await select(other);
+    const prior = await js("document.getElementById('input').value");
+    await compose('');
+    await until("orion.chats.list().then(view => !view.chats.find(item => item.active).hasDraft)", 'no earlier draft');
+    await js(`a11yDemo.held.setDraft = orion.chats.setDraft;
+      orion.chats.setDraft = async (_id, occupied) => occupied;
+      orion.chats.submit = async () => { throw new Error('File refused'); }; true`);
+    await attach(4);
+    await click('#send');
+    await until("document.querySelector('.failed-send')?.textContent.includes('file-4.txt') && !document.getElementById('input').value", 'only a failed file remains');
+    await click('#start-conversation');
+    await until(`document.activeElement?.textContent === 'Cancel' && document.querySelector('#conversation-start-confirm:disabled') &&
+      document.getElementById('conversation-start-text').textContent.includes('draft')`, 'the unsent file protects the specialist');
+    await check('specialist with an unsent file', { keys: false, required: ['#conversation-start-confirm'] });
+    await press('Escape', 27);
+    await until("document.activeElement?.id === 'start-conversation' && !!document.querySelector('.failed-send')", 'Cancel keeps the file');
+    await click('.failed-send-actions button:nth-child(2)');
+    await until("document.querySelector('.attachment-chip')?.textContent.includes('file-4.txt')", 'the file can still be restored');
+    await click('.attachment-chip button');
+    await js("orion.chats.setDraft = a11yDemo.held.setDraft; true");
+    await compose(prior);
+    await select(original);
   } finally {
+    await js("if (a11yDemo.held.setDraft) orion.chats.setDraft = a11yDemo.held.setDraft; true");
     await js("a11yDemo.held.restore(); true");
   }
 }
@@ -3169,7 +3194,16 @@ async function run() {
   // The chat, with a finished reply.
   await send("Remember that I prefer morning meetings and never before 9:00.");
   await until(`${idle} && !!document.querySelector('#messages .turn .answer')`, 'a finished reply');
-  await check('chat', { required: ['#clear-chat', '#chat-menu-toggle'] });
+  await check('chat', { required: ['#start-conversation', '#chat-menu-toggle'] });
+  for (const [trigger, button, screen] of [['start-conversation', 'conversation-start-confirm', 'New conversation'],
+    ['chat-menu-toggle', 'task-start-confirm', 'Start a new task']]) {
+    await click('#' + trigger);
+    if (trigger === 'chat-menu-toggle') await click('#new-chat-task');
+    await until("document.activeElement?.textContent === 'Cancel'", screen + ' starts on Cancel');
+    await check(screen, { keys: false, required: ['#' + button] });
+    await press('Escape', 27);
+    await until(`document.activeElement?.id === '${trigger}' && !document.getElementById('${button}')`, screen + ' returns focus');
+  }
   await checkComposition();
   const summary = "document.querySelector('.turn .message-author button.work-summary')";
   await js(`${summary}.focus(); true`);

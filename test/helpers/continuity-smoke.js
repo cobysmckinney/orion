@@ -214,6 +214,7 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
 
   const previous = await selectedChat();
   await click('#start-conversation');
+  await click('#conversation-start-confirm');
   await waitFor(async () => (await selectedChat()) !== previous);
   await until('!document.querySelector("#messages .turn") && ' + idle);
   await send(planRequest);
@@ -321,6 +322,7 @@ async function checkRefusal({ js, has, click, until, idle, send, press }) {
   await has('#messages', 'I left the units preference unsaved.');
   await has('.continuing-chip', 'Blocked');
   await click('.continuing-chip button', 'Start a new task instead');
+  await click('#task-start-confirm');
   await until(idle + ' && !document.querySelector(".continuing-chip")');
   await send(followUpRequest);
   await has('#messages', 'The order report did not specify units.');

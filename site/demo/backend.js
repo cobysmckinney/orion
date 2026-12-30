@@ -324,6 +324,12 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       chat.sideId = (chat.sideId ?? 0) + 1;
       emit(chat, { type: 'reset' });
       deliver({ type: 'focus', chatId, seq: ++chat.seq });
+      emitStatus();
+      return { cleared: true };
+    }
+    if (/^\/task\s+new$/i.test(request)) {
+      emit(chat, { type: 'continuation', continuation: null });
+      emit(chat, { type: 'message', entry: { id: ++chat.idBase, role: 'SYSTEM', text: 'Your next message starts a new task.' } });
       return emitStatus();
     }
     if (/^\/schedule$/i.test(request)) return deliver({ type: 'open-schedule', chatId });

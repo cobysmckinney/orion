@@ -312,15 +312,12 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 #bot-panel-toggle .bot-owner { min-width: 0; }
 .chat-header .header-button, .chat-header .icon-button { justify-content: center; border-radius: 20px; min-width: 32px; padding: 0 6px; }
 .chat-header .header-button[aria-pressed=true] { color: var(--accent-ink); }
-.chat-workspace, .chat-header :is(#history-toggle, #clear-chat, #chat-menu-toggle) {
+.chat-workspace, .chat-header :is(#history-toggle, #start-conversation, #chat-menu-toggle) {
   height: 36px; padding: 1px; border-radius: 18px; border: 1px solid var(--line); background: var(--well);
 }
-.chat-header :is(#history-toggle, #clear-chat, #chat-menu-toggle) { width: 36px; }
+.chat-header :is(#history-toggle, #start-conversation, #chat-menu-toggle) { width: 36px; }
 .chat-workspace { gap: 1px; }
-.chat-header :is(#history-toggle,#chat-menu-toggle):hover { background: var(--hover); }
-.chat-header #clear-chat { color: var(--success); }
-.chat-header #clear-chat svg { stroke-width: 2.5; }
-.chat-header #clear-chat:hover:enabled { background: var(--success-tint); border-color: var(--success); }
+.chat-header :is(#history-toggle,#start-conversation,#chat-menu-toggle):hover { background: var(--hover); }
 .bot-runs.bot-latest { margin: 18px 0 4px; }
 .bot-latest .report { margin-top: 4px; max-height: 320px; overflow: auto; }
 .chat-tools { position: relative; gap: 8px; justify-self: end; flex-shrink: 0; }
@@ -1570,6 +1567,9 @@ dialog .toast { max-height: 20dvh; }
 dialog.workspace-prompt { position: relative; display: block; margin: 0; width: min(470px, 100%); max-height: calc(100dvh - 36px); overflow: auto; overflow-wrap: anywhere; padding: 24px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--ink); box-shadow: 0 18px 44px var(--shadow); }
 .workspace-prompt h2 { font-size: var(--t-page); font-weight: 600; }
 .workspace-prompt p { margin-top: 10px; color: var(--muted); font-size: var(--t-ui); }
+.conversation-folder, .conversation-block { display: block; margin-top: 12px; }
+.conversation-folder strong { display: block; font-weight: 500; color: var(--ink); }
+.conversation-block { color: var(--ink); }
 .modal-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
 
 @container (max-width: 700px) {
@@ -1659,7 +1659,7 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 }
 @container chat-column (max-width: 455px) {
   .chat-header { padding-inline: 6px; }
-  .chat-workspace, .chat-header :is(#history-toggle, #clear-chat, #chat-menu-toggle) {
+  .chat-workspace, .chat-header :is(#history-toggle, #start-conversation, #chat-menu-toggle) {
     height: 32px; width: auto; padding: 0; background: transparent; border: 0;
   }
   .chat-tools, .chat-workspace { gap: 0; }

@@ -713,10 +713,20 @@ export function createChatManager(options) {
     return summary(chat);
   }
 
+  // A typed /new and the specialist's New conversation both replace the
+  // current conversation in place. Neither can abandon a task or decision.
+  function checkReplacement(chat) {
+    if (chat.sideRequest || chat.postingNote || chat.copying > 0) throw new Error(TASK_BUSY);
+    if (browserWaiting().includes(chat.id)) throw new Error("Finish the pending browser decision first.");
+    if (chat.botId && chat.agent.sessionSnapshot?.().openTask) {
+      throw new Error("Finish this bot’s task or choose Start a new task in this conversation first.");
+    }
+  }
+
   function saveBeforeSwitch(chat) {
     if (chat.closing || chat.opening || chat.starting || chat.background || isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
+    checkReplacement(chat);
     if (hasDraft(chat)) throw new Error("Finish the queue and send or clear staged messages before switching conversations.");
-    if (chat.agent.sessionSnapshot?.().openTask) throw new Error("Finish this bot’s task or choose Start a new task instead first.");
     if (chat.agent.conversation.length && !chat.agent.persistConversation({ unsavedOnly: true })) throw new Error("Save the current conversation before switching.");
   }
 
@@ -732,7 +742,9 @@ export function createChatManager(options) {
     saveBeforeSwitch(chat);
     const owner = chat.botId;
     const previous = chat.agent.conversationId;
-    await command(chat.id, "/new");
+    // Start immediately after checking this chat, with no startup wait in
+    // between for a new draft or browser note to slip through.
+    await submit(chat.id, "/new").done;
     if (getForInput(chat.id) !== chat || chat.agent.conversationId === previous || chat.botId !== owner) throw new Error("The bot could not start a new conversation.");
     chat.lastOutcome = null;
     bindBot(chat, owner);
@@ -794,6 +806,7 @@ export function createChatManager(options) {
     if (isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
     // Clearing this conversation starts no work, even at the task limit.
     if (clearing) {
+      checkReplacement(chat);
       if (hasQueue(chat)) throw new Error("Finish or remove queued tasks before clearing this conversation.");
       return;
     }
@@ -857,11 +870,13 @@ export function createChatManager(options) {
     const queued = chat.heldNotes.length > 0;
     if (unsaved || queued) {
       const seq = chat.seq;
-      if (!await confirmClear({ unsaved, queued })) return;
+      if (!await confirmClear({ unsaved, queued })) return { cleared: false };
       // A report or another note may have arrived while the dialog was open.
       if (chat.seq !== seq) throw new Error("The chat changed. Check the latest messages before clearing it.");
     }
-    submit(chat.id, "/new");
+    const previous = chat.agent.conversationId;
+    await submit(chat.id, "/new").done;
+    return { cleared: chat.agent.conversationId !== previous };
   }
 
   // A command can reject its arguments after looking up a workflow. Keep
