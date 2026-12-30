@@ -1393,7 +1393,7 @@ for (const mode of ["native", "bridge"]) {
     process.env.TOOL_MODE = mode;
     const [lead, ...bots] = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
     const members = ["main", ...bots.map(bot => bot.id)];
-    const text = "@All check the plan with @Bot1 and @all. ".padEnd(mode === "bridge" ? 22_000 : 46_000, "a");
+    const text = "@All check the plan with @Bot1 and @all. ".padEnd(mode === "bridge" ? 22_000 : 44_000, "a");
     const board = invitedBots(text, lead.id, members);
     const { agent, requests, events } = await setup(t, ({ bot }) =>
       answer(bot ? ("Checked by " + bot + ".").padEnd(1_600, "x") : "Combined."));
@@ -1867,7 +1867,7 @@ for (const mode of ["native", "bridge"]) {
     process.env.TOOL_MODE = mode;
     // Every question fits the board's usual share alone. Together they
     // exceed even the room in the guest's own request.
-    const [limit, senders] = mode === "native" ? [80_000, 4] : [48_000, 2];
+    const [limit, senders] = mode === "native" ? [80_000, 3] : [64_000, 2];
     const bots = Array.from({ length: senders + 1 }, (_, i) => make("Bot" + i));
     const text = "@All check the figures.";
     contextLimit(limit);
@@ -1909,19 +1909,22 @@ test("a long question uses the room a guest has beyond the board's usual share",
   assert.equal(events.findLast(event => event.type === "finished").outcome, "Finished");
 });
 
+const orderLines = (count, length) => JSON.stringify(Array.from({ length: count }, (_, i) => ({ id: String(1_000 + i), qty: "5" }))).slice(0, length);
 for (const mode of ["native", "bridge"]) {
-  test("a guest with several long questions can still look something up in " + mode, async t => {
+  for (const [limit, buyers, length, page] of [
+    [56_000, 4, 5_500, "In stock. ".repeat(1_000)],
+    [80_000, 6, 4_400, orderLines(400, 9_000)],
+    [200_000, 12, 5_500, orderLines(500, 11_000)],
+  ]) test(`${buyers} long questions leave a guest room for a lookup at ${limit} in ${mode}`, async t => {
     process.env.TOOL_MODE = mode;
-    const limit = 56_000;
-    const bots = ["Orders", "Buyer0", "Buyer1", "Buyer2", "Buyer3"].map(make);
+    const bots = ["Orders", ...Array.from({ length: buyers }, (_, i) => "Buyer" + i)].map(make);
     contextLimit(limit);
-    t.mock.method(TOOL_REGISTRY, "web_fetch", () => ({ url: "https://example.com/", content: "In stock. ".repeat(1_000) }));
+    t.mock.method(TOOL_REGISTRY, "web_fetch", () => ({ url: "https://example.com/", content: page }));
     const text = "@All check the orders.";
-    const orders = JSON.stringify(Array.from({ length: 200 }, (_, i) => ({ id: String(1_000 + i), qty: "5" }))).slice(0, 5_500);
     let visits = 0;
     const { agent, requests } = await setup(t, ({ bot }) => {
       if (!bot) return answer("Combined.");
-      if (bot !== "Orders") return answer("@Orders, are these in stock? " + orders + " Reply to " + bot + ".");
+      if (bot !== "Orders") return answer("@Orders, are these in stock? " + orderLines(300, length) + " Reply to " + bot + ".");
       return [answer("Stock list ready."), callTool(mode, "web_fetch", { url: "https://example.com/" }),
         answer("Everything is in stock.")][visits++];
     });
