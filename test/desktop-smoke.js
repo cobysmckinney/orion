@@ -4362,8 +4362,12 @@ try {
   assert.equal(await js("!!document.getElementById('settle-chat')"), false);
   await closeMenu();
   assert.match(await js("document.getElementById('input').placeholder"), /to continue…/);
+  // Reopening removes the banner before the new request starts. Wait
+  // for its reply so the next message cannot become a follow-up.
+  const beforeReopen = await js("document.querySelectorAll('#messages .answer').length");
   await send('Back to this one');
-  await until(`!!${chatItem(settledChat)} && !document.querySelector('.done-banner') && ${idle}`);
+  await until(`!!${chatItem(settledChat)} && !document.querySelector('.done-banner') &&
+    document.querySelectorAll('#messages .answer').length > ${beforeReopen} && ${idle}`);
   // Done by Gizmo (#748): a reply that marks the work finished leaves the
   // shown chat in Chats; once the user has seen it and goes to another chat
   // the notice offers Undo. Pinned work stays open, so
