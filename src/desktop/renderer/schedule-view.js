@@ -221,9 +221,9 @@ export function newResultsText(job) {
   return count === 0 ? '' : count === 1 ? 'New result' : `${count} new results`;
 }
 
-// Whether a task's editor offers "Learns from each run" (the task's "Make
-// this a bot"): a task Gizmo carries out with a model (not a health
-// check), not running now.
-export function canBecomeBot(job) {
-  return Boolean(job) && !job.kind && !job.botId && !job.lastDay && job.lastStatus !== 'running';
+// Only an ordinary standalone task can seed a specialist. Copy the two
+// editable fields, never the task's identity, schedule, history or permissions.
+export function taskSpecialistDraft(job, { name, instructions }) {
+  if (!job || job.kind || job.scope || job.botId || job.lastStatus === 'running') return null;
+  return { name, instructions };
 }

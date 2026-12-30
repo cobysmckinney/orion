@@ -220,7 +220,11 @@ The editor suggests sources named in your instructions. “Check Gmail and Outlo
 
 Only the desktop app provides a browser. A specialist’s separate browser keeps its own website sign-ins. Tasks run by the terminal or background scheduler can still use authorized accounts without a browser. The preview doesn’t test website sign-ins, contact providers, run a model or grant access.
 
-Edit a task in place to keep its past reports. For a standalone Gizmo task, **Make this task a bot** creates a specialist with the same id, timing and past reports. This conversion is permanent. **Run now** starts a paused task once and leaves it paused. Removing a task in progress stops it without recording or announcing an outcome.
+Edit a task in place to keep its past reports. **Run now** starts a paused task once and leaves it paused. Removing a task in progress stops it without recording or announcing an outcome.
+
+To reuse a standalone Gizmo task, open **Edit** and choose **Create a specialist from these instructions**. Only the name and instructions shown in the editor go into the draft. Review them and choose **Create bot** or **Cancel**. Either way, the original task keeps its owner, next run, permissions, alerts and comparison history. Use **Save changes** only if you want to edit the task itself.
+
+The new specialist starts without a schedule. You can message it right away. Automatic follow-ups and actions stay off unless you allow them under **When can this bot work?** or later in **Activity**. Your usual rules and settings still apply. If you paused an on-demand bot, **Activity → Enable automatic work** turns it back on without adding a schedule.
 
 On desktop, `/schedule` opens the selected bot’s tasks. Use `/schedule list` for that bot’s task ids or `/schedule pause|resume|run|remove <id>` to manage one. In the terminal you can manage tasks across all bots.
 
@@ -341,7 +345,7 @@ Each scheduled task runs in a separate process in its working folder. If a timed
 
 Gizmo works on its own. An unattended task skips any step that requires approval and reports it. This includes Administrator actions, commands that need review and Microsoft 365 changes such as sending a message. Your [approval rules](approvals.md#approval-rules) still apply.
 
-Older tasks that required approval for changes keep that restriction, even if you edit the task or convert it to a bot. You can ask the bot to complete a skipped step while you’re there to review it.
+Older tasks that required approval for changes keep that restriction when you edit the task. You can ask the bot to complete a skipped step while you’re there to review it.
 
 Task notifications can include the outcome and up to 200 characters from the report. [Choose when to receive them](#compare-recurring-checks) for recurring tasks. If a task times out, crashes, fails to start or is interrupted, the scheduler records what happened and what to check. Gizmo keeps the five newest scheduled sessions per task and stores reports under `~/.orion/schedule-runs/<id>`.
 

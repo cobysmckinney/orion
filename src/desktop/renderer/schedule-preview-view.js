@@ -66,7 +66,7 @@ export function previewStateText({ item, scheduler, spec, times } = {}) {
   if (item?.runsDisabled || scheduler?.runsDisabled) return 'Your administrator has paused scheduled runs. These are the times it would run.';
   if (scheduler && scheduler.enabled === false) return 'Scheduled tasks are turned off in Settings. These are the times it would run.';
   if (item?.completedOneOff && spec && !sameSchedule(spec, item.schedule)) return 'Saving a new schedule turns this completed task back on.';
-  if (item?.schedule && item.enabled === false) return 'This schedule is paused. These are the times it would run if you resumed it now.';
+  if (item?.enabled === false && (item.schedule || spec)) return 'This schedule is paused. These are the times it would run if you resumed it now.';
   return '';
 }
 

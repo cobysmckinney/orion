@@ -202,6 +202,11 @@ function botEdit(id, changes, now) {
   let updated = null;
   const change = (jobs) => jobs.map((job) => {
     if (job.id !== id || !isBotJob(job)) return job;
+    // Enabling automatic work in Activity must not start a schedule that
+    // someone added after the panel opened. Check under the schedule lock.
+    if (changes.onDemandOnly && job.schedule) throw new Error("This bot now has a schedule. Review it in Scheduled tasks.");
+    // A quiet bot or a paused briefing has its own review for this.
+    if (changes.onDemandOnly && (job.outreach_since === null || job.starter)) throw new Error("Review this bot’s automatic follow-ups first.");
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name, "name must not be empty.");
     if (changes.mission !== undefined) next.prompt = checkJobPrompt(changes.mission, { field: "mission", max: MAX_MISSION_CHARS });

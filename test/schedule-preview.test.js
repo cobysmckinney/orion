@@ -118,6 +118,7 @@ test('the editor keeps an existing slot and explains a schedule that cannot run'
   assert.deepEqual(previewTimes(null, null, now), { runs: [] });
   assert.equal(previewTimes('30 2 * * *', null, local(2027, 2, 13, 12, 0)).runs[0].note, CLOCK_NOTES.skipped);
   assert.equal(previewStateText({ item: { schedule: 'every 2h', enabled: false } }).startsWith('This schedule is paused'), true);
+  assert.match(previewStateText({ item: { schedule: null, enabled: false }, spec: 'every 2h' }), /schedule is paused/);
   assert.match(previewStateText({ scheduler: { runsDisabled: true } }), /administrator/);
   assert.match(previewStateText({ scheduler: { enabled: false } }), /turned off in Settings/);
   assert.equal(previewStateText({ item, scheduler: { enabled: true } }), '');

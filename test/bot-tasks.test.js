@@ -238,6 +238,22 @@ test("simultaneous profile saves cannot exceed the bot limit", async () => {
   assert.equal(bots.listBots().length, 40);
 });
 
+test("a copied specialist cannot pick up timing or enable a newly added schedule without review", async () => {
+  const create = extra => profiles.createBotFromDesktop({ name: "Prices", mission: "Check prices.", schedule: null, firstTask: null,
+    workMode: "manual", ...extra }, workspace);
+  await assert.rejects(create({ workMode: "yes" }), /preference/);
+  await assert.rejects(create({ schedule: "every 2h" }), /without a schedule or starter task/);
+  await assert.rejects(create({ firstTask: fields("Another check") }), /without a schedule or starter task/);
+  assert.deepEqual(schedule.readJobs(), []);
+  const { created } = await create();
+  await profiles.botActionFromDesktop(created, "timing", "every 2h");
+  const before = bots.findBot(created);
+  assert.equal(before.enabled, false);
+  assert.equal(before.next_run_at, null);
+  await assert.rejects(profiles.botActionFromDesktop(created, "resume-on-demand"), /now has a schedule/);
+  assert.deepEqual(bots.findBot(created), before);
+});
+
 test("ownership cannot be a task id, unknown id, nested bot or direct job", async () => {
   const bot = make("Scout"), existing = task(bot);
   for (const id of ["bad", "ffffffff0", "00000000", existing.id, false]) {

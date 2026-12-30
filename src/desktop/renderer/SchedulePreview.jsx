@@ -14,7 +14,7 @@ const api = window.orion;
 // Saved state only, as the readout below shows it.
 export const readTaskSources = (ids, botId, taskId) => readSourceStatus(api, sourceChecks(ids), botId, taskId);
 
-function SourceReadout({ ids, owner, item, host, convert }) {
+function SourceReadout({ ids, owner, item, host }) {
   const [account, setAccount] = useState(null);
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
@@ -28,14 +28,13 @@ function SourceReadout({ ids, owner, item, host, convert }) {
     setError('');
     api.bots.openFolder(botId, taskId).catch(error => { setError(error.message); recheck(); });
   };
-  const actual = convert ? { id: item.id, name: 'The new bot' } : owner;
   return <div className="task-sources">
     <dl className="schedule-preview-facts" aria-live="polite">
       {ids.map(id => {
         const app = sourceApp(id);
         const name = sourceName(id);
         const { status, detail } = data || problem
-          ? sourceStatus(id, { owner: actual, scheduler: host?.scheduler, status: data })
+          ? sourceStatus(id, { owner, scheduler: host?.scheduler, status: data })
           : { status: 'Checking settings…' };
         return <div key={id} data-source={id} className={status === 'Needs setup' ? 'is-warning' : undefined}>
           <dt>{app ? <button type="button" className="settings-link" aria-label={'Review ' + name + ' in Accounts'}
@@ -109,7 +108,7 @@ export function BriefSources({ source = 'microsoft', onChange, ...props }) {
 
 // spec: the schedule the form says now; item: the task being edited, or
 // null; owner: its bot; host: the Bots page's view ({ scheduler, background }).
-export function SchedulePreview({ spec, times, item = null, owner = null, approvalMode = 'auto', direct = false, host = null, instructions = '', convert = false, brief = false, followUp = false, compact = false }) {
+export function SchedulePreview({ spec, times, item = null, owner = null, approvalMode = 'auto', direct = false, host = null, instructions = '', brief = false, followUp = false, compact = false }) {
   const facts = useMemo(() => previewFacts({ approvalMode, scheduler: host?.scheduler, background: host?.background, direct, lastDay: times.lastDay }),
     [approvalMode, host, direct, times.lastDay]);
   if (times.error) return <p className="page-warning" role="status">{times.error}</p>;
@@ -152,7 +151,7 @@ export function SchedulePreview({ spec, times, item = null, owner = null, approv
       </li>)}
     </ol>
     {cutoff}
-    {!direct && <TaskSources instructions={instructions} owner={owner} host={host} item={item} convert={convert} />}
+    {!direct && <TaskSources instructions={instructions} owner={owner} host={host} item={item} />}
     <details open={facts.some(fact => fact.tone === 'warning')}>
       <summary>Approvals and timing</summary>
       <dl className="schedule-preview-facts">

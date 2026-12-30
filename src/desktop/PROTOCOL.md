@@ -261,6 +261,12 @@ Also on `orion.bots`: `view()` (bots with mission, notebook, recent runs and
 tasks and any pending on-demand reports. `bots.action(id, 'seen', started)`
 marks the mission's own reports seen through a retained start time.
 
+A specialist drafted from instructions uses the same `workMode` as any new
+bot. `manual` is the default, so idle checks cannot start its work.
+`bots.action(id, 'resume-on-demand')` enables a paused on-demand profile under
+the current automatic work settings. It refuses if the mission has acquired a
+schedule and for a quiet bot, which needs `allow-follow-ups` instead.
+
 An editor keeps the bot’s `notebookRevision` from `view()`. It sends
 `{ text, revision }` with `notebook`, `{ version, revision }` with
 `restore-notebook-version`, and the revision alone with `restore-notebook`

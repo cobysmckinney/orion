@@ -149,7 +149,7 @@ export function morningTask(form) {
 // conversation and notebook. It never inherits a schedule or permissions.
 export function editorForm(entry, lookFor, duplicate = false, profiles = []) {
   const item = entry?.item;
-  const base = { ...whenFromSchedule(null), learns: true, approvalMode: 'auto', computer: { ownFolder: true, ownBrowser: true } };
+  const base = { ...whenFromSchedule(null), approvalMode: 'auto', computer: { ownFolder: true, ownBrowser: true } };
   if (!item) return { ...base, name: '', specialty: '', instructions: '', workMode: 'manual', approvalMode: 'ask',
     look: suggestedFace(profiles, lookFor) };
   const look = lookFor(item.id);
@@ -157,7 +157,7 @@ export function editorForm(entry, lookFor, duplicate = false, profiles = []) {
   if (duplicate) return { ...base, look, specialty, name: item.name.slice(0, MAX_NAME_CHARS - ' copy'.length).toWellFormed() + ' copy',
     instructions: item.mission, approvalMode: 'ask', quiet: true };
   const bot = entry.type === 'bot';
-  return { ...whenFromSchedule(item.schedule), look, name: item.name, learns: bot, ...(bot && { specialty }),
+  return { ...whenFromSchedule(item.schedule), look, name: item.name, ...(bot && { specialty }),
     ...(item.briefSource && { briefSource: item.briefSource }),
     instructions: (bot ? item.mission : item.prompt) ?? '',
     approvalMode: JOB_APPROVAL_MODES.includes(item.approvalMode) ? item.approvalMode : base.approvalMode };

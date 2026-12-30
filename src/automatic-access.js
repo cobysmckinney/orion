@@ -39,9 +39,9 @@ export function readAutomaticAccess() {
     mutedActions: Array.isArray(saved.mutedActions) ? saved.mutedActions : [] };
 }
 
-// A temporary Run now slot can enable a quiet bot for one run. The bot's
-// own follow-up permission is deliberately independent of that scheduler bit.
-export const subscribed = (bot, prefs) => bot?.enabled === true && bot.outreach_since !== null &&
+// Run now temporarily enables a paused or quiet bot for just that one
+// request. The bot's own follow-up permission is independent of it.
+export const subscribed = (bot, prefs) => bot?.enabled === true && !bot.pause_after_run && bot.outreach_since !== null &&
   prefs.automaticFollowUps === true && !prefs.mutedFollowUps?.includes(bot.id);
 
 export function backgroundAllowed(preferences, policy) {

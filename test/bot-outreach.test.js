@@ -143,6 +143,54 @@ test("a new paused Morning briefing cannot trigger an assignment or an automatic
   assert.deepEqual(calls, []);
 });
 
+test("a specialist made from instructions stays out of automatic work until explicitly enabled", async t => {
+  const { tick, calls, notices, chats, preferences } = await desktop(t, () => answer());
+  const api = { bots: { create: fields => createBotFromDesktop(fields, workspace) } };
+  const form = { ...editorForm(null, () => ({})), name: "Planner", instructions: mission, label: "Custom" };
+  const { created } = await saveBotProfile(api, "new", "profile", form);
+  const [bot] = readJobs();
+  assert.equal(bot.id, created);
+  await tick(6);
+  assert.equal(calls.length, 0, "the new assignment cannot start a check");
+  assert.deepEqual([bot.enabled, bot.schedule, bot.next_run_at], [false, null, null]);
+  assert.deepEqual(chats.historyChats(created), []);
+  await assert.rejects(watch(bot), /settings/);
+  writeFileSync(join(bot.workspace, "arrival.txt"), "private");
+  await tick(2);
+  await tick(2);
+  assert.equal(calls.length, 0, "neither can new files");
+  assert.equal(notices.length, 0);
+  await botActionFromDesktop(created, "run");
+  await tick(1);
+  assert.equal(calls.length, 0, "a queued Run now is not consent for idle checks");
+  await botActionFromDesktop(created, "pause");
+  await assert.rejects(botActionFromDesktop(created, "resume-on-demand"), /follow-ups/);
+  assert.equal(readJobs()[0].enabled, false);
+  await botActionFromDesktop(created, "allow-follow-ups");
+  const [allowed] = readJobs();
+  assert.deepEqual([allowed.enabled, allowed.approval_mode, allowed.next_run_at], [true, "ask", null]);
+  assert.equal(actionsEnabled(allowed, preferences.read()), false);
+  await tick(6);
+  assert.equal(calls.length, 0, "allowing messages never replays the copied assignment");
+});
+
+test("a paused on-demand specialist returns to automatic work only when enabled, never through Run now", async t => {
+  const { tick, calls } = await desktop(t, () => answer());
+  const bot = make("Planner", mission, true);
+  await botActionFromDesktop(bot.id, "pause");
+  await tick(6);
+  await botActionFromDesktop(bot.id, "run");
+  await tick(1);
+  assert.equal(calls.length, 0, "a queued Run now is not consent for idle checks");
+  await botActionFromDesktop(bot.id, "pause");
+  await botActionFromDesktop(bot.id, "resume-on-demand");
+  await tick(1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].input.source, "new assignment");
+  assert.equal(calls[0].input.evidence, mission);
+  assert.equal(readJobs()[0].next_run_at, null);
+});
+
 test("a bot chooses when to revisit an implied deadline, then decides again from the current context", async t => {
   const request = "Our venue hold expires tomorrow and the guest count is still uncertain.";
   const { chats, first, calls, now, tick, store } = await desktop(t, (_input, count) => count === 1

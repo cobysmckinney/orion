@@ -363,7 +363,7 @@ test("starter profiles are on demand and a duplicate copies only its source's pr
   assert.deepEqual([fresh.label, fresh.name, fresh.instructions], [undefined, "", ""]);
   assert.equal(briefingTask(fresh), null);
   assert.equal(scheduleFrom(fresh), null);
-  assert.equal(fresh.learns, true);
+  assert.ok(!("learns" in fresh));
   assert.equal(fresh.workMode, "manual");
   assert.equal(fresh.approvalMode, "ask");
   assert.deepEqual(BOT_STARTERS.map(s => s.label), ["Inbox", "Writing", "Research", "Briefing", "Custom"]);
@@ -397,7 +397,7 @@ test("starter profiles are on demand and a duplicate copies only its source's pr
     assert.ok(!(key in copy));
   }
   const task = editorForm({ type: "task", item: { ...item, prompt: "Repeat", approvalMode: "ask" } }, botLook);
-  assert.equal(task.learns, false);
+  assert.ok(!("learns" in task));
   assert.equal(task.instructions, "Repeat");
   assert.equal(task.approvalMode, "ask");
   assert.equal(scheduleFrom(task), item.schedule);

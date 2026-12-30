@@ -346,6 +346,7 @@ export async function botActionFromDesktop(id, action, payload, { checkIdle, wai
   else if (action === 'seen') await markResultsSeen(id, payload);
   else if (action === 'pause') await updateBotAsync(id, { enabled: false });
   else if (action === 'resume') await updateBotAsync(id, { enabled: true });
+  else if (action === 'resume-on-demand') await updateBotAsync(id, { enabled: true, onDemandOnly: true });
   else if (action === 'remove') {
     await removeBot(bot, payload, closeBot, clearBotProfile);
   } else if (action === 'computer') {

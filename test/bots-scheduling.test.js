@@ -304,7 +304,7 @@ test("unattended runs cannot create or cancel scheduled tasks either", () => {
   }
 });
 
-test("Make this a bot moves the task to Bots with its runs, and nothing is left on Schedule", async () => {
+test("the legacy conversion API still recognizes existing missions and their reports", async () => {
   const task = schedule.addJob({ name: "Supplier check", schedule: "every 4h", prompt: "Check the supplier portal." });
   writeRun(task.id, "2026-11-26T08:00:00.000Z", "Needs attention", "The portal asked for a new password.");
   const { saveSession, listSessions } = await import("../src/sessions.js");
@@ -319,9 +319,16 @@ test("Make this a bot moves the task to Bots with its runs, and nothing is left 
   assert.equal(bot.unreadReports, 1, "the bot's chat is owed the newest report");
   assert.equal(botsData.withoutBotSessions(listSessions()).length, 0, "its saved runs leave History with it");
   await assert.rejects(() => data.jobActionFromDesktop(task.id, "make-bot"), /no longer exists/);
-  assert.equal(view.canBecomeBot({ kind: "health" }), false);
-  assert.equal(view.canBecomeBot({ lastStatus: "running" }), false);
-  assert.equal(view.canBecomeBot({ lastStatus: "Finished" }), true);
+});
+
+test("a specialist draft copies only the current name and instructions of a standalone task", () => {
+  const form = { name: "Offer check", instructions: "Check current offers.", approvalMode: "ask", schedule: "every 2h",
+    id: "12345678", notificationMode: "changes", historyRevision: "verified", workspace: "private" };
+  for (const job of [null, { kind: "health" }, { kind: "event" }, { botId: "beef1234" }, { scope: "brief-follow-up-read-only" }, { lastStatus: "running" }]) {
+    assert.equal(view.taskSpecialistDraft(job, form), null);
+  }
+  assert.deepEqual(view.taskSpecialistDraft({ lastStatus: "Finished", name: "Monitor", prompt: "Check price." }, form),
+    { name: form.name, instructions: form.instructions });
 });
 
 test("a task's new results are marked until its row is opened", async () => {

@@ -13,7 +13,7 @@ import { briefFields, FOLLOW_UP_SCOPE, isBriefFollowUp, isDailyBrief } from '../
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
 import { templateSpecialty, MAX_SPECIALTY_CHARS } from '../../bot-profile.js';
-import { DEFAULT_WHEN, canBecomeBot, describeSchedule, isHealthJob, scheduleFrom } from './schedule-view.js';
+import { DEFAULT_WHEN, describeSchedule, isHealthJob, scheduleFrom, taskSpecialistDraft } from './schedule-view.js';
 import { BOT_STARTERS, chooseTemplate, DEFAULT_MISSION, editorForm, specialtyPreview } from './bot-editor.js';
 
 // Templates are instruction drafts. Switching presets must keep the
@@ -118,7 +118,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
     }
   };
   return <>
-    <EditorForm className="bot-editor" onSubmit={submit} submitDisabled={!form.name.trim() || (morning && !form.instructions.trim())}
+    <EditorForm className="bot-editor" onSubmit={submit} submitDisabled={!form.name.trim() || ((morning || specialist) && !form.instructions.trim())}
       onCancel={cancel} cancelLabel={saved === form ? 'Done' : 'Cancel'} submitLabel={morning ? 'Create paused briefing' : duplicate ? 'Create quiet bot' : creating ? 'Create bot' : 'Save changes'}
       actions={!creating && <>
         <Button variant="text" className="duplicate" icon="copy" iconSize={16} onClick={onDuplicate}>Use as a template</Button>
@@ -139,7 +139,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
             {nameField}
             {!morning && !duplicate && !specialist && templates}
             {instructionsField}
-            {specialist && <p className="page-note">Check the steps and remove anything private. This bot starts with its own memory and skills. Existing rules for all bots apply.</p>}
+            {specialist && <p className="page-note">Check the steps and remove anything private. This bot starts with its own memory and skills and no schedule. Rules for all bots still apply.</p>}
             {morning ? <MorningPreview form={form} input={input} /> : <>
               {!duplicate && template === 'Briefing' && <p className="page-note">This template adds instructions only. You can add a schedule later in Tasks.</p>}
               {!duplicate && <WorkPreference input={input} mode={form.workMode} />}
@@ -204,7 +204,7 @@ export function DeleteBotDialog({ bot, onDelete, onCancel }) {
 // An existing bot's original mission can still run on a schedule. Only
 // that schedule uses the profile's instructions and can return to manual.
 // host: the Bots page's view, for the preview's scheduler and background lines.
-export function TaskEditor({ owner, entry, initial, host = null, onSave, onCancel }) {
+export function TaskEditor({ owner, entry, initial, host = null, onSave, onCancel, onSpecialist }) {
   const { lookFor } = useBotProfiles();
   const mission = entry?.type === 'bot';
   const item = entry?.item;
@@ -216,8 +216,8 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
         name: initial?.name ?? '', instructions: initial?.instructions ?? '', approvalMode: 'auto', briefSource: initial?.briefSource,
         ...(followUp && { kind: 'once', at: initial.at, approvalMode: 'ask' }) });
   const schedule = scheduleFrom(form);
-  const convert = !mission && form.learns;
-  const recurring = !mission && !health && !convert && form.kind !== 'once';
+  const specialist = !mission && !brief && !followUp && taskSpecialistDraft(item, form);
+  const recurring = !mission && !health && form.kind !== 'once';
   const allowLastDay = recurring && !followUp;
   const lastDay = allowLastDay && form.lastDay || null;
   const minute = useMinute();
@@ -233,12 +233,12 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
       ...(needsReview && { lastDay, timingReview: times.review }),
       ...(recurring && { notificationMode: form.notificationMode }),
       ...(followUp && { scope: FOLLOW_UP_SCOPE, approvalMode: 'ask' }),
-      ...(brief && !mission && briefFields(form.briefSource)) }, convert);
+      ...(brief && !mission && briefFields(form.briefSource)) });
   };
   const fixedTime = form.time && ['daily', 'weekdays', 'weekly'].includes(form.kind);
   const scheduleLabel = brief ? `Schedule brief${fixedTime ? ' · ' + describeSchedule(schedule) : ''}` : 'Schedule task';
   return <EditorForm className="bot-editor" onSubmit={submit} onCancel={onCancel} submitDisabled={needsReview && !times.review}
-    submitLabel={convert ? 'Save as a bot' : entry ? 'Save changes' : scheduleLabel}>
+    submitLabel={entry ? 'Save changes' : scheduleLabel}>
     <div className="bot-section-head profile-header">
       <h2><BotAvatar id={owner.id} size={34} />{owner.name}</h2>
       <span className="row-sub">{mission ? 'Run bot instructions' : entry ? 'Edit task' : 'New task'}</span>
@@ -261,11 +261,11 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
             maxLength={MAX_PROMPT_CHARS} required placeholder="What should the bot do each time? What should it report?" />
         </Field>}
       </>}
-      {brief && <BriefSources owner={owner} item={item} host={host} convert={convert} source={form.briefSource} onChange={mission ? null : value => change('briefSource', value)} />}
+      {brief && <BriefSources owner={owner} item={item} host={host} source={form.briefSource} onChange={mission ? null : value => change('briefSource', value)} />}
       {item?.starter && item.enabled && form.briefSource !== item.briefSource &&
         <p className="page-note">Changing accounts pauses this brief. Check saved access in Tasks to turn it on again.</p>}
       <WhenFields form={form} input={input} allowManual={mission} allowLastDay={allowLastDay} schedule={schedule} item={item}
-        preview={{ times, owner, approvalMode: form.approvalMode, direct: health, host, instructions: form.instructions, convert, brief, followUp }} />
+        preview={{ times, owner, approvalMode: form.approvalMode, direct: health, host, instructions: form.instructions, brief, followUp }} />
       {recurring && <Field label="Notifications" hint={{
         always: 'Get a notification after each run. Every run saves a report.',
         changes: 'The first verified check sets a baseline. Get alerts for changes, incomplete checks or work needing attention.',
@@ -277,9 +277,11 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
         </Select>
       </Field>}
       {item?.historyRevision && (form.instructions.trim() !== item.prompt || form.briefSource !== item.briefSource || !recurring) &&
-        <p className="page-note">Saving this change resets the comparison history. Run reports stay available.</p>}
-      {!mission && !followUp && !lastDay && canBecomeBot(item) && <Toggle id="bot-learns" label="Make this task a bot" checked={Boolean(convert)}
-        onChange={learns => change('learns', learns)} description="Give this task its own profile and notebook. Past runs stay available. You can’t undo this." />}
+        <p className="page-note">Choosing Save changes resets the comparison history. Run reports stay available.</p>}
+      {specialist && <>
+        <Button id="task-specialist" aria-describedby="task-specialist-note" onClick={() => onSpecialist(specialist)}>Create a specialist from these instructions</Button>
+        <p className="page-note" id="task-specialist-note">This copies only the name and instructions into an unscheduled draft. The original task, its alerts and history stay unchanged.</p>
+      </>}
     </div>
   </EditorForm>;
 }

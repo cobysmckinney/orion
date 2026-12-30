@@ -13,7 +13,7 @@ import { TaskThread } from './TaskThread.jsx';
 import { taskTitle } from './task-thread.js';
 import { describeSchedule } from './schedule-view.js';
 import { eventLabel } from '../../event-task.js';
-import { FormError, Toggle, usePreferences } from './ui.jsx';
+import { Button, FormError, Toggle, usePreferences } from './ui.jsx';
 
 // Details belong to one visit to a chat. Answer links and notifications
 // open a specific result here, without changing the bot or the draft.
@@ -80,6 +80,10 @@ function BotActivity({ chatId, bot, onClose, onManage, onRead, onSchedule, onOpe
   const { run, saving, error } = useSubmission((id, action) => onSchedule(bot, id, action));
   return <>
     <FollowUpSetting bot={bot} onClose={onClose} scheduler={scheduler} onPreferences={onPreferences} saving={saving} allow={action => run(bot.id, action)} />
+    {!bot.schedule && !bot.quiet && !bot.starter && bot.enabled === false && !bot.runsDisabled && !scheduler?.runsDisabled && <>
+      <Button small aria-describedby="enable-work-note" disabled={saving} onClick={() => run(bot.id, 'resume-on-demand')}>Enable automatic work</Button>
+      <p id="enable-work-note" className="caption">Allow follow-ups and actions for this bot under your current settings. This adds no schedule.</p>
+    </>}
     <OpenWork key={chatId} chatId={chatId} bot={bot} onClose={onClose} onManage={onManage} />
     <div className="bot-panel-heading spread"><h3>Scheduled tasks</h3>
       <IconButton label="New scheduled task" icon="plus" size={18} onClick={() => actions.taskDraft(bot.id, { blank: true })} />

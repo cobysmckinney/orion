@@ -161,18 +161,9 @@ function runStatusLine(item, status, when, empty) {
 
 const isBot = (bots, id) => Array.isArray(bots) && bots.some(bot => bot.id === id);
 
-// The bot whose chat opens once the Bots page editor has saved, or null to
-// stay on the page. A save that made a bot opens its chat: "Create bot" (a
-// new bot) and "Save as a bot" (a task made a bot, as the task's "Make this
-// a bot" did); any other save stays. entry: what the editor changed ('new',
-// or { type, id }); made: what bots.create (created: the new bot's id) or
-// make-bot (bot: its id) answered, or null when the save made no bot.
+// Only a successful creation opens a chat. A task id is never a new bot id.
 export function botChatAfterSave(entry, made) {
-  if (!made) return null;
-  const id = value => (typeof value === 'string' && value ? value : null);
-  if (entry === 'new') return id(made.created);
-  if (entry?.type !== 'task') return null;
-  return id(made.bot) ?? entry.id;
+  return entry === 'new' && typeof made?.created === 'string' && made.created ? made.created : null;
 }
 
 // The open chat with a bot, or null. list: ChatSummary[].

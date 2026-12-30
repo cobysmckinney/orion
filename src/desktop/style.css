@@ -1189,6 +1189,7 @@ dialog .toast { max-height: 20dvh; }
 }
 .task-dialog .profile-header { margin-bottom: 22px; }
 .task-dialog .profile-header h2 { margin-bottom: 0; }
+#task-specialist { height: auto; min-height: 36px; padding-block: 6px; white-space: normal; }
 .task-shortcuts { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px; }
 .watch-search { display: flex; gap: 8px; align-items: flex-end; }
 .watch-fields { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }

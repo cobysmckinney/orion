@@ -93,7 +93,7 @@ export function botEditorTarget(focus, entries) {
 }
 
 // The directory and the sidebar share their data. A save updates both at once.
-export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
+export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onSpecialist,
   onCancel, onError, onChat, onOpenSession, refresh, onLibraryChanged, onCompose }) {
   const { saveLook, lookFor } = useBotProfiles();
   const { section, nonce, taskId } = focus ?? {};
@@ -146,7 +146,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     if (!await saveLook(target, look, focus)) throw new Error('Could not save the appearance. Try again.');
     if (section === 'appearance' && current.current === focus) onCancel();
   };
-  const saveTask = async (fields, convert) => {
+  const saveTask = async fields => {
     const { entry: edited, owner = profile } = draft;
     if (!edited) {
       tasks.setData(await api.createScheduledTask({ ...fields, botId: owner.id === orion.id ? null : owner.id }));
@@ -154,12 +154,6 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
       bots.setData(await api.bots.action(edited.id, 'timing', fields.schedule));
     } else {
       tasks.setData(await api.scheduleAction(edited.id, 'edit', isHealthJob(edited.item) ? { name: fields.name, schedule: fields.schedule } : fields));
-      if (convert) {
-        const next = await api.scheduleAction(edited.id, 'make-bot');
-        tasks.setData(next);
-        await bots.reload();
-        if (current.current === focus) onChat(botChatAfterSave(edited, next));
-      }
     }
     setDraft(active => active?.number === draft.number ? null : active);
   };
@@ -229,7 +223,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     {draft?.event && profile && <EventTrigger api={api} owner={profile} scheduler={data?.scheduler} onCancel={closeTask}
       onSave={view => { tasks.setData(view); closeTask(); }} />}
     {draft && !draft.watch && !draft.event && profile && <EditorDialog key={draft.number} className="task-dialog" label={draft.entry ? 'Edit task' : 'New task'} onCancel={closeTask}>
-      <TaskEditor owner={profile} {...draft} host={data} onSave={saveTask} onCancel={closeTask} />
+      <TaskEditor owner={profile} {...draft} host={data} onSave={saveTask} onCancel={closeTask} onSpecialist={onSpecialist} />
     </EditorDialog>}
   </main>;
 });

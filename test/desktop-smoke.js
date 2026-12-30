@@ -335,7 +335,7 @@ function fakeProvider(request, response, body, models) {
   if (lastText.includes('Check in with @All')) {
     const speaker = /GIZMO BOT BOARD\nYou are @([\w-]+)\./.exec(lastText)?.[1];
     if (speaker) return say(response, speaker + ' checked in.');
-    const everyone = ['Gizmo', 'Morning-inbox-summary', 'Supplier-portal-bot', 'Price-watch-bot', 'Calendar'];
+    const everyone = ['Gizmo', 'Inbox-specialist', 'Supplier-portal-bot', 'Price-watch-bot', 'Calendar'];
     return say(response, everyone.every(name => body.includes(name + ' checked in.'))
       ? 'Everyone checked in.' : 'Missing a check-in.');
   }
@@ -564,7 +564,7 @@ writeFileSync(join(fixture, '.edith/learning/suggestions.json'), JSON.stringify(
 writeFileSync(join(fixture, '.edith/schedule.json'), JSON.stringify({ jobs: [{
   id: 'f1f1f1f1', name: 'Morning inbox summary', schedule: '0 8 * * 1-5', prompt: 'Summarize unread email.', workspace: fixture,
   allow_computer: false, enabled: true, created_at: '2026-09-20T10:00:00.000Z',
-  next_run_at: process.argv.includes('--review') ? '2026-12-18T16:00:00.000Z' : '2099-01-01T08:00:00.000Z',
+  next_run_at: process.argv.includes('--review') ? '2026-12-18T16:00:00.000Z' : new Date(2099, 0, 1, 8).toISOString(),
   last_run_at: null, last_status: null, runs: 0 }, {
   id: 'b0b0b0b0', kind: 'bot', name: 'Supplier portal bot', schedule: null, prompt: 'Check the supplier portal for new orders.', workspace: fixture,
   allow_computer: true, enabled: true, created_at: '2026-09-20T10:00:00.000Z', next_run_at: null,
@@ -773,6 +773,26 @@ try {
     await clickBot('.delete-bot [type=submit]');
     await until(`!document.querySelector('.delete-bot, [data-bot-id="${created.id}"]')`);
     assert.deepEqual(await js(original), before);
+  }
+
+  // Activity turns a paused on-demand bot back on without adding a schedule.
+  async function checkPausedOnDemand(id, jobs) {
+    const saved = () => jobs().find(job => job.id === id);
+    const before = saved();
+    await js(`window.orion.bots.action('${id}', 'pause')`);
+    refreshSchedule();
+    await clickBot(`#bots-list [data-bot-id="${id}"] .chat-open`);
+    await clickBot('#bot-panel-toggle');
+    await until("!!document.getElementById('enable-work-note')");
+    assert.equal(saved().enabled, false);
+    await shot('paused-on-demand-bot');
+    await clickBot('.bot-panel button[aria-describedby="enable-work-note"]');
+    await until("!!document.querySelector('.bot-panel') && !document.getElementById('enable-work-note')");
+    const { automatic_resume: resumed, ...after } = saved();
+    assert.ok(resumed, 'arrivals while paused are not replayed');
+    assert.deepEqual(after, before);
+    await clickBot('.bot-panel [aria-label="Close bot details"]');
+    await closeBotConversation();
   }
 
   async function checkBriefingTemplate() {
@@ -1522,7 +1542,7 @@ try {
       await clickBot('#new-task');
       await until("!!document.querySelector('.task-dialog[open] .when-fields select')");
       assert.equal(await js("!!document.getElementById('task-approval-mode')"), false);
-      assert.equal(await js("!!document.getElementById('bot-learns')"), false);
+      assert.equal(await js("!!document.querySelector('#bot-learns, #task-specialist')"), false);
       await fill(task + ' input', name);
       await fill(task + ' textarea', 'Review the new documents.');
       await fill(task + ' .when-fields select', kind);
@@ -1542,7 +1562,7 @@ try {
     await until(`!!document.querySelector('${first} [title="Pause schedule"]')`);
     await clickBot(first + ' .row-controls button:last-child');
     await until("document.querySelector('.task-dialog[open] input')?.value === 'Daily research'");
-    assert.equal(await js("!!document.getElementById('bot-learns')"), false);
+    assert.equal(await js("!!document.querySelector('#bot-learns, #task-specialist')"), false);
     await fill(task + ' input', 'Research brief');
     await clickBot(task + ' [type=submit]');
     await until(`document.querySelector('${first} .row-title')?.textContent.includes('Research brief')`);
@@ -4718,27 +4738,67 @@ try {
   await shot('upcoming-new-task');
   await clickBot('.task-dialog[open] .editor-actions [type=button]');
   await until("!document.querySelector('.task-dialog[open]')");
-  // Convert a task to a specialist without losing its schedule or records.
-  await clickBot(`${botsPage} .row[data-task-id=f1f1f1f1] button[aria-label="Edit Morning inbox summary"]`);
-  await until("document.querySelector('.task-dialog[open] input')?.value === 'Morning inbox summary' && document.getElementById('bot-learns')?.checked === false");
-  assert.equal(await js("!!document.getElementById('task-approval-mode')"), false);
-  await js("document.getElementById('bot-learns').click()");
-  await until("document.querySelector('.task-dialog[open] button[type=submit]')?.textContent === 'Save as a bot'");
-  await clickBot('.task-dialog[open] button[type=submit]');
-  await until("document.getElementById('chat-title')?.textContent === 'Morning inbox summary'");
-  await until("document.querySelector('.bot-item[data-bot-id=f1f1f1f1]')?.classList.contains('selected') === true");
+  // Draft from the unsaved fields without ever saving or moving the monitor.
+  const scheduledJobs = () => JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs;
+  // Every write also notes the local minute of a calendar slot in the file.
+  const savedTask = id => {
+    const { next_run_clock: _, ...job } = scheduledJobs().find(job => job.id === id);
+    return job;
+  };
+  const originalTask = savedTask('f1f1f1f1');
+  const originalIds = scheduledJobs().map(job => job.id);
+  const copyTask = async () => {
+    await clickBot(`${botsPage} .row[data-task-id=f1f1f1f1] button[aria-label="Edit Morning inbox summary"]`);
+    await until("document.querySelector('.task-dialog[open] input')?.value === 'Morning inbox summary'");
+    assert.equal(await js("!!document.querySelector('#task-approval-mode, #bot-learns')"), false);
+    assert.equal(await js("document.getElementById('task-specialist')?.textContent"), 'Create a specialist from these instructions');
+    await fill('.task-dialog[open] input', 'Inbox specialist');
+    await fill('.task-dialog[open] textarea', 'Review important email on request.');
+    await fill('.task-dialog[open] .when-fields select', 'daily');
+    await js("document.getElementById('task-specialist').focus()");
+    await shot('task-specialist-action');
+    await clickBot('#task-specialist');
+    await until("document.querySelector('.creation-dialog[open] .bot-editor input')?.value === 'Inbox specialist'");
+    assert.equal(await js("document.querySelector('.creation-dialog textarea').value"), 'Review important email on request.');
+    assert.equal(await js("!!document.querySelector('.when-fields')"), false);
+    assert.deepEqual(scheduledJobs().map(job => job.id), originalIds);
+    assert.deepEqual(savedTask(originalTask.id), originalTask);
+  };
+  await copyTask();
+  await clickBot('.creation-dialog .editor-actions .text-button');
+  await until("!document.querySelector('.bots-page')");
+  assert.deepEqual(scheduledJobs().map(job => job.id), originalIds);
+  await botOptions('main', 'Scheduled tasks');
+  await copyTask();
+  await shot('task-specialist');
+  await clickBot('.creation-dialog button[type=submit]');
+  await until("document.getElementById('chat-title')?.textContent === 'Inbox specialist'");
+  const madeBot = scheduledJobs().find(job => job.name === 'Inbox specialist');
+  assert.notEqual(madeBot.id, originalTask.id);
+  assert.deepEqual([madeBot.kind, madeBot.schedule, madeBot.next_run_at, madeBot.bot_tasks], ['bot', null, null, undefined]);
+  assert.equal(madeBot.enabled, false);
+  assert.equal(madeBot.prompt, 'Review important email on request.');
+  assert.deepEqual(savedTask(originalTask.id), originalTask);
+  assert.deepEqual(scheduledJobs().filter(job => job.next_run_at).map(job => job.id), [originalTask.id]);
+  await until(`document.querySelector('.bot-item[data-bot-id="${madeBot.id}"]')?.classList.contains('selected') === true`);
+  await clickBot('#bot-panel-toggle');
+  await until("!!document.querySelector('#bot-follow-ups:disabled:not(:checked)') && !!document.querySelector('#bot-automatic-actions:disabled:not(:checked)')");
+  assert.equal(madeBot.outreach_since, null);
+  assert.equal(await js("!!document.getElementById('enable-work-note')"), false, 'a quiet bot is allowed through its follow-ups instead');
+  await shot('task-specialist-paused');
+  await clickBot('.bot-panel [aria-label="Close bot details"]');
   await closeBotConversation();
-  // A welcome shortcut to the next task follows its owner, even when it was
-  // just moved from Gizmo into a new specialist.
+  // The welcome shortcut still belongs to Gizmo, with the original task id.
   await until("document.querySelector('#welcome .brief-row')?.textContent.includes('Morning inbox summary')");
   const counts = await js("orion.libraryCounts()");
   assert.deepEqual(Object.keys(counts).sort(), ['memories', 'personalSkills']);
   assert.ok(Object.values(counts).every(Number.isSafeInteger));
   await clickBot('#welcome .brief-row');
   await until("!!document.querySelector('.bots-page .row[data-task-id=f1f1f1f1]')");
+  assert.equal(await js("document.querySelector('.bots-page .profile-header h2 .main-label')?.textContent"), 'Main');
   await clickBot('#place-back');
   await checkMorningBriefing();
-  await checkQuietTemplate('f1f1f1f1');
+  await checkQuietTemplate('b1b1b1b1');
   await checkBriefingTemplate();
   // A new bot opens in its own chat, with no schedule required.
   await clickBot('#new-bot');
@@ -4749,7 +4809,7 @@ try {
   assert.equal(await js(`document.querySelector('${botsPage} .editor button[type=submit]').textContent`), 'Create bot');
   await js(`document.querySelector('${botsPage} .editor button[type=submit]').click()`);
   await until("document.getElementById('chat-title')?.textContent === 'Smoke form bot'");
-  const formBot = JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs.find(job => job.name === 'Smoke form bot');
+  const formBot = scheduledJobs().find(job => job.name === 'Smoke form bot');
   assert.deepEqual([formBot.kind, formBot.approval_mode], ['bot', 'auto']);
   await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"]')?.classList.contains('selected') === true`);
   assert.equal(formBot.specialty, undefined, 'inference leaves the override empty');
@@ -4804,11 +4864,9 @@ try {
   await until(`window.orion.preferences().then(view => view.botGroups[0].botIds.length === 2 && !view.botLooks["${formBot.id}"] && !view.pinnedBots.includes("${formBot.id}"))`);
   await until("!document.querySelector('.sidebar-group .empty-group') && document.querySelector('.group-toggle .caption')?.textContent.startsWith('2')");
   await deleteBotGroup(teammates);
-  await until("!!document.querySelector('#bots-list .bot-item[data-bot-id=f1f1f1f1]') && !document.querySelector('#bots-list [data-task-id]')");
-  const madeBot = JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs.find(job => job.id === 'f1f1f1f1');
-  assert.equal(madeBot.kind, 'bot');
-  // This legacy job had no stored mode. It inherits autonomous execution.
-  assert.equal(await js("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'f1f1f1f1').approvalMode)"), 'auto');
+  await until(`!!document.querySelector('#bots-list .bot-item[data-bot-id="${madeBot.id}"]') && !document.querySelector('#bots-list [data-task-id]')`);
+  assert.equal(await js(`window.orion.bots.view().then(view => view.bots.find(bot => bot.id === '${madeBot.id}').approvalMode)`), 'ask');
+  assert.deepEqual(savedTask(originalTask.id), originalTask);
   // A bot's row opens the chat with that bot: its bar and intro, and no row
   // among the other chats. Closing it goes back to the chat shown before.
   const shownBeforeBot = (await js("window.orion.chats.list()")).activeChatId;
@@ -4866,11 +4924,15 @@ try {
   await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
   await until(`document.getElementById('chat-title')?.textContent === 'Price watch bot' && ${hasRunReport}`);
   assert.equal(await js("[...document.querySelectorAll('#conversation .message-notice')].filter(node => node.textContent.includes('Widgets cost $4 today.')).length"), 1, 'the report is placed once');
+  await closeBotConversation();
+  await checkPausedOnDemand('b1b1b1b1', scheduledJobs);
+  await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
+  await until(`document.getElementById('chat-title')?.textContent === 'Price watch bot' && ${hasRunReport}`);
   // /schedule follows the active bot without adding a message.
   const checkScheduleFor = async name => {
     await send('/schedule');
     await until(`document.querySelector('.profile-header h2')?.textContent.includes(${JSON.stringify(name)}) && !!document.querySelector('#new-task')`);
-    assert.equal(await js("!!document.querySelector('.row[data-task-id=f1f1f1f1]')"), false, 'another bot’s task stays out');
+    assert.equal(await js("!!document.querySelector('.row[data-task-id=f1f1f1f1]')"), name === 'Gizmo', 'only the original owner lists the task');
     await js("document.getElementById('place-back').click()");
     await until("!document.querySelector('.place') && !!document.getElementById('conversation')");
   };
@@ -5217,7 +5279,7 @@ try {
   const pinned = 'b1b1b1b1,main,b0b0b0b0';
   await until(`window.orion.preferences().then(view => view.pinnedBots.join() === '${pinned}')`);
   assert.equal(await selectedChat(), shownChat);
-  await botOptions('f1f1f1f1');
+  await botOptions(madeBot.id);
   assert.match(await js("document.querySelector('.header-menu.bot-options [aria-disabled=true]')?.textContent"), /Unpin a bot first/);
   await key({ key: 'Escape' }, 'document.activeElement');
   await until("!document.querySelector('.header-menu.bot-options')");

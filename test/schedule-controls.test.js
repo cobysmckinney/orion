@@ -80,7 +80,7 @@ test('only actionable brief items offer local actions and read-only task drafts'
   assert.match(editor, /Read-only follow-up/);
   assert.match(editor, /<option value="once" selected="">Once/);
   assert.match(editor, /type="datetime-local"/);
-  assert.doesNotMatch(editor, /Make this task a bot|Briefing account|Notifications/);
+  assert.doesNotMatch(editor, /Create a specialist|Make this task a bot|Briefing account|Notifications/);
 });
 
 test('a recurring task editor offers all four notification choices and a separately expandable history', () => {
@@ -91,6 +91,9 @@ test('a recurring task editor offers all four notification choices and a separat
   assert.match(editor, /first run of a new local day/);
   assert.doesNotMatch(editor, /first run after 24 hours/);
   assert.match(editor, /type="date"[^>]*aria-label="Last day"/);
+  assert.match(editor, /<button [^>]*type="button"[^>]*>Create a specialist from these instructions<\/button>/);
+  assert.match(editor, /<button type="submit"[^>]*>Save changes<\/button>/);
+  assert.doesNotMatch(editor, /Make this task a bot|Save as a bot|bot-learns/);
   assert.match(markup(ScheduleHistory, { job }), /<summary>Task history<\/summary>/);
 });
 
@@ -109,6 +112,15 @@ test('an ended task offers its history, Edit and one Run now instead of a Resume
   assert.doesNotMatch(row, /Resume schedule|Schedule for Delivery|Resume sets the next run/);
   const once = { ...entry, item: { ...job, schedule: 'at 2027-03-12 09:00', lastDay: undefined, ended: false } };
   assert.doesNotMatch(markup(TaskEditor, { entry: once, owner, host }), /aria-label="Last day"/);
+});
+
+test('a new task, a specialist’s mission or task, and a scoped or direct check never offer a copy', () => {
+  const task = { name: 'Check', prompt: 'Read prices.', schedule: 'every 2h' };
+  for (const entry of [null, { type: 'bot', item: { ...task, mission: task.prompt } },
+    ...[{ botId: 'fab12345' }, { kind: 'health' }, { scope: 'daily-brief-read-only' },
+      { scope: 'brief-follow-up-read-only' }, { lastStatus: 'running' }].map(extra => ({ type: 'task', item: { ...task, ...extra } }))]) {
+    assert.doesNotMatch(markup(TaskEditor, { entry, owner, host }), /Create a specialist|Make this task a bot/);
+  }
 });
 
 test('the brief chooses the Gmail tab but cannot start a watch before a validated choice arrives', () => {
