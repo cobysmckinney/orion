@@ -327,6 +327,42 @@ test("a reflection cannot overwrite edits made after it read the skill, even an 
   assert.match(readSkillFile(name).body, /Edited by hand/);
 });
 
+for (const [change, scenario] of [["description", "a description-only edit"], ["usage", "a new use"], ["none", "no change"]]) {
+  test(`a delayed automatic skill update checks the reviewed revision after ${scenario}`, async () => {
+    const { name } = skill();
+    applyProposal({ action: "create_skill", skill: skill() }, { mode: "auto" });
+    const learner = createLearner({ readConfig: () => ({ mode: "auto", minToolCalls: 1, dailyLimit: 5 }) });
+    const pending = Promise.withResolvers();
+    let notice, request;
+    const review = learner.onRequestFinished({ kind: "turn", outcome: "Finished",
+      info: { toolLog: [call("read_file")], usedSkills: [name] }, skills: readUserSkills(),
+      callModel: prompt => { request = prompt; return pending.promise; },
+      notify: message => { notice = message; } });
+    assert.equal(review.started, true);
+    const file = readSkillFile(name);
+    assert.ok(request.includes(file.body));
+    if (change === "description") writeFileSync(file.path, file.raw.replace(/^description: .*/m, "description: Keep my edit."));
+    if (change === "usage") recordSkillUse(name, true);
+    pending.resolve({ text: JSON.stringify({ action: "update_skill", skill: skill({ description: "Proposed improvement." }) }) });
+    await learner.idle();
+    const saved = readSkillFile(name);
+    if (change === "description") {
+      assert.equal(notice.status, "queued");
+      assert.equal(saved.meta.description, "Keep my edit.");
+      assert.equal(saved.body, file.body, "only the front matter changed");
+      assert.equal(saved.meta.version, 1);
+      assert.equal(existsSync(join(HISTORY_DIR, name)), false);
+      assert.equal(listSuggestions()[0].skill.description, "Proposed improvement.");
+    } else {
+      assert.equal(notice.status, "applied");
+      assert.equal(saved.meta.description, "Proposed improvement.");
+      assert.equal(saved.meta.version, 2);
+      assert.equal(saved.meta.uses, file.meta.uses + Number(change === "usage"));
+      assert.deepEqual(listSuggestions(), []);
+    }
+  });
+}
+
 test("a pending reflection does not recreate a skill the user just undid", () => {
   const name = "restart-print-spooler";
   applyProposal({ action: "create_skill", skill: skill() }, { mode: "auto" });

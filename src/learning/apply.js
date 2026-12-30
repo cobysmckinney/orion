@@ -54,7 +54,9 @@ export function resolveTarget(proposal, skills, seenSkills = null) {
   if (!current) return { rejected: "missing_skill" };
   if (!prior || !seenSkills.some((seen) => seen.toLowerCase() === name) || prior.metadata ||
       reflectedSkillText(prior) !== prior.content) return { ...target, unseen: true };
-  const expected = { version: prior.learned?.version ?? 1, body: prior.content, source: "" };
+  // Pin the copy from before the model call, including a description edited
+  // only in the header. The store checks this same revision under the lock.
+  const expected = { ...skillSnapshot({ meta: prior.learned, body: prior.content }), source: "" };
   return skillMatches(current, expected) ? { ...target, expected } : { ...target, unseen: true };
 }
 
