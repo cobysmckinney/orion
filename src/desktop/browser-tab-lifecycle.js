@@ -15,7 +15,7 @@ export function detachView(tab) {
   try { host.contentView.removeChildView(tab.view); } catch { /* the window is going */ }
 }
 
-export function createTabLifecycle({ tabs, downloads, maxLoadedTabs, restoreTimeoutMs = 20_000, viewScope, chatWorking, livePage, reconnect, placeAll, publishSoon }) {
+export function createTabLifecycle({ tabs, downloads, maxLoadedTabs, restoreTimeoutMs = 20_000, viewScope, chatWorking, livePage, reconnect, publishSoon }) {
   // A pending address belongs only to the page that was opening when it
   // was requested. A tab woken after unloading has a different page.
   async function loadWhenReady(tab, url, restore = null) {
@@ -75,7 +75,7 @@ export function createTabLifecycle({ tabs, downloads, maxLoadedTabs, restoreTime
   }
 
   // Closes a tab's page but keeps the tab: its address and title stay, and
-  // it loads again when used or its chat comes into view. What the page held
+  // it loads again when used or displayed. What the page held
   // (typed text, its place in the page) is gone, which is why only idle
   // chats' tabs with nothing waiting in them are unloaded.
   function unload(tab) {
@@ -90,12 +90,12 @@ export function createTabLifecycle({ tabs, downloads, maxLoadedTabs, restoreTime
     recordDiagnostic("browser_tab_unloaded", { count: loadedCount() });
   }
 
-  // Loads an unloaded tab again, at its address. What is asked of the tab
+  // True when the caller has a new view to place. What is asked of the tab
   // waits for the load (its queue). Past the loaded limit it still loads: a
   // tab in use or in view must work, and the next tab opened makes room.
   function wake(tab) {
     tab.usedAt = Date.now();
-    if (!tab.unloaded) return tab;
+    if (!tab.unloaded) return false;
     const { url, title } = tab.unloaded;
     makeRoom();
     tab.unloaded = null;
@@ -129,9 +129,8 @@ export function createTabLifecycle({ tabs, downloads, maxLoadedTabs, restoreTime
       });
       void loadWhenReady(tab, url, reloading);
     }
-    placeAll();
     publishSoon();
-    return tab;
+    return true;
   }
 
   return { makeRoom, wake, loadWhenReady };

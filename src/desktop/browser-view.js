@@ -12,7 +12,7 @@
 // The panel shows the tabs of the chat in view. Gizmo opens at most
 // MAX_CHAT_TABS tabs in a chat (the user's own tabs do not count); past MAX_LOADED_TABS pages loaded in all, the least
 // recently used tab of an idle chat out of view is unloaded (it keeps its
-// address and title, and loads again when used or its chat is viewed), and
+// address and title, and loads again when used or displayed), and
 // a chat's tabs close when it is settled (Done) or closed (#810).
 //
 // A bot and its scheduled runs use the same profile for sign-ins. A
@@ -268,7 +268,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     return holder;
   }
 
-  const mainUsable = () => Boolean(mainWindow) && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized();
+  const mainUsable = () => !windowless && Boolean(mainWindow) && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized();
   // Only the active tab of the chat in view is on display; a run's never is.
   const displayed = (tab) => !tab.run && tab.scope === viewScope() && tab.id === activeIn(tab.scope) && panelBounds !== null && mainUsable();
 
@@ -292,7 +292,14 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     }
     tab.view.setBounds(target === mainWindow ? panelBounds : { x: 0, y: 0, ...HOLDER_SIZE });
   }
-  const placeAll = () => { for (const tab of tabs.values()) place(tab); };
+  // A chat switch, reopening the panel or closing its selected tab can
+  // bring an unloaded tab into view. Restore just that page before placing
+  // the views, including when a hidden window becomes visible again.
+  function placeAll() {
+    const selected = tabs.get(activeIn(viewScope()));
+    if (selected && displayed(selected)) wake(selected);
+    for (const tab of tabs.values()) place(tab);
+  }
 
   // The window whose Browser panel shows the active tab (null: none).
   const placementEvents = ["minimize", "restore", "hide", "show"];
@@ -314,7 +321,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   const agentActive = (tab, ms) => Boolean(tab.running || (tab.activity && Date.now() - tab.agentAt < ms));
 
   function tabView(tab) {
-    // An unloaded tab loads again as its chat comes into view; until then
+    // An unloaded tab loads again when used or displayed; until then
     // the panel has its address and title.
     if (tab.unloaded) {
       return { id: tab.id, title: tab.unloaded.title, url: tab.unloaded.url, loading: true, canGoBack: false, canGoForward: false, agent: false, crashed: false,
@@ -864,7 +871,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   const newTabView = scope => new WebContentsView({ webPreferences: { session: profiles.session(scope), ...TAB_PREFERENCES } });
 
   const { makeRoom, wake, loadWhenReady } = createTabLifecycle({
-    tabs, downloads, maxLoadedTabs, restoreTimeoutMs, viewScope, chatWorking, livePage, placeAll, publishSoon,
+    tabs, downloads, maxLoadedTabs, restoreTimeoutMs, viewScope, chatWorking, livePage, publishSoon,
     reconnect: tab => connect(tab, newTabView(tab.scope)),
   });
 
@@ -884,15 +891,19 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     }
   }
 
-  // The chat the window shows: its tabs are the panel's, and load again if
-  // they were unloaded. Called by the main process, never with an id from
-  // the renderer it has not checked.
+  // An explicit operation can need a page even with the panel closed.
+  function useTab(tab) {
+    if (wake(tab)) place(tab);
+    return tab;
+  }
+
+  // The chat the window shows. Called by the main process, never with an
+  // id from the renderer it has not checked.
   function showChat(chatId) {
     const next = typeof chatId === "string" && chatId ? chatId : null;
     if (next === chatInView) return;
     chatInView = next;
-    for (const tab of tabsIn(viewScope())) wake(tab);
-    placeAll();
+    if (panelBounds !== null) placeAll();
     publish();
   }
 
@@ -1005,7 +1016,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
 
   // The tab its scope's panel shows.
   function activate(id) {
-    const tab = wake(requireTab(id));
+    const tab = requireTab(id);
+    wake(tab);
     activeTabs.set(tab.scope, tab.id);
     placeAll();
     publish();
@@ -1062,8 +1074,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   function userTab(id, { wake: load = true } = {}) {
     const tab = isTabId(id) ? tabs.get(id) : null;
     if (!tab || !present(tab) || tab.scope !== viewScope()) throw new Error("That tab is not open for this bot.");
-    if (load) wake(tab);
-    return tab;
+    return load ? useTab(tab) : tab;
   }
 
   const user = {
@@ -1134,7 +1145,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       return true;
     },
     close: (id) => closeTab(userTab(id, { wake: false }).id),
-    activate: (id) => activate(userTab(id).id),
+    activate: (id) => activate(userTab(id, { wake: false }).id),
     // The user's answer to a page dialog: OK or Cancel, with a prompt's text.
     async answerDialog(id, dialogId, accept, text) {
       const tab = userTab(id, { wake: false });
@@ -1305,7 +1316,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   function agentTab(id, scope, { wake: load = true } = {}) {
     const tab = requireTab(id);
     if (tab.scope !== scope) throw noTab(id);
-    return load ? wake(tab) : tab;
+    return load ? useTab(tab) : tab;
   }
 
   // A turn in the queue, a reload or a take-over can outlast the call or
@@ -1819,8 +1830,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     endChat(chatId, { closed = true } = {}) {
       if (typeof chatId !== "string" || !chatId || disposed) return;
       const scope = scopeKey({ chat: chatId });
-      for (const tab of [...tabs.values()]) if (tab.scope === scope && present(tab)) closeTab(tab.id, { remember: false });
+      // Closing the whole chat must not select and restore a fallback tab.
       activeTabs.delete(scope);
+      for (const tab of [...tabs.values()]) if (tab.scope === scope && present(tab)) closeTab(tab.id, { remember: false });
       forgetHistory(scope);
       // A Done chat can reopen with its downloads. Switching the browser
       // profile reuses the chat id, so remove the old list as well as its tabs.
