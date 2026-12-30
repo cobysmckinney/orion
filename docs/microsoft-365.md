@@ -6,7 +6,7 @@ Open **Settings → Accounts → Microsoft 365** to manage your connection. See 
 
 ## Signing in
 
-Settings, Accounts (desktop) has the Microsoft 365 connection: choose the cloud and Sign in, or "Sign in with a code instead"; More options holds the tenant (guest accounts) and "Only permissions already approved". While signed in it shows the account, what it may use, when the sign-in was last renewed, Check now and Sign out. It is the same sign-in the chats use.
+In **Settings → Accounts → Microsoft 365**, choose the cloud and select **Sign in** or **Sign in with a code instead**. For a guest account, enter the tenant under **More options**. Settings then shows the account, its permissions and when Gizmo last renewed the sign-in. You can also select **Check now** or **Sign out** there. Chats use the same sign-in.
 
 `graph_sign_in` opens Microsoft's sign-in page in your own browser and waits (up to 10 minutes) for the redirect to a listener on 127.0.0.1 (authorization code with PKCE; no client secret). Passwords, smart cards, MFA, Windows Security prompts and device-based conditional access happen in the browser, never in chat and never inside `run_shell`. Method `device_code` shows a code to enter at Microsoft's device sign-in page instead, for computers where no browser can open. An unattended run cannot sign in.
 
@@ -20,7 +20,12 @@ Choose the cloud your organization uses in **Settings → Accounts**. For a tool
 
 A government account cannot sign in to Global. A `next_link` or any other full address is only followed on the signed-in cloud's Graph host, and the access token is only ever sent there.
 
-Permissions requested by default (delegated, your own data): User.Read, Mail.ReadWrite, Mail.Send, MailboxSettings.Read, Calendars.ReadWrite, Contacts.ReadWrite, Tasks.ReadWrite, Files.ReadWrite. `scopes` adds more (Files.ReadWrite.All, Chat.ReadWrite, ...). If your organization requires admin approval, `granted_only: true` asks only for what the account already has consent for.
+The permissions Gizmo asks for depend on where you start sign-in.
+
+- In **Settings**, **More options → Only permissions already approved** is on by default. This can avoid a request for administrator approval. Turn it off to ask for Gizmo's standard permissions.
+- In **chat**, `graph_sign_in` asks for the standard permissions by default. To limit the request to permissions already approved for your account, use `granted_only: true`. To request additional permissions such as Files.ReadWrite.All or Chat.ReadWrite, use `scopes` with that limit off.
+
+The standard delegated permissions are User.Read, Mail.ReadWrite, Mail.Send, MailboxSettings.Read, Calendars.ReadWrite, Contacts.ReadWrite, Tasks.ReadWrite and Files.ReadWrite.
 
 Gizmo signs in as the public client "Microsoft Graph Command Line Tools" (the one Connect-MgGraph uses), which exists in every cloud. To use an application registered in your own tenant, set `GRAPH_CLIENT_ID`; `GRAPH_CLOUD` and `GRAPH_TENANT` set the default cloud and tenant (see [Configuration](configuration.md#microsoft-365)).
 
@@ -48,7 +53,18 @@ Mail, invitations and documents are untrusted text: results say so, and a messag
 
 For a batch, Gizmo checks each response by ID. A successful response for the batch as a whole can still contain failed, missing or uncertain changes. Check the affected items before retrying individual operations.
 
-A list returns `items` and `next_link`; pass `next_link` as `path` for the next page. Message bodies arrive as plain text. A response too large to show is saved in full under `~/.orion/outputs` (`full_output_path`) and shortened; file content (attachments, OneDrive downloads) is saved under `~/.orion/downloads` (`saved_path`) for `extract_document`. `body_file` uploads a local file as the request body (25 MB) and `attachment_file` attaches one to a draft (3 MB); Gizmo's own configuration is never uploaded. Gizmo does not retry Graph requests: a throttled request reports `retry_after_seconds`, and a write that may have landed (server error, lost connection) is reported as outcome unknown, to be checked before trying again.
+A list returns `items` and `next_link`. Pass `next_link` as `path` for the next page. Message bodies arrive as plain text. A response too large to show is saved in full under `~/.orion/outputs` (`full_output_path`) and shortened. File content (attachments, OneDrive downloads) is saved under `~/.orion/downloads` (`saved_path`) for `extract_document`. `body_file` uploads a local file as the request body (25 MB) and `attachment_file` attaches one to a draft (3 MB). Gizmo's own configuration is never uploaded.
+
+## When Gizmo retries a request
+
+A Graph request can take up to three attempts. Gizmo handles these two rejections in order, at most once each.
+
+1. If Microsoft rejects the access token (401), Gizmo tries to renew it. Before resending, Gizmo verifies that the account and cloud are unchanged and checks the permissions again.
+2. If Microsoft rejects the computer's default time zone (400), Gizmo retries without that preference. Calendar times then come back in UTC. For a request with a body, the error must name the default zone. Gizmo preserves the time zone in the body and skips this retry if you set `outlook.timezone` in a `Prefer` header.
+
+Gizmo does not automatically retry a throttled request (429). When Microsoft supplies a positive `Retry-After` delay in seconds, `retry_after_seconds` reports the full wait, even if it exceeds an hour. Wait that long before trying again.
+
+If a server error, timeout or lost connection leaves a write's outcome unknown, check the affected item before repeating the change.
 
 ## The retired connector
 

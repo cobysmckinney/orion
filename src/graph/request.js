@@ -264,9 +264,10 @@ function graphError(json, text) {
   return { code, message: message.replace(/\s+/g, " ").trim().slice(0, MAX_ERROR_CHARS) };
 }
 
+// Report Microsoft's delay to the caller. No local retry is scheduled here.
 function retryAfterSeconds(response) {
-  const seconds = Number(response.headers.get("retry-after"));
-  return Number.isFinite(seconds) && seconds > 0 ? Math.min(Math.ceil(seconds), 3_600) : null;
+  const seconds = Math.ceil(Number(response.headers.get("retry-after")));
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
 }
 
 // What to make of a 403. A request whose permission was known to be missing

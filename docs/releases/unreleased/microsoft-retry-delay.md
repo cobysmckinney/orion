@@ -1,0 +1,1 @@
+When Microsoft 365 asks you to wait more than an hour before trying again, Gizmo now reports the full delay. The Microsoft 365 guide explains when Gizmo retries a request and which permissions it asks for in Settings and in chat.

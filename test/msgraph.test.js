@@ -2016,6 +2016,25 @@ test("a rejected token is renewed once and the request resent; a second 401 is f
   assert.equal(failed.not_executed, true);
 });
 
+test("a Graph read can renew once and then drop the refused default time zone once", async () => {
+  // Refused zones are remembered for the rest of this process.
+  const timeZone = "Fixture/AfterRenewal";
+  const session = fakeSession();
+  const graph = fakeGraph(json({}, 401),
+    json({ error: { code: "TimeZoneNotSupportedException", message: "Unsupported time zone " + timeZone } }, 400),
+    json({ value: [{ id: "event" }] }));
+  const result = await sendGraphRequest({ path: "/me/events" }, { session, fetch: graph.fetch, timeZone });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.items, [{ id: "event" }]);
+  assert.match(result.time_zone_note, /UTC/);
+  assert.deepEqual(session.calls, [false, true]);
+  assert.deepEqual(graph.requests.map(request => request.headers.Authorization),
+    ["Bearer token-1", "Bearer token-2", "Bearer token-2"]);
+  const preferred = 'outlook.body-content-type="text", outlook.timezone="Fixture/AfterRenewal", IdType="ImmutableId"';
+  assert.deepEqual(graph.requests.map(request => request.headers.Prefer),
+    [preferred, preferred, 'outlook.body-content-type="text", IdType="ImmutableId"']);
+});
+
 test("stopping a request releases the caller during shared renewal and never sends a late write", async () => {
   const args = { method: "PATCH", path: "/me/messages/A", body: { isRead: true } };
   for (const after401 of [false, true]) {
@@ -2100,13 +2119,21 @@ test("Graph errors: what was refused, what may have happened, and when to retry"
   const conflict = await sendGraphRequest({ method: "PATCH", path: "/me/todo/lists/L/tasks/T", body: {} }, { session: fakeSession(), fetch: fakeGraph(json({ error: { code: "PreconditionFailed", message: "etag" } }, 412)).fetch });
   assert.equal(conflict.not_executed, true);
 
-  const throttled = await sendGraphRequest({ path: "/me/messages" }, { session: fakeSession(), fetch: fakeGraph(json({ error: { code: "TooManyRequests", message: "slow down" } }, 429, { "retry-after": "17" })).fetch });
-  assert.equal(throttled.retry_after_seconds, 17);
-
   const crashed = await sendGraphRequest({ method: "POST", path: "/me/sendMail", body: { message: {} } }, { session: fakeSession(), fetch: fakeGraph(new Response("upstream timeout", { status: 504, headers: { "content-type": "text/plain" } })).fetch });
   assert.equal(crashed.outcome_unknown, true);
   assert.match(crashed.note, /may have been applied/);
   assert.match(crashed.error, /504: upstream timeout/);
+});
+
+test("Graph reports the provider's retry delay without shortening it or resending a throttled request", async () => {
+  for (const [header, delay] of [["17", 17], ["7200", 7200], ["1.2", 2], ["-1", undefined], ["invalid", undefined],
+    ["9007199254740993", undefined]]) {
+    const graph = fakeGraph(json({ error: { code: "TooManyRequests", message: "slow down" } }, 429, { "retry-after": header }));
+    const result = await sendGraphRequest({ path: "/me/messages" }, { session: fakeSession(), fetch: graph.fetch });
+    assert.equal(result.status, 429);
+    assert.equal(result.retry_after_seconds, delay, header);
+    assert.equal(graph.requests.length, 1, header);
+  }
 });
 
 // One rule decides whether a failed write may have been applied, for a single
@@ -3230,6 +3257,16 @@ test("features' background work starts and stops together, and one failure does 
 
 // ---------------------------------------------------------------------------
 // Settings, Accounts
+
+test("Settings defaults to approved permissions only and graph_sign_in requires an explicit opt-in for that limit", async () => {
+  const desktop = connectionsView.signInRequest("Global", "browser", connectionsView.SIGN_IN_DEFAULTS);
+  assert.equal(signInOptions(desktop).grantedOnly, true);
+  const session = fakeUiSession();
+  const signIn = featureWith(session).handlers.graph_sign_in;
+  await signIn({});
+  await signIn({ granted_only: true });
+  assert.deepEqual(session.state.signIns.map(options => options.grantedOnly), [false, true]);
+});
 
 test("Settings sign-in requests are checked before they reach the sign-in", () => {
   assert.deepEqual(signInOptions({ cloud: "USGovDoD" }), { cloud: "USGovDoD", method: "browser", tenant: undefined, grantedOnly: false });
