@@ -41,6 +41,7 @@ test("the source archive contains one application bundle, its launcher, worker e
     "src/desktop/dist/index.html", "src/desktop/dist/assets/index.js", "src/desktop/dist/assets/pcm-capture-worklet.js",
     "src/desktop/preload.cjs", "src/desktop/crashed.html", "src/desktop/icons/orion.ico", "src/desktop/electron-runtime.json",
     "src/apps/key-worker.js", "src/desktop/history-worker.js", "src/desktop/run-summary-worker.js",
+    "src/list-files-worker.js", "src/document-worker.js",
     "src/script-check-worker.ps1", "src/skills/ask_bot.md", "src/dictation/parakeet-model.json", "src/dictation/worker.js",
     "src/desktop/pdf-print-main.js", "src/pdf-worker.js", "src/artifacts/preview-worker.js", "src/session-writer.js", "scripts/install-orion.ps1", "README.md"]) {
     assert.ok(paths.includes(path), path);
@@ -147,10 +148,16 @@ test("the bundled installer verifies the signed archive before installing its ru
   assert.ok(readFileSync(join(directory, APPLICATION)).equals(app.code));
 });
 
-test("the installed preview worker can read a workbook without the checkout's modules", async () => {
-  const { buildXlsx, normalizeSheets } = await import("../src/documents/xlsx-writer.js");
+test("the installed workers can build, verify and preview a workbook without the checkout's modules", async () => {
+  const { createWorkerQueue } = await import("../src/worker-queue.js");
+  const workbook = createWorkerQueue(pathToFileURL(join(copy, "src", "documents", "xlsx-worker.js")),
+    { label: "Workbook", timeoutMs: 10_000, scoped: false, idleMs: 1 });
+  const sheets = [{ rows: [["<installer>"]] }];
+  const { bytes, outline } = await workbook({ sheets });
+  assert.match(outline, /<installer>/);
+  assert.deepEqual(await workbook({ sheets, bytes }), { cells: 1 });
   const path = join(root, "preview.xlsx");
-  writeFileSync(path, buildXlsx(normalizeSheets([{ rows: [["<installer>"]] }])));
+  writeFileSync(path, bytes);
   const worker = new Worker(join(copy, "src", "artifacts", "preview-worker.js"), { workerData: { kind: "xlsx", path } });
   try {
     const [result] = await once(worker, "message");
@@ -189,6 +196,38 @@ test("bundled search, bot history and transfer run in their own workers", async 
     const [result] = await once(worker, "message");
     assert.match(result.error, /Unknown transfer action/);
   } finally { await worker.terminate(); }
+});
+
+test("the installed listing worker pages by size without the checkout", async () => {
+  const { modules } = await load(APPLICATION);
+  const { TOOL_REGISTRY } = await modules["tools.js"]();
+  const path = join(root, "listing");
+  mkdirSync(path);
+  writeFileSync(join(path, "alpha"), "a");
+  writeFileSync(join(path, "beta"), "bb");
+  const list = start => TOOL_REGISTRY.list_files({ path, sort: "size", start, max_items: 1 }, { signal: new AbortController().signal });
+  const first = await list(1);
+  assert.equal(first.error, undefined);
+  assert.equal(first.files[0].name, "beta");
+  assert.equal((await list(first.next_start)).files[0].name, "alpha");
+});
+
+test("the installed file read worker can return successive pages without the checkout", async () => {
+  const { modules } = await load(APPLICATION);
+  const { TOOL_REGISTRY } = await modules["tools.js"]();
+  const path = join(root, "read.csv");
+  writeFileSync(path, "ID,Invoice,Invoice\r\n1,paid,paid");
+  const context = { signal: new AbortController().signal };
+  const read = start_line => TOOL_REGISTRY.read_file({ path, start_line, max_lines: 1 }, context);
+  const first = await read(1);
+  assert.equal(first.error, undefined);
+  assert.equal(first.content, "ID,Invoice,Invoice\r\n");
+  const found = await TOOL_REGISTRY.extract_document({ path, query: "invoice" }, context);
+  assert.equal(found.error, undefined);
+  assert.deepEqual(found.matches.map(hit => hit.location.column_index), [2, 3]);
+  const next = await read(first.next_start);
+  assert.equal(next.content, "1,paid,paid");
+  assert.equal(next.revision, first.revision);
 });
 
 test("the installed report reader can serve multiple views without the checkout", async () => {

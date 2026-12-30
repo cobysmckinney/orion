@@ -111,7 +111,11 @@ function checkFindings(findings, observed, requireSources, gaps) {
 // as the task judges its own (wasRetried).
 export function changesFrom(evidence, actionIds) {
   if (!evidence || !actionIds?.size) return [];
-  return evidence.actions.filter((action) => actionIds.has(action.id)).map((action) => ({
+  // The child's IDs are in dispatch order. A snapshot can move any verified
+  // edit to the archive, leaving an earlier failed attempt in the active list.
+  const receipts = new Map(evidence.actions.map((action) => [action.id, action]));
+  for (const action of evidence.archived ?? []) receipts.set(action.id, { ...action, state: "verified" });
+  return Array.from(actionIds, (id) => receipts.get(id)).filter(Boolean).map((action) => ({
     id: action.id, tool: action.name, state: action.state, ...(typeof action.target === "string" ? { target: action.target } : {}),
     ...(wasRetried(action, evidence.actions, evidence.archived) ? { retried: true } : {}),
   }));

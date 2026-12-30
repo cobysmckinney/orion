@@ -98,7 +98,7 @@ import { isElectronExecutable } from '../launcher-executable.js';
 import { notifyExecute } from '../notify.js';
 import { createQuitTeardown, trackQuitRequests } from './quit-teardown.js';
 import { HOST_CHECK_MS, closeOutcome, createHostCheck, createTrayIcon, firstCloseToTray, hasScheduledWork, hasTray, quitPromptOptions,
-  createResidentClaim, startsHidden, trayExplanation, trayMenuTemplate, trayPlace } from './tray-host.js';
+  createResidentClaim, startsHidden, startsResident, trayExplanation, trayMenuTemplate, trayPlace } from './tray-host.js';
 import { holdDaemon } from '../scheduler-daemon.js';
 import { readJobs, SCHEDULING_PAUSED } from '../schedule.js';
 import { checkRendererError, crashLoop, crashPageAction, createReportGate, rendererIncidentError } from './renderer-errors.js';
@@ -126,18 +126,20 @@ let closing = false, inBackground = false, stopEverything = false, relaunchReque
 // The tray host (./tray-host.js), on Windows and macOS: inTray while the
 // window is hidden and Gizmo goes on in the tray. STARTED_HIDDEN: the
 // sign-in entry (or a hidden restart into an update) started it so.
+// RESIDENT_BY_CHOICE: the sign-in entry originally started this host.
 // relaunchHidden: the restart into an update starts the new release hidden.
 // trayIcon and hostCheck are set once Electron is ready. resident: the
 // background scheduler's place, held while in the tray (its claim takes a
 // lease first, #779).
 const TRAY = hasTray();
 const STARTED_HIDDEN = TRAY && startsHidden();
+const RESIDENT_BY_CHOICE = TRAY && startsResident();
 let openedDuringStartup = false;
 let inTray = false, relaunchHidden = false, restoreMaximized = false, trayIcon = null, hostCheck = null;
 // What the next window brings back after Restart (#998): set by the window's
 // Restart or Try again just before the restart (restoreForNextWindow), and
 // taken once from the file by this process's first ready() (restoreTaken).
-let restoreForNextWindow = null, restoreTaken = false;
+let restoreForNextWindow = null, restoreTaken = false, savingRestartDraft = false;
 const resident = createResidentClaim(() => holdDaemon());
 // A quit asked for from outside the window: its close quits, never hides.
 const quitRequests = trackQuitRequests(app);
@@ -370,18 +372,20 @@ function showChat(chatId) {
 const markLaunch = createLaunchTimings();
 markLaunch('main_started');
 
-// The boot guard (src/update/boot-guard.js) falls back to the previous
-// release after starts that never became healthy: healthy is the renderer
-// mounted and this process up HEALTHY_AFTER_MS after that, or a clean quit
-// after it mounted.
-let rendererMounted = false;
+// The boot guard counts a start as healthy after the same renderer stays
+// mounted for HEALTHY_AFTER_MS, or on a clean quit after it mounted. The
+// timer identifies that mount until a crash invalidates it (#1125).
+let rendererHealthTimer = null;
 const markHealthy = () => { try { markLaunchHealthy('desktop', LAUNCHED_RELEASE); } catch { /* the record is best effort */ } };
 function rendererDidMount() {
-  if (rendererMounted) return;
-  rendererMounted = true;
-  setTimeout(markHealthy, HEALTHY_AFTER_MS).unref?.();
+  if (rendererHealthTimer !== null) return;
+  const timer = setTimeout(() => {
+    if (rendererHealthTimer === timer) markHealthy();
+  }, HEALTHY_AFTER_MS);
+  rendererHealthTimer = timer;
+  timer.unref?.();
 }
-app.on('will-quit', () => { if (rendererMounted) markHealthy(); });
+app.on('will-quit', () => { if (rendererHealthTimer !== null) markHealthy(); });
 // 'quit' comes once nothing can cancel the quit any more.
 app.on('quit', closeLaunchRecord);
 
@@ -743,17 +747,26 @@ function installSettingsHandlers() {
   handle('use-model', (id, model, chatId) => providers.useModel(id, model, chatId));
 }
 
-// Starts the active release in a new window, then closes this one (see the
-// close handler). What the window handed over is written first, for the next
-// window (#998).
+// Save the chats and the window's draft before closing. The close handler
+// starts the active release once this process has released the chats (#998).
 function restartIntoUpdate(scheduler) {
+  // Reject the request while the window can still clear its pending
+  // restart and keep the draft. This also covers a hidden tray restart
+  // and a confirmed import, whose caller clears the pending import on error.
+  if (closing || stopEverything || relaunchRequested || confirmingQuit || window.isDestroyed()) throw new Error('Gizmo is closing.');
+  if (transfers.busy && !transfers.pending) throw new Error('Finish the transfer before restarting.');
+  if (!chats.prepareQuit()) throw new Error(CHAT_SAVE_FAILED + ' Try restarting again.');
   relaunchRequested = true;
   // The update is ready and the restart accepted. Don't let a pending
   // schedule check start a run while we save the window's draft.
   scheduler.stop();
   const restore = restoreForNextWindow;
-  const close = () => { if (window && !window.isDestroyed()) window.close(); };
+  const close = () => {
+    savingRestartDraft = false;
+    if (window && !window.isDestroyed()) window.close();
+  };
   if (!restore) { close(); return; }
+  savingRestartDraft = true;
   saveRestartRestore(restore).catch(() => { /* the window's own copy may still bring it back */ }).finally(close);
 }
 
@@ -785,7 +798,7 @@ function startNewWindow() {
   try { session.defaultSession.flushStorageData(); } catch { /* best effort */ }
   app.releaseSingleInstanceLock();
   resident.release();
-  spawn(...relaunchCommand({ node, root: installRoot(PACKAGE_ROOT), hidden: relaunchHidden })).unref();
+  spawn(...relaunchCommand({ node, root: installRoot(PACKAGE_ROOT), hidden: relaunchHidden, residentByChoice: RESIDENT_BY_CHOICE })).unref();
 }
 
 // Settings, Updates: background checks and downloads, the release channel,
@@ -1204,14 +1217,51 @@ function installAppIdentity() {
 // An explicit Quit can interrupt a scheduled run even if no chat is working.
 // The hidden window cannot parent a dialog when the tray menu is open.
 let confirmingQuit = false;
-async function confirmQuit() {
-  if (confirmingQuit) return false;
+const CHAT_SAVE_FAILED = 'Gizmo couldn’t save all your open chats.';
+async function askAboutQuit(options) {
+  if (confirmingQuit) return {};
   confirmingQuit = true;
   try {
-    const options = quitPromptOptions(chats.runningTasks().length, scheduler.runCount);
-    const answer = await (inTray ? dialog.showMessageBox(options) : dialog.showMessageBox(window, options));
-    return answer.response === 0;
+    return await (inTray ? dialog.showMessageBox(options) : dialog.showMessageBox(window, options));
   } finally { confirmingQuit = false; }
+}
+
+// Only runs still active need permission to stop. A replacement can
+// leave the count unchanged while a native question is on screen.
+function newScheduledRunSince(shown) {
+  return scheduler.runTokens.some(token => !shown.includes(token));
+}
+
+function stayOpenForNewTask() {
+  dialog.showErrorBox('Gizmo stayed open', 'A new task started. Review the work in progress before quitting again.');
+  return false;
+}
+
+async function confirmQuit() {
+  const scheduled = scheduler.runTokens;
+  const options = quitPromptOptions(chats.runningTasks().length, scheduled.length);
+  if ((await askAboutQuit(options)).response !== 0) return false;
+  if (newScheduledRunSince(scheduled)) return stayOpenForNewTask();
+  return true;
+}
+
+// Only a person quitting can choose to lose unsaved work. Keep the
+// scheduler, recovery ownership and window intact throughout retries.
+async function retryFinalSave() {
+  const running = new Set(chats.runningTasks().map(task => task.id));
+  const scheduled = scheduler.runTokens;
+  for (;;) {
+    const { response } = await askAboutQuit({
+      type: 'warning', title: 'Gizmo', message: CHAT_SAVE_FAILED,
+      detail: 'Retry saving, or cancel to keep working. If you quit without saving, you may lose recent messages and changes to your chat list.',
+      buttons: ['Retry', 'Cancel', 'Quit without saving'], defaultId: 0, cancelId: 1, noLink: true,
+    });
+    if (response !== 0 && response !== 2) return false;
+    if (closing || stopEverything || relaunchRequested || transfers.pending || transfers.busy || window.isDestroyed()) return false;
+    // The previous choice to stop work cannot apply to a newly started task.
+    if (newScheduledRunSince(scheduled) || chats.runningTasks().some(task => !running.has(task.id))) return stayOpenForNewTask();
+    if (response === 2 || chats.prepareQuit()) return true;
+  }
 }
 
 // Closing the window normally lets a scheduled run finish. The saved
@@ -1219,6 +1269,7 @@ async function confirmQuit() {
 // Resolves "background", "stop" or null (cancelled).
 async function closeChoice() {
   if (stopEverything) return 'stop';
+  if (confirmingQuit) return null;
   if (relaunchRequested) return 'background';
   if (quitRequests.asked() && scheduler.runInFlight) return await confirmQuit() ? 'stop' : null;
   if (!chats.anyTaskRunning()) return 'background';
@@ -1228,12 +1279,12 @@ async function closeChoice() {
   // A quit from the Dock while in the tray: the question needs the window.
   if (inTray) bringWindowForward();
   if (window.isMinimized()) window.restore();
-  const runInFlight = scheduler.runCount;
+  const scheduled = scheduler.runTokens;
   const place = TRAY && !quitRequests.asked() ? trayPlace() : null;
-  const options = closePromptOptions(chats.runningTasks(), { trayPlace: place, runInFlight });
-  const { choice, remember } = closePromptAnswer(await dialog.showMessageBox(window, options));
+  const options = closePromptOptions(chats.runningTasks(), { trayPlace: place, runInFlight: scheduled.length });
+  const { choice, remember } = closePromptAnswer(await askAboutQuit(options));
   // A scheduled run could have started while the chat question was open.
-  if (choice === 'stop' && scheduler.runCount > runInFlight && !await confirmQuit()) return null;
+  if (choice === 'stop' && newScheduledRunSince(scheduled) && !await confirmQuit()) return null;
   // Saved without holding up the window on another process's lock (#915).
   if (remember) saveConfigAsync({ ON_CLOSE: remember }).catch(() => { /* asks again next time */ });
   recordDiagnostic('desktop_close_choice', { outcome: choice ?? 'cancel', mode: remember ? 'remembered' : 'once' });
@@ -1292,9 +1343,13 @@ function installTrayHost(scheduler) {
   // Quit stops every chat and a run in progress. Cancel leaves the host,
   // scheduler and tray claim intact.
   async function quitFromTray({ ask = true } = {}) {
-    if (closing || stopEverything) return;
+    if (closing || stopEverything || confirmingQuit || relaunchRequested) return;
     if (ask && (scheduler.runInFlight || chats.anyTaskRunning()) && !await confirmQuit()) return;
     if (closing || stopEverything || relaunchRequested) return;
+    if (!chats.prepareQuit()) {
+      if (!ask) { hostCheck.reset(); return; }
+      if (!await retryFinalSave()) return;
+    }
     stopEverything = true;
     recordDiagnostic('desktop_tray', { outcome: ask ? 'quit' : 'idle_quit' });
     scheduler.stop({ endRun: true });
@@ -1312,7 +1367,7 @@ function installTrayHost(scheduler) {
     runInFlight: () => scheduler.running,
     updateReady: () => Boolean(updates?.view().ready),
     scheduledWork: scheduledWorkExists,
-    residentByChoice: () => STARTED_HIDDEN,
+    residentByChoice: () => RESIDENT_BY_CHOICE,
     restart: () => {
       relaunchHidden = true;
       recordDiagnostic('desktop_tray', { outcome: 'idle_restart' });
@@ -1361,6 +1416,8 @@ app.whenReady().then(async () => {
   };
   window.webContents.on('render-process-gone', (_event, details) => {
     if (details.reason === 'clean-exit') return;
+    clearTimeout(rendererHealthTimer);
+    rendererHealthTimer = null;
     const saved = reportIncident('renderer_gone', { error: details.reason, phase: 'desktop' });
     pruneDumpsSoon();
     if (closing || window.isDestroyed()) return;
@@ -1492,7 +1549,8 @@ app.whenReady().then(async () => {
   // without waiting on the stuck work.
   handle('force-quit', async () => {
     if (scheduler.runInFlight && !await confirmQuit()) return false;
-    if (closing || stopEverything || relaunchRequested) return false;
+    if (closing || stopEverything || relaunchRequested || confirmingQuit) return false;
+    if (!chats.prepareQuit() && !await retryFinalSave()) return false;
     scheduler.stop({ endRun: true });
     closing = true;
     stopEverything = true;
@@ -1539,7 +1597,7 @@ app.whenReady().then(async () => {
     // Only the shutdown path may destroy the window. A repeated close
     // must not interrupt saving chats, releasing locks or a transfer.
     event.preventDefault();
-    if (closing) return;
+    if (closing || (savingRestartDraft && !stopEverything)) return;
     // Wait for file copies and cleanup even on Quit. A confirmed import
     // deliberately closes the window from inside apply(), before it returns.
     if (transfers.busy && !transfers.pending) {
@@ -1556,26 +1614,37 @@ app.whenReady().then(async () => {
     if (stopEverything) { closeWindow('stop'); return; }
     if (choosing) return;
     choosing = true;
-    closeChoice().catch(error => {
+    closeChoice().then(choice => {
+      if (!choice) quitRequests.reset();
+      if (choice && !closing && !window.isDestroyed()) return closeWindow(choice);
+    }).catch(error => {
+      quitRequests.reset();
       recordDiagnostic('desktop_close_failed', { error });
       globalActivity('Gizmo could not ask how to close. The window stayed open.', 'error');
-      return null;
-    }).then(choice => {
-      choosing = false;
-      if (!choice) quitRequests.reset();
-      if (choice && !closing && !window.isDestroyed()) closeWindow(choice);
-    });
+    }).finally(() => { choosing = false; });
   });
   // choice: "background" keeps chats with a task working without the
   // window (in the tray where there is one); "stop" stops them and quits.
-  const closeWindow = choice => {
-    // The user left the shown chat: Gizmo may mark it Done now, before
-    // the chats quit (./chats/model-done.js).
-    try { chats.windowLeft(); } catch { /* best effort */ }
+  const closeWindow = async choice => {
     // Only a task goes on without the window; an open picker or setup prompt does not.
     const outcome = closeOutcome({ tray: TRAY && !quitRequests.asked(), choice: stopEverything ? 'stop' : choice, relaunching: relaunchRequested,
       tasksRunning: chats.anyTaskRunning(), runInFlight: scheduler.runInFlight, scheduledWork: scheduledWorkExists() });
-    if (outcome === 'tray') { enterTray({ explain: true }); return; }
+    if (outcome === 'tray') {
+      try { chats.windowLeft(); } catch { /* best effort */ }
+      enterTray({ explain: true });
+      return;
+    }
+    if (!stopEverything && !chats.prepareQuit()) {
+      if (relaunchRequested || transfers.pending) {
+        relaunchRequested = relaunchHidden = false;
+        hostCheck?.reset();
+        if (transfers.pending) await transfers.finish(false).catch(() => {});
+        if (!inTray) dialog.showErrorBox('Gizmo stayed open', CHAT_SAVE_FAILED + ' Try restarting again.');
+        quitRequests.reset();
+        return;
+      }
+      if (!await retryFinalSave()) { quitRequests.reset(); return; }
+    }
     closing = true;
     clearInterval(autoDoneTimer);
     if (choice === 'stop') stopEverything = true;
@@ -1596,21 +1665,25 @@ app.whenReady().then(async () => {
     // background scheduler's place and the browser profile (#914). The
     // browser's hidden window goes first, so closing this one ends Gizmo.
     const finish = async chatsClosed => {
+      let launch = false;
       try {
         const idle = (relaunching || stopEverything) && await scheduler.idle({ timeoutMs: 10_000 });
         await trayClosed;
         browser.dispose();
         artifacts.dispose();
+        const ready = idle && chatsClosed === true && !stopEverything;
+        launch = relaunching && ready;
         if (transfers.pending) {
           flushLedger();
-          const result = await transfers.finish(idle && chatsClosed === true && !stopEverything, app.getAppMetrics().map(item => item.pid));
+          const result = await transfers.finish(ready, app.getAppMetrics().map(item => item.pid));
           if (result) await dialog.showMessageBox(window, result);
         }
+        if (relaunching && !ready && !stopEverything) throw new Error('Gizmo could not finish closing your chats or scheduled work. Open Gizmo again to continue.');
       } catch (error) {
-        if (error.incomplete) relaunchRequested = false;
+        if (error.incomplete) launch = false;
         if (transfers.pending || relaunching) dialog.showErrorBox('Gizmo could not finish restarting', error.message);
       } finally {
-        startNewWindow();
+        if (launch) startNewWindow();
         if (!window.isDestroyed()) window.destroy();
       }
     };
