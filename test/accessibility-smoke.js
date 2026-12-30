@@ -198,9 +198,12 @@ const botMenu = id => `${botRow(id)} [role=menu]`;
 // Right-click a bot even while another one is open. The first menu item
 // gets focus and the built-in context menu must be suppressed.
 async function openBotMenu(id) {
+  // Scrolling the sidebar dismisses a menu. Let the scroll from moving
+  // or revealing the bot finish before right-clicking its new position.
+  await js(`document.querySelector('${botRow(id)} .chat-open').scrollIntoView({ block: 'nearest' })`);
+  await nextPaint();
   const prevented = await js(`(() => {
     const row = document.querySelector('${botRow(id)} .chat-open');
-    row.scrollIntoView({ block: 'nearest' });
     const { left, top, width, height } = row.getBoundingClientRect();
     return !row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true,
       button: 2, clientX: left + width / 2, clientY: top + height / 2 }));
