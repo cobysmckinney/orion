@@ -1,6 +1,5 @@
 import React, { memo, useCallback, useLayoutEffect, useState } from 'react';
 import { BotAvatar } from './BotAvatar.jsx';
-import { MAIN_BOT } from './bot-appearance.js';
 import { FOLDER_SETTINGS } from './bots-view.js';
 import { useChatActions } from './chat-actions.js';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';

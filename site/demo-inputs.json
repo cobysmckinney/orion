@@ -56,7 +56,7 @@
     "src/desktop/renderer/BotEditor.jsx": "04097a00e666da7a9d0301ac8f52e66c867c7323b6e0a9835a32f71343ee46f4",
     "src/desktop/renderer/BotGroupEditor.jsx": "b78154bb3df7ed8721a3247ed97da08aebe59418b5373d242a572c9aee7bc3c1",
     "src/desktop/renderer/BotNotebook.jsx": "622249d36d2aaf80f195689691440b7a47d1857b66cf38bae64514119bb7fa2e",
-    "src/desktop/renderer/BotPanel.jsx": "8ac11c468829c7351c66c45240443f04c0e21678cec4a3993e14b59e07312a31",
+    "src/desktop/renderer/BotPanel.jsx": "74eb41dab1f00485cd13bd8dbda072f18981ef62f663acc842ef08b3bc67e3e7",
     "src/desktop/renderer/BotsPage.jsx": "ed3f10e757b0dbd887aadf7df75ca46b66fa97da2be9e197edb0e84ecee6686b",
     "src/desktop/renderer/Briefing.jsx": "cb64a0a27967ba533ab8e14782fbbdea5fc459947d404afbc389d05f1eb24225",
     "src/desktop/renderer/BrowserPanel.jsx": "66b1bea2f7c2a5717a1280bdb283cd17f1e651f2cc0308cbfd4aedb26f680d1c",
