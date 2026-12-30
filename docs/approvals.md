@@ -78,7 +78,7 @@ Use a tool name or `*` in `tool`. For `run_shell`, `command` takes a regular exp
 
 A `path` uses a glob, with `**` matching across folders. All path arguments must match for an allow rule to apply. A single match triggers a block or a request for approval, so a move into or out of a protected folder is covered.
 
-Review the scope of **Always allow** before confirming. A file rule can cover the entire working folder and its subfolders. A local shell rule applies to the exact command in the specified folder while the scripts it runs remain unchanged. If the rules change while the prompt is open, Gizmo stops the action for another review. It saves a new rule only after the action succeeds.
+Review the scope of **Always allow** before confirming. A file rule can cover the entire working folder and its subfolders. A local shell rule applies to the exact command in the specified folder while the scripts it runs remain unchanged. If the rules change while the prompt is open, your answer still counts when the new rules allow the action or ask for the same reason. Otherwise Gizmo stops the action for another review. A follow-up you send while a prompt is open closes the prompt, and Gizmo asks again if the action is still needed. It saves a new rule only after the action succeeds.
 
 You can reorder or remove rules in **Settings → Rules**. Gizmo’s file tools refuse to change the rules file. Other programs running under your account can still access it.
 
