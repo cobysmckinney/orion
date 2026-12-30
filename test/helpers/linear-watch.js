@@ -28,6 +28,8 @@ export function linearFixture(store) {
     assert.doesNotMatch(query, /mutation|title|description|assignee/);
     box.calls.push(variables.id);
     await box.beforeResponse?.();
+    // An outage throws like fetch or answers with a bare status.
+    if (box.outage) return box.outage();
     return Response.json({ data: { issue: box.issue }, errors: box.errors });
   }
   box.restart = () => {

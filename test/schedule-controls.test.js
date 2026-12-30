@@ -35,6 +35,9 @@ test('the scheduler and trigger explain waiting files before and after pausing',
     const waiting = markup(EventDetails, { job: { event: { source: 'file', action: 'run', retrying: true } } });
     assert.match(waiting, /working folder is unavailable.*waiting files/);
     assert.doesNotMatch(waiting, /inbox was unavailable/i);
+    const linear = event => markup(EventDetails, { job: { event: { source: 'linear', action: 'notify', ...event } } });
+    assert.match(linear({ retrying: true }), /Linear could not be reached\. Gizmo will try again at the next check/);
+    assert.match(linear({ gap: 'Three checks failed.', outage: true }), /Three checks failed.*Review missed items/);
     assert.match(details('run'), /skips waiting files.*Review missed items to include up to 20 files/);
     assert.match(details('notify'), /skips waiting files.*Review missed items/);
     for (const source of ['gmail', 'outlook', 'task', 'linear']) {
