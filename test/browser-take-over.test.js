@@ -37,6 +37,157 @@ async function settled(promise) {
 }
 const NOTE = "Book the afternoon instead, the morning is taken";
 
+// A two-field form and Save. Hold a DevTools reply after the page received
+// the command, so Take over can land between any two input events (#1096).
+async function pauseInput(browser, operation, args, pauseAt) {
+  const url = "https://forms.example/";
+  const { tab } = await browser.run("open", { url }, chat);
+  const page = stand.contentsOf(url);
+  const reached = Promise.withResolvers(), resume = Promise.withResolvers();
+  const input = [];
+  let text = "";
+  page.onCommand = async (method, params) => {
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+    if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
+    if (method === "Runtime.evaluate") {
+      const call = /"method":"(\w+)"/.exec(params.expression)?.[1];
+      const result = {
+        inspectFill: { fields: [{ target: "Name" }, { target: "City" }], submit: { target: "Save" } },
+        focusField: { target: "Field" }, fieldValue: { value: text, length: text.length },
+        locate: { x: 10, y: 20, target: "Save" },
+      }[call];
+      return { result: { value: { result, nextRef: 4 } } };
+    }
+    if (method.startsWith("Input.")) {
+      if (method === "Input.insertText") text = params.text;
+      input.push(params.type ?? params.text);
+      // The first move aims at Save. The second immediately precedes the press.
+      const aiming = params.type === "mouseMoved" && input.at(-2) !== "mouseMoved";
+      if (!aiming && input.at(-1) === pauseAt) { reached.resolve(); await resume.promise; }
+    }
+    return {};
+  };
+  const action = browser.run(operation, { tab, ...args }, chat);
+  const early = await Promise.race([reached.promise, action]);
+  assert.equal(early, undefined, `Did not reach ${pauseAt}: ${JSON.stringify(early)}`);
+  return { tab, page, input, action, resume: resume.resolve };
+}
+
+for (const handBack of [false, true]) {
+  test(`Take over after typing blocks Enter and leaves new popups with the user${handBack ? " even after an immediate hand-back" : ""}`, { skip }, async t => {
+    const browser = manager(`take-over-type-${handBack}`);
+    t.after(() => browser.dispose());
+    const { tab, page, input, action, resume } = await pauseInput(browser, "type", { ref: "e1", text: "Ada", submit: true }, "Ada");
+    const popup = () => {
+      const answer = page.openHandler({ url: "https://forms.example/help" });
+      assert.equal(answer.action, "allow");
+      answer.createWindow({});
+      return browser.view().tabs.at(-1);
+    };
+    assert.equal(browser.user.takeOver(tab), true);
+    const during = popup();
+    browser.user.activate(tab);
+    page.emit("update-target-url", {}, "https://forms.example/help");
+    assert.equal(tabOf(browser, tab).link.agent, false);
+    page.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "r", control: true });
+    if (handBack) browser.user.handBack(tab);
+    resume();
+    const result = await action;
+    assert.deepEqual(input, ["Ada"]);
+    assert.equal(result.outcome_unknown, true);
+    assert.match(result.error, /user took over/i);
+    assert.equal(result.submitted, undefined);
+    assert.equal(result.opened_tabs, undefined, "the user's popup is not the interrupted action's");
+    assert.equal(result.tab, tab);
+    assert.equal(tabOf(browser, tab).agent, false);
+    assert.deepEqual(page.reloads, ["reload"], "manual shortcuts work before the driver has finished");
+    assert.equal(during.byAgent, false);
+    assert.equal(popup().byAgent, false, "no grace period for the interrupted action");
+    assert.equal((await browser.run("close_tab", { tab: during.id }, chat)).not_executed, true);
+    if (!handBack) browser.user.handBack(tab);
+    assert.equal(popup().byAgent, false, "handing back does not revive the old action");
+    assert.equal((await browser.run("press", { tab, key: "Tab" }, chat)).ok, true, "a new action can run");
+    assert.deepEqual(input, ["Ada", "rawKeyDown", "keyUp"]);
+    assert.equal(popup().byAgent, true, "a new action can open its own popup");
+  });
+}
+
+for (const [pauseAt, expected] of [
+  ["Ada", ["Ada"]],
+  ["mouseMoved", ["Ada", "Paris", "mouseMoved", "mouseMoved"]],
+]) {
+  test(`Take over during fill at ${pauseAt} stops before the next input and Save`, { skip }, async t => {
+    const browser = manager(`take-over-fill-${pauseAt}`);
+    t.after(() => browser.dispose());
+    const fields = [{ ref: "e1", text: "Ada" }, { ref: "e2", text: "Paris" }];
+    const { tab, input, action, resume } = await pauseInput(browser, "fill", { fields, submit_ref: "e3" }, pauseAt);
+    browser.user.takeOver(tab);
+    resume();
+    const result = await action;
+    assert.deepEqual(input, expected);
+    assert.equal(result.outcome_unknown, true);
+    assert.equal(result.submitted, undefined);
+    assert.ok(tabOf(browser, tab).takenOver);
+  });
+}
+
+for (const [operation, args, pauseAt, expected] of [
+  ["press", { key: "Enter" }, "keyDown", ["keyDown", "keyUp"]],
+  ["click", { x: 10, y: 20, double: true }, "mousePressed", ["mouseMoved", "mousePressed", "mouseReleased"]],
+]) {
+  test(`Take over at ${pauseAt} still sends its paired release and nothing else`, { skip }, async t => {
+    const browser = manager(`take-over-release-${operation}`);
+    t.after(() => browser.dispose());
+    const { tab, input, action, resume } = await pauseInput(browser, operation, args, pauseAt);
+    browser.user.takeOver(tab);
+    resume();
+    const result = await action;
+    assert.deepEqual(input, expected);
+    assert.equal(result.outcome_unknown, true);
+  });
+}
+
+test("Take over during a navigation leaves the tab open for the user", { skip }, async t => {
+  const browser = manager("take-over-open");
+  t.after(() => browser.dispose());
+  const url = "https://slow.example/";
+  const loading = stand.holdNextLoad(url);
+  const opening = browser.run("open", { url }, chat);
+  await loading;
+  const tab = browser.view().activeTabId;
+  assert.equal(browser.user.takeOver(tab), true);
+  const result = await opening;
+  assert.equal(result.outcome_unknown, true);
+  assert.equal(result.tab, tab);
+  assert.ok(tabOf(browser, tab).takenOver);
+  browser.user.navigate(tab, "https://manual.example/");
+  await stand.settle(2);
+  assert.equal(tabOf(browser, tab).url, "https://manual.example/");
+});
+
+test("a hand-off to the user also stops a pending submission", { skip }, async t => {
+  const browser = manager("take-over-handoff");
+  t.after(() => browser.dispose());
+  const { tab, input, action, resume } = await pauseInput(browser, "type", { ref: "e1", text: "Ada", submit: true }, "Ada");
+  const handoff = browser.run("show", { tab, reason: "Sign in", wait: true }, chat);
+  await stand.settle();
+  assert.equal(browser.user.handoff(tab, true), true);
+  resume();
+  assert.equal((await handoff).handed_back, true);
+  assert.equal((await action).outcome_unknown, true);
+  assert.deepEqual(input, ["Ada"]);
+});
+
+test("Take over wins a race with an agent close still checking the tab", { skip }, async t => {
+  const browser = manager("take-over-close");
+  t.after(() => browser.dispose());
+  const { tab } = await browser.run("open", { url: "https://forms.example/" }, chat);
+  const closing = browser.run("close_tab", { tab }, chat);
+  browser.user.takeOver(tab);
+  assert.equal((await closing).not_executed, true);
+  assert.ok(tabOf(browser, tab).takenOver);
+});
+
 test("Gizmo's operations in a tab the user took over wait, and the hand-back note reaches the waiting one", { skip }, async () => {
   const browser = manager("take-over");
   try {

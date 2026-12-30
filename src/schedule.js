@@ -6,13 +6,13 @@
 //   "every 30m" / "every 2h" / "every 1d"
 //   "at 2026-09-26 09:00"  once
 import { randomUUID } from "node:crypto";
-import { workspaceDirectory } from "./workspace.js";
-import { withComputer } from "./bot-computer.js";
+import { isExistingDirectory, workspaceDirectory } from "./workspace.js";
+import { botComputer, checkBotFolder, isManagedFolder, withComputer } from "./bot-computer.js";
 import { SCHEDULE_PATH } from "./constants.js";
 import { readTunables } from "./config.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { defineStore, formatJson } from "./core/store.js";
-import { MAX_BOTS, isBotJob, isBotId, scheduledEntries, storedProfiles } from "./bot-tasks.js";
+import { MAX_BOTS, isBotJob, isBotId, ownerOf, scheduledEntries, storedProfiles } from "./bot-tasks.js";
 import { checkSpecialty } from "./bot-profile.js";
 import { BRIEF_SCOPE, briefFields, isBriefFollowUp, withBriefScope } from "./daily-brief.js";
 import { WATCH_KINDS, isReplyWatch } from "./outlook-watch.js";
@@ -454,6 +454,21 @@ export async function addJobAsync(fields, path = SCHEDULE_PATH, check) {
 
 export function findJob(id, path = SCHEDULE_PATH) {
   return readJobs(path).find((job) => job.id === id) ?? null;
+}
+
+// Check the same working folder at launch and when claiming an event.
+// Under the schedule lock use the owner's profile from that very update.
+export function jobWorkspaceMissing(job, jobs) {
+  try {
+    const owner = job.ownerBotId ? (jobs ?? readJobs()).find(entry => entry.id === job.ownerBotId) : job;
+    if (job.ownerBotId && (!isBotJob(owner) || job.workspace !== owner.workspace)) return true;
+    const folder = isBotJob(owner) && botComputer(owner).folder;
+    if (folder || (ownerOf(job) && job.workspace && isManagedFolder(job.workspace))) {
+      checkBotFolder(folder || job.workspace);
+      return false;
+    }
+    return Boolean(job.workspace) && !isExistingDirectory(job.workspace);
+  } catch { return true; }
 }
 
 function removeJobPlan(id, check) {

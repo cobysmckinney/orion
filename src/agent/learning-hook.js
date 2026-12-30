@@ -109,14 +109,15 @@ export function installLearningHook(ctx) {
     };
     const recordNotice = notice => {
       if (ctx.closed) return;
+      const action = learnedAction(notice);
       if (!sameChat()) {
-        if (notice.status === "applied" && recordReleased) {
-          try { recordReleased(learnedAction(notice)); }
+        if (action && recordReleased) {
+          try { recordReleased(action); }
           catch { /* The original checkpoint may have been removed. Never write to the new chat. */ }
         }
         return;
       }
-      if (notice.status === "applied") changeReply(ctx, info.replyId, { learned: notice });
+      if (action) changeReply(ctx, info.replyId, { action });
       notify(notice);
     };
     notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, watchReview, canLearn, notify: recordNotice, kind: request.kind, outcome, info,

@@ -102,6 +102,56 @@ test("after batch_begin the other batch tools need only revision, and batch_expo
   assert.throws(() => validateBatch({ ...saved, binding: { ...saved.binding, parameters: { Bad: "x" } } }), /schema/);
 });
 
+// Give each tool the first look after a delegated read. An intervening call
+// could refresh stale counts before the export and hide the discrepancy.
+for (const first of ["batch_export", "batch_report", "batch_read"]) for (const matches of [true, false]) {
+  test(`${first} reflects a delegated read immediately (revision matches: ${matches})`, async () => {
+    const stem = `delegated-${first}-${matches}`;
+    const path = join(workspace, `${stem}.csv`);
+    const file = join(workspace, `${stem}.txt`);
+    const output = join(workspace, `${stem}-results.csv`);
+    writeFileSync(path, `id,destination\na,${file}\n`);
+    const ui = approvingUi();
+    let read;
+    ui.toolFinished = (tool, result, nested) => {
+      if (nested?.agent === "verifier" && tool.name === "read_file") read = result;
+    };
+    const { agent, results } = await scripted((ledger, step) => {
+      const revision = ledger?.inputRevision;
+      const exportCall = ["batch_export", { revision, output_path: output }];
+      if (step === 4 && !matches) writeFileSync(file, "someone else's change");
+      return [
+        ["batch_begin", { path, id_column: "id", method_version: "write-v1", parameters: '{"output_path_column":"destination"}' }],
+        ["batch_interpret", { revision, max_items: 1, results: [{ id: "a", decision: "propose", label: "write" }] }],
+        ["edit_file", { path: file, old_str: "", new_str: "written", batch_link: JSON.stringify({ revision, row_id: "a" }) }],
+        ["delegate_task", { agent: "verifier", task: "Read the output file" }],
+        ["read_file", { filename: file }],
+        ["submit_report", { status: "complete", summary: "Read the file." }],
+        first === "batch_export" ? exportCall : [first, { revision, ...(first === "batch_read" && { start: 1 }) }],
+        ["batch_report", { revision }],
+        first === "batch_export" ? null : exportCall,
+      ][step];
+    }, ui);
+    const [,, edit, delegated, immediate, report, laterExport] = results;
+    const receipt = agent.sessionSnapshot().taskEvidence.actions[0];
+    await agent.quit();
+    assert.equal(delegated.action, "agent_report");
+    assert.ok(read?.revision);
+    assert.equal(read.revision === edit.revision, matches);
+    assert.equal(receipt.state, matches ? "verified" : "submitted");
+    const state = matches ? "verified" : "applied";
+    const counts = { collected: 1, interpreted: 1, proposed: 1, applied: 1, verified: matches ? 1 : 0, deferred: 0, untouched: 0 };
+    assert.deepEqual(immediate.counts, counts);
+    if (first !== "batch_export") assert.equal(immediate.rows[0].effect_state, state);
+    assert.deepEqual(report.counts, counts);
+    assert.equal(report.rows[0].effect_state, state);
+    const exported = first === "batch_export" ? immediate : laterExport;
+    assert.equal(exported.action, "batch_exported");
+    assert.deepEqual(exported.counts, counts);
+    assert.deepEqual(csvLines(readFileSync(output, "utf8")), [["id", "decision", "label", "effect"], ["a", "propose", "write", state]]);
+  });
+}
+
 test("a ledger saved before the binding existed still works with the four source fields", () => {
   const source = join(workspace, "legacy.csv");
   writeFileSync(source, "id,x\nr1,a\n");
