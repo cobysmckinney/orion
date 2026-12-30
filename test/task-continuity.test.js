@@ -702,6 +702,30 @@ test("rereading a Graph page replaces all its descendants and preserves separate
   }
 });
 
+test("an exact Graph continuation supersedes a separate read of that cursor at another page size", async t => {
+  const { job, page, check } = await microsoftBrief(t);
+  const root = "/me/messages", next = root + "?$skiptoken=2&$top=2";
+  const items = ["A", "B", "C", "D"].map(id => ({ id }));
+  const first = page(root, items.slice(0, 2), next);
+  const resized = page(root, items.slice(2), undefined, { $top: 3, $skiptoken: "2" });
+  const exact = page(next, items.slice(2));
+  for (const separate of [[], [
+    page(root + "?$skiptoken=other", [{ id: "other" }]),
+    page(root + "?$skiptoken=2&$filter=isRead%20eq%20false", [{ id: "unread" }]),
+    page("/me/mailFolders/sentitems/messages?$skiptoken=2", [{ id: "sent" }]),
+  ]]) {
+    assert.equal((await check(page(root, items), ...separate)).outcome, "Finished");
+    const baseline = findJob(job.id).continuity.verified.checks;
+    assert.equal(baseline[0].count, items.length + separate.length);
+    assert.equal((await check(first, resized, ...separate)).outcome, "Partial");
+    for (const reads of [[first, resized, exact], [resized, first, exact]]) {
+      assert.equal((await check(...reads, ...separate)).outcome, "Finished");
+      assert.deepEqual(findJob(job.id).continuity.verified.checks, baseline);
+      assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+    }
+  }
+});
+
 test("following a previously read Graph page replaces its old results and preserves independent searches", async t => {
   const { job, page, check, notifications } = await microsoftBrief(t);
   const root = "/me/messages", next = root + "?$skip=1", last = root + "?$skip=2";
