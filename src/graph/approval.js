@@ -54,24 +54,38 @@ function textLine(label, value, limit) {
   return `${label}${first}: ${clip(value, limit)}`;
 }
 
-// Every email address written anywhere in a text. Looks only around each "@":
-// the text can hold megabytes of attachment without one.
+const MAX_ADDRESS_PART = 320;
+const ADDRESS_ENDS = new Set([..."\"<>(),;:@ "]);
+
+// Every email address written anywhere in one line of text. Looks only around
+// each "@", since the text can hold megabytes of attachment without one.
 function addressesIn(text) {
-  const found = new Set();
+  const found = [];
   for (let at = text.indexOf("@"); at >= 0; at = text.indexOf("@", at + 1)) {
-    const [local] = /[^\s"'<>()[\]{},;:@]*$/.exec(text.slice(Math.max(0, at - 320), at));
-    const [domain] = /^[^\s"'<>()[\]{},;:@]*/.exec(text.slice(at + 1, at + 321));
-    if (local && domain) found.add(`${local}@${domain}`);
+    let from = at, to = at + 1;
+    // "odd name"@example.com
+    if (text[at - 1] === '"') from = Math.max(text.lastIndexOf('"', at - 2), at - MAX_ADDRESS_PART, 0);
+    else while (from > 0 && at - from < MAX_ADDRESS_PART && !ADDRESS_ENDS.has(text[from - 1])) from--;
+    while (to < text.length && to - at <= MAX_ADDRESS_PART && !ADDRESS_ENDS.has(text[to])) to++;
+    if (from < at && to > at + 1) found.push(text.slice(from, to));
   }
-  return [...found];
+  return found;
+}
+
+// The addresses in every text of a JSON value, and in its property names.
+function addressesOf(value) {
+  if (typeof value === "string") return addressesIn(flat(value));
+  if (!value || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, inner]) => [...(/@odata\./i.test(key) ? [] : addressesIn(flat(key))), ...addressesOf(inner)]);
 }
 
 // JSON Gizmo has no better words for. Recipients under a known name are
 // listed before it; an address anywhere else is never cut off unseen.
 function jsonLines(value, limit, label = "") {
   const text = flat(JSON.stringify(value, null, 1));
-  const shown = text.slice(0, limit);
-  const hidden = text.length > limit ? addressesIn(text).filter((address) => !shown.includes(address)) : [];
+  // Whole addresses are compared, and one cut off at the edge is not shown.
+  const shown = new Set(text.length > limit ? addressesIn(text.slice(0, limit).replace(/[^\s"<>(),;:]+$/, "")) : []);
+  const hidden = text.length > limit ? [...new Set(addressesOf(value))].filter((address) => !shown.has(address)) : [];
   return [`${label}${clip(text, limit)}`, ...(hidden.length ? [`Addresses in the part not shown: ${hidden.join(", ")}`] : [])];
 }
 
@@ -111,18 +125,21 @@ function drivePerson(entry) {
   return values.map(({ value, format }) => ({ text: flat(value), format })).filter(({ text }) => text).map(({ text, format }) => format(text)).join(" / ");
 }
 
+// What Gizmo cannot read as a person, in full.
+const asGiven = (value) => flat(JSON.stringify(value));
+
 function person(entry) {
   // A property named twice in different case: Graph could read either.
-  if (isObject(entry) && repeatsPropertyNames(JSON.stringify(entry))) return JSON.stringify(entry);
+  if (isObject(entry) && repeatsPropertyNames(JSON.stringify(entry))) return asGiven(entry);
   const mail = mailPerson(entry);
   const drive = drivePerson(entry);
   if (mail && drive) return mail === drive ? mail : `${mail} / ${drive}`;
-  return mail || drive || JSON.stringify(entry);
+  return mail || drive || asGiven(entry);
 }
 
 function people(label, list) {
   if (list === undefined || list === null || (Array.isArray(list) && !list.length)) return [];
-  if (!Array.isArray(list)) return [`${label}: ${JSON.stringify(list)}`];
+  if (!Array.isArray(list)) return [`${label}: ${asGiven(list)}`];
   return [`${label}: ${list.map(person).join(", ")}`];
 }
 
@@ -177,16 +194,40 @@ function attachmentLines(message) {
 function describeMessage(message = {}, limits = FULL_PREVIEW, recipients = recipientLines(message)) {
   const text = bodyText(field(message, "body")) || field(message, "bodypreview") || "";
   const from = field(message, "from");
+  const sender = field(message, "sender");
   const subject = field(message, "subject");
   return [
     ...(from ? people("From", [from]) : []),
+    ...(sender ? people("Sender", [sender]) : []),
     ...recipients,
     ...(typeof subject === "string" ? [`Subject: ${clip(subject, 200)}`] : []),
     ...attachmentLines(message),
     ...(flat(text) ? [textLine("Text", text, limits.text)] : []),
-    // An email in MIME can carry a second version of its text.
-    ...(message.plainText ? [textLine("Plain-text version", message.plainText, limits.text)] : []),
   ];
+}
+
+// An email in MIME can ask for receipts and carry a second version of its text.
+function describeMime(mime, limits) {
+  return [
+    ...describeMessage(mime, limits),
+    ...people("Read receipts go to", mime.receiptsTo),
+    ...(mime.plainText ? [textLine("Plain-text version", mime.plainText, limits.text)] : []),
+  ];
+}
+
+// What a request sets that has no line of its own: everything except the
+// names in `shown`, and those too when their value is not what the line reads.
+// Short ones first, so a long one does not push them out of the preview.
+const MESSAGE_LINES = { from: Boolean, sender: Boolean, subject: isText, body: (body) => Boolean(flat(bodyText(body))), bodypreview: () => false, attachments: Array.isArray };
+const EVENT_LINES = { organizer: Boolean, subject: isText, body: MESSAGE_LINES.body, start: isObject, end: isObject };
+function isText(value) { return typeof value === "string"; }
+
+function otherSettings(value, shown, limits) {
+  const rest = Object.fromEntries(Object.entries(value).filter(([key, inner]) => {
+    const name = key.toLowerCase();
+    return !RECIPIENT_FIELDS.has(name) && !(Object.hasOwn(shown, name) && shown[name](inner));
+  }).sort(([, first], [, second]) => (JSON.stringify(first)?.length ?? 0) - (JSON.stringify(second)?.length ?? 0)));
+  return Object.keys(rest).length ? jsonLines(rest, limits.json, "Other settings: ") : [];
 }
 
 const when = (moment) => {
@@ -279,9 +320,14 @@ function describeObject(body, limits) {
   const recipients = recipientLines(body);
   // Reply and forward carry a comment beside (or instead of) the message.
   const message = fields(body, "message").find(isObject);
-  if (message) return [...describeMessage(message, limits, recipients), ...commentLine(body, limits)];
-  if (looksLikeMessage(body)) return [...describeMessage(body, limits, recipients), ...commentLine(body, limits)];
-  if (looksLikeEvent(body)) return describeEvent(body, limits, recipients);
+  if (message) {
+    return [...describeMessage(message, limits, recipients), ...commentLine(body, limits), ...otherSettings(message, MESSAGE_LINES, limits),
+      ...otherSettings(body, { message: isObject, comment: isText }, limits)];
+  }
+  if (looksLikeMessage(body)) {
+    return [...describeMessage(body, limits, recipients), ...commentLine(body, limits), ...otherSettings(body, { ...MESSAGE_LINES, comment: isText }, limits)];
+  }
+  if (looksLikeEvent(body)) return [...describeEvent(body, limits, recipients), ...otherSettings(body, EVENT_LINES, limits)];
   if (Object.keys(body).length === 1 && commentLine(body, limits).length) return commentLine(body, limits);
   return [...recipients, ...jsonLines(body, limits.json)];
 }
@@ -290,13 +336,16 @@ function describeValue(value, limits, names) {
   if (!isObject(value)) return [...recipientLines(value), ...jsonLines(value, limits.json)];
   if (names.includes("messagerules")) return describeRule(value, limits);
   if (names.includes("mailboxsettings")) return describeMailboxSettings(value, limits, names);
+  if (names.includes("calendarpermissions") && field(value, "emailaddress") !== undefined) {
+    return [...people("Shares with", [value]), ...describeObject(value, limits)];
+  }
   return describeObject(value, limits);
 }
 
 // Lines describing what the request itself carries. `read` is its body as
 // src/graph/request-body.js read it.
 function describeBody(args, read, names, limits = FULL_PREVIEW) {
-  const says = read.mime ? describeMessage(read.mime, limits) : read.value ? describeValue(read.value, limits, names) : [];
+  const says = read.mime ? describeMime(read.mime, limits) : read.value ? describeValue(read.value, limits, names) : [];
   if (typeof args.body_file === "string") return [`${says.length ? "Sends what is in" : "Uploads"} the local file: ${clip(args.body_file, 300)}`, ...says];
   if (typeof args.attachment_file === "string") return [`Attaches the local file: ${clip(args.attachment_file, 300)}`];
   if (says.length) return says;

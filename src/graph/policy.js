@@ -402,6 +402,38 @@ function sharedPlaceRisk(verb, names, body) {
 // Mail actions whose body may be an email in MIME instead of JSON.
 const MIME_ACTIONS = new Set(["reply", "replyall", "forward", "createreply", "createreplyall", "createforward"]);
 
+// The names of a path without the files and sites it addresses by their own
+// path (/drives/D/root:/Send/a.txt:/content, /sites/host:/sites/Send:/drive):
+// a folder called "Send" is not the send action.
+function withoutNamedPaths(segments) {
+  const kept = [];
+  let inside = false;
+  for (const segment of segments) {
+    if (!inside) kept.push(segment);
+    if (segment.endsWith(":") && kept.some((name) => ["drive", "drives", "driveitem", "sites"].includes(segmentName(name)))) inside = !inside;
+  }
+  return kept;
+}
+
+// Collections whose items go by a name someone chose, not an opaque id.
+const NAMED_ITEMS = new Set(["extensions", "lists", "users", "groups", "worksheets", "tables", "columns", "names", "charts"]);
+const REACHING_ACTIONS = new Set([...OUTWARD_ACTIONS.keys(), ...MIME_ACTIONS]);
+
+// An action that reaches people has to end the path, written plainly. With a
+// key, an ending or anything else around it, Gizmo and Graph could disagree
+// on what the request does, and so on what its body says.
+export function checkActionPath(method, segments) {
+  if (method === "GET" || method === "DELETE") return;
+  const names = withoutNamedPaths(segments);
+  names.forEach((segment, index) => {
+    if (index && NAMED_ITEMS.has(names[index - 1].toLowerCase())) return;
+    const bare = segment.split(/[(;]/)[0].replace(/[^\p{L}\p{N}]+$/u, "").replace(/^[^\p{L}\p{N}]+/u, "");
+    const action = segmentName(bare);
+    if (!REACHING_ACTIONS.has(action) || (index === names.length - 1 && bare === segment)) return;
+    throw new Error(`Not sent: Gizmo cannot tell what this path does. End the path with the action itself (…/${bare.slice(0, 80)}), with nothing before, after or around its name.`);
+  });
+}
+
 // How the body of a change has to be read before anyone can approve it
 // (src/graph/request-body.js):
 //   mail  an email, as JSON or MIME: a send, a reply, a forward, a draft
@@ -425,6 +457,8 @@ export function expectedBody(method, segments) {
 // sent, at the top level or inside a $batch.
 export const HEADER_NAMES = new Map([["prefer", "Prefer"], ["if-match", "If-Match"], ["if-none-match", "If-None-Match"],
   ["consistencylevel", "ConsistencyLevel"], ["content-type", "Content-Type"], ["accept", "Accept"]]);
+
+export const MAX_HEADER_CHARS = 500;
 
 // A $batch body is sent to Graph exactly as given, and Graph binds JSON
 // property names without regard to case. The envelope and each request may
@@ -453,8 +487,9 @@ function checkBatchHeaders(headers) {
     if (!HEADER_NAMES.has(name.toLowerCase())) throw new Error(`Header ${quoted(name)} is not supported in a $batch request. Supported: ${[...HEADER_NAMES.values()].join(", ")}.`);
     if (typeof value !== "string") throw new Error(`Header ${quoted(name)} of a $batch request needs a text value.`);
     if (/[\u0000-\u001f\u007f]/.test(value)) throw new Error(`Header ${quoted(name)} of a $batch request needs a single-line text value.`);
+    if (value.length > MAX_HEADER_CHARS) throw new Error(`Header ${quoted(name)} of a $batch request is longer than ${MAX_HEADER_CHARS} characters. Shorten it.`);
     // Which of two Content-Types Graph would read the body by is not known.
-    if (given.has(name.toLowerCase())) throw new Error(`A $batch request names the header ${quoted(name)} more than once.`);
+    if (given.has(name.toLowerCase())) throw new Error(`A $batch request names the header ${quoted(name)} more than once. Give it once.`);
     given.add(name.toLowerCase());
   }
 }

@@ -10,7 +10,7 @@ import { isRecord } from "../is-record.js";
 import { resolveAbsPath } from "../paths.js";
 import { isGizmoPrivateFile } from "../shareable-files.js";
 import { MAX_DOCUMENT_BYTES } from "../constants.js";
-import { batchRequests, classifyGraphRequest, expectedBody, HEADER_NAMES, isGraphBatch, normalizeMethod, parseGraphPath, repeatsPropertyNames, segmentName,
+import { batchRequests, checkActionPath, classifyGraphRequest, expectedBody, HEADER_NAMES, MAX_HEADER_CHARS, isGraphBatch, normalizeMethod, parseGraphPath, repeatsPropertyNames, segmentName,
   SENDING_ACTIONS } from "./policy.js";
 import { readMimeMessage, strictBase64 } from "./mail-mime.js";
 
@@ -26,7 +26,7 @@ export function requestHeaders(headers = {}) {
   for (const [name, value] of Object.entries(headers)) {
     const known = HEADER_NAMES.get(name.toLowerCase());
     if (!known) throw new Error(`Header ${JSON.stringify(name.slice(0, 40))} is not supported. Supported: ${[...HEADER_NAMES.values()].join(", ")}.`);
-    if (typeof value !== "string" || !value || value.length > 500 || /[\u0000-\u001f\u007f]/.test(value)) throw new Error(`Header ${known} needs a single-line text value.`);
+    if (typeof value !== "string" || !value || value.length > MAX_HEADER_CHARS || /[\u0000-\u001f\u007f]/.test(value)) throw new Error(`Header ${known} needs a single-line text value.`);
     result[known] = value;
   }
   return result;
@@ -57,11 +57,13 @@ function unreadable(expected, why) {
   return new Error(`Not sent: Gizmo cannot read this request well enough to show who it reaches (${why}). ${instead}`);
 }
 
+const TWICE = "its JSON names a property twice, in the same or different case; write each property once";
+
 function parsedJson(text) {
   let value;
   try { value = JSON.parse(text); } catch { return { problem: "it is not valid JSON" }; }
   if (value === null || typeof value !== "object") return { problem: "it is not a JSON object" };
-  return repeatsPropertyNames(text) ? { problem: "its JSON names a property twice" } : { value };
+  return repeatsPropertyNames(text) ? { problem: TWICE } : { value };
 }
 
 function utf8(bytes) {
@@ -79,6 +81,8 @@ function bodyFormat(text, contentType, expected) {
   if (type.toLowerCase() === "text/plain" && expected === "mail") return "mime";
   return { problem: `its Content-Type must be application/json${expected === "mail" ? ", or text/plain for base64 MIME" : ""}` };
 }
+
+const sendsDraft = (method, segments) => method === "POST" && segmentName(segments.at(-1)) === "send";
 
 // What a body that must be readable says: { value } or { mime }. Throws.
 function readableContent(text, contentType, expected, segments) {
@@ -104,7 +108,7 @@ function readableContent(text, contentType, expected, segments) {
 function checkObject(body, expected) {
   if (expected !== "mail" && expected !== "json") return;
   if (!isRecord(body)) throw unreadable(expected, "it is not a JSON object");
-  if (repeatsPropertyNames(JSON.stringify(body))) throw unreadable(expected, "its JSON names a property twice");
+  if (repeatsPropertyNames(JSON.stringify(body))) throw unreadable(expected, TWICE);
 }
 
 // What body_text or body_file says, as far as this place needs it.
@@ -121,11 +125,15 @@ function sentContent(text, contentType, expected, segments) {
 // or text to send, and what they say as JSON (`value`) or as an email (`mime`)
 // where that can be read.
 export function requestBody(args, method, segments, headers) {
+  checkActionPath(method, segments);
   const given = BODY_FIELDS.filter((field) => args[field] !== undefined && args[field] !== null);
   if (given.length > 1) throw new Error(`Pass only one of: ${BODY_FIELDS.join(", ")}.`);
   if (!given.length) return {};
   if (method === "GET" || method === "DELETE") throw new Error(`${method} requests carry no body.`);
   const [field] = given;
+  const text = args.body_text;
+  // Sending a draft takes no body: an empty one says nothing.
+  if (text === "" && sendsDraft(method, segments)) return { body: text, contentType: headers["Content-Type"] ?? "text/plain" };
   const expected = classifyGraphRequest(args).effect === "read" ? "file" : expectedBody(method, segments);
   if (field === "body") {
     if (typeof args.body !== "object") throw new Error("body must be a JSON object; use body_text for plain text.");
@@ -134,8 +142,8 @@ export function requestBody(args, method, segments, headers) {
     return { body: JSON.stringify(args.body), contentType: "application/json", value: args.body };
   }
   if (field === "body_text") {
-    if (typeof args.body_text !== "string") throw new Error("body_text must be text.");
-    return { body: args.body_text, contentType: headers["Content-Type"] ?? "text/plain", ...sentContent(() => args.body_text, headers["Content-Type"], expected, segments) };
+    if (typeof text !== "string") throw new Error("body_text must be text.");
+    return { body: text, contentType: headers["Content-Type"] ?? "text/plain", ...sentContent(() => text, headers["Content-Type"], expected, segments) };
   }
   if (field === "body_file") {
     const file = readUploadFile(args.body_file, MAX_UPLOAD_BYTES);
@@ -161,24 +169,29 @@ const SENDING = new Set(SENDING_ACTIONS);
 const HARMLESS_ACTIONS = new Set([...SENDING_ACTIONS, "createreply", "createreplyall", "createforward", "move", "copy"]);
 const HARMLESS_FIELDS = new Set(["isread", "flag", "categories"]);
 
-// "sends" for a request that sends an existing message, "changes" for one
-// that changes what a message says, carries or reaches.
+// { use, id } of the message a request acts on: "sends" for one that sends
+// an existing message, "deletes" for one that deletes the message itself,
+// "changes" for one that changes what a message says, carries or reaches.
 function messageUse({ method, url, body }) {
-  if (method.toUpperCase() === "GET") return "";
+  const verb = method.toUpperCase();
   const names = parseGraphPath(url, { relativeOnly: true }).segments;
   const at = names.findIndex((segment) => segmentName(segment) === "messages");
-  if (at < 0 || (at === names.length - 1 && !names[at].includes("("))) return "";
+  const key = at < 0 ? null : /\(\s*'?(.*?)'?\s*\)$/.exec(names[at]);
+  if (verb === "GET" || at < 0 || (at === names.length - 1 && !key)) return { use: "" };
+  const id = key ? key[1] : names[at + 1];
   const last = segmentName(names.at(-1));
-  if (method.toUpperCase() === "POST" && HARMLESS_ACTIONS.has(last)) return SENDING.has(last) ? "sends" : "";
-  if (method.toUpperCase() === "PATCH" && isRecord(body) && Object.keys(body).every((key) => HARMLESS_FIELDS.has(key.toLowerCase()))) return "";
-  return "changes";
+  if (verb === "POST" && HARMLESS_ACTIONS.has(last)) return { use: SENDING.has(last) ? "sends" : "", id };
+  if (verb === "PATCH" && isRecord(body) && Object.keys(body).every((name) => HARMLESS_FIELDS.has(name.toLowerCase()))) return { use: "" };
+  return { use: verb === "DELETE" && names.length === at + (key ? 1 : 2) ? "deletes" : "changes", id };
 }
 
 function checkBatchBody(request) {
   const { method, url, headers, body } = request;
-  if (body === undefined || body === null) return;
+  const { segments } = parseGraphPath(url, { relativeOnly: true });
+  checkActionPath(normalizeMethod(method), segments);
+  if (body === undefined || body === null || (body === "" && sendsDraft(normalizeMethod(method), segments))) return;
   if (classifyGraphRequest({ method, path: url, body }, { nested: true }).effect === "read") return;
-  const expected = expectedBody(normalizeMethod(method), parseGraphPath(url, { relativeOnly: true }).segments);
+  const expected = expectedBody(normalizeMethod(method), segments);
   const type = Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === "content-type")?.[1];
   if (typeof body === "object") {
     const format = type === undefined || bodyFormat("{}", type, "json");
@@ -192,12 +205,15 @@ function checkBatchBody(request) {
 // Every body of a batch has to be one the approval can show. The approval
 // also shows a saved message as it is now, and Graph may run the requests in
 // any order, so the same batch cannot change a message and send one. An id
-// has several spellings: which message is changed is not compared.
+// has several spellings, so which message is changed is not compared.
+// Deleting another message is fine: under any spelling, a deleted message
+// can only fail to be sent.
 function checkBatch(batch) {
   const requests = batchRequests(batch);
   requests.forEach(checkBatchBody);
   const uses = requests.map(messageUse);
-  if (uses.includes("sends") && uses.includes("changes")) {
+  const sent = new Set(uses.filter(({ use }) => use === "sends").map(({ id }) => id));
+  if (sent.size && uses.some(({ use, id }) => use === "changes" || (use === "deletes" && sent.has(id)))) {
     throw new Error("Not sent: this $batch changes a message and sends one, so the approval could not show what would be sent. Make the change first, then send the message in its own request.");
   }
 }

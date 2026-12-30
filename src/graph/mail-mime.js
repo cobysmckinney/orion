@@ -8,6 +8,8 @@
 // unknown charset) is refused, never guessed at. Repeated To, Cc and Bcc
 // headers are all listed. Throws an Error that says what could not be read.
 const MAX_DEPTH = 10;
+// Content-Type and Content-Disposition, unfolded: room for a long file name.
+const MAX_CONTENT_HEADER_CHARS = 4_000;
 const fail = (what) => { throw new Error(`its MIME ${what}`); };
 
 // Strictly base64, with line breaks allowed; null for anything else.
@@ -81,7 +83,7 @@ function decodeWords(text) {
 
 // One "Name <address>" or bare address, up to the comma after it. Groups,
 // comments, routes and semicolons are not matched, so they are refused.
-const MAILBOX = /\s*(?:((?:"(?:[^"\\]|\\.)*"|[^"<>(),:;@\\])*)<\s*([^\s<>]+)\s*>|([^\s"<>(),:;\\]+))\s*(?:,|$)/y;
+const MAILBOX = /(?:((?:"(?:[^"\\]|\\.)*"|[^"<>(),:;@\\])*)<\s*([^\s<>]+)\s*>|([^\s"<>(),:;\\]+))\s*(?:,|$)/y;
 const ADDRESS = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/;
 
 function addresses(value) {
@@ -108,16 +110,21 @@ const addressesIn = (headers, name) => headers.filter((header) => header.name ==
 
 // "type; name=value; …": { type, params }, names in lower case.
 function parameters(value) {
+  if (value.length > MAX_CONTENT_HEADER_CHARS) fail("has a content header that is too long");
   const type = /^\s*([^\s;"]+)\s*(?=;|$)/.exec(value);
   if (!type) fail("has a content header Gizmo cannot read");
   const params = new Map();
-  const param = /\s*;\s*(?:([^\s=;"]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;"]+)))?\s*(?=;|$)/y;
+  // The space after a value belongs to it, so no two parts of the pattern
+  // compete for the same run of spaces.
+  const param = /;\s*(?:([^\s=;"]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;"]+))\s*)?(?=;|$)/y;
   param.lastIndex = type[0].length;
   while (param.lastIndex < value.length) {
     const match = param.exec(value);
     if (!match) fail("has a content header Gizmo cannot read");
     if (!match[1]) continue;
     const name = match[1].toLowerCase();
+    // "boundary*0" and "boundary*" write the same setting another way.
+    if (/^(?:boundary|charset)\*/.test(name)) fail("has a character set or boundary Gizmo cannot read");
     if (params.has(name)) fail(`names ${name} more than once`);
     params.set(name, match[2]?.replace(/\\(.)/g, "$1") ?? match[3]);
   }
@@ -148,8 +155,10 @@ function decodeTransfer(body, encoding) {
 
 function attachmentOf({ type, params }, disposition, body, encoding) {
   const extended = /^utf-8'[^']*'(.*)$/i.exec(disposition.params.get("filename*") ?? params.get("name*") ?? "");
-  let name = disposition.params.get("filename") ?? params.get("name");
-  if (extended) { try { name = decodeURIComponent(extended[1]); } catch { /* the plain name */ } }
+  // "filename*0", "filename*1": a name in pieces, which Gizmo does not join.
+  const pieces = [...disposition.params.keys(), ...params.keys()].some((key) => /^(?:file)?name\*\d/.test(key));
+  let name = pieces ? "(a name Gizmo cannot read)" : disposition.params.get("filename") ?? params.get("name");
+  if (extended && !pieces) { try { name = decodeURIComponent(extended[1]); } catch { /* the plain name */ } }
   return { name: name ? decodeWords(name) : `(unnamed ${type})`, size: encoding === "base64" ? Math.floor(body.replace(/\s+/g, "").length * 3 / 4) : body.length };
 }
 
@@ -170,16 +179,19 @@ function readPart({ headers, body }, found, depth = 0) {
 }
 
 // The message as Graph would describe it. `plainText` is the plain version
-// of a message that also has an HTML one, which is what most people see.
+// of a message that also has an HTML one, which is what most people see;
+// `receiptsTo` is where the people it reaches are asked to send receipts.
 export function readMimeMessage(bytes) {
   const top = splitHeaders(bytes.toString("latin1"));
   if (top.headers.some(({ name }) => name.startsWith("resent-") || name === "apparently-to")) fail("names recipients in Resent or Apparently-To headers");
   const found = { plain: [], html: [], attachments: [] };
   readPart(top, found);
   const from = addresses(only(top.headers, "from") ?? "");
-  if (from.length > 1) fail("names more than one sender");
+  const sender = addresses(only(top.headers, "sender") ?? "");
+  if (from.length > 1 || sender.length > 1) fail("names more than one sender");
   return {
-    ...(from.length ? { from: from[0] } : {}),
+    ...(from.length ? { from: from[0] } : {}), ...(sender.length ? { sender: sender[0] } : {}),
+    receiptsTo: ["disposition-notification-to", "return-receipt-to"].flatMap((name) => addressesIn(top.headers, name)),
     toRecipients: addressesIn(top.headers, "to"), ccRecipients: addressesIn(top.headers, "cc"), bccRecipients: addressesIn(top.headers, "bcc"),
     replyTo: addressesIn(top.headers, "reply-to"), subject: decodeWords(only(top.headers, "subject") ?? ""),
     body: found.html.length ? { contentType: "html", content: found.html.join("\n") } : { contentType: "text", content: found.plain.join("\n") },

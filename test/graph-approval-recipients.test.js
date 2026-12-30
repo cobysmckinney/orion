@@ -315,3 +315,112 @@ test("a file that changed after the approval is not sent, and an unchanged one i
     assert.equal(sent[0].headers["Content-Type"], "application/json");
   } finally { globalThis.fetch = realFetch; }
 });
+
+// ---------------------------------------------------------------------------
+// Findings of the review of #1589
+
+const PERMISSIONS = "/me/calendar/calendarPermissions";
+
+test("an address in the hidden part is listed however much a visible one looks like it", async () => {
+  const share = { method: "POST", path: PERMISSIONS, body: { role: "write", emailAddress: { name: `not-ceo@corp.example.au ${"n".repeat(1_600)}`, address: "ceo@corp.example" } } };
+  for (const args of [share, nested(share), { ...share, path: "/me/calendars/C/calendarPermissions/P", method: "PATCH" }]) {
+    const lines = (await approve(args)).split("\n");
+    const shares = lines.findIndex((line) => /^ *Shares with: /.test(line));
+    assert.ok(shares > 0 && lines[shares].includes("<ceo@corp.example>"), lines.join("\n").slice(0, 400));
+    assert.ok(shares < lines.findIndex((line) => line.includes('"role"')), "named before the rest");
+  }
+  // The same in JSON Gizmo has no words for, in each place an address can be cut.
+  const listed = async (body) => /Addresses in the part not shown: (.*)/.exec(await approve({ method: "POST", path: "/groups/G/x", body }))?.[1].split(", ") ?? [];
+  assert.deepEqual(await listed({ a: "not-ceo@corp.example.au", b: "n".repeat(2_000), c: "ceo@corp.example" }), ["ceo@corp.example"]);
+  const lead = '{ "a": "'.length;
+  for (const cutAt of ["ceo@corp.example".length, 8, 2]) {
+    const body = { a: `${"n".repeat(1_500 - lead - cutAt - 1)} ceo@corp.example.au`, b: "ceo@corp.example" };
+    assert.deepEqual(await listed(body), ["ceo@corp.example.au", "ceo@corp.example"], String(cutAt));
+  }
+  assert.deepEqual(await listed({ b: "n".repeat(2_000), c: "Pat <pat.o'brien@corp.example>", d: '"odd name"@corp.example', e: "x\nnew@corp.example" }),
+    ["pat.o'brien@corp.example", '"odd name"@corp.example', "new@corp.example"]);
+});
+
+test("content headers and address scans take linear time, and long content headers are refused", async () => {
+  const started = Date.now();
+  const gap = " ".repeat(60_000);
+  const send = (...lines) => ({ method: "POST", path: "/me/sendMail", body_text: base64(crlf(`To: ${OUTSIDE}`, ...lines, "", "Hi")) });
+  await assertRefused(send(`Content-Type: text/plain;${gap}x y`), /content header that is too long[\s\S]*`body`/);
+  await assertRefused(send(`Content-Type: text/plain;${" ".repeat(3_000)}x y`), /content header Gizmo cannot read/);
+  await assertRefused(send(`Content-Disposition: inline; ${"a".repeat(60_000)}`), /too long/);
+  await assertRefused(send(`Cc: a@example.com${gap}x`), /address Gizmo cannot read/);
+  await assertRefused(nested({ method: "POST", path: "/me/sendMail", headers: { "Content-Type": `application/json${gap}x` }, body: mailJson }), /longer than 500 characters/);
+  await approve({ method: "POST", path: "/groups/G/x", body: { a: "a@".repeat(500_000) } });
+  await approve({ method: "POST", path: "/groups/G/x", body: { a: `${"a".repeat(300)}@`.repeat(3_000) } });
+  assert.ok(Date.now() - started < 5_000, `took ${Date.now() - started} ms`);
+});
+
+test("a $batch can delete another message beside a send, and nothing of the one sent", async () => {
+  const remove = (path) => ({ method: "DELETE", path });
+  for (const action of ["reply", "send"]) {
+    const send = { method: "POST", path: "/me/messages/A/" + action, body: action === "reply" ? { comment: "ok" } : undefined };
+    for (const path of ["/me/messages/B", "/me/messages('B')", "/me/mailFolders/inbox/messages/B"]) {
+      const text = await approve(nested(send, remove(path)));
+      assert.ok(text.includes(`DELETE ${path}`), path);
+    }
+    for (const path of ["/me/messages/A", "/me/messages('A')", "/me/mailFolders('inbox')/messages/A", "/me/messages/A/attachments/T", "/me/messages/B/attachments/T", "/me/messages(B)/extensions/x"]) {
+      await assertRefused(nested(send, remove(path)), /changes a message[\s\S]*own request/);
+      await assertRefused(nested(remove(path), send), /changes a message[\s\S]*own request/);
+    }
+  }
+});
+
+test("a send action that is not the plain end of its path is refused, alone and in a $batch", async () => {
+  const mimeFile = join(workspace, "path.b64");
+  writeFileSync(mimeFile, base64(plainMime));
+  for (const path of ["/me/sendMail('x')", "/me/sendMail/$value", "/me/sendMail%20", "/me/%20sendMail", "/me/sendMail()", "/me/sendMail;v=1", "/me/sendMail.", "/me/sendMail%E2%80%8B",
+    "/me/microsoft.graph.sendMail/$value", "/users/x@y.example/sendMail/content", "/me/messages/A/forward/$value", "/me/messages/A/forward('x')", "/me/messages/A/reply/x", "/me/messages/A/createForward/$value",
+    "/me/messages/A/send/$value", "/me/events/E/forward/$value", "/me/drive/items/F/invite/$value", "/me/drive/items/F/invite('x')"]) {
+    await assertRefused({ method: "POST", path, body_file: mimeFile }, /end the path with the action/i);
+    await assertRefused({ method: "PUT", path, body_file: mimeFile }, /end the path with the action/i);
+    await assertRefused(nested({ method: "POST", path, body: mailJson }), /end the path with the action/i);
+  }
+  // Folders, files and extensions may be called what they like.
+  for (const args of [{ method: "PUT", path: "/me/drive/root:/Forward/reply.txt:/content", body_text: "x" }, { method: "PUT", path: "/drives/D/root:/Send/a.txt:/content", body_text: "x" },
+    { method: "PUT", path: "/sites/contoso.example:/sites/Forward:/drive/root:/Invite/a.txt:/content", body_text: "x" }, { method: "POST", path: "/drives/D/items/F:/Send:/createUploadSession", body: {} },
+    { method: "PATCH", path: "/me/messages/A/extensions/com.contoso.forward", body: { note: "x" } },
+    { method: "PATCH", path: "/me/drive/items/F/workbook/worksheets/Send/range", body: { values: [[1]] } }, { method: "POST", path: "/sites/S/lists/Forward/items", body: { fields: {} } }, { method: "POST", path: "/me/messages/A/microsoft.graph.forward", body: { toRecipients: [person(OUTSIDE)] } }]) await approve(args);
+});
+
+test("a mail approval shows its sender, its read receipts and every property it has no words for", async () => {
+  const message = { ...mailJson.message, sender: person("other@example.com", "Someone Else"), isReadReceiptRequested: true, internetMessageHeaders: [{ name: "x-note", value: "n".repeat(3_000) }, { name: "x-to", value: "hidden@example.com" }] };
+  for (const args of [{ method: "POST", path: "/me/sendMail", body: { message, saveToSentItems: false } }, { method: "POST", path: "/me/messages", body: { ...message, saveToSentItems: false } }]) {
+    const text = await approve(args);
+    assert.match(text, EXPECTED);
+    assert.match(text, /\nSender: Someone Else <other@example\.com>\n/);
+    for (const part of ['"isReadReceiptRequested": true', '"saveToSentItems": false', "more characters not shown", "Addresses in the part not shown: hidden@example.com"]) assert.ok(text.includes(part), part);
+  }
+  const event = await approve({ method: "POST", path: "/me/events", body: { subject: "Sync", attendees: [person(OUTSIDE)], hideAttendees: true } });
+  assert.match(event, /Attendees: outside@example\.com\nOther settings: \{ "hideAttendees": true \}/);
+  const odd = await approve({ method: "POST", path: "/me/sendMail", body: { message: { toRecipients: [person(OUTSIDE)], subject: ["odd"], body: { contentType: "html", content: "<img src='https://track.example/p.png'>" } } } });
+  assert.ok(odd.includes('[ "odd" ]') && odd.includes("track.example"), odd);
+  const mime = (...lines) => ({ method: "POST", path: "/me/sendMail", body_text: base64(crlf(`To: ${OUTSIDE}`, ...lines, "", "Hi")) });
+  const shown = await graphApprovalDetail(mime("SENDER: Someone Else <other@example.com>", "Disposition-Notification-To: one@example.com", "return-receipt-to: Two <two@example.com>"));
+  assert.match(shown.approval_text, /\nSender: Someone Else <other@example\.com>\n/);
+  assert.match(shown.approval_text, /\nRead receipts go to: one@example\.com, Two <two@example\.com>/);
+  assert.equal(shown.effect.count, 1, "receipts are not recipients");
+  await assertRefused(mime("Sender: a@example.com", "Sender: b@example.com"), /sender more than once/);
+});
+
+test("direction marks never reach an approval, continued boundaries are refused, and an empty send body is fine", async () => {
+  const marked = "https://x.example/\u202egnp.exe";
+  const text = await approve({ method: "POST", path: "/subscriptions", body: { notificationUrl: marked, recipients: [{ odd: "a\u202eb" }], attendees: "c\u2066d" } });
+  assert.doesNotMatch(text, /\p{Bidi_Control}/u);
+  assert.match(text, /Sends notifications to: "https:\/\/x\.example\/ gnp\.exe"/);
+  for (const extra of ["boundary*0=b", "boundary*=utf-8''b"]) {
+    const mime = crlf(`To: ${OUTSIDE}`, `Content-Type: multipart/mixed; boundary=a; ${extra}`, "", "--a", "", "Shown", "--a--", "--b", "", "Sent", "--b--");
+    await assertRefused({ method: "POST", path: "/me/sendMail", body_text: base64(mime) }, /boundary Gizmo cannot read/);
+  }
+  const empty = { method: "POST", path: "/me/messages/A/send", body_text: "" };
+  await approve(empty);
+  await approve(nested({ method: "POST", path: "/me/messages/A/send", body: "" }));
+  const { sent, fetch } = recorder();
+  assert.equal((await sendGraphRequest(empty, { session, fetch })).status, 202);
+  assert.equal(sent[0].body, "");
+  await assertRefused({ ...empty, body_text: "x" }, /cannot read/);
+});
