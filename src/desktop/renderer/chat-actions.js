@@ -28,6 +28,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const { beginVisit, showChat, openPage, closeSidebarIfNarrow } = layout;
   const { navigate, compose, showBots, showMemory } = pages;
   const drafts = useRef(new Map());
+  const [fileRevision, setFileRevision] = useState(0);
   const scrolls = useRef(new Map());
   const recovering = useRef(new Set());
   const savedDraft = useCallback(chatId => {
@@ -37,7 +38,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     // The roster can surface an unsent message without ever handing its
     // contents to another composer or the restart draft.
     return chat?.failedSends.length ? { ...current, failedCount: chat.failedSends.length } : current;
-  }, [store.draftRevision]);
+  }, [store.draftRevision, fileRevision]);
   const [workspacePrompt, setWorkspacePrompt] = useState(null); // { sessionId }: resuming it asks first
   // Discard only after a confirmed close, including a removed specialist.
   useEffect(() => {
@@ -349,7 +350,21 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     },
     // The header's Files button (toggleArtifacts in workspace-layout.js).
     toggleArtifacts: layout.toggleArtifacts,
-    saveDraft: (chatId, value) => drafts.current.set(chatId, value),
+    saveDraft(chatId, value) {
+      const previous = drafts.current.get(chatId);
+      drafts.current.set(chatId, value);
+      // A cancelled picker or a failed copy can finish with no composer
+      // mounted. Release only its own marker so the roster and End session
+      // see the current draft. A successful batch still needs its composer.
+      const { staging } = value;
+      if (!staging?.ready || staging === previous?.staging) return;
+      staging.ready.then(added => {
+        const current = drafts.current.get(chatId);
+        if (added.length || current?.staging !== staging) return;
+        drafts.current.set(chatId, { ...current, staging: null });
+        setFileRevision(revision => revision + 1);
+      });
+    },
     saveSelection(chatId, field) {
       const draft = drafts.current.get(chatId);
       if (!draft?.text || draft.text !== field?.value) return;

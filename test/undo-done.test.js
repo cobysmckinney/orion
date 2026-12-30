@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import module from "node:module";
 import { latestOnly } from "../src/desktop/renderer/latest-only.js";
+import { stageDraftFiles } from "../src/desktop/renderer/composer-input.js";
 
 const REACT_URL = "orion-test:react";
 globalThis.__orionStandInReact = (() => {
@@ -103,6 +104,52 @@ test("End session checks the specialist's latest draft, restored input, attachme
   await flush();
   assert.deepEqual(calls, [["close", id]]);
   assert.deepEqual(errors, []);
+});
+
+test("End session releases a cancelled picker or failed copy while another chat is shown (#1097)", { skip }, async () => {
+  for (const cancel of [true, false]) {
+    const { store, render, toasts, errors } = windowWithChats();
+    const id = store.current.selectedChatId;
+    store.current.list[0].botId = "0123abcd";
+    store.current.chats[id] = { failedSends: [], restoreInput: null };
+    const { chatActions, savedDraft } = render();
+    const picker = Promise.withResolvers();
+    const staging = stageDraftFiles(null, { chatId: id }, () => picker.promise, error => errors.push(error.message));
+    chatActions.saveDraft(id, { text: "", staging });
+    store.current.selectedChatId = "chat-new";
+    calls.length = 0;
+    chatActions.closeChat(id);
+    assert.equal(toasts.length, 1, "an outstanding request still protects the session");
+    assert.deepEqual(calls, []);
+    if (cancel) picker.resolve([]);
+    else picker.reject(new Error("Copy failed"));
+    await staging.ready;
+    assert.deepEqual(errors, cancel ? [] : ["Copy failed"]);
+    assert.equal(savedDraft(id).staging, null, "no composer had to reopen to clear the marker");
+    chatActions.closeChat(id);
+    assert.deepEqual(calls, [["close", id]]);
+    assert.equal(toasts.length, 1);
+  }
+});
+
+test("an older empty batch cannot clear a newer file request or a draft edited during staging (#1097)", { skip }, async () => {
+  const { store, render } = windowWithChats();
+  const id = store.current.selectedChatId;
+  const { chatActions, savedDraft } = render();
+  const picker = Promise.withResolvers();
+  const first = stageDraftFiles(null, { chatId: id }, () => picker.promise, assert.fail);
+  chatActions.saveDraft(id, { staging: first });
+  const second = stageDraftFiles(first, {}, async () => [{ id: "bill" }], assert.fail);
+  chatActions.saveDraft(id, { staging: second });
+  picker.resolve([]);
+  await second.ready;
+  assert.equal(savedDraft(id).staging, second, "the successful batch remains protected until claimed");
+  const last = stageDraftFiles(null, { chatId: id }, async () => [], assert.fail);
+  chatActions.saveDraft(id, { staging: last });
+  const draft = { text: "Keep", attachments: [{ id: "bill" }], staging: last };
+  chatActions.saveDraft(id, draft);
+  await last.ready;
+  assert.deepEqual(savedDraft(id), { ...draft, staging: null });
 });
 
 test("View on a notebook suggestion opens the bot's Skills page until a change is applied", { skip }, async () => {

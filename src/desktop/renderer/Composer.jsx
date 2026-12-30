@@ -322,7 +322,12 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   }, [staging, chatId, conversation, conversationId]);
   const removeAttachment = id => { setAttachments(previous => previous.filter(item => item.id !== id)); api.chats.removeAttachment(chatId, id).catch(() => {}); };
   const restoreIfEmpty = value => {
-    if (pendingFiles.current) return;
+    // The picker or copy already owns this draft. Keep unread instructions
+    // recoverable on their own even if no file ultimately comes back.
+    if (pendingFiles.current) {
+      if (value.trim()) onFailed({ kind: 'update', text: value, conversation });
+      return;
+    }
     const base = dictationBase.current;
     if (base && !base.text.trim() && value.trim()) base.fallback ??= value;
     setText(current => (current.trim() ? current : value));

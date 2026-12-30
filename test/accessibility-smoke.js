@@ -1229,6 +1229,7 @@ async function checkPendingAttachments(select, original, other) {
     await until(`${files}.queued.length === 1 && !${input}.value && ${chips} === 0`, 'the queue took the complete request');
     assert.deepEqual(await js(`${files}.queued`), [{ id: chatId, conversation: 'active', text: 'Queue the notes', ids: ['notes'] }]);
     assert.deepEqual(await js(`${files}.updates`), []);
+    await checkStagedFollowUps(chatId, drop);
     await drop();
     await js("orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))");
     await until(`!document.querySelector('#composer .attachment-note')`, 'the old conversation no longer owns this composer');
@@ -1238,6 +1239,40 @@ async function checkPendingAttachments(select, original, other) {
   } finally {
     await js(`${files}.restore(); a11yDemo.deliver({ type: 'state', busy: false, phase: 'Ready', chatId: '${chatId}' });
       orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))`);
+  }
+}
+
+// Unread instructions belong to the stopped task. They must be recoverable
+// even when the new draft is waiting for a picker or a copy and has no text.
+async function checkStagedFollowUps(chatId, drop) {
+  const files = 'a11yDemo.files';
+  const input = "document.getElementById('input')";
+  const restore = '.failed-send-actions button:nth-child(2)';
+  for (const picker of [true, false]) {
+    const text = picker ? 'Return during the picker' : 'Return during the copy';
+    await js(`a11yDemo.deliver({ type: 'follow-up', status: 'queued', chatId: '${chatId}', text: '${text}' })`);
+    if (picker) {
+      await js(`${files}.picker = Promise.withResolvers(); ${files}.opened = false`);
+      await click('#attach');
+      await click('#attach-files');
+      await until(`${files}.opened`, 'picker is waiting');
+    } else await drop();
+    await until("!!document.querySelector('#composer .attachment-note[role=status]')", 'files are pending');
+    await js(`a11yDemo.deliver({ type: 'follow-up', status: 'cancelled', chatId: '${chatId}' })`);
+    await until(`document.querySelector('.failed-send-text')?.textContent === '${text}' &&
+      !${input}.value && document.querySelector('${restore}').disabled`, 'an unread follow-up stays separate from pending files');
+    if (picker) await js(`${files}.picker.resolve([])`);
+    else {
+      await js(`${files}.drop.resolve([{ id: 'agenda', name: 'agenda.txt' }])`);
+      await until(`!!document.querySelector('.attachment-chip') && !${input}.value`, 'a completed file never picks up the old text');
+      await send('New request');
+      await until(`${files}.queued.length === 2`, 'the new task takes its own file');
+      assert.deepEqual(await js(`${files}.queued[1]`), { id: chatId, conversation: 'active', text: 'New request', ids: ['agenda'] });
+    }
+    await until(`document.querySelector('${restore}')?.disabled === false`, 'the follow-up can be recovered once the new draft is clear');
+    await click(restore);
+    await until(`${input}.value === '${text}' && !document.querySelector('.failed-send, .attachment-chip')`, 'only the original follow-up returns');
+    await compose('');
   }
 }
 
