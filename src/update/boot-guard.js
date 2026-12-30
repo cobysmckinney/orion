@@ -14,11 +14,13 @@
 //   <role>.json   the launch record, one per role ("desktop" for now):
 //                 { role, install, commit, version, pid, started,
 //                   attempts, healthy, healthyAt,
-//                   closedAt, seenAt, run, uncleanExit }
+//                   closedAt, skipped?, seenAt, run, uncleanExit }
 //                 attempts counts the starts of this release that have not
 //                 become healthy. The desktop is healthy once its window's
 //                 renderer has mounted and it has stayed up 30 seconds
-//                 (or quit cleanly after mounting).
+//                 (or quit cleanly after mounting). A skipped sign-in
+//                 closes without counting as a start or using up the
+//                 previous run's unclean-exit notice.
 //                 The same record tells whether the last run ended
 //                 cleanly (#774): there is no second marker. closedAt is
 //                 null while the process runs and the time of its clean
@@ -161,29 +163,31 @@ export function readLaunchRecord(role, { dataDir = dataDirectory() } = {}) {
   if (!RECORD_ROLE.test(role)) return null;
   const saved = readJson(launchRecordPath(role, dataDir));
   if (!saved || typeof saved.install !== "string") return null;
+  const closedAt = Object.hasOwn(saved, "closedAt") ? timeOf(saved.closedAt) : undefined;
+  const skipped = saved.skipped === true && Boolean(closedAt);
   return {
     role, install: saved.install, commit: validCommit(saved.commit), version: typeof saved.version === "string" ? saved.version : null,
-    pid: pidOf(saved.pid), started: timeOf(saved.started), attempts: Number.isSafeInteger(saved.attempts) && saved.attempts > 0 ? saved.attempts : 1,
+    pid: pidOf(saved.pid), started: timeOf(saved.started),
+    attempts: Number.isSafeInteger(saved.attempts) && saved.attempts >= (skipped ? 0 : 1) ? saved.attempts : 1,
     healthy: saved.healthy === true, healthyAt: timeOf(saved.healthyAt),
-    closedAt: Object.hasOwn(saved, "closedAt") ? timeOf(saved.closedAt) : undefined,
+    closedAt, ...(skipped ? { skipped } : {}),
     seenAt: timeOf(saved.seenAt), run: runOf(saved.run), uncleanExit: readUncleanExit(saved.uncleanExit),
   };
 }
 
 const sameRelease = (record, install, commit) => Boolean(record) && samePath(record.install, install) && record.commit === (commit ?? null);
 
-// The run a record describes ended without a clean quit: its process is
-// gone and never said it closed. A record the boot guard keeps for a
-// release it fell back from describes that release's failed starts, not the
-// last run, so it is not judged.
-function endedUncleanly(record, { isAlive, dataDir }) {
-  if (!record || record.closedAt !== null || !record.pid || !record.started || isAlive(record.pid)) return false;
+// A skipped sign-in never reached the window that reports the last crash.
+// Otherwise a run ended uncleanly if its process is gone and never said it
+// closed. A record kept for a release we fell back from isn't the last run.
+function previousUncleanExit(record, { isAlive, dataDir }) {
+  if (record?.skipped) return record.uncleanExit;
+  if (!record || record.closedAt !== null || !record.pid || !record.started || isAlive(record.pid)) return null;
   const decision = readFallback({ dataDir });
-  return !(decision && sameRelease(record, decision.install, decision.from.commit));
+  if (decision && sameRelease(record, decision.install, decision.from.commit)) return null;
+  return { started: record.started, seenAt: record.seenAt ?? record.started,
+    version: versionOf(record.version), healthy: record.healthy, run: record.run };
 }
-
-const uncleanExitOf = (record) => ({ started: record.started, seenAt: record.seenAt ?? record.started,
-  version: versionOf(record.version), healthy: record.healthy, run: record.run });
 
 // Records that this process starts `commit` of `install` in `role`, counting
 // the starts that have not become healthy. A launcher that hands the start
@@ -195,7 +199,8 @@ export function beginLaunch(role, { install, commit = null, version = null, pid 
   dataDir = dataDirectory(), isAlive = alive, deferIfOpen = false } = {}) {
   const before = readLaunchRecord(role, { dataDir });
   const same = sameRelease(before, install, commit);
-  if (same && before.pid && before.pid === parentPid) {
+  const continuing = same && !before.skipped;
+  if (continuing && before.pid && before.pid === parentPid) {
     const record = { ...before, pid };
     writeJson(launchRecordPath(role, dataDir), record);
     return record;
@@ -204,12 +209,12 @@ export function beginLaunch(role, { install, commit = null, version = null, pid 
   // old window forward. Wait for the single-instance lock before counting
   // that start. A restart requested by the old window itself can go ahead.
   const openWindow = deferIfOpen && before?.closedAt === null && before.pid !== parentPid && samePath(before.install, install);
-  if ((same || openWindow) && before.pid && before.pid !== pid && isAlive(before.pid)) return before;
+  if ((continuing || openWindow) && before.pid && before.pid !== pid && isAlive(before.pid)) return before;
   const started = now.toISOString();
   const record = { role, install: resolve(install), commit: commit ?? null, version, pid, started,
     attempts: same && !before.healthy ? before.attempts + 1 : 1, healthy: false, healthyAt: null,
     closedAt: null, seenAt: started, run: null,
-    uncleanExit: endedUncleanly(before, { isAlive, dataDir }) ? uncleanExitOf(before) : null };
+    uncleanExit: previousUncleanExit(before, { isAlive, dataDir }) };
   writeJson(launchRecordPath(role, dataDir), record);
   return record;
 }
@@ -227,17 +232,22 @@ function ownRecord(role, { install, commit, pid, dataDir }) {
 // leaves it open again.
 export function noteLaunchAlive(role, { install, commit = null, pid = process.pid, run = null, now = new Date(), dataDir = dataDirectory() } = {}) {
   const record = ownRecord(role, { install, commit, pid, dataDir });
-  if (!record || record.closedAt === undefined) return record;
+  if (!record || record.closedAt === undefined || record.skipped) return record;
   const alive = { ...record, closedAt: null, seenAt: now.toISOString(), run: runOf(run) ?? record.run };
   writeJson(launchRecordPath(role, dataDir), alive);
   return alive;
 }
 
-// This process quits cleanly: the next launch does not report it.
-export function closeLaunch(role, { install, commit = null, pid = process.pid, now = new Date(), dataDir = dataDirectory() } = {}) {
+// Only an intentional skip cancels this process's attempt. A genuine
+// startup failure can also close cleanly before the renderer mounts.
+export function closeLaunch(role, { install, commit = null, pid = process.pid, now = new Date(), dataDir = dataDirectory(), skipped = false } = {}) {
   const record = ownRecord(role, { install, commit, pid, dataDir });
   if (!record || record.closedAt) return record;
   const closed = { ...record, closedAt: now.toISOString() };
+  if (skipped === true && !record.healthy) {
+    closed.skipped = true;
+    closed.attempts--;
+  }
   writeJson(launchRecordPath(role, dataDir), closed);
   return closed;
 }
@@ -273,7 +283,7 @@ export function attachLaunch(role, { install, commit = null, pid = process.pid, 
 // taken over the same release. Only the current owner can confirm startup.
 export function markLaunchHealthy(role, { install, commit = null, pid = process.pid, now = new Date(), dataDir = dataDirectory() } = {}) {
   const record = ownRecord(role, { install, commit, pid, dataDir });
-  if (!record || record.healthy) return record;
+  if (!record || record.healthy || record.skipped) return record;
   const healthy = { ...record, healthy: true, healthyAt: now.toISOString() };
   writeJson(launchRecordPath(role, dataDir), healthy);
   return healthy;
@@ -530,7 +540,7 @@ export async function launchRelease(argv, { packageRoot, start, dataDir = dataDi
     const record = readLaunchRecord("desktop", { dataDir });
     // The desktop runtime that wrote the record handed this launch on to
     // this process: it is the same start, not a new one.
-    const sameLaunch = sameRelease(record, install, commit) && record.pid === parentPid;
+    const sameLaunch = sameRelease(record, install, commit) && !record.skipped && record.pid === parentPid;
     if (!sameLaunch && startsNeverHealthy(record, install, commit, { isAlive })) {
       const target = targetFor();
       if (target) {

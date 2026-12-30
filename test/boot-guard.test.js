@@ -8,10 +8,12 @@ import { builtinModules } from "node:module";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import {
   attachLaunch, beginLaunch, clearFallback, closeLaunch, EVERY_RELEASE_UPDATE_OPTIONS, fallbackInEffect, fallbackTarget, launchRecordPath, launchRelease,
-  launchRole, markLaunchHealthy, readFallback, readLaunchRecord, startsNeverHealthy, updateArgumentsEveryReleaseKnows, UNHEALTHY_STARTS,
+  launchRole, markLaunchHealthy, noteLaunchAlive, readFallback, readLaunchRecord, startsNeverHealthy, takeUncleanExit, updateArgumentsEveryReleaseKnows, UNHEALTHY_STARTS,
 } from "../src/update/boot-guard.js";
+import { APPROVED_KEY, createSignInStart, ENTRY_NAME, MACHINE_RUN_KEY, signInCommand, windowsCommandLine } from "../src/desktop/autostart.js";
 import { folderId, homeTag, readActive, runningDir, versionPath, writeActive } from "../src/update/versions.js";
 import { runningPointerText } from "../src/update/running-folder.js";
 import { createUpdateController } from "../src/desktop/updates.js";
@@ -272,6 +274,110 @@ test("two desktop starts that never became healthy make the next launch start th
   await launchBad(root, healthyData, ["electron", "main.js", "desktop"], quiet);
   const later = await launchBad(root, healthyData, ["electron", "main.js", "desktop"], quiet);
   assert.deepEqual([later.started, readFallback({ dataDir: healthyData })], [true, null]);
+});
+
+// Run main's sign-in gate up to the first real startup work. Only the
+// Windows settings and Electron are stand-ins. exitApp also closes the
+// record, so a skip must survive a second close without another discount.
+const main = readFileSync(join(repo, "src", "desktop", "main.js"), "utf8");
+const signInGate = main.slice(main.indexOf("app.whenReady().then("), main.indexOf("  await preferences.ensure()")) + "\n return 'opening'; })";
+const desktop = ["electron.exe", "main.js", "desktop"];
+function signInLaunch(root, dataDir, { pid = DEAD, disabled = true, unreadable = false, openDuringRead = false, restart = false } = {}) {
+  const options = { platform: "win32", node: "C:\\Apps\\electron.exe", root, home: dataDir };
+  const argv = [...desktop, "--hidden", ...(restart ? ["--tray-restart"] : [])];
+  const where = { install: root, commit: BAD, pid, dataDir };
+  const start = createSignInStart({ ...options, reg: async ([verb, key, , name]) => {
+    if (verb !== "query" || name !== ENTRY_NAME) return { ok: false, code: 1 };
+    if (key === MACHINE_RUN_KEY) return { ok: true, stdout: `    ${name}    REG_SZ    ${windowsCommandLine(signInCommand(options))}` };
+    if (key === APPROVED_KEY) {
+      if (openDuringRead) host.openedDuringStartup = true;
+      if (unreadable) return { ok: false, code: "interrupted" };
+      if (disabled) return { ok: true, stdout: `    ${name}    REG_BINARY    03000000` };
+    }
+    return { ok: false, code: 1 };
+  } });
+  const host = {
+    app: { whenReady: () => Promise.resolve() }, primaryInstance: true, STARTED_HIDDEN: true, openedDuringStartup: false,
+    signInStart: { shouldSkipSignIn: () => start.shouldSkipSignIn(argv) }, closeLaunch, LAUNCHED_RELEASE: where,
+    exitApp(code) { closeLaunch("desktop", where); return code; },
+  };
+  return launchBad(root, dataDir, argv, () => runInNewContext(signInGate, host), { pid });
+}
+
+for (const unreadable of [false, true]) {
+  test(`two hidden starts with ${unreadable ? "unreadable" : "disabled"} Windows startup settings leave the active release available`, async (t) => {
+    const root = install(t), dataDir = folder(t);
+    for (const pid of [201, 202]) {
+      const skipped = await signInLaunch(root, dataDir, { pid, unreadable });
+      assert.deepEqual([skipped.result, skipped.ran], [0, []]);
+    }
+    const saved = readLaunchRecord("desktop", { dataDir });
+    const manual = await launchBad(root, dataDir, desktop, async () => {});
+    assert.deepEqual([manual.started, manual.ran, readFallback({ dataDir })], [true, [], null]);
+    assert.deepEqual([saved.attempts, saved.healthy, saved.skipped, Boolean(saved.closedAt)], [0, false, true, true]);
+    const opened = readLaunchRecord("desktop", { dataDir });
+    assert.deepEqual([opened.attempts, opened.uncleanExit], [1, null]);
+  });
+}
+
+test("a skipped sign-in between two failed starts keeps the first crash and counts only the two failures", async (t) => {
+  const root = install(t), dataDir = folder(t);
+  const where = { install: root, commit: BAD, dataDir, pid: DEAD };
+  const first = await launchBad(root, dataDir, desktop, () => noteLaunchAlive("desktop", { ...where, run: "0123abcd" }));
+  const skipped = await signInLaunch(root, dataDir, { pid: 203 });
+  assert.equal(skipped.result, 0);
+  const second = await launchBad(root, dataDir, desktop, () => takeUncleanExit("desktop", where));
+  assert.deepEqual([second.started, second.ran], [true, []]);
+  const { started, seenAt, version, run, healthy } = first.result;
+  assert.deepEqual(second.result, { started, seenAt, version, run, healthy });
+  assert.equal(takeUncleanExit("desktop", where), null);
+  assert.equal(readLaunchRecord("desktop", { dataDir }).attempts, UNHEALTHY_STARTS);
+  const next = await launchBad(root, dataDir, desktop, async () => {});
+  assert.deepEqual([next.started, next.ran.map(r => r.commit), readFallback({ dataDir })?.reason], [false, [PREV], "unhealthy"]);
+});
+
+test("a crash after a healthy start survives repeated skipped sign-ins until a real window can report it", async (t) => {
+  const root = install(t), dataDir = folder(t);
+  const where = { install: root, commit: BAD, dataDir, pid: DEAD };
+  await launchBad(root, dataDir, desktop, () => noteLaunchAlive("desktop", { ...where, run: "abc12345" }));
+  const { started, seenAt, version, run, healthy } = markLaunchHealthy("desktop", where);
+  for (const pid of [204, 205]) {
+    assert.equal((await signInLaunch(root, dataDir, { pid })).result, 0);
+    const skipped = readLaunchRecord("desktop", where);
+    assert.deepEqual(noteLaunchAlive("desktop", { ...where, pid }), skipped);
+    assert.equal(markLaunchHealthy("desktop", where), null, "a previous owner cannot confirm the skipped launch");
+    assert.deepEqual(markLaunchHealthy("desktop", { ...where, pid }), skipped, "the current owner cannot confirm a skipped launch");
+    assert.deepEqual(readLaunchRecord("desktop", where), skipped);
+  }
+  const opened = await launchBad(root, dataDir, desktop, () => takeUncleanExit("desktop", where), { parentPid: 205 });
+  assert.deepEqual(opened.result, { started, seenAt, version, run, healthy });
+  assert.equal(readLaunchRecord("desktop", where).attempts, 1, "a skipped start cannot hand over its attempt");
+  assert.equal(takeUncleanExit("desktop", where), null);
+});
+
+test("a failure that exits cleanly before mounting still counts and cannot be cancelled by another process or a late skip", async (t) => {
+  const root = install(t), dataDir = folder(t);
+  const where = { install: root, commit: BAD, dataDir, pid: DEAD };
+  for (let attempt = 1; attempt <= UNHEALTHY_STARTS; attempt++) {
+    await launchBad(root, dataDir, desktop, async () => {});
+    assert.equal(closeLaunch("desktop", { ...where, pid: 206, skipped: true }), null);
+    const failed = closeLaunch("desktop", where);
+    assert.deepEqual([failed.attempts, failed.healthy, failed.uncleanExit], [attempt, false, null]);
+    assert.deepEqual(closeLaunch("desktop", { ...where, skipped: true }), failed);
+  }
+  assert.equal((await launchBad(root, dataDir, desktop, async () => {})).started, false);
+  assert.equal(readFallback({ dataDir }).reason, "unhealthy");
+});
+
+test("an enabled sign-in, tray restart or window request during the settings read still has to start successfully", async (t) => {
+  const root = install(t);
+  for (const options of [{ disabled: false }, { restart: true }, { openDuringRead: true }]) {
+    const dataDir = folder(t);
+    const launch = await signInLaunch(root, dataDir, options);
+    assert.equal(launch.result, "opening");
+    const record = readLaunchRecord("desktop", { dataDir });
+    assert.deepEqual([record.attempts, record.closedAt, record.healthy], [1, null, false]);
+  }
 });
 
 test("inside the desktop runtime's main process a failed start restarts the app into the previous release", async (t) => {
