@@ -371,7 +371,7 @@ async function checkCategoryPicker() {
   await until(`${selected} && document.activeElement.textContent === 'Windows'`, 'the menu reopens on the selected category');
   await press('Home', 36);
   await press(' ', 32);
-  await until(`${trigger}.textContent === 'All categories' && !!document.querySelector('.shared-apps button')`, 'All categories restores the directory');
+  await until(`${trigger}.textContent === 'All categories' && !!document.querySelector('[data-optional-skill=front-end-design]')`, 'All categories restores the directory');
   const page = "document.querySelector('.apps-page')";
   await js(`${page}.scrollTop = 10; ${trigger}.click()`);
   await nextPaint();
@@ -397,6 +397,77 @@ async function checkSkillBotPicker() {
   const name = await js("document.activeElement.querySelector('.truncate').textContent");
   await press(' ', 32);
   await until(`${closed} && document.activeElement.textContent === ${JSON.stringify(name)}`, 'Space selects the bot and restores focus');
+}
+
+async function checkSharedAccounts() {
+  const state = 'window.a11yDemo.library';
+  const calls = 'window.a11yDemo.accountCalls';
+  const choice = '[data-optional-skill=meeting-prep]';
+  const toggle = `document.querySelector('${choice} input')`;
+  const filter = "document.querySelector('.apps-page .app-search input')";
+  const select = async name => {
+    await click('.skill-bot-trigger');
+    const item = `[...document.querySelectorAll('.skill-bot-picker [role=menuitemradio]')].find(button => button.textContent.includes('${name}'))`;
+    await until(`!!${item}`, name + ' appears in the picker');
+    await js(`${item}.click()`);
+    await until(`document.querySelector('.skill-bot-trigger')?.textContent.includes('${name}')`, name + ' owns this library');
+  };
+  await js('window.a11yDemo.holdSkillSelection()');
+  try {
+    const { planning, editor } = await js(`({ planning: ${state}.planning, editor: ${state}.editor })`);
+    await until(`document.querySelector('${botRow(planning)}')?.textContent.includes('Planning')
+      && document.querySelector('${botRow(editor)}')?.textContent.includes('Editor')`, 'Planning and Editor load');
+    await click('#nav-apps');
+    await until(`!!${filter}`, 'the sidebar opens a searchable Skills library');
+    await settle();
+    await js(`${filter}.focus()`);
+    await window.webContents.insertText('meeting-prep');
+    await until(`${filter}.value === 'meeting-prep' && document.querySelectorAll('.optional-skill').length === 1`, 'search by skill name');
+    await select('Planning');
+    await until(`${state}.started && ${toggle}?.disabled`, 'the Planning request is still pending');
+    await select('Editor');
+    await until(`${toggle}?.disabled === false && !${toggle}.checked`, 'Editor starts with meeting prep off');
+    await js(`${state}.release()`);
+    await until(`${state}.finished`, 'Planning has replied');
+    await nextPaint();
+    assert.equal(await js(`${toggle}.checked`), false, 'the delayed reply cannot enable an Editor skill');
+    assert.equal(await js(`${filter}.value`), 'meeting-prep', 'changing bots keeps the query');
+    assert.equal(await js("document.querySelectorAll('.apps-page :is(#settings-apps,.app-setup,.account-access)').length"), 0);
+    await js(`${state}.hide = true; a11yDemo.deliver({ type: 'schedule-changed' })`);
+    await until("document.querySelector('.apps-page')?.textContent.includes('This bot is unavailable')", 'removed owner leaves no editor');
+    assert.equal(await js("document.querySelectorAll('.apps-page :is(.app-row,.app-setup,.account-access,input)').length"), 0);
+    assert.match(await js("document.querySelector('.apps-page .settings-link')?.textContent"), /Accounts/);
+    await js(`${state}.hide = false; a11yDemo.deliver({ type: 'schedule-changed' })`);
+    await until(`!!${toggle}`, 'the library returns with its owner');
+    await select('Planning');
+    await until(`${toggle}?.checked && !${toggle}.disabled`, 'Planning has its own enabled choice');
+    await click(choice + ' .app-row');
+    await until(`document.querySelector('${choice} .report')?.textContent.includes('Find the right occurrence')`, 'enabled skill retains its instructions');
+    assert.deepEqual(await js(calls), []);
+    await click(choice + ' [aria-label="View Google Workspace in Accounts"]');
+    const row = '#settings-connection-google';
+    await until(`document.activeElement.matches('${row} .app-row[aria-expanded=true]') && !!document.querySelector('${row} .account-access')`,
+      'the requirement opens and focuses only Google in Accounts');
+    assert.match(await js(`document.querySelector('${row} .app-row').textContent`), /All bots/);
+    await click(row + ' .setting-toggle input');
+    const review = "document.querySelector('.account-review')";
+    await until(`${review}?.textContent.includes('Planning brief') && ${review}.textContent.includes('Editor')`, 'review every affected bot before stopping scheduled reads');
+    assert.doesNotMatch(await js(`${review}.textContent`), /Delivery status/, 'a Linear watch does not depend on Google');
+    assert.deepEqual(await js(calls), []);
+    await click('.account-review .outline-button');
+    await until(`!${review} && document.querySelector('${row} .setting-toggle input').checked`, 'Cancel preserves scheduled reads');
+    await click(row + ' .app-setup .text-button');
+    await until(`${review}?.textContent.includes('Confirm disconnect')`, 'disconnect has its own review');
+    assert.match(await js(`${review}.textContent`), /Gizmo, Planning, Editor.*lose access.*Planning brief/);
+    assert.doesNotMatch(await js(`${review}.textContent`), /Delivery status/);
+    assert.deepEqual(await js(calls), []);
+    await check('Accounts · review shared disconnect', { keys: false });
+    await js(`(() => { const button = ${review}.querySelector('.danger-button'); button.click(); button.click(); })()`);
+    await until(`!!document.querySelector('${row} form')`, 'disconnect clears the account once');
+    assert.deepEqual(await js(calls), [['disconnect', 'google']]);
+  } finally {
+    await js(`${state}.restore()`);
+  }
 }
 
 async function checkBotPanel() {
@@ -2373,7 +2444,11 @@ async function checkTaskEditor(id, name) {
 async function checkPstack(id) {
   const dialog = 'dialog[open] .skill-editor';
   const owners = 'window.a11yDemo.owners';
-  await js("[...document.querySelectorAll('main[aria-label=Skills] .page-header button')].find(button => button.textContent.includes('pstack')).focus()");
+  await click('main[aria-label=Skills] .add-skill .primary-button');
+  await until("document.activeElement.matches('.add-skill [role=menuitem]:first-child')", 'Add skill puts teaching first');
+  await check('Add skill menu', { keys: false });
+  await press('End', 35);
+  await until("document.activeElement.textContent.includes('pstack')", 'pstack import is under Add skill');
   await press(' ', 32);
   await until(`document.querySelector('${dialog} select')?.options.length === 2 && document.querySelector('${dialog} .primary-button')?.disabled`,
     'adding a skill requires a review');
@@ -2469,12 +2544,16 @@ async function checkLibraryTabs(id) {
 async function checkSkillDrafts(id) {
   const input = "document.getElementById('input')";
   const use = '.failed-send-actions button:first-child';
-  const teach = 'main[aria-label=Skills] .page-header .primary-button';
-  const learn = "[...document.querySelectorAll('main[aria-label=Skills] .page-header button')].find(button => button.textContent.includes('Learn from documents'))";
+  const addSkill = async label => {
+    await click('main[aria-label=Skills] .add-skill .primary-button');
+    const item = `[...document.querySelectorAll('.add-skill [role=menuitem]')].find(button => button.textContent.startsWith('${label}'))`;
+    await until(`!!${item}`, label + ' is available in Add skill');
+    await js(`${item}.click()`);
+  };
   const files = 'window.a11yDemo.files';
   await js('window.a11yDemo.enableAttachments()');
   try {
-    await click(teach);
+    await addSkill('Create with guidance');
     await until(`document.querySelector('.bot-item.selected')?.dataset.botId === '${id}'
       && ${input}?.value.startsWith('Unfinished note')
       && document.querySelector('.failed-send-text')?.textContent === '/author-skill '`, 'teaching keeps a specialist’s command separate');
@@ -2488,7 +2567,7 @@ async function checkSkillDrafts(id) {
     await until(`${input}.value === '/author-skill ' && !document.querySelector('.failed-send')`, 'using the shortcut only drafts the command');
     await compose('');
     await botAction(id, 'Skills');
-    await click(teach);
+    await addSkill('Create with guidance');
     await until(`${input}?.value === '/author-skill '`, 'teaching can use an empty draft directly');
     await compose('');
     await click('#attach');
@@ -2497,8 +2576,7 @@ async function checkSkillDrafts(id) {
     await js(`${files}.picker.resolve([{ id: 'notes', name: 'private.txt', size: 6, kind: 'text' }])`);
     await until("!!document.querySelector('.attachment-chip')", 'only a file is staged');
     await botAction(id, 'Skills');
-    await until(`!!${learn}`);
-    await js(`${learn}.click()`);
+    await addSkill('Teach from a source');
     await until(`document.querySelector('.failed-send-text')?.textContent === '/learn '
       && ${input}?.value === '' && document.querySelector('${use}').disabled
       && document.querySelector('.attachment-name')?.textContent === 'private.txt'`, 'learning leaves a file-only draft untouched');
@@ -2510,15 +2588,14 @@ async function checkSkillDrafts(id) {
     await send('/learn a workflow');
     assert.deepEqual(await js(`${files}.sent.map(({ text, ids }) => [text, ids])`), [['Check my notes', ['notes']], ['/learn a workflow', []]]);
     await botAction(id, 'Skills');
-    await until(`!!${learn}`);
-    await js(`${learn}.click()`);
+    await addSkill('Teach from a source');
     await until(`${input}?.value === '/learn '`, 'learning can use an empty draft directly');
     // The bot opens before its restored conversation is ready. The last
     // restore and the ready status can both arrive in one render.
     await compose('');
     await botAction(id, 'Skills');
     await js('a11yDemo.holdBotOpen()');
-    await click(teach);
+    await addSkill('Create with guidance');
     await js(`orion.chats.list().then(view => {
       a11yDemo.deliver({ type: 'chats:status', ...view, chats: view.chats.map(item =>
         item.id === view.activeChatId ? { ...item, ready: false } : item) });
@@ -2882,6 +2959,20 @@ async function checkSignedInAccounts() {
     await check('settings: signed-in accounts', {
       from: 'place-back', required: ['#settings-connection-microsoft button', '#settings-connection-github button'],
     });
+    await click('#settings-apps .category-trigger');
+    const connected = '#settings-apps .category-picker [value=connected]';
+    await until(`document.querySelector('${connected}')?.textContent === 'Connected (3)'`, 'the filter counts accounts alone');
+    await click(connected);
+    await until(`document.querySelectorAll('${rows}').length === 3`, 'only connected accounts appear');
+    for (const id of ['microsoft', 'github']) {
+      const app = '#settings-connection-' + id;
+      await click(app + ' .app-row');
+      await until(`document.querySelector('${app} .app-details')?.textContent.includes('Gizmo, Inbox, Research')`,
+        id + ' names the other bots before a sign-out');
+    }
+    await click('#settings-apps .category-trigger');
+    await click('#settings-apps .category-picker [role=menuitemradio]:first-child');
+    await until(`document.querySelectorAll('${rows}').length === 39`, 'all apps can be explored');
     const row = '#settings-connection-google';
     await click(row + ' .app-row');
     await click(row + ' .account-access button');
@@ -2899,6 +2990,13 @@ async function checkSignedInAccounts() {
     await until("document.querySelector('.account-access')?.textContent.includes('Inbox') && !document.querySelector('.account-choices')",
       'access saved for Inbox only');
     assert.deepEqual(await js("window.a11yDemo.accountCalls"), [['botAccess', 'google', ['aaaaaaaa'], 'a'.repeat(64)]]);
+    await click(row + ' .setting-toggle input');
+    const review = "document.querySelector('.account-review')";
+    await until(`${review}?.textContent.includes('Inbox summary')`, 'the schedule review names only selected owners and tasks');
+    assert.doesNotMatch(await js(`${review}.textContent`), /Research/);
+    await click('.account-review .primary-button');
+    await until(`!${review} && !document.querySelector('${row} .setting-toggle input').checked`, 'the confirmed schedule change takes effect');
+    assert.deepEqual(await js("window.a11yDemo.accountCalls"), [['botAccess', 'google', ['aaaaaaaa'], 'a'.repeat(64)], ['scheduled', 'google', false]]);
   } finally { await js("window.a11yDemo.restoreAccounts()"); }
 }
 
@@ -3216,19 +3314,15 @@ async function run() {
         const choice = '[data-optional-skill=windows-client]';
         await until(`document.querySelector('${choice} input')?.disabled === false`, 'optional skills load');
         await checkCategoryPicker();
-        await click('.shared-apps button');
-        await until("document.activeElement.matches('.directory-tabs button:nth-child(2)')", 'View all leaves focus on Apps');
-        await until("!document.querySelector('.skill-options') && document.querySelectorAll('#settings-apps .app-row').length === 39", 'Apps shows the full app catalog');
-        await click('.directory-tabs button:nth-child(3)');
-        await until("!!document.querySelector('.skill-options') && !document.querySelector('.shared-apps')", 'Skills filters out accounts');
+        assert.equal(await js("document.querySelectorAll('.apps-page :is(#settings-apps, .account-access, .app-setup)').length"), 0);
         await checkSkillBotPicker();
-        await click('.directory-tabs button:first-child');
         await click(choice + ' .app-row');
-        await check('apps and optional skills', { from: 'place-back', required: [
+        await check('skills and related apps', { from: 'place-back', required: [
           '.category-trigger', '.skill-bot-trigger', choice + ' .app-row', choice + ' input', choice + ' .related-apps button',
         ] });
         await press('Escape', 27);
         await until("!document.querySelector('.directory-dialog')", 'Escape closes the directory');
+        await checkSharedAccounts();
       } else await check(place);
       if (id === 'nav-usage') await checkUsageKeys();
       continue;

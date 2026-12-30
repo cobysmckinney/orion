@@ -102,7 +102,7 @@ window.a11yDemo = {
   },
   // No real sign-in. Long names and a second GitHub account exercise the
   // compact layout and the action for changing accounts.
-  sampleAccounts() {
+  sampleAccounts(roster) {
     const { connections } = api;
     const microsoft = connections.status;
     const github = connections.github.status;
@@ -114,8 +114,8 @@ window.a11yDemo = {
     connections.apps.status = async () => {
       const data = await apps.status();
       return { ...data, demo: false,
-        bots: [{ id: 'main', name: 'Gizmo' }, { id: 'aaaaaaaa', name: 'Inbox' }, { id: 'bbbbbbbb', name: 'Research' }],
-        tasks: [{ id: 'cccccccc', name: 'Research brief', owner: 'bbbbbbbb', requires: 'google' },
+        bots: roster?.bots ?? [{ id: 'main', name: 'Gizmo' }, { id: 'aaaaaaaa', name: 'Inbox' }, { id: 'bbbbbbbb', name: 'Research' }],
+        tasks: roster?.tasks ?? [{ id: 'cccccccc', name: 'Research brief', owner: 'bbbbbbbb', requires: 'google' },
           { id: 'dddddddd', name: 'Inbox summary', owner: 'aaaaaaaa' }],
         apps: data.apps.map(app => app.id === 'google' ? { ...app, connection } : app) };
     };
@@ -126,6 +126,7 @@ window.a11yDemo = {
     };
     for (const method of ['scheduled', 'disconnect', 'refresh']) connections.apps[method] = async (...args) => {
       calls.push([method, ...args]);
+      if (method === 'scheduled') connection = { ...connection, scheduled: args[1], accessRevision: 'c'.repeat(64) };
       if (method === 'disconnect') connection = null;
       return connections.apps.status();
     };
@@ -143,6 +144,41 @@ window.a11yDemo = {
       connections.github.status = github;
       Object.assign(connections.apps, apps);
     };
+  },
+  async holdSkillSelection() {
+    const view = api.bots.view;
+    const read = api.optionalSkills;
+    const data = await view();
+    const [planning, editor] = data.bots.slice(0, 2).map((bot, i) => ({ ...bot, name: i ? 'Editor' : 'Planning' }));
+    const delayed = Promise.withResolvers();
+    const fixture = window.a11yDemo.library = { planning: planning.id, editor: editor.id };
+    // The in-memory demo backend provides the actual skill text.
+    await api.setOptionalSkill(planning.id, 'meeting-prep', true);
+    window.a11yDemo.sampleAccounts({
+      bots: [{ id: 'main', name: 'Gizmo' }, ...[planning, editor].map(({ id, name }) => ({ id, name }))],
+      tasks: [{ id: 'dddddddd', name: 'Planning brief', owner: planning.id, requires: 'google' },
+        { id: 'eeeeeeee', name: 'Delivery status', owner: planning.id, requires: 'linear' }],
+    });
+    api.bots.view = async () => ({ ...data, bots: fixture.hide ? [planning] : [planning, editor] });
+    api.optionalSkills = async id => {
+      const selection = await read(id);
+      if (id === planning.id && !fixture.started) {
+        fixture.started = true;
+        await delayed.promise;
+        fixture.finished = true;
+      }
+      return selection;
+    };
+    fixture.release = delayed.resolve;
+    fixture.restore = async () => {
+      delayed.resolve();
+      api.bots.view = view;
+      api.optionalSkills = read;
+      await api.setOptionalSkill(planning.id, 'meeting-prep', false);
+      window.a11yDemo.restoreAccounts();
+      window.a11yDemo.deliver({ type: 'schedule-changed' });
+    };
+    window.a11yDemo.deliver({ type: 'schedule-changed' });
   },
   // Resolve one edit at a time without writing a settings file.
   async holdSettings() {

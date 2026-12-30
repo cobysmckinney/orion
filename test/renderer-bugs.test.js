@@ -877,7 +877,7 @@ test("the Skills page lists the skill files that were skipped, as text, and noth
   assert.match(list, /if \(!files\.length\) return null;/, "nothing is drawn without warnings");
   assert.match(list, /<dt>\{file\}<\/dt><dd>\{reason\}<\/dd>/, "names and reasons are text nodes");
   assert.doesNotMatch(page, /dangerouslySetInnerHTML/);
-  const yours = page.slice(page.indexOf('<h2 className="section-title">Yours</h2>'), page.indexOf('<h2 className="section-title">Optional skills in use</h2>'));
+  const yours = page.slice(page.indexOf('<h2 className="section-title">Yours</h2>'), page.indexOf('<h2 className="section-title">Optional skills'));
   assert.match(yours, /^<h2 className="section-title">Yours<\/h2>\n\s*<SkippedFiles files=\{skippedSkillFiles\(learning\)\} \/>/);
 });
 

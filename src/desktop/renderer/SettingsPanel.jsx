@@ -404,13 +404,14 @@ function revealSetting(page, anchor) {
   const panel = page.querySelector('.settings-panel');
   const title = panel.querySelector('.settings-panel-title');
   const key = CSS.escape(anchor);
-  const find = () => document.getElementById(`settings-${anchor}-title`) ?? document.getElementById(`group-${anchor}-title`)
+  const find = () => panel.querySelector(`[id="settings-${key}"] > .app-row`)
+    ?? document.getElementById(`settings-${anchor}-title`) ?? document.getElementById(`group-${anchor}-title`)
     ?? (anchor.startsWith('update-') ? document.getElementById('settings-update-details-title') : null)
     ?? panel.querySelector(`[id="${key}"], [data-setting="${key}"]`)?.closest('.setting-row, .setting-toggle');
   const reveal = item => {
     // A disabled switch still has a readable row. Never change its value.
     const control = item.querySelector('input:enabled, select:enabled, button[aria-pressed=true]:enabled');
-    if (!control) item.tabIndex = -1;
+    if (!control && !item.matches('button')) item.tabIndex = -1;
     (control ?? item).focus({ preventScroll: true });
     const block = item.getBoundingClientRect().top > page.clientHeight / 2 ? 'start' : 'nearest';
     item.scrollIntoView({ block: item.matches('.setting-row, .setting-toggle') ? 'center' : block, container: 'nearest' });
@@ -472,7 +473,8 @@ export const SettingsPanel = memo(function SettingsPanel({ loads, target, onTab,
         {id === 'general' && <Appearance preferences={preferences} onPreferences={onPreferences} textSize={textSize} onTextSize={onTextSize} />}
         {id === 'models' && <ProvidersSettings view={providers} onChanged={onProvidersChanged} onUse={onUseModel} onError={onError} />}
         {id === 'models' && <ContextWindowSettings requested={target.anchor === 'context-window'} unknown={unknownWindows} view={providers} onChanged={onProvidersChanged} onError={onError} />}
-        {id === 'connections' && <ConnectionsSettings onError={onError} />}
+        {id === 'connections' && <ConnectionsSettings key={target.anchor} onError={onError}
+          initialApp={target.anchor?.startsWith('connection-') ? target.anchor.slice('connection-'.length) : null} />}
         {id === 'updates' && <UpdatesSettings target={target} {...update} onStartTour={onStartTour} />}
         {id === 'subagents' && <><SubagentsSettings providers={providers} onError={onError} /><CustomToolsSettings onError={onError} /></>}
         {id === 'permissions' && <Permissions onError={onError} />}

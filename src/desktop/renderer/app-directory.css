@@ -51,18 +51,18 @@
 .account-choices span { min-width: 0; overflow-wrap: anywhere; }
 .account-impact:not(:empty) { padding: 10px 12px; background: var(--panel); border-radius: var(--radius); color: var(--ink); }
 .account-impact ul { margin: 4px 0 0; padding-left: 20px; }
-.apps-page .directory-tabs { margin-bottom: 16px; gap: 7px; }
-.directory-tabs button {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px;
-  padding: 3px 11px; background: var(--panel); border-radius: 20px; font-size: var(--t-ui); font-weight: 500;
-}
-.directory-tabs button span { color: var(--muted); font-variant-numeric: tabular-nums; font-size: var(--t-small); }
-.directory-tabs button:hover { background: var(--hover); }
-.directory-tabs button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
-.directory-tabs button[aria-pressed=true] span { color: inherit; }
-.skills-heading { margin: 22px 0 8px; justify-content: space-between; gap: 8px; }
+.account-review { display: grid; gap: 10px; overflow-wrap: anywhere; }
+.skill-library .add-skill { position: relative; }
+.skill-library .add-skill .header-menu { max-width: min(280px, 94cqi); }
+.skill-library .skill-details summary { cursor: pointer; color: var(--muted); }
+.skill-library .skill-details .report { margin-top: 8px; max-height: min(40vh, 420px); overflow: auto; }
+.skill-library .app-list { margin-bottom: 18px; }
+.skill-library .section-title { margin: 16px 0 8px; }
+.skill-library .app-search { margin-bottom: 12px; }
+.skill-library .page-header { margin-bottom: 14px; }
+.skills-heading { margin: 0 0 8px; justify-content: space-between; gap: 8px; }
 .skills-heading > .inline-row { position: relative; min-width: 0; max-width: 100%; gap: 8px; anchor-name: --skill-row; }
-.skills-heading h2, .shared-apps h2 { margin: 0; font-size: var(--t-body); font-weight: 600; }
+.skills-heading h2 { margin: 0; font-size: var(--t-body); font-weight: 600; }
 .skills-heading h2 { flex: none; }
 .directory-picker { min-width: 0; max-width: 100%; }
 .directory-trigger { gap: 7px; padding-inline: 6px 10px; }
@@ -83,8 +83,8 @@
 .category-trigger > span { flex: 1; }
 .category-picker .header-menu { width: 232px; }
 .category-picker .header-menu-item { min-height: 32px; padding-block: 5px; }
-.category-picker [value=connected] { position: relative; margin-bottom: 9px; }
-.category-picker [value=connected]::after {
+.category-picker :is([value=connected], [value=available]) { position: relative; margin-bottom: 9px; }
+.category-picker :is([value=connected], [value=available])::after {
   content: ''; position: absolute; inset: auto 8px -6px; height: 1px; background: var(--line);
 }
 @supports (position-area: top) {
@@ -101,21 +101,16 @@
 @container (max-width: 350px) {
   .skill-bot-picker .header-menu { position-anchor: --skill-row; }
 }
-.shared-apps { margin: 22px 0 8px; flex-wrap: wrap; }
-.shared-apps span { margin-left: 8px; font-size: var(--t-ui); font-weight: 400; color: var(--muted); }
-.apps-page .app-list > li { min-width: 0; border-bottom: 0; }
-.apps-page .app-list > li:has(.app-details) { grid-column: 1 / -1; border-radius: 14px; background: var(--rail); }
-.apps-page .app-row { min-height: 66px; gap: 10px; padding: 10px 6px; }
-.apps-page .app-row .app-symbol { width: 40px; height: 40px; border-radius: 12px; }
-.apps-page .app-identity strong { font-size: var(--t-ui); }
-.apps-page .app-identity { overflow-wrap: anywhere; }
-.apps-page .app-row[aria-expanded=false] .app-identity small {
+.skill-library .app-list > li { min-width: 0; border-bottom: 0; }
+.skill-library .app-list > li:has(.app-details) { grid-column: 1 / -1; border-radius: 14px; background: var(--rail); }
+.skill-library .app-row { min-height: 66px; gap: 10px; padding: 10px 6px; }
+.skill-library .app-row .app-symbol { width: 40px; height: 40px; border-radius: 12px; }
+.skill-library .app-identity strong { font-size: var(--t-ui); }
+.skill-library .app-identity { overflow-wrap: anywhere; }
+.skill-library .app-row[aria-expanded=false] .app-identity small {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.apps-page .app-state { padding: 5px 12px; border-radius: 20px; background: var(--panel); font-weight: 500; }
-.apps-page .app-state:not(.app-connected,.app-issue) { color: var(--ink); }
-.apps-page .app-row:hover .app-state { background: var(--raised); }
-.apps-page .app-details { padding-right: 16px; }
+.skill-library .app-details { padding-right: 16px; }
 .skill-choice { display: flex; align-items: center; gap: 8px; }
 .skill-choice .app-row { flex: 1; min-width: 0; }
 .skill-choice .switch-only { padding: 10px 8px; }
@@ -130,18 +125,13 @@
 .related-apps .app-symbol { width: 19px; height: 19px; border-radius: 5px; }
 .related-apps .app-symbol svg { width: 13px; height: 13px; }
 @container (min-width: 700px) {
-  .apps-page .app-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 26px; }
+  .skill-library .app-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 26px; }
   .skill-choice .app-identity small { line-height: 1.4; }
   .skill-choice .switch-only { padding-inline: 5px; }
 }
-@media (forced-colors: active) {
-  .directory-tabs button[aria-pressed=true] { outline: 2px solid Highlight; }
-}
 @container (max-width: 420px) {
-  .apps-page .app-row { gap: 3px 9px; }
-  .apps-page .app-state { justify-self: start; padding: 2px 8px; }
-  .apps-page .directory-tabs { gap: 4px; }
-  .directory-tabs button { padding-inline: 8px; }
+  .skill-library .app-row { gap: 3px 9px; }
+  .skill-library .app-state { justify-self: start; padding: 2px 8px; }
   .app-details { padding-inline: 4px; }
   .app-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 9px; padding-inline: 4px; }
   .app-row > svg { grid-area: 1 / 3 / 3; }

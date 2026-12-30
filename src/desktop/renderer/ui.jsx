@@ -200,9 +200,9 @@ export function useMenu() {
   return { open, setOpen, root, trigger, act, close };
 }
 
-export function LibraryPanel({ label, embedded, children }) {
-  return embedded ? <section aria-label={label}>{children}</section>
-    : <main className="page" aria-label={label}>{children}</main>;
+export function LibraryPanel({ label, embedded, children, className }) {
+  return embedded ? <section className={className} aria-label={label}>{children}</section>
+    : <main className={className ? 'page ' + className : 'page'} aria-label={label}>{children}</main>;
 }
 
 export function PageHeader({ description, children }) {

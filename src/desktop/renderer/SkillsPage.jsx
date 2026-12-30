@@ -3,8 +3,11 @@ import { MAIN_BOT } from './bot-appearance.js';
 import { Markdown } from './Markdown.jsx';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
-import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, NavigationContext, SearchField, SettingsLink, useLoader, LineDiff, Select } from './ui.jsx';
-import { skillBadge, skillStatsText, skillSourceText, canEditSkill, suggestionChanges, filterSkills, skippedSkillFiles, LEARNING_MODE_LABELS,
+import { DirectoryPicker } from './DirectoryPicker.jsx';
+import { OptionalSkillRow } from './OptionalSkillRow.jsx';
+import { skillCategories, skillLibrary } from './skill-library.js';
+import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, NavigationContext, SearchField, SettingsLink, useLoader, LineDiff, Select, MenuItem, onMenuKeys, useMenu } from './ui.jsx';
+import { skillBadge, skillStatsText, skillSourceText, canEditSkill, suggestionChanges, skippedSkillFiles, LEARNING_MODE_LABELS,
   skillTitle, skillIdText, skillSummaryText } from './learning-view.js';
 
 const api = window.orion;
@@ -202,62 +205,117 @@ function PstackDialog({ botId, onClose, onChanged }) {
   </EditorDialog>;
 }
 
-export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, onCompose, onChanged, embedded, focus }) {
-  const navigate = useContext(NavigationContext);
+function AddSkill({ botId, compose, onChanged }) {
+  const { open, setOpen, root, trigger, act } = useMenu();
   const [pstack, setPstack] = useState(false);
+  return <div className="add-skill" ref={root}>
+    <Button variant="primary" icon="plus" iconSize={16} ref={trigger} aria-haspopup="menu" aria-expanded={open}
+      onClick={() => setOpen(!open)} onKeyDown={event => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); }
+      }}> Add skill</Button>
+    {open && <div role="menu" aria-label="Add skill" className="header-menu" onKeyDown={onMenuKeys}>
+      <MenuItem autoFocus onClick={act(() => compose('/learn '))}>
+        <span>Teach from a source<small>Use a procedure, document, folder or web page.</small></span>
+      </MenuItem>
+      <MenuItem onClick={act(() => compose('/author-skill '))}>
+        <span>Create with guidance<small>Describe the skill and answer follow-up questions.</small></span>
+      </MenuItem>
+      <MenuItem onClick={act(() => setPstack(true))}>
+        <span>Add from pstack<small>Review a third-party workflow before adding it.</small></span>
+      </MenuItem>
+    </div>}
+    {pstack && <PstackDialog botId={botId} onChanged={onChanged} onClose={() => setPstack(false)} />}
+  </div>;
+}
+
+function SkillOptions({ options, library, focus, onOpenApp }) {
+  const [open, setOpen] = useState(focus);
+  return <ul className="app-list skill-options">{options.map(skill =>
+    <OptionalSkillRow key={skill.name} skill={skill} library={library} expanded={open === skill.name}
+      onExpand={() => setOpen(open === skill.name ? null : skill.name)} focused={focus === skill.name} onOpenApp={onOpenApp} />)}
+  </ul>;
+}
+
+export const SkillsPage = memo(function SkillsPage({ owner, botId, refresh, onError, onCompose, onChanged, embedded, focus, picker }) {
+  const navigate = useContext(NavigationContext);
   const [version, setVersion] = useState(0);
   const revision = `${refresh}:${version}`;
+  // The picker, search and filter survive an owner change. Requests are
+  // keyed to the bot, and editors and imported previews belong to one bot.
   const skills = useLoader(() => api.skills(botId), revision, botId);
   const lessons = useLoader(() => api.learning.view(botId), revision, botId);
+  const optional = useLoader(() => api.optionalSkills(botId), revision, botId);
   const data = skills.data;
   const learning = lessons.data;
   const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('');
   const changed = () => { setVersion(value => value + 1); onChanged?.(); };
-  const searching = Boolean(query.trim());
-  const shown = filterSkills(data, query);
-  const personal = shown.filter(skill => !skill.builtIn);
-  const optional = shown.filter(skill => skill.optional);
-  const builtIn = shown.filter(skill => skill.builtIn && !skill.optional);
+  const { run, saving, error, setError } = useSubmission(async (name, enabled) => {
+    optional.setData(await api.setOptionalSkill(botId, name, enabled));
+    changed();
+  });
+  const { personal, builtIn, options, installed, available, enabled } = skillLibrary(data, optional.data, filter, query);
+  const filters = [
+    { id: '', name: 'All categories' },
+    { id: 'installed', name: optional.data && data ? `Installed (${installed})` : 'Installed' },
+    { id: 'available', name: optional.data ? `Available (${available})` : 'Available' },
+    ...skillCategories.map(name => ({ id: name, name })),
+  ];
+  const searching = Boolean(query.trim() || filter);
   const compose = (text, options) => onCompose(botId ?? MAIN_BOT, text, options);
+  const library = {
+    disabled: saving || !optional.data, demo: optional.data?.demo, name: owner.qualifiedName ?? owner.name,
+    toggle: run, compose: (skill, example = '') => compose(`/skills run ${skill.name} ${example}`),
+  };
   // Only a normal message can invite a bot. The user picks who to share it with.
   const use = skill => skill.builtIn && skill.name === 'ask_bot'
     ? compose('Use ask_bot to get a second opinion. ', { invite: true })
     : compose(`/skills run ${skill.name} `);
   const rows = skills => <div className="rows">{skills.map(skill =>
     <SkillRow botId={botId} key={skill.name} skill={skill} focused={skill.name === focus} onUse={use} onChanged={changed} onError={onError} />)}</div>;
-  return <LibraryPanel label="Skills" embedded={embedded}>
-    <PageHeader description="Ask for a skill by name or let the bot choose one that fits the task.">
-      <Button icon="apps" iconSize={15} onClick={() => navigate('apps', botId ?? MAIN_BOT)}> Optional skills</Button>
-      <Button icon="download" iconSize={15} onClick={() => setPstack(true)}> Add from pstack</Button>
-      <Button icon="folder" iconSize={15} onClick={() => api.openFolder('skills', botId).catch(onError)}> Open folder</Button>
-      <Button icon="layers" iconSize={15} title="Point Gizmo at a folder of SOPs, a document or a web page and it saves a skill for each procedure"
-        onClick={() => compose('/learn ')}> Learn from documents</Button>
-      <Button variant="primary" icon="plus" iconSize={16} onClick={() => compose('/author-skill ')}> Teach a new skill</Button>
-    </PageHeader>
-    {pstack && <PstackDialog botId={botId} onChanged={changed} onClose={() => setPstack(false)} />}
-    {learning && <LearningMode mode={learning.mode} />}
-    <LoadError request={skills} label="skills" />
-    {data && focus && !data.some(skill => skill.name === focus) && <p role="status">This skill is no longer in this bot’s library.</p>}
-    <LoadError request={lessons} label="suggestions" />
-    {learning && <Learning botId={botId} view={learning} onChanged={changed} onError={onError} />}
-    {data?.length > 0 && <div className="page-toolbar">
-      <SearchField value={query} onChange={setQuery} placeholder="Search skills" label="Search skills" />
-    </div>}
-    {data && searching && !shown.length && <Empty title="Nothing matches">Try other words.</Empty>}
-    {data && (!searching || personal.length > 0) && <>
-      <h2 className="section-title">Yours</h2>
-      <SkippedFiles files={skippedSkillFiles(learning)} />
-      {personal.length
-        ? rows(personal)
-        : <Empty title="No skills of your own yet">Describe a task you repeat, or teach Gizmo from a document, folder or web page.</Empty>}
-    </>}
-    {optional.length > 0 && <>
-      <h2 className="section-title">Optional skills in use</h2>
-      {rows(optional)}
-    </>}
-    {builtIn.length > 0 && <>
-      <h2 className="section-title">Gizmo skills</h2>
-      {rows(builtIn)}
-    </>}
+  return <LibraryPanel label="Skills" embedded={embedded} className={picker ? 'apps-page' : undefined}>
+    <div className="app-directory skill-library">
+      {picker && <div className="skills-heading wrap-row">
+        <div className="inline-row"><h2>Skills for</h2>{picker(saving, () => setError(''))}</div>
+      </div>}
+      <PageHeader description={<>Skills belong to this bot. Find and manage connections in <SettingsLink tab="connections" />.</>}>
+        <Button icon="folder" iconSize={15} onClick={() => api.openFolder('skills', botId).catch(onError)}> Open folder</Button>
+        <AddSkill key={owner.id} botId={botId} compose={compose} onChanged={changed} />
+      </PageHeader>
+      <div className="app-search wrap-row">
+        <SearchField value={query} onChange={setQuery} placeholder="Search skills" label="Search skills" />
+        <DirectoryPicker kind="category" label="Filter skills" current={filters.find(item => item.id === filter)}
+          options={filters} onChoose={setFilter} renderOption={item => <span>{item.name}</span>} />
+      </div>
+      <div key={owner.id}>
+        <LoadError request={skills} label="skills" />
+        <LoadError request={optional} label="optional skills" />
+        <FormError>{error}</FormError>
+        {data && focus && !data.some(skill => skill.name === focus) && <p role="status">This skill is no longer in this bot’s library.</p>}
+        <LoadError request={lessons} label="suggestions" />
+        {learning && !searching && <>
+          <LearningMode mode={learning.mode} />
+          <Learning botId={botId} view={learning} onChanged={changed} onError={onError} />
+        </>}
+        {data && searching && !personal.length && !builtIn.length && !options.length && <Empty title="Nothing matches">Try other words or choose All categories.</Empty>}
+        {data && (!searching || personal.length > 0) && <>
+          <h2 className="section-title">Yours</h2>
+          <SkippedFiles files={skippedSkillFiles(learning)} />
+          {personal.length
+            ? rows(personal)
+            : <Empty title="No skills of your own yet">Choose Add skill to teach this bot a procedure.</Empty>}
+        </>}
+        {options.length > 0 && <>
+          <h2 className="section-title">Optional skills{optional.data && <> · {enabled} enabled</>}</h2>
+          {library.demo && <p className="page-note">Skill choices reset on reload.</p>}
+          <SkillOptions options={options} library={library} focus={focus}
+            onOpenApp={id => navigate('settings', 'connections', 'connection-' + id)} />
+        </>}
+        {builtIn.length > 0 && <>
+          <h2 className="section-title">Gizmo skills</h2>
+          {rows(builtIn)}
+        </>}
+      </div>
+    </div>
   </LibraryPanel>;
 });

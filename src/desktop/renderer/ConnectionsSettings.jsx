@@ -205,14 +205,18 @@ function useGitHubApp(onError) {
 }
 
 // Settings, Accounts: the services bots act on for you.
-export function ConnectionsSettings({ onError, library }) {
+export function ConnectionsSettings({ onError, initialApp }) {
   const microsoft = useMicrosoftApp(onError);
   const github = useGitHubApp(onError);
-  return <AppDirectory nativeApps={[microsoft, github]} onError={onError} library={library} />;
+  return <AppDirectory nativeApps={[microsoft, github]} onError={onError} initialApp={initialApp} />;
 }
 
 function MicrosoftAccount({ onError }) {
-  return useMicrosoftApp(onError).panel;
+  const app = useMicrosoftApp(onError);
+  return <>
+    {app.account && <p className="subtext">Signing out affects all bots and tasks using Microsoft 365.</p>}
+    {app.panel}
+  </>;
 }
 
 // Keep the task form mounted. Its submit handler must never receive a

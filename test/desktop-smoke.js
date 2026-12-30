@@ -4291,8 +4291,8 @@ try {
     assert.match(connected, /cached C2C/i);
     assert.doesNotMatch(connected, /fixture-token|private-fixture-user|tanium\.example\.invalid|Allow scheduled reads/);
     await js(`document.querySelector('${tanium} .app-setup .text-button').click()`);
-    await until(`!!document.querySelector('${tanium} button.armed')`);
-    await js(`document.querySelector('${tanium} button.armed').click()`);
+    await until(`!!document.querySelector('${tanium} .account-review .danger-button')`);
+    await js(`document.querySelector('${tanium} .account-review .danger-button').click()`);
     await until(`!!document.querySelector('${tanium} form')`);
   } finally { TANIUM_APP.credential = originalCredential; }
   await fill(tanium + ' select', 'server');
@@ -4662,7 +4662,7 @@ try {
   const skillBot = "document.querySelector('.skill-bot-trigger')";
   assert.equal(await js(`${skillBot}.textContent`), 'Gizmo');
   assert.equal(await js("document.querySelectorAll('.skill-choice input:checked').length"), 0);
-  assert.equal(await js("document.querySelectorAll('.app-list > [id^=settings-connection-]').length"), 39);
+  assert.equal(await js("document.querySelectorAll('.app-list > [id^=settings-connection-]').length"), 0);
   await js(`${skillSwitch}.click()`);
   await until(`${skillSwitch}?.checked && !${skillSwitch}.disabled`);
   await js(`document.querySelector('${networkSkill} .app-row').click()`);
@@ -4686,7 +4686,6 @@ try {
   await fill('#input', '');
   await openPlace('apps');
   await until(`${skillSwitch}?.checked && !${skillSwitch}.disabled`);
-  await clickBot('.directory-tabs button:nth-child(3)');
   await fill('.app-search input', 'Network engineering');
   await clickBot('.skill-bot-trigger');
   const skillBotOption = '.skill-bot-picker [role=menuitemradio]';
@@ -4694,18 +4693,19 @@ try {
   await until(`${skillSwitch}?.disabled === false && !${skillSwitch}.checked`);
   assert.notEqual(await js(`${skillBot}.textContent`), 'Gizmo');
   assert.equal(await js("document.querySelector('.app-search input').value"), 'Network engineering');
-  assert.equal(await js("document.querySelector('.directory-tabs button:nth-child(3)').getAttribute('aria-pressed')"), 'true');
+  assert.equal(await js("document.querySelectorAll('#settings-apps, .app-setup, .account-access').length"), 0);
   await clickBot('.skill-bot-trigger');
   await clickBot(skillBotOption + ':first-child');
   await until(`${skillSwitch}?.checked && !${skillSwitch}.disabled`);
   assert.equal(await js(`${skillBot}.textContent`), 'Gizmo');
   const category = "document.querySelector('.category-trigger')";
   await clickBot('.category-trigger');
-  await clickBot('.category-picker [role=menuitemradio][value=connected]');
-  await until(`${category}.textContent === 'In use (1)' && ${skillSwitch}?.checked`);
+  await clickBot('.category-picker [role=menuitemradio][value=installed]');
+  await until(`${category}.textContent.startsWith('Installed (') && ${skillSwitch}?.checked`);
+  const installedCount = await js(`Number(${category}.textContent.match(/[0-9]+/)[0])`);
   assert.equal(await js("document.querySelector('.app-search input').value"), 'Network engineering');
   await js(`${skillSwitch}.click()`);
-  await until(`${category}.textContent === 'In use (0)' && !${skillSwitch}`);
+  await until(`${category}.textContent === 'Installed (${installedCount - 1})' && !${skillSwitch}`);
   await clickBot('.category-trigger');
   await clickBot('.category-picker [role=menuitemradio]:first-child');
   await until(`${skillSwitch}?.disabled === false && !${skillSwitch}.checked`);

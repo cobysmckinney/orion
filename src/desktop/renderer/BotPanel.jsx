@@ -106,6 +106,7 @@ function BotActivity({ bot, onManage, onRead, onSchedule, onOpenPanel, all, setA
 }
 
 function BotLibrary({ bot, onManage, onOpenPanel }) {
+  const actions = useChatActions();
   return <>
     <h3>Knowledge</h3>
     <div className="bot-panel-group">
@@ -116,7 +117,7 @@ function BotLibrary({ bot, onManage, onOpenPanel }) {
     <h3>Workspace</h3>
     <div className="bot-panel-group">
       <Destination icon="folder" label="Files" onClick={() => onOpenPanel('files')} />
-      <Destination icon="apps" label="Apps & skills" onClick={() => onManage('apps')} />
+      <Destination icon="apps" label="Accounts" detail="Manage shared connections" onClick={() => actions.navigate('settings', 'connections')} />
     </div>
   </>;
 }

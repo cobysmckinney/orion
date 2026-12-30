@@ -177,7 +177,7 @@ runDemo(async window => {
   await click('#nav-review');
   await capture('review', 'Needs review', 'Return to the request waiting for your decision.', '.review-wait button');
   await click('#nav-apps');
-  await capture('apps', 'Apps & skills', 'Choose a bot before turning on a skill. Connected apps are shared.', '.optional-skill input:enabled');
+  await capture('apps', 'Skills', 'Choose a bot to browse its installed and available skills. Manage connections in Settings, Accounts.', '.optional-skill input:enabled');
 
   const style = source('../src/desktop/renderer/bot-motion.css');
   const template = source('review.html');

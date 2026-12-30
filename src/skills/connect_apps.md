@@ -14,7 +14,7 @@ Identify the service, intended account, operation and whether it must work unatt
 
 1. For Google Workspace and other read-only connections, load the apps group and check apps_list. Pass the app id for supported actions and inputs. Use app_read only for a listed operation within the request.
 2. For Microsoft 365, check graph_status in the graph group. When sign-in is requested, use graph_sign_in with the right cloud and let the user complete consent. Verify an authorized read with graph_request. A missing permission differs from a missing record.
-3. Point to Apps & skills → Apps or Settings → Accounts and explain the missing permission. A shared connection can work in chat while scheduled reads are off.
+3. Point to Settings → Accounts and explain the missing permission. Check whether this bot has access. Scheduled reads can be off even when chat works.
 4. For a website login, use the intended bot’s Browser in the desktop app. Let the user handle sign-in and certificate prompts there. Scheduled runs cannot wait for sign-in. Report the block and the step to take before the next run.
 
 ## Pitfalls
