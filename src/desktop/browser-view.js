@@ -64,7 +64,7 @@ const MAX_DOWNLOADS = 20;
 const MAX_CLOSED_TABS = 10;
 // The longest text find in page looks for.
 export const MAX_FIND_CHARS = 200;
-// A load that did not fail: the page itself stopped it, or it was a download.
+// An interrupted load can also mean a redirect or a download.
 const LOAD_ABORTED = -3;
 // Certificate requests one tab may have waiting; a later one is declined.
 const MAX_CERTIFICATE_REQUESTS = 8;
@@ -201,6 +201,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       // Gizmo's action started it.
       host: hostOf(linkAddress(safeCall(() => item.getURL()))), byAgent: Boolean(from.run || agentCaused(from) || (action && action.tab !== from.id)) };
     downloads.unshift(entry);
+    from.driver.navigationEvent("download");
     trimDownloads(downloads, MAX_DOWNLOADS);
     downloadItems.set(entry.id, item);
     item.on("updated", () => { entry.received = item.getReceivedBytes(); entry.total = item.getTotalBytes(); publishSoon(); });
@@ -739,14 +740,21 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     onPage("zoom-changed", (_event, direction) => { if (direction === "in" || direction === "out") zoomTab(tab, direction); });
     // The page could not be loaded (no such site, no connection, a bad
     // certificate): the panel says so instead of showing an empty page.
+    onPage("did-fail-provisional-load", (_event, code, _description, _url, isMainFrame) => {
+      // An interrupted navigation may never reach did-fail-load.
+      if (isMainFrame && code === LOAD_ABORTED) tab.driver.navigationEvent("failed", "ERR_ABORTED");
+    });
     onPage("did-fail-load", (_event, code, description, url, isMainFrame) => {
-      if (isMainFrame && restoring?.url === url) restoring = null;
-      if (!isMainFrame || code === LOAD_ABORTED) return;
+      if (!isMainFrame) return;
+      if (restoring?.url === url) restoring = null;
+      const error = code === LOAD_ABORTED ? "ERR_ABORTED" : String(description || `error ${code}`).slice(0, 80);
+      tab.driver.navigationEvent("failed", error);
+      if (code === LOAD_ABORTED) return;
       tab.pendingAddress?.landing?.resolve(false);
       tab.opening = false;
       tab.crashed = false;
       tab.lastStatus = 0;
-      tab.loadError = { error: String(description || `error ${code}`).slice(0, 80), url: isWebUrl(url) ? url.slice(0, 4_096) : "" };
+      tab.loadError = { error, url: isWebUrl(url) ? url.slice(0, 4_096) : "" };
       place(tab);
       publish();
     });
@@ -757,6 +765,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       showPageMenu(tab, params, mainWindow, value => { if (current() && displayed(tab)) user.open(value); });
     });
     onPage("did-navigate", (_event, url, status) => {
+      tab.driver.navigationEvent("committed", url);
       tab.loads++; tab.lastStatus = status; tab.crashed = false;
       if (url !== BLANK) {
         // A late notification for the superseded restore cannot confirm
@@ -768,7 +777,10 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       if (tab.loadStage) tab.loadStage = "response";
       publishSoon();
     });
-    onPage("did-navigate-in-page", publishSoon);
+    onPage("did-navigate-in-page", (_event, _url, isMainFrame) => {
+      if (isMainFrame) tab.driver.navigationEvent("in-page");
+      publishSoon();
+    });
     onPage("page-title-updated", () => { retitled(tab); publishSoon(); });
     onPage("render-process-gone", (_event, details) => {
       if (details.reason === "clean-exit") return;
@@ -1063,6 +1075,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       const tab = userTab(id);
       tab.pendingAddress = null;
       tab.opening = false;
+      tab.driver.navigationEvent("stopped");
       tab.view.webContents.stop();
       // A stopped restore need not settle its loadURL promise.
       tab.reloading?.loaded.resolve();

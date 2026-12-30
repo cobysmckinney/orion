@@ -5,6 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { setTimeout as wait } from "node:timers/promises";
 import { standInBrowser } from "./helpers/browser-stand-in.js";
 import { join } from "node:path";
 import { fixtureHome } from "./helpers/fixture-home.js";
@@ -133,6 +134,192 @@ function downloadFrom(contents, name) {
   sessionEvents.emit("will-download", { preventDefault() { item.prevented = true; } }, item, contents);
   return item;
 }
+
+test("reload, back and forward report main-frame load failures, even after a delay", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "history-failure") });
+  try {
+    const url = "https://history.example/current";
+    const { tab } = await browser.run("open", { url });
+    const page = contentsOf(url);
+    await page.loadURL("https://history.example/next");
+    await page.loadURL("https://history.example/last");
+    const history = page.navigationHistory;
+    history.goToIndex(2);
+    const fail = () => {
+      page.emit("did-start-navigation", { isMainFrame: true, url });
+      setTimeout(() => page.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", url, true), 240);
+    };
+    page.reload = history.goBack = history.goForward = fail;
+    for (const operation of ["reload", "back", "forward"]) {
+      const result = await browser.run(operation, { tab, snapshot: true }, { signal: AbortSignal.timeout(2_000) });
+      assert.equal(result.ok, undefined, operation);
+      assert.match(result.error, /ERR_NAME_NOT_RESOLVED/);
+      assert.equal(result.page, undefined);
+      assert.equal(result.page_note, undefined);
+      assert.equal(browser.view().tabs[0].failed.error, "ERR_NAME_NOT_RESOLVED");
+    }
+    history.goBack = () => page.emit("did-fail-provisional-load", {}, -3, "ERR_ABORTED", url, true);
+    const aborted = await browser.run("back", { tab, snapshot: true }, { signal: AbortSignal.timeout(1_000) });
+    assert.match(aborted.error, /ERR_ABORTED/);
+    assert.equal(aborted.outcome_unknown, true);
+    assert.equal(aborted.page, undefined);
+    // A failed subframe and the previous attempt's error do not block a
+    // later, confirmed history traversal within the same document.
+    history.goForward = () => {
+      page.emit("did-start-navigation", { isMainFrame: true, url });
+      page.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", url, false);
+      page.url += "#result";
+      page.emit("did-navigate-in-page", {}, page.url, true);
+    };
+    const next = await browser.run("forward", { tab }, { signal: AbortSignal.timeout(1_000) });
+    assert.deepEqual([next.ok, next.navigated, next.url], [true, true, page.url]);
+  } finally { browser.dispose(); }
+});
+
+for (const operation of ["navigate", "reload"]) {
+  test(`an outgoing document's history change cannot confirm a pending ${operation}`, { skip }, async t => {
+    const browser = createBrowserManager({ profilePath: join(fixture, `old-history-${operation}`) });
+    t.after(() => browser.dispose());
+    const old = "https://previous.example/current";
+    const { tab } = await browser.run("open", { url: old });
+    const page = contentsOf(old);
+    const target = operation === "navigate" ? "https://new.example/" : old;
+    const started = Promise.withResolvers(), loading = Promise.withResolvers();
+    const address = operation === "navigate" ? { url: target } : {};
+    page.loadURL = page.reload = () => {
+      page.emit("did-start-navigation", { isMainFrame: true, url: target });
+      page.url = old + "#progress";
+      page.emit("did-navigate-in-page", {}, page.url, true);
+      started.resolve();
+      if (operation === "navigate") return loading.promise;
+    };
+    const pending = browser.run(operation, { tab, ...address, snapshot: true }, { signal: AbortSignal.timeout(2_000) });
+    await started.promise;
+    // Allow the old page's ordinary settling delay to pass before the
+    // pending main-frame load fails. It must never supply an outline.
+    await wait(250);
+    page.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", target, true);
+    if (operation === "navigate") loading.reject(Object.assign(new Error("offline"), { code: "ERR_NAME_NOT_RESOLVED" }));
+    const result = await pending;
+    assert.equal(result.ok, undefined);
+    assert.match(result.error, /ERR_NAME_NOT_RESOLVED/);
+    assert.equal(result.page, undefined);
+    assert.equal(result.page_note, undefined);
+    assert.equal(browser.view().tabs[0].failed.url, target);
+  });
+}
+
+test("a stopped load's late commit cannot complete a later navigation", { skip }, async t => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "late-navigation") });
+  t.after(() => browser.dispose());
+  const { tab } = await browser.run("open", { url: "https://steps.example/" });
+  const navigate = url => browser.run("navigate", { tab, url, snapshot: true }, { signal: AbortSignal.timeout(2_000) });
+  const first = "https://steps.example/first", second = "https://steps.example/second";
+  const starting = holdNextLoad(first);
+  const stopped = navigate(first);
+  const old = await starting;
+  browser.user.stop(tab);
+  assert.match((await stopped).error, /stopped/i);
+  const next = holdNextLoad(second);
+  const pending = navigate(second);
+  const current = await next;
+  old.resolve();
+  await wait(250);
+  current.reject(Object.assign(new Error("offline"), { code: "ERR_NAME_NOT_RESOLVED" }));
+  const result = await pending;
+  assert.equal(result.ok, undefined);
+  assert.match(result.error, /ERR_NAME_NOT_RESOLVED/);
+  assert.equal(result.page, undefined);
+  assert.equal(result.page_note, undefined);
+});
+
+test("an explicit fragment navigation can still finish through its own load promise", { skip }, async t => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "fragment-load") });
+  t.after(() => browser.dispose());
+  const url = "https://fragment.example/";
+  const { tab } = await browser.run("open", { url });
+  const page = contentsOf(url);
+  page.loadURL = async target => {
+    page.url = target;
+    page.emit("did-navigate-in-page", {}, target, true);
+  };
+  const result = await browser.run("navigate", { tab, url: url + "#details" }, { signal: AbortSignal.timeout(1_000) });
+  assert.equal(result.ok && result.url, url + "#details");
+});
+
+test("panel Stop ends a pending navigation even when the load promise never answers", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "navigation-stop") });
+  try {
+    const url = "https://stop.example/start";
+    const { tab } = await browser.run("open", { url });
+    const page = contentsOf(url);
+    const started = Promise.withResolvers(), loading = Promise.withResolvers();
+    page.loadURL = () => { started.resolve(); return loading.promise; };
+    const pending = browser.run("navigate", { tab, url: "https://stop.example/slow", snapshot: true }, { signal: AbortSignal.timeout(1_500) });
+    await started.promise;
+    browser.user.stop(tab);
+    const result = await pending;
+    assert.equal(result.ok, undefined);
+    assert.equal(result.page, undefined);
+    assert.equal(result.url, url);
+    assert.match(result.error, /stopped/i);
+    // Neither the Stop nor a late result from the old operation applies to this one.
+    page.reload = () => {
+      loading.reject(Object.assign(new Error("late failure"), { code: "ERR_FAILED" }));
+      setImmediate(() => page.emit("did-navigate", {}, url, 200));
+    };
+    assert.equal((await browser.run("reload", { tab }, { signal: AbortSignal.timeout(1_000) })).ok, true);
+
+    // Stop can also come after commit, as the driver waits for loading to end.
+    const settling = Promise.withResolvers();
+    page.isLoadingMainFrame = () => { settling.resolve(); return true; };
+    page.reload = () => page.emit("did-navigate", {}, url, 200);
+    const reload = browser.run("reload", { tab, snapshot: true }, { signal: AbortSignal.timeout(1_500) });
+    await settling.promise;
+    browser.user.stop(tab);
+    const stopped = await reload;
+    assert.equal(stopped.ok, undefined);
+    assert.match(stopped.error, /stopped/i);
+    assert.equal(stopped.page, undefined);
+  } finally { browser.dispose(); }
+});
+
+test("an abort succeeds only with a confirmed redirect or this tab's download", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "navigation-download") });
+  try {
+    const url = "https://export.example/start";
+    const { tab } = await browser.run("open", { url });
+    const page = contentsOf(url);
+    const other = "https://other.example/";
+    browser.user.open(other);
+    await settle(3);
+    const navigate = () => browser.run("navigate", { tab, url: "https://export.example/report", snapshot: true }, { signal: AbortSignal.timeout(1_500) });
+    const abort = action => async () => {
+      page.emit("did-fail-load", {}, -3, "ERR_ABORTED", url, true);
+      setImmediate(action);
+      throw Object.assign(new Error("aborted"), { code: "ERR_ABORTED" });
+    };
+    page.loadURL = abort(() => downloadFrom(contentsOf(other), "other.pdf").emit("done", {}, "completed"));
+    const failed = await navigate();
+    assert.equal(failed.ok, undefined);
+    assert.equal(failed.outcome_unknown, true);
+    assert.equal(failed.downloads, undefined);
+    assert.match(failed.error, /ERR_ABORTED/);
+    page.loadURL = abort(() => downloadFrom(page, "report.csv").emit("done", {}, "completed"));
+    const downloaded = await navigate();
+    assert.equal(downloaded.ok, true);
+    assert.equal(downloaded.downloads[0].name, "report.csv");
+    assert.match(downloaded.note, /download/i);
+    assert.equal(downloaded.page, undefined);
+    assert.equal(downloaded.page_note, undefined, "the previous document was never outlined");
+    page.loadURL = abort(() => {
+      page.url = "https://export.example/redirect";
+      page.emit("did-navigate", {}, page.url, 200);
+    });
+    const redirected = await navigate();
+    assert.deepEqual([redirected.ok, redirected.url], [true, "https://export.example/redirect"]);
+  } finally { browser.dispose(); }
+});
 
 test("only downloads from the operation's own tab, or a tab it opened, are its own (#516)", { skip }, async () => {
   const browser = createBrowserManager({ profilePath: join(fixture, "browser-516") });
