@@ -8,6 +8,8 @@ import { canonicalPath } from "../paths.js";
 import { withoutUnsupportedCharacters } from "../documents/xml.js";
 import { MAX_ARTIFACTS } from "../file-lists.js";
 import { savedReviewNotes } from "./review.js";
+import { isBotId } from "../bot-tasks.js";
+import { SESSION_ID_PATTERN } from "../constants.js";
 
 export { MAX_ARTIFACTS };
 export const MAX_TITLE_CHARS = 120;
@@ -31,7 +33,8 @@ export function cleanTitle(value, fallback = "Untitled") {
 // What the user interface is told about an artifact: no path, only its name.
 function artifactView(record) {
   return { id: record.id, kind: record.kind, title: record.title, name: basename(record.path), bytes: record.bytes,
-    version: record.version, updatedAt: record.updatedAt, ...(record.shown && { shown: true }) };
+    version: record.version, updatedAt: record.updatedAt, ...(record.shown && { shown: true }),
+    ...(record.comparison && { comparison: true }) };
 }
 
 export function findArtifact(state, id) {
@@ -58,16 +61,21 @@ function nextArtifactId(state) {
 
 // Adds an artifact, or records a new version of the one already at this
 // path. The oldest record is dropped past MAX_ARTIFACTS (its file stays).
-export function registerArtifact(state, { kind, title, path, bytes = 0, shown = false }, now = Date.now()) {
+export function registerArtifact(state, { kind, title, path, bytes = 0, shown = false, comparison }, now = Date.now()) {
   const existing = state.items.find((item) => samePath(item.path, path));
   if (existing) {
     // Showing a prior output again does not change where it came from.
     if (!shown) delete existing.shown;
+    // Showing an existing page leaves both research dates alone. Writing
+    // an ordinary page over a report removes its refresh action.
+    if (comparison !== undefined || existing.path !== path || kind !== "html") delete existing.comparison;
+    if (comparison) existing.comparison = comparison;
     Object.assign(existing, { kind, path, title: title ? cleanTitle(title, existing.title) : existing.title, bytes, version: existing.version + 1, updatedAt: now });
     return existing;
   }
   const record = { id: nextArtifactId(state), kind, title: title ? cleanTitle(title, basename(path)) : basename(path).slice(0, MAX_TITLE_CHARS), path, bytes, version: 1, createdAt: now, updatedAt: now };
   if (shown) record.shown = true;
+  if (comparison) record.comparison = comparison;
   state.items.push(record);
   while (state.items.length > MAX_ARTIFACTS) state.items.shift();
   return record;
@@ -109,7 +117,12 @@ function savedRecord(entry) {
   // The file's extension must be the kind's: a record never names another sort of file.
   if (artifactKindOf(entry.path) !== entry.kind) return null;
   const notes = savedReviewNotes(entry.notes);
+  const { owner, conversationId, revision } = entry.comparison ?? {};
+  const comparison = entry.kind === "html" && (owner === null || isBotId(owner)) &&
+    typeof conversationId === "string" && SESSION_ID_PATTERN.test(conversationId) &&
+    typeof revision === "string" && /^[0-9a-f]{64}$/.test(revision);
   return { id: entry.id, kind: entry.kind, title: cleanTitle(entry.title, basename(entry.path)), path: entry.path, bytes: number(entry.bytes, 0),
+    ...(comparison && { comparison: { owner, conversationId, revision } }),
     version: Number.isSafeInteger(entry.version) && entry.version > 0 ? entry.version : 1,
     createdAt: number(entry.createdAt, 0), updatedAt: number(entry.updatedAt, 0), ...(entry.shown === true && { shown: true }),
     ...(notes.length && { notes }) };

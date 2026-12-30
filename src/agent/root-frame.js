@@ -28,6 +28,7 @@ import { publishPlan } from "./plan-controls.js";
 import { TaskPaused } from "./request.js";
 import { reconsideration } from "./refusal-review.js";
 import { dispatchReviewAction } from "./review-action.js";
+import { dispatchComparison } from "./research-comparison.js";
 import { frameState, repetitionState } from "./turn-loop.js";
 import { startBotBoard } from "./bot-board.js";
 import { endsTurnWithDone, withoutDoneCalls } from "./mark-done.js";
@@ -221,6 +222,7 @@ export function installRootFrame(ctx) {
     try {
       if (current.review) return await dispatchReviewAction(ctx, turn);
       await refreshTurnContext(turn);
+      if (current.comparison) return await dispatchComparison(ctx, turn);
       if (board) {
         if (current.pauseRequested) applyPendingUpdate(current, turn);
         await startBotBoard(ctx, turn, board);

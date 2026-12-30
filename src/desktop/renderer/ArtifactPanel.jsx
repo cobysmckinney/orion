@@ -75,7 +75,7 @@ export const FilesPanel = memo(function FilesPanel({ chatId, conversation, conve
     </div>
     {artifact
       ? <FileView key={`${chatId}:${conversation}`} chatId={chatId} conversationId={conversationId}
-        artifact={artifact} onDraft={onDraft} onOpenLink={onOpenLink} onError={onError} />
+        artifact={artifact} onDraft={onDraft} onChat={head.onChat} onOpenLink={onOpenLink} onError={onError} />
       : !count && !inputs.length && <div className="browser-empty vstack files-empty">
         <Icon name="doc" size={30} />
         <h2>No files yet</h2>
@@ -85,7 +85,7 @@ export const FilesPanel = memo(function FilesPanel({ chatId, conversation, conve
 });
 
 // One document of the chat, shown in the panel's page (a native view).
-function FileView({ chatId, conversationId, artifact, onDraft, onOpenLink, onError }) {
+function FileView({ chatId, conversationId, artifact, onDraft, onChat, onOpenLink, onError }) {
   const stage = useRef(null);
   const covered = useStage(stage, true, api.artifacts.setBounds);
   const { view, reload } = useArtifactPage(chatId, artifact, onError);
@@ -116,7 +116,7 @@ function FileView({ chatId, conversationId, artifact, onDraft, onOpenLink, onErr
     {view && !view.problem && view.chatId === chatId && view.id === artifact.id && view.version === artifact.version &&
       (conversationId
         ? <FileActions key={`${conversationId}:${artifact.id}:${artifact.version}:${artifact.updatedAt}`}
-          chatId={chatId} conversationId={conversationId} artifact={artifact} onDraft={onDraft} />
+          chatId={chatId} conversationId={conversationId} artifact={artifact} onDraft={onDraft} onChat={onChat} />
         : <p className="artifact-note" role="status">Open the conversation to ask about this file.</p>)}
     {note && <p className={`artifact-note${view?.problem ? ' artifact-problem' : ''}`} role={view?.problem ? 'alert' : 'note'}>{note}</p>}
     {saved && <p className="artifact-note" role="status">{saved}</p>}
@@ -133,7 +133,7 @@ function FileView({ chatId, conversationId, artifact, onDraft, onOpenLink, onErr
 
 // Inline controls keep focus and the section field outside the native
 // preview. No page text, selection or script crosses into the renderer.
-function FileActions({ chatId, conversationId, artifact, onDraft }) {
+function FileActions({ chatId, conversationId, artifact, onDraft, onChat }) {
   const workbook = artifact.kind === 'xlsx';
   const [more, setMore] = useState(false);
   const [reviewing, setReviewing] = useState(false);
@@ -148,6 +148,12 @@ function FileActions({ chatId, conversationId, artifact, onDraft }) {
   const mounted = useRef(false);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const { run, saving, error, setError } = useSubmission(async (action, review) => {
+    if (action === 'refresh') {
+      const started = await api.artifacts.refreshComparison(chatId, conversationId, artifact.id, artifact.version, artifact.updatedAt);
+      // A full-window preview would hide the tool approval in chat.
+      if (started && mounted.current) onChat(null);
+      return;
+    }
     const prepared = await onDraft({ chatId, conversationId, artifact, action, section, review, current: () => mounted.current });
     if (prepared && mounted.current) { setSection(''); setExplaining(false); setMore(false); setReviewing(false); }
   });
@@ -163,6 +169,8 @@ function FileActions({ chatId, conversationId, artifact, onDraft }) {
   };
   return <div className="file-actions" role="group" aria-label="File actions" aria-busy={saving} onKeyDown={escape}>
     <div className="file-actions-row">
+      {artifact.comparison && <Button small icon="reload" variant="primary" disabled={saving}
+        onClick={() => run('refresh')}>Refresh</Button>}
       <Button small icon="chat" aria-disabled={saving} onClick={() => run('ask')}>Ask about this file</Button>
       <Button small variant="text" aria-disabled={saving} onClick={() => run('summarize')}>Summarize</Button>
       <Button small variant="text" ref={reviewButton} aria-expanded={reviewing} aria-controls="file-review" aria-disabled={saving}
@@ -205,7 +213,8 @@ function FileActions({ chatId, conversationId, artifact, onDraft }) {
     </div>
     <p className="caption" role="status">{saving ? 'Preparing attachments…' : reviewing
       ? 'Only selected notes go into the draft. Nothing is sent. Notes stay open until you resolve them.'
-      : 'Adds a copy to a draft you can edit before sending.'}{more && !workbook && !saving && ' Revisions request a new file.'}</p>
+      : artifact.comparison ? 'Refresh checks the sources and updates this file. Other actions add a copy to your draft.'
+        : 'Adds a copy to a draft you can edit before sending.'}{more && !workbook && !saving && ' Revisions request a new file.'}</p>
     <FormError>{error}</FormError>
   </div>;
 }

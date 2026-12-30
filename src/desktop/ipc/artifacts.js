@@ -31,6 +31,17 @@ export default [
     invalid: 'Invalid file reference.', returns: 'an array of staged attachments',
     notes: 'Copy the document on display into an unsent draft for the current conversation. A review selection requires open notes on these exact bytes. For comparison, main asks for one other file and stages both together. Cancelling returns an empty list.',
   }),
+  artifacts('saveComparison', 'artifacts:save-comparison', {
+    params: [chat(), arg('replyId', v.string({ min: 36, max: 36, pattern: 'REPLY_ID' }))],
+    invalid: 'Invalid research answer.', returns: 'boolean',
+    notes: 'Review public sources from this bot’s reply and choose a new HTML file in main. Only confirmation starts the comparison.',
+  }),
+  artifacts('refreshComparison', 'artifacts:refresh-comparison', {
+    params: [chat(), arg('conversationId', v.string({ nonBlank: true, max: 160 })), artifact(),
+      arg('version', v.integer({ min: 1 })), arg('updatedAt', v.integer({ min: 0 }))],
+    invalid: 'Invalid report reference.', returns: 'boolean',
+    notes: 'Ask before checking the displayed comparison again. Main checks the original file, owner and version before replacing it.',
+  }),
   // The panel closed: the page holds nothing.
   artifacts('clear', 'artifacts:clear', {
     returns: '`true`',

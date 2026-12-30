@@ -1,0 +1,1 @@
+Choose Save for later comparison on a research answer to review the public sources and save an HTML report. Open it in Files and choose Refresh to see what changed. If a check is incomplete, the report shows the gaps and keeps the last fully verified values and date for your next comparison.

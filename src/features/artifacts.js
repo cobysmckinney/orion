@@ -122,7 +122,8 @@ export async function createArtifactTool(args = {}, context = {}) {
     path: written.path, outcome_unknown: true,
     error: "The file changed immediately after saving. Check the current file before trying again.",
   };
-  const record = { ...registerArtifact(context.state, { kind: request.type, title: request.title, path: written.path, bytes: written.bytes }) };
+  const record = { ...registerArtifact(context.state, { kind: request.type, title: request.title, path: written.path, bytes: written.bytes,
+    comparison: written.facts.same_bytes === true ? context.comparison ?? null : null }) };
   recordDiagnostic("artifact_created", { kind: request.type, bytes: written.bytes });
   const preview = await previewResult(announceArtifact(context.state, record), record, context);
   return {

@@ -1,8 +1,11 @@
-// Reply details are display data alongside the conversation. They never
-// enter a provider request or grant access to a file, memory or tool.
+// Reply details stay out of ordinary provider requests and never grant
+// access to a file, memory or tool. A saved comparison requires explicit
+// review of the public addresses in the selected answer.
 import { isSuccess, knownOutcome } from "./outcomes.js";
 import { containsSecret as holdsSecret } from "./learning/redact.js";
 import { ARTIFACT_ID } from "./artifacts/store.js";
+import { isBotId } from "./bot-tasks.js";
+import { SESSION_ID_PATTERN } from "./constants.js";
 
 export const MAX_REPLIES = 80;
 export const MAX_REPLY_ITEMS = 80;
@@ -104,6 +107,9 @@ export function savedReplies(value) {
       outcome: knownOutcome(raw.outcome), sources: items(raw.sources, validSource), actions: items(raw.actions, validAction),
       ...(raw.more === true && { more: true }),
       ...(raw.reusable === true && { reusable: true }),
+      ...((raw.comparisonOwner === null || isBotId(raw.comparisonOwner)) &&
+        typeof raw.comparisonConversationId === "string" && SESSION_ID_PATTERN.test(raw.comparisonConversationId) &&
+        { comparisonOwner: raw.comparisonOwner, comparisonConversationId: raw.comparisonConversationId }),
       ...(date(raw.correctedAt) && { correctedAt: raw.correctedAt }),
       ...(validId(raw.corrects) && { corrects: raw.corrects }),
       ...(raw.correction === "offered" || raw.correction === "saved" || raw.correction === "dismissed" ? { correction: raw.correction } : {}),
@@ -118,6 +124,7 @@ export function savedReplies(value) {
 
 export function replySummary(reply) {
   return { id: reply.id, sources: reply.sources.length, unavailable: reply.sources.filter(item => item.access === "unavailable").length, actions: reply.actions.length, outcome: reply.outcome,
+    ...(isSuccess(reply.outcome) && !reply.feedback && reply.comparisonOwner !== undefined && { comparison: true }),
     ...(isSuccess(reply.outcome) && !reply.feedback && (reply.reusable ||
       reply.sources.some(source => !source.incomplete && !["memory", "history"].includes(source.kind) &&
         ["read", "searched", "verified", "loaded"].includes(source.access)) ||

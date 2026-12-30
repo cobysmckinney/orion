@@ -609,7 +609,7 @@ export const DEMO_REFUSES = Object.freeze([
   ...['open', 'navigate', 'back', 'forward', 'reload', 'stop', 'close', 'activate', 'reloadFresh', 'zoom', 'historyMenu', 'tabMenu',
     'reopen', 'find', 'stopFind', 'answerDialog', 'chooseCertificate', 'handoff', 'takeOver', 'handBack', 'clearData', 'showDownload',
     'cancelDownload', 'addBookmark', 'updateBookmark', 'importBookmarks', 'removeBookmark', 'openBookmark'].map(name => `browser.${name}`),
-  ...['show', 'reload', 'review', 'stage', 'saveAs', 'open', 'reveal'].map(name => `artifacts.${name}`),
+  ...['show', 'reload', 'review', 'stage', 'saveComparison', 'refreshComparison', 'saveAs', 'open', 'reveal'].map(name => `artifacts.${name}`),
   'saveSettings', 'saveProvider', 'deleteProvider', 'enableProvider', 'setModelWindow', 'setBalancing', 'setQuotaFallback', 'refreshProviderCatalogs',
   'addPermission', 'removePermission', 'removeScopedPermission', 'movePermission', 'subagents.save', 'subagents.create', 'subagents.remove',
   'saveMemory', 'deleteMemory', 'undoMemory', 'setMemoryRecall',

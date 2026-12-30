@@ -603,6 +603,8 @@ the renderer, in either direction.
 | `reload()` | `ArtifactView` or `null` | Reads the shown artifact's file again. |
 | `review(chatId, conversationId, id, version, updatedAt, change?)` | `{ key, notes }` | Read or change local notes for this preview. A new key after each save or reload invalidates earlier edits and selections. |
 | `stage(chatId, conversationId, id, version, updatedAt, compare = false, selection?)` | an array of staged attachments | Copy the document on display into an unsent draft for the current conversation. A review selection requires open notes on these exact bytes. For comparison, main asks for one other file and stages both together. Cancelling returns an empty list. |
+| `saveComparison(chatId, replyId)` | boolean | Review public sources from this bot’s reply and choose a new HTML file in main. Only confirmation starts the comparison. |
+| `refreshComparison(chatId, conversationId, id, version, updatedAt)` | boolean | Ask before checking the displayed comparison again. Main checks the original file, owner and version before replacing it. |
 | `clear()` | `true` | The panel closed: the page shows nothing. |
 | `setBounds(bounds)` | `true` | As `browser.setBounds`: where the page is drawn, or `null` to hide it. |
 | `saveAs(chatId, id)` | file name or `null` | The main process shows a save dialog and copies the file there; `null` when cancelled. |
@@ -1233,6 +1235,8 @@ in main.
 | `artifacts.reload()` | `artifacts:reload` | none | |
 | `artifacts.review(chatId, conversationId, id, version, updatedAt, change?)` | `artifacts:review` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `conversationId`: text of at most 160 characters, not blank; `id`: an artifact id (`/^a[1-9][0-9]{0,5}$/`); `version`: a safe integer, at least 1; `updatedAt`: a safe integer, at least 0; `change`: a review key and an add, edit, resolve or reopen action with a note ID for existing notes and section and comment text (up to 500 and 1500 characters) for add and edit (optional) | Invalid file review. |
 | `artifacts.stage(chatId, conversationId, id, version, updatedAt, compare = false, selection?)` | `artifacts:stage` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `conversationId`: text of at most 160 characters, not blank; `id`: an artifact id (`/^a[1-9][0-9]{0,5}$/`); `version`: a safe integer, at least 1; `updatedAt`: a safe integer, at least 0; `compare`: a boolean (default `false`); `selection`: a review key and 1 to 50 distinct note IDs (optional) | Invalid file reference. |
+| `artifacts.saveComparison(chatId, replyId)` | `artifacts:save-comparison` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid research answer. |
+| `artifacts.refreshComparison(chatId, conversationId, id, version, updatedAt)` | `artifacts:refresh-comparison` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `conversationId`: text of at most 160 characters, not blank; `id`: an artifact id (`/^a[1-9][0-9]{0,5}$/`); `version`: a safe integer, at least 1; `updatedAt`: a safe integer, at least 0 | Invalid report reference. |
 | `artifacts.clear()` | `artifacts:clear` | none | |
 | `artifacts.setBounds(bounds)` | `artifacts:bounds` | `bounds`: `{ x, y, width, height }` (whole numbers from 0 to 20000) or `null` | Invalid artifact bounds. |
 | `artifacts.saveAs(chatId, id)` | `artifacts:save-as` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `id`: an artifact id (`/^a[1-9][0-9]{0,5}$/`) | |

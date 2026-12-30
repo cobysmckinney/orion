@@ -2,6 +2,7 @@
 // original paths, the picker result and all filesystem errors in main.
 import { lstat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { discardStagedAttachments, MAX_ATTACHMENT_BYTES, queueAttachment } from '../attachments.js';
 import { stageDesktopAttachments } from './attachment-staging.js';
@@ -33,11 +34,13 @@ async function checkFiles(source, paths) {
 
 // Bind reads, edits and staging to the very same preview. A reload can
 // replace the source without changing the artifact id or version.
-function previewContext({ chats, displayed, lookup }, chatId, conversationId, id, version, updatedAt) {
+// A research refresh keeps the original only while it is the same version
+// in the same chat. Once running, the preview may show something else.
+export function previewContext({ chats, displayed, lookup }, chatId, conversationId, id, version, updatedAt) {
   const source = displayed();
   const chat = chats.get(chatId);
-  function check({ writing = true } = {}) {
-    if (!source?.identity || source !== displayed() || source.chatId !== chatId || chats.activeChatId !== chatId ||
+  function check({ writing = true, running = false } = {}) {
+    if (!source?.identity || (!running && source !== displayed()) || source.chatId !== chatId || chats.activeChatId !== chatId ||
         !SESSION_ID_PATTERN.test(conversationId) || chats.get(chatId) !== chat || chat.closing ||
         chat.agent?.conversationId !== conversationId || source.record.conversationId !== conversationId ||
         (chat.botId ?? null) !== source.record.botId) throw changed();
@@ -46,10 +49,19 @@ function previewContext({ chats, displayed, lookup }, chatId, conversationId, id
         record.botId !== source.record.botId || record.conversationId !== conversationId ||
         source.record.id !== id || source.record.version !== version || source.record.updatedAt !== updatedAt ||
         !isAbsolute(record.path) || source.record.path !== record.path || source.record.kind !== record.kind) throw changed();
-    if (writing && (!chat.agent.ready || chats.busy(chatId) || chats.draining)) throw new Error('Wait for this conversation to be ready.');
+    if (writing && (!chat.agent.ready || (!running && chats.busy(chatId)) || chats.draining)) throw new Error('Wait for this conversation to be ready.');
     return record;
   }
-  return { chat, source, check };
+  // The file itself, read without a gap before the caller acts on it.
+  function unchanged(running = false) {
+    const record = check({ running });
+    if (chat.staged.size) throw new Error('Send or clear the attachments in your draft first.');
+    let stamp;
+    try { stamp = identity(lstatSync(record.path, { bigint: true })); } catch { throw changed(); }
+    if (!stamp || stamp !== source.identity || namesDataStream(record.path)) throw changed();
+    return record;
+  }
+  return { chat, source, check, unchanged };
 }
 
 const reviewChanged = () => new Error('The file or notes changed. Reload the file and review the notes again.');

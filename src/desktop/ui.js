@@ -124,7 +124,8 @@ export function artifactNotice(view) {
   const text = (value, limit) => (typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, limit) : '');
   const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
   return { id: view.id, kind: view.kind, title: text(view.title, 120), name: text(view.name, 200), bytes: count(view.bytes),
-    version: Math.max(1, count(view.version)), updatedAt: count(view.updatedAt), ...(view.shown === true && { shown: true }) };
+    version: Math.max(1, count(view.version)), updatedAt: count(view.updatedAt), ...(view.shown === true && { shown: true }),
+    ...(view.kind === 'html' && view.comparison === true && { comparison: true }) };
 }
 
 export const APPEND_FLUSH_MS = 16;

@@ -155,7 +155,8 @@ export function createChatManager(options) {
   const maxWorking = () => knownMaxWorking ?? readMaxWorking();
   const isWorking = (chat) => Boolean(chat.agent?.busy || chat.submitting);
   const hasQueue = chat => Boolean(chat.pending?.count || chat.queueWrites || chat.claiming || chat.queuedRun);
-  const hasDraft = (chat) => chat.composerDraft || hasQueue(chat) || chat.copying > 0 || chat.staged.size > 0 || chat.heldNotes.length > 0 || chat.postingNote;
+  const hasHeldWork = (chat) => hasQueue(chat) || chat.copying > 0 || chat.staged.size > 0 || chat.heldNotes.length > 0 || chat.postingNote;
+  const hasDraft = (chat) => chat.composerDraft || hasHeldWork(chat);
   const hasTabs = chat => { try { return browserHasTabs(chat.id); } catch { return true; } };
   const workingCount = () => [...chats.values()].filter(isWorking).length;
   // The chat's own listeners must not break the chat.
@@ -1696,6 +1697,19 @@ export function createChatManager(options) {
     return !file || !store || listed;
   }
 
+  // A report is an explicit, independent request in its original chat.
+  // Return before tool approval so the user can answer the prompt. Text
+  // typed for the next message stays in the composer and isn't sent.
+  function runComparison(request) {
+    const chat = getForInput(request.chatId);
+    assertCanSubmit(chat);
+    if ((chat.botId ?? null) !== request.owner || chat.agent.conversationId !== request.conversationId || hasHeldWork(chat)) {
+      throw new Error("Finish any queued work or attachments in the original conversation first.");
+    }
+    modelDoneRule.cancel(chat);
+    void run(chat, () => chat.agent.compareResearch(request));
+  }
+
   // Claiming the issue never answers its approval. Return the chat to the
   // renderer immediately so the user can see and answer the fresh prompt.
   async function reviewAction(request, settleDecision) {
@@ -1906,7 +1920,7 @@ export function createChatManager(options) {
     historyChats: botId => [...chats.values()].filter(chat => !chat.closing && chat.botId === botId),
     browserTabsChanged() { if (!quitting) emitStatus(); },
     outreachReady, prepareOutreach, postFollowUp,
-    pickAttachments, stageAttachments, copyForDraft: (chatId, load) => copyForDraft(get(chatId), load), removeAttachment, submitDraft, setDraft, taskQueues, freshConversation, closeIdle, reviewAction,
+    pickAttachments, stageAttachments, copyForDraft: (chatId, load) => copyForDraft(get(chatId), load), removeAttachment, submitDraft, setDraft, taskQueues, freshConversation, closeIdle, reviewAction, runComparison,
     listSides: chatId => sideChat(chatId).agent.listSides(),
     openSide: (chatId, threadId) => sideChat(chatId).agent.openSide(threadId),
     keepSide: (chatId, id) => sideChat(chatId).agent.keepSide(id),

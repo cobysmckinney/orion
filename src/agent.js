@@ -51,6 +51,7 @@ import { installRequests } from "./agent/request.js";
 import { installCommands } from "./agent/commands.js";
 import { installLifecycle } from "./agent/lifecycle.js";
 import { startReviewAction } from "./agent/review-action.js";
+import { startComparison } from "./agent/research-comparison.js";
 import { installLearningHook } from "./agent/learning-hook.js";
 import { installSideQuestion } from "./agent/side-question.js";
 import { installAgentModules } from "./agent/agent-contract.js";
@@ -147,6 +148,7 @@ export function createAgent(ui, dependencies = {}) {
     pauseTask: ctx.pauseTask,
     stopHelper: ctx.stopHelper,
     reviewAction: request => ctx.inWorkspace(() => startReviewAction(ctx, request)),
+    compareResearch: request => ctx.inWorkspace(() => startComparison(ctx, request)),
     cancel: ctx.cancel,
     quit: ctx.quit,
     // Unattended runs, before quit(): waits up to timeoutMs for background

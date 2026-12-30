@@ -19,7 +19,8 @@ export function artifactOf(source) {
   if (!source || typeof source !== 'object' || typeof source.id !== 'string' || !ARTIFACT_ID.test(source.id) || !Object.hasOwn(KINDS, source.kind)) return null;
   return { id: source.id, kind: source.kind, title: text(source.title, 120) || text(source.name, 120) || 'Untitled', name: text(source.name, 200),
     bytes: count(source.bytes), version: Math.max(1, count(source.version)), updatedAt: count(source.updatedAt),
-    ...(count(source.fileId) && { fileId: source.fileId }), ...(source.shown === true && { shown: true }) };
+    ...(count(source.fileId) && { fileId: source.fileId }), ...(source.shown === true && { shown: true }),
+    ...(source.kind === 'html' && source.comparison === true && { comparison: true }) };
 }
 
 // Only main knows whether a receipt and a preview point to the same

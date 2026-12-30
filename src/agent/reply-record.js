@@ -15,6 +15,7 @@ import { partialSource, unavailableSource } from "../source-coverage.js";
 import { MAX_REPLY_ITEMS, displayName, documentFormat, sourceUrl, savedReplies, replySummary } from "../reply-records.js";
 import { resolveAbsPath, isPrivateConfigFile } from "../paths.js";
 import { addOutputs, filesFromResult } from "../conversation-files.js";
+import { comparisonSources } from "../artifacts/comparison.js";
 
 const skip = new Set(["update_plan", "load_tools", "task_notes", "mark_done", "ask_user"]);
 const documents = new Set(["read_file", "extract_document", "read_document_excerpt", "search_document", "file_info", "view_image"]);
@@ -61,6 +62,9 @@ function addSource(record, kind, title, access, { at, helper, incomplete, url, p
 
 function webSource(record, href, access, fields) {
   const url = sourceUrl(href);
+  // A redacted link is useful for display, but revisiting a site's home
+  // page in place of the original source could silently change the answer.
+  if (!url || new URL(href).href.split("#", 1)[0] !== url) record.redactedWebSource = true;
   addSource(record, "web", url ? new URL(url).host : "Website", access, { ...fields, url: url || undefined });
 }
 
@@ -345,6 +349,10 @@ export function finishReplyRecord(ctx, current, outcome) {
   }
   const changed = laterChecks(ctx, record, seen);
   record.outcome = outcome;
+  if (!current.comparison && !record.redactedWebSource && comparisonSources(record)) {
+    record.comparisonOwner = ctx.featureStates?.bots?.botId ?? null;
+    record.comparisonConversationId = ctx.conversationId;
+  }
   try {
     for (const disputed of offerCorrection(ctx, current.turn, record) ?? []) changed.add(disputed);
   }

@@ -75,6 +75,7 @@ import { hardenRendererProcesses } from './page-hardening.js';
 import { setBrowserHost, browserHost } from '../browser/host.js';
 import { createArtifactManager } from './artifact-view.js';
 import { createArtifactReview, createArtifactStager } from './artifact-actions.js';
+import { createComparisonActions } from './comparison-actions.js';
 import { requireArtifactFile, requireOutputFile, saveArtifactCopy } from './artifact-files.js';
 import { setArtifactHost } from '../artifacts/host.js';
 import { ARTIFACT_KINDS, artifactKindOf, opensInOwnApp } from '../artifacts/kinds.js';
@@ -909,6 +910,13 @@ function installArtifactHandlers() {
   const stageArtifact = createArtifactStager({ ...preview,
     choose: () => dialog.showOpenDialog(window, { title: 'Compare with another file', properties: ['openFile'] }) });
   handle('artifacts:stage', (chatId, ...args) => chats.get(chatId).draftFiles.copy(() => stageArtifact(chatId, ...args)));
+  const comparisons = createComparisonActions({ ...preview,
+    choose: () => dialog.showSaveDialog(window, { title: 'Save for later comparison',
+      defaultPath: join(app.getPath('documents'), 'Research comparison.html'),
+      filters: [{ name: 'HTML report', extensions: ['html'] }] }),
+    confirm: async options => (await dialog.showMessageBox(window, options)).response === 1 });
+  handle('artifacts:save-comparison', comparisons.save);
+  handle('artifacts:refresh-comparison', comparisons.refresh);
   handle('artifacts:clear', () => artifacts.user.clear());
   handle('artifacts:bounds', value => artifacts.user.setBounds(panelBounds(value, 'artifact')));
   // A copy where the user chooses: the save dialog is shown here.
