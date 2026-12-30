@@ -2042,6 +2042,84 @@ async function checkLibraryTabs(id) {
   assert.equal(await js(`${summary}.value`), 'Unsaved memory');
 }
 
+async function checkSkillDrafts(id) {
+  const input = "document.getElementById('input')";
+  const use = '.failed-send-actions button:first-child';
+  const teach = 'main[aria-label=Skills] .page-header .primary-button';
+  const learn = "[...document.querySelectorAll('main[aria-label=Skills] .page-header button')].find(button => button.textContent.includes('Learn from documents'))";
+  const files = 'window.a11yDemo.files';
+  await js('window.a11yDemo.enableAttachments()');
+  try {
+    await click(teach);
+    await until(`document.querySelector('.bot-item.selected')?.dataset.botId === '${id}'
+      && ${input}?.value.startsWith('Unfinished note')
+      && document.querySelector('.failed-send-text')?.textContent === '/author-skill '`, 'teaching keeps a specialist’s command separate');
+    const note = await js(`${input}.value`);
+    assert.ok(!note.includes('/author-skill'));
+    assert.deepEqual(await js("[...document.querySelectorAll('.failed-send-actions button')].map(b => b.textContent)"), ['Use command', 'Discard']);
+    assert.ok(await js(`document.querySelector('${use}').disabled`));
+    await check('Skill command beside a draft', { keys: false });
+    await compose('');
+    await click(use);
+    await until(`${input}.value === '/author-skill ' && !document.querySelector('.failed-send')`, 'using the shortcut only drafts the command');
+    await compose('');
+    await botAction(id, 'Skills');
+    await click(teach);
+    await until(`${input}?.value === '/author-skill '`, 'teaching can use an empty draft directly');
+    await compose('');
+    await click('#attach');
+    await click('#attach-files');
+    await until(`${files}.opened`, 'the picker has the specialist’s draft');
+    await js(`${files}.picker.resolve([{ id: 'notes', name: 'private.txt', size: 6, kind: 'text' }])`);
+    await until("!!document.querySelector('.attachment-chip')", 'only a file is staged');
+    await botAction(id, 'Skills');
+    await until(`!!${learn}`);
+    await js(`${learn}.click()`);
+    await until(`document.querySelector('.failed-send-text')?.textContent === '/learn '
+      && ${input}?.value === '' && document.querySelector('${use}').disabled
+      && document.querySelector('.attachment-name')?.textContent === 'private.txt'`, 'learning leaves a file-only draft untouched');
+    assert.deepEqual(await js(`${files}.sent`), []);
+    await send('Check my notes');
+    await until(`!document.querySelector('${use}').disabled`, 'the command is ready after sending the original draft');
+    await click(use);
+    await until(`${input}.value === '/learn ' && !document.querySelector('.attachment-chip')`, 'the command has no file');
+    await send('/learn a workflow');
+    assert.deepEqual(await js(`${files}.sent.map(({ text, ids }) => [text, ids])`), [['Check my notes', ['notes']], ['/learn a workflow', []]]);
+    await botAction(id, 'Skills');
+    await until(`!!${learn}`);
+    await js(`${learn}.click()`);
+    await until(`${input}?.value === '/learn '`, 'learning can use an empty draft directly');
+    // The bot opens before its restored conversation is ready. The last
+    // restore and the ready status can both arrive in one render.
+    await compose('');
+    await botAction(id, 'Skills');
+    await js('a11yDemo.holdBotOpen()');
+    await click(teach);
+    await js(`orion.chats.list().then(view => {
+      a11yDemo.deliver({ type: 'chats:status', ...view, chats: view.chats.map(item =>
+        item.id === view.activeChatId ? { ...item, ready: false } : item) });
+      a11yDemo.releaseOpen();
+    })`);
+    await until(`!!${input} && !document.querySelector('.place')`, 'the chat opens while still restoring');
+    await nextPaint();
+    assert.equal(await js(`${input}.value`), '', 'no command before the chat is ready');
+    await js(`orion.chats.list().then(view => {
+      a11yDemo.deliver({ type: 'restore-input', chatId: view.activeChatId, text: ${JSON.stringify(note)} });
+      a11yDemo.deliver({ type: 'chats:status', ...view });
+    })`);
+    await until(`${input}.value === ${JSON.stringify(note)} && document.querySelector('.failed-send-text')?.textContent === '/author-skill '`,
+      'the restored draft wins and the command stays available separately');
+    await click('.failed-send-actions .text-button');
+    await until("!document.querySelector('.failed-send')", 'only the shortcut is discarded');
+    await botAction(id, 'Skills');
+    await click('[data-skill-name=ask_bot] .row-head');
+    await click('[data-skill-name=ask_bot] .row-actions button');
+    await until(`${input}?.value === ${JSON.stringify(note + '\n\nUse ask_bot to get a second opinion. @')}
+      && !!document.querySelector('#suggestions.bot-options') && !document.querySelector('.failed-send')`, 'a prose invitation still appends to the note');
+    await compose(note);
+  } finally { await js(`${files}.restore()`); }
+}
+
 async function checkBotLibraries(id, name) {
   const owners = 'window.a11yDemo.owners';
   await js('window.a11yDemo.watchLibraries()');
@@ -2057,10 +2135,7 @@ async function checkBotLibraries(id, name) {
       await check(`${name}’s ${label}`, { from: 'place-back', required: ['.page-header .primary-button'] });
       if (label === 'Skills') {
         await checkPstack(id);
-        await click('main[aria-label=Skills] .page-header .primary-button');
-        await until(`document.querySelector('.bot-item.selected')?.dataset.botId === '${id}'
-          && document.getElementById('input')?.value.startsWith('Unfinished note')
-          && document.getElementById('input').value.includes('/author-skill ')`, 'teaching opens the correct bot and preserves its draft');
+        await checkSkillDrafts(id);
       } else {
         await click('main[aria-label=Memory] .page-header .primary-button');
         await until("!!document.querySelector('form[aria-label=\"Add a memory\"]')", 'memory editor');

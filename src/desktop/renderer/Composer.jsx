@@ -7,6 +7,7 @@ import { MAIN_BOT_IDENTITY, botMentions, canInviteMore, insertMention, matchingB
 import { DictationButton } from './Dictation.jsx';
 import { Button, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
 import { mayTakeFocus } from './focus-policy.js';
+import { heldSkillCommand } from './workspace-view.js';
 import { finishDictation, insertDictation } from './dictation-recorder.js';
 import { ANSWER_PLACEHOLDER } from '../../approval-wording.js';
 import { acceptsAttachments } from '../../message-input.js';
@@ -47,6 +48,7 @@ function FailedSends({ items, occupied, busy, waiting, turn, conversation, onRet
   if (!items.length) return null;
   return <ul className="failed-sends" aria-label="Unsent messages">
     {items.map(item => {
+      const command = item.kind === 'command';
       const ended = item.kind === 'update' && (!busy || !turn || item.turn !== turn);
       const changed = ended || item.conversation !== conversation;
       const locked = Boolean(item.pending) || waiting;
@@ -54,25 +56,27 @@ function FailedSends({ items, occupied, busy, waiting, turn, conversation, onRet
       const kind = item.kind === 'side' ? 'question' : item.kind === 'update' ? 'follow-up' : item.kind === 'queue' ? 'queued request' : 'message';
       return <li key={item.id} className="failed-send">
         <div className="failed-send-preview">
-          <strong>Unsent {kind}</strong>
+          {command ? <b>Skill command</b> : <strong>Unsent {kind}</strong>}
           <FailedText text={item.text} />
           {files && <span className="caption"><Icon name="clip" size={13} /> {files}</span>}
           {item.invitees?.length > 0 && <span className="caption">Invited bots: {item.invitees.length}</span>}
           {item.workLabel && <span className="caption">Follow up with {item.workLabel}</span>}
         </div>
         <div className="wrap-row failed-send-actions">
-          <Button small disabled={locked || changed || (busy && item.kind === 'submit')} onClick={() => onRetry(item)}>
+          {!command && <Button small disabled={locked || changed || (busy && item.kind === 'submit')} onClick={() => onRetry(item)}>
             {item.pending === 'retry' ? 'Retrying…' : 'Retry'}
+          </Button>}
+          <Button small disabled={locked || occupied || (busy && (command || item.kind === 'submit'))} onClick={() => onRestore(item)}>
+            {command ? 'Use command' : 'Restore'}
           </Button>
-          <Button small disabled={locked || occupied || (busy && item.kind === 'submit')} onClick={() => onRestore(item)}>Restore</Button>
           <Button small variant="text" disabled={Boolean(item.pending)} onClick={() => onDiscard(item)}>
             {item.pending === 'discard' ? 'Discarding…' : 'Discard'}
           </Button>
         </div>
-        {changed && <span className="caption">The original task ended. Restore to review before sending again.</span>}
+        {!command && changed && <span className="caption">The original task ended. Restore to review before sending again.</span>}
       </li>;
     })}
-    {occupied && <li className="caption">Send or clear your current draft to restore a message.</li>}
+    {occupied && <li className="caption">Send or clear your current draft to use a message above.</li>}
   </ul>;
 }
 
@@ -356,7 +360,12 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       return;
     }
     if (draft.nonce != null) setRestoring(draft);
-    if (draft.kind === 'update') setChosenMode('update');
+    if (draft.command) {
+      // A keystroke or a file picker can still beat the compose request.
+      const held = heldSkillCommand(draft.text, conversation, { text, attachments, staging: pendingFiles.current, review, dictating });
+      if (held) { onFailed(held); return; }
+    }
+    if (draft.kind === 'update' || draft.command) setChosenMode('update');
     // A replacement owns a different draft. A starter or an appended
     // suggestion just edits this one.
     if (!draft.ifEmpty && !draft.append && !draft.starter) discardPendingFiles();

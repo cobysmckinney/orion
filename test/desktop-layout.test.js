@@ -6,7 +6,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 const { SIDEBAR_WIDTH, SIDE_BY_SIDE_MIN_WIDTH } = await import("../src/desktop/renderer/browser-panel-view.js");
-const { reusableChat, idleChatId, placeToShow, reviewDraft, reviewDraftProblem } = await import("../src/desktop/renderer/workspace-view.js");
+const { reusableChat, idleChatId, placeToShow, reviewDraft, reviewDraftProblem, heldSkillCommand } = await import("../src/desktop/renderer/workspace-view.js");
+const { parseInput, acceptsAttachments } = await import("../src/message-input.js");
 const { botMentions, botRosterHandles } = await import("../src/bot-mentions.js");
 const panels = await import("../src/desktop/renderer/panel-view.js");
 const { CLOSED_PANEL, readPanel, storedPanel, samePanel, togglePanel, showPanel, closePanel, toggleWide, backToChat, panelLayout, sidebarForPanel,
@@ -156,6 +157,25 @@ test("a new or resumed conversation takes over the shown chat only when it is em
   assert.equal(reusableChat(store(chat(), { botId: "inbox" })), null, "a bot's chat keeps to its bot");
   assert.equal(reusableChat(store(chat(), { sessionId: "s1" })), null, "still opening its saved conversation");
   assert.equal(reusableChat({ chats: {}, list: [], selectedChatId: null }), null);
+});
+
+test("learning and skill shortcuts keep an occupied specialist draft and its files separate", () => {
+  const file = Object.freeze({ id: "original", name: "notes.txt" });
+  const files = Object.freeze([file]);
+  for (const text of ["/learn ", "/author-skill ", "/skills run reporting Draft the weekly report"]) {
+    assert.equal(acceptsAttachments(text), true);
+    for (const empty of [undefined, { text: "", attachments: [] }]) {
+      assert.equal(heldSkillCommand(text, 7, empty), null, "a free composer takes the command directly");
+    }
+    for (const draft of [{ text: "Unfinished note" }, { text: "", attachments: files }, { staging: {} },
+      { mode: "queue", review: "files" }, { dictating: true }, { text: "  " }]) {
+      const original = structuredClone(draft);
+      const held = heldSkillCommand(text, 7, Object.freeze(draft));
+      assert.deepEqual(draft, original);
+      assert.deepEqual(held, { kind: "command", text, attachments: [], conversation: 7 });
+      assert.equal(parseInput(held.text).isCommand, true);
+    }
+  }
 });
 
 test("a review quotes a task name without inviting bots, and leaves existing work or drafts alone", () => {

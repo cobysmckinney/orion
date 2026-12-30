@@ -5,7 +5,8 @@
 // sidebar and pages get the window's handlers as props.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { MAIN_BOT } from './bot-appearance.js';
-import { reusableChat, reviewDraft, reviewDraftProblem } from './workspace-view.js';
+import { heldSkillCommand, reusableChat, reviewDraft, reviewDraftProblem } from './workspace-view.js';
+import { parseInput } from '../../message-input.js';
 import { prepareFileDraft } from './file-draft.js';
 import { historyArtifact } from './search-view.js';
 import { chatTitle, undoShowsChat } from './chat-store.js';
@@ -206,34 +207,39 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     const { chatId } = await api.review.continue(item.id, ticket, edit);
     if (stillHere()) openWork(chatId);
   }, [savedDraft]);
-  const composeForBot = useCallback(async (botId, text, { invite = false } = {}) => {
-    const chatId = await openBot(botId);
-    if (chatId) compose(text, { chatId, append: true, invite });
-  }, []);
   // Gizmo can start a separate conversation. A specialist has just one,
   // which may still be restoring its previous task when openBot resolves.
-  const [pendingReview, setPendingReview] = useState(null);
+  const [pendingDraft, setPendingDraft] = useState(null);
+  const composeForBot = useCallback(async (botId, text, { invite = false } = {}) => {
+    const chatId = await openBot(botId);
+    if (!chatId) return;
+    if (parseInput(text).isCommand) setPendingDraft({ chatId, stillHere: beginVisit(), text, command: true });
+    else compose(text, { chatId, append: true, invite });
+  }, []);
   const reviewRun = useCallback(async (item, started) => {
     const stillHere = beginVisit();
     const { sessionId } = await api.review.detail(item.id);
     if (!stillHere()) return;
     const chatId = await openBot(item.owner, { blank: true });
-    if (chatId) setPendingReview({ chatId, stillHere: beginVisit(), text: reviewDraft(item.task, started, sessionId) });
+    if (chatId) setPendingDraft({ chatId, stillHere: beginVisit(), text: reviewDraft(item.task, started, sessionId) });
   }, []);
   useEffect(() => {
-    if (!pendingReview) return;
-    const { chatId, stillHere, text } = pendingReview;
-    if (!stillHere()) { setPendingReview(null); return; }
+    if (!pendingDraft) return;
+    const { chatId, stillHere, text, command } = pendingDraft;
+    if (!stillHere()) { setPendingDraft(null); return; }
     const chat = store.chats[chatId];
     const summary = store.list.find(item => item.id === chatId);
     if (!chat?.hydrated || !summary?.ready || store.selectedChatId !== chatId) return;
     // Starting also reports 'working'. Wait for the restored continuation.
     if (summary.status === 'working' && !chat.busy && !summary.background) return;
-    setPendingReview(null);
-    const problem = reviewDraftProblem(chat, summary, savedDraft(chatId));
+    setPendingDraft(null);
+    const draft = savedDraft(chatId);
+    const held = command && heldSkillCommand(text, chat.conversation, draft);
+    if (held) { dispatch({ type: 'send-failed', chatId, payload: held }); return; }
+    const problem = reviewDraftProblem(chat, summary, draft, command ? 'starting a skill' : undefined);
     if (problem) setToast(problem);
-    else compose(text, { chatId });
-  }, [pendingReview, store, savedDraft, layout.page]);
+    else compose(text, { chatId, command });
+  }, [pendingDraft, store, savedDraft, layout.page]);
   // Review deletion over the current chat or editor, keeping its drafts on Cancel.
   const [removingBot, setRemovingBot] = useState(null);
   const cancelBotRemoval = useCallback(() => setRemovingBot(null), []);

@@ -46,7 +46,7 @@ The eight Gizmo names are reserved. If you already have a personal file with one
 
 ## Optional skills
 
-Open **Apps & skills → Skills**, check the bot beside **Skills for** and turn on a skill. Expand the row to see an example. **Try in chat** adds it to the bot’s draft for you to edit and send. Use **In use** to see enabled skills. Turn a switch off to remove the workflow from future requests. Previous messages keep their contents.
+Open **Apps & skills → Skills**, check the bot beside **Skills for** and turn on a skill. Expand the row to see an example. **Try in chat** drafts the command for you to edit and send. If the bot already has a draft or files, the command waits above the draft. Send or clear the draft, then choose **Use command**. Use **In use** to see enabled skills. Turn a switch off to remove the workflow from future requests. Previous messages keep their contents.
 
 All 23 optional skills start off for each bot. Enabling one adds it to that bot’s **Skills** page under **Optional skills in use**. There is no download or sign-in. A personal file with the same name takes precedence. Rename that file if you want the bundled version. [Connected apps](connected-apps.md) have independent sign-ins shared across bots.
 

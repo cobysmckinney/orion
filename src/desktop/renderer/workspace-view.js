@@ -19,6 +19,13 @@ export function reusableChat({ chats, list, selectedChatId }, draft) {
   return listed?.botId || listed?.sessionId || listed?.customTitle || draft?.text?.trim() || hasDraftFiles(draft) ? null : current;
 }
 
+// Skills can use attachments. Keep the shortcut in the chat's unsent
+// messages until it can have the editor (and its own files) to itself.
+export function heldSkillCommand(text, conversation, draft) {
+  if (!draft?.text && !hasDraftFiles(draft) && !draft?.dictating) return null;
+  return { kind: 'command', text, attachments: [], conversation };
+}
+
 // A task name can contain a real bot handle. The mention parser treats a
 // quoted line as data, including when the user sends the draft unchanged.
 export function reviewDraft(task, started, sessionId) {
