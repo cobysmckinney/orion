@@ -725,7 +725,6 @@ test("a failed send keeps newer typing and goes back to its own chat, and its er
   assert.match(composer, /deliver\(item\)\.catch\(error => \{\s+onFailed\(item\);\s+onError\(error\);/);
   assert.doesNotMatch(composer, /mergeAttachments\(attached, current\)/);
   assert.match(composer, /if \(draft\.ifEmpty\) \{ restoreIfEmpty\(draft\.text\)/);
-  assert.match(composer, /base\.fallback \?\?= value/);
   assert.match(composer, /finishDictation\(base, text, words\)/);
   assert.doesNotMatch(composer, /onError\(error\); setText\(value\);/, "the failed text no longer replaces what was typed since");
   const windowStore = await rendererSource("window-store.js");

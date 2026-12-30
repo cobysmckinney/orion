@@ -1620,12 +1620,79 @@ async function checkDictation() {
   await until(`!${input}.readOnly && !${input}.value`, 'canceling dictation leaves an empty draft');
   await click('.failed-send-actions button:nth-child(2)');
   await until(`${input}.value === 'Unread while speaking' && !document.querySelector('.failed-send')`, 'the returned instructions are recoverable');
+  await checkReturnedWhileDictating({ chat, input, mic, button });
+  await compose('Unread while speaking');
   await checkPartialDictationDownload();
   assert.equal(await js(input + '.value'), 'Unread while speaking', 'removing the partial model keeps the recovered draft');
   await js(`${mic}.restore()`);
   await selectWork(previous);
   await until("!!document.querySelector('#messages .turn')", 'back in the original chat');
   await compose('');
+}
+
+// A message handed back at any moment of a recording waits under Unsent
+// (#1566). Behind the preview, the finished words would replace it.
+async function checkReturnedWhileDictating({ chat, input, mic, button }) {
+  const text = 'Returned while speaking';
+  const giveBack = `a11yDemo.deliver({ type: 'restore-input', chatId: '${chat}', text: '${text}' })`;
+  const unsent = "[...document.querySelectorAll('.failed-send-text')].map(item => item.textContent).join('|')";
+  const click = `${button}.click()`;
+  const words = value => js(`${mic}.words = Promise.withResolvers(); ${value === undefined ? '' : `${mic}.words.resolve('${value}');`} true`);
+  const recording = () => until(`${button}.getAttribute('aria-pressed') === 'true'`, 'recording into an empty box');
+  const kept = async (value, when) => {
+    await until(`!${input}.readOnly && ${button}.getAttribute('aria-label') === 'Dictate'`, 'dictation ends: ' + when);
+    await nextPaint();
+    assert.deepEqual(await js(`[${input}.value, ${unsent}]`), [value, text], when);
+    await js("[...document.querySelectorAll('.failed-send-actions button')].find(item => item.textContent === 'Discard').click()");
+    await until(`${unsent} === ''`, 'the returned message is discarded');
+    await compose('');
+  };
+  await compose('');
+  await words('Spoken');
+  await js(click);
+  await recording();
+  await js(`${mic}.speak(); ${giveBack}`);
+  await until(`${input}.value === 'preview'`, 'the preview stays');
+  await js(click);
+  await kept('Spoken', 'returned during the recording');
+
+  await js(click);
+  await recording();
+  await js(`${mic}.speak(); ${giveBack}`);
+  await press('Escape', 27);
+  await kept('', 'returned to a recording that is thrown away');
+
+  // The click and the message can arrive together, in either order. The
+  // microphone is not open yet.
+  for (const [when, both] of [['just after the click', `${click}; ${giveBack}`], ['just before the click', `${giveBack}; ${click}`]]) {
+    await js(both);
+    await recording();
+    await js(`${mic}.speak()`);
+    await js(click);
+    await kept('Spoken', 'returned ' + when);
+  }
+
+  // A message already in the box is an ordinary draft to dictate into.
+  await js(giveBack);
+  await until(`${input}.value === '${text}'`, 'the empty box takes the message');
+  await js(click);
+  await recording();
+  await js(`${mic}.speak(); ${click}`);
+  await until(`!${input}.readOnly && ${input}.value.includes('Spoken')`, 'dictation ends in the returned message');
+  assert.deepEqual(await js(`[${input}.value.replace(/ ?Spoken ?/, ''), ${unsent}]`), [text, ''], 'the words join the message');
+  await compose('');
+
+  // The words arrive, and the message a few steps later: before, while and
+  // after the finished text is put in the box.
+  for (const steps of [0, 1, 2, 3, 4, 6, 8, 12, 20, 'task']) {
+    await words();
+    await js(click);
+    await recording();
+    await js(`${mic}.speak(); ${click}`);
+    await until(`${input}.readOnly && !${button}.disabled && ${button}.getAttribute('aria-label') === 'Cancel dictation'`, 'finishing the text');
+    await js(`(async () => { ${mic}.words.resolve('Spoken'); ${steps === 'task' ? 'await new Promise(done => setTimeout(done))' : `for (let i = 0; i < ${steps}; i++) await null`}; ${giveBack}; })()`);
+    await kept('Spoken', `returned ${steps} steps after the words`);
+  }
 }
 
 async function checkPartialDictationDownload() {
