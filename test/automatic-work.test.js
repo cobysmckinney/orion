@@ -507,9 +507,141 @@ test("a new name keeps a finished automatic report and its unread mark until the
   const { bot, key, starts, reports, view, directory } = await finishedRun();
   updateBot(bot.id, { name: "Meeting notes" });
   assert.deepEqual(reports(), ["Minutes ready."]);
-  assert.equal(directory.canDeliverAutomatic(bot.id, key), true);
+  assert.equal(directory.automaticDelivery(bot.id, key), "owed");
   assert.equal((await view()).unreadReports, 1);
   await directory.reported(bot.id, starts[0]);
   assert.deepEqual(reports(), []);
   assert.equal((await view()).unreadReports, 0);
 });
+
+for (const change of ["editing its instructions", "pausing it"]) {
+  test(`${change} keeps a withheld report out of the empty chat's intro, its model context and recall`, async () => {
+    const { latestReport } = await import("../src/desktop/renderer/bots-view.js");
+    const { botChatBrief } = await import("../src/bots.js");
+    const { default: botsFeature } = await import("../src/features/bots.js");
+    const { default: learning } = await import("../src/features/learning.js");
+    const { saveSession } = await import("../src/sessions.js");
+    const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+    const { bot, key, save, view } = await finishedRun(0);
+    const session = saveSession({ messages: [{ role: "assistant", content: "Quarterly budget minutes." }] }, { scheduledJob: bot.id, scheduledBot: bot.id });
+    save(5, { reply: "Requested earlier." });
+    save(1, { reply: "Quarterly budget minutes.", automatic: key, sessionId: session.id });
+    const context = () => botChatBrief(findJob(bot.id)) + JSON.stringify(botsFeature.handlers.bot_get({ id: bot.id }));
+    const recalled = () => withBotKnowledge(bot.id, async () => JSON.stringify([
+      await learning.handlers.session_search({ query: "budget" }), await learning.handlers.session_read({ session_id: session.id })]));
+    assert.equal(latestReport(await view()).report, "Quarterly budget minutes.");
+    assert.equal(context().match(/Quarterly budget minutes/g).length, 2);
+    assert.match(await recalled(), /Quarterly.*Quarterly/);
+    await withdrawals[change](bot);
+    assert.equal(latestReport(await view()).report, "Requested earlier.");
+    assert.doesNotMatch(context(), /Quarterly/);
+    assert.match(context(), /Report not shared here\. The user can read it in this bot's Activity\./);
+    assert.match(context(), /Requested earlier/);
+    assert.doesNotMatch(await recalled(), /Quarterly/);
+  });
+}
+
+// The bot's open chat, as the window has it after a start.
+async function openChat(bot, { lastPostId, listSaved = true } = {}) {
+  const { createBotReports } = await import("../src/desktop/chats/bot-reports.js");
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const posted = [], marks = [];
+  const bots = { ...botChatDirectory, reported(...args) { marks.push(botChatDirectory.reported(...args)); } };
+  const chat = { id: "chat", botId: bot.id, ui: { message() {} }, reportedRuns: new Set(), unrecordedRuns: [],
+    agent: { ready: true, lastPostId, postMessage(post) { posted.push(post.text.split("\n\n").at(-1)); this.lastPostId = post.id; return true; } } };
+  const manager = createBotReports({ chats: new Map([[chat.id, chat]]), botChat: () => chat, bots,
+    isWorking: () => false, isQuitting: () => false, activeChatId: () => chat.id, now: Date.now, persistList: () => listSaved, emitStatus() {} });
+  // The marker is written behind the post.
+  async function deliver() {
+    manager.deliverRunReports(chat);
+    await Promise.all(marks);
+  }
+  return { chat, posted, deliver };
+}
+
+test("a waiting run never makes the chat lose an older automatic report", async () => {
+  const { bot, key, save, view, directory } = await finishedRun(0);
+  await directory.reported(bot.id, save(30, { reply: "Already read" }));
+  save(20, { reply: "Automatic", automatic: key });
+  save(10, { reply: "Requested" });
+  queueBotRun(bot.id);
+  assert.equal(missionFor(findJob(bot.id)), null, "nothing new starts while a run waits");
+  assert.equal((await view()).unreadReports, 2);
+  const { posted, deliver } = await openChat(bot);
+  await deliver();
+  edit(bot, { next_run_at: null, run_now_at: undefined });
+  await deliver();
+  assert.deepEqual(posted, ["Automatic", "Requested"]);
+});
+
+test("a report that cannot be checked holds back later ones until the folder returns", async () => {
+  const { bot, key, save, view, directory } = await finishedRun(0);
+  await directory.reported(bot.id, save(40, { reply: "Already read" }));
+  save(30, { reply: "Before" });
+  save(20, { reply: "Automatic", automatic: key });
+  save(10, { reply: "After" });
+  renameSync(bot.workspace, bot.workspace + " away");
+  assert.equal(directory.automaticDelivery(bot.id, key), "blocked");
+  assert.equal((await view()).unreadReports, 1);
+  const { posted, deliver } = await openChat(bot);
+  await deliver();
+  await deliver();
+  assert.deepEqual(posted, ["Before"]);
+  assert.equal((await view()).unreadReports, 0);
+  renameSync(bot.workspace + " away", bot.workspace);
+  assert.equal((await view()).unreadReports, 2);
+  await deliver();
+  assert.deepEqual(posted, ["Before", "Automatic", "After"]);
+  assert.equal((await view()).unreadReports, 0);
+});
+
+test("a new schedule keeps earlier automatic reports readable until the instructions change", async () => {
+  const { botChatBrief, botRunPrompt } = await import("../src/bots.js");
+  const { readScheduledResult } = await import("../src/task-results.js");
+  const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+  const { bot, starts, reports, directory, key } = await finishedRun();
+  updateBot(bot.id, { schedule: "every 2h" });
+  assert.deepEqual(reports(), [], "Activity keeps the reports of a scheduled bot");
+  assert.equal(directory.automaticDelivery(bot.id, key), "withheld");
+  const read = async () => {
+    const saved = findJob(bot.id);
+    const result = await withBotKnowledge(bot.id, () => readScheduledResult({ id: bot.id, started: starts[0] }));
+    return [botChatBrief(saved), botRunPrompt(saved), result.report];
+  };
+  for (const text of await read()) assert.match(text, /Minutes ready\./);
+  updateBot(bot.id, { mission: "Only list the action items." });
+  for (const text of await read()) {
+    assert.doesNotMatch(text, /Minutes ready/);
+    assert.match(text, /Report not shared here/);
+  }
+});
+
+test("asking a paused bot to run once does not bring back a withheld report", async () => {
+  const { bot, key, reports, directory } = await finishedRun();
+  updateBot(bot.id, { enabled: false });
+  queueBotRun(bot.id);
+  assert.equal(directory.automaticDelivery(bot.id, key), "withheld");
+  assert.deepEqual(reports(), []);
+});
+
+for (const marked of [true, false]) {
+  test(`reports in the saved conversation are never posted again after a later withdrawal ${marked ? "with" : "without"} an earlier marker`, async () => {
+    const { bot, key, save, reports, view, directory } = await finishedRun(0);
+    if (marked) await directory.reported(bot.id, save(30, { reply: "Already read" }));
+    save(20, { reply: "Requested" });
+    const last = save(10, { reply: "Automatic", automatic: key });
+    const before = await openChat(bot, { listSaved: false });
+    await before.deliver();
+    assert.deepEqual(before.posted, marked ? ["Requested", "Automatic"] : ["Automatic"]);
+    updateBot(bot.id, { mission: "Only list the action items." });
+    const { chat, posted, deliver } = await openChat(bot, { lastPostId: before.chat.agent.lastPostId });
+    await deliver();
+    assert.deepEqual(posted, []);
+    assert.ok(chat.reportedRuns.has(last), "the saved conversation confirms the marker");
+    assert.deepEqual(reports(), []);
+    assert.equal((await view()).unreadReports, 0);
+    save(1, { reply: "Next" });
+    await deliver();
+    assert.deepEqual(posted, ["Next"]);
+  });
+}

@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { hasTaskThread, ownerOf } from "./bot-tasks.js";
-import { mayDeliverMission, mayStartMission, missionArgument, parseMissionArgument, prepareAutomaticWork } from "./automatic-work.js";
+import { mayStartMission, missionDelivery, missionArgument, parseMissionArgument, prepareAutomaticWork } from "./automatic-work.js";
 import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, isBotJob, isRunNow, jobRunMode, jobWorkspaceMissing, endIfPast } from "./schedule.js";
 import { slotAfterStart, eligibleStart } from "./schedule-spec.js";
 import { writeRunRecord, recordedResultSince, removeRunRecords } from "./run-records.js";
@@ -621,7 +621,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     if (!isCompleted(result.outcome)) {
       reportIncident("scheduled_job_failed", { error: result.error || result.outcome, phase: "scheduler" });
     }
-    if (automatic && !mayDeliverMission(findJob(job.id), automatic.key, policy)) result = { ...result, quiet: true };
+    if (automatic && missionDelivery(findJob(job.id), automatic.key, policy) === "withheld") result = { ...result, quiet: true };
     // A matching event has no start announcement, so show its delay here.
     announce({ type: "finished", job, result, ...((isEventTask(job) || automatic) && timing) });
     return true;
@@ -637,7 +637,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
       const started = new Date(Number.isNaN(began) ? Date.now() : began).toISOString();
       const automatic = job.automatic_run;
       const runRecord = await reportSilentRun(job, { started, outcome: INTERRUPTED_STATUS, automatic }, automatic ? null : notify);
-      const quiet = automatic && !mayDeliverMission(findJob(job.id), automatic, policy);
+      const quiet = automatic && missionDelivery(findJob(job.id), automatic, policy) === "withheld";
       announce({ type: "finished", job, ...(automatic && { automatic: true, automaticKey: automatic }),
         result: { outcome: INTERRUPTED_STATUS, error: INTERRUPTED_NOTE, ...(runRecord && { runRecord }), ...(quiet && { quiet: true }) } });
     }

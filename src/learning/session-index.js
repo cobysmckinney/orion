@@ -5,7 +5,7 @@
 import { loadSession, recallCandidates, sessionKeyHolds } from "../sessions.js";
 import { HOST_RESULT_PREFIX, isInternalUserMessage, startsWithMarker } from "../context.js";
 import { readIndex, writeIndex } from "./session-index-store.js";
-import { recallFilter } from "./recall.js";
+import { modelRecallFilter } from "./recall.js";
 import { redactText } from "./redact.js";
 import { tokenize, termMatches } from "../search-terms.js";
 
@@ -200,7 +200,7 @@ function snippets(id, terms, allowed) {
   let texts;
   try {
     const session = loadSession(id);
-    if (!allowed(session)) return null;
+    if (!allowed({ ...session, id })) return null;
     texts = rawMessageTexts(session.messages);
   } catch { return null; }
   const found = [];
@@ -227,17 +227,17 @@ function snippets(id, terms, allowed) {
 export function searchSessions(query, limit = 5, check, onIndex) {
   if (typeof query !== "string" || !query.trim() || query.length > 500) throw new Error("query must be 1-500 characters.");
   const count = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 10) : 5;
-  const allowed = recallFilter();
+  const allowed = modelRecallFilter();
   const indexingAt = Date.now();
   const { index, changed, pending, omitted, incomplete } = refreshSessionIndex({ allowed, check });
   onIndex?.(Date.now() - indexingAt, changed);
   // Filter before scoring, deduplication and limits, so other bots' matches
   // cannot affect this bot's rankings or crowd its results out.
-  const docs = Object.entries(index.docs).filter(([, doc]) => !doc.invalid && allowed(doc));
+  const docs = Object.entries(index.docs).filter(([id, doc]) => !doc.invalid && allowed({ ...doc, id }));
   const terms = [...new Set(tokenize(query))];
   const seen = new Set();
   const results = [];
-  const visible = recallFilter();
+  const visible = modelRecallFilter();
   for (const { id, doc, score } of rankEntries(docs, terms)) {
     check?.();
     if (seen.has(doc.conversationId)) continue;
@@ -283,7 +283,7 @@ export function readSessionExcerpt(sessionId, { query, offset } = {}) {
   let session;
   try {
     session = readForRecall(sessionId);
-    if (!recallFilter()(session)) throw new Error("Unavailable session.");
+    if (!modelRecallFilter()({ ...session, id: sessionId })) throw new Error("Unavailable session.");
   } catch { throw new Error(`No readable saved session ${JSON.stringify(sessionId.slice(0, 160))}.`); }
   const texts = messageTexts(session.messages);
   let start = offset ?? 0;

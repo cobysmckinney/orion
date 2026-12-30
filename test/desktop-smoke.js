@@ -825,6 +825,7 @@ try {
     await clickBot(`.bot-panel [data-thread="${id}"]`);
     await until("document.querySelector('.thread-results li')?.textContent.includes('A report from withdrawn work.')");
     await shot('withheld-report');
+    assert.equal(await js("document.querySelector('.bot-panel .thread-back').textContent"), 'Activity');
     await clickBot('.bot-panel .thread-back');
     await until(`document.activeElement?.dataset.thread === '${id}'`);
     await clickBot('.bot-panel [aria-label="Close bot details"]');
@@ -5099,6 +5100,13 @@ try {
   await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
   await until("document.querySelector('.landing .welcome h1')?.textContent === 'Price watch bot' && document.getElementById('input')?.disabled === false");
   assert.equal(await js(hasRunReport), false, 'ending the session keeps the old report out of the new conversation');
+  // The empty chat offers the newest report it may have, not the withheld one.
+  await until("document.querySelector('.bot-latest .bot-run-head')?.textContent.includes('Last report')");
+  await clickBot('.bot-latest .bot-run-head');
+  await until("!!document.querySelector('.bot-latest .report')?.textContent.trim()");
+  assert.match(await js("document.querySelector('.bot-latest').textContent"), /Widgets cost \$4 today\./);
+  assert.doesNotMatch(await js("document.getElementById('welcome').textContent"), /withdrawn work/);
+  await shot('last-report');
   await closeBotConversation();
   await js(`document.querySelector('[data-chat-id="${shownBeforeBot}"] .chat-open')?.click()`);
   await until("!!document.getElementById('conversation') && !document.querySelector('.place')");

@@ -10,7 +10,7 @@ import { DEFAULT_MISSION, hasTaskThread, isBotId, isBotJob } from "./bot-tasks.j
 import { coveredByFileRule, eventFolder, folderSnapshot } from "./event-files.js";
 import { destinationIdentity, observeFile } from "./document-readiness.js";
 import { containsSecret } from "./learning/redact.js";
-import { toolDisabled } from "./machine-policy.js";
+import { machinePolicy, toolDisabled } from "./machine-policy.js";
 import { resolveAbsPath } from "./paths.js";
 import { messageStamp } from "./reply-watch.js";
 import { intactJobs, jobRunMode } from "./schedule.js";
@@ -59,7 +59,11 @@ export function watchedFolder(bot, policy, access = readAutomaticAccess()) {
 }
 
 function assignment(bot, policy, documents) {
-  if (assignmentBlock(bot, policy)) return null;
+  return assignmentBlock(bot, policy) ? null : assignmentTerms(bot, policy, documents);
+}
+
+// What the user allowed, whether or not work may start at this moment.
+function assignmentTerms(bot, policy, documents) {
   const access = readAutomaticAccess();
   if (!actionsEnabled(bot, access) || !backgroundAllowed(access, policy)) return null;
   if (documents && access.folders?.[bot.id]?.scope !== "documents") return null;
@@ -177,12 +181,36 @@ export function mayStartMission(job, candidate, mission, policy) {
     assignment(job, policy, mission.files.length)?.key === mission.key;
 }
 
-// A report can outlive both the child and its original window. Keep its
-// one-way permission stamp so revocation also applies to later delivery.
-export function mayDeliverMission(bot, key, policy) {
+// Whether the bot's chat gets the report of an automatic run. A report can
+// outlive both the child and its original window. Keep its one-way
+// permission stamp so revocation also applies to later delivery.
+//   "owed"      the permission still holds
+//   "blocked"   it cannot be checked now: the folder or a file is unavailable
+//   "withheld"  the user or an administrator has withdrawn it
+// Everything that shows a report to the chat or its model decides here.
+export function missionDelivery(bot, key, policy = machinePolicy()) {
+  if (!bot || !stamp(key)) return "withheld";
+  // A schedule or a waiting run stops new work from starting here. Neither
+  // withdraws anything.
+  const waiting = { ...bot, schedule: null, missionThread: false, next_run_at: null, run_now_at: null };
   try {
-    return stamp(key) && (assignment(bot, policy, false)?.key === key || assignment(bot, policy, true)?.key === key);
-  } catch { return false; }
+    if (assignmentBlock(waiting, policy)) return "withheld";
+    return [false, true].some(documents => assignmentTerms(bot, policy, documents)?.key === key) ? "owed" : "withheld";
+  } catch (error) { return error.code ? "blocked" : "withheld"; }
+}
+
+// Once a bot has had a schedule, Activity keeps its reports and the chat
+// is never given one.
+export const mayDeliverMission = (bot, key, policy) => !hasTaskThread(bot) && missionDelivery(bot, key, policy) === "owed";
+
+// The same for a list of one bot's runs. A run the user asked for has no
+// stamp and is always owed.
+export function missionDeliveries(bot, policy = machinePolicy()) {
+  const decided = new Map([[undefined, "owed"]]);
+  return key => {
+    if (!decided.has(key)) decided.set(key, missionDelivery(bot, key, policy));
+    return decided.get(key);
+  };
 }
 
 // The prefix is deliberately not a job id. Even an older child cannot

@@ -14,7 +14,7 @@
 import {
   listBots, tasksOf, botRemovalCheck, findBot, createBot, updateBot, queueBotRun, deleteBot, readNotebook, writeNotebook, writeRunNotebook,
   notebookVersion, validateNotebook, writeNotebookAsync,
-  recentRuns, getActiveBotRun, botChatBrief, recordChatExchange, pendingChat, MAX_NOTEBOOK_CHARS, isBotId,
+  chatRuns, getActiveBotRun, botChatBrief, recordChatExchange, pendingChat, MAX_NOTEBOOK_CHARS, isBotId,
 } from "../bots.js";
 import { createChatReviewer } from "../bot-chat-review.js";
 import { botRosterHandles } from "../bot-mentions.js";
@@ -222,7 +222,7 @@ const handlers = {
       tasks: tasks.map(task => ({ id: task.id, name: task.name, schedule: task.schedule, enabled: task.enabled, next_run_at: task.next_run_at,
         ...(task.last_day && { last_day: task.last_day, ended: task.disabled_reason === "ended" }),
         ...(isEventTask(task) && { event: eventLabel(task.event), response: task.event.action }) })),
-      recent_runs: recentRuns(bot.id, 5, undefined, 600).map(({ started, outcome, report, truncated, taskName }) => ({ started, outcome,
+      recent_runs: chatRuns(bot, 5, 600).map(({ started, outcome, report, truncated, taskName }) => ({ started, outcome,
         ...(taskName ? { task: taskName } : {}), report, ...(truncated && { truncated }) })) };
   }),
   bot_update: guarded((args, context) => {

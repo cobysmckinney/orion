@@ -56,7 +56,7 @@ All bots together can start up to two automatic actions in 24 hours, at most one
 
 For messages only, turn off **Activity → Automatic actions** for one bot or choose **Suggestions** in **Settings → Behavior** for all bots. Turning follow-ups off also pauses automatic actions.
 
-If you edit a bot’s instructions, pause it or turn off its automatic actions before you open a finished report, Gizmo keeps that report out of the chat. To read it, choose the bot’s name above the chat, then **Activity → Run reports**. Renaming the bot doesn’t hold anything back.
+If you edit a bot’s instructions, pause it or turn off its automatic actions before you open a finished report, Gizmo keeps that report out of the chat, and the bot can’t quote it there. To read it, choose the bot’s name above the chat, then **Activity → Run reports**. Renaming the bot doesn’t hold anything back.
 
 ## Create a specialist
 

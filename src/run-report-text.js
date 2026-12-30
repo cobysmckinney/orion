@@ -4,6 +4,8 @@ export const REPORT_NOTICE = "Report shortened. Open Recent reports in Tasks for
 export const UNSAVED_REPORT_NOTICE = "Report shortened. Gizmo could not save this run to Recent reports.";
 export const REPORT_PAGE_CHARS = 12_000;
 export const RUNS_KEPT_PER_JOB = 50;
+// What a model reads in place of a report its chat may not have.
+export const NOT_SHARED = "Report not shared here. The user can read it in this bot's Activity.";
 export const EXPIRED_ISSUES_PER_JOB = 25;
 
 // The same stable run identity is used in record names and source links.

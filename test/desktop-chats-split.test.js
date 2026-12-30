@@ -138,9 +138,9 @@ test("bot run reports are placed in an idle bot chat, oldest first, and wait whi
 test("a busy chat rechecks a delayed automatic report without dropping a manual one", () => {
   const chat = fakeChat("chat-aaaaaaaaaaaa", { botId: "0123abcd" });
   const chats = new Map([[chat.id, chat]]);
-  let working = true, permission = true;
+  let working = true, permission = "owed";
   const reports = createBotReports({ chats, botChat: () => chat,
-    bots: { canDeliverAutomatic: (id, key) => permission && id === chat.botId && key === "first",
+    bots: { automaticDelivery: (id, key) => id === chat.botId && key === "first" ? permission : "withheld",
       post: run => ({ text: run.report }) },
     isWorking: () => working, isQuitting: () => false, activeChatId: () => chat.id, now: () => 42,
     persistList: () => true, emitStatus: () => {} });
@@ -148,13 +148,23 @@ test("a busy chat rechecks a delayed automatic report without dropping a manual 
   reports.botRunFinished(chat.botId, { ...failed, automatic: "first", report: "private" });
   reports.botRunFinished(chat.botId, { ...failed, report: "requested" });
   assert.equal(chat.unrecordedRuns.length, 2);
-  permission = working = false;
+  permission = "withheld";
+  working = false;
   assert.equal(reports.deliverRunReports(chat), 1);
   assert.deepEqual(chat.posts.map(post => post.text), ["requested"]);
-  permission = true;
+  permission = "owed";
   assert.equal(reports.deliverRunReports(chat), 0);
   reports.botRunFinished(chat.botId, { ...failed, automatic: "first", report: "fresh" });
   assert.deepEqual(chat.posts.map(post => post.text), ["requested", "fresh"]);
+  // One that cannot be checked yet has no other copy. Keep it for later.
+  permission = "blocked";
+  reports.botRunFinished(chat.botId, { ...failed, automatic: "first", report: "unchecked" });
+  reports.botRunFinished(chat.botId, { ...failed, report: "asked" });
+  assert.deepEqual(chat.posts.map(post => post.text).slice(2), ["asked"]);
+  permission = "owed";
+  assert.equal(reports.deliverRunReports(chat), 1);
+  assert.equal(chat.posts.at(-1).text, "unchecked");
+  assert.deepEqual(chat.unrecordedRuns, []);
 });
 
 test("the background handoff finishes idle chats at once and tells the next window what happened", async () => {
