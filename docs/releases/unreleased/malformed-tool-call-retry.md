@@ -1,0 +1,1 @@
+When Gemini or a Google-compatible service rejects a malformed tool call before an answer appears, Gizmo can now ask for a corrected call automatically. Completed work stays in place. If the model still gets stuck, Gizmo explains how to continue in your current tool mode or switch to the text bridge.
