@@ -52,6 +52,25 @@ test("repeating one source or confirming only one of two required facts cannot s
   assert.equal(board.checked, undefined);
 });
 
+test("findings agree across notations, and only then", () => {
+  for (const [a, b, same] of [["$1,200.00", "$1200", true], ["9:00 AM", "09:00", true], ["3:00 PM", "15:00", true], ["3:00 PM", "3:00", true], ["3:00 PM", "3:00 AM", false],
+    ["3 PM", "4:00", false], ["1.000 €", "1 €", false], ["12:30 AM", "0:30", true], ["Version 27.1.0", "Version 27.1", false]]) {
+    const board = { checks: planChecks("Verify the facts independently."), evidence: new Map(), requests: new Map() };
+    for (const [id, value] of [["A", a], ["B", b]]) recordReport(board, { id, handle: id }, { findings: [{ key: "Fact", value }], gaps: [] }, { status: "complete", message: "Done." });
+    assert.equal(assessBoard(board).conflicts.size === 0, same, a + " | " + b);
+  }
+});
+
+test("a blocked report is named as incomplete, and one the host shortened is not", () => {
+  const note = result => {
+    const board = { checks: planChecks("Compare the supplier quotes."), evidence: new Map(), requests: new Map() };
+    recordReport(board, { id: "a", handle: "Cedar" }, { findings: [], gaps: [] }, { message: "Half.", ...result });
+    return noteForAnswer(board, { current: {}, replyRecord: {} }, "Done.");
+  };
+  assert.deepEqual([note({ status: "blocked" }), note({ status: "partial" }), note({ status: "partial", truncated: true }), note({ status: "complete" })],
+    ["Note: Incomplete report from @Cedar.", "Note: Incomplete report from @Cedar.", "", ""]);
+});
+
 test("a date or an approval is checked only when the request asks for one", () => {
   for (const [request, date, approval] of [
     ["Check that everything is up-to-date.", false, false], ["Check that our help page is up to date and list what to fix.", false, false],

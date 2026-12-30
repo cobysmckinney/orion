@@ -189,7 +189,7 @@ a base price that loses after delivery. The same deterministic responder
 extracts both facts from the lead’s actual request. A success requires
 both contributors and the exact expected answer. A correct report of a
 missing fee counts as a correct answer. The host outcome is separate, so
-a partial comparison remains visible. The output contains counts only. Corrections count mismatched answers needing a correction,
+a comparison with an unknown fee must name it in the answer. The output contains counts only. Corrections count mismatched answers needing a correction,
 duplicate posts count repeated guest visits, and avoidable follow-ups
 count extra lead requests after the answer. The script measures real local
 engine time including any idle requests, excluding the simulated wait.

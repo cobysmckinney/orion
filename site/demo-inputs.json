@@ -80,7 +80,7 @@
     "src/desktop/renderer/FirstRun.jsx": "9be5dc60a8a0fd150ee75603b38492b2a172e723b8fa55993971d768b345b541",
     "src/desktop/renderer/FolderSettings.jsx": "a8cd7e4ec415a4664f6a086366ea16314490c8578e9585d4e237910f4e6a5abf",
     "src/desktop/renderer/GroupDuties.jsx": "331a97b792b6854455b03156806e8078ee7b7b838f88c674bcefe6efd446bfb3",
-    "src/desktop/renderer/GroupWorkflows.jsx": "3186979c5ebb17300b1df8aaeaac4faef5ac00b47e858c6d4dec1f871df094c8",
+    "src/desktop/renderer/GroupWorkflows.jsx": "0763c26c9c69a4551ed6f0398b4dd46755e9ae458564962752fd21cac4b3455e",
     "src/desktop/renderer/HelpPage.jsx": "a5be7affde392dce81f53272039bd5c6834853fa10942a75b4a22231da948330",
     "src/desktop/renderer/HistoryPage.jsx": "c2edd59ff83211f5f9ae9ba111fe5067252961a88db4d28dc1e017b3edd56ead",
     "src/desktop/renderer/Icons.jsx": "dc4ba405f9ba81b6ddbef394e9b47f987c359726537659f7f1bb3d8088061116",
@@ -259,8 +259,8 @@
   },
   "outputs": {
     "assets/index-D7QyePH5.css": "ef06dabb998af85251e2c8a934152f3cd5769d1b99924b9bb0ff0776138308b7",
-    "assets/index-DU2tkiBf.js": "91e5114d9d3ac10cdb26d0e78bac7f0b77f25e96d96088d7fed7159e02a534de",
+    "assets/index-Drp8cbWt.js": "40d45364de5adbf4a8f5031cbe793f43f8d62f79065917c694f2b9fd134659c3",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "23aaef746dd623e980c944686a9a3aef8f0ba165816bdd879b14229d717f63b4"
+    "index.html": "39460d00edb17ed125389993e573f8101d55135de507a2957052e32542ac9e06"
   }
 }

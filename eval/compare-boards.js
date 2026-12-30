@@ -128,7 +128,6 @@ async function run(method, directory) {
           installReplyHandlers({ chats: { activeChatId: "trial", get: () => ({ agent }) },
             handle: (name, action) => { handlers[name] = action; } });
           const { procedure } = handlers["chats:workflow"]("trial", record.id);
-          assert.ok(procedure.checked);
           const fields = { ...procedure.procedure, verify: "Check the freight ledger for surcharges. " + procedure.procedure.verify };
           await handlers["chats:prepare-workflow"]("trial", record.id, "procedure", {
             name: "Quote check", duties: assignments.duties, procedure: fields,

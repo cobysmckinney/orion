@@ -52,7 +52,8 @@ export function checkInstructions(checks, guest = false) {
     checks.independent && "Give separate initial assessments. Compare them only after both are in.",
     checks.delivery && "Label each offer. Obtain matching quantities, dates, currency, base price and mandatory fees or an explicit delivered amount. Add fees and verify both totals before naming the cheaper offer. Unknown fees are not zero.",
     checks.date && "Confirm the current date from the evidence.",
-    !guest && (checks.delivery || checks.date || checks.approval) && "If a required fee, date or approval is not in the posts, or they disagree, say so in the answer.",
+    (checks.delivery || checks.date || checks.approval) && (guest ? "If you can't find a required fee, date or approval, use submit_report with status partial and name it in gaps." :
+      "If a required fee, date or approval is not in the posts, or they disagree, say so in the answer."),
     checks.approval && "Check who approved what. Missing approval is a gap, never permission to act.",
     checks.sources && (guest ? "Use submit_report findings with refs to sources actually read." : "Cite the sources that support each finding."),
   ].filter(Boolean);
@@ -81,20 +82,22 @@ export function recordReport(board, member, report, result) {
   for (const finding of report.findings) findings.set(finding.key.trim().toLowerCase(), finding);
   board.evidence.set(member.id, {
     handle: member.handle, status: result.status, findings, gaps: report.gaps,
-    message: result.message, previous: prior?.message, requested: board.requests.has(member.id),
+    message: result.message, truncated: result.truncated, requested: board.requests.has(member.id),
   });
 }
 
 const factWords = value => new Set(value.normalize("NFKC").toLowerCase().replace(/(\d),(?=\d{3}\b)/g, "$1")
   .split(/[^\p{L}\p{N}.]+/u).map(word => word.replace(/^\.+|\.+$/g, "")).filter(word => word && !/^(?:the|an?|is|are|was|about|of)$/.test(word)));
 
-// "$1,200.00" is "$1200", and "9:00 AM" is "09:00".
-const plainValue = value => value.normalize("NFKC").replace(/(\d)\.0+(?![\d.])/g, "$1")
+// "$1,200.00" is "$1200", and "9:00 AM" is "09:00". "3:00" may be either half.
+const halfDay = /(\d)\s?[ap]\.?m\b\.?/gi;
+const plainValue = value => value.normalize("NFKC").replace(/(?<![\d.,])(\d[\d,]*)\.00?(?![\d.])/g, "$1")
   .replace(/\b(\d{1,2})(?::(\d\d))?\s?([ap])\.?m\b\.?/gi, (_match, hour, minutes = "00", half) => hour % 12 + (/p/i.test(half) ? 12 : 0) + ":" + minutes)
   .replace(/\b0(?=\d:\d\d)/g, "");
 
 // "120" and "120 seats" are one value, and so are two spellings of a date.
 function sameValue(a, b) {
+  if ((a.search(halfDay) < 0) !== (b.search(halfDay) < 0) && plainValue(a.replace(halfDay, "$1")) === plainValue(b.replace(halfDay, "$1"))) return true;
   [a, b] = [plainValue(a), plainValue(b)];
   const [first, second] = [datesIn(a), datesIn(b)];
   if (first.length === 1 && second.length === 1) return sameDate(first[0], second[0]) !== false;
@@ -152,7 +155,9 @@ export function assessBoard(board, reply) {
   const corroborated = [...supported].filter(([key, item]) => item.reviewers > 1 && item.sources.size > 1 &&
     !differing.has(key)).map(([key]) => values.get(key).map(item => item.value).reduce((a, b) => b.length < a.length ? b : a));
   const partial = Boolean(conflicts.size || unsourced);
-  return { gaps, unresolved, conflicts, differing, unsourced, partial, silent, incomplete: records.filter(item => item.status === "partial"),
+  return { gaps, unresolved, conflicts, differing, unsourced, partial, silent,
+    // A report the host shortened was complete.
+    incomplete: all.filter(item => item.message && item.status !== "complete" && !item.truncated),
     corroborated: corroborated.length === values.size ? corroborated : [] };
 }
 

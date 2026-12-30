@@ -51,7 +51,7 @@ export function ProcedureEditor({ initial, choose, close, approve, dismiss }) {
         {!preview && choose}
         <p className="caption">From the group reply on {new Date(initial.source).toLocaleString()}. Keep only instructions this group can see.</p>
         {initial.earlier && <div className="page-note">
-          <p>Two separate jobs with these duties passed the same checks, including the one {whenLabel(initial.earlier)}. Review the owners, steps and checks to reuse.</p>
+          <p>In two separate jobs with these duties, two bots backed the same facts with different sources, including the one {whenLabel(initial.earlier)}. Review the owners, steps and checks to reuse.</p>
           {!preview && <div className="wrap-row">
             <Button small onClick={() => run('dismiss-procedure')}>Dismiss suggestion</Button>
             <Button small onClick={() => run('suppress-procedures')}>Stop suggestions for this bot</Button>

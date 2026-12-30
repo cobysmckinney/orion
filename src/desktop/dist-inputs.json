@@ -71,7 +71,7 @@
     "src/desktop/renderer/FirstRun.jsx": "9be5dc60a8a0fd150ee75603b38492b2a172e723b8fa55993971d768b345b541",
     "src/desktop/renderer/FolderSettings.jsx": "a8cd7e4ec415a4664f6a086366ea16314490c8578e9585d4e237910f4e6a5abf",
     "src/desktop/renderer/GroupDuties.jsx": "331a97b792b6854455b03156806e8078ee7b7b838f88c674bcefe6efd446bfb3",
-    "src/desktop/renderer/GroupWorkflows.jsx": "3186979c5ebb17300b1df8aaeaac4faef5ac00b47e858c6d4dec1f871df094c8",
+    "src/desktop/renderer/GroupWorkflows.jsx": "0763c26c9c69a4551ed6f0398b4dd46755e9ae458564962752fd21cac4b3455e",
     "src/desktop/renderer/HelpPage.jsx": "a5be7affde392dce81f53272039bd5c6834853fa10942a75b4a22231da948330",
     "src/desktop/renderer/HistoryPage.jsx": "c2edd59ff83211f5f9ae9ba111fe5067252961a88db4d28dc1e017b3edd56ead",
     "src/desktop/renderer/Icons.jsx": "dc4ba405f9ba81b6ddbef394e9b47f987c359726537659f7f1bb3d8088061116",
@@ -248,7 +248,7 @@
   },
   "outputs": {
     "assets/index.css": "32caab1f2a1fc622016190440fc93e6abfc3fd5815457d55a7e7b454369d1885",
-    "assets/index.js": "6b477b97fdf39980e7a93ad3492bf92859dd9f542ad056565cf8f8d92b0603d2",
+    "assets/index.js": "dd70bd17328a9f1702cb2a2c7aef69fb80d5a5f76cc72ef8e7477333119d0f35",
     "assets/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "aa4ddf2037fef9f67b5e4e0b74ad21aea0e003b0067a18bd7cce77b5ff088a60"
