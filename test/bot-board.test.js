@@ -108,6 +108,30 @@ test("an idle exchange is separate from the chat and helps just these two bots n
   assert.doesNotMatch(requests.at(-1).text, /Past teamwork suggestions/);
 });
 
+test("a new user turn can start while the last board is being recorded", async t => {
+  const inbox = make("Inbox");
+  const teamChats = createTeamChats();
+  t.after(() => teamChats.cancel());
+  let completed;
+  const pending = Promise.withResolvers();
+  const { agent, requests } = await setup(t, (_request, index) => index === 3 ? pending.promise : answer("Done."), {
+    chatId: "chat-000000000001", teamChats: { offer: job => { completed = job; } },
+  });
+  const text = "Check the deadline with @Inbox.";
+  await agent.submit(text, { board: invitedBots(text, null, [inbox.id]) });
+  teamChats.offer(completed);
+  const next = agent.submit("Start a new task.");
+  try {
+    assert.equal(agent.busy, true);
+    assert.equal(await teamChats.flush(), "skipped");
+    assert.equal(teamworkView().pairs[0]?.tasks, 1);
+  } finally {
+    pending.resolve(answer("Finished."));
+    await next;
+  }
+  assert.equal(requests.length, 3, "only the invited guest and two foreground lead requests");
+});
+
 test("only contributing guests reach teamwork after a lead invites a bot mid-task", async t => {
   const guest = make("Calendar"), declined = make("Inbox");
   const offers = [];

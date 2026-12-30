@@ -70,11 +70,14 @@ export function installLearningHook(ctx) {
   function offerTeamChat(board, replyId) {
     const { chatId, conversationId } = ctx;
     const route = backgroundRoute(ctx);
+    // A new foreground request preempts the idle exchange. It does not
+    // invalidate the previous reply while its counts wait for the lock.
+    const canRecord = () => !ctx.closed && ctx.conversationId === conversationId &&
+      !ctx.knowledgeHolds.length && ctx.replyRecords.some(reply => reply.id === replyId && !reply.feedback) &&
+      backgroundRoute(ctx).identity === route.identity;
     ctx.dependencies.teamChats.offer({
-      chatId, board, policy: ctx.dependencies.machinePolicy,
-      current: () => !ctx.closed && !ctx.operation && ctx.conversationId === conversationId &&
-        !ctx.knowledgeHolds.length && ctx.replyRecords.some(reply => reply.id === replyId && !reply.feedback) &&
-        backgroundRoute(ctx).identity === route.identity,
+      chatId, board, policy: ctx.dependencies.machinePolicy, canRecord,
+      current: () => !ctx.operation && canRecord(),
       withModel: (signal, run) => withBackgroundModel(ctx, route, signal, () => run(callModel)),
     });
   }

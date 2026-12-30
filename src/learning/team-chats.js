@@ -102,7 +102,8 @@ export function createTeamChats({ idleMs = 90_000, now = Date.now, changed = () 
     const scope = teamScope();
     if (scope === "off" || (!board && scope !== "all") || !teamLearningAllowed(job.policy)) return;
     const mode = readLearningConfig().mode;
-    const recorded = board ? recordTeamTask(board, () => job.current() && teamLearningAllowed(job.policy))
+    const canRecord = job.canRecord ?? job.current;
+    const recorded = board ? recordTeamTask(board, () => canRecord() && teamLearningAllowed(job.policy))
       .then(saved => { if (saved) changed(); return !!saved; }).catch(() => false) : true;
     if (board || !pending?.ids) pending = { ...job, mode, ids: board?.ids, recorded };
     schedule();
