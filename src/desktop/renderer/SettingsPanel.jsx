@@ -478,7 +478,7 @@ export const SettingsPanel = memo(function SettingsPanel({ loads, target, onTab,
         {id === 'updates' && <UpdatesSettings target={target} {...update} onStartTour={onStartTour} />}
         {id === 'subagents' && <><SubagentsSettings providers={providers} onError={onError} /><CustomToolsSettings onError={onError} /></>}
         {id === 'permissions' && <Permissions onError={onError} />}
-        {id === 'system' && <><DataTransferSettings onError={onError} /><Storage onError={onError} /><EarlierAgreements api={api} /></>}
+        {id === 'system' && <><DataTransferSettings values={values} commit={commit} onError={onError} /><Storage onError={onError} /><EarlierAgreements api={api} /></>}
         {needsValues && !settingsReady && !loads.config.error && <p className="page-note">Loading settings…</p>}
         {needsValues && settingsReady && <>
           {id === 'general' && values.onClose !== undefined && <WindowSettings values={values} commit={commit} />}

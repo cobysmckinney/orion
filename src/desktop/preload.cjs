@@ -538,7 +538,7 @@ const METHODS = [
   {"path":"uncleanExit.dismiss","channel":"unclean-exit-dismiss","params":[]},
   {"path":"dataExport","channel":"data-export","params":[{"name":"includeKeys","check":["boolean"]}],"invalid":"Invalid export."},
   {"path":"dataImportPreview","channel":"data-import-preview","params":[]},
-  {"path":"dataImport","channel":"data-import","params":[{"name":"id","check":["string",{"min":36,"max":36}]}],"invalid":"Invalid import review."},
+  {"path":"dataImport","channel":"data-import","params":[{"name":"id","check":["string",{"min":36,"max":36}]},{"name":"schedulingOff","check":["boolean"],"default":false}],"invalid":"Invalid import review."},
   {"path":"tour.status","channel":"tour-status","params":[]},
   {"path":"tour.markSeen","channel":"tour-seen","params":[]},
   {"path":"updates.status","channel":"update-status","params":[]},
