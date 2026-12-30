@@ -4,26 +4,35 @@
 // works for any wording or language.
 import { containsSecret } from '../../learning/redact.js';
 
-const solo = /\b(?:work (?:on (?:this|it) )?alone|(?:do|handle|write|edit|answer|revise) (?:this |it )?(?:yourself|on your own)|no (?:other )?(?:bots|helpers|specialists)|keep (?:it|this) (?:private|between us))\b/i;
-// “Don't use the word urgent” edits the draft. Only treat a negative
-// instruction as opting out when it actually refers to collaboration.
-const noGuests = /\b(?:(?:don['’]t|do not) (?:ask|use|involve|invite|consult)|without (?:asking|using|involving|inviting|consulting)) (?:anyone|anybody|others|@|(?:(?:any|other|another|the|a) ){0,2}(?:bots?|helpers?|specialists?|agents?))\b/i;
+// Match an instruction to the lead, not words the user is asking it to
+// put in a draft (for example, “a flyer that says no specialists needed”).
+const solo = /^(?:work (?:on (?:this|it) )?alone|(?:do|handle|write|edit|answer|revise) (?:this |it )?(?:yourself|on your own)|no (?:other )?(?:bots|helpers|specialists)|keep (?:it|this) (?:private|between us))(?: please| this time)?$/i;
+const noGuests = /(?:^(?:don['’]t|do not) (?:ask|use|involve|invite|consult)|\bwithout (?:asking|using|involving|inviting|consulting)) (?:(?:anyone|anybody)(?: else)?|others|(?:any |the |another |a )?(?:other )?(?:bots?|helpers?|specialists?|agents?))(?: please| this time)?$/i;
+
+function workAlone(text) {
+  return text.split(/[,;.!?\n]|\b(?:but|and)\b/i).some(part => {
+    const clause = part.trim().replace(/^(?:(?:please|can you|could you|just)\s+)+/i, '');
+    return solo.test(clause) || noGuests.test(clause);
+  });
+}
+
 const separate = /\b(?:new (?:task|topic|question|subject|request|project|conversation)|unrelated|start (?:over|fresh)|something else|separately|different (?:task|topic|question)|change (?:of )?subject)\b/i;
 const opening = /^(?:(?:ok(?:ay)?|thanks?|actually|also|now|then|so|please|and|instead|yes|no|let['’]s|(?:can|could|would|will) (?:you|we)|i(?:['’]d| would) like (?:you )?to|i want (?:you )?to)[\s,.!:-]+)+/i;
 const edit = /^(?:revise|rewrite|rework|redo|edit|change|tweak|adjust|improve|fix|polish|rephrase|shorten|expand|trim|simplify|tighten|update|translate|make|keep|use|turn|take out|remove|cut|drop|add|mention|include|replace|swap|move|leave out|reword|put|switch|give|try)\b/i;
 const reference = /\b(?:in (?:it|that|this)|instead|again|original|previous|earlier|same|above|draft|version|greeting|salutation|sign[- ]?off|wording|tone|paragraph|sentence|opening|closing|ending|intro|outro|second line|first line|last line|subject line)\b/i;
 const style = /^(?:a (?:bit|little) |even )?(?:(?:more|less) (?:formal|casual|concise|friendly|direct|professional|personal|detail|specific|stiff|salesy|wordy)|shorter|longer|warmer|friendlier|clearer|simpler|punchier|softer|stronger|briefer|too (?:long|short|formal|casual))\b/i;
-const continuation = /^(?:keep going|continue|go on|another (?:take|version)|one more (?:pass|version)|try again|same (?:thing|idea|one))(?=$|[,.!?]|\s+(?:please|but|with|and|from)\b)/i;
+const continuation = /^(?:keep going|continue|go on|another (?:take|version)|one more (?:pass|version)|try (?:that |it )?again|retry|same (?:thing|idea|one))(?=$|[,.!?]|\s+(?:please|but|with|and|from)\b)/i;
 const newSubject = /^(?:change|update|add|move|remove|replace|switch|use|fix) (?:my|your|our|a new|the default) |^make it to\b/i;
+const newAction = /^(?:add|put|move|remove|delete|change|edit|update|drop) (?:it|that|this|those|these) (?:(?:to|on|from|in|into) (?:my |our |the )?)?(?:calendars?|meetings?|events?|appointments?|tasks?|contacts?|reminders?|files?|folders?|to-do list)\b/i;
 
 export function followUpIntent(text) {
   const value = text.trim();
   if (!value || value.startsWith('/')) return null;
-  if (solo.test(value) || noGuests.test(value)) return 'solo';
+  if (workAlone(value)) return 'solo';
   if (value.length > 800 || /(?:^|[\s,(])@/u.test(value) || separate.test(value) || containsSecret(value)) return null;
   const request = value.replace(opening, '');
   if (style.test(request) || continuation.test(request)) return 'continue';
-  if (!edit.test(request) || newSubject.test(request)) return null;
+  if (!edit.test(request) || newSubject.test(request) || newAction.test(request)) return null;
   if (reference.test(request) || /^\S+ (?:it|this|that|those|them|these)\b/i.test(request)) return 'continue';
   if (/^(?:change|replace|swap) (?:the (?:date|time|name|subject|title)|\S+|["“][^"”]+["”]) (?:to|with|for) \S/i.test(request) ||
       /^(?:add|mention|include) (?:a note |something |a little more |more )?(?:about|that)\b/i.test(request) ||
@@ -40,7 +49,7 @@ export function followUpChoices(chats, profiles, chatId, botId) {
   const choices = [];
   const roster = new Map(profiles.map(bot => [bot.id, bot]));
   for (const chat of chats.filter(item => item.handoff).sort((a, b) => b.lastActivity - a.lastActivity)) {
-    const { replyId, members, direct, authorId } = chat.handoff;
+    const { replyId, members, direct, authorId, team } = chat.handoff;
     const local = chat.id === chatId;
     const lead = roster.get(chat.botId ?? 'main');
     if (!lead || (local && direct)) continue;
@@ -52,7 +61,7 @@ export function followUpChoices(chats, profiles, chatId, botId) {
     const add = bots => {
       const botIds = bots.map(bot => bot.id);
       const selection = { chatId: chat.id, replyId, botIds };
-      const preferred = authorId ? botIds.length === 1 && authorId === botIds[0] : botIds.length === members.length;
+      const preferred = team ? botIds.length === members.length : botIds.length === 1 && botIds[0] === authorId;
       choices.push({ key: [chat.id, replyId, ...botIds].join('/'), selection, bots, preferred: local && preferred,
         local, direct, label: bots.map(label).join(', '), from: local ? 'This chat' : chat.botId ? label(lead) : chat.title });
     };
@@ -63,12 +72,14 @@ export function followUpChoices(chats, profiles, chatId, botId) {
 }
 
 export function followUpTarget(choices, choice, text, attached) {
-  const intent = followUpIntent(text);
-  if (choice === 'solo' || intent === 'solo') return { handoff: 'solo' };
+  if (choice === 'solo') return { handoff: 'solo' };
+  if (choice === 'normal') return {};
   if (choice) {
     const selected = choices.find(item => item.key === choice);
     return selected ? { selected, handoff: selected.selection } : { stale: true };
   }
+  const intent = followUpIntent(text);
+  if (intent === 'solo') return { handoff: 'solo' };
   if (intent !== 'continue' || attached) return {};
   const selected = choices.find(item => item.preferred);
   return selected ? { selected, handoff: selected.selection } : { offer: true };

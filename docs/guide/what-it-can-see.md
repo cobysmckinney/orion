@@ -24,7 +24,9 @@ Even without an **@mention**, a bot can propose a specialist. Gizmo compares you
 
 Each guest sees your message, its own instructions and notebook, and posts on this board. Guests can read public pages and connected Microsoft 365 data. They use your configured model service, just as the lead bot does.
 
-For an edit, check the name above the message. Use **×** to work with your current bot alone. Gizmo can keep a contributor’s work and original shared request with the latest completed reply. A returning bot gets its own part. To continue from another open chat, choose the reply yourself. For a direct chat, only the specialist’s last answer goes back to that specialist. Other chat history, browser hand-backs and attachments stay in their original chat.
+For an edit, check the name above the message. Use **×** to work with your current bot alone. Gizmo can keep a contributor’s work and original shared request with the conversation. A returning bot gets its own part. If a revision fails, “Try again” in that chat can give the same bot the edit it was asked to make.
+
+To continue from another open chat, choose the reply yourself. For a direct chat, only the specialist’s last answer goes back to that specialist. Other chat history, browser hand-backs and attachments stay in their original chat.
 
 ## What leaves this computer
 

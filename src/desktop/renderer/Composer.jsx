@@ -103,7 +103,7 @@ function FollowUpMenu({ choices, target, recipient, onChoose, compact }) {
   const { open, setOpen, root, trigger, act } = useMenu();
   const { selected, stale, handoff } = target;
   const label = selected ? 'With ' + selected.label : stale ? 'Choose again'
-    : handoff === 'solo' ? recipient + ' only' : 'Continue from another chat';
+    : handoff === 'solo' ? recipient + ' only' : choices.some(item => item.local) ? 'Choose a contributor' : 'Continue from another chat';
   return <div className="tool-menu-root follow-up-menu" ref={root}>
     <button ref={trigger} type="button" id="continue-with" className={compact ? 'icon-button' : 'inline-row follow-up-choice'}
       title={compact ? 'Continue with a bot from an earlier reply' : label} aria-label={compact ? 'Continue with a bot' : label}
@@ -121,6 +121,9 @@ function FollowUpMenu({ choices, target, recipient, onChoose, compact }) {
       <MenuItem role="menuitemradio" autoFocus={!choices.length} aria-checked={handoff === 'solo'} onClick={act(() => onChoose('solo'))}>
         <Icon name="chat" size={17} /><span>{recipient} only<small>Don’t invite other bots for this message</small></span>
       </MenuItem>
+      {handoff === 'solo' && <MenuItem onClick={act(() => onChoose('normal'))}>
+        <Icon name="agents" size={17} /><span>Allow suggestions<small>Use your usual invitation rules</small></span>
+      </MenuItem>}
     </div>}
   </div>;
 }
@@ -360,9 +363,9 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   // while the user was drafting. Never silently reroute it to the lead.
   const canReturn = ordinaryDraft && (canInvite || !!choice) && !workspaceMismatch && !invited.length && !active;
   const target = canReturn ? followUpTarget(choices, choice, text, attachments.length) : mentionedFollowUp(choices, mentions, text);
-  const showTarget = canReturn && (target.stale || (choices.length > 0 && (target.handoff || target.offer)));
+  const showTarget = canReturn && (target.stale || !!target.handoff || (target.offer && choices.length > 0));
   const chooseWork = value => { setChoice(value); input.current?.focus(); };
-  const problem = invitationProblem(mentions) || target.stale;
+  const problem = invitationProblem(mentions) || target.stale || (target.selected && !text.trim());
   const suggestions = useMemo(() => dictating ? [] : active ? matchingBots(peers, mentions) : commandSuggestions(text, commands, busy),
     [busy, commands, text, dictating, active, peers, mentions]);
   // Set the caret only after React has written the replacement. Never

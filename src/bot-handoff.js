@@ -25,7 +25,7 @@ export function savedBotHandoff(value, reply, leadId) {
   const seen = new Set();
   const checked = [];
   for (const member of members) {
-    const { id, name, handle, request, work, partial } = member ?? {};
+    const { id, name, handle, request, work, partial, retryRequest } = member ?? {};
     if (!validId(id) || seen.has(id) || !safeText(name, 120) || !safeText(handle, 100) ||
         !/^[\p{L}\p{M}\p{N}_~-]+$/u.test(handle)) return null;
     if (direct === true) {
@@ -33,12 +33,14 @@ export function savedBotHandoff(value, reply, leadId) {
       checked.push(identity(member));
     } else {
       if (id === value.leadId || !safeText(work, MAX_BOT_POST) || (request !== undefined && !safeText(request, MAX_BRIEF))) return null;
-      checked.push({ ...identity(member), ...(request && { request }), work, ...(partial === true && { partial: true }) });
+      checked.push({ ...identity(member), ...(request && { request }), work, ...(partial === true && { partial: true }),
+        ...(value.retryAfter && safeText(retryRequest, MAX_BRIEF) && { retryRequest }) });
     }
     seen.add(id);
   }
   if (value.authorId && (!seen.has(value.authorId) || direct)) return null;
   return { replyId, leadId: value.leadId, members: checked, ...(direct && { direct: true }),
+    ...(value.team === true && !value.authorId && checked.length > 1 && { team: true }),
     ...(value.authorId && { authorId: value.authorId }) };
 }
 
@@ -55,11 +57,10 @@ function delivered(work, answer) {
 function lastWork({ posts, ...member }, answer) {
   // A follow-up through ask_bot might replace a draft or just clarify
   // one fact. Prefer the version the lead delivered. Otherwise keep both
-  // if they fit, without truncating a draft to fit a short clarification.
+  // if they fit, falling back to the newest complete version.
   const used = posts.findLast(post => delivered(post, answer));
   const pair = posts.join("\n\n");
-  const longer = posts[0].length > posts.at(-1).length ? posts[0] : posts.at(-1);
-  return { ...member, work: used ?? (pair.length <= MAX_BOT_POST ? pair : longer) };
+  return { ...member, work: used ?? (pair.length <= MAX_BOT_POST ? pair : posts.at(-1)) };
 }
 
 // Called only with the shareable composer text, before files or browser
@@ -77,6 +78,21 @@ export function recordContribution(board, member, post) {
     ...(post.status === "partial" && { partial: true }) });
 }
 
+// A single guest might have supplied a date for an email the lead wrote.
+// Keep them in the picker, but don't give them authorship of the email.
+// Use the actual assignment from the lead, never a bot name or mission.
+const drafting = /\b(?:write|draft|compose|rewrite|revise|rephrase|polish|edit|craft|prepare|create)\s+\S/i;
+const letter = /^(?:subject:|dear |hi |hello |hey )/i;
+
+function assignedAuthor(board, member, answer) {
+  const assignment = board.assigned.get(member.id);
+  if (!assignment) return false;
+  if (board.previous?.some(prior => prior.id === member.id)) return true;
+  if (!drafting.test(board.text) && !letter.test(answer)) return true;
+  const work = normalize(member.work);
+  return letter.test(work) || (work.length * 2 >= answer.length && (work.length >= 60 || drafting.test(assignment)));
+}
+
 export function completedHandoff(board, replyId, answer) {
   if (!answer?.trim()) return null;
   const leadId = board.lead.id;
@@ -86,12 +102,34 @@ export function completedHandoff(board, replyId, answer) {
     if (board.members.length || leadId === main || !safeText(answer, MAX_BOT_POST)) return null;
     return { replyId, leadId, direct: true, members: [identity(board.lead)] };
   }
-  const matches = members.length === 1 ? members : members.filter(item => delivered(item.work, normalized));
+  const matches = members.filter(item => delivered(item.work, normalized));
   // Leads sometimes introduce or reformat a draft. If the visible
   // answer doesn't settle authorship, prefer the one assigned author
   // over any helpers they consulted. A shared assignment stays shared.
-  const authors = matches.length === 1 ? matches : members.filter(item => board.assigned.has(item.id));
-  return { replyId, leadId, members, ...(authors.length === 1 && { authorId: authors[0].id }) };
+  const authors = matches.length === 1 ? matches : members.filter(item => assignedAuthor(board, item, normalized));
+  return { replyId, leadId, members, ...(authors.length === 1 && { authorId: authors[0].id }),
+    ...(authors.length > 1 && { team: true }) };
+}
+
+// “Try again” after a provider error needs the edit as well as the
+// delivered draft. Only return a direction to the same bot that received
+// it in this chat. The previous work never comes from the failed attempt.
+export function retryDirection(board, member) {
+  if (board.retryHandoff?.retryAfter && /^(?:please )?(?:try (?:that |it )?again|retry)(?: please)?[.! ]*$/i.test(board.text)) {
+    return member.retryRequest;
+  }
+}
+
+export function failedHandoff(board, replyId) {
+  const last = board.retryHandoff;
+  if (!last) return null;
+  const members = last.members.map(member => {
+    if (!board.work.has(member.id)) return member;
+    const request = retryDirection(board, member) ?? board.text;
+    const { retryRequest, ...prior } = member;
+    return safeText(request, MAX_BRIEF) ? { ...prior, retryRequest: request } : prior;
+  });
+  return { ...last, members, retryAfter: replyId };
 }
 
 // A direct answer can be used only through a deliberate choice in a

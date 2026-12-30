@@ -14,8 +14,8 @@ function available(chat) {
 export function handoffSummary(chat) {
   const handoff = available(chat);
   if (!handoff) return {};
-  const { replyId, authorId, direct, members } = handoff;
-  return { handoff: { replyId, authorId, direct,
+  const { replyId, authorId, direct, members, team } = handoff;
+  return { handoff: { replyId, authorId, direct, team,
     members: members.map(({ id, name, handle }) => ({ id, name, handle })) } };
 }
 
@@ -34,11 +34,11 @@ export function draftBoard(chats, bots, chat, text, invitees, selection) {
     if (last && !last.direct) board.lastContributors = last;
     return board;
   }
+  if (selection === "solo" && !ids.length && !text.trimStart().startsWith("/")) return null;
   if (!text.trim() || text.trimStart().startsWith("/") ||
       (ids.length && (selection?.chatId !== chat.id || !selection.botIds?.every(id => ids.includes(id))))) {
     throw new Error("Check the bot invitations in this message.");
   }
-  if (selection === "solo") return null;
   const source = chats.get(selection?.chatId);
   const handoff = available(source);
   const selected = selection?.botIds;
@@ -53,7 +53,7 @@ export function draftBoard(chats, bots, chat, text, invitees, selection) {
     const board = bots.invitedBots(text, chat.botId, ids);
     if (previous.some(prior => !board.members.some(member => member.id === prior.id &&
       member.handle === prior.handle && member.name === prior.name))) throw changed();
-    return { ...board, previous };
+    return { ...board, previous, retryHandoff: handoff };
   }
   if (handoff.direct) {
     const answer = source.agent.conversation.at(-1);
@@ -62,7 +62,8 @@ export function draftBoard(chats, bots, chat, text, invitees, selection) {
     if (!previous[0]) throw changed();
   }
   const board = bots.continuingBots(text, chat.botId, previous);
-  if (source !== chat) {
+  if (source === chat) board.retryHandoff = handoff;
+  else {
     const resolve = board.approvedMember;
     board.approvedMember = target => chats.get(source.id) === source && available(source) === handoff ? resolve(target) : null;
   }

@@ -228,8 +228,9 @@ export function installRequests(ctx) {
         if (outcome !== "Paused" && typeof ui.followUp === "function") ctx.cancelUnreadFollowUp(request.linkedTaskId);
         try {
           receipt = finishReplyRecord(ctx, current, outcome);
-          if (receipt && current.turn.finishBoard && (isSuccess(outcome) || outcome === "Partial")) {
-            ctx.botHandoff = current.turn.finishBoard(ctx.replyRecords.at(-1));
+          const failed = Boolean(failure) && outcome === "Needs attention";
+          if (receipt && current.turn.finishBoard && (isSuccess(outcome) || outcome === "Partial" || failed)) {
+            ctx.botHandoff = current.turn.finishBoard(ctx.replyRecords.at(-1), failed);
           }
         } catch { ui.activity("Some reply details could not be saved.", "warning"); }
         if (request.checkpointAfter || returned) await checkpointAfter(current);

@@ -234,6 +234,32 @@ function validTaskWorkspace(value, evidence) {
   return { taskId: value.taskId, plan: validPlan(value.plan), methods };
 }
 
+// Tie the optional draft to a real exchange. An unanswered revision can
+// leave it in place only if the marked failures account for every later
+// message. A tool, cancellation, report or unrelated task ends the chain.
+function conversationHandoff(value, replies, messages, taskId, leadId) {
+  const latest = replies.at(-1);
+  if (!value || !latest || latest.taskId !== taskId) return null;
+  let index = replies.length - 1;
+  let end = messages.length;
+  if (value.retryAfter !== undefined) {
+    if (value.direct || value.retryAfter !== latest.id || latest.id === value.replyId) return null;
+    while (index >= 0 && replies[index].id !== value.replyId) {
+      const reply = replies[index--];
+      const message = messages[--end];
+      if (reply.outcome !== "Needs attention" || reply.updates.length ||
+          !message || !isRealUserMessage(message) || message.sent_at !== reply.sentAt) return null;
+    }
+  }
+  const reply = replies[index];
+  const history = end === messages.length ? messages : messages.slice(0, end);
+  const last = history.at(-1);
+  if (!reply || last?.role !== "assistant" || last.tool_calls?.length || endsWithPost(history) ||
+      history.findLast(isRealUserMessage)?.sent_at !== (reply.updates.at(-1) ?? reply.sentAt)) return null;
+  const handoff = savedBotHandoff(value, reply, leadId);
+  return handoff && value.retryAfter ? { ...handoff, retryAfter: latest.id } : handoff;
+}
+
 export function serializeSession({ messages, summary = "", model = "", toolMode = "bridge", workspace = process.cwd(), conversationId = "", plan = [], activeSkills = [], taskEvidence = null, taskUpdate = null, taskWorkspace = null, openTask = null, toolGroups = [], approvalMode = null, taskNotes = [], directory = null, title, customTitle = false, kept, ...rest }) {
   if (typeof summary !== "string" || typeof model !== "string" || typeof workspace !== "string" ||
       typeof conversationId !== "string" || (conversationId && !SESSION_ID_PATTERN.test(conversationId)) ||
@@ -246,14 +272,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
   if (!evidence && taskEvidence != null && taskWorkspace != null) throw new Error('Invalid task evidence metadata: the task record cannot be saved.');
   const bound = validTaskWorkspace(taskWorkspace, evidence);
   const featureFields = validateFeatureSessionFields(rest, evidence?.taskId);
-  const reply = replies.at(-1);
-  const last = safeMessages.at(-1);
-  // A saved handoff must still refer to the last actual exchange. A report
-  // from the host also ends with an assistant message but has no author.
-  const botHandoff = rest.botHandoff && reply && reply.taskId === evidence?.taskId &&
-    last?.role === "assistant" && !last.tool_calls?.length && !endsWithPost(safeMessages) &&
-    safeMessages.findLast(isRealUserMessage)?.sent_at === (reply.updates.at(-1) ?? reply.sentAt) &&
-    savedBotHandoff(rest.botHandoff, reply, featureFields.botChat);
+  const botHandoff = conversationHandoff(rest.botHandoff, replies, safeMessages, evidence?.taskId, featureFields.botChat);
   // customTitle: the title is a name the user gave the conversation (renamed
   // in the sidebar or in History), not one taken from its first message.
   let named = null;

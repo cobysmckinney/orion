@@ -52,11 +52,13 @@ Guests see your message and the board posts. Each guest uses its own instruction
 
 Ask your usual bot to draft an email, and let Writing help. Once the reply arrives, try “Make it warmer” or “Change the date to Friday.” Look for **With Writing** above your message. Send to have Writing revise its draft and your usual bot bring back the result. You can keep making changes there.
 
-- Select the name above the message to choose a different contributor or the team. Use **×** to send to your current bot alone.
+- Select the name above the message to choose a different contributor or the team. Use **×** to send to your current bot alone. If Gizmo suggests working alone based on your wording, choose **Allow suggestions** to use your usual invitation rules again.
 - If no name appears, use **Continue with a bot** beside the message box. You can also choose a contribution from another open chat or give a specialist its last direct reply to revise. You choose when to move work between chats.
 - For less obvious edits your lead can propose bringing back the previous contributor. The usual invitation rules apply.
 
-Gizmo remembers the contributors to the latest completed reply with the conversation. A returning bot gets its own work and the original request you shared with it, when available. Other history, files and browser notes stay in their chat. A new topic replaces the previous work. **New conversation** and `/task new` clear the selection.
+Gizmo remembers who contributed to the latest reply. A quick “Thank you” keeps the draft available. If the model connection fails before a revision comes back, try “Try again” in the same chat. The writer can pick up the last delivered draft and the change you asked it to make.
+
+A returning bot gets its own work and the original request you shared with it, when available. Other history, files and browser notes stay in their chat. A new topic replaces the previous work. **New conversation** and `/task new` clear the selection.
 
 **Stop** cancels the whole request. An update while the bot is working closes outstanding invitations. Slash commands and scheduled tasks cannot start a board.
 

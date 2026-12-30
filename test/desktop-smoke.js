@@ -690,6 +690,16 @@ try {
   async function checkBotBoard() {
     const input = "document.getElementById('input')";
     await js(input + ".focus()");
+    // Even before there is a contributor, the user can see and undo a
+    // work-alone instruction. Quoting text for an assignment is different.
+    await fill('#input', 'Draft a flyer that says no specialists needed.');
+    assert.equal(await js("!!document.querySelector('.follow-up-bar')"), false);
+    await fill('#input', 'Work alone.');
+    await until("document.getElementById('continue-with')?.textContent === 'Updated form bot only'");
+    await clickBot('#continue-with');
+    await clickBot('.follow-up-menu [role=menuitem]');
+    await until("!document.querySelector('.follow-up-bar') && " + input + ".value === 'Work alone.'");
+    await fill('#input', '');
     await fill('#input', 'Draft @Price-watch-bot actual plan and @Price-watch-bot later.');
     await js(input + ".setSelectionRange(23, 29, 'backward')");
     await clickBot('.invited-bots button');
@@ -817,6 +827,9 @@ try {
     await until('!!' + pick);
     await js(pick + '.click()');
     await until(choice + "?.textContent === 'With Price watch bot'");
+    await fill('#input', "Add a line: please don't invite anyone else.");
+    await until(choice + "?.textContent === 'With Price watch bot'");
+    await fill('#input', 'Make it shorter.');
     await returnToLead();
     assert.equal(await js(input + '.value'), '');
     await openMain();
