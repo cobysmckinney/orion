@@ -3575,12 +3575,22 @@ try {
   await js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true}))");
   assert.match(await js("document.getElementById('input').value"), /^\/save /);
 
+  // An empty conversation cannot answer a side question. Keep the original
+  // input available and let the user send just the question through chat.
+  await send('/btw Hello');
+  await until("document.querySelector('.failed-send-text')?.textContent === '/btw Hello' && document.getElementById('messages').textContent.includes('no conversation to ask about')");
+  assert.equal(await js("!!document.querySelector('#side-panel, #messages .turn')"), false);
+  const sendNormally = "[...document.querySelectorAll('.failed-send-actions button')].find(button => button.textContent === 'Send normally')";
+  await until(`${sendNormally}?.disabled === false`);
+
   // A reply: safe Markdown with a table, links and a copyable code block.
   // The live region says it started and finished, not each phase (#759).
   await js("window.announced = []; new MutationObserver(() => { const text = document.getElementById('announcer').textContent; if (text) window.announced.push(text); })"
     + ".observe(document.getElementById('announcer'), { childList: true, subtree: true, characterData: true }); true");
-  await send('Hello');
+  await js(`${sendNormally}.click()`);
   await until(`document.querySelector('#messages .answer strong')?.textContent === 'clean' && ${idle}`);
+  assert.equal(await js("!!document.querySelector('#side-panel, .failed-send')"), false);
+  assert.doesNotMatch(await js("document.getElementById('messages').textContent"), /\/btw Hello/);
   await until("window.announced.join(' | ') === 'Started. | Finished.'");
   assert.equal(await js("document.querySelectorAll('#messages img, #messages script').length"), 0);
   assert.equal(await js("document.querySelectorAll('#messages .answer li').length"), 2);

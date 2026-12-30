@@ -14,7 +14,7 @@ import { acceptsAttachments } from '../../message-input.js';
 import { assertAttachmentRoom, assertPastedSize } from '../../attachment-limits.js';
 import { referenceRanges } from './references.js';
 import './message-input.js';
-import { BUSY_ATTACH_MESSAGE, BUSY_COMMAND_MESSAGE, EMPTY_SIDE_QUESTION_MESSAGE, STAGED_ATTACHMENTS_NOTE, activeSuggestion, busyInputAction, canSend, commandSuggestions, mergeAttachments, pasteAction, recallStep, sendsAsTyped, sideQuestion, stageDraftFiles, stagePastedFile } from './composer-input.js';
+import { BUSY_ATTACH_MESSAGE, BUSY_COMMAND_MESSAGE, EMPTY_SIDE_QUESTION_MESSAGE, STAGED_ATTACHMENTS_NOTE, activeSuggestion, busyInputAction, canSend, commandSuggestions, mergeAttachments, pasteAction, questionAsMessage, recallStep, sendsAsTyped, sideQuestion, stageDraftFiles, stagePastedFile } from './composer-input.js';
 
 const api = window.orion;
 const destinations = [['update', 'Update current task'], ['queue', 'Queue next task'], ['side', 'Ask a side question']];
@@ -44,11 +44,12 @@ function FailedText({ text }) {
 
 // These are separate messages, never chips on the current draft. Retry
 // repeats the original operation, including its exact list of recipients.
-function FailedSends({ items, occupied, busy, waiting, turn, conversation, onRetry, onRestore, onDiscard }) {
+function FailedSends({ items, occupied, busy, waiting, turn, conversation, onSend, onRestore, onDiscard }) {
   if (!items.length) return null;
   return <ul className="failed-sends" aria-label="Unsent messages">
     {items.map(item => {
       const command = item.kind === 'command';
+      const message = questionAsMessage(item);
       const ended = item.kind === 'update' && (!busy || !turn || item.turn !== turn);
       const changed = ended || item.conversation !== conversation;
       const locked = Boolean(item.pending) || waiting;
@@ -63,20 +64,23 @@ function FailedSends({ items, occupied, busy, waiting, turn, conversation, onRet
           {item.workLabel && <span className="caption">Follow up with {item.workLabel}</span>}
         </div>
         <div className="wrap-row failed-send-actions">
-          {!command && <Button small disabled={locked || changed || (busy && item.kind === 'submit')} onClick={() => onRetry(item)}>
+          {!command && <Button small disabled={locked || changed || (busy && item.kind === 'submit')} onClick={() => onSend(item, 'retry')}>
             {item.pending === 'retry' ? 'Retrying…' : 'Retry'}
           </Button>}
-          <Button small disabled={locked || occupied || (busy && (command || item.kind === 'submit'))} onClick={() => onRestore(item)}>
-            {command ? 'Use command' : 'Restore'}
+          {message && !changed && <Button small disabled={locked || busy} onClick={() => onSend(message, 'send')}>
+            {item.pending === 'send' ? 'Sending…' : 'Send normally'}
+          </Button>}
+          <Button small disabled={locked || occupied || (busy && (command || !!message || item.kind === 'submit'))} onClick={() => onRestore(message ?? item)}>
+            {command ? 'Use command' : message ? 'Edit as message' : 'Restore'}
           </Button>
           <Button small variant="text" disabled={Boolean(item.pending)} onClick={() => onDiscard(item)}>
             {item.pending === 'discard' ? 'Discarding…' : 'Discard'}
           </Button>
         </div>
-        {!command && changed && <span className="caption">The original task ended. Restore to review before sending again.</span>}
+        {!command && changed && <span className="caption">The original task ended. Review the message before sending again.</span>}
       </li>;
     })}
-    {occupied && <li className="caption">Send or clear your current draft to use a message above.</li>}
+    {occupied && <li className="caption">Send or clear your current draft to edit another message.</li>}
   </ul>;
 }
 
@@ -189,7 +193,7 @@ function Suggestions({ items, highlighted, choose }) {
 // attachments start from `saved` and report every change back through
 // onDraft; switching chats keeps each chat's draft.
 // Draft requests fill an empty box (returned follow-ups), append to the
-// existing draft (teaching and panel suggestions), or insert a starter.
+// existing draft (invitations and panel suggestions), or insert a starter.
 // attachRequest: opens the file picker whenever it changes.
 // While a task runs, plain text is a follow-up for it (onUpdate); "/btw
 // question" asks a side question at any time (onSide), answered in the side
@@ -682,7 +686,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     </div>}
     <Suggestions items={suggestions} highlighted={highlighted} choose={choose} />
     <FailedSends items={failedSends} occupied={occupied} busy={busy} waiting={waiting} turn={turn} conversation={conversation}
-      onRetry={item => onResolve(item.id, 'retry', () => deliver(item))}
+      onSend={(item, action) => onResolve(item.id, action, () => deliver(item))}
       onRestore={restore}
       onDiscard={item => onResolve(item.id, 'discard', () => Promise.all(item.attachments.map(file => api.chats.removeAttachment(chatId, file.id))))} />
     <Invitations invited={invited} recipients={recipients} problem={problem} attachments={attachments.length} returning={target.returning} onRemove={removeBot} />

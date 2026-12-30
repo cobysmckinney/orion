@@ -1562,6 +1562,58 @@ async function checkPendingAttachments(select, original, other) {
   }
 }
 
+async function checkRefusedSideQuestions() {
+  const field = "document.getElementById('input')";
+  const files = 'a11yDemo.files';
+  const action = label => `[...document.querySelectorAll('.failed-send-actions button')].find(button => button.textContent === '${label}')`;
+  const normal = action('Send normally'), edit = action('Edit as message');
+  const chatId = await js('orion.chats.list().then(view => view.activeChatId)');
+  const working = busy => js(`a11yDemo.deliver({ type: 'state', chatId: '${chatId}', busy: ${busy}, phase: '${busy ? 'Working' : 'Ready'}' })`);
+  await js("a11yDemo.enableAttachments(); a11yDemo.holdRequests('side')");
+  try {
+    await send('/BTW   Which day?');
+    await until('a11yDemo.calls.length === 1', 'the question is awaiting acceptance');
+    await compose('A different request');
+    await click('#attach');
+    await click('#attach-files');
+    await until(`${files}.opened`, 'the newer draft adds a file');
+    await js(`${files}.picker.resolve([{ id: 'other', name: 'other.txt', size: 1, kind: 'text' }]); a11yDemo.calls[0]()`);
+    await until(`${normal}?.disabled === false && ${edit}?.disabled && !!document.querySelector('.attachment-chip')`, 'only the separate question can be sent now');
+    await check('Unsent side question', { keys: false });
+    await js(`(() => {
+      const submit = orion.chats.submit;
+      orion.chats.submit = async () => { orion.chats.submit = submit; throw new Error('Message refused'); };
+      ${normal}.click();
+    })()`);
+    await until(`document.getElementById('messages').textContent.includes('Message refused') &&
+      document.querySelector('.failed-send-text')?.textContent === '/BTW   Which day?' && !${normal}.disabled`, 'a failed normal send keeps the original question');
+    await js(`${normal}.click()`);
+    await until(`!document.querySelector('.failed-send') && ${files}.sent.length === 1`, 'the question was sent once');
+    assert.equal(await js(`${field}.value`), 'A different request');
+    assert.equal(await js("document.querySelector('.attachment-name').textContent"), 'other.txt');
+    await js(`${field}.form.requestSubmit()`);
+    await until(`${files}.sent.length === 2 && !document.querySelector('.attachment-chip')`, 'the new draft retains its own file');
+    assert.deepEqual(await js(`${files}.sent`), [{ id: chatId, text: 'Which day?', ids: [] }, { id: chatId, text: 'A different request', ids: ['other'] }]);
+
+    await working(true);
+    await click('.composer-destinations[role=group] button:last-child');
+    await until(`${field}.getAttribute('aria-label') === 'Ask a side question'`, 'side mode accepts plain text');
+    await send('How far along?');
+    await until('a11yDemo.calls.length === 2', 'the plain question used the side request');
+    await js('a11yDemo.calls[1]()');
+    await until(`${normal}?.disabled && ${edit}?.disabled`, 'normal sending waits for the active task to end');
+    await working(false);
+    await until(`${edit}?.disabled === false`, 'the side question can be edited as a message');
+    await js(`${edit}.click()`);
+    await until(`${field}.value === 'How far along?' && ${field}.getAttribute('aria-label').startsWith('Message ') &&
+      !document.querySelector('.failed-send')`, 'editing leaves side mode');
+    await js(`${field}.form.requestSubmit()`);
+    await until(`${files}.sent.length === 3`, 'the edited question goes through normal chat');
+    assert.equal(await js('a11yDemo.calls.length'), 2);
+    assert.deepEqual(await js(`${files}.sent[2]`), { id: chatId, text: 'How far along?', ids: [] });
+  } finally { await js('a11yDemo.calls.restore(); a11yDemo.files.restore()'); }
+}
+
 // Unread instructions belong to the stopped task. They must be recoverable
 // even when the new draft is waiting for a picker or a copy and has no text.
 async function checkStagedFollowUps(chatId, drop) {
@@ -2643,6 +2695,7 @@ async function run() {
 
   await checkDictation();
   await checkAttachments();
+  await checkRefusedSideQuestions();
 
   // Finish this work before asking Gizmo for something else.
   await click('#chat-menu-toggle');

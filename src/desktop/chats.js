@@ -1135,8 +1135,12 @@ export function createChatManager(options) {
     if (chat.background) throw new Error(BACKGROUND_BUSY);
     if (chat.workspaceMismatch) throw new Error(WORKSPACE_PENDING);
     if (!configured || !chat.agent.ready || chat.starting) throw new Error(STARTING);
-    chat.agent.submit(`/btw ${question}`).catch((error) => chat.ui.message("ERROR", error.message));
-    return true;
+    // Wait only for acceptance. The composer owns the unsent question,
+    // including when a workspace prompt is cancelled before /btw runs.
+    return chat.agent.submit(`/btw ${question}`, { draft: "", housekeeping: true }).then(accepted => {
+      if (accepted !== true) throw new Error("The side question did not start. Try again.");
+      return true;
+    });
   }
 
   // The side answer's panel was closed: stop that question if it still runs.

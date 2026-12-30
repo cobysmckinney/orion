@@ -211,7 +211,7 @@ export default [
     params: [chat(), arg('text', v.string({ nonBlank: true, max: 4000 }))],
     invalid: 'Type a question of at most 4,000 characters after /btw.',
     returns: '`true`',
-    notes: 'A side question (`/btw`): at most 4,000 characters, validated in the preload and main. Works whether or not the chat is working and changes neither its status, its conversation nor its task. The answer arrives as `side` events. A newer question replaces one still being answered.',
+    notes: 'A side question (`/btw`) takes at most 4,000 characters, validated in the preload and main. Resolves on acceptance and rejects if the question cannot start, including in an empty, idle chat. It leaves the chat’s status, conversation and task unchanged. The answer arrives as `side` events. A newer question replaces one still being answered.',
   }),
   chats('dismissSide', 'chats:side-dismiss', {
     params: [chat(), arg('id', v.integer())],

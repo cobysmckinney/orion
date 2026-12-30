@@ -18,7 +18,7 @@ const { createDesktopUI, APPEND_FLUSH_MS } = await import("../src/desktop/ui.js"
 const { createChatManager, createReplayBuffer } = await import("../src/desktop/chats.js");
 const { combineFollowUps, validateSideQuestion, validateTaskCorrection } = await import("../src/desktop/task-update.js");
 const { createChat, applyChatEvent, createStore, receiveEvent, hydrate, dismissSide } = await import("../src/desktop/renderer/chat-store.js");
-const { busyInputAction, commandSuggestions, sideQuestion } = await import("../src/desktop/renderer/composer-input.js");
+const { busyInputAction, commandSuggestions, questionAsMessage, sideQuestion } = await import("../src/desktop/renderer/composer-input.js");
 const { COMMAND_DETAILS } = await import("../src/agent/command-catalog.js");
 mkdirSync(CONFIG_DIR);
 function config(extra = "") { writeFileSync(CONFIG_PATH, baseConfig + extra); }
@@ -526,6 +526,18 @@ test("the composer tells a side question from a follow-up and a refused command"
   assert.deepEqual(commandSuggestions("/", COMMAND_DETAILS, true).map((item) => item.command).sort(), ["/btw", "/stop"]);
 });
 
+test("a refused side question can become an ordinary message without issuing a slash command", () => {
+  for (const text of [" /BTW  What\nnow? ", "What\nnow?"]) {
+    const item = Object.freeze({ id: 12, kind: "side", text, conversation: 2 });
+    assert.deepEqual(questionAsMessage(item), { id: 12, kind: "submit", text: "What\nnow?", attachments: [] });
+    assert.equal(item.text, text, "retry still has the original side question");
+  }
+  for (const text of ["/btw /new", "/btw /btw nested", "/btw", "/stop"]) {
+    assert.equal(questionAsMessage({ kind: "side", text }), null);
+  }
+  assert.equal(questionAsMessage({ kind: "submit", text: "hello" }), null);
+});
+
 test("follow-ups sent before the task reads them are combined, within the limit", () => {
   const pending = { taskId: "task-1", text: "use folder A", status: "received" };
   assert.equal(combineFollowUps(pending, "task-1", "and skip drafts"), "use folder A\n\nand skip drafts");
@@ -543,12 +555,14 @@ test("follow-ups sent before the task reads them are combined, within the limit"
 
 // --- A desktop chat ------------------------------------------------------------------
 
-test("a desktop chat answers a side question while it works, without changing its status", async () => {
+test("a desktop chat refuses an early side question and answers once there is work to ask about", async () => {
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   const events = [];
+  let calls = 0;
   const manager = createChatManager({
     createAgent, send: (event) => events.push(event),
     agentDependencies: { loadCustomTools: async () => [], executeLlmCall: async (messages, onText) => {
+      calls++;
       if (isSide(messages)) { onText("Still working."); return final("Still working."); }
       entered.resolve(); await release.promise;
       return final("finished");
@@ -556,13 +570,18 @@ test("a desktop chat answers a side question while it works, without changing it
   });
   const chatId = manager.start();
   await until(() => manager.configured && manager.get(chatId).agent.ready, "chat start");
+  const side = () => events.filter((event) => event.chatId === chatId && event.type === "side");
+  const statusOf = () => manager.list().chats.find((chat) => chat.id === chatId).status;
+  await assert.rejects(async () => manager.sideQuestion(chatId, "What is this?"), /no conversation to ask about/);
+  assert.equal(calls, 0);
+  assert.equal(statusOf(), "idle");
+  assert.deepEqual(side(), []);
+  assert.ok(!events.some(event => /no conversation to ask about/.test(event.text)), "the rejection is the only notice");
   const { done } = manager.submit(chatId, "Do the long thing");
   await entered.promise;
-  const statusOf = () => manager.list().chats.find((chat) => chat.id === chatId).status;
   assert.equal(statusOf(), "working");
   assert.throws(() => manager.submit(chatId, "/btw now?"), /Finish or stop the current task/, "a normal submit stays refused while working");
-  assert.equal(manager.sideQuestion(chatId, "How far along?"), true);
-  const side = () => events.filter((event) => event.chatId === chatId && event.type === "side");
+  assert.equal(await manager.sideQuestion(chatId, "How far along?"), true);
   await until(() => side().some((event) => event.phase === "done"), "side answer");
   assert.deepEqual(side().map((event) => event.phase), ["start", "delta", "done"]);
   assert.equal(side()[1].text, "Still working.");
@@ -573,9 +592,23 @@ test("a desktop chat answers a side question while it works, without changing it
   release.resolve(); await done;
   assert.equal(statusOf(), "idle");
   // Idle chats answer too, and stay idle.
-  manager.sideQuestion(chatId, "And now?");
+  assert.equal(await manager.sideQuestion(chatId, "And now?"), true);
   await until(() => side().filter((event) => event.phase === "done").length === 2, "second side answer");
   assert.equal(statusOf(), "idle");
   assert.equal(manager.get(chatId).agent.conversation.length, 2);
+  // A manager pre-check alone would pass here. Hold the dispatch until
+  // the conversation has actually been cleared, then run the real command.
+  const agent = manager.get(chatId).agent;
+  const { submit } = agent;
+  const dispatch = Promise.withResolvers();
+  agent.submit = (...args) => dispatch.promise.then(() => submit(...args));
+  const delayed = manager.sideQuestion(chatId, "Can I ask one more?");
+  agent.submit = submit;
+  await manager.command(chatId, "/new");
+  assert.equal(agent.conversation.length, 0);
+  dispatch.resolve();
+  await assert.rejects(delayed, /no conversation to ask about/);
+  assert.equal(calls, 3, "only one turn and two accepted questions reached the model");
+  assert.equal(side().filter(event => event.phase === "start").length, 2);
   await manager.quitAll({ timeoutMs: 2000 });
 });

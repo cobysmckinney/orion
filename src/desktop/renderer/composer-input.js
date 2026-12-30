@@ -21,6 +21,15 @@ export function sideQuestion(value) {
   return match ? (match[1] ?? '').trim() : null;
 }
 
+// Offer the question on its own, never with a newer draft's files or
+// recipients. Removing /btw must not turn quoted input into a command.
+export function questionAsMessage(item) {
+  if (item.kind !== 'side') return null;
+  const text = sideQuestion(item.text) ?? item.text.trim();
+  if (!text || text.startsWith('/')) return null;
+  return { id: item.id, kind: 'submit', text, attachments: [] };
+}
+
 // What a paste into the message box does. Clipboard content that carries
 // text is pasted as text, even when a picture of it comes along (cells
 // copied from a spreadsheet arrive as text and as an image of them).

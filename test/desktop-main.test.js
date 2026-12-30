@@ -707,10 +707,16 @@ test("a side question can be the first message after reopening a chat without a 
   createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id }] });
   const { manager, events } = await started(listPath);
   await manager.whenStarted(id);
-  manager.sideQuestion(id, "What was the question?");
+  const cancelled = manager.sideQuestion(id, "What was the question?");
+  assert.equal(manager.get(id).ui.prompting, true);
+  manager.answer(id, events.findLast(event => event.type === "prompt").id, "cancel");
+  await assert.rejects(cancelled, /side question did not start/);
+  assert.ok(!events.some(event => event.type === "restore-input" || event.type === "side"), "only the rejected send returns the question");
+  const accepted = manager.sideQuestion(id, "What was the question?");
   assert.equal(manager.get(id).ui.prompting, true);
   assert.ok(!events.some(event => event.type === "side"));
-  manager.answer(id, events.find(event => event.type === "prompt").id, "here");
+  manager.answer(id, events.findLast(event => event.type === "prompt").id, "here");
+  assert.equal(await accepted, true);
   const result = () => events.find(event => event.type === "side" && ["done", "error"].includes(event.phase));
   await until(result, "side answer");
   assert.equal(result().phase, "done", result().text);

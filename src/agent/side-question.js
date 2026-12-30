@@ -124,14 +124,20 @@ export function installSideQuestion(ctx) {
     return true;
   }
 
-  function btwCommand(argument) {
+  function btwCommand(argument, quiet = false) {
+    // A host that owns the draft handles a refusal itself. The terminal
+    // still needs the notice in the conversation.
+    function refuse(message) {
+      if (quiet) throw new Error(message);
+      return display("Btw", message);
+    }
     const question = argument.trim();
-    if (!question) return display("Btw", USAGE);
-    if (question.length > MAX_SIDE_QUESTION_CHARS) return display("Btw", `A side question can be at most ${MAX_SIDE_QUESTION_CHARS} characters. Ask it in the conversation instead.`);
-    if (!ctx.conversation.length && !ctx.operation) return display("Btw", "There is no conversation to ask about yet. Send your question as a normal message.");
+    if (!question) return refuse(USAGE);
+    if (question.length > MAX_SIDE_QUESTION_CHARS) return refuse(`A side question can be at most ${MAX_SIDE_QUESTION_CHARS} characters. Ask it in the conversation instead.`);
+    if (!ctx.conversation.length && !ctx.operation) return refuse("There is no conversation to ask about yet. Send your question as a normal message.");
     // Not awaited: the answer arrives beside whatever the chat is doing.
     ask(question).catch(() => {});
-    return undefined;
+    return true;
   }
 
   return { btwCommand, cancelSideQuestion };
