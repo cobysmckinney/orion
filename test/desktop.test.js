@@ -4,13 +4,15 @@ import { createDesktopUI, APPEND_FLUSH_MS, riskFindings } from '../src/desktop/u
 import { diagnosticEvents } from '../src/diagnostics.js';
 import { createTelemetry } from '../src/telemetry.js';
 import { createResponseView } from '../src/ui-helpers.js';
-import { createProgressReporter, defaultManifestPath, downloadElectronArchive, hashFileSync, readRuntimeManifest, removeStaleStaging, resolveElectronExecutable,
+import { createProgressReporter, defaultManifestPath, downloadElectronArchive, hashFileSync, readRuntimeManifest, prepareElectronRuntime, resolveElectronExecutable,
   machineRuntimeDirectory, describeLaunchFailure, checkDesktopRuntime, unpackElectronArchive } from '../src/desktop/launch.js';
 import { desktopSettingsSnapshot, desktopSettingsChanges } from '../src/desktop/settings.js';
 import { withSearchKeyOwner } from '../src/search-key.js';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
-import { removeTree, temporaryFolder } from './helpers/fixture-home.js';
+import fs, { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { removeTree, spyOnFs, temporaryFolder } from './helpers/fixture-home.js';
 import { tmpdir } from 'node:os';
 import { dirname, join, win32 } from 'node:path';
 import { powerShellPath, standardMachineFolders } from '../src/windows-system.js';
@@ -232,16 +234,67 @@ test('the runtime is unpacked with tar.exe, falling back to Expand-Archive', t =
     run: run([{ status: 1, stderr: 'tar says no' }, { status: 1, stderr: 'ps says no' }]) }), /tar\.exe: tar says no; Expand-Archive: ps says no/);
 });
 
-test('staging folders left by a killed launch are removed once they are stale', t => {
-  const root = temporaryFolder('edith-electron-staging-', t);
-  for (const name of ['.extract-old', 'win32-x64-v44.4.5-abc', 'other']) mkdirSync(join(root, name));
-  writeFileSync(join(root, '.extract-old', 'electron-v44.4.5-win32-x64.zip'), 'partial');
-  removeStaleStaging(root);
-  assert.deepEqual(readdirSync(root).sort(), ['.extract-old', 'other', 'win32-x64-v44.4.5-abc'], 'a recent one may belong to a running launch');
-  removeStaleStaging(root, Date.now() + 7 * 60 * 60 * 1000);
-  assert.deepEqual(readdirSync(root).sort(), ['other', 'win32-x64-v44.4.5-abc']);
-  removeStaleStaging(join(root, 'missing'));
+function runtimeWithStaleFolders(t, count) {
+  const { root, options } = runtimeFixture(t);
+  const cacheDirectory = join(root, 'cache');
+  const old = new Date(Date.now() - 7 * 60 * 60 * 1000);
+  const stale = Array.from({ length: count }, (_, index) => join(cacheDirectory, `.extract-old-${index}`));
+  mkdirSync(cacheDirectory);
+  for (const path of [...stale, join(cacheDirectory, 'other'), join(cacheDirectory, 'win32-x64-v44.4.5-abc')]) {
+    mkdirSync(path);
+    writeFileSync(join(path, 'partial.zip'), 'partial');
+    utimesSync(path, old, old);
+  }
+  mkdirSync(join(cacheDirectory, '.extract-recent'));
+  // Stop at the first request, before any unpacking or external I/O.
+  const downloads = { retrieve: async () => { throw new Error('download started'); } };
+  const prepare = signal => prepareElectronRuntime(options.manifestPath, { ...options, cacheDirectory, downloads, signal });
+  return { cacheDirectory, stale, prepare };
+}
+
+test('runtime preparation removes only stale staging folders before downloading', async t => {
+  const { cacheDirectory, prepare } = runtimeWithStaleFolders(t, 2);
+  await assert.rejects(prepare(), /download started/);
+  assert.deepEqual(readdirSync(cacheDirectory).sort(), ['.extract-recent', 'other', 'win32-x64-v44.4.5-abc']);
 });
+
+test('an unavailable cache listing does not block the runtime download', async t => {
+  const { cacheDirectory, stale, prepare } = runtimeWithStaleFolders(t, 1);
+  const read = readdirSync;
+  const { spy, restore } = spyOnFs(t, 'readdirSync');
+  try {
+    spy.mock.mockImplementation((path, ...args) => {
+      if (path === cacheDirectory) throw new Error('cannot list cache');
+      return read(path, ...args);
+    });
+    await assert.rejects(prepare(), /download started/);
+    assert.ok(existsSync(stale[0]));
+  } finally { restore(); }
+});
+
+for (const [count, next] of [[1, 'creating a staging folder'], [2, 'removing a second folder']]) {
+  test(`cancelling runtime cleanup stops before ${next}`, async t => {
+    const { stale, prepare } = runtimeWithStaleFolders(t, count);
+    const controller = new AbortController();
+    const rmdir = fsPromises.rmdir;
+    const removal = t.mock.method(fsPromises, 'rmdir', async path => {
+      await rmdir(path);
+      controller.abort(new Error('closed during cleanup'));
+    });
+    const staging = t.mock.method(fs, 'mkdtempSync');
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(prepare(controller.signal), error => error === controller.signal.reason);
+      assert.equal(staging.mock.callCount(), 0, 'even after the last removal, no new staging folder is created');
+      assert.equal(removal.mock.callCount(), 1);
+      assert.equal(stale.filter(existsSync).length, count - 1);
+    } finally {
+      removal.mock.restore();
+      staging.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}
 
 test('hashFileSync gives the size and SHA-256 of a file larger than one read block', t => {
   const root = temporaryFolder('edith-electron-hash-', t);

@@ -273,12 +273,6 @@ function* staleStaging(cacheDirectory, now) {
   }
 }
 
-export function removeStaleStaging(cacheDirectory, now = Date.now()) {
-  for (const path of staleStaging(cacheDirectory, now)) {
-    try { removeTreeSync(path, TREE_RETRIES); } catch { /* in use or already gone */ }
-  }
-}
-
 // Windows does not let a running program's file be opened for writing.
 function executableInUse(executable) {
   try { if (existsSync(executable)) closeSync(openSync(executable, 'r+')); return false; }
