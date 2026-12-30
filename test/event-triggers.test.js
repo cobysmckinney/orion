@@ -24,6 +24,7 @@ const { createAgent } = await import("../src/agent.js");
 const { recordingProvider, callsWith, final } = await import("./helpers/model-replies.js");
 const { reviewList } = await import("../src/desktop/run-review.js");
 const { scheduleView, jobActionFromDesktop } = await import("../src/desktop/data.js");
+const { resumeHint } = await import("../src/desktop/renderer/schedule-view.js");
 const { linearFixture } = await import("./helpers/linear-watch.js");
 
 const folder = join(workspace, "inbox");
@@ -369,6 +370,150 @@ test("a partial or redirected Linear read pauses with the last verified stamp an
   const { binding, ...event } = findJob(job.id).event;
   edit(job, { event: { ...event, binding: { ref: binding.ref } } });
   await assert.rejects(resumeEventTask(findJob(job.id), box), /issue or target status changed/);
+});
+
+const offline = () => { throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } }); };
+
+test("one failed connection leaves a Linear trigger on, and the next check still alerts once (#1556)", async () => {
+  for (const outage of [offline,
+    () => { throw Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } }); },
+    () => { throw Object.assign(new TypeError("terminated"), { cause: { code: "UND_ERR_SOCKET" } }); },
+    () => new Response("private body", { status: 429 }), () => new Response("private body", { status: 503 })]) {
+    const box = linearFixture();
+    box.issue.state = box.states[0];
+    const job = await linearWatch(box);
+    const notices = [];
+    const poll = () => runJobHere(job.id, { createAgent: never, eventSources: box, notify: notice => notices.push(notice) });
+    box.outage = outage;
+    // Two processes can check at once. Together they count one failure.
+    assert.ok((await Promise.all([poll(), poll()])).every(result => result.quiet));
+    const waiting = findJob(job.id);
+    assert.equal(waiting.enabled, true);
+    assert.deepEqual(waiting.event, { ...job.event, failures: 1 });
+    assert.equal(waiting.watch_revision, job.watch_revision);
+    assert.equal(scheduleView().jobs.find(row => row.id === job.id).event.retrying, true);
+    box.outage = null;
+    box.issue.state = box.states[1];
+    box.restart();
+    assert.equal((await poll()).outcome, "Finished");
+    assert.equal((await poll()).quiet, true);
+    assert.equal(notices.length, 1);
+    assert.equal(findJob(job.id).event.failures, undefined);
+    assert.equal(listRuns(job.id).length, 1);
+  }
+});
+
+test("a Linear check that takes too long is tried again (#1556)", async t => {
+  const box = linearFixture();
+  const job = await linearWatch(box);
+  const deadline = AbortSignal.timeout(5);
+  const clock = t.mock.method(AbortSignal, "timeout", () => deadline);
+  box.outage = async () => {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    throw deadline.reason;
+  };
+  assert.equal((await checkEventTask(job, box)).quiet, true);
+  assert.equal(findJob(job.id).event.failures, 1);
+  clock.mock.restore();
+  box.outage = null;
+  assert.equal((await checkEventTask(findJob(job.id), box)).quiet, true);
+  assert.equal(findJob(job.id).event.failures, undefined);
+});
+
+async function linearOutage(box, job, notices = []) {
+  box.outage = offline;
+  for (let check = 0; check < 3; check++) {
+    await runJobHere(job.id, { createAgent: never, eventSources: box, notify: notice => notices.push(notice) });
+  }
+  box.outage = null;
+}
+
+for (const choice of ["include", "now"]) for (const scope of ["trigger", "scheduler"]) {
+  test(`three failed Linear checks pause once, and resuming offers the missed change · ${choice} · ${scope} (#1556)`, async () => {
+    const box = linearFixture();
+    box.issue.state = box.states[0];
+    const job = await linearWatch(box);
+    const notices = [];
+    await linearOutage(box, job, notices);
+    assert.deepEqual(notices.map(notice => notice.message), ["Event trigger paused. Check its source in Tasks."]);
+    assert.match(lastRun(job.id).report, /three checks/);
+    const paused = findJob(job.id);
+    assert.equal(paused.enabled, false);
+    assert.deepEqual(paused.event.seen, job.event.seen);
+    assert.equal(paused.event.checked, job.event.checked);
+    assert.match(resumeHint(scheduleView().jobs[0]), /Review missed items/);
+    box.issue.state = box.states[1];
+    box.restart();
+    const offers = [];
+    const reviewMissed = offer => { offers.push(offer); return choice; };
+    if (scope === "scheduler") {
+      // The last switch to come back on decides, also after an outage.
+      await pauseAll();
+      await resumeEventTask(paused, { ...box, reviewMissed });
+      assert.deepEqual(offers, []);
+      await saveConfigAsync({ SCHEDULER_ENABLED: "1" }, { eventSources: box, reviewMissed });
+    } else await resumeEventTask(paused, { ...box, reviewMissed });
+    assert.deepEqual(offers.map(({ count, items }) => [count, items]), [[1, ["ENG-42 · Done"]]]);
+    const resumed = findJob(job.id);
+    assert.equal(resumed.enabled, true);
+    assert.equal(resumed.event.gap ?? null, null);
+    assert.equal(resumed.event.failures, undefined);
+    const poll = () => runJobHere(job.id, { createAgent: never, eventSources: box, notify: notice => notices.push(notice) });
+    await poll();
+    box.restart();
+    assert.equal((await poll()).quiet, true);
+    assert.equal(notices.length, 1 + Number(choice === "include"));
+    // The outage is over. A later one starts its own count.
+    box.outage = offline;
+    assert.equal((await poll()).quiet, true);
+    assert.equal(findJob(job.id).event.failures, 1);
+  });
+}
+
+test("only a pause for an outage offers a Linear change, never one for a changed account or an incomplete answer (#1556)", async () => {
+  const box = linearFixture();
+  box.issue.state = box.states[0];
+  const job = await linearWatch(box);
+  box.outage = offline;
+  const poll = () => runJobHere(job.id, { createAgent: never, eventSources: box });
+  await poll();
+  await poll();
+  assert.equal(findJob(job.id).event.failures, 2);
+  box.outage = null;
+  box.errors = [{ message: "partial" }];
+  assert.equal((await poll()).outcome, "Partial");
+  box.errors = undefined;
+  box.issue.state = box.states[1];
+  await resumeEventTask(findJob(job.id), { ...box, reviewMissed: never });
+  assert.equal((await poll()).quiet, true);
+  // Losing access during an outage is still a reason to stop at once.
+  box.outage = () => { box.account.scheduled = false; return offline(); };
+  assert.equal((await poll()).outcome, "Partial");
+  assert.match(findJob(job.id).event.gap, /scheduled reads/);
+  assert.doesNotMatch(resumeHint(scheduleView().jobs[0]), /Review missed items/);
+  // A redirect has no answer either, but it is not an outage.
+  box.account.scheduled = true;
+  box.outage = null;
+  await resumeEventTask(findJob(job.id), { ...box, reviewMissed: never });
+  box.outage = () => { throw Object.assign(new TypeError("fetch failed"), { cause: new Error("unexpected redirect") }); };
+  assert.equal((await poll()).outcome, "Partial");
+  assert.equal(findJob(job.id).enabled, false);
+});
+
+test("Linear still out of reach on resume keeps the trigger paused with its saved status (#1556)", async () => {
+  const box = linearFixture();
+  box.issue.state = box.states[0];
+  const job = await linearWatch(box);
+  await linearOutage(box, job);
+  const paused = findJob(job.id);
+  box.outage = offline;
+  await assert.rejects(resumeEventTask(paused, { ...box, reviewMissed: never }), /could not be reached/);
+  assert.deepEqual(findJob(job.id), paused);
+  box.outage = null;
+  box.issue.state = box.states[1];
+  let offers = 0;
+  await resumeEventTask(paused, { ...box, reviewMissed: () => { offers++; return "include"; } });
+  assert.equal(offers, 1);
 });
 
 test("Linear rechecks the saved owner, account and scheduled access while reading and before committing", async () => {

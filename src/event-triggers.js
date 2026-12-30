@@ -8,7 +8,7 @@ import { sameWatch, headerText, InboxUnavailable } from "./reply-watch.js";
 import { AppProblem } from "./apps/request.js";
 import { checkEventOptions, eventLabel, isEventTask, mailSource, MAX_BATCH, MAX_INBOX_MESSAGES } from "./event-task.js";
 import { BotComputerChanged, eventSnapshot, verifyTarget } from "./event-sources.js";
-import { LinearWatchProblem } from "./apps/linear-watch.js";
+import { LinearUnavailable, LinearWatchProblem } from "./apps/linear-watch.js";
 import { MAX_FILES, outputStamp, sameFileInputs } from "./event-files.js";
 import { workspaceIdentity } from "./document-readiness.js";
 import { schedulingGuard, schedulingRevision, schedulingState } from "./config.js";
@@ -85,12 +85,22 @@ export async function armEventTask(definition, deps = {}) {
 
 const changed = () => new Error("The trigger or its matches changed. Review the schedule again.");
 
-// Only a complete cursor and a deliberate pause can authorize catch-up.
-// An interrupted action or a recovered watch always needs a fresh start.
+// Every failed Linear check left the saved status alone and claimed nothing.
+// Other gaps can also follow one or two failures, but never this many.
+const pausedByOutage = ({ enabled, event }) => !enabled && event.source === "linear" && Boolean(event.gap) && event.failures >= MAX_FAILURES;
+
+// Only a complete cursor and a deliberate pause or an outage can authorize
+// catch-up. An interrupted action or a recovered watch always needs a fresh start.
 function canReview(job, deps) {
-  return !job.recovered_paused && !job.event.gap &&
+  if (job.recovered_paused || !validCursor(job, clock(deps))) return false;
+  return pausedByOutage(job) || (!job.event.gap &&
     (job.enabled || job.disabled_reason === "paused") && (job.last_status !== "running" || checkingEvent(job)) &&
-    job.last_status !== INTERRUPTED_STATUS && validCursor(job, clock(deps));
+    job.last_status !== INTERRUPTED_STATUS);
+}
+
+// Keep the cursor for the next check. An earlier outage is over.
+function keptCursor({ gap, failures, ...event }) {
+  return event;
 }
 
 function waitingItems(job, rows) {
@@ -141,7 +151,7 @@ async function resumeSnapshot(job, deps, phase) {
       return { rows: null };
     }
     const { rows, version } = snapshot;
-    return { ready: event, rows, verify: jobs => {
+    return { ready: keptCursor(event), rows, verify: jobs => {
       const target = verify(jobs);
       if (event.source === "task" && (target.last_run_at ?? null) !== version) throw changed();
     } };
@@ -214,7 +224,7 @@ export async function resumeEventTask(job, deps = {}) {
   const state = schedulingState();
   const unchanged = schedulingGuard(state);
   const plan = !state.enabled && canReview(job, deps)
-    ? { ready: job.event, verify: jobs => verifyTarget(job.event, job.ownerBotId ?? null, jobs, deps) }
+    ? { ready: keptCursor(job.event), verify: jobs => verifyTarget(job.event, job.ownerBotId ?? null, jobs, deps) }
     : (await eventBaselines([job], deps, unchanged))?.get(job.id);
   if (!plan) return job;
   const { ready, verify, approved } = plan;
@@ -243,6 +253,7 @@ export function eventView(job, jobs) {
   return { source, action, minutes, label, sender, filter, condition, checked, lastMatch, gap,
     ...(source === "file" && Array.isArray(job.event.pendingFiles) && { waiting: job.event.pendingFiles.length }),
     ...(source === "linear" && { issue: job.event.issue, status: job.event.status }),
+    ...(pausedByOutage(job) && { outage: true }),
     ...(job.enabled && job.event.failures && { retrying: true }) };
 }
 
@@ -321,6 +332,11 @@ function unclaimedFiles(event, batch) {
     ...(event.lastMatch !== undefined && { lastMatch: event.lastMatch }) };
 }
 
+function failedCheck(event, gap) {
+  const failures = (event.failures ?? 0) + 1;
+  return failures < MAX_FAILURES ? { items: [], next: { ...event, failures } } : { gap, failures };
+}
+
 async function detect(job, at, deps, stillScheduled) {
   const { event, ownerBotId = null } = job;
   try {
@@ -347,9 +363,10 @@ async function detect(job, at, deps, stillScheduled) {
     // Sleep and short network outages shouldn't disarm a standing trigger.
     // Keep the original window. The next scheduled check must cover it all.
     if (mailSource(event.source) && (error instanceof InboxUnavailable || error?.name === "TimeoutError")) {
-      const failures = (event.failures ?? 0) + 1;
-      if (failures < 3) return { items: [], next: { ...event, failures } };
-      return { gap: "The inbox was unavailable for three checks. Check for missed messages before resuming." };
+      return failedCheck(event, "The inbox was unavailable for three checks. Check for missed messages before resuming.");
+    }
+    if (error instanceof LinearUnavailable) {
+      return failedCheck(event, "Linear could not be reached for three checks. Review missed items when you resume.");
     }
     return { gap: problemFor(event.source, error) };
   }
@@ -387,8 +404,9 @@ function eventContext(event, items) {
     JSON.stringify(detail);
 }
 
-function pausedTrigger(entry, gap) {
-  return { ...entry, enabled: false, next_run_at: null, watch_revision: randomUUID(), event: { ...entry.event, gap } };
+function pausedTrigger(entry, gap, failures) {
+  return { ...entry, enabled: false, next_run_at: null, watch_revision: randomUUID(),
+    event: { ...entry.event, gap, ...(failures && { failures }) } };
 }
 
 export async function checkEventTask(job, deps = {}) {
@@ -406,7 +424,7 @@ export async function checkEventTask(job, deps = {}) {
     try { target = verifyTarget(job.event, job.ownerBotId ?? null, jobs, deps); }
     catch (error) {
       if (missingFolder(job.event, error)) batch = waitForFolder(job.event);
-      else batch.gap = problemFor(job.event.source, error);
+      else batch = { gap: problemFor(job.event.source, error) };
     }
     // The source can be available while the task's working folder is not.
     // Leave the cursor and read-only marker intact so a later check can
@@ -422,7 +440,7 @@ export async function checkEventTask(job, deps = {}) {
     // A crash after this point can leave an action or notification pending.
     const { event_check, ...claimed } = entry;
     const named = event => event.source === "task" && target ? { ...event, label: target.name } : event;
-    committed = batch.gap ? pausedTrigger({ ...claimed, event: named(job.event) }, batch.gap)
+    committed = batch.gap ? pausedTrigger({ ...claimed, event: named(job.event) }, batch.gap, batch.failures)
       : { ...(batch.items.length ? claimed : entry), event: named(batch.next) };
     return committed;
   }));
