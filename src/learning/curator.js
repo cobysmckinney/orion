@@ -198,14 +198,18 @@ async function writeMerge(group, callModel, signal, limit) {
   return { held: true, complete: sources.complete, merge: { into: group.into, from: group.from, skill, reason, expected } };
 }
 
-// Each group commits independently. If a later request or write fails,
-// report what is already saved without treating the pass as complete.
+function hasReviewOutcome(results) {
+  return Boolean(results.merged.length || results.archived.length || results.suggested || results.duplicates || results.deferred);
+}
+
+// Each group commits independently. A later failure must still report
+// pending and deferred decisions, even if this pass saved nothing.
 export async function runCurator(options) {
   const results = { merged: [], archived: [], suggested: 0, rejected: 0, unused: [], requests: 0 };
   try {
     return await curate(options, results);
   } catch (error) {
-    if (!results.merged.length && !results.archived.length && !results.suggested) throw error;
+    if (!hasReviewOutcome(results)) throw error;
     results.text = changeSummary(results, "The skill review stopped early.");
     // Live callers can show both the saved changes and the original error.
     // Preserve provider failures and the caller's cancellation unchanged.
@@ -313,7 +317,7 @@ function curatorSummary(results, total, mode) {
   }
   const parts = [changeSummary(results, intro)];
   if (mode === "off") parts.push("Learning is off.");
-  else if (!results.merged.length && !results.archived.length && !results.suggested && !results.duplicates && !results.deferred) {
+  else if (!hasReviewOutcome(results)) {
     parts.push(results.unused.length ? `Unused: ${results.unused.join(", ")}.` : "Nothing to change.");
   }
   return parts.join(" ");

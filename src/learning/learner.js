@@ -63,14 +63,15 @@ function activeMemories(priorMemoryNames) {
 // A cancelled command may only show "cancelled", and the weekly pass
 // otherwise has no reply. Keep each committed version available for Undo.
 function reportPartialCuration(event, result) {
+  if (!event.notify) return event.activity(result.text);
   for (const { name, version, text } of result.updates ?? []) {
-    event.notify?.({ kind: "skill", status: "applied", action: "updated", name, version,
+    event.notify({ kind: "skill", status: "applied", action: "updated", name, version,
       text: `The skill review stopped after ${result.requests} model requests. ${text} Undo restores ${name}. Restore archived skills separately on the Skills page.` });
   }
   if (result.archived.length || result.suggested) {
-    event.notify?.({ kind: "curator", status: result.archived.length ? "applied" : "queued", action: "curated",
+    event.notify({ kind: "curator", status: result.archived.length ? "applied" : "queued", action: "curated",
       name: "", version: null, text: result.text });
-  } else if (result.deferred) event.activity?.(QUEUE_FULL);
+  } else if (result.deferred || result.duplicates) event.activity?.(result.text);
 }
 
 function focusLines(info, reason) {
@@ -144,7 +145,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     try {
       const result = await runCurator({ skills: event.skills ?? [], mode: config.mode, dailyLimit: config.dailyLimit, signal,
         reviewBudget: event.reviewBudget,
-        onPartial: event.notify ? result => reportPartialCuration(event, result) : undefined,
+        onPartial: event.notify || event.activity ? result => reportPartialCuration(event, result) : undefined,
         readMode: () => {
           const latest = readConfig();
           return (!weekly || latest.curateWeekly) && event.canLearn?.() !== false ? latest.mode : "off";

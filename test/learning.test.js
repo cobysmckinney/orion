@@ -16,7 +16,7 @@ const { parseReflection, reflectionPrompt } = await import("../src/learning/refl
 const { applyProposal, approveSuggestion, rejectSuggestion, skillSimilarity } = await import("../src/learning/apply.js");
 const { checkSkillSafety } = await import("../src/learning/safety.js");
 const { readSkillFile, saveLearnedSkill, undoSkillChange, skillHistory, recordSkillUse, restoreSkillVersion, HISTORY_DIR, ARCHIVE_DIR } = await import("../src/learning/skill-store.js");
-const { listSuggestions, readLearningConfig, lastCurated, curatorOffset } = await import("../src/learning/state.js");
+const { listSuggestions, readLearningConfig, lastCurated, curatorOffset, queueSuggestion, MAX_SUGGESTIONS } = await import("../src/learning/state.js");
 const { runCurator, parseCuratorReply, parseMergeReply, MAX_MERGE_SOURCE_CHARS } = await import("../src/learning/curator.js");
 const { searchSessions, refreshSessionIndex, tokenize, readSessionExcerpt, messageTexts, rankSessions } = await import("../src/learning/session-index.js");
 const { namedSkills } = await import("../src/built-in-skills.js");
@@ -531,8 +531,7 @@ test("a repeated fact under another slug shares one suggestion, preserving the s
   assert.equal(suggest(update).status, "queued", "a new source revision needs its own review");
 });
 
-test("a memory suggestion from an older version can still update an active memory", async () => {
-  const { queueSuggestion } = await import("../src/learning/state.js");
+test("a memory suggestion from an older version can still update an active memory", () => {
   saveMemory(meetingDay);
   const { id } = queueSuggestion({ kind: "memory", memory: reschedule(meetingDay.name).memory });
   assert.equal(approveSuggestion(id).status, "applied");
@@ -985,7 +984,6 @@ test("approving a suggestion that cannot be applied keeps it in the queue", asyn
 test("a damaged suggestion queue is set aside, never replaced, and queueing from several processes at once keeps every entry (#414, #778)", async () => {
   const { spawn } = await import("node:child_process");
   const { pathToFileURL } = await import("node:url");
-  const { queueSuggestion, MAX_SUGGESTIONS } = await import("../src/learning/state.js");
   const { learningView } = await import("../src/desktop/learning-data.js");
   const queuePath = join(CONFIG_DIR, "learning", "suggestions.json");
   mkdirSync(join(CONFIG_DIR, "learning"), { recursive: true });
@@ -1075,6 +1073,55 @@ test("curation does not make a second identical merge suggestion for unchanged i
   assert.match(result.text, /1 suggestion is already pending/);
   assert.doesNotMatch(result.text, /queue is full|Nothing to change/);
   assert.deepEqual(listSuggestions(), [first]);
+});
+
+function addPendingArchives(count) {
+  for (let i = 0; i < count; i++) assert.equal(queueSuggestion({ kind: "archive", name: "pending-" + i }).status, "queued");
+  return listSuggestions();
+}
+
+test("reordered merge sources leave the last queue slot free for a fresh decision", async () => {
+  const pending = addPendingArchives(MAX_SUGGESTIONS - 2);
+  const first = await suggestMerge(["printer-repair", "printer-check"]);
+  const { into, from, skill: merged } = first;
+  const model = curatorModel({ merges: [{ into, from: from.toReversed() }], skill: merged });
+  const result = await runCurator({ skills: readUserSkills(), mode: "suggest", callModel: model.callModel });
+  assert.deepEqual([result.suggested, result.duplicates, result.deferred], [0, 1, undefined]);
+  assert.deepEqual(listSuggestions(), [...pending, first]);
+  const fresh = applyProposal({ action: "save_memory", memory: meetingDay }, { mode: "suggest" });
+  assert.equal(fresh.status, "queued");
+  assert.equal(listSuggestions().length, MAX_SUGGESTIONS);
+  const approved = approveSuggestion(first.id);
+  assert.equal(approved.status, "applied");
+  assert.deepEqual(approved.archived, ["printer-repair", "printer-check"]);
+  assert.deepEqual(listSuggestions().map(item => item.id), [...pending.map(item => item.id), fresh.suggestionId]);
+});
+
+test("merge identity keeps the target, text, sources and each name's reviewed revision", () => {
+  const expected = { main: { revision: "a" }, left: { revision: "b" }, right: { revision: "c" } };
+  const merge = { kind: "merge", into: "main", from: ["left", "right"], expected, skill: skill({ name: "main" }) };
+  assert.equal(queueSuggestion(merge).status, "queued");
+  const retry = { ...merge, from: ["right", "left"] };
+  assert.equal(queueSuggestion(retry).status, "duplicate");
+  assert.deepEqual(retry.from, ["right", "left"]);
+  for (const change of [
+    { into: "other" }, { skill: { ...merge.skill, steps: "New steps." } }, { from: ["left", "other"] },
+    { expected: { ...expected, left: expected.right, right: expected.left } },
+    { expected: { ...expected, main: { revision: "d" } } },
+  ]) assert.equal(queueSuggestion({ ...retry, ...change }).status, "queued");
+});
+
+test("approving a legacy merge clears reordered copies while rejection leaves the other rows alone", async () => {
+  const first = await suggestMerge(["printer-repair", "printer-check"]);
+  const { expected, ...legacy } = first;
+  const second = { ...legacy, id: "s-2", from: legacy.from.toReversed() };
+  const newer = { ...second, id: "s-3", expected };
+  const rejected = { ...second, id: "s-4" };
+  writeFileSync(join(CONFIG_DIR, "learning", "suggestions.json"), JSON.stringify([legacy, second, newer, rejected]));
+  rejectSuggestion(rejected.id);
+  assert.deepEqual(listSuggestions(), [legacy, second, newer]);
+  assert.equal(approveSuggestion(legacy.id).status, "applied");
+  assert.deepEqual(listSuggestions(), [newer]);
 });
 
 test("a suggested merge checks every original before changing any skill, even for edited approvals", async () => {
@@ -1364,28 +1411,107 @@ test("a failed manual review reports earlier queued merges without offering Undo
   assert.equal(learningState().reflections, 1);
 });
 
+function sampleMergePairs() {
+  return [0, 2, 4, 6].map(i => ({ into: "sample-0" + i, from: ["sample-0" + (i + 1)] }));
+}
+
 test("an interrupted retry separates pending, newly queued and deferred merges without moving the comparison", async () => {
-  const { queueSuggestion, MAX_SUGGESTIONS } = await import("../src/learning/state.js");
   const skills = await sampleSkills();
   const learner = createLearner({ readConfig: () => ({ mode: "suggest", dailyLimit: 2 }) });
   const notices = [];
   const run = callModel => learner.curateNow({ skills, callModel, notify: notice => notices.push(notice) });
   await assert.rejects(run(twoGroupModel()), /invalid reply/i);
   assert.equal(listSuggestions()[0].into, "sample-00");
-  for (let i = 0; i < MAX_SUGGESTIONS - 2; i++) queueSuggestion({ kind: "archive", name: "pending-" + i });
-  const pending = listSuggestions();
+  const pending = addPendingArchives(MAX_SUGGESTIONS - 2);
   notices.length = 0;
   // The first merge is pending, the second fits, the third is deferred,
   // and the last reply fails after the second was already queued.
-  const merges = [0, 2, 4, 6].map(i => ({ into: "sample-0" + i, from: ["sample-0" + (i + 1)] }));
-  const model = curatorModel({ merges, skill: prompt => prompt.includes("### sample-06") ? {} : skill() });
+  const model = curatorModel({ merges: sampleMergePairs(), skill: prompt => prompt.includes("### sample-06") ? {} : skill() });
   await assert.rejects(run(model.callModel), /invalid reply/i);
   assert.equal(model.prompts.length, 5);
   assert.deepEqual(listSuggestions().slice(0, -1), pending);
   assert.equal(listSuggestions().at(-1).into, "sample-02");
   assert.deepEqual(notices.map(({ kind, status, version }) => [kind, status, version]), [["curator", "queued", null]]);
-  assert.match(notices[0].text.slice(0, 300), /^1 change queued.*5 model requests.*1 suggestion is already pending.*Deferred 1/);
+  assert.match(learnedNotice(notices[0], 1).text, /^1 change queued.*5 model requests.*1 suggestion is already pending.*Deferred 1/);
   assert.deepEqual([lastCurated(), curatorOffset(), learningState().reflections], [0, 0, 2]);
+});
+
+for (const failure of ["malformed reply", "provider error"]) {
+  test(`an interrupted weekly review reports pending and deferred merges after a ${failure} at capacity`, async () => {
+    const skills = await sampleSkills();
+    const learner = createLearner({ readConfig: () => ({ mode: "suggest", minToolCalls: 1, dailyLimit: 10, curateWeekly: true }) });
+    await assert.rejects(learner.curateNow({ skills, callModel: twoGroupModel(), notify() {} }), /invalid reply/i);
+    const pending = addPendingArchives(MAX_SUGGESTIONS - 1);
+    const notices = [], activity = [];
+    const model = curatorModel({ merges: sampleMergePairs(), skill: prompt => {
+      if (!prompt.includes("### sample-06")) return skill();
+      if (failure === "provider error") throw new Error("fixture provider failed");
+      return {};
+    } });
+    learner.onRequestFinished({ kind: "turn", outcome: "Finished", skills, info: { toolLog: [call("read_file")] },
+      callModel: prompt => prompt.startsWith("GIZMO LEARNING REVIEW") ? { text: '{"action":"none"}' } : model.callModel(prompt),
+      notify: notice => notices.push(notice), activity: text => activity.push(text) });
+    await learner.idle();
+    assert.equal(model.prompts.length, 5);
+    assert.deepEqual(listSuggestions(), pending);
+    assert.deepEqual([lastCurated(), curatorOffset(), learningState().reflections], [0, 0, 3]);
+    assert.deepEqual(notices, []);
+    assert.equal(activity.length, 1);
+    assert.match(activity[0].slice(0, 300), /stopped early.*5 model requests.*1 suggestion is already pending.*queue is full.*Deferred 2/);
+    assert.doesNotMatch(activity[0], /queued|applied|Undo|fixture provider failed/);
+  });
+}
+
+test("an interrupted duplicate-only review can report activity and preserve the provider error", async () => {
+  const skills = await sampleSkills(4);
+  const learner = createLearner({ readConfig: () => ({ mode: "suggest", dailyLimit: 2 }) });
+  await assert.rejects(learner.curateNow({ skills, callModel: twoGroupModel(), notify() {} }), /invalid reply/i);
+  const pending = listSuggestions();
+  const activity = [];
+  const failure = new Error("fixture provider failed");
+  await assert.rejects(learner.curateNow({ skills, callModel: twoGroupModel(() => { throw failure; }),
+    activity: text => activity.push(text) }), error => error === failure);
+  assert.equal(activity.length, 1);
+  assert.match(activity[0], /stopped early.*1 suggestion is already pending/);
+  assert.doesNotMatch(activity[0], /queue is full|queued|applied|Undo/);
+  assert.deepEqual(listSuggestions(), pending);
+  assert.deepEqual([lastCurated(), curatorOffset()], [0, 0]);
+});
+
+test("an interrupted deferred-only review without a notification sink includes the full queue in the error", async () => {
+  const skills = await sampleSkills(4);
+  const pending = addPendingArchives(MAX_SUGGESTIONS);
+  await assert.rejects(runCurator({ skills, mode: "suggest", callModel: twoGroupModel() }),
+    error => /stopped early.*queue is full.*Deferred 1/.test(error.message) && /invalid reply/.test(error.cause.message));
+  assert.deepEqual(listSuggestions(), pending);
+  assert.deepEqual([lastCurated(), curatorOffset()], [0, 0]);
+});
+
+test("the desktop keeps interrupted queue counts visible before a long list of merged names", async () => {
+  await sampleSkills(8);
+  const [into, ...from] = ["main-", "first-", "second-"].map(prefix => prefix + "x".repeat(54));
+  for (const name of [into, ...from]) saveLearnedSkill({ skill: skill({ name }) });
+  const skills = readUserSkills();
+  let mode = "suggest";
+  const learner = createLearner({ readConfig: () => ({ mode, dailyLimit: 2 }) });
+  await assert.rejects(learner.curateNow({ skills, callModel: twoGroupModel(), notify() {} }), /invalid reply/i);
+  const pending = addPendingArchives(MAX_SUGGESTIONS - 2);
+  // Apply one merge before switching to suggestions for the rest of the pass.
+  mode = "auto";
+  const merges = [{ into, from }, ...sampleMergePairs()];
+  const model = curatorModel({ merges, skill: prompt => {
+    if (prompt.includes("### sample-00")) mode = "suggest";
+    return prompt.includes("### sample-06") ? {} : skill();
+  } });
+  const notices = [];
+  await assert.rejects(learner.curateNow({ skills, callModel: model.callModel, notify: notice => notices.push(notice) }), /invalid reply/i);
+  assert.deepEqual(listSuggestions().slice(0, -1), pending);
+  assert.equal(listSuggestions().at(-1).into, "sample-02");
+  assert.deepEqual(notices.map(item => item.kind), ["skill", "curator"]);
+  const summary = learnedNotice(notices[1], 2);
+  assert.ok(notices[1].text.length > 300);
+  assert.equal(summary.text.length, 300);
+  assert.match(summary.text, /^1 change queued.*stopped early.*6 model requests.*1 suggestion is already pending.*queue is full.*Deferred 1/);
 });
 
 test("a failed curation without a notification sink includes committed changes in the error", async () => {
@@ -1452,8 +1578,7 @@ test("curation checks all unused skills and rotates bounded comparisons without 
   }
 });
 
-test("repeated skill proposals from different chats leave pending memories and queue one decision", async () => {
-  const { MAX_SUGGESTIONS } = await import("../src/learning/state.js");
+test("repeated skill proposals from different chats leave pending memories and queue one decision", () => {
   const pending = [meetingDay, { ...meetingDay, name: "delivery-day", description: "Delivery day" }]
     .map(memory => applyProposal({ action: "save_memory", memory }, { mode: "suggest" }).suggestionId);
   const proposal = { action: "create_skill", skill: skill() };
@@ -1499,7 +1624,6 @@ test("approval clears copies in an older queue and keeps other pending decisions
 });
 
 test("a large review in suggestion mode leaves pending work in the bounded queue", async () => {
-  const { queueSuggestion, MAX_SUGGESTIONS } = await import("../src/learning/state.js");
   const { saveSkillText } = await import("../src/learning/skill-store.js");
   const pending = queueSuggestion({ kind: "memory", memory: "Keep this decision." });
   for (let i = 0; i <= MAX_SUGGESTIONS; i++) {
@@ -1570,7 +1694,6 @@ test("a suggested archive leaves a corrected or recently used skill active", asy
 
 test("restoring a learned skill expires old archive approvals and starts a new inactivity period", async () => {
   const { archiveSkill, restoreArchivedSkill, skillSnapshot } = await import("../src/learning/skill-store.js");
-  const { queueSuggestion } = await import("../src/learning/state.js");
   const name = "old-report";
   const day = 86_400_000;
   applyProposal({ action: "create_skill", skill: skill({ name }) }, { mode: "auto" });
@@ -1841,10 +1964,8 @@ for (const count of [0, 10]) {
 }
 
 test("a full queue defers an automatic weekly review's partial merge without a save notice", async () => {
-  const { queueSuggestion, MAX_SUGGESTIONS } = await import("../src/learning/state.js");
   const { names, model } = oversizedMergeGroup();
-  for (let i = 0; i < MAX_SUGGESTIONS; i++) queueSuggestion({ kind: "archive", name: "pending-" + i });
-  const pending = listSuggestions();
+  const pending = addPendingArchives(MAX_SUGGESTIONS);
   const notices = [], activity = [];
   const learner = createLearner({ readConfig: () => ({ mode: "auto", minToolCalls: 1, dailyLimit: 2, curateWeekly: true }) });
   learner.onRequestFinished({ kind: "turn", outcome: "Finished", skills: readUserSkills(),
@@ -1863,7 +1984,6 @@ test("a full queue defers an automatic weekly review's partial merge without a s
 
 test("a skill given a source by /learn after a merge or archive was proposed is never merged or archived (#412)", async () => {
   const { saveSkillText } = await import("../src/learning/skill-store.js");
-  const { queueSuggestion } = await import("../src/learning/state.js");
   const { approveEditedSuggestion } = await import("../src/learning/skill-edit.js");
   for (const [name, description] of [["clear-print-queue", "Clear a stuck print queue."], ["flush-print-jobs", "Flush stuck print jobs."], ["old-report", "Build the old weekly report."]]) {
     applyProposal({ action: "create_skill", skill: skill({ name, description }) }, { mode: "auto", skills: [] });
