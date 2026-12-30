@@ -228,6 +228,7 @@ async function checkBotMenuKeys() {
     const { x, y, width, height } = document.activeElement.getBoundingClientRect();
     return document.activeElement.contains(document.elementFromPoint(x + width / 2, y + height / 2));
   })()`);
+  await nextPaint(); // Let focus scroll the bot into view before opening its menu.
   await press('F10', 121, 8); // Shift+F10, the keyboard equivalent of right-click.
   await until(`document.activeElement === ${items}[0]`, 'Shift+F10 opens bot options');
   const actions = await js(`[...${items}].map(item => item.textContent.trim())`);
@@ -246,6 +247,7 @@ async function checkBotMenuKeys() {
   const last = await js("document.querySelector('#bots-list .bot-item:last-child').dataset.botId");
   await js(`document.querySelector('${botRow(last)} .chat-open').focus()`);
   for (const label of ['Pin bot', 'Unpin bot']) {
+    await nextPaint();
     await press('F10', 121, 8);
     await until(`document.activeElement.matches('${botMenu(last)} [role=menuitem]')`, 'the specialist menu opens');
     await press('End', 35);
@@ -485,6 +487,7 @@ async function checkNewChat() {
     await checkBotMenuKeys();
     await press('Tab');
     await until("document.activeElement.getAttribute('aria-label') === 'Options for Gizmo'", 'Gizmo options follow the bot');
+    await nextPaint(); // Tab can scroll the Options button even when the row was already visible.
     await press(' ', 32);
     await until("document.activeElement.matches('#bots-list [role=menuitem]')", 'Space opens bot options from the visible button');
     await press('Escape', 27);
