@@ -9,6 +9,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from "node:f
 import { basename, dirname, extname, join, relative, isAbsolute } from "node:path";
 import { randomBytes } from "node:crypto";
 import { ARTIFACTS_DIR } from "../constants.js";
+import { decodeEntities } from "../browser/bookmark-import.js";
 import { canonicalPath, describeProtection, isPrivateConfigFile, resolveAbsPath } from "../paths.js";
 import { destinationRefusal, replaceableFile, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
 import { fileRevision, fileRevisionOnDisk } from "../file-writes.js";
@@ -175,13 +176,24 @@ async function writeNewFile(target, bytes, signal) {
 // Read each tag once. Quoted values can include ">" or text that looks
 // like another attribute. An unclosed quote consumes the rest of the page.
 const SOURCE_TAGS = new Set(["script", "img", "iframe", "video", "audio", "source", "embed", "input", "track"]);
-const ADDRESS = /^\s*((?:https?:)?\/\/[^"'\s>]+)/i;
-const STYLE_REFERENCES = [/url\(\s*(?:["']\s*)?((?:https?:)?\/\/[^"')\s]+)/gi, /@import\s+["']\s*((?:https?:)?\/\/[^"'\s]+)/gi];
+const SVG_SOURCES = new Set(["image", "use", "feimage"]);
+const TEXT_END = new Map(["style", "script", "title", "textarea", "iframe", "noscript"].map(tag =>
+  [tag, new RegExp(`</${tag}(?=[\\s/>])`, "gi")]));
+// A relative path needs a separate file just as an absolute URL does.
+// Fragments and resources supplied by the page itself need no such file.
+const SELF_CONTAINED = /^(?:#|(?:data|blob|about|javascript):)/i;
+const STYLE_ATTRIBUTES = new Set(["style", "clip-path", "cursor", "fill", "filter", "mask", "marker", "marker-start", "marker-mid", "marker-end", "stroke"]);
 const MAX_REFERENCES = 50;
 
+function resourceAttribute(tag, name) {
+  if (name === "src") return SOURCE_TAGS.has(tag);
+  if (name === "href") return tag === "link" || SVG_SOURCES.has(tag);
+  return (tag === "video" && name === "poster") || (tag === "object" && name === "data");
+}
+
 function addReference(found, value) {
-  const address = ADDRESS.exec(value)?.[1];
-  if (address && found.size < MAX_REFERENCES) found.add(address.slice(0, 200));
+  const address = value.trim();
+  if (address && !SELF_CONTAINED.test(address) && found.size < MAX_REFERENCES) found.add(address.slice(0, 200));
 }
 
 // A candidate URL can itself contain commas (notably a data: image). A
@@ -200,31 +212,93 @@ function addImageSet(found, value) {
   }
 }
 
+// A comment can separate @import from its address. Skip it just like
+// whitespace, without looking for URLs inside it.
+function skipStyleSpace(css, index) {
+  const space = /\s+|\/\*[\s\S]*?(?:\*\/|$)/y;
+  space.lastIndex = index;
+  while (space.exec(css)) index = space.lastIndex;
+  return index;
+}
+
+// Walk past escaped quotes, including in ordinary content strings. A bad
+// string ends at an unescaped line break or at the end of the stylesheet.
+function styleStringEnd(css, start) {
+  for (let i = start + 1; i < css.length; i++) {
+    if (css[i] === css[start] || /[\n\r\f]/.test(css[i])) return i;
+    if (css[i] === "\\") i += css[i + 1] === "\r" && css[i + 2] === "\n" ? 2 : 1;
+  }
+  return css.length;
+}
+
+function addStyleReferences(styles, imports, css) {
+  const tokens = /\/\*|(@import\b)|(\burl\()|["']/gi;
+  // Never scan across another function in search of a missing ")" (#386).
+  const bare = /[^\s"'()]+/y;
+  let token;
+  while ((token = tokens.exec(css))) {
+    const [text, rule, url] = token;
+    if (text === "/*") { tokens.lastIndex = skipStyleSpace(css, token.index); continue; }
+    const start = rule || url ? skipStyleSpace(css, tokens.lastIndex) : token.index;
+    if (css[start] === '"' || css[start] === "'") {
+      const end = styleStringEnd(css, start);
+      tokens.lastIndex = end + 1;
+      if (css[end] !== css[start]) continue;
+      if (rule || (url && css[skipStyleSpace(css, end + 1)] === ")")) {
+        addReference(rule ? imports : styles, css.slice(start + 1, end).replace(/\\(["'\\])/g, "$1"));
+      }
+    } else if (url) {
+      bare.lastIndex = start;
+      const address = bare.exec(css);
+      if (address && css[skipStyleSpace(css, bare.lastIndex)] === ")") {
+        addReference(styles, address[0]);
+        tokens.lastIndex = bare.lastIndex;
+      }
+    }
+  }
+}
+
 export function externalReferences(html) {
-  const found = new Set(), links = new Set();
-  const tags = /<([a-z][^\s/>]*)/gi;
+  const found = new Set(), links = new Set(), styles = new Set(), imports = new Set();
+  const tags = /<!--[\s\S]*?(?:--!?>|$)|<([a-z][^\s/>]*)/gi;
   const attributes = />|([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]*)))?/g;
   let start;
   while (found.size < MAX_REFERENCES && (start = tags.exec(html))) {
+    if (!start[1]) continue; // HTML comment
     const tag = start[1].toLowerCase();
-    const source = SOURCE_TAGS.has(tag) ? "src" : tag === "link" ? "href" : null;
     const responsive = tag === "img" || tag === "source" ? "srcset" : tag === "link" ? "imagesrcset" : null;
     const targets = tag === "link" ? links : found;
-    let attribute, seenSource = false, seenSet = false;
+    const seen = new Set();
+    let attribute, legacyHref;
     attributes.lastIndex = tags.lastIndex;
     while ((attribute = attributes.exec(html)) && attribute[0] !== ">") {
       const name = attribute[1].toLowerCase();
+      if (seen.has(name)) continue;
       const value = attribute[2] ?? attribute[3] ?? attribute[4] ?? "";
-      if (!seenSource && name === source) { seenSource = true; addReference(targets, value); }
-      if (!seenSet && name === responsive) { seenSet = true; addImageSet(targets, value); }
+      if (resourceAttribute(tag, name)) addReference(targets, decodeEntities(value));
+      else if (name === "xlink:href" && SVG_SOURCES.has(tag)) legacyHref = value;
+      else if (name === responsive) addImageSet(targets, decodeEntities(value));
+      else if (STYLE_ATTRIBUTES.has(name)) addStyleReferences(styles, imports, decodeEntities(value));
+      else continue;
+      seen.add(name);
     }
+    // In SVG, href takes precedence even when xlink:href appears first.
+    if (legacyHref && !seen.has("href")) addReference(found, decodeEntities(legacyHref));
     if (!attribute) break;
     tags.lastIndex = attributes.lastIndex;
+    // A tag written inside script text is not markup. Style text is CSS
+    // verbatim, unlike a style attribute whose entities are decoded above.
+    const closing = TEXT_END.get(tag);
+    if (closing) {
+      closing.lastIndex = tags.lastIndex;
+      const end = closing.exec(html);
+      if (tag === "style") addStyleReferences(styles, imports, html.slice(tags.lastIndex, end?.index));
+      if (!end) break;
+      tags.lastIndex = closing.lastIndex;
+    }
   }
-  for (const link of links) if (found.size < MAX_REFERENCES) found.add(link);
-  for (const pattern of STYLE_REFERENCES) for (const match of html.matchAll(pattern)) {
-    if (found.size >= MAX_REFERENCES) break;
-    addReference(found, match[1]);
+  for (const references of [links, styles, imports]) for (const address of references) {
+    if (found.size < MAX_REFERENCES) found.add(address);
   }
   return [...found];
 }

@@ -927,9 +927,121 @@ test("offline resource warnings read quoted attributes and responsive image cand
     <source srcset="data:image/png;base64,AAAA 1x, https://b.example/large.png 2x">
     <IMG SRCSET='//c.example/one.png, //d.example/two.png 2x' data-srcset="//ignored.example/other">
     <link title='test > 1' data-href="//ignored.example/css" href="//e.example/sheet.css"> `),
-  ["//a.example/chart.png", "https://b.example/large.png", "//c.example/one.png", "//d.example/two.png", "//e.example/sheet.css"]);
-  assert.deepEqual(externalReferences('<img srcset="data:image/png;base64,//example.org/local 1x, local.png 2x">'), []);
+  ["//a.example/chart.png", "local.png", "https://b.example/large.png", "//c.example/one.png", "//d.example/two.png", "//e.example/sheet.css"]);
+  assert.deepEqual(externalReferences('<img srcset="data:image/png;base64,//example.org/local 1x, local.png 2x">'), ["local.png"]);
   assert.deepEqual(externalReferences('<img alt="open > src=//ignored.example/image>'), []);
+});
+
+test("offline resource warnings include separate files and skip embedded resources and local fragments", () => {
+  assert.deepEqual(externalReferences(`<img src=" images/first chart.png " srcset="images/small.png 1x, /large.png 2x">
+    <script src=./chart.js?v=2></script><img src="file:///assets/plot.png">
+    <link rel=preload as=image imagesrcset="data:image/png;base64,AAAA 1x, ../preview.jpg 2x">
+    <style>@import "theme.css" screen; @import url('./print.css');
+      .chart { background: url(../bg.png); mask: url(#mask); }
+    </style><div style="background: URL( 'tiles/grid 1.png' )"></div>
+    <img src="images/small.png"><a href="guide.html">Guide</a>`),
+  ["images/first chart.png", "images/small.png", "/large.png", "./chart.js?v=2", "file:///assets/plot.png",
+    "../preview.jpg", "./print.css", "../bg.png", "tiles/grid 1.png", "theme.css"]);
+  assert.deepEqual(externalReferences(`<img src=""><img src="  #icon"><img src="DATA:image/png;base64,AABB">
+    <iframe src="about:blank"></iframe><video src="blob:https://example.com/local"></video>
+    <style>@import 'data:text/css,body{}'; i { background:url("data:image/png;base64,AAAA"); filter:url( #blur ) }</style>
+    <svg><use href="#icon"></use></svg><a href="./other.html">Next</a>`), []);
+});
+
+test("offline warnings read CSS in styles and SVG, leaving script, prose and quoted examples alone", () => {
+  assert.deepEqual(externalReferences(`<script>const here = new URL(location.href)</script>
+    <p title="url(label)">Use url(example.png)</p><img alt="url(caption)">
+    <STYLE>/* url(old.png) */ i::after { content: "url(text.png)" }
+      a { background: url("wide (2).png") }</STYLE>
+    <svg><path fill="url(#brush)" filter="url(filters.svg#glow)"/></svg>
+    <style>@import 'print.css';`), ["wide (2).png", "filters.svg#glow", "print.css"]);
+});
+
+async function saveOfflineArtifact(t, type, html) {
+  const state = feature.createState({ ui: {} });
+  const bytes = type === "pdf" ? pdfFixture() : Buffer.from(html);
+  if (type === "pdf") {
+    setArtifactHost({ printPdf: async page => { assert.equal(page, html); return bytes; } });
+    t.after(() => setArtifactHost(null));
+  }
+  const saved = await createArtifactTool({ type, title: "Relative assets", path: fixture, html }, { state });
+  assert.equal(saved.ok, true, saved.error);
+  assert.equal(saved.action, "artifact_created");
+  assert.deepEqual(readFileSync(saved.path), bytes);
+  return saved;
+}
+
+for (const type of ["html", "pdf"]) {
+  test(`creating ${type.toUpperCase()} with only relative dependencies succeeds with an offline warning`, async t => {
+    const saved = await saveOfflineArtifact(t, type, `<link href="style.css" rel="stylesheet"><script src="./app.js"></script>
+      <img src="images/chart.png"><style>@import "theme.css"; body{background:url(../bg.png); mask:url(#mask)}</style>`);
+    assert.deepEqual(saved.not_loaded, ["./app.js", "images/chart.png", "style.css", "../bg.png", "theme.css"]);
+    assert.match(saved.warning, /offline/i);
+    assert.match(saved.warning, /inline/i);
+    assert.match(saved.warning, /separate files/i);
+    assert.match(saved.warning, /data URLs/i);
+  });
+
+  test(`${type.toUpperCase()} reports offline SVG, poster, object and escaped style dependencies`, async t => {
+    const saved = await saveOfflineArtifact(t, type, `<svg>
+      <image href="figure.svg?a=1&amp;b=2"/><use href="./icons.svg#check"/>
+      <image xlink:href="photo.jpg"/><use xlink:href="badge.svg#mark"/></svg>
+      <video poster="poster.png"></video><object data="diagram.pdf"></object>
+      <div style="background:url(&quot;image one.png&quot;)"></div>
+      <style>@import /*print*/ "print.css";</style>`);
+    assert.deepEqual(saved.not_loaded, ["figure.svg?a=1&b=2", "./icons.svg#check", "photo.jpg", "badge.svg#mark",
+      "poster.png", "diagram.pdf", "image one.png", "print.css"]);
+    assert.match(saved.warning, /offline/i);
+  });
+
+  test(`${type.toUpperCase()} keeps absolute and relative CSS URLs after escaped quotes`, async t => {
+    const saved = await saveOfflineArtifact(t, type, String.raw`<style>
+      .legend::after{content:"6\"";} .cover{background-image:url(https://example.com/bg.png)} .end::after{content:"end";}
+      .note::before{content:'it\'s url(ignored.png)'} .print{background:url(bg.png)} .note::after{content:'end'}
+    </style>`);
+    assert.deepEqual(saved.not_loaded, ["https://example.com/bg.png", "bg.png"]);
+  });
+
+  test(`${type.toUpperCase()} omits offline warnings for comments, script text, fragments and embedded data`, async t => {
+    const saved = await saveOfflineArtifact(t, type, `<!-- <img src="comment.png"><style>@import "old.css";</style> -->
+      <SCRIPT>const example = '<img src="script.png"><style>i{background:url(sample.png)}</style>';</SCRIPT>
+      <svg><use href="#check"/><image xlink:href="data:image/png;base64,AAAA"/></svg>
+      <video poster="&#35;poster"></video><object data="data:text/plain,hello"></object>
+      <div style="background:url(&quot;data:image/png;base64,AAAA&quot;);mask:url(&#39;#mask&#39;)"></div>
+      <style>/* @import "old.css"; */ @import /* local */ 'data:text/css,body{}';</style>`);
+    assert.equal(saved.not_loaded, undefined);
+    assert.equal(saved.warning, undefined);
+  });
+}
+
+test("offline warnings respect SVG href precedence, duplicate attributes and raw text boundaries", () => {
+  assert.deepEqual(externalReferences(`<svg><use xlink:href="old.svg#logo" href="#logo"/>
+    <image href="first.svg" href="second.svg" xlink:href="other.svg"/></svg>
+    <video src="clip.mp4" poster="cover.png" poster="unused.png"></video>
+    <object data="item.html" data="ignored.pdf"></object><a href="guide.html">Read</a>
+    <script src="app.js">const sample = '</scripture><img src="never.png">'</script>
+    <!-- <img src="past.png"> --><img src="now.png"><!-- <img src="unfinished.png">`),
+  ["first.svg", "clip.mp4", "cover.png", "item.html", "app.js", "now.png"]);
+});
+
+test("offline warnings decode attributes once and leave raw stylesheet text alone", () => {
+  assert.deepEqual(externalReferences(`<title><img src="title.png"></title><textarea><img src="example.png"></textarea>
+    <svg><feImage xlink:href="filters/texture.svg#noise"/></svg>
+    <img srcset="photo.png?a=1&amp;b=2 1x, photo.png?a=1&amp;amp;b=2 2x">
+    <div style="background:url(&#x22;pattern one.png&#34;);filter:url(&apos;#filter&apos;)"></div>
+    <style>@import/**/ /* a */ 'screen.css'; b{background:url("bg.png?a=1&amp;b=2")}</style>
+    <script>const unfinished = '<img src="hidden.png">'`),
+  ["filters/texture.svg#noise", "photo.png?a=1&b=2", "photo.png?a=1&amp;b=2", "pattern one.png", "bg.png?a=1&amp;b=2", "screen.css"]);
+});
+
+test("the offline warning lists at most eight distinct resources, including relative CSS paths", async () => {
+  const paths = Array.from({ length: 60 }, (_, index) => `images/slide-${index}.png`);
+  const html = `<img src="${paths[0]}"><style>${paths.map(path => `i { background: url(${path}) }`).join("")}</style>`;
+  assert.deepEqual(externalReferences(html), paths.slice(0, 50));
+  const state = feature.createState({ ui: {} });
+  const saved = await createArtifactTool({ type: "html", title: "Many assets", path: fixture, html }, { state });
+  assert.equal(saved.ok, true, saved.error);
+  assert.deepEqual(saved.not_loaded, paths.slice(0, 8));
 });
 
 test("finding a page's external references takes time linear in its length (#386)", () => {
@@ -937,13 +1049,17 @@ test("finding a page's external references takes time linear in its length (#386
   assert.deepEqual(externalReferences("<img ".repeat(600_000)), []);
   assert.deepEqual(externalReferences("<link ".repeat(500_000)), []);
   assert.deepEqual(externalReferences(`<div style="background:url(${" ".repeat(2_999_000)}">`), []);
+  assert.deepEqual(externalReferences(`<style>${"url(".repeat(700_000)}</style>`), []);
+  assert.deepEqual(externalReferences(`<style>p{content:"${'\\"'.repeat(1_490_000)}"} i{background:url(end.png)}</style>`), ["end.png"]);
+  assert.deepEqual(externalReferences(`<style>@import ${"/* */".repeat(590_000)}"late.css";</style>`), ["late.css"]);
+  assert.deepEqual(externalReferences(`<!-- ${"<img src=x>".repeat(250_000)}`), []);
   assert.deepEqual(externalReferences(`<img alt="${" src=".repeat(500_000)}" src="https://example.com/late.png">`), ["https://example.com/late.png"]);
   assert.ok(Date.now() - started < 10_000, "three million characters of crafted markup finish quickly");
   // Ordinary pages read as before: the first src of each tag, links, style addresses; upper-case names and spacing allowed.
   assert.deepEqual(externalReferences(`<IMG data-x=1 SRC = " https://a.example/1.png"><img/src=//b.example/2.png><video poster=x src='https://c.example/v.mp4'>` +
     `<a href="https://d.example/">no</a><LINK href=https://e.example/s.css rel=stylesheet><p style="background: url( 'https://f.example/bg.png' )">` +
     `<img src="images/local.png"><script>let s = "<img src=https://g.example/in-script.png>";</script>`),
-    ["https://a.example/1.png", "//b.example/2.png", "https://c.example/v.mp4", "https://g.example/in-script.png", "https://e.example/s.css", "https://f.example/bg.png"]);
+    ["https://a.example/1.png", "//b.example/2.png", "x", "https://c.example/v.mp4", "images/local.png", "https://e.example/s.css", "https://f.example/bg.png"]);
   assert.equal(externalReferences(Array.from({ length: 80 }, (_unused, at) => `<img src="https://x.example/${at}.png">`).join("")).length, 50);
 });
 
