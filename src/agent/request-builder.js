@@ -22,6 +22,10 @@ import { sideUsageRecorder } from "./side-request.js";
 import { unresolvedStepNotes } from "./unresolved-steps.js";
 import { createBackgroundCompaction } from "./background-compaction.js";
 
+// Use the same allowance when probing a board, choosing request-only
+// previews and deciding whether to compact earlier turns.
+const requestLimit = turn => turn.tunables.maxContextChars - (turn.replyReserve ?? 0);
+
 // Sent in place of a screenshot that does not fit the request.
 export const OMITTED_IMAGE_NOTE = "The image from the previous step could not be attached: the request is at its size limit. " +
   "You have not seen it; rely on text results.";
@@ -151,7 +155,7 @@ export function installRequestBuilder(ctx) {
     background.reset();
     let compaction;
     try {
-      compaction = await compactHistory(history, buildMessages, measuredTools, tunables.maxContextChars, tunables.keepRecentMessages, summarize, turn.storage,
+      compaction = await compactHistory(history, buildMessages, measuredTools, requestLimit(turn), tunables.keepRecentMessages, summarize, turn.storage,
         readOnlyCheck(turn.toolset.definitions));
     } catch (error) {
       throw explainBudget(error, tunables.contextBudget);
@@ -174,20 +178,20 @@ export function installRequestBuilder(ctx) {
     ctx.checkTurn(turn);
   }
 
-  // How much more can the lead put in its turn notes before the first
-  // reply? Probe the real request, including this platform's tools and
-  // attachments. If needed, also try the same deterministic summary as
-  // fitRequestHistory, without changing history or calling a model.
+  // Probe the real layout, including this platform's tools and attachments.
+  // A lead can add guests after tools ran. Only older turns may be
+  // summarized here, without changing history or calling a model.
   async function firstRequestRoom(turn, target) {
     if (!turn.memoryGeneration) await prepareRequestMemory(turn);
-    const { history, mode, tunables } = turn;
+    const { history, mode } = turn;
     const { build } = turn.requestContext();
     const tools = mode === "native" ? turn.toolset.requestTools().provider : null;
-    const room = items => tunables.maxContextChars - measureRequest(build(items, true), tools).chars;
+    const room = items => requestLimit(turn) - measureRequest(build(items, true), tools).chars;
     const current = room(history);
-    if (current >= target || history.length === 1) return current;
-    const summary = { role: "user", content: summarizeHistory(history.slice(0, -1)) };
-    return Math.max(current, room([summary, turn.userMessage]));
+    const start = history.indexOf(turn.userMessage);
+    if (current >= target || start <= 0) return current;
+    const summary = { role: "user", content: summarizeHistory(history.slice(0, start)) };
+    return Math.max(current, room([summary, ...history.slice(start)]));
   }
 
   // Measure the outgoing layout, including any merged bridge messages. Only
@@ -195,6 +199,7 @@ export function installRequestBuilder(ctx) {
   // the optional paths for reopening earlier images.
   async function buildTurnRequest(turn) {
     const { history, mode, tunables } = turn;
+    const limit = requestLimit(turn);
     if (turn.depth === 0 && !turn.memoryGeneration) await prepareRequestMemory(turn);
     // An earlier round may have run out of space for the guest list.
     if (turn.invitationHint) turn.omitInvitations = false;
@@ -215,10 +220,10 @@ export function installRequestBuilder(ctx) {
       const messages = build(items, probe);
       if (!pending.length) return measure(messages);
       const attached = measure(withExtras(messages, pending));
-      if (attached.chars <= tunables.maxContextChars) return attached;
+      if (attached.chars <= limit) return attached;
       if (pending.length > 1) {
         const earlier = measure(withExtras(messages, [...pending.slice(0, -1), note]), true);
-        if (earlier.chars <= tunables.maxContextChars) return earlier;
+        if (earlier.chars <= limit) return earlier;
       }
       return measure(withExtras(messages, [note]), true);
     }
@@ -231,13 +236,13 @@ export function installRequestBuilder(ctx) {
         context = turn.requestContext();
       }
       let request = outgoing(items);
-      // Try the full results first. Only this outgoing request uses the
+      // Try the full exchange first. Only this outgoing request uses the
       // shorter copies, including any measurements made during compaction.
-      if (!previews && turn.resultPreviews && (request.omitted || request.chars > tunables.maxContextChars)) {
+      if (!previews && turn.resultPreviews && (request.omitted || request.chars > limit)) {
         previews = turn.resultPreviews;
         request = outgoing(items);
       }
-      const fits = request.chars <= tunables.maxContextChars;
+      const fits = request.chars <= limit;
       if (!turn.invitationHint || (fits && !request.omitted)) return request;
       const withGuests = context;
       turn.omitInvitations = true;
@@ -265,7 +270,7 @@ export function installRequestBuilder(ctx) {
     }
     // A frame whose history is saved (turn.storage) also compacts before the
     // saved conversation reaches its own limits.
-    if (request.chars > tunables.maxContextChars || storagePressure) {
+    if (request.chars > limit || storagePressure) {
       const requiredText = items => pending.length ? withExtras(build(items), [note]) : build(items);
       await turn.compact(requiredText, measuredTools);
       // A summary may have waited on the model while the user forgot or
@@ -273,10 +278,10 @@ export function installRequestBuilder(ctx) {
       request = fitInvitations(history, turn.depth === 0);
       // If the new context grew, fit it synchronously so there is no second
       // wait on the model between reading the memories and building the request.
-      if (turn.depth === 0 && request.chars > tunables.maxContextChars) {
+      if (turn.depth === 0 && request.chars > limit) {
         let fitted;
         try {
-          fitted = fitRequestHistory(history, requiredText, measuredTools, tunables.maxContextChars, tunables.keepRecentMessages,
+          fitted = fitRequestHistory(history, requiredText, measuredTools, limit, tunables.keepRecentMessages,
             turn.storage, readOnlyCheck(turn.toolset.definitions));
         } catch (error) {
           throw explainBudget(error, tunables.contextBudget);

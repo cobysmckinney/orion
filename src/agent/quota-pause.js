@@ -63,10 +63,11 @@ export function installQuotaPause(ctx) {
   }
 
   // Returns true when an automatic continuation was pending.
-  function cancelPendingResume() {
+  function cancelPendingResume({ announce = false } = {}) {
     if (!pending) return false;
     if (pending.timer) clearTimeout(pending.timer);
     pending = null;
+    if (announce) ui.activity("Automatic continuation cancelled.");
     return true;
   }
 

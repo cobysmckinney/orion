@@ -14,6 +14,8 @@ import { fixtureHome, spyOnFs } from "./helpers/fixture-home.js";
 const { home: fixture } = fixtureHome("browser-lifecycle");
 
 const { createBrowserManager, contentsOf, holdNextLoad, settle, skip, StandInWindow } = await standInBrowser();
+const { setBrowserHost } = await import("../src/browser/host.js");
+const { browserTool } = await import("../src/features/browser.js");
 
 test("recreating the browser keeps profile ownership until exit without accumulating cleanup listeners", { skip }, async () => {
   const { profileOwnerPath } = await import("../src/browser/profile-owner.js");
@@ -140,6 +142,178 @@ test("a stopped operation does not keep waiting for its tab's page to load again
     assert.notEqual(outcome, "pending", "the stopped call still waits for the load");
     assert.match(outcome.error?.message ?? "", /stopped/);
   } finally { browser.dispose(); }
+});
+
+for (const end of ["timeout", "failure", "hand-back", "window"]) {
+  test(`a hand-off holds the clock only after a successful restore (${end})`, { skip }, async () => {
+    const prompts = [];
+    const browser = createBrowserManager({ profilePath: join(fixture, `handoff-${end}`), maxLoadedTabs: 1,
+      restoreTimeoutMs: end === "timeout" ? 80 : 2_000, handoffLimitMs: end === "timeout" ? 40 : 2_000,
+      onHandoff: request => prompts.push(request) });
+    const chat = "chat-aaaaaaaaaaaa", url = "https://handoff-restore.example/";
+    let holds = 0, acquired = 0;
+    const context = { chatId: chat, holdDeadline() { holds++; acquired++; return () => { holds--; }; } };
+    setBrowserHost(browser);
+    try {
+      const { tab } = await browser.run("open", { url }, { chat });
+      await browser.run("open", { url: "https://other.example/" }, { chat: "other" });
+      const loading = holdNextLoad(url);
+      const showing = browserTool({ operation: "show", tab, reason: "Sign in", wait: true }, context);
+      const load = await loading;
+      assert.deepEqual(browser.waitingChats(), []);
+      assert.equal(holds, 0, "no hand-off is available while restoring");
+      if (end === "hand-back") {
+        load.resolve();
+        await settle(3);
+        assert.deepEqual(browser.waitingChats(), [{ chat, kind: "handoff" }]);
+        assert.equal(holds, 1);
+        assert.equal(acquired, 1);
+        browser.showChat(chat);
+        assert.equal(browser.user.handoff(tab, true), true);
+        const result = (await within(showing, 1_000)).value;
+        assert.equal(result.handed_back, true);
+        assert.equal(result.navigated, false);
+        assert.equal(holds, 0);
+        return;
+      }
+      const download = browserTool({ operation: "wait_for", tab, download: true, timeout_ms: 20 }, context);
+      if (end === "window") {
+        browser.continueWithoutWindow();
+        assert.equal((await within(showing, 1_000)).value?.window_closed, true);
+        assert.equal(await within(download, 70), "pending", "background work still waits for the load");
+        load.resolve();
+        const result = (await within(download, 1_000)).value;
+        assert.equal(result.ok, true);
+        assert.equal(result.timed_out, true);
+      } else {
+        const page = contentsOf(url);
+        let keys = 0;
+        page.onCommand = async method => { if (method === "Input.dispatchKeyEvent") keys++; return {}; };
+        const press = browserTool({ operation: "press", tab, key: "Enter" }, context);
+        if (end === "failure") load.reject(new Error("load failed"));
+        const results = await within(Promise.all([showing, download, press]), 1_000);
+        assert.notEqual(results, "pending", "the restore must release the hand-off and the entire tab queue");
+        for (const result of results.value) {
+          assert.equal(result.not_executed, true);
+          assert.equal(result.tab, tab);
+          assert.equal(result.ok, undefined);
+          assert.match(result.error, /restor/i);
+          if (end === "timeout") assert.equal(result.timed_out, true);
+        }
+        assert.equal(keys, 0, "no queued input was sent to the unrestored page");
+        const next = await browser.run("navigate", { tab, url: "https://retry.example/" }, { chat });
+        assert.equal(next.ok, true, "later navigation can use the tab again");
+        if (end === "timeout") load.reject(new Error("late failure"));
+      }
+      assert.equal(acquired, 0);
+      assert.deepEqual(prompts, []);
+      assert.deepEqual(browser.waitingChats(), []);
+    } finally { setBrowserHost(null); browser.dispose(); }
+  });
+}
+
+// The restore and its replacement share the same webContents. A promise
+// belonging to an older address can settle on either side of the new load.
+async function stalledRestore(t, name, restoreTimeoutMs = 1_500) {
+  const browser = createBrowserManager({ profilePath: join(fixture, name), maxLoadedTabs: 1, restoreTimeoutMs });
+  t.after(() => browser.dispose());
+  const url = "https://sleeping.example/", chat = "first";
+  browser.showChat(chat);
+  const tab = browser.user.open(url);
+  await settle(3);
+  browser.showChat("other");
+  browser.user.open("");
+  const loading = holdNextLoad(url);
+  browser.showChat(chat);
+  const load = await loading;
+  const showing = browser.run("show", { tab }, { chat });
+  const download = browser.run("wait_for", { tab, download: true, timeout_ms: 20 }, { chat });
+  await settle();
+  return { browser, tab, load, page: contentsOf(url), showing, download };
+}
+
+for (const end of ["early rejection", "late rejection", "replacement failure"]) {
+  test(`a replacement address owns the restore queue after supersession (${end})`, { skip }, async t => {
+    const { browser, tab, load, showing, download } = await stalledRestore(t, end);
+    const next = "https://chosen.example/";
+    const starting = holdNextLoad(next);
+    browser.user.navigate(tab, next);
+    const replacement = await starting;
+    if (end === "early rejection") load.reject(new Error("superseded"));
+    if (end === "replacement failure") load.resolve();
+    assert.equal(await within(Promise.race([showing, download]), 50), "pending", "the old load cannot release either waiter");
+    if (end === "replacement failure") replacement.reject(new Error("offline"));
+    else replacement.resolve();
+    const results = await within(Promise.all([showing, download]), 750);
+    assert.notEqual(results, "pending", "the new page releases both waiters even when the old promise never settles");
+    for (const result of results.value) {
+      if (end === "replacement failure") assert.equal(result.not_executed, true);
+      else assert.equal(result.ok && result.url, next);
+    }
+    if (end === "late rejection") {
+      load.reject(new Error("late failure"));
+      await settle();
+      assert.equal((await browser.run("show", { tab }, { chat: "first" })).url, next);
+    }
+  });
+}
+
+for (const end of ["commit before abort", "commit after abort", "redirect failure"]) {
+  test(`a redirected restore waits for the main frame (${end})`, { skip }, async t => {
+    const { load, page, showing, download } = await stalledRestore(t, end);
+    const next = "https://signed-in.example/";
+    const commit = () => { page.url = next; page.emit("did-navigate", {}, next, 200); };
+    if (end === "commit before abort") commit();
+    load.reject(Object.assign(new Error("interrupted"), { code: "ERR_ABORTED" }));
+    if (end !== "commit before abort") {
+      page.emit("did-fail-load", {}, -3, "ERR_ABORTED", page.url, true);
+      page.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", next, false);
+      assert.equal(await within(Promise.race([showing, download]), 50), "pending");
+      if (end === "redirect failure") page.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", next, true);
+      else commit();
+    }
+    const results = await within(Promise.all([showing, download]), 750);
+    assert.notEqual(results, "pending");
+    for (const result of results.value) {
+      if (end === "redirect failure") assert.equal(result.not_executed, true);
+      else assert.equal(result.ok && result.url, next);
+    }
+  });
+}
+
+test("a late commit for the original address cannot confirm the replacement's redirect", { skip }, async t => {
+  const { browser, tab, load, page, showing, download } = await stalledRestore(t, "old-commit");
+  const next = "https://chosen.example/";
+  const starting = holdNextLoad(next);
+  browser.user.navigate(tab, next);
+  const replacement = await starting;
+  load.resolve();
+  await settle(2);
+  replacement.reject(Object.assign(new Error("interrupted"), { code: "ERR_ABORTED" }));
+  assert.equal(await within(Promise.race([showing, download]), 50), "pending");
+  page.url = "https://chosen.example/arrived";
+  page.emit("did-navigate", {}, page.url, 200);
+  for (const result of await Promise.all([showing, download])) assert.equal(result.ok && result.url, page.url);
+});
+
+test("an aborted restore with no main-frame result stays bounded and cannot stop the user's new load", { skip }, async t => {
+  const { browser, tab, load, page, showing, download } = await stalledRestore(t, "aborted-unconfirmed", 150);
+  const next = "https://later.example/";
+  const starting = holdNextLoad(next);
+  let stops = 0;
+  page.stop = () => { stops++; };
+  load.reject(Object.assign(new Error("interrupted"), { errno: -3 }));
+  await settle();
+  browser.user.navigate(tab, next);
+  const replacement = await starting;
+  const results = await within(Promise.all([showing, download]), 750);
+  assert.notEqual(results, "pending");
+  for (const result of results.value) assert.ok(result.not_executed && result.timed_out);
+  assert.equal(stops, 0);
+  replacement.resolve();
+  await settle(3);
+  const shown = await browser.run("show", { tab }, { chat: "first" });
+  assert.equal(shown.ok && shown.url, next);
 });
 
 for (const end of ["close", "dispose", "window"]) {

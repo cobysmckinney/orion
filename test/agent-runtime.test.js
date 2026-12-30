@@ -20,7 +20,7 @@ const symlinkSkip = (() => {
   catch (error) { return `symlinks are unavailable here (${error.code})`; }
 })();
 for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
-const { CONFIG_PATH, CONFIG_DIR, AGENTS_FILENAME, SKILLS_DIR } = await import("../src/constants.js");
+const { CONFIG_PATH, CONFIG_DIR, AGENTS_FILENAME, SKILLS_DIR, MAX_PARALLEL_TOOLS } = await import("../src/constants.js");
 const AGENTS_PATH = join(process.cwd(), AGENTS_FILENAME);
 const { TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
 const { visibleToolDefinitions } = await import("../src/toolsets.js");
@@ -184,6 +184,87 @@ for (const mode of ['native', 'bridge']) for (const alias of ['symlink', 'hardli
   assert.equal(readFileSync(target, 'utf8'), 'original');
   assert.equal(agent.sessionSnapshot().taskBatch.rows[0].effect, undefined);
   assert.equal(agent.sessionSnapshot().taskEvidence.actions.length, 0);
+});
+
+for (const mode of ['native', 'bridge']) test(`${mode} linked CSV refuses to edit its own source and still exports other rows`, async () => {
+  process.env.TOOL_MODE = mode;
+  await askBefore("edit_file");
+  const source = join(workspace, `self-${mode}.csv`), output = join(workspace, `other-${mode}.txt`);
+  const exported = join(workspace, `self-results-${mode}.csv`);
+  const bytes = Buffer.from(`id,destination\na,${source}\nb,${output}\n`);
+  writeFileSync(source, bytes);
+  const base = { path: basename(source), id_column: 'id', method_version: 'v1', parameters: '{"output_path_column":"destination"}' };
+  const results = [], approvals = [];
+  const ui = mockUi();
+  ui.toolFinished = (tool, result) => results.push(result);
+  ui.confirmTool = async tool => { approvals.push(tool.args.path); return true; };
+  let step = 0, actionsAfterRefusal;
+  const { agent } = await agentWith(async () => {
+    const state = agent.sessionSnapshot();
+    const revision = state.taskBatch?.inputRevision;
+    if (step === 3) actionsAfterRefusal = state.taskEvidence.actions.length;
+    const link = row_id => JSON.stringify({ ...(mode === 'bridge' && base), revision, row_id });
+    const call = [
+      ['batch_begin', base],
+      ['batch_interpret', { revision, max_items: 2, results: ['a', 'b'].map(id => ({ id, decision: 'propose', label: 'write' })) }],
+      ['edit_file', { path: source, old_str: 'id,destination', new_str: 'id,changed', batch_link: link('a') }],
+      ['edit_file', { path: output, old_str: '', new_str: 'written', batch_link: link('b') }],
+      ['read_file', { filename: output }],
+      ['batch_export', { revision, output_path: exported }],
+      ['batch_report', { revision }],
+    ][step++];
+    if (!call) return final();
+    return mode === 'native' ? callWith(...call, `self-${step}`) : final(`gizmo: ${call[0]}(${JSON.stringify(call[1])})`);
+  }, [], ui);
+  await agent.submit('Write the CSV rows and export their results');
+  assert.deepEqual(readFileSync(source), bytes);
+  assert.equal(results[2].blocked_by_batch, true);
+  assert.equal(results[2].not_executed, true);
+  assert.equal(actionsAfterRefusal, 0);
+  assert.ok(!approvals.includes(source));
+  assert.ok(approvals.includes(output));
+  assert.deepEqual(agent.sessionSnapshot().taskBatch.rows.map(row => row.effect?.state), [undefined, 'verified']);
+  assert.equal(readFileSync(output, 'utf8'), 'written');
+  assert.equal(results[5].action, 'batch_exported');
+  assert.equal(results[6].action, 'batch_reported');
+  assert.deepEqual(results[5].counts, results[6].counts);
+  assert.deepEqual(results[6].counts, { collected: 2, interpreted: 2, proposed: 2, applied: 1, verified: 1, deferred: 0, untouched: 0 });
+  assert.equal(readFileSync(exported, 'utf8'), 'id,decision,label,effect\r\na,propose,write,\r\nb,propose,write,verified\r\n');
+});
+
+test('a linked CSV rechecks source identity after approval even when the CSV bytes are unchanged', { skip: symlinkSkip }, async () => {
+  await askBefore("edit_file");
+  const input = join(workspace, 'original.csv'), source = join(workspace, 'source-link.csv'), output = join(workspace, 'copy.csv');
+  const bytes = `id,destination\na,${output}\n`;
+  writeFileSync(input, bytes);
+  writeFileSync(output, bytes);
+  symlinkSync(input, source);
+  const ui = mockUi();
+  let switched = false, result;
+  ui.confirmTool = async tool => {
+    if (tool.name === 'edit_file') {
+      rmSync(source);
+      symlinkSync(output, source);
+      switched = true;
+    }
+    return true;
+  };
+  ui.toolFinished = (tool, value) => { if (tool.name === 'edit_file') result = value; };
+  let step = 0;
+  const { agent } = await agentWith(async () => {
+    const revision = agent.sessionSnapshot().taskBatch?.inputRevision;
+    if (++step === 1) return callWith('batch_begin', { path: source, id_column: 'id', method_version: 'v1', parameters: '{"output_path_column":"destination"}' });
+    if (step === 2) return callWith('batch_interpret', { revision, max_items: 1, results: [{ id: 'a', decision: 'propose', label: 'write' }] });
+    if (step === 3) return callWith('edit_file', { path: output, old_str: 'id,destination', new_str: 'id,changed', batch_link: JSON.stringify({ revision, row_id: 'a' }) });
+    return final();
+  }, [], ui);
+  await agent.submit('Write the linked CSV row');
+  assert.ok(switched);
+  assert.equal(readFileSync(source, 'utf8'), bytes);
+  assert.equal(readFileSync(input, 'utf8'), bytes);
+  assert.equal(result.not_executed, true);
+  assert.match(result.error, /changed during approval/);
+  assert.equal(agent.sessionSnapshot().taskBatch.rows[0].effect.state, 'not_executed');
 });
 
 for (const mode of ['native', 'bridge']) test(`${mode} links only exact CSV output rows to file receipts and readback`, async () => {
@@ -478,6 +559,66 @@ test("read-only calls in one turn run concurrently as a batch; a mutating call i
   assert.equal(toolResult("id-1").ok, "rb");
   assert.equal(toolResult("id-2").ok, "mut");
   assert.equal(toolResult("id-3").ok, "rc");
+});
+
+for (const [receipt, state] of [
+  [{ error: "Declined" }, "failed"],
+  [{ ok: false }, "failed"],
+  [{ exit_code: 2 }, "failed"],
+  [{ outcome_unknown: true }, "outcome_unknown"],
+  [{ timeout: true, error: "Lost the reply" }, "outcome_unknown"],
+  [{ timed_out: true }, "outcome_unknown"],
+  [{ cancelled: true }, "outcome_unknown"],
+  [{ denied: true }, "not_executed"],
+  [{ not_executed: true }, "not_executed"],
+  [{ not_executed: true, cancelled: true }, "not_executed"],
+  [{ ok: true }, "submitted"],
+]) {
+  test(`a change returning ${JSON.stringify(receipt)} gates the next write in the reply (#1106)`, async () => {
+    const ran = [];
+    const tools = [
+      custom("first", () => { ran.push("first"); return receipt; }, "mutating"),
+      custom("second", () => { ran.push("second"); return { ok: true }; }, "mutating"),
+    ];
+    let count = 0;
+    const { agent } = await agentWith(async () => ++count === 1 ? calls("first", "second") : final(), tools);
+    await agent.submit("Run the two changes");
+    const success = state === "submitted";
+    assert.deepEqual(ran, success ? ["first", "second"] : ["first"]);
+    const results = agent.conversation.filter(m => m.role === "tool");
+    assert.deepEqual(results.map(m => m.tool_call_id), ["id-0", "id-1"]);
+    assert.deepEqual(JSON.parse(results[0].content), receipt);
+    const next = JSON.parse(results[1].content);
+    if (success) assert.equal(next.ok, true);
+    else {
+      assert.equal(next.not_executed, true);
+      assert.match(next.error, /earlier operation.*first/);
+      if (state === "outcome_unknown") assert.match(next.error, /unknown/);
+    }
+    assert.deepEqual(agent.sessionSnapshot().taskEvidence.actions.map(action => action.state),
+      success ? ["submitted", "submitted"] : [state]);
+  });
+}
+
+test("a failed read leaves its concurrent peers' results intact and prevents later writes (#1106)", { timeout: 10_000 }, async () => {
+  const peer = Promise.withResolvers();
+  let writes = 0;
+  // One read over the batch limit must also get its result.
+  const readers = Array.from({ length: MAX_PARALLEL_TOOLS }, (_, i) =>
+    custom(`read_${i}`, () => { peer.resolve(); return { value: i }; }, "read-only"));
+  const tools = [
+    custom("failed_read", async () => { await peer.promise; return { ok: false }; }, "read-only"),
+    ...readers,
+    custom("write", () => { writes++; return { ok: true }; }, "mutating"),
+  ];
+  let count = 0;
+  const { agent } = await agentWith(async () => ++count === 1 ? calls(...tools.map(tool => tool.name)) : final(), tools);
+  await agent.submit("Read all, then write");
+  const results = agent.conversation.filter(m => m.role === "tool");
+  assert.deepEqual(results.map(m => m.tool_call_id), tools.map((_, i) => `id-${i}`));
+  assert.deepEqual(results.slice(0, -1).map(m => JSON.parse(m.content)), [{ ok: false }, ...readers.map((_, i) => ({ value: i }))]);
+  assert.equal(writes, 0);
+  assert.equal(JSON.parse(results.at(-1).content).not_executed, true);
 });
 
 test("confirmation gates unknown/mutating custom tools and make_directory, but not trusted read-only", async () => {

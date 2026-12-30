@@ -180,17 +180,33 @@ export function mergeMetadata(previous, update) {
 // blocks. Fragments of one block are joined, so the complete blocks can be
 // sent back unchanged while the model works through its tool calls.
 const JOINED_DETAIL_FIELDS = new Set(["text", "summary", "data", "signature"]);
-export function mergeReasoningDetails(previous, update) {
-  const blocks = Array.isArray(previous) ? previous.map((block) => ({ ...block })) : [];
+function appendReasoningDetails(blocks, byIndex, update) {
   for (const fragment of Array.isArray(update) ? update : []) {
     if (!isRecord(fragment)) continue;
-    const block = Number.isInteger(fragment.index) ? blocks.find((entry) => entry.index === fragment.index) : undefined;
-    if (!block) { blocks.push(structuredClone(fragment)); continue; }
+    const block = byIndex.get(fragment.index);
+    if (!block) {
+      // Preserve first-seen order, including every unnumbered block.
+      const added = structuredClone(fragment);
+      blocks.push(added);
+      if (Number.isInteger(fragment.index)) byIndex.set(fragment.index, added);
+      continue;
+    }
     for (const [key, value] of Object.entries(fragment)) {
       block[key] = JOINED_DETAIL_FIELDS.has(key) && typeof value === "string" && typeof block[key] === "string"
         ? block[key] + value : structuredClone(value);
     }
   }
+}
+
+// A standalone merge leaves its caller's blocks alone. A stream owns its
+// blocks and index for the whole reply and appends directly to them.
+export function mergeReasoningDetails(previous, update) {
+  const blocks = Array.isArray(previous) ? previous.map((block) => ({ ...block })) : [];
+  const byIndex = new Map();
+  for (const block of blocks) {
+    if (Number.isInteger(block.index) && !byIndex.has(block.index)) byIndex.set(block.index, block);
+  }
+  appendReasoningDetails(blocks, byIndex, update);
   return blocks;
 }
 
@@ -246,6 +262,7 @@ export function finishReply(message, finishReason) {
 export async function readChatStream(chunks, onText = () => {}, onReasoning = () => {}, onUsage = () => {}) {
   const message = { role: "assistant", content: "" };
   const calls = new Map();
+  const reasoningByIndex = new Map();
   let finishReason = null;
   let totalSize = 0;
   let usage = null;
@@ -271,7 +288,9 @@ export async function readChatStream(chunks, onText = () => {}, onReasoning = ()
     // stored, since reasoning_details carries it back to the provider.
     if (typeof delta.reasoning === "string" && delta.reasoning && delta.reasoning_content == null) onReasoning(delta.reasoning);
     if (delta.extra_content != null) message.extra_content = mergeMetadata(message.extra_content, delta.extra_content);
-    if (delta.reasoning_details != null) message.reasoning_details = mergeReasoningDetails(message.reasoning_details, delta.reasoning_details);
+    if (delta.reasoning_details != null) {
+      appendReasoningDetails(message.reasoning_details ??= [], reasoningByIndex, delta.reasoning_details);
+    }
     if (delta.tool_calls != null && !Array.isArray(delta.tool_calls)) {
       throw new Error("Invalid streamed tool_calls: expected an array.");
     }

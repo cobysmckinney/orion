@@ -9,12 +9,13 @@
 // Screenshots: set ORION_TEST_SCREENSHOT_DIR, or pass --screenshots.
 // Focus: checks use the page's own focus (document.activeElement), so the
 // run passes with another window in front, such as another session's smoke
-// test. --os-focus (CI) also checks what needs the operating system's focus:
-// the system clipboard and typing into a page. --window-in-front puts a
+// test. --os-focus also checks typing into a page and, only on an isolated
+// GitHub-hosted runner, the native clipboard. --window-in-front puts a
 // window of its own in front of the app's, to check that the run passes so.
 import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, webContents } from 'electron';
 import os from 'node:os';
 import { checkContinuity, continuityResponse } from './helpers/continuity-smoke.js';
+import { createCopyCheck } from './helpers/smoke-clipboard.js';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { removeTreeSync } from '../src/core/remove-tree.js';
@@ -378,11 +379,14 @@ function fakeProvider(request, response, body, models) {
     } else say(response, 'Updated the shipping estimate.');
     return;
   }
-  if (lastText.includes('Write the summary file')) {
-    if (!messages.some(message => message.role === 'tool' && message.tool_call_id === 'call_write')) {
-      toolCall(response, 'call_write', 'edit_file', { path: summaryPath, old_str: '', new_str: '# Summary\n' });
-    } else say(response, 'Saved **smoke-summary.md**.');
-    return;
+  // Read the saved revision before answering. Otherwise the next browser
+  // task continues an unfinished edit and gets its verification follow-up.
+  const wroteSummary = messages.some(message => message.tool_call_id === 'call_write');
+  if (!wroteSummary && lastText.includes('Write the summary file')) {
+    return toolCall(response, 'call_write', 'edit_file', { path: summaryPath, old_str: '', new_str: '# Summary\n' });
+  }
+  if (wroteSummary && !messages.some(message => message.tool_call_id === 'call_read_summary')) {
+    return toolCall(response, 'call_read_summary', 'read_file', { path: summaryPath });
   }
   // Done by Gizmo (#748): the final reply marks the work finished, with
   // mark_done beside its text, when the chat is offered it.
@@ -415,7 +419,7 @@ function fakeProvider(request, response, body, models) {
     return;
   }
   // Token counts feed the Usage page and the conversation's usage line.
-  const written = messages.some(message => message.tool_call_id === 'call_write') &&
+  const written = wroteSummary &&
     !messages.some(message => message.role === 'assistant' && message.content?.includes('smoke-summary.md'))
     ? '\n\nSaved **smoke-summary.md**. See [the Q4 report](/reports/other.md) and `code.js`.' : '';
   sse(response, { choices: [{ index: 0, delta: { content: answeredTool ? 'The command was not run.' : REPLY + written } }] },
@@ -611,6 +615,7 @@ try {
   const errors = [];
   window.webContents.on('console-message', ({ level, message }) => { if (level === 'error') errors.push(message); });
   const js = code => window.webContents.executeJavaScript(code);
+  const checkCopy = createCopyCheck({ window, clipboard, osFocus });
   const refreshSchedule = () => window.webContents.send('orion:event', { type: 'schedule-changed' });
   // An error nothing caught in the main process (this script's fake provider
   // included) ends the run at once with that error, rather than as a step
@@ -829,14 +834,9 @@ try {
     assert.equal(await js("!!document.querySelector('.board-post b')"), false);
     await until("window.orion.learning.teamwork().then(view => view.pairs.length === 3 && view.pairs.every(pair => pair.tasks > 0))");
     await shot('bot-board');
-    await watchClipboard(async copied => {
-      await window.webContents.executeJavaScript(`${sent}.querySelector('[data-kind=folder]').click()`, true);
-      assert.ok(await copiedBecomes(copied, text => text === folder), 'the chip copies the full folder path');
-      await window.webContents.executeJavaScript(`${sent}.querySelector('[data-kind=file]').click()`, true);
-      assert.ok(await copiedBecomes(copied, text => text === 'docs/readme.md'), 'a second chip copies only the relative path');
-      await window.webContents.executeJavaScript(`${sent}.querySelector('.message-actions button').click()`, true);
-      assert.ok(await copiedBecomes(copied, text => clipboardLines(text) === request), 'the whole message keeps paths and handles');
-    });
+    await checkCopy(`${sent}.querySelector('[data-kind=folder]')`, text => text === folder, 'the chip copies the full folder path');
+    await checkCopy(`${sent}.querySelector('[data-kind=file]')`, text => text === 'docs/readme.md', 'a second chip copies only the relative path');
+    await checkCopy(`${sent}.querySelector('.message-actions button')`, text => text === request, 'the whole message keeps paths and handles');
     const examples = '~~~text\n@Price-watch-bot docs/readme.md\n~~~\n\n| Example |\n| --- |\n|@Price-watch-bot|\n\n```txt\nexample.txt';
     await fill('#input', examples);
     assert.equal(await js("document.querySelectorAll('#input .reference-chip, .invited-bots li').length"), 0);
@@ -1464,30 +1464,6 @@ try {
     if (await js(`${toggle}?.getAttribute('aria-expanded') === 'true'`)) await js(`${toggle}.click()`);
     await until(`${toggle}?.getAttribute('aria-expanded') !== 'true'`);
   }
-  // What a click copies. With --os-focus: the system clipboard, which a page
-  // writes only while its window has the operating system's focus; the
-  // user's clipboard is put back afterwards, and its contents are never
-  // printed. Otherwise: what the page hands navigator.clipboard, stood in for
-  // in the page, so the check does not depend on which window is in front.
-  async function watchClipboard(body) {
-    if (!osFocus) {
-      await js("window.smokeCopied = ''; navigator.clipboard.writeText = async text => { window.smokeCopied = String(text); }; true");
-      try { return await body(() => js('window.smokeCopied')); }
-      finally { await js('delete navigator.clipboard.writeText; delete window.smokeCopied; true'); }
-    }
-    const saved = clipboard.readText();
-    try {
-      clipboard.writeText('');
-      window.focus(); window.webContents.focus();
-      return await body(async () => clipboard.readText());
-    } finally { if (typeof saved === 'string') clipboard.writeText(saved); }
-  }
-  // Windows uses CRLF on the system clipboard. Keep every other character.
-  const clipboardLines = text => text.replace(/\r\n/g, '\n');
-  const copiedBecomes = async (copied, check) => {
-    for (let i = 0; i < 40; i++) { if (check(await copied())) return true; await new Promise(resolve => setTimeout(resolve, 50)); }
-    return false;
-  };
   const optionsMenu = '.header-menu.bot-options';
   async function botOptions(id, label) {
     const row = '#bots-list [data-bot-id="' + id + '"]';
@@ -1725,7 +1701,8 @@ try {
       if (await js("document.getElementById('confirm')?.getAttribute('aria-disabled') === 'false'")) await js("document.getElementById('confirm').click()");
       await new Promise(resolve => setTimeout(resolve, 25));
     }
-    await until("(lastTurn().querySelector('.reply-file-name')?.textContent ?? '') === 'smoke-summary.md'");
+    await until("!lastTurn().hasAttribute('aria-busy') && lastTurn().querySelector('.reply-file-name')?.textContent === 'smoke-summary.md'");
+    assert.equal(await js("lastTurn().querySelector('.outcome')?.textContent"), 'Verified', 'the summary was read back before cleanup');
     assert.equal(await js("lastTurn().querySelector('.reply-file-kind').textContent"), 'Created');
     assert.deepEqual(await js("[...lastTurn().querySelectorAll('.answer .reference-chip')].map(chip => [chip.textContent, chip.title])"),
       [['smoke-summary.md', 'Show in folder · smoke-summary.md'], ['the Q4 report', 'Copy · /reports/other.md']],
@@ -1738,16 +1715,12 @@ try {
     rmSync(written, { force: true });
     assert.equal(await js(`window.orion.chats.clearDirectory(${JSON.stringify(chatId)})`), null);
     await stayBehind();
-    await watchClipboard(async copied => {
-      await window.webContents.executeJavaScript("lastTurn().querySelector('.message-actions button').click()", true);
-      // The answer (after the file step the fixture model sends its usual
-      // reply) copies as its Markdown source, not the rendered text.
-      assert.ok(await copiedBecomes(copied, text => clipboardLines(text).startsWith('## Ready\n\nA **clean** reply with [the docs](https://example.com/docs)')), 'a reply copies as its Markdown');
-      await openMenuFor('copy-conversation');
-      await window.webContents.executeJavaScript("document.getElementById('copy-conversation').click()", true);
-      assert.ok(await copiedBecomes(copied, text => clipboardLines(text).includes('### You\n\nWrite the summary file\n\n### Gizmo\n\n## Ready\n\nA **clean** reply')),
-        'the conversation copies as Markdown, without the work steps');
-    });
+    await checkCopy("lastTurn().querySelector('.message-actions button')",
+      text => text.startsWith('## Ready\n\nA **clean** reply with [the docs](https://example.com/docs)'), 'a reply copies as its Markdown');
+    await openMenuFor('copy-conversation');
+    await checkCopy("document.getElementById('copy-conversation')",
+      text => text.includes('### You\n\nWrite the summary file\n\n### Gizmo\n\n## Ready\n\nA **clean** reply'),
+      'the conversation copies as Markdown, without the work steps');
     await closeMenu();
     // Show in folder takes only an id this chat recorded.
     assert.match(await js(`window.orion.chats.revealFile(${JSON.stringify(chatId)}, 987654).then(() => 'revealed', error => error.message)`), /This bot has no record of that file/);
@@ -2251,8 +2224,8 @@ try {
     await js("document.getElementById('input').focus()");
     await send('Use the browser');
     const asked = await approveUntilIdle();
-    await until(`(${answerText}).includes('Browser result')`);
-    assert.match(await js(answerText), /Browser result: Saved: Ada Lovelace, with a screenshot\./);
+    await until(`${idle} && (${answerText}).includes('Browser result')`);
+    assert.equal(await js(answerText), 'Browser result: Saved: Ada Lovelace, with a screenshot.');
     // Only the operations named in the rule ask. Looking never asks, and
     // neither does saving a bookmark.
     assert.equal(asked.length, 3, 'only the changes ask');
@@ -2293,8 +2266,8 @@ try {
     await js("document.getElementById('input').focus()");
     await send('Use the browser while it is closed');
     await approveUntilIdle();
-    await until(`(${answerText}).includes('Read in the closed browser')`);
-    assert.match(await js(answerText), /Read in the closed browser: Order 1042 is open\./);
+    await until(`${idle} && (${answerText}).includes('Read in the closed browser')`);
+    assert.equal(await js(answerText), 'Read in the closed browser: Order 1042 is open.');
     assert.equal(await js("!!document.getElementById('browser-panel')"), false, 'the panel stays closed');
     assert.equal(await js("document.activeElement?.id"), 'input', "Gizmo's browsing never takes the keyboard from the chat");
     assert.equal(window.contentView.children.length, 0);
@@ -2585,10 +2558,9 @@ try {
     await until(`window.orion.browser.state().then(state => state.tabs.some(tab => tab.url === ${JSON.stringify(signedIn)}))`);
     await js("document.querySelector('.browser-handoff .primary-button').click()");
     await until("!document.querySelector('.browser-handoff')");
-    await until(`(${answerText}).includes('Handed back')`);
+    await until(`${idle} && (${answerText}).includes('Handed back')`);
     assert.equal(await js(answerText), `Handed back: true; navigated: true; now ${signedIn}.`);
     assert.equal(await js(`window.orion.browser.handoff(${JSON.stringify(handedTab)}, true)`), false, 'nothing waits there any more');
-    await until(idle);
 
     // Take over and hand back (#848): while Gizmo works in a tab the line
     // under the page has Take over; Gizmo's next operation there waits until
@@ -2599,7 +2571,10 @@ try {
     await shot('browser-take-over-button');
     await js("document.getElementById('browser-take-over').click()");
     await until("document.getElementById('browser-status')?.dataset.kind === 'yours'");
-    assert.equal((await working).satisfied, false, 'the operation already running finishes');
+    const interrupted = await working;
+    assert.match(interrupted.error, /user took over/i, 'taking over interrupts the current wait');
+    assert.equal(interrupted.tab, handedTab);
+    assert.equal(interrupted.timed_out, undefined, 'an interrupted wait did not time out');
     assert.equal(await js(`window.orion.browser.takeOver(${JSON.stringify(handedTab)})`), false, 'taken over once');
     const pausedRead = edith('read', { tab: handedTab });
     await until(`${stateOf(handedTab)}.then(tab => tab?.takenOver?.waiting === true)`);
@@ -2669,9 +2644,8 @@ try {
     await until(`${chatItem(browserChat)}?.querySelector('.chat-sub')?.textContent.startsWith('Paused: you have the browser')`);
     await shot('browser-paused-chat');
     assert.equal(await js(`window.orion.browser.handBack(${quotedTab}, 'Second note')`), true);
-    await until(`(${answerText}).includes('Pause check')`);
+    await until(`${idle} && (${answerText}).includes('Pause check')`);
     assert.equal(await js(answerText), 'Pause check: first note sent: true; second note in result: true.');
-    await until(idle);
     assert.equal(await js("!!document.querySelector('.queued-follow-up')"), false, 'the note a read waited for is not posted as well');
     assert.notEqual(await js(`${chatItem(browserChat)}?.querySelector('.chat-sub')?.textContent ?? ''`), 'Paused: you have the browser');
     const diagnosticsNow = JSON.stringify((await import('../src/diagnostics.js')).diagnosticEvents());
@@ -3002,6 +2976,15 @@ try {
     assert.equal(await viewCount(0), 0, 'the page hides under the drawer');
     await chooseInMenu('activity-toggle');
     assert.equal(await viewCount(1), 1, 'the page comes back');
+
+    // The refused deck is still unresolved. Successfully writing the
+    // other files must not silently make this a finished task (#1098).
+    const newTask = "[...document.querySelectorAll('.continuing-chip button')].find(button => button.textContent === 'Start a new task instead')";
+    await until(`!!(${newTask})`);
+    assert.match(await js("document.querySelector('.continuing-text').textContent"), /Make the artifacts/);
+    await js(`(${newTask}).click()`);
+    await until("!document.querySelector('.continuing-chip')");
+    await until(idle);
 
     // A revision is a new version of the same artifact: the card says so and
     // the panel shows the new file.
@@ -3552,11 +3535,9 @@ try {
   assert.equal(await js("document.querySelectorAll('#messages pre .copy-code').length"), 1);
   // The copy button copies the code.
   await stayBehind();
-  await watchClipboard(async copied => {
-    await window.webContents.executeJavaScript("document.querySelector('#messages pre .copy-code').click()", true);
-    await until("document.querySelector('#messages pre .copy-code').textContent === 'Copied'");
-    assert.ok(await copiedBecomes(copied, text => text.trimEnd() === 'const ready = true;'), 'the copy button did not put the code block on the clipboard');
-  });
+  await checkCopy("document.querySelector('#messages pre .copy-code')", text => text.trimEnd() === 'const ready = true;',
+    'the copy button did not put the code block on the clipboard');
+  await until("document.querySelector('#messages pre .copy-code').textContent === 'Copied'");
   assert.equal(await js("document.getElementById('activity').hidden"), true);
   await shot('conversation');
 
