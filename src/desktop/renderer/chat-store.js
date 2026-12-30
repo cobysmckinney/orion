@@ -6,6 +6,7 @@
 import { TURN_ROLES, groupByTurn, settleRunningSteps, appendCapped, splitTurn, formatElapsed, replyFlow } from './turns.js';
 import { appendTail, LIVE_TAIL_CHARS } from '../step-progress.js';
 import { isTransientEvent } from '../chats/replay-buffer.js';
+import { chatEnd, CHAT_ENDINGS } from '../chat-outcome.js';
 import { earlierNotice, recentMessages, rowChars, transcriptWindow } from './transcript-window.js';
 import { isBotId } from '../../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
@@ -767,10 +768,6 @@ export function snapshotTargets(waiting, selectedChatId, failed) {
 const STATUS_VIEW = {
   working: { label: 'Working', tone: 'working' },
   awaiting_approval: { label: 'Needs approval', tone: 'attention' },
-  // A result not read yet. "Finished", not "Done": Done is what the user
-  // marks a chat when its work is complete (#748).
-  done: { label: 'Finished', tone: 'done' },
-  error: { label: 'Needs attention', tone: 'error' },
   idle: { label: '', tone: 'idle' },
 };
 
@@ -796,6 +793,13 @@ export function chatActivity(chat, summary) {
 export function chatStatusView(summary) {
   if (BROWSER_WAIT_LABEL[summary?.browserWait] && summary.status !== 'awaiting_approval') {
     return { status: 'awaiting_approval', tone: 'attention', label: BROWSER_WAIT_LABEL[summary.browserWait] };
+  }
+  // "done" means an unread reply. Its outcome supplies the label and
+  // colour. Done itself is reserved for the user's action (#748).
+  if (summary?.status === 'done' || summary?.status === 'error') {
+    const { status, outcome } = summary;
+    const { label } = CHAT_ENDINGS[chatEnd(outcome, status)];
+    return { status, label, tone: status === 'error' ? 'error' : outcomeBadgeTone(outcome ?? 'Finished') };
   }
   const status = STATUS_VIEW[summary?.status] ? summary.status : 'idle';
   const view = { status, ...STATUS_VIEW[status] };

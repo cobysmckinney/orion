@@ -277,10 +277,10 @@ export function otherBotWork(list, bots, primary, savedDraft) {
     const draft = savedDraft?.(chat.id);
     const unsent = draft?.failedCount || draft?.text?.trim() || hasDraftFiles(draft);
     if (chat.settled && !unsent) continue;
-    const status = chatStatusView(chat);
-    const rank = ['attention', 'error', 'working', 'done'].indexOf(status.tone);
+    const { status, label } = chatStatusView(chat);
+    const rank = ['awaiting_approval', 'error', 'working', 'done'].indexOf(status);
     if (rank < 0 && !unsent && !chat.kept) continue;
-    items.push({ id: chat.id, title: chatTitle(chat), label: status.label || (draft?.failedCount ? 'Unsent' : unsent ? 'Draft' : 'Pinned'),
+    items.push({ id: chat.id, title: chatTitle(chat), label: label || (draft?.failedCount ? 'Unsent' : unsent ? 'Draft' : 'Pinned'),
       rank: rank < 0 ? 4 : rank, at: chat.lastActivity || chat.createdAt || 0 });
   }
   return items.sort((a, b) => a.rank - b.rank || b.at - a.at);
@@ -419,13 +419,16 @@ export function waitingReportsText(bot) {
 // A direct request takes priority over the schedule. A running job takes
 // priority over an earlier reply. Paused bots can still have new reports.
 export function botSidebarView(bot, when = iso => iso, chat = null) {
-  const { tone, detail, label } = chatStatusView(chat);
+  const { tone, detail, label, status: chatStatus } = chatStatusView(chat);
   const main = bot?.id === MAIN_BOT;
   const status = main || bot?.profileStatus ? null : botStatus(bot);
   const running = bot?.tasks?.find(task => task.lastStatus === 'running');
   if (running && tone !== 'working' && tone !== 'attention') return { tone: 'working', sub: running.name };
   if (bot?.folderUnavailable && tone === 'idle' && status?.label !== 'Running') return { tone: 'error', sub: 'Check working folder' };
-  if (tone === 'done' && status?.label !== 'Running') return { tone: 'unread', sub: main ? label : 'New reply' };
+  if (chatStatus === 'done' && status?.label !== 'Running') {
+    if (tone !== 'done') return { tone, sub: label };
+    return { tone: 'unread', sub: main ? label : 'New reply' };
+  }
   if (main || tone === 'working' || tone === 'attention' || (tone === 'error' && status?.label !== 'Running')) return { tone, sub: detail || label };
   if (waitingReports(bot) && (!status || status.label === 'Paused' || status.label === 'Queued')) return { tone: 'unread', sub: waitingReportsText(bot) };
   if (bot?.tasks?.length && (!status || status.label === 'Paused')) {

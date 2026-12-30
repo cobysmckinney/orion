@@ -1,12 +1,13 @@
 // The window's one polite live region (#759, src/desktop/renderer/
-// announce-view.js): four things are said (started, needs your answer,
-// finished, something went wrong), never each phase, and a sidebar row's
-// accessible name carries the chat's status.
+// announce-view.js): starts, questions and outcomes are spoken. A
+// sidebar row's accessible name carries the chat's current status.
 import test from "node:test";
 import assert from "node:assert/strict";
 
 const { announcement, chatChange } = await import("../src/desktop/renderer/announce-view.js");
-const { botRowLabel, botPresence, orion } = await import("../src/desktop/renderer/bots-view.js");
+const { botRowLabel, botPresence, orion, otherBotWork } = await import("../src/desktop/renderer/bots-view.js");
+const { chatStatusView } = await import("../src/desktop/renderer/chat-store.js");
+const { outcomeText } = await import("../src/desktop/attention.js");
 
 const chat = (id, status, extra = {}) => ({ id, title: `Chat ${id}`, status, outcome: null, ...extra });
 // Plays lists one after another; returns what was said after each.
@@ -39,7 +40,47 @@ test("a reply that failed or was stopped says so", () => {
   assert.deepEqual(play([[chat("a", "working")], [chat("a", "idle", { outcome: "Failed" })]]), ["", "Something went wrong."]);
   assert.deepEqual(play([[chat("a", "working")], [chat("a", "idle", { outcome: "Stopped" })]]), ["", "Stopped."]);
   assert.deepEqual(play([[chat("a", "idle")], [chat("a", "error")]]), ["", "Something went wrong."], "a chat that could not start");
-  assert.deepEqual(play([[chat("a", "working")], [chat("a", "idle", { outcome: "Partial" })]]), ["", "Finished."]);
+});
+
+test("terminal outcomes agree across labels, the live region and notifications", () => {
+  const finished = ["Finished", "done", "Finished.", "Review finished.", "Finished."];
+  const problem = ["Needs attention", "error", "Something went wrong.", "Review: something went wrong."];
+  const cases = new Map([
+    [null, finished], ["Finished", finished], ["Verified", finished],
+    ["Paused", ["Paused", "warning", "Paused.", "Review paused.", "Paused. Open Gizmo to see why."]],
+    ["Partial", ["Partial", "warning", "Partial result.", "Review returned a partial result.",
+      "Partial result. Open Gizmo to see what is left."]],
+    ["Needs verification", ["Needs verification", "warning", "Needs verification.", "Review needs verification.",
+      "Needs verification. Open Gizmo to check the result."]],
+    ["Stopped", ["Stopped", "stopped", "Stopped.", "Review stopped.", "Stopped."]],
+    ["Needs attention", [...problem, "Stopped with a problem. Open Gizmo to see it."]],
+    ["Blocked", [...problem, "An action failed. Open Gizmo to see what happened."]],
+    ["Unknown", [...problem, "Ended without knowing whether its last action worked. Open Gizmo to check."]],
+    ...["Failed", "Interrupted", "Timed out", "Crashed", "Failed to start", "Missing", "Removed"]
+      .map(outcome => [outcome, [...problem, outcome + "."]]),
+    ["not an outcome", [...problem, "Something went wrong."]],
+  ]);
+  for (const [outcome, expected] of cases) {
+    const step = status => [chat("a", status, { title: "Review", outcome })];
+    const status = expected[1] === "error" ? "error" : "done";
+    const { label, tone } = chatStatusView(step(status)[0]);
+    const [, shown] = play([step("working"), step("idle")]);
+    const [, other, read] = play([step("working"), step(status), step("idle")], "b");
+    assert.deepEqual([label, tone, shown, other, outcomeText(outcome)], expected, String(outcome));
+    assert.equal(read, "", "reading " + outcome);
+  }
+});
+
+test("unread warnings keep their label in bot rows and the list of other conversations", () => {
+  const bot = { name: "Scout", id: "scout", enabled: true };
+  for (const outcome of ["Paused", "Partial", "Needs verification", "Stopped"]) {
+    const row = chat("a", "done", { outcome });
+    assert.equal(botRowLabel(bot, row, botPresence(bot, row)), "Scout, " + outcome);
+    assert.equal(botPresence(orion, row).sub, outcome);
+    assert.equal(otherBotWork([row], [], null)[0].label, outcome);
+  }
+  assert.deepEqual(play([[chat("a", "working")], [chat("a", "error", { outcome: "Finished" })]]), ["", "Something went wrong."]);
+  assert.deepEqual(play([[chat("a", "awaiting_approval")], [chat("a", "idle", { outcome: "Partial" })]]), ["", "Partial result."]);
 });
 
 test("another chat is named; its start is not announced", () => {

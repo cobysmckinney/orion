@@ -14,24 +14,15 @@
 //   windowless()  this process finishes chats after its window closed
 
 import { isFailure } from "../outcomes.js";
+import { chatEnd, CHAT_ENDINGS } from "./chat-outcome.js";
 
 const APPROVAL = "awaiting_approval";
 
-// How a task ended, said briefly. Outcomes come from src/agent/request.js and
-// src/task-evidence.js; an unknown one is named as it is.
+// A stop after the window closed can have its own reason.
 export function outcomeText(outcome, reason = null) {
   if (reason === "needs_answer") return "Stopped: it needs your answer. Open Gizmo to continue.";
-  if (reason === "stopped") return "Stopped.";
-  switch (outcome ?? "Finished") {
-    case "Finished": case "Verified": return "Finished.";
-    case "Stopped": return "Stopped.";
-    case "Paused": return "Paused until the model's usage limit resets; it continues by itself.";
-    case "Needs attention": return "Stopped with a problem. Open Gizmo to see it.";
-    case "Partial": return "Finished part of the task. Open Gizmo to see what is left.";
-    case "Blocked": return "Could not finish: an action failed. Open Gizmo to see it.";
-    case "Unknown": return "Ended without knowing whether its last action worked. Open Gizmo to check.";
-    default: return `Ended: ${String(outcome).slice(0, 40)}.`;
-  }
+  const words = CHAT_ENDINGS[reason === "stopped" ? "stopped" : chatEnd(outcome)];
+  return words.notice?.(outcome) ?? words.shown;
 }
 
 const promptText = (promptKind) => (promptKind && promptKind !== "confirm" ? "Needs your answer." : "Needs your approval.");
