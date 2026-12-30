@@ -34,11 +34,14 @@ function pageKey({ version, segments, search }, query) {
   return JSON.stringify([version, segments, params.toString()]);
 }
 
+// Tell the task observer which failures the page checks already account
+// for. They can be resolved by a later GET of that exact page. Everything
+// else (for example a failed Drive read) still needs its own review.
 function graphReads(args, result, check) {
   const path = parseGraphPath(args.path, { version: args.version });
   const method = normalizeMethod(args.method);
   if (!isGraphBatch(path.segments)) {
-    if (method === "GET") check(path, args.query, result);
+    if (method === "GET" && check(path, args.query, result)) return new Set([result]);
     return;
   }
   if (method !== "POST") return;
@@ -46,16 +49,41 @@ function graphReads(args, result, check) {
   // or missing subresponse. Don't lose the other successful checks.
   const responses = result?.data?.responses;
   const usable = success(result?.status) && !result.truncated && Array.isArray(responses);
-  for (const request of batchRequests(args.body)) {
-    if (normalizeMethod(request.method) !== "GET") continue;
-    const inner = parseGraphPath(request.url, { relativeOnly: true, version: path.version });
-    const matching = usable ? responses.filter(entry => typeof entry?.id === "string" &&
-      entry.id.toLowerCase() === request.id.toLowerCase()) : [];
-    const entry = matching.length === 1 ? matching[0] : null;
-    check(inner, undefined, entry
-      ? { status: entry.status, items: entry.body?.value, error: entry.body?.error, next_link: entry.body?.["@odata.nextLink"] }
-      : { ...result, items: undefined });
+  const requests = batchRequests(args.body);
+  const tracked = new Set();
+  const byId = new Map();
+  const expected = new Set(requests.map(request => request.id.toLowerCase()));
+  let covered = usable;
+  for (const entry of usable ? responses : []) {
+    const id = typeof entry?.id === "string" ? entry.id.toLowerCase() : null;
+    if (!expected.has(id) || byId.has(id)) {
+      covered = false;
+      byId.set(id, null);
+    } else byId.set(id, entry);
   }
+  let failed = false;
+  for (const request of requests) {
+    const entry = byId.get(request.id.toLowerCase());
+    let pageFailed = false;
+    if (normalizeMethod(request.method) === "GET") {
+      const inner = parseGraphPath(request.url, { relativeOnly: true, version: path.version });
+      pageFailed = check(inner, undefined, entry
+        ? { status: entry.status, items: entry.body?.value, error: entry.body?.error, next_link: entry.body?.["@odata.nextLink"] }
+        : { ...result, items: undefined });
+    }
+    if (pageFailed && entry) {
+      tracked.add(entry);
+      if (entry.body) tracked.add(entry.body);
+    }
+    if (!success(entry?.status)) {
+      failed = true;
+      if (!pageFailed) covered = false;
+    }
+  }
+  // batchOutcome also sets an outer error on HTTP 200. Only defer that
+  // error when all the failed requests are represented in coverage.
+  if (failed && covered) tracked.add(result);
+  return tracked;
 }
 
 function graphStatus(result) {
@@ -105,7 +133,10 @@ function microsoftSource(connection) {
     const key = pageKey(path, query);
     const check = graphStatus(response);
     pending.delete(key);
-    if (check.status !== "checked") return record(source, key, check);
+    if (check.status !== "checked") {
+      record(source, key, check);
+      return true;
+    }
     // Only a successful read of the exact next page completes its parent.
     // The new page can itself have a continuation or need a later retry.
     for (const [parent, expected] of pending) {
@@ -130,7 +161,7 @@ function microsoftSource(connection) {
     observe(tool, result, record) {
       if (tool?.name !== "graph_request") return;
       pages.observe(result);
-      graphReads(tool.args, result, (path, query, response) => observePage(path, query, response, record));
+      return graphReads(tool.args, result, (path, query, response) => observePage(path, query, response, record));
     },
   };
 }
@@ -202,7 +233,7 @@ export function createBriefingRun({ briefSource = "microsoft" }, { now = () => n
   function observe(tool, result) {
     // A malformed tool request still goes through the normal tool error
     // path. Do not let it invent a check or interfere with saving the run.
-    try { provider.observe(tool, result, record); }
+    try { return provider.observe(tool, result, record); }
     catch { /* no identifiable source */ }
   }
   function report() {

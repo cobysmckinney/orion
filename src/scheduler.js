@@ -1020,8 +1020,8 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const observations = recurringTask(job) ? observeTask(startedAt, isDailyBrief(job)) : null;
   const brief = isDailyBrief(job) ? (await import("./briefing-run.js")).createBriefingRun(job, { onItems: observations?.briefItems }) : null;
   const ui = createHeadlessUI({ job, started, onToolFinished(tool, result) {
-    brief?.observe(tool, result);
-    observations?.observe(tool, result);
+    const pageFailures = brief?.observe(tool, result);
+    observations?.observe(tool, result, pageFailures);
     event?.observe(tool, result);
     work?.observe(tool, result);
   } });
