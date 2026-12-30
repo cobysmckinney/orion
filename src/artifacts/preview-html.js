@@ -480,10 +480,12 @@ function paragraphsHtml(paragraphs, unit) {
     const first = paragraph.runs.find((run) => run.text);
     const size = first?.size ?? paragraph.emptySize;
     const styles = [`text-align:${ALIGN[paragraph.align] ?? "left"}`, `line-height:${number(1.2 * (paragraph.lineSpacing || 1), 2)}`,
-      paragraph.marginLeft ? `padding-left:${unit.emu(paragraph.marginLeft)}` : "", paragraph.indent ? `text-indent:${unit.emu(paragraph.indent)}` : "",
+      paragraph.marginLeft ? `padding-left:${unit.emu(paragraph.marginLeft)}` : "", paragraph.indent && !hanging ? `text-indent:${unit.emu(paragraph.indent)}` : "",
       paragraph.spaceBefore ? `margin-top:${unit.pt(paragraph.spaceBefore)}` : "", paragraph.spaceAfter ? `margin-bottom:${unit.pt(paragraph.spaceAfter)}` : "",
       `font-size:${unit.pt(size)}`].filter(Boolean).join(";");
-    const bullet = paragraph.bullet ? `<span class="bu" style="${hanging ? `width:${unit.emu(hanging)};` : "margin-right:.4em;"}` +
+    // A hanging bullet occupies the indent. In the text flow it can get
+    // a whole line to itself when the first word is wider than the box.
+    const bullet = paragraph.bullet ? `<span class="bu" style="${hanging ? `position:absolute;transform:translateX(-100%);width:${unit.emu(hanging)};` : "margin-right:.4em;"}` +
       `${hex(paragraph.bulletColor ?? first?.color) ? `color:${hex(paragraph.bulletColor ?? first.color)}` : ""}">${escapeHtml(paragraph.bullet)}</span>` : "";
     const runs = paragraph.runs.map((run) => {
       if (run.break) return "<br>";

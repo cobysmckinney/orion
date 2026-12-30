@@ -1500,32 +1500,84 @@ function twoGroupModel(fail = () => ({ text: "invalid second merge" })) {
   };
 }
 
-test("a stopped merge names the Undo target and archive recovery before a long list of sources", async () => {
+async function longMergeGroups() {
   const { saveSkillText } = await import("../src/learning/skill-store.js");
   const into = "active-schedule-procedure";
   const from = Array.from({ length: 8 }, (_, index) => ("schedule-" + index).padEnd(61, "x"));
   for (const name of [into, ...from, "other-task", "similar-task"]) {
     saveSkillText({ name, description: "Local checklist.", body: "Check the schedule." });
   }
-  const notices = [];
-  const learner = createLearner({ readConfig: () => ({ mode: "auto", dailyLimit: 1 }) });
-  const model = curatorModel({ merges: [{ into, from }, { into: "other-task", from: ["similar-task"] }],
-    skill: prompt => {
-      if (prompt.includes("### other-task")) throw new Error("second merge failed");
-      return skill();
-    } });
-  await assert.rejects(learner.curateNow({ skills: readUserSkills(), notify: notice => notices.push(notice),
-    callModel: model.callModel }), /second merge failed/);
+  return [{ into, from }, { into: "other-task", from: ["similar-task"] }];
+}
+
+function checkStoppedMerge(notices, { into, from }, requests) {
   assert.equal(notices.length, 1);
   const notice = learnedNotice(notices[0], 1);
+  const chat = applyChatEvent({ ...createChat("chat-aaaaaaaaaaaa"), hydrated: true }, { type: "learned", notice });
+  const { kind, undoable, name, version } = chat.entries.at(-1).learned;
+  assert.deepEqual([kind, undoable, name, version], ["skill", true, into, 2]);
   assert.equal(notice.text.length, 300);
-  assert.match(notice.text, /stopped after 3 model requests/);
+  assert.ok(notice.text.includes(`stopped after ${requests} model requests`));
   assert.match(notice.text, /Undo restores active-schedule-procedure\. Restore archived skills separately on the Skills page\./);
   assert.ok(notices[0].text.includes(from.at(-1)));
-  const chat = applyChatEvent({ ...createChat("chat-aaaaaaaaaaaa"), hydrated: true }, { type: "learned", notice });
-  const { undoable, name, version } = chat.entries.at(-1).learned;
-  assert.deepEqual([undoable, name, version], [true, into, 2]);
-  assert.equal(lastCurated(), 0);
+  assert.deepEqual([lastCurated(), curatorOffset()], [0, 0]);
+}
+
+test("a stopped merge names the Undo target and archive recovery before a long list of sources", async () => {
+  const merges = await longMergeGroups();
+  const notices = [];
+  const learner = createLearner({ readConfig: () => ({ mode: "auto", dailyLimit: 1 }) });
+  const model = curatorModel({ merges, skill: prompt => {
+    if (prompt.includes("### other-task")) throw new Error("second merge failed");
+    return skill();
+  } });
+  await assert.rejects(learner.curateNow({ skills: readUserSkills(), notify: notice => notices.push(notice),
+    callModel: model.callModel }), /second merge failed/);
+  checkStoppedMerge(notices, merges[0], 3);
+});
+
+function threeGroupModel(mergeSkill) {
+  const merges = [0, 2, 4].map(i => ({ into: "sample-0" + i, from: ["sample-0" + (i + 1)] }));
+  return curatorModel({ merges, skill: mergeSkill });
+}
+
+test("an interrupted manual review returns normally with Undo for each saved version", async () => {
+  let mode = "auto";
+  const notices = [];
+  const learner = createLearner({ readConfig: () => ({ mode, dailyLimit: 1 }) });
+  const model = threeGroupModel(prompt => {
+    if (prompt.includes("### sample-04")) mode = "off";
+    return skill();
+  });
+  const result = await learner.curateNow({ skills: await sampleSkills(), callModel: model.callModel,
+    notify: notice => notices.push(notice) });
+  assert.equal(result.interrupted, true);
+  assert.match(result.text, /stopped early.*4 model requests/);
+  assert.doesNotMatch(result.text, /next pass continues|sample-04/);
+  assert.deepEqual(notices.map(({ kind, name, version }) => [kind, name, version]),
+    [["skill", "sample-00", 2], ["skill", "sample-02", 2]]);
+  assert.equal(readSkillFile("sample-04").meta.version, 1);
+  assert.deepEqual([learningState().reflections, lastCurated(), curatorOffset()], [1, 0, 0]);
+});
+
+test("an interrupted weekly review reports a pending merge once alongside the saved version", async () => {
+  let mode = "auto";
+  const notices = [];
+  const learner = createLearner({ readConfig: () => ({ mode, dailyLimit: 2, curateWeekly: true, minToolCalls: 1 }) });
+  const model = threeGroupModel(prompt => {
+    if (prompt.includes("### sample-02")) mode = "suggest";
+    if (prompt.includes("### sample-04")) mode = "off";
+    return skill();
+  });
+  learner.onRequestFinished({ kind: "turn", outcome: "Finished", skills: await sampleSkills(6),
+    info: { toolLog: [call("read_file")] }, notify: notice => notices.push(notice),
+    callModel: prompt => prompt.startsWith("GIZMO LEARNING REVIEW") ? { text: '{"action":"none"}' } : model.callModel(prompt) });
+  await learner.idle();
+  assert.deepEqual(notices.map(({ kind, status, name, version }) => [kind, status, name, version]),
+    [["skill", "applied", "sample-00", 2], ["curator", "queued", "", null]]);
+  assert.match(learnedNotice(notices[1], 2).text, /^1 change queued.*stopped early.*4 model requests/);
+  assert.deepEqual(listSuggestions().map(item => item.into), ["sample-02"]);
+  assert.deepEqual([learningState().reflections, lastCurated(), curatorOffset()], [2, 0, 0]);
 });
 
 test("an invalid second weekly merge reports the saved first merge with Undo and keeps the group due", async t => {
@@ -1636,6 +1688,54 @@ for (const failure of ["malformed reply", "provider error"]) {
     assert.doesNotMatch(activity[0], /queued|applied|Undo|fixture provider failed/);
   });
 }
+
+test("a weekly review switched off at capacity reports pending and deferred merges once as activity", async () => {
+  const skills = await sampleSkills();
+  let mode = "suggest";
+  const learner = createLearner({ readConfig: () => ({ mode, minToolCalls: 1, dailyLimit: 10, curateWeekly: true }) });
+  await assert.rejects(learner.curateNow({ skills, callModel: twoGroupModel(), notify() {} }), /invalid reply/i);
+  const pending = addPendingArchives(MAX_SUGGESTIONS - 1);
+  const notices = [], activity = [];
+  const model = curatorModel({ merges: sampleMergePairs(), skill: prompt => {
+    if (prompt.includes("### sample-06")) mode = "off";
+    return skill();
+  } });
+  learner.onRequestFinished({ kind: "turn", outcome: "Finished", skills, info: { toolLog: [call("read_file")] },
+    callModel: prompt => prompt.startsWith("GIZMO LEARNING REVIEW") ? { text: '{"action":"none"}' } : model.callModel(prompt),
+    notify: notice => notices.push(notice), activity: text => activity.push(text) });
+  await learner.idle();
+  assert.deepEqual(notices, []);
+  assert.equal(activity.length, 1);
+  assert.match(activity[0].slice(0, 300), /stopped early.*5 model requests.*1 suggestion is already pending.*queue is full.*Deferred 2/);
+  assert.deepEqual(listSuggestions(), pending);
+  assert.deepEqual([lastCurated(), curatorOffset(), learningState().reflections], [0, 0, 3]);
+});
+
+test("a review switched off before any decision reports nothing", async () => {
+  let mode = "auto";
+  const reports = [];
+  const learner = createLearner({ readConfig: () => ({ mode, dailyLimit: 1 }) });
+  const result = await learner.curateNow({ skills: await sampleSkills(4), activity: text => reports.push(text),
+    callModel: async () => { mode = "off"; return { text: '{"merges":[]}' }; } });
+  assert.equal(result.interrupted, true);
+  assert.deepEqual(reports, []);
+  assert.deepEqual([learningState().reflections, lastCurated()], [1, 0]);
+});
+
+test("an archive deferred by a full queue is still reported when a local check loses permission", async () => {
+  await sampleSkills(1);
+  markUnused("sample-00");
+  const pending = addPendingArchives(MAX_SUGGESTIONS);
+  const partial = [];
+  let reads = 0;
+  // Allowed at the start and for the archive, then switched off.
+  const result = await runCurator({ skills: readUserSkills(), mode: "suggest", readMode: () => ++reads < 3 ? "suggest" : "off",
+    callModel: () => assert.fail("a local check sends no request"), onPartial: item => partial.push(item) });
+  assert.deepEqual(partial, [result]);
+  assert.match(result.text, /stopped early.*No model requests needed.*queue is full.*Deferred 1/);
+  assert.deepEqual(listSuggestions(), pending);
+  assert.equal(lastCurated(), 0);
+});
 
 test("an interrupted duplicate-only review can report activity and preserve the provider error", async () => {
   const skills = await sampleSkills(4);
@@ -2443,28 +2543,43 @@ test("a queued reflection that exceeds the new serialized budget is skipped with
   assert.equal(learningState().reflections, 1);
 });
 
-test("a queued second merge respects a weekly opt-out and counts only the requests sent", async t => {
-  reviewSettings();
-  await sampleSkills(4);
-  const groups = [{ into: "sample-00", from: ["sample-01"] }, { into: "sample-02", from: ["sample-03"] }];
-  const { a, calls, release } = await competingChats(t, ["A merge 1", "B reflection"], groups);
-  const sent = ["A reflection", "A comparison", "A merge 1"];
-  assert.deepEqual(calls, sent);
-  await release("A merge 1");
-  sent.push("B reflection");
-  assert.deepEqual(calls, sent);
-  assert.equal(readSkillFile("sample-00").meta.version, 2);
-  reviewSettings({ weekly: 0 });
-  await release("B reflection");
-  await learningIdle();
-  assert.deepEqual(calls, sent);
-  assert.equal(learningState().reflections, 3);
-  assert.equal(lastCurated(), 0);
-  assert.equal(readSkillFile("sample-02").meta.version, 1);
-  const notices = a.ui.events.filter(event => event[0] === "learned").map(event => event[1]);
-  assert.equal(notices.length, 1);
-  assert.match(notices[0].text, /2 model requests/);
-});
+for (const change of ["weekly off", "off", "withdrawal"]) {
+  test(`a queued second merge stops with Undo for the first and counts only requests sent · ${change}`, async t => {
+    const { loadSession } = await import("../src/sessions.js");
+    const { undoFromDesktop, unarchiveFromDesktop } = await import("../src/desktop/learning-data.js");
+    reviewSettings();
+    const groups = await longMergeGroups();
+    const original = readSkillFile(groups[0].into);
+    const { a, calls, release } = await competingChats(t, ["A merge 1", "B reflection"], groups);
+    const sent = ["A reflection", "A comparison", "A merge 1"];
+    assert.deepEqual(calls, sent);
+    await release("A merge 1");
+    sent.push("B reflection");
+    assert.deepEqual(calls, sent);
+    assert.equal(readSkillFile(groups[0].into).meta.version, 2);
+    if (change === "weekly off") reviewSettings({ weekly: 0 });
+    if (change === "off") reviewSettings({ mode: "off" });
+    if (change === "withdrawal") await a.agent.submit("Do not remember this.");
+    await release("B reflection");
+    await learningIdle();
+    assert.deepEqual(calls, sent);
+    assert.equal(learningState().reflections, 3);
+    assert.equal(readSkillFile(groups[1].into).meta.version, 1);
+    const notices = a.ui.events.filter(event => event[0] === "learned").map(event => event[1]);
+    checkStoppedMerge(notices, groups[0], 2);
+    const replies = loadSession(a.agent.recoveryId).replyRecords;
+    const saved = replies[0].actions.filter(action => action.library);
+    assert.deepEqual(saved.map(item => [item.library, item.name, item.version]), [["skill", groups[0].into, 2]]);
+    assert.ok(saved[0].revision);
+    assert.ok(replies.slice(1).every(reply => !reply.actions.some(action => action.library)));
+    undoFromDesktop(notices[0].name, notices[0].version);
+    assert.equal(readSkillFile(groups[0].into).body, original.body);
+    const source = groups[0].from.at(-1);
+    assert.equal(readSkillFile(source), null);
+    unarchiveFromDesktop(source);
+    assert.ok(readSkillFile(source));
+  });
+}
 
 test("a qualifying task triggers exactly one non-blocking reflection that learns a skill", async () => {
   let release;
