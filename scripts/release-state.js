@@ -25,8 +25,9 @@
 //     live/<channel>.json(.sig), their history entries, assets/ naming the
 //     host as mirror, and bridge.json. Envelopes are left out: they are only
 //     published for releases that read them (27.1 and later).
-//   node scripts/release-state.js publish --state <dir> --release <signed release folder>
-//     makes a release the workflow published live: its envelope, history, assets.
+//   node scripts/release-state.js check-publish|publish --state <dir> --release <signed release folder> --expected-base <plan>
+//     checks the plan before making the assets public. publish checks again
+//     and makes the release live: its envelope, history, assets.
 //     /content/ is not changed (the bridge moves only with bridge-target).
 //   node scripts/release-state.js renew --state <dir> [--channels stable,beta] [--within <days>]
 //     re-signs the live manifests of both formats that expire soon
@@ -44,6 +45,7 @@
 //     renewed.
 // The key: EDITH_RELEASE_KEY_PEM, or the file EDITH_RELEASE_KEY
 // (scripts/release-sign.js). Node.js built-ins and src/update only.
+import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { argument, isMain } from "./cli.js";
@@ -235,15 +237,44 @@ export async function importState(state, { from = DEFAULT_CONTENT_URL, history =
   writeFileSync(join(state, ".gitattributes"), STATE_GITATTRIBUTES);
 }
 
-// Makes a published release live in the state: its envelope, its manifests
-// kept, and where its files are. release: the signed release folder
-// (scripts/release-sign.js).
-export function publishState(state, release, { publicKeys, now = Date.now(), log = console.log } = {}) {
+// A pause can restore both the previous commit and its original date. Include
+// the channel's last decision so a plan made before the pause cannot be reused.
+// Expiry renewals and activity on other channels leave this value unchanged.
+export function publicationBase(state, channel, { publicKeys } = {}) {
+  const hooks = stateHooks(state, "releases", { publicKeys });
+  const current = hooks.live(channel) ?? readLive(state, channel, "content", { publicKeys });
+  const decision = hooks.history(channel).findLast(({ action }) => ["publish", "pause", "rollback"].includes(action));
+  const identity = [channel, current?.raw.commit, current?.raw.releasedAt, decision?.file, decision?.signature];
+  return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+}
+
+// Run under the shared release lock, before publishing the drafts and again
+// before writing release-state. A retry after a successful push is a no-op.
+export function checkPublication(state, release, { publicKeys, expectedBase } = {}) {
   const unsigned = JSON.parse(readFileSync(join(release, "unsigned.json"), "utf8"));
   const { channel } = unsigned;
+  if (!CHANNELS.includes(channel) || !expectedBase) throw new Error("Publishing needs the channel's base from release planning.");
   const { manifest, signature } = parseEnvelope(readFileSync(join(release, `${channel}.release.json`)));
   const next = openRelease(manifest, signature, channel, publicKeys);
   const outgoing = readLive(state, channel, "releases", { publicKeys });
+  if (outgoing?.bytes.equals(next.bytes) && outgoing.signature === next.signature) return { next, alreadyLive: true };
+  const previous = outgoing ?? readLive(state, channel, "content", { publicKeys });
+  if (publicationBase(state, channel, { publicKeys }) !== expectedBase || unsigned.previousCommit !== (previous?.raw.commit ?? null)) {
+    throw new Error(`${channel} changed since planning. Start a new release run.`);
+  }
+  if (previous && Date.parse(next.raw.releasedAt) <= Date.parse(previous.raw.releasedAt)) {
+    throw new Error(`The candidate is not newer than the live ${channel} release. Start a new release run.`);
+  }
+  return { next, outgoing, alreadyLive: false };
+}
+
+// Makes a published release live in the state: its envelope, its manifests
+// kept, and where its files are. release: the signed release folder
+// (scripts/release-sign.js).
+export function publishState(state, release, { publicKeys, expectedBase, now = Date.now(), log = console.log } = {}) {
+  const { next, outgoing, alreadyLive } = checkPublication(state, release, { publicKeys, expectedBase });
+  if (alreadyLive) return next;
+  const { channel } = next.raw;
   if (outgoing) keepManifest(historyPath(state, "releases"), channel, outgoing, "live", now);
   writeLive(state, channel, "releases", next);
   keepManifest(historyPath(state, "releases"), channel, next, "publish", now);
@@ -300,7 +331,7 @@ function channelsArg(value) {
   return channels;
 }
 
-const USAGE = "Usage: node scripts/release-state.js import|publish|renew|pause|rollback|bridge-target --state <dir> ... (see the comment at its top)";
+const USAGE = "Usage: node scripts/release-state.js import|check-publish|publish|renew|pause|rollback|bridge-target --state <dir> ... (see the comment at its top)";
 
 export async function main(argv = process.argv.slice(2), { env = process.env } = {}) {
   const [command] = argv;
@@ -313,10 +344,11 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
     return Number(value);
   };
   if (command === "import") return importState(state, { from: argument(argv, "--from") ?? DEFAULT_CONTENT_URL, history: argument(argv, "--history") });
-  if (command === "publish") {
+  if (command === "check-publish" || command === "publish") {
     const release = argument(argv, "--release");
-    if (!release) throw new Error("publish needs --release <signed release folder>.");
-    return publishState(state, release);
+    const expectedBase = argument(argv, "--expected-base");
+    if (!release || !expectedBase) throw new Error(`${command} needs --release <signed release folder> and --expected-base <plan>.`);
+    return (command === "publish" ? publishState : checkPublication)(state, release, { expectedBase });
   }
   const privateKey = readReleaseKey(env);
   if (command === "renew") return renewState(state, channelsArg(argument(argv, "--channels")), { within: days("--within", RENEW_WITHIN_DAYS), privateKey });
