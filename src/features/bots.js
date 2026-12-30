@@ -394,14 +394,15 @@ function botChatNotes(state) {
 // that already offered or saved its lesson, or that a hold covers, is no lesson
 // here. It still goes along as context if it follows a message that waits for
 // review, which must never be read without what the user said next. A task that
-// didn't finish leaves only a sign that the user said something.
+// didn't finish leaves only a sign that the user said something. A command's
+// turn (/learn) is no lesson either: only what was added to it goes along.
 function chatTurnFinished(event, state) {
-  if (event.kind !== "turn" || event.headless || !event.info) return;
+  if (!["turn", "command"].includes(event.kind) || event.headless || !event.info) return;
   const bot = chatBot(state);
   const { info } = event;
   if (!bot) return;
   const finished = isSuccess(event.outcome);
-  const settled = !!info.feedback || info.reviewCorrection && !info.notebookDirectionsOnly;
+  const settled = event.kind === "command" || !!info.feedback || info.reviewCorrection && !info.notebookDirectionsOnly;
   try {
     const eligible = () => state.botId === bot.id && event.canReviewChat?.() !== false;
     const mode = learningGuard({ initial: event.initialMode, readConfig: readNotebookLearning, policy: event.policy, tool: "bot_notebook",
@@ -409,7 +410,7 @@ function chatTurnFinished(event, state) {
     const savedThrough = (info.toolLog ?? []).findLastIndex(call =>
       call.name === "bot_notebook" && !call.failed && call.args?.id === bot.id);
     const exchanges = finished ? notebookExchanges(info, savedThrough) : [{ withheld: true }];
-    recordChatExchanges(bot.id, (settled ? exchanges.map(asContext) : exchanges).map(entry => ({ ...entry, replyId: info.replyId })), mode, undefined, state.turnEntry);
+    recordChatExchanges(bot.id, (settled ? exchanges.map(asContext) : exchanges).map(entry => ({ ...entry, replyId: info.replyId })), mode, undefined, { replaces: state.turnEntry });
     state.turnEntry = null;
     if (settled || !finished || mode === "off") return;
     if (pendingChat(bot.id).some(awaitsReview)) state.reviewer.schedule(bot.id, {

@@ -936,7 +936,15 @@ const validExchange = (entry) => entry && typeof entry === "object" && typeof en
 // The stored queue: a missing file is empty, and so is a damaged one once
 // the store layer has set it aside. A file that cannot be read at all throws,
 // so a change never replaces the queue with an empty one.
-const queuedExchanges = (stored) => stored.exchanges.filter(validExchange).slice(-MAX_PENDING_EXCHANGES);
+const queuedExchanges = (stored) => newestExchanges(stored.exchanges.filter(validExchange));
+
+// The newest messages the queue has room for. A WITHHELD entry holds no
+// words, so it takes no message's place (#1561).
+function newestExchanges(exchanges) {
+  let room = MAX_PENDING_EXCHANGES;
+  const oldest = exchanges.findLastIndex(entry => entry.user !== WITHHELD && --room === 0);
+  return oldest > 0 ? exchanges.slice(oldest) : exchanges;
+}
 function readPendingChat(id) {
   try { return queuedExchanges(pendingChatStore(id).read()); }
   catch (error) { throw new Error(`Could not read the bot's queued chat (${error.code ?? "read failed"}); it was left unchanged.`, { cause: error }); }
@@ -952,7 +960,7 @@ export function pendingChat(id) {
 // queue, so a change is a read-change-write under its lock. An emptied queue
 // stays as a file with no exchanges (removing it outside the lock could drop
 // one queued meanwhile); 6.4 reads that as empty too.
-function changePendingChat(id, change) {
+function changePendingChat(id, change, waitMs) {
   let exchanges;
   pendingChatStore(id).update((stored) => {
     const current = queuedExchanges(stored);
@@ -960,7 +968,7 @@ function changePendingChat(id, change) {
     // A late review or run must not recreate a deleted bot's empty queue.
     if (exchanges === current || (!current.length && !exchanges.length)) return undefined;
     return { ...stored, exchanges };
-  });
+  }, { waitMs });
   return exchanges;
 }
 
@@ -968,8 +976,9 @@ function changePendingChat(id, change) {
 // sees all of them in order. An entry with context: true was handled already.
 // It is kept only behind a message that waits for review, to show what the
 // user said after it. With learning off no words are kept. replaces: when the
-// entry that openChatTurn put in for these messages was added.
-export function recordChatExchanges(id, entries, mode = readNotebookLearning().mode, now = Date.now(), replaces) {
+// entry that openChatTurn put in for these messages was added. waitMs: how
+// long to wait for another process that is changing the queue.
+export function recordChatExchanges(id, entries, mode = readNotebookLearning().mode, now = Date.now(), { replaces, waitMs } = {}) {
   requireBot(id);
   const additions = entries.flatMap(messageEntries);
   if (!additions.length && !replaces) return pendingChat(id);
@@ -988,16 +997,19 @@ export function recordChatExchanges(id, entries, mode = readNotebookLearning().m
       if (entry.context && !queue.some(awaitsReview) || entry.user === WITHHELD && queue.at(-1).user === WITHHELD) continue;
       queue.push({ at: new Date(start + index).toISOString(), ...entry, mode: incomplete(entry) ? "suggest" : mode });
     }
-    return queue.length === exchanges.length ? exchanges : queue.slice(-MAX_PENDING_EXCHANGES);
-  });
+    return queue.length === exchanges.length ? exchanges : newestExchanges(queue);
+  }, waitMs);
 }
 
 // A turn is starting. Until it finishes, or if it never does (a quit, a
 // crash, /new), a waiting rule already shows that the user said more. Returns
-// when the entry was added, or null if none was needed.
+// when the entry was added, or null if none was needed. This runs on the
+// desktop's main thread before the model is asked, so it gives up soon when
+// another process holds the queue. The turn still queues its words at the end.
+const TURN_START_WAIT_MS = 100;
 export function openChatTurn(id) {
   const before = pendingChat(id).at(-1)?.at;
-  const last = recordChatExchanges(id, [{ withheld: true }]).at(-1);
+  const last = recordChatExchanges(id, [{ withheld: true }], undefined, undefined, { waitMs: TURN_START_WAIT_MS }).at(-1);
   return last && last.at !== before ? last.at : null;
 }
 

@@ -83,8 +83,18 @@ export function installLearningHook(ctx) {
     if (ctx.dependencies.readOnly || ctx.dependencies.disableLearning) return;
     // A /learn task writes its skills itself; a continuation of it (/continue
     // is an ordinary turn) is not reviewed for more.
-    const info = request.kind === "turn" && !ctx.learningSource() ? turnInfo(current) : null;
+    const info = turnInfo(current);
     if (!info) return;
+    const initial = current.turn.learning;
+    if (request.kind !== "turn" || ctx.learningSource()) {
+      // A bot's chat still has to settle what this turn put in its queue
+      // (src/features/bots.js). The command itself says nothing about the
+      // bot's rules, and /author-skill's text is Gizmo's. Later words may.
+      const userText = request.kind === "turn" ? info.userText : "";
+      notifyRequestFinished(ctx.featureStates, ctx.agentId, { kind: "command", outcome, headless: ctx.isHeadless(),
+        initialMode: initial?.mode, policy: ctx.dependencies.machinePolicy, info: { ...info, userText } });
+      return;
+    }
     const event = baseEvent();
     const { recoveryId } = ctx;
     const review = { conversationId: event.conversationId };
@@ -127,7 +137,6 @@ export function installLearningHook(ctx) {
     const allowed = info.notebookDirectionsOnly ? ctx.knowledgeHolds : [];
     const canReviewChat = () => !ctx.closed && sameChat() && ctx.knowledgeHolds.every(key => allowed.includes(key)) &&
       !ctx.replyRecords.some(reply => reply.id === info.replyId && reply.feedback);
-    const initial = current.turn.learning;
     notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, watchReview, canLearn, canReviewChat,
       initialMode: initial?.mode, scheduledAtStart: initial?.scheduled, policy: ctx.dependencies.machinePolicy,
       notify: recordNotice, kind: request.kind, outcome, info,
