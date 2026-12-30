@@ -61,5 +61,5 @@ export default {
     event_log_query: eventLogQuery,
     event_log_list: (args, { signal } = {}) => listEventLogs(args, { signal }),
   },
-  guidance: "Event logs: use event_log_query (filtered, grouped) instead of raw Get-WinEvent. Before troubleshooting a provider/id, read its known_fixes or memory_search with application set to the group's memory_scope; after a fix is confirmed to work, memory_save it with application set to that memory_scope.",
+  guidance: "Event logs: use event_log_query (filtered, grouped) instead of raw Get-WinEvent. Before troubleshooting a provider/id, read its known_fixes or memory_search with application set to the group's memory_scope. If the user asks to remember a confirmed fix, use memory_save with application set to that memory_scope.",
 };

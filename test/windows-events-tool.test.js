@@ -105,6 +105,10 @@ test("the event query sends its time window as epoch milliseconds, never as date
   assert.match(script, /\$params = ConvertFrom-EdithJson \(/);
 });
 
+test("event guidance scopes a confirmed fix only when the user asks to remember it", () => {
+  assert.match(feature.guidance, /If the user asks to remember a confirmed fix, .*memory_save.*memory_scope/);
+});
+
 test("known fixes come from memories scoped to the event's provider/id", () => {
   const scope = events.eventMemoryScope("Service Control Manager", 7000);
   assert.equal(scope, "event-service-control-manager-7000");

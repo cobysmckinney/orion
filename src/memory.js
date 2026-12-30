@@ -618,9 +618,8 @@ export function memoryIndexText(memories = listMemories(), context = {}) {
 
 function indexText(memories, scopes) {
   const scoped = scopeSummaryLines(scopes);
-  if (!memories.length && !scoped.length) {
-    return "No saved memories yet. Save durable facts about the user with memory_save when you learn them.";
-  }
+  // The cached index can outlive a change of learning mode.
+  if (!memories.length && !scoped.length) return "No saved memories yet.";
   const lines = [];
   let used = 0, omitted = 0;
   for (const memory of [...memories].sort((a, b) => b.updated.localeCompare(a.updated))) {
