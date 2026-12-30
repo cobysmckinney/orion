@@ -110,6 +110,8 @@
 //                shell session; the next call then starts in the new one.
 //   onRequestFinished(event, { state, agentId }): after each request ends, optional;
 //                must return quickly (start background work, do not await it)
+//                event.withModel(signal, run) admits one background request.
+//                In run, check permission before using event.callModel.
 //   settle(state):             resolves when the background work this state started has
 //                ended, optional (may be async). An unattended run awaits it, for a
 //                bounded time, before its agent quits (settleFeatureStates); a chat
