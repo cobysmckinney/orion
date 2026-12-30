@@ -192,12 +192,14 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       path = uniquePath(folder, safeFileName(item.getFilename()), candidate => downloadPathTaken(candidate, downloads));
       item.setSavePath(path);
     } catch { event.preventDefault(); return; }
-    const sequence = nextDownload++;
-    const entry = { id: `d${sequence}`, sequence, name: basename(path), path, state: "progressing", received: 0, total: item.getTotalBytes(),
-      tab: from.id, scope: from.scope,
+    // The source tab and the action that led to it are fixed here. A
+    // popup can start its transfer long after the opener's call returned.
+    const action = from.downloadAction;
+    const entry = { id: `d${nextDownload++}`, name: basename(path), path, state: "progressing", received: 0, total: item.getTotalBytes(),
+      tab: from.id, scope: from.scope, action,
       // Where it came from (the site, for the panel's list), and whether
       // Gizmo's action started it.
-      host: hostOf(linkAddress(safeCall(() => item.getURL()))), byAgent: Boolean(from.run || agentCaused(from)) };
+      host: hostOf(linkAddress(safeCall(() => item.getURL()))), byAgent: Boolean(from.run || agentCaused(from) || (action && action.tab !== from.id)) };
     downloads.unshift(entry);
     trimDownloads(downloads, MAX_DOWNLOADS);
     downloadItems.set(entry.id, item);
@@ -599,11 +601,13 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // scope: whose tab it is (scopeKey): the chat or run that opened it, the
   // only one that sees it. run: the scheduled or bot run, when it is a run's
   // (src/browser/run-channel.js). fromPage: the view is a window a page
-  // opened, about to load its page.
-  function adopt(viewInstance, { activate = true, owner = "user", scope = "", run = null, fromPage = false, opening = false } = {}) {
+  // opened, about to load its page. openedBy: the action in the opener, if
+  // any. The popup inherits it until its own first action or a take-over.
+  function adopt(viewInstance, { activate = true, owner = "user", scope = "", run = null, fromPage = false, opening = false, openedBy = null } = {}) {
     const tab = { id: `t${nextTab++}`, view: viewInstance, host: null, owner, scope, run, handoff: null, agentAt: 0, crashed: false, queue: Promise.resolve(), lastStatus: 0, opening,
       // The one operation running in the tab, and when the last action ended.
       running: null, actedAt: 0, refusedRequests: new Set(), pendingOperations: 0,
+      openedBy, downloadAction: openedBy,
       // A ref from a previous page must never name a new control, even
       // after unloading this tab and replacing its page driver.
       refSequence: { next: 1 },
@@ -674,6 +678,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       // is the opener's chat's or run's tab, never another's.
       const run = tab.run ?? null;
       const owner = run || agentCaused(tab) ? "agent" : "user";
+      const openedBy = owner === "agent" ? tab.downloadAction : null;
       // Only what Gizmo opens counts toward its limit in the chat.
       const refused = !isWebUrl(url) ? "not_web" : owner === "agent" && agentOpened(tab.scope) >= maxChatTabs ? "tab_limit" : !makeRoom(tab) ? "loaded_limit" : null;
       if (refused) { refusePageRequest(tab, refused); return { action: "deny" }; }
@@ -683,7 +688,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       // the rest of a tab's are named again, or its dialogs would be native.
       return { action: "allow", overrideBrowserWindowOptions: { webPreferences: { ...TAB_PREFERENCES } },
         createWindow: (options) => adopt(new WebContentsView({ ...options,
-          webPreferences: { ...options.webPreferences, session: profiles.session(tab.scope), ...TAB_PREFERENCES } }), { owner, scope: tab.scope, run, activate: !run, fromPage: true }).view.webContents };
+          webPreferences: { ...options.webPreferences, session: profiles.session(tab.scope), ...TAB_PREFERENCES } }),
+          { owner, scope: tab.scope, run, activate: !run, fromPage: true, openedBy }).view.webContents };
     });
     // No Bluetooth device is chosen for a page (Electron would pick the first one found).
     refuseBluetoothChoice(contents, () => { if (current()) refusePageRequest(tab, "bluetooth"); });
@@ -1346,6 +1352,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   function giveControlToUser(tab) {
     const running = tab.running;
     tab.running = null;
+    // Manual downloads get a new identity. Keep a wait for an interrupted
+    // action attached to its own files until the next action starts.
+    tab.downloadAction = { tab: tab.id, interrupted: running?.acts ? tab.downloadAction : null };
     tab.actedAt = 0;
     tab.activity = null;
     running?.controller.abort(new Error("The user took over this tab."));
@@ -1442,28 +1451,30 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       const refused = unavailableTab(tab, signal);
       if (refused) return withHandBack(refused, paused);
       const acts = browserOperationEffect(operation) === "mutating";
+      // Object identity distinguishes even two identical actions in this
+      // tab. Assign it only when the action actually starts in the queue.
+      const action = acts ? { tab: tab.id } : null;
+      if (action) tab.downloadAction = action;
       const controller = new AbortController();
       const control = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
       tab.running = { controller, acts };
       startActivity(tab, operation, args);
       markAgent(tab);
-      if (acts) {
-        // The response headers that start a download can come after the
-        // action returns. A later wait must not pick up an earlier file.
-        tab.firstDownload = nextDownload;
-      }
       try {
         const result = await work(control);
         controller.signal.throwIfAborted();
-        return withHandBack(withRefusedRequests(tab, result), paused);
+        const reported = action ? withActionResults(tab.scope, action, result) : result;
+        return withHandBack(withRefusedRequests(tab, reported), paused);
       } catch (error) {
         if (controller.signal.aborted && !signal?.aborted) {
           // Input already dispatched cannot be recalled. Never resume it or
           // claim the page received nothing, even if hand-back was immediate.
           const where = livePage(tab) ? tab.driver.location() : { tab_closed: true };
           const message = controller.signal.reason.message;
-          return withHandBack(acts ? outcomeUnknown(`${message} Some input may have reached the page. Check it before repeating the action.`, where)
-            : { error: message, ...where }, paused);
+          const interrupted = acts
+            ? outcomeUnknown(`${message} Some input may have reached the page. Check it before repeating the action.`, where)
+            : { error: message, ...where };
+          return withHandBack(action ? withActionResults(tab.scope, action, interrupted) : interrupted, paused);
         }
         // Failed after the user handed the tab back: the note still reaches Gizmo (run).
         if (paused && error && typeof error === "object") error.handedBack = paused;
@@ -1503,19 +1514,14 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     ].filter(Boolean).join(" ");
   }
 
-  // The downloads that began while an operation in `tab` ran; they count as
-  // that tab's for wait_for download, also those a window it opened started.
-  // Only the tab's own caller's (the same chat or run): another's downloads
-  // are not this one's to see. Only from this tab, a tab that
-  // opened during the operation (knownTabs: those open before it), or no
-  // tab: the user's own download in another tab is not the operation's (#516).
-  function downloadsSince(known, tab, knownTabs) {
-    const fromHere = (entry) => entry.tab === null || entry.tab === tab.id || !knownTabs.has(entry.tab);
-    const started = downloads.filter((entry) => !known.has(entry.id) && entry.scope === tab.scope && fromHere(entry));
-    for (const entry of started) entry.via = tab.id;
-    if (!started.length) return {};
+  // Other actions and manual tabs can be opening windows and downloading
+  // in this same chat at the same time. Reporting never assigns ownership.
+  function withActionResults(scope, action, result) {
+    const opened = agentTabs(scope).filter(tab => tab.openedBy === action).map(describeTab);
+    const started = downloads.filter(entry => entry.scope === scope && entry.action === action);
     const note = downloadNote(started);
-    return { downloads: started.map(agentDownload), ...(note ? { downloads_note: note } : {}) };
+    return { ...result, ...(opened.length ? { opened_tabs: opened } : {}),
+      ...(started.length ? { downloads: started.map(agentDownload) } : {}), ...(note ? { downloads_note: note } : {}) };
   }
 
   // wait_for download: this tab's newest download reaches its end (completed,
@@ -1525,8 +1531,11 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   async function waitForDownload(tab, { timeout_ms: timeoutMs = MAX_WAIT_MS }, signal) {
     const started = Date.now();
     const view = tab.view;
-    const newest = () => downloads.find((entry) => entry.sequence >= (tab.firstDownload ?? 1) &&
-      (entry.tab === tab.id || entry.via === tab.id));
+    // The latest action can also have started a file in a popup. A wait in
+    // the popup itself only sees its own files, never a sibling's.
+    const action = tab.downloadAction?.interrupted ?? tab.downloadAction;
+    const newest = () => downloads.find(entry => entry.scope === tab.scope && entry.action === action &&
+      (entry.tab === tab.id || action?.tab === tab.id));
     const where = () => (livePage(tab, view) ? tab.driver.location() : { tab_closed: true });
     for (;;) {
       const entry = newest();
@@ -1572,9 +1581,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       return { ok: true, downloads: downloads.filter((entry) => entry.scope === scope).map(({ name, path, state, received, total, tab }) => ({ name, path, state, bytes: received, ...(total ? { total_bytes: total } : {}), ...(tab ? { tab } : {}) })) };
     }
     if (BOOKMARK_OPERATIONS.has(operation)) return bookmarkOperation(operation, args, scope);
-    const knownDownloads = new Set(downloads.map((entry) => entry.id));
     if (operation === "open") {
-      const known = new Set(tabs.keys());
       // At the chat's limit: its own tabs, so one can be closed or reused.
       if (agentOpened(scope) >= maxChatTabs) return notExecuted(`${atTabLimit(scope)} Close one Gizmo opened (close_tab) or navigate one of these, then try again. Nothing was opened.`, { tabs: agentTabs(scope).map(describeTab) });
       // A run's tab opens out of the way: nobody asked to watch it.
@@ -1589,7 +1596,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
         if (!tab.takenOver && tabs.has(tab.id) && !tab.view.webContents.isDestroyed()) closeTab(tab.id);
         throw error;
       }
-      return { ...result, tab: tab.id, ...(tab.lastStatus >= 400 ? { http_status: tab.lastStatus } : {}), ...downloadsSince(knownDownloads, tab, known), ...certificateWait(tab, unattended) };
+      return { ...result, tab: tab.id, ...(tab.lastStatus >= 400 ? { http_status: tab.lastStatus } : {}), ...certificateWait(tab, unattended) };
     }
     const tab = agentTab(args.tab, scope, { wake: operation !== "close_tab" });
     const refused = unavailableTab(tab, signal, { canWait: true });
@@ -1617,7 +1624,6 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     if (tab.crashed) {
       if (operation !== "reload" && operation !== "navigate") return notExecuted("This tab's page crashed. Reload it (operation reload) or navigate somewhere, then continue.");
     }
-    const known = new Set(tabs.keys());
     const { tab: _tab, ...rest } = args;
     // Capture the approved question, or the one reported to Gizmo, before
     // waiting behind another action. An earlier answer can reveal a new one.
@@ -1626,13 +1632,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     const work = waitsForDownload ? control => waitForDownload(tab, rest, control)
       : tabOperations[operation] ? control => tabOperations[operation](tab, rest, control) : control => tab.driver.run(operation, rest, control);
     const result = await inTab(tab, operation, args, signal, work, holdDeadline);
-    const opened = agentTabs(scope).filter((other) => other.owner === "agent" && !known.has(other.id)).map(describeTab);
     return {
       ...result, tab: tab.id,
       ...(tabOperations[operation] && tab.lastStatus >= 400 ? { http_status: tab.lastStatus } : {}),
-      ...(opened.length ? { opened_tabs: opened } : {}),
-      // (wait_for download reports its own.)
-      ...(waitsForDownload ? {} : downloadsSince(knownDownloads, tab, known)),
       // The operation's own tab closed under it: the tabs that are left.
       ...(result.tab_closed ? { tabs: agentTabs(scope).map(describeTab) } : {}),
       ...certificateWait(tab, unattended),

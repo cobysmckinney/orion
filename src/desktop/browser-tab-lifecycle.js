@@ -31,7 +31,7 @@ export function createTabLifecycle({ tabs, downloads, maxLoadedTabs, viewScope, 
   }
 
   const loadedCount = () => [...tabs.values()].filter((tab) => !tab.unloaded && !tab.view.webContents.isDestroyed()).length;
-  const downloading = (tab) => downloads.some((entry) => entry.state === "progressing" && (entry.tab === tab.id || entry.via === tab.id));
+  const downloading = (tab) => downloads.some((entry) => entry.state === "progressing" && (entry.tab === tab.id || entry.action?.tab === tab.id));
 
   // A tab that may be unloaded: of a chat out of view that is not working,
   // and with nothing waiting in it. A run's tabs and the chat in view's never are.
