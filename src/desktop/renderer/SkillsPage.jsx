@@ -1,4 +1,4 @@
-import React, { memo, useContext, useState } from 'react';
+import React, { memo, useContext, useLayoutEffect, useRef, useState } from 'react';
 import { MAIN_BOT } from './bot-appearance.js';
 import { GroupWorkflows } from './GroupWorkflows.jsx';
 import { Markdown } from './Markdown.jsx';
@@ -10,37 +10,54 @@ import { OptionalSkillRow } from './OptionalSkillRow.jsx';
 import { useChatActions } from './chat-actions.js';
 import { inboxDraft } from './bot-editor.js';
 import { readMailAccess } from './app-directory.js';
+import { focusIsLost } from './focus-policy.js';
+import { clearDraft, findDraft, putDraft, strandedDrafts, suggestionProblem } from './skill-drafts.js';
 import { skillCategories, skillLibrary } from './skill-library.js';
-import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, NavigationContext, SearchField, SettingsLink, useLoader, LineDiff, Select, MenuItem, onMenuKeys, useMenu } from './ui.jsx';
+import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, NavigationContext, RowBody, SearchField, SettingsLink, useLoader, LineDiff, Select, MenuItem, onMenuKeys, useMenu } from './ui.jsx';
 import { skillBadge, skillStatsText, skillSourceText, canEditSkill, suggestionChanges, curationActivity, skippedSkillFiles, LEARNING_MODE_LABELS,
   skillTitle, skillIdText, skillSummaryText } from './learning-view.js';
 
 const api = window.orion;
 
-// A text editor for skill Markdown with Save and Cancel. onSave resolves when
-// the text was saved; main checks it and its refusal is shown here.
-function SkillTextEditor({ initial, label, saveLabel, note, onSave, onCancel }) {
-  const [draft, setDraft] = useState(initial);
-  const { run: save, saving, error, setError } = useSubmission(() => onSave(draft));
+// A text editor for skill Markdown with Save and Cancel. The page holds the
+// text (skill-drafts.js). onSave resolves when it was saved; main checks it
+// and its refusal is shown here. problem: why it can no longer be saved. The
+// text then stays to be copied, with any other way out in children.
+function SkillTextEditor({ initial, text, onText, label, saveLabel, note, problem, onSave, onCancel, children }) {
+  const { run: save, saving, error, setError } = useSubmission(() => onSave(text));
   return <div className="skill-editor" aria-busy={saving}>
-    <textarea rows={16} value={draft} aria-label={label} disabled={saving} spellCheck={false} onChange={event => { setDraft(event.target.value); setError(''); }} />
-    <p className="page-note">{draft.length.toLocaleString()} characters. {note}</p>
-    <FormError>{error}</FormError>
+    <textarea rows={16} value={text} aria-label={label} disabled={saving} readOnly={Boolean(problem)} spellCheck={false}
+      onChange={event => { onText(event.target.value); setError(''); }} />
+    <p className="page-note">{text.length.toLocaleString()} characters. {!problem && note}</p>
+    <FormError>{problem || error}</FormError>
     <div className="row-actions">
       <Button small disabled={saving} onClick={onCancel}>Cancel</Button>
-      <Button variant="primary" small disabled={saving || !draft.trim() || draft === initial} onClick={save}>{saveLabel}</Button>
+      <Button variant="primary" small disabled={saving || Boolean(problem) || !text.trim() || text === initial} onClick={save}>{saveLabel}</Button>
+      {children}
     </div>
   </div>;
 }
 
 // Opens a personal skill's Markdown and saves the edit as its next version.
-function SkillEditor({ botId, name, onSaved, onCancel }) {
+// A draft is saved against the version it was opened on, never a later one.
+function SkillEditor({ botId, name, draft, onDraft, onSaved, onCancel }) {
   const source = useLoader(() => api.learning.source(botId, name), 0, name);
-  const data = source.data;
+  const data = draft.source ?? source.data;
   if (!data) return <LoadError request={source} label="this skill" loading />;
-  return <SkillTextEditor initial={data.text} label={`Edit the skill ${name}`} saveLabel="Save as new version"
+  return <SkillTextEditor initial={data.text} text={draft.text ?? data.text} label={`Edit the skill ${name}`} saveLabel="Save as new version"
     note="Saving keeps the current version in Versions, and Undo brings it back."
-    onSave={text => api.learning.edit(botId, name, text, data.version, data.revision).then(onSaved)} onCancel={onCancel} />;
+    onText={text => onDraft({ initial: data.text, text, source: data })}
+    onSave={text => api.learning.edit(botId, name, text, data.version, data.revision).then(() => onSaved(text))} onCancel={onCancel} />;
+}
+
+// Edited text whose skill or suggestion is gone from the list.
+function StrandedEdit({ draft, reason, onDiscard }) {
+  return <article className="row" aria-label={`Unsaved edit of ${draft.name}`}><RowBody>
+    <p className="row-text"><strong>{draft.name}</strong> · Unsaved edit</p>
+    <div className="skill-editor"><textarea readOnly rows={8} value={draft.text} aria-label={`Unsaved text for ${draft.name}`} /></div>
+    <FormError>{reason} Copy any text you want to keep.</FormError>
+    <div className="row-actions"><Button small onClick={onDiscard}>Discard text</Button></div>
+  </RowBody></article>;
 }
 
 // Versions of a learned skill, each with a plain-text diff against the one
@@ -64,10 +81,9 @@ function History({ botId, name, refresh, onChanged, onError }) {
   </div>;
 }
 
-function SkillRow({ botId, skill, onUse, onChanged, onError, focused }) {
+function SkillRow({ botId, skill, draft, onDraft, onUse, onChanged, onError, focused }) {
   const [history, setHistory] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const saved = () => { setEditing(false); onChanged(); };
+  const saved = text => { onDraft(null, text); onChanged(); };
   const badge = skillBadge(skill);
   const stats = skillStatsText(skill);
   const source = skillSourceText(skill);
@@ -76,7 +92,7 @@ function SkillRow({ botId, skill, onUse, onChanged, onError, focused }) {
   // The title and summary are for people (#753); the id is what /skills run
   // and the model use, shown when the title does not already say it.
   const id = skillIdText(skill);
-  return <ExpandableRow data-skill-name={skill.name} focused={focused}
+  return <ExpandableRow data-skill-name={skill.name} focused={focused} startOpen={Boolean(draft)}
     title={<><span>{skillTitle(skill)}</span>{id && <code className="skill-id truncate caption">{id}</code>}{badge && <span className={skill.builtIn ? 'sr-only' : `tag ${badge.tone}`}>{badge.label}</span>}</>}
     sub={<>
       <div className="row-sub">{skillSummaryText(skill)}</div>
@@ -84,12 +100,12 @@ function SkillRow({ botId, skill, onUse, onChanged, onError, focused }) {
       {source && <div className="row-sub skill-stats">{source}</div>}
     </>}>
     {skill.example && <p className="page-note">For example: {skill.example}</p>}
-    {editing
-      ? <SkillEditor botId={botId} name={skill.name} onSaved={saved} onCancel={() => setEditing(false)} />
+    {draft
+      ? <SkillEditor botId={botId} name={skill.name} draft={draft} onDraft={onDraft} onSaved={saved} onCancel={() => onDraft(null)} />
       : <div className="report"><Markdown text={skill.content} /></div>}
     <div className="row-actions">
       <Button variant="primary" small onClick={() => onUse(skill)}>Use skill</Button>
-      {canEditSkill(skill) && !editing && <Button small onClick={() => setEditing(true)}>Edit</Button>}
+      {canEditSkill(skill) && !draft && <Button small onClick={() => onDraft({ name: skill.name })}>Edit</Button>}
       {skill.learned && <Button small aria-expanded={history} onClick={() => setHistory(value => !value)}>Versions</Button>}
       {skill.learned && skill.learned.version > 0 && <Button variant="text" small onClick={undo}>Undo last change</Button>}
       {skill.learned?.origin === 'learned' && <Button variant="text" small onClick={archive}>Archive</Button>}
@@ -112,36 +128,37 @@ function CurationDetails({ item }) {
 
 // A suggested skill can be edited before approval. A merge compares the
 // replacement against every input, including the ones that will be archived.
-function Suggestion({ item, onDecide, onError }) {
-  // Keep the revision the editor opened, even if the list reloads while
-  // the user is correcting the suggested procedure.
-  const [editing, setEditing] = useState(null);
+// draft: the edited text with the suggestion as it was when the editor
+// opened, even if the list reloads while the user is correcting it.
+function Suggestion({ item, draft, onDraft, onDecide, onError }) {
+  const problem = suggestionProblem(item, draft);
   const changes = item.inputs ? null : suggestionChanges(item);
   const { run: decide, saving } = useSubmission((decision, validThrough) => onDecide(item, decision, null, validThrough), onError);
   if (item.kind === 'memory') return <SuggestedMemory item={item} pending={saving} onDecide={(_, decision, _revision, validThrough) => decide(decision, validThrough)} />;
+  const reject = <Button variant="text" small disabled={saving} aria-label={`Reject ${item.title}`} onClick={() => decide('reject')}>Reject</Button>;
   return <ExpandableRow
     title={<><span>{item.name}</span><span className="tag tag-brass">{item.kind === 'skill' ? (item.mode === 'update' ? 'Update' : 'New skill') : item.kind}</span></>}
     sub={<>
       <div className="row-sub">{item.title}</div>
       {item.reason && <div className="row-sub">{item.reason}</div>}
     </>}
-    footer={editing && !item.stale
-      ? <SkillTextEditor initial={editing.preview} label={`Edit the suggestion for ${item.name}`} saveLabel="Approve edited"
-        note="Your text is saved instead of the suggested one."
-        onSave={text => onDecide(editing, 'approve', text)} onCancel={() => setEditing(null)} />
+    footer={draft
+      ? <SkillTextEditor initial={draft.initial} text={draft.text} onText={text => onDraft({ text })} label={`Edit the suggestion for ${item.name}`}
+        saveLabel="Approve edited" note="Your text is saved instead of the suggested one." problem={problem}
+        onSave={text => onDecide(draft.source, 'approve', text)} onCancel={() => onDraft(null)}>
+        {item.stale && reject}
+      </SkillTextEditor>
       : <>
-        {item.stale && <p className="form-error">{item.kind === 'notebook'
-          ? 'This notebook has changed. Reject this suggestion to keep the latest notes.'
-          : item.kind === 'skill' ? 'This skill has changed. Reject the suggestion to keep the latest version.'
-          : 'This suggestion is out of date. Reject it and run /skills curate again to compare the current skills.'}</p>}
+        {problem && <p className="form-error">{problem}</p>}
         <div className="row-actions">
           {!item.stale && <Button variant="primary" small disabled={saving} aria-label={`Approve ${item.title}`} onClick={() => decide('approve')}>Approve</Button>}
-          {item.editable && !item.stale && <Button small disabled={saving} onClick={() => setEditing(item)}>Edit, then approve</Button>}
-          <Button variant="text" small disabled={saving} aria-label={`Reject ${item.title}`} onClick={() => decide('reject')}>Reject</Button>
+          {item.editable && !item.stale && <Button small disabled={saving}
+            onClick={() => onDraft({ name: item.name, initial: item.preview, text: item.preview, source: item })}>Edit, then approve</Button>}
+          {reject}
         </div>
       </>}>
-    {!editing && item.inputs && <CurationDetails item={item} />}
-    {!editing && changes?.text && (changes.isDiff
+    {!draft && item.inputs && <CurationDetails item={item} />}
+    {!draft && changes?.text && (changes.isDiff
       ? <>
         <p className="page-note">Compared with the current {item.kind === 'notebook' ? 'notebook' : 'skill'} · {changes.added} added, {changes.removed} removed.</p>
         <LineDiff diff={changes.text} label={`Changes suggested for ${item.name}`} />
@@ -159,18 +176,37 @@ function LearningMode({ mode }) {
 }
 
 // Learning's suggestions waiting for a decision, and the archived skills.
-function Learning({ botId, view, onChanged, onError }) {
+function Learning({ botId, view, drafts, onDraft, onChanged, onError, page }) {
+  const rows = useRef(null);
+  const decided = useRef(null);
   // Resolves when the decision was applied; the caller shows a refusal.
   const decide = async (item, decision, text = null, validThrough) => {
+    const index = view.suggestions.findIndex(({ id }) => id === item.id);
     const result = await api.learning.decide(botId, item.id, decision, text, item.revision, validThrough);
+    decided.current = { id: item.id, index };
+    onDraft('suggestion', item.id, null, text ?? undefined);
     onChanged();
     if (result.warning) onError(new Error(result.warning));
   };
+  // A decided row leaves with the button that had focus. Go to the row that
+  // takes its place, never to a button in it that decides something.
+  useLayoutEffect(() => {
+    if (!decided.current || view.suggestions.some(({ id }) => id === decided.current.id)) return;
+    const { index } = decided.current;
+    decided.current = null;
+    if (!focusIsLost()) return;
+    const next = rows.current?.children[Math.min(index, view.suggestions.length - 1)];
+    (next?.querySelector('.row-head, input, button') ?? page.current?.querySelector('.row-head'))?.focus();
+  }, [view.suggestions]);
   const unarchive = name => api.learning.unarchive(botId, name).then(onChanged).catch(onError);
-  if (!view.suggestions.length && !view.archived.length) return null;
+  const stranded = drafts.stranded('suggestion', view.suggestions.map(({ id }) => id));
+  if (!view.suggestions.length && !view.archived.length && !stranded.length) return null;
   return <>
     <h2 className="section-title">Learning{view.suggestions.length ? ` · ${view.suggestions.length} to review` : ''}</h2>
-    {view.suggestions.length > 0 && <div className="rows">{view.suggestions.map(item => <Suggestion key={item.id} item={item} onDecide={decide} onError={onError} />)}</div>}
+    {view.suggestions.length > 0 && <div className="rows" ref={rows}>{view.suggestions.map(item => <Suggestion key={item.id} item={item}
+      draft={drafts.find('suggestion', item.id)} onDraft={(fields, saved) => onDraft('suggestion', item.id, fields, saved)} onDecide={decide} onError={onError} />)}</div>}
+    {stranded.map(draft => <StrandedEdit key={draft.id} draft={draft} reason="This suggestion is no longer waiting for review."
+      onDiscard={() => onDraft('suggestion', draft.id, null)} />)}
     {view.archived.length > 0 && <details className="archived-skills subtext">
       <summary>Archived skills ({view.archived.length})</summary>
       <div className="rows">{view.archived.map(item => <div className="rule-row hstack" key={item.name}>
@@ -274,6 +310,18 @@ export const SkillsPage = memo(function SkillsPage({ owner, botId, refresh, onEr
   const learning = lessons.data;
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('');
+  const ownerId = botId ?? MAIN_BOT;
+  // Each draft names its bot, so another bot's list never finds it.
+  const [edits, setEdits] = useState([]);
+  const page = useRef(null);
+  const drafts = {
+    find: (kind, id) => findDraft(edits, { owner: ownerId, kind, id }),
+    stranded: (kind, present) => strandedDrafts(edits, { owner: ownerId, kind }, present),
+  };
+  const setDraft = (kind, id, fields, savedText) => {
+    const place = { owner: ownerId, kind, id };
+    setEdits(all => fields ? putDraft(all, place, fields) : clearDraft(all, place, savedText));
+  };
   const changed = () => { setVersion(value => value + 1); onChanged?.(); };
   const { run, saving, error, setError } = useSubmission(async (name, enabled) => {
     optional.setData(await api.setOptionalSkill(botId, name, enabled));
@@ -288,7 +336,6 @@ export const SkillsPage = memo(function SkillsPage({ owner, botId, refresh, onEr
   ];
   const searching = Boolean(query.trim() || filter);
   const actions = useChatActions();
-  const ownerId = botId ?? MAIN_BOT;
   const compose = (text, options) => onCompose(ownerId, text, options);
   const library = {
     disabled: saving || !optional.data, demo: optional.data?.demo, owner: ownerId, mailAccess: apps => readMailAccess(api, ownerId, apps), name: owner.qualifiedName ?? owner.name,
@@ -300,7 +347,8 @@ export const SkillsPage = memo(function SkillsPage({ owner, botId, refresh, onEr
     ? compose('Use ask_bot to get a second opinion. ', { invite: true })
     : compose(`/skills run ${skill.name} `);
   const rows = skills => <div className="rows">{skills.map(skill =>
-    <SkillRow botId={botId} key={skill.name} skill={skill} focused={skill.name === focus} onUse={use} onChanged={changed} onError={onError} />)}</div>;
+    <SkillRow botId={botId} key={skill.name} skill={skill} focused={skill.name === focus} onUse={use}
+      draft={drafts.find('skill', skill.name)} onDraft={(fields, saved) => setDraft('skill', skill.name, fields, saved)} onChanged={changed} onError={onError} />)}</div>;
   return <LibraryPanel label="Skills" embedded={embedded} className={picker ? 'apps-page' : undefined}>
     <div className="app-directory skill-library">
       {picker && <div className="skills-heading wrap-row">
@@ -315,7 +363,7 @@ export const SkillsPage = memo(function SkillsPage({ owner, botId, refresh, onEr
         <DirectoryPicker kind="category" label="Filter skills" current={filters.find(item => item.id === filter)}
           options={filters} onChoose={setFilter} renderOption={item => <span>{item.name}</span>} />
       </div>
-      <div key={owner.id}>
+      <div key={owner.id} ref={page}>
         <LoadError request={skills} label="skills" />
         <LoadError request={optional} label="optional skills" />
         <FormError>{error}</FormError>
@@ -323,13 +371,15 @@ export const SkillsPage = memo(function SkillsPage({ owner, botId, refresh, onEr
         <LoadError request={lessons} label="suggestions" />
         {learning && !searching && <>
           <LearningMode mode={learning.mode} />
-          <Learning botId={botId} view={learning} onChanged={changed} onError={onError} />
+          <Learning botId={botId} view={learning} drafts={drafts} onDraft={setDraft} page={page} onChanged={changed} onError={onError} />
         </>}
         {!filter && <GroupWorkflows key={ownerId} botId={botId} refresh={revision} query={query} />}
         {data && searching && !personal.length && !builtIn.length && !options.length && <Empty title="Nothing matches">Try other words or choose All categories.</Empty>}
         {data && (!searching || personal.length > 0) && <>
           <h2 className="section-title">Yours</h2>
           <SkippedFiles files={skippedSkillFiles(learning)} />
+          {!searching && drafts.stranded('skill', data.map(skill => skill.name)).map(draft => <StrandedEdit key={draft.id} draft={draft}
+            reason="This skill is no longer in this bot’s library." onDiscard={() => setDraft('skill', draft.id, null)} />)}
           {personal.length
             ? rows(personal)
             : <Empty title="No skills of your own yet">Choose Add skill to teach this bot a procedure.</Empty>}
