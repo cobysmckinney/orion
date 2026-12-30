@@ -14,6 +14,8 @@ Reads and pages local text. Returns the SHA-256 revision of the complete raw fil
 
 Lists a folder: each entry's name, type (file, dir, link, other), `size_bytes` for files and modified time. `sort` is name (default), modified (newest first) or size (largest first). At most `max_items` entries are returned (200 by default, 500 at most); while more remain, `next_start` is the start of the next page.
 
+When sorting by size or modification time, later pages can reuse the same listing for up to 30 seconds. Keep the same sort and pass `next_start` as `start` to continue. Request the first page again to see fresh sizes and dates.
+
 Results of the file tools name their file as `path`, always absolute. Every paged result (`read_file`, `list_files`, `extract_document`, `read_document_excerpt`, `web_fetch`) carries `next_start` while more remains: pass it back as that tool's `start`.
 
 ### edit_file(path, old_str, new_str, expected_revision, overwrite)
