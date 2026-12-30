@@ -41,7 +41,7 @@ main() {
   local channel=${chosen_channel:-stable}
   local bin_dir=${chosen_bin:-$HOME/.local/bin}
   local os directory node installer code
-  # What a failure leaves: nothing installed, or an installed copy as it was.
+  # Before the release installer runs, a failure leaves any existing copy as it was.
   local existing='' nothing='Nothing was installed.'
 
   # What the installer prints: a heading, one line per finished step, closing
@@ -135,9 +135,13 @@ main() {
   if [[ -n $chosen_channel ]]; then arguments+=(--channel "$channel"); fi
   code=0
   "$node" "$installer" "${arguments[@]}" || code=$?
-  # The download or its verification failed, and install.mjs has said why.
+  # An older installer can save a channel choice before setup fails.
   # 3: there was nothing to do (the installed copy is up to date).
-  if [[ $code != 0 && $code != 3 ]]; then closing "$red" "$nothing" >&2; exit 1; fi
+  if [[ $code != 0 && $code != 3 ]]; then
+    if [[ -n $existing ]]; then nothing='The update did not finish.'; fi
+    closing "$red" "$nothing" >&2
+    exit 1
+  fi
 
   # The command names the folder by its real path: the launcher of a copy
   # installed earlier does nothing when it is reached through a symbolic link.
