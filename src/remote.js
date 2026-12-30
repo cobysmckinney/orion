@@ -207,7 +207,7 @@ $__queue = New-Object System.Collections.Queue
 $__index = @{}
 $__i = 0
 foreach ($__h in @($__spec.hosts)) { $__index[[string]$__h.name] = $__i; $__i++ }
-function Save-EdithHostResult([string]$Name) {
+function Save-GizmoHostResult([string]$Name) {
   $__file = Join-Path ([string]$__spec.result_dir) ('host-' + [string]$__index[$Name] + '.json')
   [System.IO.File]::WriteAllText($__file, (ConvertTo-Json -InputObject $__results[$Name] -Depth 4 -Compress), $__utf8)
 }
@@ -278,21 +278,29 @@ try {
   $__block = [scriptblock]::Create(${psEmbeddedText(REMOTE_COMMAND_BLOCK)})
   foreach ($__h in @($__spec.hosts)) {
     if (-not $__results[[string]$__h.name].error) { $__queue.Enqueue($__h) }
-    Save-EdithHostResult ([string]$__h.name)
+    Save-GizmoHostResult ([string]$__h.name)
   }
   $__timeout = [double]$__spec.timeout_ms
   while ($__queue.Count -gt 0 -or $__running.Count -gt 0) {
     while ($__queue.Count -gt 0 -and $__running.Count -lt [int]$__spec.parallel) {
       $__h = $__queue.Dequeue()
+      # Invoke-Command can submit the job before it returns a handle. Save
+      # this transition first: finally cannot find it in either collection yet.
+      $__name = [string]$__h.name
+      $__r = $__results[$__name]
+      $__r.issuing = $true
+      Save-GizmoHostResult $__name
       try {
-        $__job = Invoke-Command -Session $global:EdithRemoteSessions[[string]$__h.name] -ScriptBlock $__block -ArgumentList ([string]$__spec.command) -AsJob -ErrorAction Stop
-        $__running[$__job.Id] = @{ name = [string]$__h.name; job = $__job; started = [DateTime]::UtcNow }
-        $__results[[string]$__h.name].started = $true
+        $__job = Invoke-Command -Session $global:EdithRemoteSessions[$__name] -ScriptBlock $__block -ArgumentList ([string]$__spec.command) -AsJob -ErrorAction Stop
+        $__running[$__job.Id] = @{ name = $__name; job = $__job; started = [DateTime]::UtcNow }
+        $__r.started = $true
       } catch {
-        $__results[[string]$__h.name].error = 'Could not start the command: ' + $_.Exception.Message
-        $__results[[string]$__h.name].duration_ms = 0
+        $__r.outcome_unknown = $true
+        $__r.error = 'Could not confirm whether the command started: ' + $_.Exception.Message
+        $__r.duration_ms = 0
       }
-      Save-EdithHostResult ([string]$__h.name)
+      $__r.Remove('issuing')
+      Save-GizmoHostResult $__name
     }
     if ($__running.Count -eq 0) { continue }
     [void](Wait-Job -Job @($__running.Values | ForEach-Object { $_.job }) -Any -Timeout 1)
@@ -344,7 +352,7 @@ try {
       }
       Remove-Job -Job $__job -Force -ErrorAction SilentlyContinue
       $__running.Remove($__id)
-      Save-EdithHostResult $__entry.name
+      Save-GizmoHostResult $__entry.name
     }
   }
 } finally {
@@ -352,14 +360,15 @@ try {
     Stop-Job -Job $__entry.job -ErrorAction SilentlyContinue
     Remove-Job -Job $__entry.job -Force -ErrorAction SilentlyContinue
     $__results[$__entry.name].cancelled = $true
-    $__results[$__entry.name].error = 'Stopped before the remote command finished; its outcome is unknown.'
-    Save-EdithHostResult $__entry.name
+    $__results[$__entry.name].outcome_unknown = $true
+    $__results[$__entry.name].error = 'Gizmo did not receive a result. The remote outcome is unknown.'
+    Save-GizmoHostResult $__entry.name
   }
   while ($__queue.Count -gt 0) {
     $__name = [string]$__queue.Dequeue().name
     $__results[$__name].not_executed = $true
     $__results[$__name].error = 'Not started: the run was stopped before this host''s turn; nothing ran there.'
-    Save-EdithHostResult $__name
+    Save-GizmoHostResult $__name
   }
 }
 `;
@@ -397,16 +406,32 @@ function readHostResults(directory, hosts) {
 // (timeout, cancel, lost session) before its finally block could mark it.
 function completeHostResult(saved, run) {
   if (saved.error || typeof saved.exit_code === "number") return saved;
-  if (!saved.started) return { ...saved, not_executed: true, error: "Not started: the run was stopped before this host's turn; nothing ran there." };
-  return { ...saved, ...(run.timed_out ? { timed_out: true } : { cancelled: true }), error: "Stopped before the remote command finished; its outcome is unknown." };
+  if (!saved.started && !saved.issuing) return { ...saved, not_executed: true, error: "Not started: the run was stopped before this host's turn; nothing ran there." };
+  return { ...saved, outcome_unknown: true, error: "Gizmo did not receive a result. The remote outcome is unknown.",
+    ...(run.timed_out ? { timed_out: true } : {}), ...(run.cancelled ? { cancelled: true } : {}) };
 }
 
-// The budget of a whole WinRM run: connecting, then each wave of `parallel`
-// hosts with its own timeout. It is not cut to run_shell's 300 s, which would
-// stop hosts still waiting for their turn.
-export function winRmRunBudget(hostCount, parallel, timeoutMs) {
-  const waves = Math.ceil(hostCount / Math.max(1, parallel));
-  return Math.min(MAX_INTERNAL_TIMEOUT_MS, OPEN_TIMEOUT_MS * 2 + waves * (timeoutMs + 2_000) + 10_000);
+// Mirror buildWinRmScript's sequential connection groups. With a cold cache
+// each endpoint may need every distinct address, throttled within its group.
+function winRmOpeningWaves(hosts, parallel) {
+  const groups = new Map();
+  for (const host of hosts) {
+    const key = JSON.stringify([host.port, host.use_ssl, host.credential_path, host.endpoints]);
+    if (!groups.has(key)) groups.set(key, { addresses: new Set(), attempts: host.endpoints.length });
+    groups.get(key).addresses.add(host.address);
+  }
+  let waves = 0;
+  for (const { addresses, attempts } of groups.values()) waves += Math.ceil(addresses.size / parallel) * attempts;
+  return waves;
+}
+
+// Commands run after all connections open. Each named host needs its own
+// command slot, including aliases that shared a connection.
+export function winRmRunBudget(hosts, parallel, timeoutMs) {
+  const limit = Math.max(1, parallel);
+  const openingMs = winRmOpeningWaves(hosts, limit) * OPEN_TIMEOUT_MS;
+  const commandMs = Math.ceil(hosts.length / limit) * (timeoutMs + 2_000);
+  return Math.min(MAX_INTERNAL_TIMEOUT_MS, openingMs + commandMs + 10_000);
 }
 
 // Returns the WinRM transport: (request) => per-host results. `sessionFor`
@@ -418,7 +443,7 @@ export function createWinRmTransport({ sessionFor, credentialDir } = {}) {
     const directory = mkdtempSync(join(tmpdir(), "orion-remote-"));
     try {
       const spec = { hosts: hosts.map((host) => winRmHostSpec(host, { credentialDir })), command, timeout_ms: timeoutMs, parallel, open_timeout_ms: OPEN_TIMEOUT_MS, result_dir: directory };
-      const budget = winRmRunBudget(hosts.length, parallel, timeoutMs);
+      const budget = winRmRunBudget(spec.hosts, parallel, timeoutMs);
       const run = await session.run({ command: buildWinRmScript(spec), timeout_ms: budget }, { signal, maxTimeoutMs: budget });
       const saved = readHostResults(directory, hosts);
       if (saved.some(Boolean)) {
@@ -509,6 +534,28 @@ export async function runSsh(host, command, options = {}) {
   return { host: host.name, error: "No shell to run the command in.", duration_ms: 0 };
 }
 
+// Exit 255 can also mean the connection was lost after dispatch, even if
+// the command was silent. Only a single, explicit setup failure with no
+// stdout is evidence that the client could not start the command.
+function sshExit255(host, { output, stderr = "", output_truncated }) {
+  const reason = stderr.trim();
+  if (!output && !output_truncated && reason.length <= 500) {
+    const address = host.address.toLowerCase();
+    const denied = /^(?:\S+@(\S+): )?Permission denied \([\w.,@-]+\)\.?$/i.exec(reason);
+    if (denied && (!denied[1] || denied[1].toLowerCase() === address)) {
+      return { connect_failed: true, error: `${reason} Gizmo uses key authentication only (BatchMode).` };
+    }
+    if (/^Host key verification failed\.$/i.test(reason)) {
+      return { connect_failed: true, error: `${reason} The host key must already be known.` };
+    }
+    const failure = /^ssh: (?:Could not resolve hostname|connect to host) (\S+)(?: port (\d+))?: .+$/i.exec(reason);
+    if (failure && failure[1].toLowerCase() === address && (!host.port || !failure[2] || Number(failure[2]) === host.port)) {
+      return { connect_failed: true, error: reason };
+    }
+  }
+  return { outcome_unknown: true, error: "SSH exited with code 255. The remote outcome is unknown. Check the host before retrying." };
+}
+
 function runSshWith(host, command, { timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, signal, spawnProcess = spawn, onOutput, shell } = {}) {
   if (spawnProcess === spawn) refuseLiveRemoteUnderTests("SSH");
   return new Promise((resolve) => {
@@ -541,7 +588,7 @@ function runSshWith(host, command, { timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, sign
       else if (code == null) { result.outcome_unknown = true; result.error = "SSH ended without an exit code. The remote outcome is unknown."; }
       else {
         result.exit_code = code;
-        if (code === 255) result.error = `ssh could not connect or authenticate: ${stderr.trim().split(/\r?\n/).slice(-2).join(" ").slice(0, 300) || "exit 255"}. Gizmo uses key authentication only (BatchMode); the host key must already be known.`;
+        if (code === 255) Object.assign(result, sshExit255(host, result));
       }
       resolve(result);
     }
@@ -651,16 +698,23 @@ export async function runRemote(args = {}, { signal, state, winrm, ssh = runSsh,
   const started = Date.now();
   const winrmHosts = targets.filter((host) => host.transport === "winrm");
   const sshHosts = targets.filter((host) => host.transport === "ssh");
-  const [winrmResults, sshResults] = await Promise.all([
-    winrmHosts.length
-      ? Promise.resolve(winrm ? winrm({ hosts: winrmHosts, command, timeoutMs, parallel, signal, state }) : winrmHosts.map((host) => ({ host: host.name, error: "WinRM is unavailable." })))
-        .catch((error) => winrmHosts.map((host) => ({ host: host.name, error: error.message, outcome_unknown: true })))
-      : [],
-    mapLimit(sshHosts, parallel, (host) => withHostTimeout(host, timeoutMs, signal, (hostSignal) => ssh(host, command, { timeoutMs, signal: hostSignal,
+  // WinRM runs one batch with a fixed throttle. Give it a proportional share
+  // when the hosts don't all fit, leaving room for SSH unless parallel is one.
+  const winrmParallel = targets.length <= parallel ? parallel : Math.max(1, Math.floor(parallel * winrmHosts.length / targets.length));
+  const winrmBatch = winrmHosts.length
+    ? Promise.resolve(winrm ? winrm({ hosts: winrmHosts, command, timeoutMs, parallel: winrmParallel, signal, state }) : winrmHosts.map((host) => ({ host: host.name, error: "WinRM is unavailable." })))
+      .catch((error) => winrmHosts.map((host) => ({ host: host.name, error: error.message, outcome_unknown: true })))
+    : [];
+  // Reserve one worker per possible active WinRM host. Once the batch
+  // settles, those same workers can pick up any remaining SSH hosts.
+  const reserved = winrmHosts.slice(0, winrmParallel);
+  const sshResults = await mapLimit([...reserved, ...sshHosts], parallel, async (host) => {
+    if (host.transport === "winrm") { await winrmBatch; return; }
+    return withHostTimeout(host, timeoutMs, signal, (hostSignal) => ssh(host, command, { timeoutMs, signal: hostSignal,
       ...(onOutput ? { onOutput: prefixLines(chunk => { if (!hostSignal.aborted) onOutput(chunk); }, targets.length > 1 ? `[${host.name}] ` : "") } : {}) }))
-      .catch((error) => ({ host: host.name, error: error.message, outcome_unknown: true }))),
-  ]);
-  const byName = new Map([...winrmResults, ...sshResults].filter(Boolean).map((result) => [result.host, result]));
+      .catch((error) => ({ host: host.name, error: error.message, outcome_unknown: true }));
+  });
+  const byName = new Map([...(await winrmBatch), ...sshResults].filter(Boolean).map((result) => [result.host, result]));
   const results = targets.map((host) => byName.get(host.name) ?? { host: host.name, outcome_unknown: true, error: "No result was reported for this host." });
   const budget = Math.max(200, Math.min(3_000, Math.floor(RESULT_TABLE_BUDGET / targets.length)));
   const rows = targets.map((host, index) => rowFor(results[index], host, budget));
