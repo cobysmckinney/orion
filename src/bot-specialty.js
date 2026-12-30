@@ -13,8 +13,34 @@ function source(mission) {
   return createHash("sha256").update(mission).digest("hex");
 }
 
+// Remove explicitly named private data before asking the model. The same
+// spans are checked on the way back, including suggestions from older builds.
+// Keep the work on either side of a declaration available for classification.
+const nameField = /\b(?:(?<party>client|customer|company|contact|account|project|vendor|supplier|team)|code[ -]?name|(?:private|internal|confidential|sensitive|secret|restricted)\s+(?:name|alias|code|identifier|id))\b/giu;
+const namePrefix = /^(?:(?:code[ -]?name|name|alias|identifier|id)\b\s*)?(?:(?:is|was|named|called)\b\s*)?[:=–—-]?\s*/iu;
+
+function maskNames(mission, collect) {
+  const clauses = mission.split(/([.,;!?\r\n。！？]+|\s+(?:and|but|then)\s+(?=\p{Ll}))/u);
+  return clauses.map(clause => {
+    for (const field of clause.matchAll(nameField)) {
+      const start = field.index + field[0].length;
+      const tail = clause.slice(start).trim();
+      const value = tail.replace(namePrefix, "");
+      if (!value) continue;
+      // A bare subject may describe "project reports" or "Customer Support".
+      // A quoted value or a proper name following "client" identifies a party.
+      if (field.groups.party && value === tail && !/^[\p{Quotation_Mark}`]/u.test(value)) {
+        if (!/^\p{Ll}/u.test(field[0]) || !/^\p{Lu}/u.test(value)) continue;
+      }
+      collect?.(value);
+      return clause.slice(0, start) + " [private]";
+    }
+    return clause;
+  }).join("");
+}
+
 function promptFor(mission) {
-  const instructions = redactText(mission)
+  const instructions = maskNames(redactText(mission))
     .replace(/(?:https?:\/\/|www\.|[a-z]:[\\/]|(?:^|\s)[~/]\/?)\S+|[^\s@]+@\S+/giu, " [private]")
     .replace(/\b(?:\p{L}+[-_]?)?\d{3,}[\p{L}\p{N}-]*\b/gu, "[id]");
   return [
@@ -35,20 +61,44 @@ function promptFor(mission) {
 // Compare words without letting punctuation, accents or case hide a copy.
 // Keep the original spelling for display.
 function comparisonText(text) {
-  return text.normalize("NFKD").toLowerCase().replace(/[\p{M}\p{Cf}]/gu, "")
+  return text.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "")
+    .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2").toLowerCase()
+    .replace(/['’]s(?!\p{L})/gu, "")
     .replace(/(?<=\p{L})['’](?=\p{L})/gu, "")
     .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
-function includesQuotedText(role, mission) {
+// Join only whole words, so "Amber-Orchard" also matches "AmberOrchard"
+// without matching "AI" inside "email" or "HR" across "research reports".
+function labelTerms(role) {
+  const words = role.split(" ");
+  const terms = new Set();
+  for (let i = 0; i < words.length; i++) {
+    let term = "";
+    for (let j = i; j < words.length; j++) {
+      term += words[j];
+      terms.add(term);
+    }
+  }
+  return terms;
+}
+
+function includesPrivateText(role, mission) {
   // Apostrophes inside words do not open or close a quotation.
   const quoted = /"[^"]+"|“[^”]+”|„[^“]+“|«[^»]+»|「[^」]+」|『[^』]+』|`[^`]+`|(?<![\p{L}\p{M}\p{N}])['‘].*?['’](?![\p{L}\p{M}\p{N}])/gu;
-  const compact = role.replaceAll(" ", "");
-  for (const [literal] of mission.normalize("NFKC").matchAll(quoted)) {
-    const name = comparisonText(literal).replaceAll(" ", "");
-    if (!name) continue;
-    // A single letter (e.g. column "A") must match a whole word.
-    if (name.length === 1 ? role.split(" ").includes(name) : compact.includes(name)) return true;
+  const terms = labelTerms(role);
+  const privateTerms = new Set();
+  const profile = mission.normalize("NFKC");
+  for (const [literal] of profile.matchAll(quoted)) {
+    privateTerms.add(comparisonText(literal).replaceAll(" ", ""));
+  }
+  maskNames(profile, value => {
+    const words = comparisonText(value).split(" ");
+    privateTerms.add(words.join(""));
+    for (const word of words) privateTerms.add(word);
+  });
+  for (const term of privateTerms) {
+    if (terms.has(term) || (/\p{Ideographic}/u.test(term) && role.includes(term))) return true;
   }
   return false;
 }
@@ -58,7 +108,7 @@ function includesQuotedText(role, mission) {
 function copiesInstructions(label, mission) {
   const role = comparisonText(label);
   const text = comparisonText(mission);
-  if (role === text || includesQuotedText(role, mission)) return true;
+  if (role === text || includesPrivateText(role, mission)) return true;
   const parts = role.split(" ");
   const padded = ` ${text} `;
   for (let i = 0; i + 2 < parts.length; i++) {
