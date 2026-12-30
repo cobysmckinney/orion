@@ -6,7 +6,7 @@ import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { readLearningConfig, reserveTeamDialogue } from "./state.js";
 import { teamDialogue } from "./team-dialogue.js";
-import { claimTeamChat, currentTeamChat, recordTeamTask, saveTeamChat, teamScope } from "./teamwork.js";
+import { claimTeamChat, currentTeamChat, recordTeamTask, releaseTeamChat, saveTeamChat, teamState } from "./teamwork.js";
 
 export function teamLearningAllowed(policy = machinePolicy()) {
   if (readLearningConfig().mode === "off") return false;
@@ -22,8 +22,15 @@ async function exchange(job, signal, now) {
   return job.withModel(signal, async call => {
     const { dailyLimit } = readLearningConfig();
     if (!eligible() || dailyLimit < 2) return "skipped";
-    const claim = await claimTeamChat(job.ids, now(), eligible);
-    if (!claim || !eligible() || !await reserveTeamDialogue(dailyLimit)) return "skipped";
+    const claim = await claimTeamChat(job.ids, now(), eligible, job.generation);
+    if (!claim) return "skipped";
+    let reserved = false;
+    try {
+      reserved = eligible() && currentTeamChat(claim) && await reserveTeamDialogue(dailyLimit);
+    } finally {
+      if (!reserved) await releaseTeamChat(claim);
+    }
+    if (!reserved) return "skipped";
     const callModel = async (...args) => {
       if (!eligible() || !currentTeamChat(claim)) return null;
       const reply = await call(...args);
@@ -92,12 +99,14 @@ export function createTeamChats({ idleMs = 90_000, now = Date.now, changed = () 
   }
 
   function offer({ board, ...job }) {
-    const scope = teamScope();
+    const { scope, generation } = teamState();
     if (scope === "off" || (!board && scope !== "all") || !teamLearningAllowed(job.policy)) return;
+    if (board?.generation !== undefined && board.generation !== generation) return;
     const mode = readLearningConfig().mode;
-    const recorded = board ? recordTeamTask(board, () => job.current() && teamLearningAllowed(job.policy))
+    const canRecord = job.canRecord ?? job.current;
+    const recorded = board ? recordTeamTask({ ...board, generation }, () => canRecord() && teamLearningAllowed(job.policy))
       .then(saved => { if (saved) changed(); return !!saved; }).catch(() => false) : true;
-    if (board || !pending?.ids) pending = { ...job, mode, ids: board?.ids, recorded };
+    if (board || !pending?.ids) pending = { ...job, mode, generation, ids: board?.ids, recorded };
     schedule();
   }
 

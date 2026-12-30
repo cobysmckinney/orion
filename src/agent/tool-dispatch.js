@@ -637,12 +637,9 @@ export function installToolDispatch(ctx) {
         history[resultStart + index] = message;
         // A frame can offer a shorter request-only copy of a result that
         // is also visible elsewhere. Keep the full receipt in history.
-        const preview = turn.policy?.resultPreview?.(tool, sent);
-        if (preview) {
-          const shorter = toolResultMessage(tool, preview, mode);
-          if (shorter.content.length < message.content.length) {
-            (turn.resultPreviews ??= new WeakMap()).set(message, shorter);
-          }
+        const preview = turn.policy?.resultPreviewMessage?.(tool, sent);
+        if (preview && JSON.stringify(preview).length < JSON.stringify(message).length) {
+          (turn.resultPreviews ??= new WeakMap()).set(message, preview);
         }
         if (isToolFailure(result) && !result.blocked_by_verification && !readOnly(turn, tool)) sequenceFailure ||= tool.name;
       }

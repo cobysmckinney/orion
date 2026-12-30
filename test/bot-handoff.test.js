@@ -231,6 +231,50 @@ test("a question in a five-guest broadcast cannot turn four drafts into a follow
   assert.doesNotMatch(requests[before].text, /Friday is free|venue is open|order is ready/);
 });
 
+for (const form of ["summary", "finding", "gap"]) {
+  test("a long " + form + " keeps its final deadline through recovery and revision", async t => {
+    const writer = make("Writer");
+    const memo = "Please review. ".padEnd(form === "summary" ? 2_000 : 1_223, "the plan. ") + "Friday";
+    const key = "Schedule ".repeat(16).trim();
+    const submission = { status: "complete", summary: "Memo.", ...(form === "finding"
+      ? { findings: [{ key, value: memo }] } : { gaps: [memo] }) };
+    const expected = form === "summary" ? memo : "Memo.\n" + (form === "finding" ? key + " " : "") + memo;
+    const { manager, main, requests, send } = await setup(t, [writer], (_bot, _text, i) => [
+      form === "summary" ? memo : callsWith("submit_report", submission),
+      "The deadline is Friday.", "Shorter memo for Friday.", "Updated.",
+    ][i - 1]);
+    await send(main, "@Writer draft a memo.", [writer.id]);
+    assert.match(requests[1].text, /Friday/);
+    const saved = loadSession(manager.get(main).agent.recoveryId);
+    assert.equal(saved.replyRecords.at(-1).outcome, form === "gap" ? "Partial" : "Finished");
+    assert.equal(saved.botHandoff.members[0].work, expected);
+    const copy = saveSession(saved);
+    await send(main, "/new");
+    await send(main, "/resume " + copy.id);
+    await send(main, "Make it shorter.");
+    assert.equal(requests[2].bot, "Writer");
+    assert.match(requests[2].text, /Friday/);
+  });
+}
+
+for (const form of ["summary", "finding", "gap", "combined post"]) {
+  test("a clipped " + form + " is partial and never saved as an editable draft", async t => {
+    const writer = make("Writer");
+    const long = "Plan. ".repeat(form === "combined post" ? 510 : 1_001) + "Friday";
+    const submission = { status: "complete", summary: form === "combined post" ? long : "Memo.",
+      ...(form === "gap" ? { gaps: [long] } : { findings: [{ key: "Deadline", value: long }] }) };
+    const { manager, main, requests, send, target } = await setup(t, [writer], bot =>
+      bot ? form === "summary" ? long : callsWith("submit_report", submission) : "I have only part of the memo.");
+    await send(main, "@Writer draft a memo.", [writer.id]);
+    assert.match(requests[1].text, /partial/);
+    assert.match(requests[1].text, /truncated/);
+    const saved = loadSession(manager.get(main).agent.recoveryId);
+    assert.equal(saved.replyRecords.at(-1).outcome, "Partial");
+    assert.equal(saved.botHandoff, undefined);
+    assert.equal(target(main, "Shorter please.").handoff, undefined);
+  });
+}
+
 test("a usable draft with an unresolved date keeps its author and its Partial outcome through recovery", async t => {
   const writer = make("Writer");
   const { main, requests, manager, send, target } = await setup(t, [writer], (_bot, _text, i) => [
