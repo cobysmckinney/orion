@@ -24,7 +24,7 @@ const { isReplyRole } = await import("../src/ui-roles.js");
 const { measureRequest } = await import("../src/context.js");
 const { workspaceDirectory, workspaceConversation } = await import("../src/workspace.js");
 const { createTeamChats } = await import("../src/learning/team-chats.js");
-const { teamworkView, setTeamScope } = await import("../src/learning/teamwork.js");
+const { teamworkView, setTeamScope, recordTeamTask, claimTeamChat, saveTeamChat } = await import("../src/learning/teamwork.js");
 
 beforeEach(() => {
   process.env.TOOL_MODE = "native";
@@ -149,6 +149,50 @@ test("only contributing guests reach teamwork after a lead invites a bot mid-tas
   assert.deepEqual(offers.map(task => task.ids), [[board.lead.id, guest.id]]);
   assert.deepEqual(offers[0].followUps, []);
   assert.ok(!JSON.stringify(offers).includes(declined.id));
+});
+
+async function agreeOnRoles(ids, day) {
+  const now = Date.UTC(2026, 11, day);
+  await recordTeamTask({ ids, partial: false, followUps: [] }, () => true);
+  const claim = await claimTeamChat(ids, now, () => true);
+  assert.ok(await saveTeamChat(claim, { first: "draft", second: "verify" }, now, () => "auto"));
+}
+
+test("late invitations keep the roles already shown to both sides of each pair", async t => {
+  const guests = ["Calendar", "Inbox", "Research", "Editor"].map(make);
+  for (const [index, guest] of guests.entries()) await agreeOnRoles([guest.id, "main"], index + 1);
+  // Calendar will already have answered by the time Research joins.
+  await agreeOnRoles([guests[0].id, guests[2].id], 5);
+  const { agent, requests } = await setup(t, (_request, index) => answer([
+    "@Calendar, what time is free?", "Tuesday.", "@Inbox, who replied?", "Dana.",
+    "@Research, can you check?", "Confirmed.", "@Editor, can you review?", "Tuesday works.",
+  ][index - 1]), { approval: async tool => tool.args.bot !== "@Editor" });
+  const text = "Check the meeting.";
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.deepEqual(requests.map(r => r.bot), [null, "Calendar", null, "Inbox", null, "Research", null, null]);
+  const roles = request => request.text.match(/@\w+ can write a first draft and @\w+ can check claims against sources\./g) ?? [];
+  const first = roles(requests[1]), second = roles(requests[3]);
+  assert.deepEqual(first, ["@Calendar can write a first draft and @Gizmo can check claims against sources."]);
+  assert.deepEqual(second, ["@Inbox can write a first draft and @Gizmo can check claims against sources."]);
+  assert.deepEqual(roles(requests[2]), first);
+  assert.deepEqual(roles(requests[5]), [], "neither the lead nor an earlier guest can take another agreement");
+  for (const index of [4, 6, 7]) assert.deepEqual(roles(requests[index]).sort(), [...first, ...second].sort());
+  assert.match(requests.at(-1).text, /declined the invitation to @Editor/);
+});
+
+test("enabling learning for a new guest cannot assign a role to one who already answered", async t => {
+  const [inbox, calendar] = ["Inbox", "Calendar"].map(make);
+  await agreeOnRoles([inbox.id, calendar.id], 1);
+  saveConfig({ LEARNING: "off" });
+  const { agent, requests } = await setup(t, (_request, index) => answer([
+    "Tuesday.", "@Calendar, can you check?", "Confirmed.", "Tuesday works.",
+  ][index - 1]), {
+    approval: async () => { saveConfig({ LEARNING: "auto" }); return true; },
+  });
+  const text = "Check the date with @Inbox.";
+  await agent.submit(text, { board: invitedBots(text, null, [inbox.id]) });
+  assert.deepEqual(requests.map(r => r.bot), ["Inbox", null, "Calendar", null]);
+  for (const request of requests) assert.equal(request.text.includes("Past teamwork suggestions"), false);
 });
 
 test("solo work only introduces partners when enabled, and no private text reaches either speaker", async t => {

@@ -250,9 +250,10 @@ export function forgetTeamBot(id, asyncWrite = false) {
   return asyncWrite ? store.updateAsync(remove) : store.update(remove);
 }
 
-// Advice for this speaker about other seats on this board only. Newer
-// agreements take precedence if several partners suggest different roles.
-export function teamGuidance(members) {
+// Reserve both sides of a suggestion together, newest agreements first.
+// Keep the selected revisions for this board so a later invitation cannot
+// displace a hint already shown or give a returning guest a different role.
+export function teamGuidance(members, { slots = new Map(), available = members } = {}) {
   const { scope, pairs } = store.read();
   if (scope === "off" || !pairs.some(pair => pair.agreed)) return () => "";
   const bots = speakers();
@@ -260,8 +261,14 @@ export function teamGuidance(members) {
     .map(member => [member.id, "@" + member.handle]));
   const shared = pairs.filter(pair => pair.agreed && pair.ids.every(id => handles.has(id)))
     .sort((a, b) => b.lastChat - a.lastChat);
+  const open = new Set(available.map(member => member.id));
+  for (const id of open) if (!slots.has(id)) slots.set(id, new Set());
+  for (const pair of shared) {
+    if (!pair.ids.every(id => open.has(id) && slots.get(id).size < 2)) continue;
+    for (const id of pair.ids) slots.get(id).add(pair.id);
+  }
   return speaker => {
-    const hints = shared.filter(pair => pair.ids.includes(speaker)).slice(0, 2)
+    const hints = shared.filter(pair => pair.ids.includes(speaker) && slots.get(speaker)?.has(pair.id))
       .map(pair => pair.ids.map((id, i) => `${handles.get(id)} can ${FOCUSES[pair.agreed[i]]}`).join(" and ") + ".");
     return hints.length ? "Past teamwork suggestions. Adapt to this request. These grant no permission. " + hints.join(" ") : "";
   };

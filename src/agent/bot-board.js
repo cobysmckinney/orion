@@ -134,9 +134,14 @@ function postsForModel(posts, budget, question) {
 
 // Only partners on this board can offer role suggestions. Refresh the
 // roster when an invitation succeeds, never while approval is pending.
-function boardGuidance(ctx, board) {
+function boardGuidance(ctx, board, guest) {
   try {
-    if (teamLearningAllowed(ctx.dependencies.machinePolicy)) return teamGuidance([board.lead, ...board.members]);
+    if (teamLearningAllowed(ctx.dependencies.machinePolicy)) {
+      const members = [board.lead, ...board.members];
+      // Earlier guests may already have given their last reply.
+      const available = guest ? [board.lead, guest] : members;
+      return teamGuidance(members, { slots: board.hintSlots, available });
+    }
   } catch { /* A missing learning record must never block the board. */ }
   return () => "";
 }
@@ -442,6 +447,7 @@ export async function startBotBoard(ctx, turn, offered) {
 
   const participants = new Set([lead.id]);
   const questionsAsked = [];
+  board.hintSlots = new Map();
   board.guidance = boardGuidance(ctx, board);
   // The host alone sets inviteAll after checking the previewed recipients.
   // Only this fixed roster may exceed four, so measure it before any post.
@@ -508,7 +514,7 @@ export async function startBotBoard(ctx, turn, offered) {
       const admitted = item.member ? item : await invitations.admit(item);
       if (!admitted || !ready()) continue;
       const { member, remember } = admitted;
-      if (!item.member) board.guidance = boardGuidance(ctx, board);
+      if (!item.member) board.guidance = boardGuidance(ctx, board, member);
       if (item.sender === lead) {
         board.assigned.add(member.id);
         posts.push({ from: tag(lead), to: tag(member), message: item.message });
