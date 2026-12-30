@@ -87,6 +87,54 @@ test("history is per pair and the next discussion reverses speakers with the pre
   await assert.rejects(decideTeamwork(restored.id, "undo"), /Invalid/);
 });
 
+test("a four-person board spends both partners' hint slots together, newest agreements first", async t => {
+  const f = fixture(t);
+  const calendar = make("Calendar").id;
+  for (const id of [a, b, calendar]) {
+    f.offer({ board: board(["main", id]) });
+    assert.equal(await f.flush(), "saved");
+    f.tomorrow();
+  }
+  const lead = { id: "main", handle: "Gizmo" };
+  const others = [{ id: a, handle: "Analyst" }, { id: b, handle: "Writer" }, { id: calendar, handle: "Calendar" }];
+  const saved = stored();
+  const advice = teamGuidance([lead, ...others]);
+  assert.equal(advice(a), "", "the lead has no slot for the oldest agreement");
+  assert.doesNotMatch(advice("main"), /@Analyst/);
+  for (const { id, handle } of others.slice(1)) {
+    const sentence = "@" + handle + " can write a first draft and @Gizmo can check claims against sources.";
+    assert.ok(advice(id).includes(sentence));
+    assert.ok(advice("main").includes(sentence));
+  }
+  const reversed = teamGuidance([lead, ...others.toReversed()]);
+  for (const { id } of [lead, ...others]) assert.equal(reversed(id), advice(id));
+  assert.equal(stored(), saved, "hint selection is local to the board");
+});
+
+test("issued roles survive count updates but not a new agreement with the same words", async t => {
+  const f = fixture(t);
+  f.offer();
+  assert.equal(await f.flush(), "saved");
+  const [original] = teamworkView().pairs;
+  const slots = new Map();
+  const issued = teamGuidance(original.members, { slots })(a);
+  assert.ok(issued);
+  const refresh = () => teamGuidance(original.members, { slots, available: [] });
+  for (let i = 0; i < 2; i++) {
+    await recordTeamTask(board(), () => true);
+    assert.equal(refresh()(a), issued);
+    assert.equal(refresh()(b), issued);
+  }
+  await assert.rejects(decideTeamwork(original.id, "forget"), /changed/);
+  await decideTeamwork(teamworkView().pairs[0].id, "forget");
+  f.tomorrow();
+  f.offer();
+  assert.equal(await f.flush(), "saved");
+  assert.equal(teamGuidance(original.members)(a), issued);
+  assert.equal(refresh()(a), "");
+  assert.equal(refresh()(b), "");
+});
+
 test("Suggest requires an explicit choice, preserves the old roles and refuses stale actions", async t => {
   saveConfig({ LEARNING: "suggest" });
   const f = fixture(t);

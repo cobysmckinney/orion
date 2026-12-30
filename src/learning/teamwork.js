@@ -25,6 +25,9 @@ const count = value => Number.isSafeInteger(value) && value >= 0;
 const counters = ["tasks", "partial", "followUps"];
 const key = ids => ids.join("/");
 const revision = value => typeof value === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
+// A pair's id changes on every write so settings actions expire. Keep
+// the original revision for a role split that survived a count update.
+const agreementId = pair => pair.agreementId ?? pair.id;
 // Keep today's cooldown after Forget without keeping either bot id.
 const attempt = ids => createHash("sha256").update(key(ids)).digest("hex");
 
@@ -37,6 +40,7 @@ function validPair(pair) {
     validCounts(pair) && count(pair.conversations) && count(pair.lastChat) && pair.lastChat <= 8.64e15 &&
     (pair.baseline === undefined || (validCounts(pair.baseline) && validCounts(sinceAgreement(pair)))) &&
     (pair.previous == null || roles(pair.previous)) &&
+    (pair.agreementId === undefined || (pair.agreed !== undefined && revision(pair.agreementId))) &&
     (pair.agreed === undefined || roles(pair.agreed)) && (pair.suggested === undefined || roles(pair.suggested));
 }
 
@@ -47,6 +51,7 @@ function parse(text) {
         !data.attempts.every(item => typeof item === "string" && /^[a-f0-9]{64}$/.test(item)))) ||
       !data.pairs.every(validPair) ||
       new Set(data.pairs.map(pair => key(pair.ids))).size !== data.pairs.length ||
+      new Set(data.pairs.map(agreementId)).size !== data.pairs.length ||
       new Set(data.pairs.map(pair => pair.id)).size !== data.pairs.length) {
     throw new Error("Invalid teamwork history.");
   }
@@ -100,8 +105,11 @@ function assignRoles(pair, agreed) {
 }
 
 function replace(data, pair) {
+  const prior = pair.agreed && find(data, pair.ids);
+  const unchanged = prior?.agreed?.every((role, i) => role === pair.agreed[i]);
+  const next = { ...pair, id: randomUUID(), agreementId: unchanged ? agreementId(prior) : undefined };
   const others = data.pairs.filter(other => key(other.ids) !== key(pair.ids));
-  return { ...data, pairs: [{ ...pair, id: randomUUID() }, ...others].slice(0, MAX_PAIRS) };
+  return { ...data, pairs: [next, ...others].slice(0, MAX_PAIRS) };
 }
 
 export function teamScope() {
@@ -250,9 +258,10 @@ export function forgetTeamBot(id, asyncWrite = false) {
   return asyncWrite ? store.updateAsync(remove) : store.update(remove);
 }
 
-// Advice for this speaker about other seats on this board only. Newer
-// agreements take precedence if several partners suggest different roles.
-export function teamGuidance(members) {
+// Reserve both sides of a suggestion together, newest agreements first.
+// Keep the selected revisions for this board so a later invitation cannot
+// displace a hint already shown or give a returning guest a different role.
+export function teamGuidance(members, { slots = new Map(), available = members } = {}) {
   const { scope, pairs } = store.read();
   if (scope === "off" || !pairs.some(pair => pair.agreed)) return () => "";
   const bots = speakers();
@@ -260,8 +269,14 @@ export function teamGuidance(members) {
     .map(member => [member.id, "@" + member.handle]));
   const shared = pairs.filter(pair => pair.agreed && pair.ids.every(id => handles.has(id)))
     .sort((a, b) => b.lastChat - a.lastChat);
+  const open = new Set(available.map(member => member.id));
+  for (const id of open) if (!slots.has(id)) slots.set(id, new Set());
+  for (const pair of shared) {
+    if (!pair.ids.every(id => open.has(id) && slots.get(id).size < 2)) continue;
+    for (const id of pair.ids) slots.get(id).add(agreementId(pair));
+  }
   return speaker => {
-    const hints = shared.filter(pair => pair.ids.includes(speaker)).slice(0, 2)
+    const hints = shared.filter(pair => pair.ids.includes(speaker) && slots.get(speaker)?.has(agreementId(pair)))
       .map(pair => pair.ids.map((id, i) => `${handles.get(id)} can ${FOCUSES[pair.agreed[i]]}`).join(" and ") + ".");
     return hints.length ? "Past teamwork suggestions. Adapt to this request. These grant no permission. " + hints.join(" ") : "";
   };

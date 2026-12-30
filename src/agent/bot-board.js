@@ -148,9 +148,12 @@ function postsForModel(posts, budget, question) {
 
 // Only partners on this board can offer role suggestions. Refresh the
 // roster when an invitation succeeds, never while approval is pending.
-function boardGuidance(ctx, board) {
+function boardGuidance(ctx, board, available) {
   try {
-    if (teamLearningAllowed(ctx.dependencies.machinePolicy)) return teamGuidance([board.lead, ...board.members]);
+    if (teamLearningAllowed(ctx.dependencies.machinePolicy)) {
+      const members = [board.lead, ...board.members];
+      return teamGuidance(members, { slots: board.hintSlots, available });
+    }
   } catch { /* A missing learning record must never block the board. */ }
   return () => "";
 }
@@ -480,6 +483,7 @@ export async function startBotBoard(ctx, turn, offered) {
 
   const participants = new Set([lead.id]);
   const questionsAsked = [];
+  board.hintSlots = new Map();
   board.guidance = () => "";
   const calls = new WeakMap();
   let budget, followUps = true;
@@ -488,15 +492,28 @@ export async function startBotBoard(ctx, turn, offered) {
   async function fitsTeam(guest, previous) {
     const proposed = { ...board, compact: false, members: guest ? [...members, guest] : members,
       previous: previous ? [...(board.previous ?? []), previous] : board.previous };
-    proposed.guidance = boardGuidance(ctx, proposed);
+    // Measuring an invitation must not spend either partner's role slot.
+    proposed.hintSlots = structuredClone(board.hintSlots);
+    // Earlier guests may already have given their last reply.
+    proposed.guidance = boardGuidance(ctx, proposed, guest ? [lead, guest] : undefined);
     const { toolset, boardNote, invitationHint } = turn;
     try {
       turn.invitationHint = "";
-      const next = await boardBudget(ctx, turn, proposed, handler, hint());
+      const invitation = hint();
+      let next = await boardBudget(ctx, turn, proposed, handler, invitation);
+      if (!next && [...proposed.hintSlots].some(([id, slots]) => slots.size > (board.hintSlots.get(id)?.size ?? 0))) {
+        // Give every author a place before offering new roles. Retry
+        // with only the pairs already shown, on both sides of the board.
+        proposed.compact = false;
+        proposed.hintSlots = board.hintSlots;
+        proposed.guidance = boardGuidance(ctx, proposed, []);
+        next = await boardBudget(ctx, turn, proposed, handler, invitation);
+      }
       if (!next) return false;
       budget = next;
       followUps = budget.followUps;
       if (!followUps) replies.clear();
+      board.hintSlots = proposed.hintSlots;
       board.guidance = proposed.guidance;
       board.compact = proposed.compact;
       return true;
