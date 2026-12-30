@@ -55,7 +55,7 @@ function installFixture() {
   });
   const duties = duty => [{ groupId: 'g', botId: 'aaaaaaaa', handle: 'orders', duty }];
   stub(orion.chats, {
-    workflow: async () => ({ owner: null, canSaveSkill: true, original: { instructions: 'Check orders' },
+    workflow: async chatId => ({ owner: (await orion.chats.list()).chats.find(chat => chat.id === chatId)?.botId ?? null, canSaveSkill: true, original: { instructions: 'Check orders' },
       fields: Object.fromEntries(['name', 'purpose', 'trigger', 'inputs', 'variables', 'procedure', 'output', 'verify', 'accounts', 'approvals', 'failure']
         .map(key => [key, 'Text'])),
       procedure: { name: 'Orders', source: '2026-12-01T10:00:00.000Z', earlier: '2026-11-01T10:00:00.000Z', owners: duties('Compare totals'),

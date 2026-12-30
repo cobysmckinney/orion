@@ -4058,7 +4058,6 @@ async function run() {
 
   await checkReleaseGuide();
   await checkSettingsSearch();
-  await click('#place-back');
   await editors();
 
   // First-run setup: its screens, as a new install shows them.
