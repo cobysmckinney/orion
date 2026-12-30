@@ -254,6 +254,10 @@ export async function saveConfigAsync(config, options) {
   })) !== undefined;
 }
 
+// Settings text with scheduling off and everything else as it was, for an
+// import that writes the file itself (src/data-transfer.js).
+export const withSchedulingOff = (text) => configChange({ SCHEDULER_ENABLED: "0" })(text);
+
 // Snapshot the request before waiting for the file lock.
 function configChange(input, { forApiUrl, setupFrom } = {}) {
   const config = { ...input };
