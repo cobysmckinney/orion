@@ -1269,10 +1269,11 @@ async function checkHistoryRefresh(kind, event) {
 // long names, detail, keyboard order and reflow in the same check.
 async function checkBotHistory() {
   await js(`(() => {
-    const { searchHistory, historyDetail } = orion;
+    const { searchHistory, historyDetail, stageHistoryAttachment } = orion;
     const { detail } = orion.review;
     const slow = a11yDemo.history = Promise.withResolvers();
-    slow.restore = () => { Object.assign(orion, { searchHistory, historyDetail }); orion.review.detail = detail; };
+    slow.restore = () => { Object.assign(orion, { searchHistory, historyDetail, stageHistoryAttachment }); orion.review.detail = detail; };
+    const copy = { type: 'file', status: 'Attachment', title: 'lease.pdf', name: 'lease.pdf', sessionId: 'archive', at: 1700000000000 };
     orion.searchHistory = async (chat, query) => {
       if (!query) return slow.promise;
       if (slow.refresh) slow.refresh.started = true;
@@ -1281,12 +1282,15 @@ async function checkBotHistory() {
         { type: 'chat', owner: 'main', bot: 'Gizmo', title: 'Travel quotes', sessionId: 'archive', pinned: true, at: 1700000000000, snippet },
         { type: 'report', owner: 'main', bot: 'Gizmo', title: 'Weekly quotes', reportId: 'main/quotes/run' },
         { type: 'file', owner: 'main', bot: 'Gizmo', title: 'Supplier quote', name: 'A'.repeat(220) + '.pdf', sessionId: 'archive', artifactId: 'a1' },
+        { ...copy, owner: 'main', bot: 'Gizmo', attachmentId: 'h1', retained: true, snippet: 'March quotes' },
+        { ...copy, owner: '00000000', bot: 'Books', attachmentId: 'h2', snippet: 'June quotes' },
       ] };
     };
     const part = (title, page) => ({ report: title + ' part ' + (page + 1) + (page === 2 ? '\\nMore quotes'.repeat(80) : ''),
       pageCount: 3, truncated: true, errors: [] });
     orion.historyDetail = async (chat, id, page) => part('Earlier conversation', page);
     orion.review.detail = async (id, page) => part('Weekly report', page);
+    orion.stageHistoryAttachment = async () => null;
   })()`);
   try {
     await shortcut('k');
@@ -1304,12 +1308,18 @@ async function checkBotHistory() {
     await shortcut('k');
     await until("document.activeElement.id === 'history-search'", 'history search is still available');
     await window.webContents.insertText('quotes');
-    await until("document.querySelectorAll('.history-hit').length === 3", 'search matches');
+    await until("document.querySelectorAll('.history-hit').length === 5", 'search matches');
     await js("a11yDemo.history.resolve({ items: [], next: null })");
     await nextPaint();
     await press('Enter', 13);
     await until("document.activeElement.matches('.history-hit') && document.querySelector('.history-body')?.textContent.includes('Earlier conversation')", 'the newest results remain and Enter shows the saved conversation');
-    await check('bot history', { from: 'place-back', required: ['#history-search', '#history-scope', '#history-from', '#history-through', '[data-filter=pinned]', '.history-hit', '.history-body button'] });
+    await check('bot history', { from: 'place-back', required: ['#history-search', '#history-scope', '#history-from', '#history-through', '[data-filter=pinned]', '.history-hit', '.history-body button', '.history-attachment button'] });
+    assert.deepEqual(await js(`[...document.querySelectorAll('.history-attachment button')].map(button =>
+      [button.textContent, document.getElementById(button.getAttribute('aria-describedby')).textContent.includes('March quotes')])`),
+      [['Use in draft', true]], 'only this bot’s copy has an action, described by its own result');
+    await js("document.querySelector('.history-attachment button').focus()");
+    await press(' ', 32);
+    await until("document.activeElement.textContent === 'Choose file' && !!document.querySelector('.history-attachment [role=status]')", 'a missing copy offers a picker in place');
     await checkHistoryRefresh('chat', { type: 'schedule-changed' });
     await click('.history-item[data-kind=report] .history-hit');
     await until("document.querySelector('.history-body')?.textContent.includes('Weekly report')", 'the saved report opens');

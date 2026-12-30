@@ -8,7 +8,7 @@ import { MAIN_BOT } from './bot-appearance.js';
 import { CHAT_LIMIT } from '../chat-capacity.js';
 import { heldSkillCommand, reusableChat, reviewDraft, reviewDraftProblem } from './workspace-view.js';
 import { parseInput } from '../../message-input.js';
-import { prepareFileDraft } from './file-draft.js';
+import { addHistoryAttachment, prepareFileDraft } from './file-draft.js';
 import { historyArtifact } from './search-view.js';
 import { chatTitle, undoShowsChat } from './chat-store.js';
 import { hasDraftFiles, hasUnsent } from './composer-input.js';
@@ -243,6 +243,18 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   }, []);
   const openWork = useCallback(chatId => {
     layout.showChatInView(chatId);
+  }, []);
+  const attachHistoryFile = useCallback(async (chatId, row, choose, visible) => {
+    const stillHere = beginVisit();
+    return addHistoryAttachment({ chatId, row, choose, current: () => stillHere() && visible() }, {
+      api, state: () => storeRef.current, savedDraft: id => drafts.current.get(id),
+      saveDraft(id, draft) {
+        drafts.current.set(id, draft);
+        noteDraft(id);
+        setFileRevision(revision => revision + 1);
+        layout.showChatInView(null);
+      },
+    });
   }, []);
   const continueReview = useCallback(async (item, ticket, edit) => {
     const { chats, list } = storeRef.current;
@@ -485,7 +497,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     // The roster's preview can include text awaiting restoration. Only the
     // user's actual draft occupies the message box when a chat reopens.
     savedDraft, composerDraft: chatId => drafts.current.get(chatId), savedScroll: chatId => scrolls.current.get(chatId),
-    resume, openSession, openHistoryChat, closeIdle,
+    resume, openSession, openHistoryChat, attachHistoryFile, closeIdle,
     workspacePrompt, cancelWorkspacePrompt, switchModel, finishSetup, setReasoningVisible,
     openBot, composeForBot, reviewRun, continueReview, manageBot, removingBot, cancelBotRemoval, newBot, openWork, openRun,
   };

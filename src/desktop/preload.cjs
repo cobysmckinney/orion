@@ -38,6 +38,7 @@ const TAB_ID = /^t[1-9][0-9]{0,5}$/;
 const ARTIFACT_ID = /^a[1-9][0-9]{0,5}$/;
 // An artifact or the opaque reference of a saved attachment copy.
 const HISTORY_FILE_ID = /^(?:a[1-9][0-9]{0,5}|h[0-9a-f]{64})$/;
+const HISTORY_ATTACHMENT_ID = /^h[0-9a-f]{64}$/;
 const BOOKMARK_ID = /^b[1-9][0-9]{0,8}$/;
 const DOWNLOAD_ID = /^d[1-9][0-9]{0,8}$/;
 const CERTIFICATE_REQUEST_ID = /^c[1-9][0-9]{0,8}$/;
@@ -46,7 +47,7 @@ const PERMISSION_RULE_ID = /^[0-9a-f]{16}$/;
 const ERROR_AREA = /^[a-z][a-z-]{0,29}$/;
 const ID_PATTERNS = Object.freeze({
   REPLY_ID: /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/,
-  CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, HISTORY_FILE_ID, BOOKMARK_ID, DOWNLOAD_ID,
+  CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, HISTORY_FILE_ID, HISTORY_ATTACHMENT_ID, BOOKMARK_ID, DOWNLOAD_ID,
   CERTIFICATE_REQUEST_ID, HELP_TOPIC_ID, PERMISSION_RULE_ID,
 });
 
@@ -323,6 +324,7 @@ const METHODS = [
   {"path":"historyDetail","channel":"history:detail","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"sessionId","check":["string",{"nonBlank":true,"max":160}]},{"name":"page","check":["integer",{"min":0}],"default":0},{"name":"reference","check":["string",{"min":32,"max":32}],"optional":true}],"invalid":"Invalid conversation."},
   {"path":"openHistoryChat","channel":"history:open-chat","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"sessionId","check":["string",{"nonBlank":true,"max":160}]},{"name":"reference","check":["string",{"min":32,"max":32}],"optional":true}],"invalid":"Invalid conversation."},
   {"path":"revealHistoryFile","channel":"history:reveal","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"sessionId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"HISTORY_FILE_ID"}]},{"name":"reference","check":["string",{"min":32,"max":32}],"optional":true}],"invalid":"Invalid file."},
+  {"path":"stageHistoryAttachment","channel":"history:stage-attachment","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"sessionId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"HISTORY_ATTACHMENT_ID"}]},{"name":"choose","check":["boolean"],"default":false}],"invalid":"Invalid attachment."},
   {"path":"historyStorage","channel":"sessions:storage","params":[]},
   {"path":"preferences","channel":"preferences:get","params":[]},
   {"path":"setPreferences","channel":"preferences:set","params":[{"name":"changes","check":["plainObject"],"shape":["copy"]}],"invalid":"Invalid preferences."},

@@ -601,7 +601,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
 // test/desktop-ipc-parity.test.js fails on
 // one that is neither (#772).
 export const DEMO_REFUSES = Object.freeze([
-  'historyDetail', 'revealHistoryFile', 'openHistoryChat',
+  'historyDetail', 'revealHistoryFile', 'openHistoryChat', 'stageHistoryAttachment',
   'chats.openDirectory', 'chats.revealFile', 'chats.keep', 'chats.reply', 'chats.revealSource',
   'chats.stopHelper', 'chats.pauseTask', 'chats.controlPlan', 'chats.taskQueue', 'chats.enqueue', 'chats.editQueue',
   'chats.openSide', 'chats.keepSide', 'chats.continueSide', 'chats.forgetSide',

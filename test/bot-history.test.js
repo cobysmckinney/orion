@@ -1,12 +1,15 @@
 // The desktop's local history, with real worker threads and only fixture data.
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, symlinkSync, truncateSync, writeFileSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
-import { fixtureHome, removeTree } from './helpers/fixture-home.js';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, truncateSync, writeFileSync, unlinkSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { fixtureHome, removeTree, spyOnFs } from './helpers/fixture-home.js';
 
 fixtureHome('bot-history', { workspace: true });
-const { CONFIG_DIR } = await import('../src/constants.js');
+const { CONFIG_DIR, ATTACHMENTS_DIR } = await import('../src/constants.js');
+const { MAX_ATTACHMENTS, describeAttachments, stageAttachmentFromBytes, storeAttachmentFromBytes, unstageAttachment } = await import('../src/attachments.js');
+const { addHistoryAttachment } = await import('../src/desktop/renderer/file-draft.js');
+const { createDraftFiles } = await import('../src/desktop/chats/draft-files.js');
 const { saveSession } = await import('../src/sessions.js');
 const { createBot } = await import('../src/bots.js');
 const { withBotKnowledge, knowledgeFolders } = await import('../src/bot-knowledge.js');
@@ -30,20 +33,25 @@ const main = 'chat-000000000001';
 const other = 'chat-000000000002';
 const stamp = new Date(2026, 1, 3, 12).toISOString(); // February 3 in the user's local calendar.
 
-function host(bot, open = []) {
-  const handlers = new Map(), revealed = [];
+function host(bot, open = [], { choose } = {}) {
+  const handlers = new Map(), revealed = [], events = [];
+  const chat = { copying: 0, id: main, botId: bot?.id ?? null, agent: { ready: true, conversationId: 'new-chat' }, staged: new Map() };
+  chat.draftFiles = createDraftFiles(chat, event => events.push(event));
   const chats = {
     activeChatId: main,
-    get: id => ({ id, botId: id === main ? bot?.id ?? null : '00000000' }),
+    get: id => id === main ? chat : { id, botId: '00000000' },
+    busy: () => false,
+    copyForDraft: (id, load) => chats.get(id).draftFiles.copy(load),
     historyChats: owner => open.filter(chat => chat.botId === owner),
   };
-  installHistoryHandlers({ handle: (name, run) => handlers.set(name, run), chats, reveal: path => revealed.push(path) });
+  installHistoryHandlers({ handle: (name, run) => handlers.set(name, run), chats, choose, reveal: path => revealed.push(path) });
   function call(channel, ...args) {
     const name = 'history:' + channel;
     return handlers.get(name)(...checkArguments(methodForChannel(name), args));
   }
   const search = (query = '', filter = 'all', offset, ...options) => call('search', main, query, filter, offset, ...options);
-  return { chats, revealed, call, search };
+  const stage = (row, choose) => call('stage-attachment', main, row.sessionId, row.attachmentId, choose);
+  return { chats, chat, revealed, events, call, search, stage };
 }
 
 test('the bridge accepts only a bounded query with a known filter and a valid chat', async () => {
@@ -60,6 +68,9 @@ test('the bridge accepts only a bounded query with a known filter and a valid ch
   assert.throws(() => call('detail', main, '../outside'), /Invalid conversation/);
   assert.throws(() => call('detail', main, 'session', -1), /Invalid conversation/);
   assert.throws(() => call('reveal', main, 'session', '../outside'), /Invalid file/);
+  for (const id of ['a1', '../outside', 'h', 'h' + '0'.repeat(65)]) {
+    assert.throws(() => call('stage-attachment', main, 'session', id), /Invalid attachment/);
+  }
   assert.deepEqual(await search(), { items: [], next: null, incomplete: false });
 });
 
@@ -213,7 +224,6 @@ test('inclusive local dates filter each file, attachment and report by its own t
   writeFileSync(path, 'No file body in History.');
   registerArtifact(state, { path, kind: 'html' }, at);
   registerArtifact(state, { path: join(process.cwd(), 'tomorrow.html'), kind: 'html' }, at + 1);
-  const { storeAttachmentFromBytes } = await import('../src/attachments.js');
   const attachment = storeAttachmentFromBytes('receipt.txt', Buffer.from('fixture'));
   const session = saveSession({ botChat: bot.id, artifacts: state.items,
     messages: [{ ...message('Read this.'), sent_at: new Date(at).toISOString(), attachments: [attachment] }] });
@@ -224,6 +234,9 @@ test('inclusive local dates filter each file, attachment and report by its own t
   const { items } = await onDay('files');
   const file = items.find(row => row.artifactId);
   const copy = items.find(row => row.attachmentId);
+  assert.equal(copy.retained, undefined);
+  assert.throws(() => call('stage-attachment', main, session.id, copy.attachmentId, copy.reference), /Invalid attachment/);
+  await assert.rejects(call('stage-attachment', main, session.id, copy.attachmentId), /no longer available/);
   const chat = { artifacts: state.items };
   assert.equal(historyArtifact(chat, file), state.items[0]);
   assert.equal(historyArtifact(chat, { ...file, version: 2 }), undefined);
@@ -374,7 +387,6 @@ test('completed work stays discoverable with recovery off and a stale request ca
 });
 
 test('attached files are found by name without exposing inline contents or accepting a forged copy location', async () => {
-  const { storeAttachmentFromBytes, describeAttachments } = await import('../src/attachments.js');
   const file = storeAttachmentFromBytes('travel-costs.txt', Buffer.from('private fixture information'));
   const attached = [file, { ...file, name: 'forged.txt', path: join(process.cwd(), 'forged.txt') }];
   writeFileSync(attached[1].path, 'not in the attachment store');
@@ -391,21 +403,226 @@ test('attached files are found by name without exposing inline contents or accep
   assert.equal(await call('reveal', main, session.id, items[0].attachmentId), true);
   const { items: [forged] } = await search('forged', 'files');
   await assert.rejects(call('reveal', main, session.id, forged.attachmentId), /no longer available/);
+  assert.equal(forged.retained, false);
+  assert.equal(await call('stage-attachment', main, session.id, forged.attachmentId), null);
   assert.deepEqual(revealed, [file.path]);
 });
 
 test('two copies with the same name in one message each open the right file and the live chat adds no duplicates', async () => {
-  const { storeAttachmentFromBytes } = await import('../src/attachments.js');
   const attachments = ['apples', 'pears'].map(text => storeAttachmentFromBytes('list.txt', Buffer.from(text)));
   const messages = [{ ...message('Check these lists'), sent_at: stamp, attachments }];
   const session = saveSession({ messages, conversationId: 'lists' });
   const chat = { id: main, botId: null, lastActivity: Date.now(), agent: { conversationId: 'lists', conversation: messages } };
-  const { search, call, revealed } = host(null, [chat]);
+  const { search, call, revealed, stage, chat: destination } = host(null, [chat]);
   const { items } = await search('list.txt', 'attachments');
   assert.equal(items.length, 2);
   assert.equal(new Set(items.map(historyKey)).size, 2);
   for (const item of items) await call('reveal', main, session.id, item.attachmentId);
   assert.deepEqual(revealed, attachments.map(file => file.path));
+  assert.deepEqual(items.map(item => [item.position, item.size, item.retained]), [[1, 6, true], [2, 5, true]]);
+  assert.ok(items.every(item => item.snippet === 'Check these lists' && item.at === Date.parse(stamp) && item.owner === 'main'));
+  assert.doesNotMatch(JSON.stringify(items), /identity|apples|pears|path/);
+  const renewal = stageAttachmentFromBytes(destination.staged, 'renewal.pdf', Buffer.from('renewal'));
+  const added = await stage(items[1]);
+  assert.deepEqual(added, { id: added.id, name: 'list.txt', kind: 'text', size: 5 });
+  const fresh = destination.staged.get(added.id).path;
+  assert.equal(readFileSync(fresh, 'utf8'), 'pears');
+  assert.ok(!attachments.some(file => file.path === fresh));
+  assert.equal(unstageAttachment(destination.staged, added.id), true);
+  assert.equal(existsSync(fresh), false);
+  assert.deepEqual([...destination.staged.values()], [renewal]);
+  assert.deepEqual(attachments.map(file => readFileSync(file.path, 'utf8')), ['apples', 'pears']);
+});
+
+const saveCopy = (file, botChat) => saveSession({ botChat, messages: [{ ...message('March lease'), sent_at: stamp, attachments: [file] }] });
+const copies = () => readdirSync(ATTACHMENTS_DIR, { recursive: true, withFileTypes: true })
+  .filter(item => item.isFile()).map(item => item.name).sort();
+
+test('a missing or just-pruned attachment offers the picker without refreshing retention or guessing by name', async () => {
+  const bot = profile('Books');
+  const march = storeAttachmentFromBytes('lease.pdf', Buffer.from('March'));
+  const old = join(ATTACHMENTS_DIR, '2000-01-01');
+  mkdirSync(old);
+  const expired = { ...march, path: join(old, basename(march.path)) };
+  renameSync(march.path, expired.path);
+  const id = saveCopy(expired, bot.id).id;
+  const chosen = join(process.cwd(), 'selected.pdf');
+  writeFileSync(chosen, 'Chosen');
+  let picks = 0;
+  const { chat, search, stage, call } = host(bot, [], { choose: async () =>
+    ++picks === 1 ? { canceled: true } : { canceled: false, filePaths: [chosen] } });
+  const { items: [hit] } = await search('lease', 'attachments');
+  assert.equal(hit.retained, true, 'search never prunes the store');
+  assert.equal(await stage(hit), null, 'the regular attach prunes expired copies before it copies');
+  assert.equal(existsSync(expired.path), false);
+  const june = storeAttachmentFromBytes('lease.pdf', Buffer.from('June'));
+  saveCopy(june, bot.id);
+  const missing = (await search('lease', 'attachments')).items.find(row => row.sessionId === id);
+  assert.equal(missing.retained, false);
+  assert.equal(await stage(missing), null);
+  assert.equal(picks, 0, 'only an explicit choice opens the picker');
+  assert.equal(await stage(missing, true), false);
+  assert.equal(chat.staged.size, 0);
+  const added = await stage(missing, true);
+  assert.equal(added.name, 'selected.pdf');
+  assert.equal(readFileSync(chat.staged.get(added.id).path, 'utf8'), 'Chosen');
+  assert.equal(readFileSync(june.path, 'utf8'), 'June');
+  call('cancel', main);
+  await assert.rejects(stage(missing, true), /no longer available/);
+  assert.equal(picks, 2);
+});
+
+test('a saved copy replaced since search or swapped for same-sized bytes mid-copy cannot enter the draft', async t => {
+  const file = storeAttachmentFromBytes('lease.pdf', Buffer.from('March'));
+  saveCopy(file);
+  const { chat, stage, search } = host();
+  const renewal = stageAttachmentFromBytes(chat.staged, 'renewal.pdf', Buffer.from('renew'));
+  const before = copies();
+  const { items: [original] } = await search('lease', 'attachments');
+  const replace = text => {
+    const path = file.path + '.new';
+    writeFileSync(path, text);
+    renameSync(path, file.path);
+  };
+  replace('April');
+  assert.equal(await stage(original), null);
+  const { items: [hit] } = await search('lease', 'attachments');
+  assert.equal(hit.attachmentId, original.attachmentId);
+  const copy = copyFileSync;
+  const { spy, restore } = spyOnFs(t, 'copyFileSync');
+  t.after(restore);
+  spy.mock.mockImplementation((...args) => {
+    copy(...args);
+    if (args[0] === file.path) replace('Other');
+  });
+  assert.equal(await stage(hit), null);
+  assert.equal(spy.mock.callCount(), 1);
+  assert.deepEqual([...chat.staged.values()], [renewal]);
+  assert.deepEqual(copies(), before);
+});
+
+test('the search grant, owner, conversation and free slot must survive staging or only the fresh copy is removed', async t => {
+  const bot = profile('Books');
+  const source = storeAttachmentFromBytes('list.txt', Buffer.from('pears'));
+  saveCopy(source, bot.id);
+  const before = copies(), modified = statSync(source.path).mtimeMs;
+  const h = host(bot);
+  const copy = copyFileSync;
+  const { spy, restore } = spyOnFs(t, 'copyFileSync');
+  t.after(restore);
+  for (const change of [
+    ({ chats }) => { chats.activeChatId = other; },
+    ({ chat }) => { chat.agent.conversationId = 'started-over'; },
+    ({ chat }) => { chat.botId = '00000000'; },
+    ({ chat }) => { chat.closing = true; },
+    ({ chats }) => { chats.busy = () => true; },
+    ({ call }) => { call('cancel', main); },
+    ({ chat }) => { for (let i = 0; i < MAX_ATTACHMENTS; i++) chat.staged.set(i, { id: i }); },
+  ]) {
+    h.chats.activeChatId = main;
+    h.chats.busy = () => false;
+    h.chat.botId = bot.id;
+    h.chat.closing = false;
+    h.chat.agent.conversationId = 'new-chat';
+    const { items: [hit] } = await h.search('list', 'attachments');
+    spy.mock.mockImplementation((...args) => { copy(...args); change(h); });
+    await assert.rejects(h.stage(hit), /changed|ready|no longer available|Remove an attachment/);
+    assert.ok([...h.chat.staged.values()].every(entry => !entry.path));
+    assert.deepEqual(copies(), before);
+    assert.equal(statSync(source.path).mtimeMs, modified);
+  }
+});
+
+test('a copy from History occupies the draft, survives a refresh of the results and reaches a reloaded window', async t => {
+  const file = storeAttachmentFromBytes('lease.pdf', Buffer.from('March'));
+  saveCopy(file);
+  const { chat, events, stage, search } = host();
+  const { items: [hit] } = await search('lease', 'attachments');
+  const refreshed = Promise.withResolvers();
+  const copy = copyFileSync;
+  const { spy, restore } = spyOnFs(t, 'copyFileSync');
+  t.after(restore);
+  let during;
+  spy.mock.mockImplementation((...args) => {
+    during = { copying: chat.copying, ...chat.draftFiles.snapshot() };
+    copy(...args);
+  });
+  // A background completion repeats the search while the file is read.
+  const staging = stage(hit);
+  search('lease', 'attachments').then(refreshed.resolve, refreshed.reject);
+  assert.equal(chat.copying, 1);
+  const added = await staging;
+  await refreshed.promise;
+  assert.deepEqual(during, { copying: 1, stagedAttachments: [], attachmentRequests: [1] });
+  assert.equal(chat.copying, 0);
+  assert.deepEqual(events, [{ type: 'attachment-result', request: 1, attachments: [added] }]);
+  assert.deepEqual(chat.draftFiles.snapshot(), { stagedAttachments: [added], attachmentRequests: [] });
+
+  // The same results again keep the reference. A replaced file does not.
+  const repeated = Promise.withResolvers();
+  spy.mock.mockImplementation((...args) => { copy(...args); });
+  const picked = join(process.cwd(), 'chosen.pdf');
+  writeFileSync(picked, 'Chosen');
+  const picker = host(null, [], { choose: async () => {
+    await repeated.promise;
+    return { canceled: false, filePaths: [picked] };
+  } });
+  const { items: [row] } = await picker.search('lease', 'attachments');
+  const choosing = picker.stage(row, true);
+  await picker.search('lease', 'attachments');
+  repeated.resolve();
+  assert.equal((await choosing).name, 'chosen.pdf');
+});
+
+test('a result for a different session, replaced conversation or bot cannot be staged', async () => {
+  const bot = profile('Books'), otherBot = profile('Trips');
+  const file = storeAttachmentFromBytes('notes.txt', Buffer.from('First'));
+  const saved = saveCopy(file, bot.id);
+  const { search, stage, chat } = host(bot);
+  const { items: [hit] } = await search('notes', 'attachments');
+  await assert.rejects(stage({ ...hit, sessionId: 'different' }), /no longer available/);
+  chat.agent.conversationId = 'another-conversation';
+  await assert.rejects(stage(hit), /changed/);
+  chat.agent.conversationId = 'new-chat';
+  const { sessionPath } = await import('../src/sessions.js');
+  const path = sessionPath(saved.id);
+  const record = JSON.parse(readFileSync(path, 'utf8'));
+  writeFileSync(path, JSON.stringify({ ...record, botChat: otherBot.id }));
+  assert.equal(await stage(hit), null, 'the worker rechecks ownership from the saved session');
+  assert.equal(chat.staged.size, 0);
+});
+
+test('History merges only into the original unsent draft and cleans up a late IPC result in its own chat', async () => {
+  const row = { owner: 'main', sessionId: 'march', attachmentId: 'h' + '0'.repeat(64) };
+  const file = { id: 'lease', name: 'lease.pdf' };
+  for (const change of [null, view => { view.selectedChatId = other; }, view => { view.chats[main].conversation++; },
+    view => { view.list[0].conversationId = 'different'; }, view => { view.list[0].botId = '00000000'; },
+    view => { view.visible = false; }]) {
+    const view = { selectedChatId: main, visible: true, list: [{ id: main, ready: true, conversationId: null }],
+      chats: { [main]: { hydrated: true, conversation: 0 } } };
+    const original = { text: 'Compare with this lease  \n', attachments: [{ id: 'renewal' }], selection: [2, 5, 'forward'] };
+    const saved = [], removed = [];
+    const api = {
+      stageHistoryAttachment: async (...args) => {
+        assert.deepEqual(args, [main, row.sessionId, row.attachmentId, false]);
+        change?.(view);
+        return file;
+      },
+      chats: { removeAttachment: async (...args) => removed.push(args) },
+    };
+    const run = addHistoryAttachment({ chatId: main, row, choose: false, current: () => view.visible },
+      { api, state: () => view, savedDraft: () => original, saveDraft: (...args) => saved.push(args) });
+    if (change) {
+      await assert.rejects(run, /changed/);
+      assert.deepEqual(removed, [[main, file.id]]);
+      assert.deepEqual(saved, []);
+    } else {
+      assert.equal(await run, true);
+      assert.deepEqual(saved, [[main, { ...original, attachments: [...original.attachments, file] }]]);
+      assert.deepEqual(removed, []);
+    }
+    assert.equal(original.attachments.length, 1);
+  }
 });
 
 test('paging does not repeat conversations, and a later match opens at the right part of the saved transcript', async () => {

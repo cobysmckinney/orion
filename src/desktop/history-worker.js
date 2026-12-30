@@ -19,6 +19,7 @@ import { listArtifacts } from '../artifacts/store.js';
 import { listRunStems, readRunAsync, runStartedOf, RUNS_KEPT_PER_JOB } from '../run-records.js';
 import { reportPage, REPORT_PAGE_CHARS } from '../run-report-text.js';
 import { libraryCandidates, libraryRecord } from './history-library.js';
+import { artifactStamp } from './artifact-actions.js';
 
 const MAX_RECORDS = 120;
 const MAX_BYTES_PER_BATCH = 32_000_000;
@@ -79,19 +80,17 @@ function* attachments(session) {
   for (let index = session.messages.length - 1; index >= 0 && left > 0; index--) {
     const message = session.messages[index];
     if (message.role !== 'user') continue;
-    for (const file of message.attachments ?? []) {
+    for (const [slot, file] of (message.attachments ?? []).entries()) {
       if (--left < 0) return;
-      yield { ...file, at: dateOf(message.sent_at) };
+      yield { ...file, at: dateOf(message.sent_at), position: message.attachments.length > 1 ? slot + 1 : null };
     }
   }
 }
 
-function savedFile(session, id) {
-  const document = session.artifacts?.find(item => item.id === id);
-  if (document) return document.path;
+function savedAttachment(session, id) {
   for (const file of attachments(session)) {
     if (attachmentId(session, file) !== id) continue;
-    if (savedAttachmentPath(file)) return file.path;
+    if (savedAttachmentPath(file)) return { path: file.path, name: file.name, size: file.size };
   }
   throw new Error('File unavailable.');
 }
@@ -204,8 +203,10 @@ function chatMatches({ saved, chat, at }, owner, jobs, request, words) {
         if (!name || (id ? copies.has(id) : seen.has(key)) || !inRange(file.at || at, request)) continue;
         if (id) copies.add(id);
         seen.add(key);
-        items.push(match({ ...ref, type: 'file', status: 'Attachment', title: name, name, at: file.at || at,
-          ...(id ? { attachmentId: id } : { inChat: true }) }, words, title));
+        const hit = match({ ...ref, type: 'file', status: 'Attachment', title: name, name, at: file.at || at,
+          ...(id ? { attachmentId: id, position: file.position, size: file.size } : { inChat: true }) }, words, title);
+        if (hit && id && owner === request.owner) hit.copy = file;
+        items.push(hit);
       }
     }
   }
@@ -300,7 +301,14 @@ async function search(request, selected, check) {
       }
       const end = skip + PAGE_SIZE - items.length;
       const bot = jobs.get(owner)?.name || MAIN_BOT_IDENTITY.name;
-      for (const hit of hits.slice(skip, end)) if (hit) items.push({ ...hit, owner: owner ?? MAIN_BOT_IDENTITY.id, bot });
+      for (const hit of hits.slice(skip, end)) {
+        if (!hit) continue;
+        // Inspect only the displayed copies of the active bot. The stamp
+        // stays in main and the path never leaves this search worker.
+        const { copy, ...item } = hit;
+        if (copy) item.identity = savedAttachmentPath(copy) ? await artifactStamp(copy.path) : null;
+        items.push({ ...item, owner: owner ?? MAIN_BOT_IDENTITY.id, bot });
+      }
       if (hits.length > end) { skip = end; break; }
     } catch { unavailable = true; }
   }
@@ -327,9 +335,10 @@ async function history(request, check) {
     if (!detail.truncated && entries.length <= MAX_RECORDS) detail.entries = entries;
     return detail;
   }
-  // Only main receives the path. It checks the file and shows it in its
-  // folder without launching it or navigating to it.
-  return { path: savedFile(session, id) };
+  // Only main receives a path. Reuse never resolves a document id.
+  if (request.kind === 'attachment') return savedAttachment(session, id);
+  const document = session.artifacts?.find(item => item.id === id);
+  return { path: document?.path ?? savedAttachment(session, id).path };
 }
 
 if (parentPort && workerData === undefined) serveJobs(history);

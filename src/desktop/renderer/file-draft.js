@@ -1,4 +1,37 @@
 import { reviewDraftProblem } from './workspace-view.js';
+import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
+import { mergeAttachments } from './composer-input.js';
+
+// History replaces the composer while it's open. Merge into the saved
+// draft without generating any prompt, changing the text or sending it.
+export async function addHistoryAttachment({ chatId, row, choose, current }, { api, state, savedDraft, saveDraft }) {
+  const initial = state();
+  const conversation = initial.chats[chatId]?.conversation;
+  const conversationId = initial.list.find(item => item.id === chatId)?.conversationId;
+  function check() {
+    const { chats, list, selectedChatId } = state();
+    const chat = chats[chatId], summary = list.find(item => item.id === chatId);
+    if (!current() || selectedChatId !== chatId || !chat || !summary || chat.conversation !== conversation ||
+        summary.conversationId !== conversationId || (summary.botId ?? MAIN_BOT_IDENTITY.id) !== row.owner) {
+      throw new Error('The conversation changed. Choose the file again.');
+    }
+    if (!chat.hydrated || !summary.ready || chat.busy || chat.prompt || chat.restoreInput || summary.background || summary.workspaceMismatch) {
+      throw new Error('Return to the chat and finish the current request first.');
+    }
+  }
+  check();
+  const file = await api.stageHistoryAttachment(chatId, row.sessionId, row.attachmentId, choose);
+  if (!file) return file;
+  try {
+    check();
+    const draft = savedDraft(chatId);
+    saveDraft(chatId, { ...draft, attachments: mergeAttachments(draft?.attachments ?? [], [file]) });
+    return true;
+  } catch (error) {
+    await api.chats.removeAttachment(chatId, file.id).catch(() => {});
+    throw error;
+  }
+}
 
 // Names stay in the attachment chips. A file name or a pasted heading can
 // contain an @handle and must never invite a second bot into this chat.

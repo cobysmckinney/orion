@@ -1,7 +1,7 @@
 // Files the user attaches to a message. Each one is copied into
 // ~/.edith/attachments so the conversation keeps working after the original
 // moves, and so saved sessions can refer to it later.
-import { closeSync, constants, copyFileSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
+import { closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { removeTreeSync } from "./core/remove-tree.js";
 import { basename, dirname, extname, join } from "node:path";
 import { lstat, open } from "node:fs/promises";
@@ -10,7 +10,8 @@ import { randomUUID } from "node:crypto";
 import { ATTACHMENTS_DIR } from "./constants.js";
 import { inspectImage, MAX_IMAGE_BYTES } from "./image-format.js";
 import { isProbablyBinaryFile, readTextFile } from "./binary.js";
-import { resolveAbsPath, isPrivateConfigFile } from "./paths.js";
+import { resolveAbsPath, isPrivateConfigFile, namesDataStream } from "./paths.js";
+import { savedAttachmentPath } from "./attachment-path.js";
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, assertAttachmentRoom, assertPastedSize } from "./attachment-limits.js";
 
 export { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS };
@@ -116,14 +117,18 @@ function storeCopy(name, source) {
   }
 }
 
-export function storeAttachmentFromPath(sourcePath, { prune = true } = {}) {
+function copyFromPath(sourcePath, name, { prune = true } = {}) {
   const source = resolveAbsPath(sourcePath);
   if (isPrivateConfigFile(source)) throw new Error("Gizmo private configuration cannot be attached.");
   const stats = statSync(source);
   if (!stats.isFile()) throw new Error(`${basename(source)} is not a file.`);
   if (stats.size > MAX_ATTACHMENT_BYTES) throw new Error(`${basename(source)} is larger than ${MAX_ATTACHMENT_BYTES / 1_000_000} MB.`);
   if (prune) pruneAttachments();
-  return storeCopy(displayName(source), source);
+  return storeCopy(displayName(name ?? source), source);
+}
+
+export function storeAttachmentFromPath(sourcePath, options) {
+  return copyFromPath(sourcePath, undefined, options);
 }
 
 export function storeAttachmentFromBytes(name, bytes) {
@@ -193,6 +198,20 @@ export function stageAttachmentsFromPaths(staged, paths, check = () => {}) {
   }
   for (const attachment of stored) staged.set(attachment.id, attachment);
   return stored;
+}
+
+// A saved message supplies the display name, never the random storage
+// prefix. As for a queued file, refuse links and substituted day folders.
+export function stageSavedAttachment(staged, file) {
+  assertAttachmentRoom(staged.size, 1);
+  const path = savedAttachmentPath(file);
+  if (!path || namesDataStream(path) || !lstatSync(ATTACHMENTS_DIR).isDirectory() ||
+      !lstatSync(dirname(path)).isDirectory()) throw new Error("Invalid attachment folder.");
+  const info = lstatSync(path);
+  if (!info.isFile() || info.nlink !== 1 || info.size !== file.size) throw new Error("Attachment changed.");
+  const attachment = copyFromPath(path, file.name);
+  staged.set(attachment.id, attachment);
+  return attachment;
 }
 
 // One pasted or dropped file, given as bytes.

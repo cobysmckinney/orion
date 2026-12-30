@@ -64,6 +64,8 @@ Use **From** and **Through** to include whole days in your local time. Try words
 
 Use ↑ and ↓ to move between matches. Enter in the search field opens the first result. Escape clears the field, then returns to the bot. You can read a saved conversation without replacing your draft, view a report or open a document in Files or its folder. Tasks, memories and skills open in the owning bot’s settings or library.
 
+In **Files → Attachments**, check the bot, date and conversation, then choose **Use in draft** to add a fresh copy to the current bot’s message. Your text and other attachments stay in place. Nothing is sent until you send the message. Removing the new copy leaves the earlier attachment alone. If the saved copy has expired or changed, use **Choose file** to pick the right file yourself.
+
 After inspecting a task, memory or skill, choose **Back to results** to return to the same search and filters. The result you opened gets keyboard focus again if it’s still available.
 
 A bot waiting for an answer shows it in the sidebar. If a bot has other work open, use **⋯** on its row to switch to it. Open **Scheduled tasks** on that bot to check task reports.

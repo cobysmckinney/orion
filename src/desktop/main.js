@@ -706,7 +706,8 @@ function installAttachmentHandlers() {
 // which must be idle; a session already open in another chat is focused there.
 function installSessionHandlers() {
   installReplyHandlers({ handle, chats, reveal: path => shell.showItemInFolder(path) });
-  installHistoryHandlers({ handle, chats, sessionList, reveal: path => shell.showItemInFolder(path) });
+  installHistoryHandlers({ handle, chats, sessionList, reveal: path => shell.showItemInFolder(path),
+    choose: () => dialog.showOpenDialog(window, { title: 'Choose file', properties: ['openFile'] }) });
   handle('chats:resume', (chatId, id, here = false) => chats.resumeInto(chatId, id, { here }));
 }
 

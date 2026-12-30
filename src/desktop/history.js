@@ -8,6 +8,7 @@ import { updateSavedConversation, historyStorage, sessionExists, SESSION_ID_PATT
 import { workerStop } from '../worker-stop.js';
 import { createWorkerQueue } from '../worker-queue.js';
 import { requireArtifactFile } from './artifact-files.js';
+import { createHistoryStager } from './history-attachments.js';
 import { HISTORY_FILE_ID } from './ipc/contract.js';
 import { fileRevision } from '../file-writes.js';
 import { actionRows } from './action-rows.js';
@@ -94,19 +95,37 @@ function searchRange(scope = 'current', from = '', through = '') {
 // the window for detail or reveal. A new query retires the previous page.
 function historyReferences() {
   const issued = new Map();
-  function grant(chatId, active, items) {
-    // While refreshing this page a detail read can still be using its
-    // reference. Keep only exact matches that survived the refresh.
+  function grant(chatId, active, items, conversationId) {
+    // While refreshing this page a detail read or a copy into the draft
+    // can still be using its reference. Keep only exact matches that
+    // survived the refresh.
+    const held = new Map(issued);
     const previous = new Map(Array.from(issued, ([token, match]) => [JSON.stringify(match), token]));
     issued.clear();
     for (const item of items) {
       const owner = item.owner === MAIN_BOT_IDENTITY.id ? null : item.owner;
       const id = item.attachmentId ?? item.artifactId;
+      if (active === owner && item.attachmentId) {
+        // The path-based id survives a replacement. Bind it to the file
+        // seen in this search and the destination, even in a blank chat.
+        const match = { chatId, active, conversationId, sessionId: item.sessionId, identity: item.identity, name: item.name };
+        const kept = held.get(id);
+        issued.set(id, JSON.stringify(kept) === JSON.stringify(match) ? kept : match);
+        item.retained = Boolean(item.identity);
+        delete item.identity;
+      }
       if (active === owner || !item.sessionId || (item.type !== 'chat' && !id)) continue;
       const match = { chatId, active, owner, sessionId: item.sessionId, id };
       item.reference = previous.get(JSON.stringify(match)) ?? randomBytes(16).toString('hex');
       issued.set(item.reference, match);
     }
+  }
+  function attachment(chatId, active, sessionId, id) {
+    const item = issued.get(id);
+    if (!item || item.chatId !== chatId || item.active !== active || item.sessionId !== sessionId) {
+      throw new Error('This attachment is no longer available. Refresh history.');
+    }
+    return item;
   }
   function resolve(chatId, active, { sessionId, id, reference }) {
     if (reference === undefined) return active;
@@ -119,7 +138,7 @@ function historyReferences() {
   function clear(chatId) {
     for (const [token, item] of issued) if (!chatId || item.chatId === chatId) issued.delete(token);
   }
-  return { grant, resolve, clear };
+  return { grant, resolve, attachment, clear };
 }
 
 // Only one search and one detail can be visible. A new query cancels the
@@ -156,6 +175,7 @@ function historyReader(chats) {
     const unavailable = kind === 'search' ? 'History could not be read. Try again.' : 'This saved item is no longer available. Refresh history.';
     if (kind === 'search') {
       const controller = new AbortController();
+      const conversationId = chats.get(chatId).agent?.conversationId;
       const cancel = () => controller.abort();
       running.set(kind, { chatId, cancel });
       async function find() {
@@ -176,7 +196,7 @@ function historyReader(chats) {
       return find().then(value => {
         if (controller.signal.aborted) return { items: [], next: null, incomplete: true };
         if (historyOwner(chats, chatId) !== active) throw new Error(unavailable);
-        references.grant(chatId, active, value.items);
+        references.grant(chatId, active, value.items, conversationId);
         return value;
       }, () => {
         if (controller.signal.aborted) return { items: [], next: null, incomplete: true };
@@ -213,7 +233,7 @@ function historyReader(chats) {
       worker.once('exit', () => finish(null));
     });
   }
-  return { read, check, cancelAll };
+  return { read, check, cancelAll, attachment: references.attachment };
 }
 
 function changeScope(chats, chatId) {
@@ -233,11 +253,12 @@ function reviewed(chats, scope, expected) {
   };
 }
 
-export function installHistoryHandlers({ handle, chats, sessionList, reveal }) {
-  const { read, check, cancelAll } = historyReader(chats);
+export function installHistoryHandlers({ handle, chats, sessionList, reveal, choose }) {
+  const { read, check, cancelAll, attachment } = historyReader(chats);
   handle('history:search', (chatId, query, filter, offset, scope, from, through) =>
     read(chatId, { kind: 'search', query, filter, offset, ...searchRange(scope, from, through) }));
   handle('history:cancel', chatId => cancelAll(chatId));
+  handle('history:stage-attachment', createHistoryStager({ chats, read, attachment, choose }));
   handle('history:detail', (chatId, sessionId, page, reference) => read(chatId, { kind: 'detail', sessionId, page, reference }));
   handle('history:open-chat', (chatId, sessionId, reference) => {
     const expectedBot = check(chatId, { sessionId, reference });

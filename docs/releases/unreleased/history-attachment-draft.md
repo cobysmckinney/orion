@@ -1,0 +1,1 @@
+In History, open Files → Attachments and choose Use in draft to add a copy of an earlier attachment from the same bot. Your text and other attachments stay in the draft. If the copy is unavailable, Choose file lets you pick a replacement.

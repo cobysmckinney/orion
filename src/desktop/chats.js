@@ -1905,7 +1905,7 @@ export function createChatManager(options) {
     historyChats: botId => [...chats.values()].filter(chat => !chat.closing && chat.botId === botId),
     browserTabsChanged() { if (!quitting) emitStatus(); },
     outreachReady, prepareOutreach, postFollowUp,
-    pickAttachments, stageAttachments, removeAttachment, submitDraft, setDraft, taskQueues, freshConversation, closeIdle, reviewAction,
+    pickAttachments, stageAttachments, copyForDraft: (chatId, load) => copyForDraft(get(chatId), load), removeAttachment, submitDraft, setDraft, taskQueues, freshConversation, closeIdle, reviewAction,
     listSides: chatId => sideChat(chatId).agent.listSides(),
     openSide: (chatId, threadId) => sideChat(chatId).agent.openSide(threadId),
     keepSide: (chatId, id) => sideChat(chatId).agent.keepSide(id),

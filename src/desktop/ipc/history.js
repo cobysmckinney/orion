@@ -32,6 +32,11 @@ export default [
     params: [chat(), session(), arg('id', v.string({ pattern: 'HISTORY_FILE_ID' })), reference()], invalid: 'Invalid file.', returns: '`true`',
     notes: 'Show a saved document or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id.',
   }),
+  history('stageHistoryAttachment', 'history:stage-attachment', {
+    params: [chat(), session(), arg('id', v.string({ pattern: 'HISTORY_ATTACHMENT_ID' })), arg('choose', v.boolean(), { default: false })],
+    invalid: 'Invalid attachment.', returns: 'a staged attachment, `null` if unavailable or `false` on picker cancellation',
+    notes: 'Add a fresh copy from the active bot’s current results to its draft. With choose, main asks for a replacement file. No path or other bot’s reference is accepted.',
+  }),
   history('historyStorage', 'sessions:storage', {
     returns: '`{ conversations, kept, bytes, unreadable: { count, folder }, limits: { conversations, bytes } }`',
     notes: 'Conversation storage and limits in Settings, Data and transfer. Scheduled results also count toward storage.',

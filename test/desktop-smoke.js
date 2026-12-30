@@ -3237,6 +3237,66 @@ try {
   assert.equal(await js("!!document.querySelector('.tour-layer')"), false, 'Done closes the tour');
   assert.equal(await js("!!document.querySelector('#sidebar [role=menu]')"), false, 'the sidebar has no menu');
   assert.equal(await js("'rdp' in window.orion"), false);
+  // A blank chat has no session yet. Reuse the exact earlier copy through
+  // the real History worker, bridge and composer without sending a prompt.
+  async function checkHistoryAttachmentDraft() {
+    const { saveSession } = await import('../src/sessions.js');
+    const { storeAttachmentFromBytes } = await import('../src/attachments.js');
+    const { ATTACHMENTS_DIR } = await import('../src/constants.js');
+    const leases = ['March', 'June'].map((month, index) => {
+      const file = storeAttachmentFromBytes('lease.pdf', Buffer.from(month));
+      saveSession({ messages: [{ role: 'user', content: month + ' lease terms', attachments: [file],
+        sent_at: new Date(2026, index ? 5 : 2, 15, 12).toISOString() }] });
+      return file.path;
+    });
+    const renewal = join(fixture, 'renewal.pdf');
+    writeFileSync(renewal, 'Renewal');
+    const picker = dialog.showOpenDialog;
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [renewal] });
+    const text = 'Compare the renewal with this lease';
+    const march = "[...document.querySelectorAll('.history-item')].find(row => row.textContent.includes('March lease terms'))";
+    const open = async () => {
+      await clickBot('#history-toggle');
+      await clickBot('[data-filter=files]');
+      await clickBot('.history-file-types button:last-child');
+      await fill('#history-search', 'lease.pdf');
+      await until("document.querySelectorAll('.history-attachment button').length === 2");
+    };
+    try {
+      await fill('#input', text);
+      await clickBot('#attach');
+      await clickBot('#attach-files');
+      await until("document.querySelector('.attachment-name')?.textContent === 'renewal.pdf'");
+      await open();
+      assert.equal(await js(march + ".querySelector('.history-attachment button').textContent"), 'Use in draft');
+      assert.ok(await js(march + ".querySelector('time').dateTime.includes('2026-03')"));
+      await shotAcross('history-attachments');
+      await js(march + ".querySelector('.history-attachment button').click()");
+      await until("document.activeElement.id === 'input' && document.querySelectorAll('.attachment-chip').length === 2");
+      assert.equal(await js("document.getElementById('input').value"), text);
+      assert.deepEqual(await js("[...document.querySelectorAll('.attachment-name')].map(node => node.textContent)"), ['renewal.pdf', 'lease.pdf']);
+      const copies = readdirSync(ATTACHMENTS_DIR, { recursive: true }).filter(file => file.endsWith('-lease.pdf'))
+        .map(file => join(ATTACHMENTS_DIR, file)).filter(file => !leases.includes(file));
+      assert.equal(copies.length, 1);
+      assert.equal(readFileSync(copies[0], 'utf8'), 'March');
+      await clickBot('[aria-label="Remove lease.pdf"]');
+      await until("document.querySelectorAll('.attachment-chip').length === 1");
+      assert.deepEqual(leases.map(file => readFileSync(file, 'utf8')), ['March', 'June']);
+      rmSync(leases[0]);
+      await open();
+      assert.equal(await js(march + ".querySelector('.history-attachment button').textContent"), 'Choose file');
+      let opened = false;
+      dialog.showOpenDialog = async () => { opened = true; return { canceled: true }; };
+      await js(march + ".querySelector('.history-attachment button').click()");
+      await until(march + "?.querySelector('.history-attachment button').textContent === 'Choose file'");
+      assert.ok(opened);
+      await clickBot('#place-back');
+      await until("document.getElementById('input')?.value === " + JSON.stringify(text));
+      assert.equal(await js("document.querySelectorAll('.attachment-chip').length"), 1);
+      await clickBot('[aria-label="Remove renewal.pdf"]');
+      await fill('#input', '');
+    } finally { dialog.showOpenDialog = picker; }
+  }
   // Artifacts: documents Gizmo creates as files, their cards in the reply
   // and the panel that shows them in a page with no network and no bridge.
   async function checkArtifacts() {
@@ -3500,6 +3560,7 @@ try {
     // A new conversation in the chat starts without the old one's artifacts.
     await fill('#input', '/new'); await js("document.getElementById('composer').requestSubmit()");
     await until("document.getElementById('artifact-toggle')?.getAttribute('aria-label') === 'Files' && !document.querySelector('.artifact-count')");
+    await checkHistoryAttachmentDraft();
   }
   await until("window.orion.tour.status().then(view => view.seenVersion === view.version)");
   await until("document.activeElement?.id === 'input'");
