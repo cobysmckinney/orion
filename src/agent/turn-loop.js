@@ -173,7 +173,7 @@ export function installTurnLoop(ctx) {
         // A policy can add a note after a final answer. The answer itself, and
         // a completion signal that came with it, stay as the model gave them.
         const noted = policy.noteAnswer?.(turn, reply, tools);
-        view.finish(noted ? noted.answer : reply.text, !noted && tools.length > 0);
+        view.finish(noted ? noted.answer : reply.text, tools.length > 0, Boolean(noted));
         if (noted) {
           const note = "\n\n" + noted.note;
           view.append(note);

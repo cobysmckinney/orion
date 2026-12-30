@@ -261,8 +261,10 @@ export function createResponseView(ui, hideHostRequests = true) {
         }
       }
     },
-    finish(content, hasTools) {
-      if (hasTools || hiding) return;
+    // answered: the reply is an answer even though it holds a request, the
+    // completion signal. That line stays hidden like any other request.
+    finish(content, hasTools, answered = false) {
+      if (hiding || hasTools && (entry || !answered)) return;
       if (!entry) return show(content);
       showProse(line);
       line = "";

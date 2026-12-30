@@ -134,7 +134,8 @@ const openStatements = (records, about) => records.flatMap(({ handle, message })
 
 // Two dates conflict only if the reports date the same thing: guests told to
 // check one claim, sentences that name the thing the user asked about, or two
-// one-sentence answers that name nothing.
+// one-sentence answers that name nothing. "Not March 14 any more" gives none.
+const doubtful = /\b(?:not|no|never|longer|was|were|previous\w*|original\w*|instead|moved|postponed|delayed|cancel\w*|if|unless|until|might|could|tentative\w*|proposed)\b|n['’]t\b/i;
 const datedThings = ["launch", "release", "deadline", "due", "delivery", "rollout"];
 function dateChecks(board, records) {
   const dated = records.map(({ handle, message }) => ({ handle, single: sentences(message).length === 1,
@@ -146,7 +147,7 @@ function dateChecks(board, records) {
   const things = datedThings.filter(word => new RegExp("\\b" + word, "i").test(board.text ?? ""));
   const about = item => board.checks.independent || item.lines.some(({ text }) => things.some(word => new RegExp("\\b" + word, "i").test(text)));
   const reports = dated.map(item => ({ handle: item.handle, dates: distinctDates(item.lines.flatMap(line => line.dates)), clear: about(item) || item.single }))
-    .filter(item => item.dates.length === 1);
+    .filter((item, index) => item.dates.length === 1 && !dated[index].lines.some(line => doubtful.test(line.text)));
   const values = distinctDates(reports.flatMap(item => item.dates)).map(date => ({ date, value: date.raw,
     by: reports.filter(item => sameDate(item.dates[0], date) === true) }));
   const differ = values.some((a, i) => values.slice(i + 1).some(b => sameDate(a.date, b.date) === false));

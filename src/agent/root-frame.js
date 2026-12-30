@@ -270,7 +270,7 @@ export function installRootFrame(ctx) {
   const notebookOf = id => { try { return readNotebook(id); } catch { return undefined; } };
 
   // What the user's messages say about this draft (learning/save-request.js):
-  //   stated     the last one asks for exactly this, so it is saved;
+  //   stated     the last one asks this bot for exactly this, so it is saved;
   //   asked      they asked for something like it, so they confirm the draft;
   //   quoted     so does this: the model quoted a request in other words;
   //   withdrawn  they asked and took it back;
@@ -278,7 +278,9 @@ export function installRootFrame(ctx) {
   function standing(turn, tool) {
     if (ctx.isHeadless()) return "";
     const messages = typedMessages(turn), last = messages.at(-1) ?? "";
-    if (userStatedDraft(tool, last, tool.name === "bot_notebook" ? notebookOf(tool.args?.id) : undefined) &&
+    // A message in one bot's chat is about that bot. The model chose any other.
+    const elsewhere = tool.name === "bot_notebook" && tool.args?.id !== ctx.featureStates?.bots?.botId;
+    if (!elsewhere && userStatedDraft(tool, last, tool.name === "bot_notebook" ? notebookOf(tool.args?.id) : undefined) &&
         !(tool.name === "memory_save" && readMemory(tool.args.name))) return "stated";
     const known = messages.filter(message => userRequestedToolSave(tool.name, message));
     if (takesBack(last, clause => userRequestedToolSave(tool.name, clause))) return known.length ? "withdrawn" : "";

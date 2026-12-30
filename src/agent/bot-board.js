@@ -125,9 +125,9 @@ function holdAddress(view) {
       if (held.length <= MAX_QUESTION && (!start || start.startsWith("@"))) return;
       flush();
     },
-    finish(text, hasTools) {
+    finish(text, hasTools, answered) {
       flush();
-      view.finish(text, hasTools);
+      view.finish(text, hasTools, answered);
     },
     discard() {
       flush();

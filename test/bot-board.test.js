@@ -2195,8 +2195,8 @@ for (const mode of ["native", "bridge"]) {
     const wrong = "A wins. Everything is complete.";
     const { agent, requests, events } = await setup(t, ({ bot, stream }) => {
       if (bot) return answer(bot === "Cedar" ? "A base USD 95, B delivered USD 106." : "A shipping is unknown.");
-      stream(wrong);
       const done = callTool(mode, "mark_done", {});
+      stream(mode === "native" ? wrong : wrong + "\n\n" + done.text);
       return mode === "native" ? finishReply({ ...done.message, content: wrong }, "tool_calls") : answer(wrong + "\n\n" + done.text);
     }, { chatDone: { offered: () => true } });
     await agent.submit(text, { board: invitedBots(text, null, ids) });
@@ -2206,5 +2206,8 @@ for (const mode of ["native", "bridge"]) {
     assert.equal(agent.conversation.at(-1).tool_calls, undefined);
     assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
     assert.ok(!events.some(event => event.type === "finished" && event.done));
+    const shown = events.filter(event => event.type === "append").map(event => event.text).join("");
+    assert.match(shown, /Everything is complete\.\s+Note: Still open/);
+    assert.doesNotMatch(shown, /mark_done/, "the signal's own line stays hidden");
   });
 }

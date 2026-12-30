@@ -30,7 +30,7 @@ beforeEach(clear);
 
 // Sends each message and answers every prompt with allow. Returns the prompts
 // and the results the model was given.
-async function run({ mode, tools = "native", replies, messages, allow = true, headless = false, onRequest }) {
+async function run({ mode, tools = "native", replies, messages, allow = true, headless = false, onRequest, chat }) {
   writeFileSync(CONFIG_PATH, `API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-key\nMODEL=fixture\nTOOL_MODE=${tools}\nLEARNING=${mode}\n`);
   Object.assign(process.env, { TOOL_MODE: tools, LEARNING: mode });
   const prompts = [];
@@ -40,6 +40,7 @@ async function run({ mode, tools = "native", replies, messages, allow = true, he
     confirmTool: async (request, options) => { prompts.push({ name: request.name, args: request.args, always: options.allowAlways }); return allow; } }),
   { processHooks: false, loadCustomTools: async () => [], headless,
     executeLlmCall: async (...args) => { seen = args[0]; await onRequest?.(agent); return answer(...args); } });
+  if (chat) agent.featureAction("bindBotChat", chat);
   await agent.start();
   try { for (const message of messages) await agent.submit(message); }
   finally { await agent.quit(); }
@@ -293,6 +294,24 @@ for (const mode of ["off", "suggest"]) test(`a request about the notebook reads 
   const { prompts } = await run({ mode, messages: ["Añade a tu cuaderno: omite los boletines."],
     replies: [call("bot_notebook", { id: bot.id, notebook: KEPT + "\n- Omite los boletines.", save_request: "Añade a tu cuaderno: omite los boletines." }), final("Hecho.")] });
   assert.deepEqual([prompts.length, readNotebook(bot.id)], [1, KEPT + "\n- Omite los boletines."]);
+});
+
+test("a request in one chat changes another bot's notebook only after a question", async () => {
+  const cedar = createBot({ name: "Cedar", mission: "Compare quotes." });
+  for (const mode of ["off", "suggest", "auto"]) for (const [text, note] of [
+    ["Add skip newsletters to your notebook.", "Skip newsletters."], ["Remember that we never ship on Fridays.", "We never ship on Fridays."],
+  ]) {
+    const notebook = KEPT + "\n- " + note;
+    const save = (id, chat, allow) => run({ mode, chat, allow, messages: [text], replies: [call("bot_notebook", { id, notebook }), final("Done.")] });
+    for (const chat of [cedar.id, undefined]) {
+      const { prompts } = await save(bot.id, chat, false);
+      assert.deepEqual([prompts.length, prompts[0]?.args.notebook, readNotebook(bot.id)], [1, notebook, KEPT], mode + ": " + text);
+    }
+    writeNotebook(cedar.id, KEPT);
+    assert.equal((await save(cedar.id, cedar.id, false)).prompts.length, 0, "the chat's own bot needs no question");
+    assert.equal(readNotebook(cedar.id), notebook);
+    clear();
+  }
 });
 
 test("a skill change asked for in other words is confirmed, and one nobody asked for is not", async () => {

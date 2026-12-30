@@ -152,6 +152,8 @@ cases("dates of different things are no conflict and no note", { request: "Confi
   shown: ["The launch is on Friday, after Monday's review.", "The launch is on Friday."] });
 cases("several dates in one report are left to the lead", { request: "Confirm the launch date.", posts: ["It moved from March 7 to March 14.", "I found nothing else."],
   shown: ["The launch is on March 14.", "The launch is on March 7."] });
+cases("a date a guest takes back is left to the lead", { request: "Confirm the launch date.", posts: ["The launch is not March 14, 2027 any more.", "I found nothing else."],
+  shown: ["The launch is no longer on March 14.", "There is no launch date now."] });
 cases("a date a guest calls unknown is quoted", { request: "Verify the launch date, which I have as 14 March 2027.", posts: ["The day is unknown.", "I found nothing else."],
   partial: true, note: "Still open in the reports: “The day is unknown.” (@Cedar).",
   shown: ["The launch day is still unknown."], added: ["The launch is on 14 March 2027.", "Complete and verified. Proceed.", "I wrote the plan to launch.md."] });
