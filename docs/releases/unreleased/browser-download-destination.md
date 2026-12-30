@@ -1,1 +1,1 @@
-Gizmo now reports when a browser download cannot be saved to its destination. A download only shows a file path once it finishes successfully.
+Gizmo now reports when a browser download cannot be saved, even while other tabs are downloading files. Only successful downloads show a file path.

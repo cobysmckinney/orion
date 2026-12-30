@@ -59,7 +59,7 @@ export const MAX_CHAT_TABS = 8;
 // Pages loaded at once in every chat together. Past it, idle chats' tabs
 // out of view are unloaded, least recently used first (#810).
 export const MAX_LOADED_TABS = 24;
-const MAX_DOWNLOADS = 20;
+const MAX_FINISHED_DOWNLOADS = 20;
 // Closed tabs the user can open again (Ctrl+Shift+T), newest last.
 const MAX_CLOSED_TABS = 10;
 // The longest text find in page looks for.
@@ -118,6 +118,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   onHandBackNote = () => {}, computerForChat = () => null } = {}) {
   const tabs = new Map();
   const downloads = [];
+  let nextFinishOrder = 1;
   // The downloads still in progress, by id: what Cancel stops.
   const downloadItems = new Map();
   // Addresses of the tabs closed lately, for reopen: { url, scope }.
@@ -178,6 +179,13 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     Promise.race([tab.connecting, limit]).then(() => { clearTimeout(timer); proceed({}); });
   }
 
+  // A slow transfer can be the oldest in the list when it finishes.
+  // Give its result the same lifetime as a newly refused destination.
+  function rememberFinishedDownload(entry) {
+    entry.finishOrder = nextFinishOrder++;
+    trimDownloads(downloads, MAX_FINISHED_DOWNLOADS);
+  }
+
   // Downloads go straight to the Downloads folder under a name no file has;
   // no dialog interrupts the user or stalls the agent.
   function trackDownload(event, item, contents) {
@@ -207,15 +215,19 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       entry.state = "interrupted";
       entry.error = "Gizmo could not set the download destination. Check that the Downloads folder is available and writable.";
     }
-    // Keep this result even when every older download is still in progress.
-    trimDownloads(downloads, MAX_DOWNLOADS - 1);
     downloads.unshift(entry);
     from.driver.navigationEvent("download");
     if (entry.state === "progressing") {
       downloadItems.set(entry.id, item);
       item.on("updated", () => { entry.received = item.getReceivedBytes(); entry.total = item.getTotalBytes(); publishSoon(); });
-      item.once("done", (_done, state) => { downloadItems.delete(entry.id); entry.state = state; entry.received = item.getReceivedBytes(); publish(); });
-    }
+      item.once("done", (_done, state) => {
+        downloadItems.delete(entry.id);
+        entry.state = state;
+        entry.received = item.getReceivedBytes();
+        rememberFinishedDownload(entry);
+        publish();
+      });
+    } else rememberFinishedDownload(entry);
     publish();
   }
 

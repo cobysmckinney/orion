@@ -448,7 +448,7 @@ BrowserView = { chatId, // selected conversation, null before selection. Ignore 
                 ownBrowser?, // once bound, true for a separate profile, false for shared. Clear requests can require this value to still match.
                 tabs: Tab[], activeTabId,
                 maxAgentTabs, // how many tabs Gizmo may have open in a chat (8); the user's do not count
-                downloads: [{ id, name, state, received, total, // this chat's, newest first (at most 20 in all chats)
+                downloads: [{ id, name, state, received, total, // this chat's, newest start first (all active and the last 20 to finish across chats and runs)
                               host,       // the site it came from, or ''
                               byAgent }],  // Gizmo's action started it
                 waiting: [{ chat, kind }], // every chat whose browser waits on the user: 'certificate', 'handoff' or 'dialog'

@@ -647,6 +647,74 @@ test("a rejected popup download stays with its opener's action even while anothe
   assert.deepEqual((await browser.run("downloads", {}, caller)).downloads, [{ ...failed, tab: popupTab }]);
 });
 
+for (const active of [18, 19, 20]) for (const rejected of [false, true]) {
+  test(`a rejected popup survives a second ${rejected ? "rejection" : "download"} with ${active} transfers active (#1263)`, { skip }, async t => {
+    const { browser, caller, open, wait, start } = downloadRace(t, `busy-${active}-${rejected}`);
+    const busy = open("busy"), opener = open("export"), other = open("other");
+    for (let i = 0; i < active; i++) downloadFrom(busy.contents, `active-${i}.csv`);
+    const finish = await start(opener), finishOther = await start(other);
+    const popup = await pageOpens(opener.contents, "https://export.example/report");
+    const popupTab = browser.view().activeTabId;
+    const refuse = { setSavePath(path) { throw new Error(`private reason at ${path}`); } };
+    assert.equal(downloadFrom(popup, "report.csv", refuse).prevented, true);
+    const second = downloadFrom(other.contents, "other.csv", rejected ? refuse : {});
+    if (rejected) assert.equal(second.prevented, true);
+    else second.emit("done", {}, "completed");
+    const [own, theirs] = await Promise.all([finish(), finishOther()]);
+    const [fromOpener, fromPopup, fromOther] = await Promise.all([wait(opener.tab), wait(popupTab), wait(other.tab)]);
+    assert.deepEqual([own.downloads?.[0]?.state, fromOpener.satisfied, fromPopup.satisfied], ["interrupted", true, true]);
+    assert.deepEqual(own.downloads.map(item => item.name), ["report.csv"]);
+    const [failed] = own.downloads;
+    assert.match(failed.error, /destination/);
+    assert.doesNotMatch(failed.error, /private reason|report\.csv/);
+    assert.equal("path" in failed, false);
+    assert.equal(own.downloads_note, undefined);
+    assert.deepEqual(fromOpener.download, failed);
+    assert.deepEqual(fromPopup.download, failed);
+    assert.deepEqual(theirs.downloads.map(item => item.name), ["other.csv"]);
+    const [otherFile] = theirs.downloads;
+    assert.equal(fromOther.satisfied, true);
+    assert.deepEqual(fromOther.download, otherFile);
+    if (rejected) assert.deepEqual(otherFile, { ...failed, name: "other.csv" });
+    else {
+      assert.equal(otherFile.state, "completed");
+      assert.ok(second.path);
+      assert.equal(otherFile.path, second.path);
+      assert.match(theirs.downloads_note, /other\.csv.*extract_document/);
+    }
+    const { downloads } = await browser.run("downloads", {}, caller);
+    assert.deepEqual(downloads.slice(0, 2), [{ ...otherFile, tab: other.tab }, { ...failed, tab: popupTab }]);
+    assert.equal(downloads.filter(item => item.state === "progressing").length, active);
+    assert.deepEqual((await browser.run("downloads", {}, { chat: "another" })).downloads, []);
+    assert.ok(browser.view().downloads.every(item => !("path" in item) && !("finishOrder" in item)));
+  });
+}
+
+test("download history bounds finished items without losing a slow file as it finishes (#1263)", { skip }, async t => {
+  const { browser, caller, open, wait } = downloadRace(t, "bounded-history");
+  const slow = open("slow"), busy = open("busy");
+  const first = downloadFrom(slow.contents, "slow.csv");
+  const pending = downloadFrom(busy.contents, "pending.csv");
+  const list = async () => (await browser.run("downloads", {}, caller)).downloads;
+  for (let i = 0; i < 21; i++) {
+    downloadFrom(busy.contents, `refused-${i}.csv`, { setSavePath() { throw new Error("refused"); } });
+  }
+  const recent = Array.from({ length: 20 }, (_, index) => `refused-${20 - index}.csv`);
+  assert.deepEqual((await list()).map(item => item.name), [...recent, "pending.csv", "slow.csv"]);
+  first.emit("done", {}, "completed");
+  const waited = await wait(slow.tab);
+  assert.equal(waited.satisfied, true);
+  assert.equal(waited.download.path, first.path);
+  assert.deepEqual((await list()).map(item => item.name), [...recent.slice(0, 19), "pending.csv", "slow.csv"]);
+  const cancel = browser.view().downloads.find(item => item.name === "pending.csv");
+  assert.equal(browser.user.cancelDownload(cancel.id), true);
+  assert.equal(pending.cancels, 1);
+  const remaining = await list();
+  assert.deepEqual(remaining.map(item => item.name), [...recent.slice(0, 18), "pending.csv", "slow.csv"]);
+  assert.deepEqual(remaining.filter(item => "path" in item).map(item => item.path), [first.path]);
+  assert.equal((await wait(busy.tab)).download.name, "refused-20.csv", "wait follows start order even after a late cancellation");
+});
+
 test("the downloads list only gives a path for a completed file (#1263)", { skip }, async () => {
   const browser = createBrowserManager({ profilePath: join(fixture, "download-paths") });
   try {
