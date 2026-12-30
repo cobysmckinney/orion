@@ -28,7 +28,8 @@ const { default: botsFeature } = await import("../src/features/bots.js");
 
 
 beforeEach(() => {
-  removeTreeSync(CONFIG_DIR);
+  // The recall index can still be writing here on Windows (ENOTEMPTY).
+  removeTreeSync(CONFIG_DIR, { maxRetries: 5 });
   bots.setActiveBotRun(null);
 });
 
