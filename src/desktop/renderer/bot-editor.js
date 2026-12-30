@@ -131,12 +131,26 @@ export function morningTask(form) {
     prompt: BRIEF_REQUEST + ' Use the morning-briefing skill.', enabled: false, ...briefFields(form.briefSource) };
 }
 
+const suggestedTime = now => localWatchTime(new Date(now + 5 * 60_000));
+// A suggested time this close could pass while the save is on its way.
+const SAVE_MARGIN_MS = 30_000;
+
+// The one-time date and time to save. at: what the form holds; suggested: the
+// time Gizmo filled in, which moves on when it has passed. A time the person
+// chose is theirs to change.
+export function onceTime(at, suggested, now = Date.now()) {
+  const time = new Date(at).getTime();
+  if (at && at === suggested) return time <= now + SAVE_MARGIN_MS ? suggestedTime(now) : at;
+  if (time <= now) throw new Error('That time has passed. Choose a later date and time.');
+  return at;
+}
+
 // Only the Briefing template starts with a daily schedule. Even a single
 // inbox check goes through the scheduler's read-only dispatcher.
 export function inboxDraft(daily = false, now = Date.now()) {
   const task = daily && briefingTask({ label: 'Briefing', daily: true, time: DEFAULT_WHEN.time });
   return { brief: true, name: task ? task.name : 'Inbox check', instructions: task ? task.prompt : INBOX_REQUEST,
-    kind: task ? 'daily' : 'once', at: localWatchTime(new Date(now + 5 * 60_000)),
+    kind: task ? 'daily' : 'once', at: suggestedTime(now),
     requiredSources: task ? task.requiredSources : MAIL_ONLY };
 }
 

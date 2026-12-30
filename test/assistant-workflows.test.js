@@ -4,7 +4,7 @@ import { waitingNow } from '../src/desktop/renderer/waiting-now.js';
 import { browserViewOf } from '../src/desktop/renderer/browser-panel-view.js';
 import { createChat, applyChatEvent } from '../src/desktop/renderer/chat-store.js';
 import { restoredRequest } from '../src/desktop/renderer/turns.js';
-import { BOT_STARTERS, briefingAccount, briefingTask, googleBriefingAccount, inboxDraft, includeCalendar, repeatDraft,
+import { BOT_STARTERS, briefingAccount, briefingTask, googleBriefingAccount, inboxDraft, includeCalendar, onceTime, repeatDraft,
   skillDraft, suggestedBriefAccount } from '../src/desktop/renderer/bot-editor.js';
 import { INBOX_REQUEST, MAIL_AND_CALENDAR, MAIL_ONLY } from '../src/daily-brief.js';
 import { BRIEF_REQUEST, briefActions, briefMailbox, briefParts, briefDraft } from '../src/desktop/renderer/briefing.js';
@@ -119,6 +119,20 @@ test('the shared inbox draft changes coverage without losing custom instructions
   const custom = { ...both, name: 'Vendor replies', instructions: 'Prioritize replies from suppliers.' };
   assert.deepEqual(includeCalendar(custom, false), { ...custom, requiredSources: MAIL_ONLY });
   assert.equal(includeCalendar(both, false).instructions, INBOX_REQUEST);
+});
+
+test('a suggested time that has passed moves on, and a chosen one is refused (#1573)', () => {
+  const opened = new Date(2027, 0, 20, 9, 0).getTime();
+  const suggested = inboxDraft(false, opened).at;
+  const minutes = count => opened + count * 60_000;
+  assert.equal(suggested, '2027-01-20T09:05');
+  assert.equal(onceTime(suggested, suggested, minutes(2)), suggested, 'a time still ahead stays');
+  assert.equal(onceTime(suggested, suggested, minutes(6)), '2027-01-20T09:11');
+  assert.equal(onceTime(suggested, suggested, minutes(5) - 1000), '2027-01-20T09:09', 'never so close that the save arrives too late');
+  assert.throws(() => onceTime('2027-01-20T09:03', suggested, minutes(6)), /That time has passed/);
+  assert.equal(onceTime('2027-01-20T09:30', suggested, minutes(6)), '2027-01-20T09:30');
+  assert.throws(() => onceTime(suggested, null, minutes(6)), /That time has passed/, 'nothing was suggested for this task');
+  assert.equal(onceTime('', '', minutes(6)), '', 'an empty field is the form’s to refuse');
 });
 
 test('the inbox preview never combines Gmail and a separately connected Microsoft calendar', () => {
