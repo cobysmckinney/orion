@@ -1001,10 +1001,13 @@ async function checkNewChat() {
     await press('Tab', 9, 8);
     await until("document.activeElement.id === 'invite-bot'", 'Shift+Tab returns to Invite a bot');
     await press(' ', 32);
+    await until("document.activeElement.id === 'invite-someone' && document.querySelector('[role=menu][aria-label=\"Choose recipients\"]')?.textContent.includes('Current bot only')", 'the recipient menu offers an invitation or just the lead');
+    await press(' ', 32);
     await until("document.activeElement.id === 'input' && !!document.querySelector('#suggestions.bot-options')", 'invite a bot by keyboard');
     await press('Escape', 27);
     await until("!document.getElementById('suggestions') && document.activeElement.id === 'input' && !document.activeElement.value", 'Escape removes the temporary @');
     await js("document.getElementById('invite-bot').click()");
+    await click('#invite-someone');
     await until("!!document.querySelector('#suggestions.bot-options')", 'the invitation picker reopens');
     await press('Tab');
     await until("!!document.querySelector('.invited-bots li')", 'Tab invites the selected bot');
@@ -2100,6 +2103,7 @@ async function checkRejectedMessages(select, original, other) {
   try {
     await attach(1);
     await click('#invite-bot');
+    await click('#invite-someone');
     await click('.bot-options button');
     await until("!!document.querySelector('.invited-bots')", 'the first message invites a bot');
     await click('#send');

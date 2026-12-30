@@ -2,6 +2,7 @@
 // scripted. This fixture cannot read the user's chats or mail.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { renameSync } from "node:fs";
 import { agentFixture, removeTree } from "./helpers/fixture-home.js";
 import { followUpChoices, followUpIntent, followUpTarget, mentionedFollowUp } from "../src/desktop/renderer/bot-follow-up.js";
 import { botMentions, botRosterHandles } from "../src/bot-mentions.js";
@@ -56,7 +57,7 @@ async function setup(t, profiles, respond, options = {}) {
   const summaries = () => manager.list().chats;
   const summary = id => summaries().find(chat => chat.id === id);
   const choices = id => followUpChoices(summaries(), botRosterHandles(profiles), id, summary(id).botId);
-  const target = (id, text, pick) => followUpTarget(choices(id), pick, text, 0);
+  const target = (id, text, pick) => followUpTarget(choices(id), pick, text, 0, summary(id));
   const open = async bot => {
     const { id } = manager.openBot(bot.id);
     await manager.whenStarted(id);
@@ -114,7 +115,7 @@ for (const mode of ["native", "bridge"]) {
     await send(chat, "What is 17 times 24?");
     assert.equal(requests.length, 8);
     assert.doesNotMatch(requests.at(-1).text, /Hi Kay!|Dear Kay|Your earlier work/);
-    assert.ok(!target(chat, "Make it shorter").handoff);
+    assert.equal(target(chat, "Make it shorter").handoff, "solo");
   });
 }
 
@@ -143,7 +144,7 @@ test("a writer stays responsible after consulting Calendar, even if the lead ref
     "Dear Cass, please join us on Friday. Lee", "Updated.",
   ][i - 1]);
   await send(main, "Write an invitation to Cass for the workshop.");
-  assert.equal(choices(main).length, 3);
+  assert.deepEqual(choices(main).map(option => option.label), ["Writer", "Calendar"]);
   const edit = "Make it more formal, but don't use the word mandatory.";
   assert.deepEqual(target(main, edit).handoff.botIds, [writer.id]);
   await send(main, edit);
@@ -163,7 +164,7 @@ test("a guest supplying one fact for a lead-written email is available without i
   await send(main, "Email Ivo about the visit.");
   assert.equal(summary(main).handoff.authorId, undefined);
   assert.equal(choices(main)[0].label, "Calendar");
-  assert.equal(target(main, "Make it warmer.").handoff, undefined);
+  assert.equal(target(main, "Make it warmer.").handoff, "solo");
   await send(main, "Make it warmer.");
   assert.deepEqual(requests.map(r => r.bot), [null, "Calendar", null, null]);
   assert.doesNotMatch(requests.at(-1).text, /Previous contributors|@Calendar, continue:/);
@@ -271,7 +272,7 @@ for (const form of ["summary", "finding", "gap", "combined post"]) {
     const saved = loadSession(manager.get(main).agent.recoveryId);
     assert.equal(saved.replyRecords.at(-1).outcome, "Partial");
     assert.equal(saved.botHandoff, undefined);
-    assert.equal(target(main, "Shorter please.").handoff, undefined);
+    assert.deepEqual(target(main, "Shorter please."), { offer: true, handoff: "solo" }, "the edit stays with the lead");
   });
 }
 
@@ -363,7 +364,7 @@ test("a second lead can deliberately pick up a writer’s last contribution, wit
   const prior = structuredClone(source.conversation);
   const other = await open(lead);
   const text = "Revise the greeting.";
-  assert.equal(target(other, text).handoff, undefined, "another chat is never automatic");
+  assert.equal(target(other, text).handoff, "solo", "another chat is never automatic");
   const [option] = choices(other);
   assert.equal(option.selection.chatId, main);
   await send(other, text, undefined, option.key);
@@ -373,6 +374,23 @@ test("a second lead can deliberately pick up a writer’s last contribution, wit
   for (const req of requests.slice(2)) assert.doesNotMatch(req.text, /Only the first lead knows this/);
   assert.deepEqual(source.conversation, prior);
   assert.ok(target(other, "Make it shorter.").selected.local);
+});
+
+test("an edit addressed to a new guest shares no earlier work or invitations beyond the preview", async t => {
+  const writer = make("Writer"), desk = make("Desk"), profiles = [writer, desk];
+  addApprovalRule({ tool: "ask_bot", operation: "invite", decision: "allow" });
+  const { main, manager, requests, send, choices, summary } = await setup(t, profiles, (_bot, _text, i) =>
+    ["Private draft.", "Ready.", "@Writer, check again.", "Revised."][i - 1]);
+  await send(main, "@Writer draft a note.", [writer.id]);
+  const edit = "@Desk, make it shorter.";
+  const mentions = botMentions(edit, botRosterHandles(profiles));
+  const { handoff } = mentionedFollowUp(choices(main), mentions, edit);
+  assert.equal(handoff, "named");
+  await assert.rejects(manager.submitDraft(main, edit, [], undefined, handoff), /no longer available/);
+  await manager.submitDraft(...checkArguments(submit, [main, edit, [], [desk.id], handoff]));
+  await until(() => summary(main).status === "idle");
+  assert.deepEqual(requests.map(r => r.bot), ["Writer", null, "Desk", null]);
+  assert.doesNotMatch(requests[2].text, /Private draft|Your earlier work|Available to invite/);
 });
 
 test("a direct conversation needs an explicit choice and sends only the last visible answer back to its author", async t => {
@@ -470,23 +488,68 @@ for (const restore of [false, true]) {
   });
 }
 
-test("a shared assignment remains a team choice, with separate earlier contributions", async t => {
-  const writer = make("Writer"), editor = make("Editor");
-  const { main, manager, send, target, requests } = await setup(t, [writer, editor], (_bot, _text, i) =>
-    ["Opening from Writer.", "Closing from Editor.", "Here is the combined version.",
-      "Short opening.", "Short closing.", "Short combined version."][i - 1]);
+test("only the two writers shown in the preview receive a shared revision, even with an extra fact and automatic invitations", async t => {
+  const writer = make("Writer"), editor = make("Editor"), calendar = make("Calendar");
+  addApprovalRule({ tool: "ask_bot", operation: "invite", decision: "allow" });
+  const { main, manager, send, target, requests, summary, choices } = await setup(t, [writer, editor, calendar], (_bot, _text, i) =>
+    ["Opening from Writer.", "Closing from Editor.", "Friday.", "Here is the combined version.",
+      "Short opening.", "Short closing.", "@Calendar, check again."][i - 1]);
   const ids = [writer.id, editor.id];
-  await send(main, "@Writer and @Editor draft this together.", ids);
-  assert.equal(loadSession(manager.get(main).agent.recoveryId).botHandoff.team, true);
+  await send(main, "@Writer and @Editor draft this together. @Calendar check the date.", [...ids, calendar.id]);
+  const saved = loadSession(manager.get(main).agent.recoveryId).botHandoff;
+  assert.deepEqual(saved.authorIds, ids);
+  assert.equal(saved.team, undefined, "an older reader must not assume every member wrote the draft");
+  assert.deepEqual(summary(main).handoff.authorIds, ids);
+  assert.doesNotMatch(JSON.stringify(summary(main).handoff), /Opening|Closing|Friday|date/);
   assert.deepEqual(target(main, "Shorten it without involving Editor."), { handoff: "solo" });
-  assert.deepEqual(target(main, "Shorten it.").handoff.botIds, ids);
-  await send(main, "Shorten it.");
-  assert.match(requests[3].text, /Opening from Writer/);
-  assert.doesNotMatch(requests[3].text, /Closing from Editor/);
-  assert.match(requests[4].text, /Closing from Editor/);
-  assert.doesNotMatch(requests[4].text, /Opening from Writer/);
-  assert.match(requests[4].text, /Short opening/);
+  const edit = "Make it shorter.";
+  const preview = target(main, edit);
+  assert.equal(preview.selected.label, "Writer, Editor");
+  assert.deepEqual(preview.handoff.botIds, ids);
+  assert.deepEqual(choices(main).map(option => option.label), ["Writer, Editor", "Writer", "Editor", "Calendar"]);
+  await manager.submitDraft(...checkArguments(submit, [main, edit, [], undefined, preview.handoff]));
+  await until(() => summary(main).status === "idle");
+  assert.deepEqual(requests.slice(4).map(r => r.bot), [...preview.selected.bots.map(bot => bot.name), null]);
+  assert.match(requests[4].text, /Opening from Writer/);
+  assert.doesNotMatch(requests[4].text, /Closing from Editor|Friday|Available to invite/);
+  assert.match(requests[5].text, /Closing from Editor/);
+  assert.doesNotMatch(requests[5].text, /Opening from Writer|Friday|Available to invite/);
+  assert.match(requests[5].text, /Short opening/);
+  assert.doesNotMatch(requests[6].text, /Available to invite/);
 });
+
+test("a legacy team never selects everyone, and a missing writer never selects the rest of the team", () => {
+  const profiles = botRosterHandles(["Writer", "Editor", "Calendar"].map(make));
+  const members = profiles.slice(1);
+  const old = { replyId: "r", members, team: true };
+  const choices = (handoff, profiles) => followUpChoices([{ id: "chat", handoff }], profiles, "chat");
+  const original = choices(old, profiles);
+  assert.deepEqual(original.map(option => option.label), ["Writer", "Editor", "Calendar"]);
+  assert.equal(followUpTarget(original, null, "Edit it.", 0, { handoff: old }).handoff, "solo");
+  const authors = { ...old, authorIds: members.slice(0, 2).map(bot => bot.id) };
+  const selected = followUpTarget(choices(authors, profiles), null, "Edit it.", 0, { handoff: authors }).selected;
+  const missing = choices(authors, profiles.map(bot => bot.name === "Editor" ? { ...bot, folderUnavailable: true } : bot));
+  assert.deepEqual(missing.map(option => option.label), ["Writer", "Calendar"]);
+  assert.equal(followUpTarget(missing, null, "Edit it.", 0, { handoff: authors }).stale, true);
+  assert.equal(followUpTarget(missing, selected.key, "Edit it.", 0, { handoff: authors }).stale, true);
+  assert.deepEqual(followUpTarget([], null, "Keep this draft with this bot", 0, { conversationId: null }), {});
+});
+
+for (const question of [false, true]) {
+  test("a five-guest summary stays with the lead " + (question ? "after a guest question" : "after five replies"), async t => {
+    const profiles = ["One", "Two", "Three", "Four", "Five"].map(make);
+    addApprovalRule({ tool: "ask_bot", operation: "invite", decision: "allow" });
+    const { main, send, target, requests } = await setup(t, profiles, (bot, _text, i) =>
+      bot ? (question && bot === "One" ? "@Two, which day?" : "A draft from " + bot + ".")
+        : i === 6 ? "All done." : "@Five, help.");
+    await send(main, "@All write a draft.", profiles.map(bot => bot.id));
+    const preview = target(main, "Make it shorter.");
+    assert.equal(preview.handoff, "solo");
+    await send(main, "Make it shorter.");
+    assert.deepEqual(requests.slice(6).map(r => r.bot), [null]);
+    assert.doesNotMatch(requests[6].text, /Available to invite/);
+  });
+}
 
 test("a failed team revision retries the whole assignment from its last complete version", async t => {
   const writer = make("Writer"), editor = make("Editor");
@@ -497,6 +560,7 @@ test("a failed team revision retries the whole assignment from its last complete
       "", "One tentative change.", "Opening unavailable.", "Short intro.", "Short sign-off.", "Updated."][i - 1];
   });
   await send(main, "@Writer and @Editor draft this together.", ids);
+  assert.equal(target(main, "Shorten it.").selected.writers, true);
   await send(main, "Shorten it.");
   assert.deepEqual(target(main, "Try again.").handoff.botIds, ids);
   await send(main, "Try again.");
@@ -650,10 +714,18 @@ test("no retry or unattended reuse of a stale, replaced, ineligible or explicitl
   await start();
   await assert.rejects(attempt(selection), /work is no longer/);
   const later = target(main, "Make it shorter.").handoff;
+  const { stageAttachmentFromBytes, unstageAttachment } = await import("../src/attachments.js");
+  const { staged, agent } = manager.get(main);
+  const file = stageAttachmentFromBytes(staged, "revision.txt", Buffer.from("Private edit."));
+  const before = structuredClone(agent.conversation);
   updateBot(writer.id, { name: "Renamed" });
   make("Writer");
-  await assert.rejects(attempt(later), /bot list changed/);
+  await assert.rejects(manager.submitDraft(main, "Make it shorter.", [file.id], undefined, later), /bot list changed/);
   assert.equal(requests.length, 5);
+  assert.deepEqual(agent.conversation, before);
+  assert.equal(staged.has(file.id), true);
+  assert.equal(summary(main).handoff.replyId, later.replyId);
+  unstageAttachment(staged, file.id);
 });
 
 test("a named opt-out leaves the lead alone even when invitations are automatic", async t => {
@@ -773,7 +845,25 @@ test("a simple thank-you keeps the writer available without sending them another
   assert.equal(requests[3].bot, "Writer");
   assert.match(requests[3].text, /First draft/);
   await send(main, "Thanks! Now what time is it?");
-  assert.equal(target(main, "Shorter.").handoff, undefined);
+  assert.equal(target(main, "Shorter.").handoff, "solo");
+});
+
+test("a writer's missing folder rejects the whole selection before another guest starts and leaves it ready to retry", async t => {
+  const writer = make("Writer");
+  const editor = createBot({ name: "Editor", mission: "Edit notes.", computer: { ownFolder: true, ownBrowser: true } });
+  const { manager, main, requests, send, target, summary } = await setup(t, [writer, editor], bot => bot ? "My draft." : "Ready.");
+  await send(main, "@Writer @Editor draft a letter.", [writer.id, editor.id]);
+  const text = "Make it shorter.", selection = target(main, text).handoff;
+  const submitEdit = () => manager.submitDraft(main, text, [], undefined, selection);
+  renameSync(editor.workspace, editor.workspace + "-moved");
+  try {
+    await assert.rejects(submitEdit(), /bot list changed/);
+    assert.equal(requests.length, 3);
+    assert.deepEqual(target(main, text).handoff, selection);
+  } finally { renameSync(editor.workspace + "-moved", editor.workspace); }
+  await submitEdit();
+  await until(() => summary(main).status === "idle");
+  assert.deepEqual(requests.slice(3).map(r => r.bot), ["Writer", "Editor", null]);
 });
 
 test("a failed same-chat revision keeps only the delivered draft through recovery", async t => {
@@ -1031,6 +1121,7 @@ test("the host drops malformed or unrelated optional session metadata without lo
   const state = manager.get(main).agent.sessionSnapshot();
   const handoff = state.botHandoff, [member] = handoff.members;
   for (const diff of [{ replyId: "different" }, { leadId: writer.id }, { direct: true }, { members: [null] }, { authorId: "main" },
+    { authorIds: [member.id, member.id] }, { authorIds: ["main"] }, { authorIds: [] }, { authorIds: member.id },
     { members: [member, member] }, { members: [{ ...member, work: "x".repeat(6001) }] },
     { members: [{ ...member, work: "password=private-value-72" }] }]) {
     const saved = serializeSession({ ...state, botHandoff: { ...handoff, ...diff } });
@@ -1114,12 +1205,13 @@ test("an explicit recipient wins over wording inside the draft, even if the earl
   assert.deepEqual(followUpTarget([choice], "solo", "Make it shorter."), { handoff: "solo" });
 });
 
-test("handoff IPC accepts only bounded identifiers and a solo choice", () => {
+test("handoff IPC accepts only bounded identifiers, lead only or named guests only", () => {
   const id = "chat-0123456789ab", replyId = "12345678-1234-1234-1234-123456789abc";
   const args = value => checkArguments(submit, [id, "text", [], undefined, value]);
   const valid = { chatId: id, replyId, botIds: ["main", "aabbccdd"] };
   assert.deepEqual(args(valid).at(-1), valid);
   assert.equal(args("solo").at(-1), "solo");
+  assert.equal(args("named").at(-1), "named");
   for (const bad of [null, "auto", false, {}, { ...valid, answer: "untrusted" }, { ...valid, botIds: [] },
     { ...valid, chatId: "x" }, { ...valid, botIds: ["main", "main"] }, { ...valid, botIds: ["main", "1234"] },
     { ...valid, botIds: ["main", "11111111", "22222222", "33333333", "44444444"] }]) assert.throws(() => args(bad));

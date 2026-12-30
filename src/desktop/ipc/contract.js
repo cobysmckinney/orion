@@ -126,7 +126,7 @@ export const CHECKS = Object.freeze({
     && typeof value.name === 'string' && value.name.length <= 40 && validFrames(value.frames) && validFrames(value.components),
   botInvites: (ids, max) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length
     && ids.every(id => id === 'main' || (typeof id === 'string' && BOT_ID.test(id))),
-  botHandoff: (value, max) => value === 'solo' || (isPlainObject(value) &&
+  botHandoff: (value, max) => value === 'solo' || value === 'named' || (isPlainObject(value) &&
     Object.keys(value).every(key => ['chatId', 'replyId', 'botIds'].includes(key)) &&
     CHECKS.string(value.chatId, { pattern: 'CHAT_ID' }) && CHECKS.string(value.replyId, { pattern: 'REPLY_ID' }) &&
     CHECKS.botInvites(value.botIds, max) && value.botIds.length > 0),

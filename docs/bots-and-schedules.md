@@ -102,7 +102,7 @@ To ask everyone, type `@All` or pick **All** from the **@** menu. This built-in 
 
 If you type the start of a name like **All Sales & Ops**, Gizmo pauses sending at `@All Sales`. Pick the bot or group from the menu to use its exact handle, or put a comma after `@All` to address everyone. A complete group mention like `@All Hands` still goes to that group.
 
-1. Type **@** or select **@** in the message box. Start typing a name. Pick a bot or group with the arrow keys and Enter or Tab. Escape closes the list.
+1. Type **@** or select **@** and **Invite someone** in the message box. Start typing a name. Pick a bot or group with the arrow keys and Enter or Tab. Escape closes the list.
 2. Check the names above the message. Unless you choose **All**, you can invite up to four other bots in total. The current bot leads the discussion. Mentioning a group member separately still invites that bot only once. Use **×** to remove a mention. To write a handle as plain text, put a backslash before it, as in `\@Inbox`.
 3. Send the message. The invited bots can read connected sources, post findings and ask each other for a follow-up. The bot you started with combines their work into one answer and handles any changes under your usual approval rules. Open the steps beside the reply to read the board.
 
@@ -116,8 +116,9 @@ Guests see your message and the board posts. Each guest uses its own instruction
 
 Ask your usual bot to draft an email, and let Writing help. Once the reply arrives, try “Make it warmer” or “Change the date to Friday.” Look for **With Writing** above your message. Send to have Writing revise its draft and your usual bot bring back the result. You can keep making changes there.
 
-- Select the name above the message to choose a different contributor or the team. Use **×** to send to your current bot alone. If Gizmo suggests working alone based on your wording, choose **Allow suggestions** to use your usual invitation rules again.
-- If no name appears, use **Continue with a bot** beside the message box. You can also choose a contribution from another open chat or give a specialist its last direct reply to revise. You choose when to move work between chats.
+- Check the lead and the names above your message. For a joint draft, Gizmo suggests the writers together. A guest who only supplied a fact can still be chosen individually. When the writers are unclear, the lead handles the edit alone.
+- Select the names above your message or **@** beside it. Choose a previous contribution, **Invite someone** or **Current bot only**. You can also type an @mention directly. An edit goes only to the lead and the guests shown. **×** removes the suggested writers. **Allow suggestions** restores your usual invitation rules.
+- To move work between chats, choose a contribution from another open chat or select a specialist’s last direct reply. If the reply changes or a writer becomes unavailable, choose again. For an unsent message, choose **Restore** to recover your draft and files.
 - For less obvious edits your lead can propose bringing back the previous contributor. The usual invitation rules apply.
 
 Gizmo remembers who contributed to the latest work. A quick “Thank you” keeps the draft available, even in a direct chat. If the writer can’t finish a revision, type “Try again” or choose **Continue** in the same chat. Gizmo checks invitation permissions again. A retry goes to the bots you asked for that change. If they were revising a draft together, they start from the last version they completed together.

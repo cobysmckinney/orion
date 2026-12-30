@@ -776,7 +776,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
   .composer-tools:not(:has([data-long],.folder-chip,.recording)) {
     flex-wrap: nowrap;
     reading-flow: flex-visual;
-    & > .tool-menu-root { order: -1; }
+    & > .tool-menu-root:has(#attach) { order: -1; }
     & #input { flex: 1; width: 0; padding-inline: 5px; }
     & .composer-actions { flex: none; }
   }
@@ -848,7 +848,7 @@ button.reference-chip:hover, #input .reference-chip:hover, button.reply-file:hov
 #suggestions.bot-options strong:not(:has(+ .main-label)) { flex: none; max-width: 46%; }
 #suggestions.bot-options span { width: auto; min-width: 0; font-size: var(--t-small); }
 .invitation-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
-.invitation-bar p { margin: 0; color: var(--muted); flex: 1 1 236px; }
+.invitation-bar p { margin: 0; color: var(--muted); flex: 1 1 236px; overflow-wrap: anywhere; }
 .invited-bots { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; overflow: auto; max-height: 96px; padding: 2px; margin: 0; }
 .invited-bots li { flex: none; max-width: 100%; padding: 1px 1px 1px 5px; gap: 5px; border-radius: 16px; background: var(--hover); font-size: var(--t-small); }
 .invited-bots .icon-button { width: 24px; height: 24px; border-radius: 50%; }
@@ -860,7 +860,7 @@ button.reference-chip:hover, #input .reference-chip:hover, button.reply-file:hov
 .follow-up-choice svg, .follow-up-menu .bot-avatar { flex: none; }
 .follow-up-menu .tool-menu { max-height: min(350px, 42vh); overflow-wrap: anywhere; }
 .follow-up-menu [aria-checked=true] { background: var(--hover); color: var(--accent-ink); }
-.follow-up-bar p { overflow-wrap: anywhere; }
+.follow-up-choice span { text-align: left; overflow-wrap: anywhere; }
 .follow-up-bar .tool-menu { max-width: min(100vw - 38px, 100cqi - 48px); }
 #suggestions { position: absolute; bottom: calc(100% + 8px); left: 0; right: 0; max-height: 260px; overflow: auto; padding: 5px; border: 1px solid var(--line-strong); border-radius: 16px; background: var(--picker-surface); box-shadow: var(--picker-shadow); z-index: 3; }
 #suggestions button { width: 100%; display: flex; gap: 16px; padding: 8px 10px; border-radius: 10px; text-align: left; font-size: var(--t-ui); }

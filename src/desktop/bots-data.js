@@ -153,8 +153,12 @@ function continuingBots(text, sender, previous) {
   const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
   const members = previous.map(item => roster.find(bot =>
     bot.id === item.id && bot.id !== lead?.id && bot.name === item.name && bot.handle === item.handle));
-  if (!lead || members.some(member => !member)) throw new Error('The bot list changed. Check who should continue this work.');
-  return { ...boardFor(text, lead, roster, bots, members), previous };
+  if (!lead || members.some(member => !member || (member.id !== MAIN_BOT_IDENTITY.id &&
+      botFolderUnavailable(bots.find(bot => bot.id === member.id))))) {
+    throw new Error('The bot list changed. Check who should continue this work.');
+  }
+  // The preview fixes the whole audience, even with automatic invitations.
+  return { lead, members, text: text.trim(), previous, approvedMember, candidates: [] };
 }
 
 // What the chat manager (chats.js) needs for a bot's chat: the bot's name,

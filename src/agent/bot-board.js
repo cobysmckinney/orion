@@ -80,7 +80,8 @@ function specialistHint(candidates, matches) {
 // Only the lead can request a return this way. An ordinary @handle, a
 // quotation or another guest's question never opens an earlier exchange.
 function priorContributors(last, candidates) {
-  return (last?.members ?? []).filter(prior => candidates.some(bot =>
+  const authors = last?.authorIds ?? [last?.authorId];
+  return (last?.members ?? []).filter(prior => authors.includes(prior.id) && candidates.some(bot =>
     bot.id === prior.id && bot.handle === prior.handle && bot.name === prior.name));
 }
 
@@ -88,7 +89,7 @@ function invitationHint(invitations, matches, continuing, last) {
   const candidates = invitations.available();
   if (!candidates.length) return "";
   const previous = priorContributors(last, candidates);
-  const author = last?.team ? previous[0] : previous.find(bot => bot.id === last?.authorId);
+  const [author] = previous;
   return [
     ...(author ? [
       "Previous contributors in this chat: " + previous.map(tag).join(", ") + ". " +
@@ -524,8 +525,8 @@ export async function startBotBoard(ctx, turn, offered) {
   // Remember whom the user or lead asked to do the work. A specialist
   // brought in by a guest may finish first and only supply one fact.
   board.assigned = new Set(members.map(member => member.id));
-  const directRetry = board.resume && board.retryHandoff?.direct;
-  if (turn.depth || members.length > invitationLimit(board.inviteAll) || (!directRetry && !members.length && !board.candidates?.length)) {
+  const direct = board.lastContributors?.direct || (board.resume && board.retryHandoff?.direct);
+  if (turn.depth || members.length > invitationLimit(board.inviteAll) || (!direct && !members.length && !board.candidates?.length)) {
     throw new Error("Check your bot invitations.");
   }
   const posts = [];
@@ -565,7 +566,7 @@ export async function startBotBoard(ctx, turn, offered) {
   }
   const invitations = newInvitations(ctx, turn, board, ready);
   const candidates = invitations.available();
-  if (!directRetry && !members.length && !candidates.length) return;
+  if (!direct && !members.length && !candidates.length) return;
   const matches = !board.resume && !board.previous && hasSpecialist(candidates) && board.specialists ? await board.specialists(turn.signal) : [];
   ctx.checkTurn(turn);
   if (!ready()) return interrupted();

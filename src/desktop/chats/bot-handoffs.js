@@ -15,9 +15,9 @@ function available(chat) {
 export function handoffSummary(chat) {
   const handoff = available(chat);
   if (!handoff) return {};
-  const { replyId, authorId, direct, members, team } = handoff;
+  const { replyId, authorId, authorIds, direct, members, team } = handoff;
   const retryIds = retryMembers(handoff).map(member => member.id);
-  return { handoff: { replyId, authorId, direct, team,
+  return { handoff: { replyId, authorId, authorIds, direct, team,
     ...(retryIds.length && { retryIds }),
     members: members.map(({ id, name, handle }) => ({ id, name, handle })) } };
 }
@@ -66,7 +66,13 @@ export function draftBoard(chats, bots, chat, text, invitees, selection, attache
     if (last) board.lastContributors = last;
     return board;
   }
-  if (selection === "solo" && !ids.length && !text.trimStart().startsWith("/")) return null;
+  if (selection === "solo" && !ids.length && !text.trimStart().startsWith("/")) {
+    // A private edit in the writer's own chat can still be retried.
+    const last = available(chat);
+    const board = last?.direct && bots.invitationOptions(text, chat.botId);
+    return board ? { ...board, candidates: [], lastContributors: last } : null;
+  }
+  if (selection === "named" && ids.length) return { ...bots.invitedBots(text, chat.botId, ids), candidates: [] };
   if (!text.trim() || text.trimStart().startsWith("/") ||
       (ids.length && (selection?.chatId !== chat.id || !selection.botIds?.every(id => ids.includes(id))))) {
     throw new Error("Check the bot invitations in this message.");
@@ -85,7 +91,7 @@ export function draftBoard(chats, bots, chat, text, invitees, selection, attache
     const board = bots.invitedBots(text, chat.botId, ids);
     if (previous.some(prior => !board.members.some(member => member.id === prior.id &&
       member.handle === prior.handle && member.name === prior.name))) throw changed();
-    return { ...board, previous, retryHandoff: handoff };
+    return { ...board, candidates: [], previous, retryHandoff: handoff };
   }
   if (handoff.direct) {
     const answer = directAnswer(source.agent.conversation, handoff.sentAt);

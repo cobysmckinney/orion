@@ -106,7 +106,7 @@ export function followUpChoices(chats, profiles, chatId, botId) {
   const choices = [];
   const roster = new Map(profiles.map(bot => [bot.id, bot]));
   for (const chat of chats.filter(item => item.handoff).sort((a, b) => b.lastActivity - a.lastActivity)) {
-    const { replyId, members, direct, authorId, team } = chat.handoff;
+    const { replyId, members, direct, authorId, authorIds = authorId ? [authorId] : [] } = chat.handoff;
     const local = chat.id === chatId;
     const retryIds = local ? chat.handoff.retryIds ?? [] : [];
     const lead = roster.get(chat.botId ?? 'main');
@@ -116,25 +116,26 @@ export function followUpChoices(chats, profiles, chatId, botId) {
       return profile && !profile.folderUnavailable && profile.handle === member.handle && profile.name === member.name &&
         profile.id !== (botId ?? 'main') ? profile : null;
     }).filter(Boolean);
-    const add = bots => {
-      const botIds = bots.map(bot => bot.id);
+    // A group is one choice. Never replace a missing author with another
+    // contributor, the rest of the team or a bot with the same name.
+    const same = (a, b) => a.length === b.length && a.every(id => b.includes(id));
+    const add = botIds => {
+      const bots = botIds.map(id => visible.find(bot => bot.id === id));
+      if (bots.some(bot => !bot)) return;
       const selection = { chatId: chat.id, replyId, botIds };
-      const preferred = team ? botIds.length === members.length : botIds.length === 1 && botIds[0] === authorId;
-      choices.push({ key: [chat.id, replyId, ...botIds].join('/'), selection, bots, preferred: local && preferred,
-        ...(retryIds.length && { retry: botIds.length === retryIds.length && botIds.every(id => retryIds.includes(id)) }),
+      const writers = same(botIds, authorIds);
+      choices.push({ key: [chat.id, replyId, ...botIds].join('/'), selection, bots, writers, preferred: local && writers,
+        ...(retryIds.length && { retry: same(botIds, retryIds) }),
         local, direct, label: bots.map(label).join(', '), from: local ? 'This chat' : chat.botId ? label(lead) : chat.title });
     };
-    if (visible.length > 1) add(visible);
-    if (retryIds.length > 1 && retryIds.length < visible.length) {
-      const returning = visible.filter(bot => retryIds.includes(bot.id));
-      if (returning.length === retryIds.length) add(returning);
-    }
-    for (const bot of visible) add([bot]);
+    if (authorIds.length > 1) add(authorIds);
+    if (retryIds.length > 1 && !same(retryIds, authorIds)) add(retryIds);
+    for (const bot of visible) add([bot.id]);
   }
   return choices.sort((a, b) => Number(b.local) - Number(a.local) || Number(b.preferred) - Number(a.preferred));
 }
 
-export function followUpTarget(choices, choice, text, attached) {
+export function followUpTarget(choices, choice, text, attached, chat) {
   if (choice === 'solo') return { handoff: 'solo' };
   if (choice === 'normal') return {};
   if (choice) {
@@ -145,11 +146,16 @@ export function followUpTarget(choices, choice, text, attached) {
   if (intent === 'solo') return { handoff: 'solo' };
   if (intent === 'offer' && !attached) return { offer: true };
   if (intent !== 'continue' || attached) return {};
+  const last = chat?.handoff;
+  if (chat && !chat.conversationId && !last && !choices.length) return {};
   // A retry belongs to the contributors who received the failed edit.
   // An ordinary new edit still goes to the author of the draft.
-  const retry = isBotRetry(text) && choices.some(item => item.retry !== undefined);
+  const retry = isBotRetry(text) && (last?.retryIds?.length || choices.some(item => item.retry !== undefined));
   const selected = choices.find(item => retry ? item.retry : item.preferred);
-  return selected ? { selected, handoff: selected.selection } : { offer: true };
+  if (selected) return { selected, handoff: selected.selection };
+  if (retry || last?.authorIds?.length || last?.authorId) return { stale: true };
+  // An uncertain edit stays with the lead unless a contributor is chosen.
+  return { offer: true, handoff: 'solo' };
 }
 
 // "@Writer, shorten it" should work too. Strip only parsed mentions
@@ -159,9 +165,9 @@ export function mentionedFollowUp(choices, { invited, recipients }, text) {
   const spans = invited.flatMap(bot => bot.tokens).sort((a, b) => b.start - a.start);
   for (const { start, end } of spans) text = text.slice(0, start) + text.slice(end);
   if (followUpIntent(text.replace(/^[\s,;:.-]+/, '')) !== 'continue') return {};
-  const chosen = choices.filter(option => option.local && option.bots.length === 1 &&
-    recipients.some(bot => bot.id === option.bots[0].id));
-  if (!chosen.length) return {};
+  const chosen = recipients.map(bot => choices.find(option =>
+    option.local && option.bots.length === 1 && option.bots[0].id === bot.id)).filter(Boolean);
+  if (!chosen.length) return { handoff: 'named' };
   const handoff = { ...chosen[0].selection, botIds: chosen.map(option => option.bots[0].id) };
   return { handoff, returning: chosen.map(option => option.label).join(', ') };
 }

@@ -15,6 +15,14 @@ const validId = id => id === main || isBotId(id);
 const identity = ({ id, name, handle }) => ({ id, name, handle });
 const safeText = (text, max) => typeof text === "string" && text.length <= max && !!text.trim() && !containsSecret(text);
 
+// Older readers interpret team as every member. Only write that flag
+// when every contributor really did write the draft.
+function authorship(authorIds, count) {
+  if (!authorIds.length) return {};
+  if (authorIds.length === 1) return { authorIds, authorId: authorIds[0] };
+  return { authorIds, ...(authorIds.length === count && { team: true }) };
+}
+
 // Check optional metadata on the way to disk and back. Do not make a
 // conversation unreadable if its handoff is damaged or belongs to an
 // older turn. A direct chat needs no second copy of its visible answer.
@@ -41,10 +49,12 @@ export function savedBotHandoff(value, reply, leadId) {
     }
     seen.add(id);
   }
-  if (value.authorId && (!seen.has(value.authorId) || direct)) return null;
+  const ids = value.authorIds === undefined ? (value.authorId ? [value.authorId] : []) : value.authorIds;
+  if (!Array.isArray(ids) || (value.authorIds !== undefined && !ids.length) || ids.length > checked.length ||
+      (direct && ids.length) || new Set(ids).size !== ids.length || ids.some(id => !seen.has(id)) ||
+      (value.authorId && (ids.length !== 1 || ids[0] !== value.authorId))) return null;
   return { replyId, leadId: value.leadId, members: checked, ...(direct && { direct: true, sentAt: reply.updates.at(-1) ?? reply.sentAt }),
-    ...(value.team === true && !value.authorId && checked.length > 1 && { team: true }),
-    ...(value.authorId && { authorId: value.authorId }) };
+    ...authorship([...ids], checked.length) };
 }
 
 // Prefer a single author when the lead used their draft. A supporting
@@ -99,19 +109,17 @@ export function completedHandoff(board, replyId, answer) {
     return { replyId, leadId, direct: true, members: [identity(board.lead)] };
   }
   const matches = members.filter(item => delivered(item.work, normalized));
-  // Count the guests invited, including anyone who only asked a question
-  // or could not finish. A large broadcast can return only to the one
-  // writer whose draft the lead delivered.
+  // Include guests who only asked a question in the broadcast count.
+  // A large board can return only to a single delivered draft.
   if (board.inviteAll && board.members.length > MAX_INVITES) {
     if (matches.length !== 1) return null;
-    return { replyId, leadId, members: matches, authorId: matches[0].id };
+    return { replyId, leadId, members: matches, ...authorship([matches[0].id], 1) };
   }
   // Leads sometimes introduce or reformat a draft. If the visible
-  // answer doesn't settle authorship, prefer the one assigned author
-  // over any helpers they consulted. A shared assignment stays shared.
-  const authors = matches.length === 1 ? matches : members.filter(item => assignedAuthor(board, item, normalized));
-  return { replyId, leadId, members, ...(authors.length === 1 && { authorId: authors[0].id }),
-    ...(authors.length > 1 && { team: true }) };
+  // answer doesn't settle authorship, keep the assigned writers apart
+  // from any helpers they consulted.
+  const authors = matches.length ? matches : members.filter(item => assignedAuthor(board, item, normalized));
+  return { replyId, leadId, members, ...authorship(authors.map(item => item.id), members.length) };
 }
 
 // “Try again” after a provider error needs the edit as well as the

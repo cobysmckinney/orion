@@ -850,7 +850,7 @@ try {
     await fill('#input', 'Work alone.');
     await until("document.getElementById('continue-with')?.textContent === 'Updated form bot only'");
     await clickBot('#continue-with');
-    await clickBot('.follow-up-menu [role=menuitem]');
+    await clickBot('#allow-suggestions');
     await until("!document.querySelector('.follow-up-bar') && " + input + ".value === 'Work alone.'");
     await fill('#input', '');
     await fill('#input', 'Draft @Price-watch-bot actual plan and @Price-watch-bot later.');
@@ -861,6 +861,7 @@ try {
     const selection = `[${input}.selectionStart, ${input}.selectionEnd, ${input}.selectionDirection]`;
     assert.deepEqual(await js(selection), [6, 12, 'backward']);
     await clickBot('#invite-bot');
+    await clickBot('#invite-someone');
     await until("!!document.querySelector('#suggestions.bot-options')");
     await key({ key: 'Escape' }, input);
     await until(`${input}.value === 'Draft actual plan and later.'`);
@@ -874,6 +875,7 @@ try {
     await key({ key: 'Tab' }, input);
     await until(`${input}.value === 'Review the price with @Price-watch-bot '`);
     await clickBot('#invite-bot');
+    await clickBot('#invite-someone');
     await until("!!document.querySelector('#suggestions.bot-options')");
     assert.equal(await js("document.getElementById('suggestions').textContent.includes('Price watch bot')"), false);
     await shot('invite-a-bot');
@@ -988,7 +990,14 @@ try {
     await until(choice + "?.textContent === 'Updated form bot only'");
     await fill('#input', 'Make it warmer for the buyer.');
     await until(choice + "?.textContent === 'With Price watch bot'");
+    assert.equal(await js("!!document.getElementById('invite-bot')"), false, 'one recipient control');
+    assert.match(await js("document.getElementById('follow-up-scope').textContent"), /Lead · Updated form bot.*Price watch bot/);
     await shot('edit-with-author');
+    await clickBot('#continue-with');
+    await clickBot('#invite-someone');
+    await until("!!document.querySelector('#suggestions.bot-options')");
+    await key({ key: 'Escape' }, input);
+    await until(choice + "?.textContent === 'With Price watch bot' && " + input + ".value === 'Make it warmer for the buyer.'");
     await clickBot('.follow-up-chip .icon-button');
     await until(choice + "?.textContent === 'Updated form bot only'");
     await clickBot('#continue-with');
@@ -1004,6 +1013,26 @@ try {
     await clickBot('#continue-with');
     await clickBot('.follow-up-menu [role=menuitemradio]');
     await until(choice + "?.textContent === 'With Price watch bot' && document.activeElement === " + input);
+    // The host can see a roster change before it reaches the window.
+    // Restoring the rejected draft must not give it to the namesake.
+    const { updateBot, createBot, deleteBot } = await import('../src/bots.js');
+    updateBot('b1b1b1b1', { name: 'Renamed writer' });
+    const replacement = createBot({ name: 'Price watch bot', mission: 'A different bot.' });
+    try {
+      await clickBot('#send');
+      await until("document.querySelector('.failed-send-text')?.textContent === 'Make it warmer for the buyer.'");
+      window.webContents.send('orion:event', { type: 'schedule-changed' });
+      await until("document.querySelector('#bots-list [data-bot-id=b1b1b1b1]')?.textContent.includes('Renamed writer')");
+      await clickBot('.failed-send-actions button:nth-child(2)');
+      await until(choice + "?.textContent === 'Choose again' && document.getElementById('send').disabled");
+      assert.equal(await js(input + '.value'), 'Make it warmer for the buyer.');
+      await shot('unavailable-writer');
+    } finally {
+      deleteBot(replacement.id);
+      updateBot('b1b1b1b1', { name: 'Price watch bot' });
+      window.webContents.send('orion:event', { type: 'schedule-changed' });
+    }
+    await until(choice + "?.textContent === 'With Price watch bot' && !document.getElementById('send').disabled");
     await clickBot('#send');
     await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The original author revised the quote.') && " + idle);
     assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 1);
@@ -1023,7 +1052,7 @@ try {
     await openMain();
     const savedInput = await js(input + '.value');
     await fill('#input', 'Make it shorter.');
-    await until(choice + "?.textContent === 'Continue from another chat'");
+    await until(choice + "?.textContent === 'Gizmo only'");
     await clickBot('#continue-with');
     const pick = "[...document.querySelectorAll('.follow-up-menu [role=menuitemradio]')].find(item => item.textContent.includes('Price watch bot') && item.textContent.includes('From Updated form bot'))";
     await until('!!' + pick);
@@ -1091,7 +1120,9 @@ try {
     const id = await js("window.orion.bots.create({ name: 'Calendar', mission: 'Check dates.', schedule: null }).then(view => view.created)");
     window.webContents.send('orion:event', { type: 'schedule-changed' });
     await until("document.querySelectorAll('.group-recipients li').length === 5 && document.querySelector('.group-recipients').textContent.includes('Calendar')");
-    assert.equal(await js("document.getElementById('invite-bot').disabled"), true);
+    await clickBot('#invite-bot');
+    await until("document.getElementById('invite-someone')?.disabled");
+    await key({ key: 'Escape' }, 'document.activeElement');
     assert.equal(await js("document.querySelectorAll('.invited-bots li').length"), 1);
     await shot('invite-all');
     await clickBot('#send');
@@ -1298,6 +1329,7 @@ try {
     await fill('#input', 'Keep this draft with this bot');
     await js("document.getElementById('input').setSelectionRange(5, 15, 'backward')");
     await clickBot('#invite-bot');
+    await clickBot('#invite-someone');
     await until("!!document.querySelector('#suggestions.bot-options')");
     await key({ key: '1', code: 'Digit1', ctrlKey: true }, "document.getElementById('input')");
     await until(`document.querySelector('${row} .chat-sub')?.textContent.includes('Draft') && document.getElementById('input')?.value !== 'Keep this draft with this bot'`);
