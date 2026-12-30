@@ -36,17 +36,29 @@ function digestStart(pending, now) {
   return { since, day: validDay ? day : localDay(since) };
 }
 
+const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+
+// Sending a digest starts the next count, in the same write.
+function sentDigest({ runs, changes, alerts }, now) {
+  return { summary: `Daily digest · ${runs} ${runs === 1 ? "run" : "runs"} · ${changes} with changes · ${alerts} needing attention.`,
+    digest: { since: now, day: localDay(now), runs: 0, changes: 0, alerts: 0 } };
+}
+
+// What an ended task still owes for its finished runs, or null.
+export function closingDigest(pending, now) {
+  const totals = { runs: count(pending?.runs), changes: count(pending?.changes), alerts: count(pending?.alerts) };
+  return totals.runs ? sentDigest(totals, now) : null;
+}
+
 // One decision, in the run process, for both notification paths. A digest
 // counts completed checks across restarts. An urgent alert never has to wait.
-export function taskNotice(mode, pending, { attention, changed, now }) {
+// final: no later run can send the digest, so this one does.
+export function taskNotice(mode, pending, { attention, changed, now, final = false }) {
   if (mode !== "digest") return { notify: attention || mode === "always" || (mode === "changes" && changed) };
   const { since, day } = digestStart(pending, now);
-  const today = localDay(now);
-  const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
   const runs = count(pending?.runs) + 1;
   const changes = count(pending?.changes) + Number(changed);
   const alerts = count(pending?.alerts) + Number(attention);
-  if (today <= day) return { notify: attention, digest: { since, day, runs, changes, alerts } };
-  const summary = `Daily digest · ${runs} ${runs === 1 ? "run" : "runs"} · ${changes} with changes · ${alerts} needing attention.`;
-  return { notify: true, summary, digest: { since: now, day: today, runs: 0, changes: 0, alerts: 0 } };
+  if (localDay(now) <= day && !final) return { notify: attention, digest: { since, day, runs, changes, alerts } };
+  return { notify: true, ...sentDigest({ runs, changes, alerts }, now) };
 }

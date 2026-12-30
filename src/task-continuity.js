@@ -3,7 +3,7 @@
 // ordered by the same lock, including for a specialist's nested tasks.
 import { randomUUID } from "node:crypto";
 import { findJob, intactJobs, updateJobsAsync } from "./schedule.js";
-import { notificationMode, recurringTask, taskNotice } from "./task-notifications.js";
+import { closingDigest, notificationMode, recurringTask, taskNotice } from "./task-notifications.js";
 import { isBotJob } from "./bot-tasks.js";
 import { progressNote } from "./task-notes.js";
 import { compareChecks, describeCheck, fingerprint, MAX_CHECKS } from "./task-observations.js";
@@ -204,6 +204,41 @@ function evaluate(record, observed, previous) {
     checked, comparison, changes, attention: Boolean(gap || partial || needsReview(record)) };
 }
 
+// The schedule ends as its last automatic run starts, or when none can start
+// any more (endIfPast in schedule.js).
+const scheduleEnded = job => job.disabled_reason === "ended";
+
+// The digest left open by a last run that was skipped, missed or stopped. A
+// run in progress or one queued with Run once sends it with its own result.
+function openDigest(job, now) {
+  if (!scheduleEnded(job) || job.enabled || job.last_status === "running" || !keepsTaskHistory(job) ||
+      notificationMode(job) !== "digest") return null;
+  const history = currentHistory(job);
+  const sent = closingDigest(history?.digest, now);
+  if (!sent) return null;
+  const lastDigest = { at: new Date(now).toISOString(), summary: sent.summary, results: digestRows(history.digest.results) };
+  return { summary: sent.summary, continuity: { ...history, revision: randomUUID(), digest: sent.digest, lastDigest } };
+}
+
+// Takes the open digests of ended tasks out of the store, for the scheduler
+// to announce. They are cleared first: a restart cannot send one again, and
+// it stays in Task history if the notification fails.
+export async function takeEndedDigests(jobs) {
+  const now = Date.now();
+  if (!jobs.some(job => openDigest(job, now))) return [];
+  let taken;
+  await updateJobsAsync(current => {
+    taken = [];
+    return current.map(job => {
+      const open = openDigest(job, now);
+      if (!open) return job;
+      taken.push({ job, summary: open.summary });
+      return { ...job, continuity: open.continuity };
+    });
+  });
+  return taken;
+}
+
 function advance(job, record, observed, notes, accountKey) {
   // A sign-in outage may hide the mailbox temporarily. Keep its verified
   // baseline for recovery, but only a matching account can reuse it.
@@ -223,7 +258,7 @@ function advance(job, record, observed, notes, accountKey) {
   const requested = requiresAction(result.record.reply);
   const decision = taskNotice(mode, previous?.digest, {
     attention: attention || Boolean(details.outstanding.length) || requested || (mode === "changes" && !checked),
-    changed: changes.length > 0, now: Date.parse(at),
+    changed: changes.length > 0, now: Date.parse(at), final: scheduleEnded(job),
   });
   const digest = includeDigest(decision, previous, last);
   if (!decision.summary && !attention && mode !== "always") {
