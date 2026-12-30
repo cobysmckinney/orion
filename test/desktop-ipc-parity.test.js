@@ -163,6 +163,25 @@ test("browser calls reject malformed arguments in main even if the caller skippe
   ]) assert.throws(() => check(name, ...args), /Invalid/, name);
 });
 
+test("dictation sends a checked recording id for a decode and its cancellation, separate from download cancellation", async () => {
+  const { dictation } = exposedBridge();
+  const samples = new Float32Array(16000);
+  const check = (channel, ...args) => contract.checkArguments(methodForChannel(channel), args);
+  const recordingId = "01234567-abcd-0000-aaaa-000000000000";
+  const options = { recordingId, draft: true };
+  await dictation.transcribe(samples, options);
+  await dictation.cancelTranscription(recordingId);
+  assert.deepEqual(check("dictation-transcribe", samples, { ...options, extra: 123 }), [samples, options]);
+  assert.deepEqual(check("dictation-cancel-transcription", recordingId), [recordingId]);
+  assert.deepEqual(check("dictation-cancel"), []);
+  for (const id of [undefined, null, 1, "", "other", [recordingId]]) {
+    await assert.rejects(dictation.cancelTranscription(id), /Invalid recording/);
+    await assert.rejects(dictation.transcribe(samples, { recordingId: id }), /Invalid recording/);
+    assert.throws(() => check("dictation-cancel-transcription", id), /Invalid recording/);
+    assert.throws(() => check("dictation-transcribe", samples, { recordingId: id }), /Invalid recording/);
+  }
+});
+
 test("the desktop bridge exposes no script library or recorded change methods", () => {
   for (const channel of ["script", "scripts", "script-import", "script-export", "script-delete", "script-restore", "script-import-choose", "change", "changes", "change-folder"]) {
     assert.throws(() => methodForChannel(channel), /No IPC declaration/, channel);

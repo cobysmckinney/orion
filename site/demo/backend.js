@@ -593,7 +593,7 @@ export const DEMO_REFUSES = Object.freeze([
   ...['signIn', 'cancelSignIn', 'signOut', 'refresh'].map(name => `connections.${name}`),
   ...['signIn', 'cancelSignIn', 'switchAccount', 'signOut'].map(name => `connections.github.${name}`),
   ...['connect', 'google', 'tanium', 'cancel', 'refresh', 'disconnect', 'scheduled'].map(name => `connections.apps.${name}`),
-  ...['download', 'cancel', 'remove', 'prepare', 'transcribe'].map(name => `dictation.${name}`),
+  ...['download', 'cancel', 'remove', 'prepare', 'transcribe', 'cancelTranscription'].map(name => `dictation.${name}`),
 ]);
 
 // A method the demo neither answers nor lists in DEMO_REFUSES (a renderer

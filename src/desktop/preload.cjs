@@ -114,6 +114,8 @@ const CHECKS = Object.freeze({
     CHECKS.string(value.chatId, { pattern: 'CHAT_ID' }) && CHECKS.string(value.replyId, { pattern: 'REPLY_ID' }) &&
     CHECKS.botInvites(value.botIds, max) && value.botIds.length > 0),
   samples: value => value instanceof Float32Array && value.length > 0 && value.length <= MAX_DICTATION_SAMPLES,
+  dictationOptions: value => isPlainObject(value) && CHECKS.string(value.recordingId, { pattern: 'REPLY_ID' })
+    && (value.draft === undefined || typeof value.draft === 'boolean'),
   // What Restart hands the next window: null, or { chatId, text }.
   restartRestore: value => value === null || (isPlainObject(value) && typeof value.chatId === 'string' && CHAT_ID.test(value.chatId)
     && typeof value.text === 'string' && value.text.length <= MAX_RESTORE_TEXT),
@@ -126,7 +128,7 @@ const SHAPES = Object.freeze({
   bounds: value => (value === null ? null : { x: value.x, y: value.y, width: value.width, height: value.height }),
   credential: value => (value === null ? null : { username: value.username, password: value.password }),
   errorReport: value => ({ kind: value.kind, area: value.area, name: value.name, frames: [...value.frames], components: [...value.components] }),
-  dictationOptions: value => ({ draft: value?.draft === true }),
+  dictationOptions: value => ({ recordingId: value.recordingId, draft: value.draft === true }),
   restartRestore: value => (value === null ? null : { chatId: value.chatId, text: value.text }),
   // Text of at most max characters, or null for anything else.
   textOrNull: (value, { max }) => (typeof value === 'string' && value.length <= max ? value : null),
@@ -462,7 +464,8 @@ const METHODS = [
   {"path":"dictation.cancel","channel":"dictation-cancel","params":[]},
   {"path":"dictation.remove","channel":"dictation-remove","params":[]},
   {"path":"dictation.prepare","channel":"dictation-prepare","params":[]},
-  {"path":"dictation.transcribe","channel":"dictation-transcribe","params":[{"name":"samples","check":["samples"]},{"name":"options","shape":["dictationOptions"]}],"invalid":"Invalid recording."},
+  {"path":"dictation.transcribe","channel":"dictation-transcribe","params":[{"name":"samples","check":["samples"]},{"name":"options","check":["dictationOptions"],"shape":["dictationOptions"]}],"invalid":"Invalid recording."},
+  {"path":"dictation.cancelTranscription","channel":"dictation-cancel-transcription","params":[{"name":"recordingId","check":["string",{"pattern":"REPLY_ID"}]}],"invalid":"Invalid recording."},
 ];
 
 contextBridge.exposeInMainWorld(BRIDGE_NAME, createBridge({ ipcRenderer, webUtils }, METHODS));

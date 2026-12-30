@@ -909,12 +909,16 @@ async function checkDictation() {
   };
   await speak();
   await js(`${button}.click()`);
-  await until(`${mic}.stops === 1 && ${input}.readOnly && !${button}.disabled`, 'finishing dictation can be cancelled');
+  await until(`${mic}.stops === 1 && ${mic}.decodes.length === 2 && ${input}.readOnly && !${button}.disabled`, 'finishing dictation can be cancelled');
   await check('dictation pending', { keys: false });
   await js(`${button}.click()`);
   await until(ready, 'cancelling the final decode restores the draft');
+  const first = await js(`${mic}.decodes[0]`);
+  assert.ok(first);
+  assert.deepEqual(await js(`[${mic}.decodes, ${mic}.cancelled]`), [[first, first], [first]], 'discard stops the pending decode for this recording');
   await js(`${mic}.words.resolve('late')`);
   await speak();
+  assert.notEqual(await js(`${mic}.decodes.at(-1)`), first, 'the next recording has its own id');
   const chat = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
   await selectWork(previous);
   await until(`${mic}.stops === 2 && ${input}.value === 'Notes to finish'`, 'changing chats releases the microphone');

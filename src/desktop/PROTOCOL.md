@@ -766,13 +766,16 @@ permission (camera, screen, notifications, ...) is refused.
 | `cancel()` | `DictationView` | Stops a download; files already verified are kept for the next try. |
 | `remove()` | `DictationView` | Deletes the model from `~/.orion/models`. Refused while it downloads or transcribes. |
 | `prepare()` | `boolean` | A recording started: loads the model while the user speaks. False when it is not installed. |
-| `transcribe(samples, { draft })` | `string` | `samples`: a `Float32Array` of 16 kHz mono audio, 0.2 s to 5 min, values within ±1.5; checked by the preload and again in main. The text, trimmed (empty when nothing was heard). `draft: true` marks a live preview of an utterance still being spoken: it is not recorded in diagnostics. |
+| `transcribe(samples, { recordingId, draft })` | `string` | `samples`: a `Float32Array` of 16 kHz mono audio, 0.2 s to 5 min, values within ±1.5; checked by the preload and again in main. The text, trimmed (empty when nothing was heard). `draft: true` marks a live preview of an utterance still being spoken: it is not recorded in diagnostics. |
+| `cancelTranscription(recordingId)` | `boolean` | Stops only pending decodes for this recording. Returns false if none remain. |
 <!-- END GENERATED ipc -->
 
 The page dictates live (`renderer/dictation-stream.js`): it splits the
 microphone's audio into utterances at short pauses, sends drafts of the one
 being spoken and each finished one once more for its final text, one
-request at a time. Filler sounds (um, uh, ...) are removed in the page, and
+request at a time. The page uses one fresh `recordingId` (a UUID) for all
+drafts and final decodes of a recording and for discarding it.
+Filler sounds (um, uh, ...) are removed in the page, and
 the microphone, filler and pause choices live in the window's own storage
 (`renderer/dictation-prefs.js`); main never sees them.
 
@@ -1283,5 +1286,6 @@ in main.
 | `dictation.cancel()` | `dictation-cancel` | none | |
 | `dictation.remove()` | `dictation-remove` | none | |
 | `dictation.prepare()` | `dictation-prepare` | none | |
-| `dictation.transcribe(samples, { draft })` | `dictation-transcribe` | `samples`: a `Float32Array` of 1 to 4800000 samples | Invalid recording. |
+| `dictation.transcribe(samples, { recordingId, draft })` | `dictation-transcribe` | `samples`: a `Float32Array` of 1 to 4800000 samples; `options`: `{ recordingId, draft? }` with a UUID and an optional boolean | Invalid recording. |
+| `dictation.cancelTranscription(recordingId)` | `dictation-cancel-transcription` | `recordingId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) | Invalid recording. |
 <!-- END GENERATED ipc -->

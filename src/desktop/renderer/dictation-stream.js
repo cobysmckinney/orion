@@ -65,11 +65,12 @@ const padded = samples => {
   return longer;
 };
 
-// transcribe(samples, { draft }) -> Promise<string>; clean(text) tidies each
+// transcribe(samples, { draft, recordingId }) -> Promise<string>. All decodes
+// of this stream share an id for cancelTranscription. clean(text) tidies each
 // utterance's text; onText(text) gets the whole text so far whenever it
 // changes. pauseSeconds 0 never calls onPause. maxSeconds bounds the audio
 // kept for the fallback decode.
-export function createDictationStream({ transcribe, clean = text => String(text ?? '').trim(), onText = () => {}, onPause = () => {},
+export function createDictationStream({ transcribe, cancelTranscription = () => {}, clean = text => String(text ?? '').trim(), onText = () => {}, onPause = () => {},
   onError = () => {}, pauseSeconds = 0, maxSeconds = 300 }) {
   const pauseFrames = pauseSeconds > 0 ? frames(pauseSeconds * 1000) : Infinity;
   const fallbackLimit = frames(maxSeconds * 1000);
@@ -77,6 +78,7 @@ export function createDictationStream({ transcribe, clean = text => String(text 
   const utterances = [];
   let open = null, leftover = new Float32Array(0), run = 0, sinceSpeech = 0, heardAny = false, paused = false;
   const completion = Promise.withResolvers();
+  let recordingId = null;
   let fallback = [], busy = false, stopping = false, cancelled = false, failed = false, shown = '';
 
   const newUtterance = (startFrames = [], heard = false) => {
@@ -100,7 +102,9 @@ export function createDictationStream({ transcribe, clean = text => String(text 
   function request(utterance, samples, draft) {
     busy = true;
     Promise.resolve().then(() => {
-      if (!cancelled) return transcribe(padded(samples), { draft });
+      if (cancelled) return;
+      recordingId ??= crypto.randomUUID();
+      return transcribe(padded(samples), { draft, recordingId });
     }).then(result => {
       if (cancelled) return;
       if (!utterance.final) utterance.text = clean(result);
@@ -204,7 +208,13 @@ export function createDictationStream({ transcribe, clean = text => String(text 
       return completion.promise;
     },
     // Throws the recording away; nothing more is shown.
-    cancel() { cancelled = true; stopping = true; completion.resolve(''); },
+    cancel() {
+      if (cancelled) return;
+      cancelled = true;
+      stopping = true;
+      completion.resolve('');
+      if (busy && recordingId) cancelTranscription(recordingId);
+    },
     get text() { return text(); },
   };
 }

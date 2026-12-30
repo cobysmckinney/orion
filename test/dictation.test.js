@@ -185,12 +185,68 @@ test("a queued short dictation gets its full timeout after the longer recording 
   reply({ id: ids[1], text: "second" });
   assert.deepEqual(await results, [{ status: "fulfilled", value: "first" }, { status: "fulfilled", value: "second" }]);
   const first = transcriber.transcribe(recording());
+  const firstId = ids.at(-1);
   const stuck = assert.rejects(transcriber.transcribe(recording()), /too long/);
-  reply({ id: ids.at(-2), text: "ready" });
+  assert.equal(ids.at(-1), firstId, "the waiting decode stays out of the worker until it is ready");
+  reply({ id: firstId, text: "ready" });
   assert.equal(await first, "ready");
   t.mock.timers.tick(95_000);
   await stuck;
   assert.equal(transcriber.running, false);
+});
+
+// Keep references to old callbacks so tests can deliver them after a restart.
+function controlledDecoder() {
+  const workers = [], timers = new Set();
+  const transcriberFor = options => createTranscriber({
+    ...options,
+    setTimer(fn, ms) { const timer = { fn, ms }; timers.add(timer); return timer; },
+    clearTimer(timer) { timers.delete(timer); },
+    fork() {
+      const worker = {
+        sent: [], kills: 0,
+        send(message) { this.sent.push(message); }, kill() { this.kills++; },
+        onMessage(handler) { this.reply = handler; }, onExit(handler) { this.exit = handler; },
+      };
+      workers.push(worker);
+      return worker;
+    },
+  });
+  return { workers, timers, transcriberFor };
+}
+
+test("cancelling queued dictation affects only that recording, even when its worker has started", async t => {
+  const { workers, timers, transcriberFor } = controlledDecoder();
+  const transcriber = transcriberFor({ paths: {} });
+  t.after(() => transcriber.dispose());
+  const decode = recordingId => transcriber.transcribe(recording(), { recordingId });
+  const first = assert.rejects(decode("first"), /cancelled/);
+  const queued = assert.rejects(decode("queued"), /cancelled/);
+  const next = decode("next");
+  const sameRecording = assert.rejects(decode("first"), /cancelled/);
+  assert.equal(transcriber.cancel("queued"), true);
+  await queued;
+  assert.deepEqual([workers[0].kills, workers[0].sent.length, timers.size], [0, 1, 1]);
+  assert.equal(transcriber.cancel("first"), true);
+  await Promise.all([first, sameRecording]);
+  assert.deepEqual([workers[0].kills, workers[1].sent.length, timers.size], [1, 1, 1]);
+  workers[1].reply({ id: workers[1].sent[0].id, text: "next recording" });
+  assert.equal(await next, "next recording");
+});
+
+test("a timed-out decode leaves the next recording its own worker and time budget", async t => {
+  const { workers, timers, transcriberFor } = controlledDecoder();
+  const transcriber = transcriberFor({ paths: {} });
+  t.after(() => transcriber.dispose());
+  const first = assert.rejects(transcriber.transcribe(recording(), { recordingId: "first" }), /too long/);
+  const next = transcriber.transcribe(recording(0, 2), { recordingId: "next" });
+  const [expired] = timers;
+  expired.fn();
+  await first;
+  assert.deepEqual([...timers].map(timer => timer.ms), [94_000]);
+  assert.equal(workers[0].kills, 1);
+  workers[1].reply({ id: workers[1].sent[0].id, text: "next recording" });
+  assert.equal(await next, "next recording");
 });
 
 test("the dictation process is ended after it has been idle", async () => {
@@ -465,6 +521,57 @@ test("cancelling before a queued dictation request starts discards the audio", a
   await tick();
   assert.deepEqual(calls, []);
   assert.deepEqual(shown, []);
+});
+
+test("discarding an in-flight draft cannot stop the next recording with a stale timeout, exit or cancel", async t => {
+  const directory = temporaryFolder("dictation-restart-", t);
+  const { manifest, downloads } = fakeModel();
+  await downloadModel(manifest, { directory, downloads });
+  const { workers, timers, transcriberFor } = controlledDecoder();
+  const controller = createDictationController({ manifest, directory, downloads, supported: true, transcriberFor });
+  t.after(() => controller.dispose());
+  const ids = [], cancelled = [];
+  const start = () => {
+    controller.prepare();
+    return liveDictation({
+      transcribe(samples, options) { ids.push(options.recordingId); return controller.transcribe(samples, options); },
+      cancelTranscription(id) { cancelled.push(id); controller.cancelTranscription(id); },
+    });
+  };
+  const a = start();
+  const [oldIdle] = timers;
+  a.stream.push(tone(1));
+  await tick();
+  const [oldDeadline] = timers;
+  assert.equal(oldDeadline.ms, 92_000);
+  assert.equal(workers[0].sent.at(-1).type, "transcribe");
+  const discarded = a.stream.finish();
+  a.stream.cancel();
+  a.stream.cancel();
+  const b = start();
+  b.stream.push(tone(1));
+  await tick();
+  assert.equal(await discarded, "");
+  assert.deepEqual(cancelled, [ids[0]]);
+  assert.notEqual(ids[0], ids[1]);
+  assert.equal(workers[0].kills, 1);
+  assert.equal(timers.has(oldDeadline), false);
+  assert.equal(workers[1].sent.at(-1).type, "transcribe");
+  oldDeadline.fn();
+  oldIdle.fn();
+  workers[0].exit(1);
+  workers[0].reply({ id: workers[0].sent.at(-1).id, text: "stale" });
+  assert.equal(controller.cancelTranscription(ids[0]), false);
+  assert.equal(workers[1].kills, 0);
+  assert.equal(controller.view().transcribing, true);
+  workers[1].reply({ id: workers[1].sent.at(-1).id, text: "preview" });
+  const final = b.stream.finish();
+  await tick();
+  assert.equal(ids[2], ids[1], "draft and final belong to the same recording");
+  workers[1].reply({ id: workers[1].sent.at(-1).id, text: "new words" });
+  assert.equal(await final, "new words");
+  assert.equal(controller.view().transcribing, false);
+  assert.deepEqual([a.shown, a.errors, b.shown, b.errors], [[], [], ["preview", "new words"], []]);
 });
 
 test("live dictation shows drafts while the user speaks and the final text of each utterance after a pause", async () => {

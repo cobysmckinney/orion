@@ -217,6 +217,7 @@ export function DictationButton({ disabled, field, onStart, onText, onEnd, onErr
     const current = () => session.current === active;
     active.stream = createDictationStream({
       transcribe: (samples, options) => api.dictation.transcribe(samples, options),
+      cancelTranscription: id => api.dictation.cancelTranscription(id).catch(() => {}),
       clean: text => cleanDictation(text, prefs),
       onText: words => { if (current()) props.current.onText(words); },
       onPause: () => { if (current()) finish(); },
