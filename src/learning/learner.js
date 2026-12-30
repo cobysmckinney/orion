@@ -51,9 +51,9 @@ function recordUsage(info) {
   }
 }
 
-function activeMemories() {
+function activeMemories(priorMemoryNames) {
   try {
-    const { memories, generation } = memoryView(); // excludes notes with automatic recall off
+    const { memories, generation } = memoryView({ reserveNames: priorMemoryNames });
     return { memories: memories.filter(memory => memory.status === "active"), generation };
   } catch (error) { recordDiagnostic("learning_memories_failed", { error }); return { memories: [] }; }
 }
@@ -93,7 +93,10 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     const started = Date.now();
     try {
       const usedSkillContents = (event.skills ?? []).filter((skill) => info.usedSkills?.includes(skill.name));
-      let view = activeMemories();
+      // Keep names across preparation slices. A concurrent Forget must not
+      // make a name available again to this review, even if it was hidden.
+      const priorMemoryNames = new Set();
+      let view = activeMemories(priorMemoryNames);
       // An edit can cut a cold pass short. Prepare the new list once more,
       // without waiting indefinitely on a changing or unreadable file.
       for (let pass = 0; pass < 2 && view.memories.length > MAX_REVIEW_MEMORIES; pass++) {
@@ -106,7 +109,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
         if (mode === "off") return { status: "skipped", reasons: ["off"] };
         if (mode === "suggest") initialMode = "suggest";
         // Edits, Forget and recall preferences can change during a slice.
-        view = activeMemories();
+        view = activeMemories(priorMemoryNames);
         if (view.generation === generation) break;
       }
       const reviewedMemories = new Map();
@@ -127,7 +130,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       if (latest === "off") return { status: "skipped", reasons: ["off"] };
       const mode = initialMode === "suggest" ? "suggest" : latest;
       const result = applyProposal(proposal, { mode, sessionId: event.conversationId ?? "", skills: event.skills ?? [],
-        reviewedMemories, seenSkills });
+        priorMemoryNames, reviewedMemories, seenSkills });
       recordDiagnostic("learning_reflection", { kind: reason, action: proposal.action, outcome: result.status, mode,
         tool_calls: workCalls(info.toolLog).length, duration_ms: Date.now() - started });
       if (result.status === "applied" || result.status === "queued") {

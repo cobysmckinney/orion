@@ -457,6 +457,26 @@ test("a large learning review prepares unnamed projects in slices and uses the l
   rejectSuggestion(suggestion.id);
 });
 
+test("a review cannot reuse a hidden name forgotten during memory preparation", async t => {
+  const off = save("disabled", "The cafe closes early.");
+  await setMemoryRecall(off.name, memoryRevision(off), false);
+  const { learner, start, config } = reviewFixture(t);
+  config.mode = "auto";
+  let prompt, activity;
+  const review = start(async text => {
+    prompt = text;
+    return { text: JSON.stringify({ action: "save_memory", memory: record(off.name, "Open until noon.") }) };
+  }, "cafe close", { activity: text => { activity = text; } });
+  assert.equal(review.started, true);
+  assert.equal(prompt, undefined);
+  deleteMemory(off.name);
+  await learner.idle();
+  assert.doesNotMatch(prompt, /disabled/);
+  assert.match(activity, /rejected.*stale/);
+  assert.ok(!listMemories().some(memory => memory.name === off.name));
+  assert.deepEqual(listSuggestions(), []);
+});
+
 test("a sliced review fits the current serialized budget and rejects a later edit to a visible match", async t => {
   const { learner, start, last, beats } = reviewFixture(t);
   const skills = Array.from({ length: 70 }, (_, index) => ({

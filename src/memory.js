@@ -191,8 +191,10 @@ export function readMemory(name) {
 
 // A request uses one consistent read for its index, changes and excerpts.
 // The opaque token lets a turn reuse its ranking without holding the files.
-export function memoryView() {
-  const memories = listMemories().filter(memory => memory.auto_recall !== "off");
+export function memoryView({ reserveNames } = {}) {
+  const stored = listMemories();
+  if (reserveNames) for (const memory of stored) reserveNames.add(memory.name);
+  const memories = stored.filter(memory => memory.auto_recall !== "off");
   return { memories, generation: parsedCache().generation };
 }
 
