@@ -373,7 +373,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     },
     saveScroll: (chatId, value) => scrolls.current.set(chatId, value),
     consumeCompose: pages.consumeCompose,
-    inputRestored: (chatId, nonce) => dispatch({ type: 'input-restored', chatId, nonce }),
+    inputRestored: (chatId, nonce, occupied) => dispatch({ type: 'input-restored', chatId, nonce, occupied }),
     // View or Undo on a "learned" notice in a chat.
     // A bot's notebook update (kind 'notebook', name: the bot's id) opens
     // that bot's page, and Undo puts back the notebook it replaced (refused
@@ -404,7 +404,9 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
 
   return {
     chatActions, restoreUnsent, doneNotice, undoDone, dismissDone, showDoneByOrion,
-    savedDraft, savedScroll: chatId => scrolls.current.get(chatId),
+    // The roster's preview can include text awaiting restoration. Only the
+    // user's actual draft occupies the message box when a chat reopens.
+    savedDraft, composerDraft: chatId => drafts.current.get(chatId), savedScroll: chatId => scrolls.current.get(chatId),
     resume, openSession, openHistoryChat,
     workspacePrompt, cancelWorkspacePrompt, switchModel, finishSetup, setReasoningVisible,
     openBot, composeForBot, reviewRun, continueReview, manageBot, removingBot, cancelBotRemoval, newBot, openWork, openRun,

@@ -237,7 +237,7 @@ function FolderChip({ folder, locked, preview }) {
 // recall; read when an arrow is pressed, not on every streamed frame.
 // onFailed: a send was rejected, whether or not this composer is still on screen.
 export function Composer({ chatId, chats = [], busy, waiting, covered, answering = false, commands, sentHistory = () => [], saved, onDraft, onSubmit, onUpdate, onSide, sideOpen = false, onCloseSide, onStop, onError, draft, attachRequest, inputRef, recipient = BRAND, profiles, groups, botId,
-  failedSends = [], onFailed, onResolve, turn, conversation, conversationId, hasQueue, onRules,
+  failedSends = [], onFailed, onResolve, onRestored, turn, conversation, conversationId, hasQueue, onRules,
   done = false, folder = null, workspaceMismatch = false }) {
   const [chosenMode, setChosenMode] = useState(saved?.mode ?? 'update');
   const [staging, setStaging] = useState(saved?.staging ?? null);
@@ -254,6 +254,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const blocked = workspaceMismatch || waiting && !(canQueueAside && queueing);
   const filesLocked = blocked || busy && !conversationId;
   const [text, setText] = useState(saved?.text ?? '');
+  const [restoring, setRestoring] = useState(null);
   // Live words are a preview. Only a finished recording changes the draft
   // kept across chat switches and navigation.
   const [preview, setPreview] = useState(null);
@@ -289,7 +290,13 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     const target = chosenMode === 'update' && value.trim() ? addressed ?? staging?.addressed ?? (turn || 'new') : null;
     if (addressed !== target) setAddressed(target);
     onDraft({ text: value, attachments, staging, mode: chosenMode, addressed: target, choice, starter: lastStarter.current, selection: invite?.selection, scrollTop: invite?.scrollTop });
-  }, [text, attachments, staging, chosenMode, addressed, turn, choice]);
+    // Acknowledge only after this chat has saved the committed value. If
+    // typing won the race, the store keeps the other message separately.
+    if (restoring) {
+      onRestored(restoring.nonce, Boolean(restoring.text && restoring.text !== value));
+      setRestoring(null);
+    }
+  }, [text, attachments, staging, chosenMode, addressed, turn, choice, restoring]);
   // Register synchronously: one paste can start several reads before React
   // renders, and requestSubmit() can bypass a disabled Send button.
   const addAttachments = load => {
@@ -329,18 +336,21 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   }, [staging, chatId, conversation, conversationId]);
   const removeAttachment = id => { setAttachments(previous => previous.filter(item => item.id !== id)); api.chats.removeAttachment(chatId, id).catch(() => {}); };
   const restoreIfEmpty = value => {
-    // The picker or copy already owns this draft. Keep unread instructions
-    // recoverable on their own even if no file ultimately comes back.
-    if (pendingFiles.current) {
-      if (value.trim()) onFailed({ kind: 'update', text: value, conversation });
-      return;
-    }
     const base = dictationBase.current;
     if (base && !base.text.trim() && value.trim()) base.fallback ??= value;
     setText(current => (current.trim() ? current : value));
   };
   useLayoutEffect(() => {
     if (!draft) return;
+    // A new draft can already own files or a recording before the user
+    // types. Never attach an unread follow-up to that separate request.
+    if (draft.ifEmpty && draft.text && (text.trim() || attachments.length || staging || pendingFiles.current ||
+      (draft.kind === 'update' && dictationBase.current))) {
+      onRestored(draft.nonce, true);
+      return;
+    }
+    if (draft.nonce != null) setRestoring(draft);
+    if (draft.kind === 'update') setChosenMode('update');
     // A replacement owns a different draft. A starter or an appended
     // suggestion just edits this one.
     if (!draft.ifEmpty && !draft.append && !draft.starter) discardPendingFiles();

@@ -465,11 +465,11 @@ test("a follow-up the task never read goes back to the message box when that is 
   const queued = play(createChat("chat-aaaaaaaaaaaa"), [{ type: "run-start" }, { type: "follow-up", status: "queued", text: "unread" }]);
   const cancelled = applyChatEvent(queued, { type: "follow-up", status: "cancelled", text: "unread", seq: 7 }, 2000);
   assert.equal(cancelled.followUp, null);
-  assert.deepEqual(cancelled.restoreInput, { text: "unread", nonce: 7, ifEmpty: true });
+  assert.deepEqual(cancelled.restoreInput, { kind: "update", text: "unread", nonce: 7, ifEmpty: true });
   // The run ended (an error, or the reply was already final) before reading it.
   const finished = applyChatEvent(queued, { type: "finished", outcome: "Needs attention", seq: 8 }, 2000);
   assert.equal(finished.followUp, null);
-  assert.deepEqual(finished.restoreInput, { text: "unread", nonce: 8, ifEmpty: true });
+  assert.deepEqual(finished.restoreInput, { kind: "update", text: "unread", nonce: 8, ifEmpty: true });
   // A task paused on a usage limit continues by itself and still reads it.
   const paused = applyChatEvent(queued, { type: "finished", outcome: "Paused", seq: 8 }, 2000);
   assert.deepEqual(paused.followUp, { text: "unread" });

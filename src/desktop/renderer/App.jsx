@@ -442,7 +442,7 @@ export function App() {
               unfinished={unfinished} onResumeWork={openWaiting}
               setupRequired={store.setupRequired} onGuidedSetup={firstRun.resumeGuided} tourOffer={tourOffer} activityOpen={store.drawerOpen} browserOpen={browserShown} artifactOpen={filesShown}
               detailsOpen={detail.open} onDetails={detail.toggle} covered={covered || browserSolo || Boolean(handlers.removingBot)}
-              savedDraft={handlers.savedDraft(chat.id)} savedScroll={handlers.savedScroll(chat.id)}
+              savedDraft={handlers.composerDraft(chat.id)} savedScroll={handlers.savedScroll(chat.id)}
               composeRequest={requests.composeRequest?.chatId === chat.id ? requests.composeRequest : null} attachRequest={requests.attachRequest?.chatId === chat.id ? requests.attachRequest.nonce : 0} /></ErrorBoundary>
             : <main className="chat chat-loading workspace-empty" aria-busy={!launched}>
               {launched

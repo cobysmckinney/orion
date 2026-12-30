@@ -116,6 +116,65 @@ test("staged files and returned text reach a hidden chat in either order, includ
   }
 });
 
+test("a declined follow-up restore keeps one unsent copy and consumes only its own nonce (#1153)", () => {
+  for (const event of [{ type: "follow-up", status: "cancelled" }, { type: "finished", outcome: "Stopped" }]) {
+    let store = failedSend(twoChats(), A, { kind: "submit", text: "Earlier refusal" });
+    const other = store.chats[B];
+    const refusal = store.chats[A].failedSends[0];
+    store = receiveEvents(store, [
+      ev(A, "run-start"), ev(A, "follow-up", { status: "queued", text: "Use the new dates" }),
+      ev(A, event.type, event), ev(A, "finished", { outcome: "Stopped" }),
+    ]);
+    const { nonce } = pendingRestore(store.chats[A]);
+    assert.equal(inputRestored(store, A, nonce - 1, true), store, "a stale response cannot consume a new request");
+    assert.equal(inputRestored(store, B, nonce, true), store, "the other chat has no such request");
+    const accepted = inputRestored(store, A, nonce);
+    assert.equal(pendingRestore(accepted.chats[A]), null);
+    assert.deepEqual(accepted.chats[A].failedSends, [refusal], "an accepted draft needs no extra copy");
+    const kept = inputRestored(store, A, nonce, true);
+    const [original, update] = kept.chats[A].failedSends;
+    assert.equal(original, refusal);
+    assert.notEqual(update.id, original.id);
+    assert.deepEqual(update, { id: update.id, kind: "update", text: "Use the new dates", conversation: 0, attachments: [] });
+    assert.equal(pendingRestore(kept.chats[A]), null);
+    assert.equal(kept.chats[B], other);
+    assert.equal(inputRestored(kept, A, nonce, true), kept, "a remount cannot retain a second copy");
+    const closed = receiveEvent(store, status([summary(B)]));
+    assert.equal(inputRestored(closed, A, nonce, true), closed, "a late response cannot reopen a closed chat");
+  }
+});
+
+test("a second returned follow-up cannot replace one still waiting in a hidden chat (#1153)", () => {
+  const events = ["Earlier instructions", "Later instructions"].flatMap(text => [
+    ev(B, "follow-up", { status: "queued", text }), ev(B, "follow-up", { status: "cancelled" }),
+  ]);
+  const beforeSnapshot = receiveEvent(createStore(), status([summary(A), summary(B)]));
+  for (const store of [receiveEvents(twoChats(), events), hydrate(receiveEvents(beforeSnapshot, events), B, { events: [], seq: 0 })]) {
+    const pending = pendingRestore(store.chats[B]);
+    const kept = inputRestored(store, B, pending.nonce, true);
+    assert.equal(kept.chats[B].failedSends.length, 2);
+    assert.deepEqual(kept.chats[B].failedSends.map(item => item.text), ["Earlier instructions", "Later instructions"]);
+    assert.equal(new Set(kept.chats[B].failedSends.map(item => item.id)).size, 2);
+    assert.equal(kept.chats[A].failedSends.length, 0);
+  }
+});
+
+test("a returning follow-up and a restart draft are both recoverable in either order (#1153)", () => {
+  const events = [ev(B, "follow-up", { status: "queued", text: "Unread" }), ev(B, "finished", { outcome: "Stopped" })];
+  const restore = store => unsentInput(store, B, "My draft", 99);
+  const beforeSnapshot = receiveEvent(createStore(), status([summary(A), summary(B)]));
+  for (const store of [restore(receiveEvents(twoChats(), events)), receiveEvents(restore(twoChats()), events),
+    hydrate(receiveEvents(restore(beforeSnapshot), events), B, { events: [], seq: 0 })]) {
+    assert.equal(pendingRestore(store.chats[B]).text, "My draft");
+    const [unread] = store.chats[B].failedSends;
+    assert.equal(unread.kind, "update");
+    assert.equal(unread.text, "Unread");
+    const resolved = resolveFailedSend(store, B, unread.id, "done");
+    assert.deepEqual(resolved.chats[B].failedSends, []);
+    assert.equal(pendingRestore(resolved.chats[B]).text, "My draft");
+  }
+});
+
 test("rejections stay intact and separate from the current draft, a late file and each other", () => {
   const original = { text: "Read @Scout", attachments: [{ id: "a1", name: "agenda.txt" }], invitees: ["scout"] };
   const onlyFile = { text: "", attachments: [{ id: "a2", name: "report.txt" }] };

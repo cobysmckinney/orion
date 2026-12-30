@@ -322,14 +322,14 @@ function finishTurn(chat, event, now) {
 }
 
 // A queued follow-up that will not be read (the task stopped or ended first)
-// goes back to the message box, unless something else was typed there since.
+// goes back to the message box, or to Unsent messages if it is occupied.
 // Not when rebuilding from a snapshot: that stop happened earlier.
 // A hand-back note held for the user's next message (next) is not a step
 // of the task: it stays.
 function releaseFollowUp(chat, nonce, replay) {
   if (!chat.followUp || chat.followUp.next) return chat;
   const next = { ...chat, followUp: null };
-  return replay ? next : { ...next, restoreInput: withStagedFiles(chat.restoreInput, { text: chat.followUp.text, nonce, ifEmpty: true }) };
+  return replay ? next : offerInput(next, { kind: 'update', text: chat.followUp.text, nonce, ifEmpty: true });
 }
 
 // 'queued': waiting for Gizmo to read it. 'applied': it was read and follows
@@ -435,7 +435,7 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
     case 'reply-changed': return changeReceipt(chat, event.receipt);
     case 'learned': return addLearned(chat, event, now);
     case 'artifact': return addArtifact(chat, event, now, replay);
-    case 'restore-input': return { ...chat, restoreInput: withStagedFiles(chat.restoreInput, { text: String(event.text ?? ''), nonce: event.seq ?? now }) };
+    case 'restore-input': return offerInput(chat, { text: String(event.text ?? ''), nonce: event.seq ?? now });
     case 'focus': return { ...chat, focusRequest: chat.focusRequest + 1 };
     case 'follow': return { ...chat, followRequest: chat.followRequest + 1 };
     default: return chat;
@@ -480,13 +480,16 @@ export function hydrateChat(chat, snapshot, now = Date.now()) {
     next = applyChatEvent(next, event, now, true);
   }
   const seq = Number.isFinite(snapshot?.seq) ? snapshot.seq : 0;
-  next = { ...next, seq, hydrated: true, queue: [] };
+  next = { ...next, seq, hydrated: true, queue: [], failedSends: chat.failedSends };
   for (const event of chat.queue) next = receiveChatEvent(next, event, now);
   next.groups = groupByTurn(next.entries);
   // Text handed back to the message box before the snapshot came (the
   // draft a restart brings back, #736) is the window's, not the snapshot's.
-  if (chat.restoreInput) next.restoreInput = next.restoreInput ? withStagedFiles(chat.restoreInput, next.restoreInput) : chat.restoreInput;
-  next.failedSends = chat.failedSends;
+  if (chat.restoreInput) {
+    const fromQueue = next.restoreInput;
+    next.restoreInput = chat.restoreInput;
+    if (fromQueue) next = offerInput(next, fromQueue);
+  }
   return next;
 }
 
@@ -601,12 +604,31 @@ export function dismissSide(store, chatId, id) {
   return updateChat(store, chatId, (chat) => (chat.side && (id === undefined || chat.side.id === id) ? { ...chat, side: null } : chat));
 }
 
-// A hint to refill the message box that the box has not been offered yet,
-// or null. One left here arrived while its chat was not on screen (a queued
-// follow-up handed back when its task ended): the box takes it when the chat
-// is shown again, and only if nothing is typed there.
+// A request still pending when the chat reopens must respect the saved draft.
 export function pendingRestore(chat) {
   return chat?.restoreInput ? { ...chat.restoreInput, ifEmpty: true } : null;
+}
+
+function keepUnsent(chat, payload, id) {
+  const item = { ...payload, attachments: payload.attachments ?? [], id };
+  return { ...chat, failedSends: [...chat.failedSends, item] };
+}
+
+// A live event has a sequence unique in this chat, including when the
+// snapshot is still loading and there is no store revision for it yet.
+function keepReturned(chat, draft, id = `restore-${chat.id}-${draft.nonce}`) {
+  return keepUnsent(chat, {
+    kind: draft.kind ?? 'submit', text: draft.text, attachments: draft.attachments, conversation: chat.conversation,
+  }, id);
+}
+
+// Another task can finish before the chat reopens. Explicit drafts take
+// precedence, and a displaced follow-up always remains recoverable.
+function offerInput(chat, draft) {
+  const pending = chat.restoreInput;
+  if (pending?.text && pending.kind === 'update') return { ...keepReturned(chat, pending), restoreInput: draft };
+  if (pending?.text && draft.kind === 'update') return keepReturned(chat, draft);
+  return { ...chat, restoreInput: withStagedFiles(pending, draft) };
 }
 
 // While the box is unmounted, files may finish staging before or after a
@@ -628,7 +650,8 @@ export function unsentInput(store, chatId, text, nonce, attachments = []) {
   });
   return updateChat(store, chatId, chat => {
     const pending = chat.restoreInput;
-    const draft = { text: String(text || pending?.text || ''), nonce, ifEmpty: true };
+    if (text) return offerInput(chat, { text: String(text), nonce, ifEmpty: true });
+    const draft = { ...pending, text: pending?.text ?? '', nonce, ifEmpty: true };
     return { ...chat, restoreInput: withStagedFiles(pending, draft, attachments) };
   });
 }
@@ -637,11 +660,8 @@ export function unsentInput(store, chatId, text, nonce, attachments = []) {
 // millisecond. A chat owns its staged files until acceptance, explicit
 // removal or close. A late failure must never recreate a closed chat.
 export function failedSend(store, chatId, payload) {
-  const attachments = payload.attachments ?? [];
-  if (!store.chats[chatId] || (!payload.text && !attachments.length)) return store;
-  return updateChat(store, chatId, chat => ({
-    ...chat, failedSends: [...chat.failedSends, { ...payload, attachments, id: store.draftRevision + 1 }],
-  }));
+  if (!store.chats[chatId] || (!payload.text && !payload.attachments?.length)) return store;
+  return updateChat(store, chatId, chat => keepUnsent(chat, payload, store.draftRevision + 1));
 }
 
 // Retry and Discard can outlive the composer. Keep their pending state in
@@ -655,10 +675,16 @@ export function resolveFailedSend(store, chatId, id, state) {
   return updateChat(store, chatId, chat => ({ ...chat, failedSends }));
 }
 
-// The message box was offered this hint: it is not offered again.
-export function inputRestored(store, chatId, nonce) {
-  if (!store.chats[chatId]) return store;
-  return updateChat(store, chatId, (chat) => (chat.restoreInput?.nonce === nonce ? { ...chat, restoreInput: null } : chat));
+// Consume this exact request once. If the composer was occupied, save it
+// in the same action. An unread follow-up has no live turn to retry.
+export function inputRestored(store, chatId, nonce, occupied = false) {
+  const chat = store.chats[chatId];
+  const pending = chat?.restoreInput;
+  if (!pending || pending.nonce !== nonce) return store;
+  return updateChat(store, chatId, current => {
+    const next = { ...current, restoreInput: null };
+    return occupied ? keepReturned(next, pending, store.draftRevision + 1) : next;
+  });
 }
 
 export function setReasoning(store, chatId, visible) {

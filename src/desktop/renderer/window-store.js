@@ -21,7 +21,7 @@ export function storeReducer(store, action) {
     case 'setup-done': return store.setupRequest === action.request ? { ...store, setupRequired: false } : store;
     case 'learned-undone': return markLearnedUndone(store, action.chatId, action.entryId);
     case 'side-dismiss': return dismissSide(store, action.chatId, action.id);
-    case 'input-restored': return inputRestored(store, action.chatId, action.nonce);
+    case 'input-restored': return inputRestored(store, action.chatId, action.nonce, action.occupied);
     case 'restore-unsent': return unsentInput(store, action.chatId, action.text, action.nonce, action.attachments);
     case 'send-failed': return failedSend(store, action.chatId, action.payload);
     case 'resolve-send': return resolveFailedSend(store, action.chatId, action.id, action.state);

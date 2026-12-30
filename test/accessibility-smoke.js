@@ -972,6 +972,18 @@ async function checkDictation() {
   await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(specialist)} .chat-open')`,
     'one Escape cancels deletion after dictation');
   await checkDictationPanels();
+  await compose('');
+  await start();
+  await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'dictation owns the empty draft');
+  await js(`${mic}.speak();
+    a11yDemo.deliver({ type: 'follow-up', chatId: '${chat}', status: 'queued', text: 'Unread while speaking' });
+    a11yDemo.deliver({ type: 'follow-up', chatId: '${chat}', status: 'cancelled' })`);
+  await until(`${input}.value === 'preview' && document.querySelector('.failed-send-text')?.textContent === 'Unread while speaking'`,
+    'an unread follow-up stays separate from a recording');
+  await press('Escape', 27);
+  await until(`!${input}.readOnly && !${input}.value`, 'canceling dictation leaves an empty draft');
+  await click('.failed-send-actions button:nth-child(2)');
+  await until(`${input}.value === 'Unread while speaking' && !document.querySelector('.failed-send')`, 'the returned instructions are recoverable');
   await js(`${mic}.restore()`);
   await selectWork(previous);
   await until("!!document.querySelector('#messages .turn')", 'back in the original chat');
@@ -1204,6 +1216,60 @@ async function checkAttachments() {
   }
   await checkRejectedMessages(select, original, other);
   await checkPendingAttachments(select, original, other);
+  await checkReturnedFollowUps(select, original, other);
+}
+
+// A stopped task may hand back instructions while its chat is hidden.
+// Reopen the chat twice to catch both a lost restore and a repeated one.
+async function checkReturnedFollowUps(select, original, other) {
+  const input = "document.getElementById('input')";
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  const text = 'Also check the dates';
+  const unsent = "document.querySelectorAll('.failed-send')";
+  const stop = `a11yDemo.deliver({ type: 'follow-up', status: 'cancelled', chatId: '${chatId}' });
+    a11yDemo.deliver({ type: 'finished', outcome: 'Stopped', chatId: '${chatId}' })`;
+  await js(`a11yDemo.cancel = orion.chats.cancel; orion.chats.cancel = async id => {
+    if (id !== '${chatId}') throw new Error('Stopped the wrong chat');
+    ${stop};
+  }; true`);
+  try {
+    for (const hidden of [false, true]) {
+      for (const occupied of [true, false]) {
+        await js(`a11yDemo.deliver({ type: 'run-start', chatId: '${chatId}' });
+          a11yDemo.deliver({ type: 'state', busy: true, phase: 'Working', chatId: '${chatId}' });
+          a11yDemo.deliver({ type: 'follow-up', status: 'queued', text: '${text}', chatId: '${chatId}' })`);
+        await until("!!document.querySelector('.queued-follow-up') && !document.getElementById('stop').hidden", 'the follow-up is waiting');
+        const newer = 'A different request';
+        if (occupied) await compose(newer);
+        if (hidden) {
+          await select(other);
+          const away = await js(`${input}.value`);
+          await js(`orion.chats.cancel('${chatId}')`);
+          await nextPaint();
+          assert.equal(await js(`${input}.value`), away, 'returning text cannot change another chat');
+          assert.equal(await js(`${unsent}.length`), 0);
+          await select(original);
+        } else await click('#stop');
+        const expected = `${idle} && !document.querySelector('.queued-follow-up') &&
+          ${input}.value === '${occupied ? newer : text}' && ${unsent}.length === ${Number(occupied)}`;
+        await until(expected, 'the stopped task preserves both the follow-up and the current draft');
+        await select(other);
+        await select(original);
+        await until(expected, 'a second visit neither duplicates nor loses the returned text');
+        if (occupied) {
+          assert.equal(await js(`${unsent}[0].querySelector('strong').textContent`), 'Unsent follow-up');
+          assert.equal(await js(`${unsent}[0].querySelector('.failed-send-text').textContent`), text);
+          assert.ok(await js(`${unsent}[0].querySelector('button').disabled`), 'Retry cannot send instructions to another task');
+          await compose('');
+          await click('.failed-send-actions button:nth-child(2)');
+          await until(`${input}.value === '${text}' && !${unsent}.length`, 'Restore returns one editable copy');
+        }
+        await compose('');
+      }
+    }
+  } finally {
+    await js('orion.chats.cancel = a11yDemo.cancel; delete a11yDemo.cancel');
+  }
 }
 
 // Hold the file reads and bridge calls separately. Enter submits the form
@@ -1336,6 +1402,12 @@ async function checkStagedFollowUps(chatId, drop) {
     else {
       await js(`${files}.drop.resolve([{ id: 'agenda', name: 'agenda.txt' }])`);
       await until(`!!document.querySelector('.attachment-chip') && !${input}.value`, 'a completed file never picks up the old text');
+      await js(`a11yDemo.deliver({ type: 'follow-up', status: 'queued', chatId: '${chatId}', text: 'Return after the copy' });
+        a11yDemo.deliver({ type: 'follow-up', status: 'cancelled', chatId: '${chatId}' })`);
+      await until(`document.querySelectorAll('.failed-send').length === 2 && !${input}.value`, 'a file alone occupies a draft');
+      assert.deepEqual(await js("[...document.querySelectorAll('.failed-send-text')].map(item => item.textContent)"), [text, 'Return after the copy']);
+      await click('.failed-send:nth-child(2) .failed-send-actions .text-button');
+      await until("document.querySelectorAll('.failed-send').length === 1", 'discarding one leaves the earlier follow-up');
       await send('New request');
       await until(`${files}.queued.length === 2`, 'the new task takes its own file');
       assert.deepEqual(await js(`${files}.queued[1]`), { id: chatId, conversation: 'active', text: 'New request', ids: ['agenda'] });

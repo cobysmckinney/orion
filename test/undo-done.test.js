@@ -81,7 +81,7 @@ test("End session checks the specialist's latest draft, restored input, attachme
   const id = store.current.selectedChatId;
   store.current.list[0].botId = "0123abcd";
   const chat = store.current.chats[id] = { failedSends: [], restoreInput: null };
-  const { chatActions, savedDraft } = render();
+  const { chatActions, savedDraft, composerDraft } = render();
   calls.length = 0;
   for (const draft of [{ text: "My note" }, { attachments: [{ id: "ticket" }] }, { staging: true }]) {
     chatActions.saveDraft(id, draft);
@@ -92,6 +92,7 @@ test("End session checks the specialist's latest draft, restored input, attachme
   chat.restoreInput = { text: "Recovered note" };
   chatActions.closeChat(id);
   assert.equal(savedDraft(id).text, "Recovered note");
+  assert.deepEqual(composerDraft(id), { text: "", attachments: [] }, "an offered restore is not already a typed draft");
   chat.restoreInput = null;
   chat.failedSends.push({ id: 1, text: "Unsent note" });
   chatActions.closeChat(id);

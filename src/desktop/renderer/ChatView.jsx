@@ -285,9 +285,13 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   const [atBottom, setAtBottom] = useState(savedScroll?.following ?? true);
   const rememberScroll = node => actions.saveScroll(chat.id, following.current ? { following: true } :
     { following: false, top: node.scrollTop, anchor: findAnchor(node, messageList()) });
-  // A follow-up handed back while this chat was not on screen is still owed
-  // to its message box (a request to compose something else comes first).
-  const [draft, setDraft] = useState(() => composeRequest ?? pendingRestore(chat));
+  // A restore stays in the store until the composer accepts it or keeps it
+  // as unsent. An explicit request comes first, including when opening a chat.
+  const [openingNonce] = useState(chat.restoreInput?.nonce);
+  const [starter, setStarter] = useState(null);
+  const restore = useMemo(() => chat.restoreInput?.nonce === openingNonce ? pendingRestore(chat) : chat.restoreInput,
+    [chat.restoreInput, openingNonce]);
+  const draft = composeRequest ?? starter ?? restore;
   // A chat another Gizmo process is finishing: Stop works, input waits.
   const backgroundWork = summary?.background === true;
   const workspaceMismatch = summary?.workspaceMismatch === true;
@@ -334,11 +338,11 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
     let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(release); });
     return () => { cancelAnimationFrame(frame); release(); };
   }, []);
+  useEffect(() => { if (!chat.prompt) input.current?.focus(); }, []);
   useEffect(() => {
-    if (!chat.prompt) input.current?.focus();
     if (composeRequest) actions.consumeCompose(composeRequest);
-    else if (chat.restoreInput) actions.inputRestored(chat.id, chat.restoreInput.nonce);
-  }, []);
+    else if (starter) setStarter(null);
+  }, [composeRequest, starter]);
   // Keep scrolling with new output only while the reader is at the bottom.
   useLayoutEffect(() => { if (following.current) pinToBottom(); }, [chat.groups, chat.prompt, chat.plan, chat.followUp]);
   // The same when the conversation or its pane changes size without new
@@ -351,8 +355,6 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
     if (node.firstElementChild) observer.observe(node.firstElementChild);
     return () => observer.disconnect();
   }, []);
-  useChange(chat.restoreInput, value => { if (value) { setDraft(value); actions.inputRestored(chat.id, value.nonce); } });
-  useChange(composeRequest, value => { if (value) { setDraft(value); actions.consumeCompose(value); } });
   // A finished reply offers the message box focus; it is not taken from
   // another field the user is in (a chat being renamed, the address bar).
   useChange(chat.focusRequest, () => { if (mayTakeFocus(document.activeElement, { ownField: input.current })) input.current?.focus(); });
@@ -376,7 +378,7 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   const submit = (...args) => { following.current = true; setAtBottom(true); return actions.submit(chat.id, ...args); };
   const empty = !chat.entries.length && !busy && !waiting;
   const canClear = !workspaceMismatch && !summary?.pending && (chat.entries.length || chat.side || chat.followUp) && chat.side?.status !== 'answering';
-  const start = text => setDraft({ text, starter: true });
+  const start = text => setStarter({ text, starter: true });
   // Up-arrow recall reads sent messages only when the key is pressed.
   const entries = useRef(chat.entries);
   entries.current = chat.entries;
@@ -478,6 +480,7 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
           covered={covered} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}
           failedSends={chat.failedSends} conversationId={summary?.conversationId} hasQueue={!!summary?.pending} turn={chat.currentTurn} conversation={chat.conversation}
           onFailed={payload => actions.sendFailed(chat.id, payload)} onResolve={(...args) => actions.resolveSend(chat.id, ...args)}
+          onRestored={(nonce, occupied) => actions.inputRestored(chat.id, nonce, occupied)}
           onRules={() => actions.navigate('settings', 'permissions')}
           onDraft={value => actions.saveDraft(chat.id, value)} onSubmit={submit} onUpdate={(text, turn) => actions.updateTask(chat.id, text, turn)}
           onSide={question => actions.sideQuestion(chat.id, question)} sideOpen={sideId !== null} onCloseSide={closeSide}
