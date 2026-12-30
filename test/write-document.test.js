@@ -23,7 +23,7 @@ const { TOOL_REGISTRY } = await import("../src/tools.js");
 const { TOOL_DEFINITIONS, isReadOnlyTool } = await import("../src/tool-definitions.js");
 const toolsets = await import("../src/toolsets.js");
 const { featureRequiredGroups, featurePreflight } = await import("../src/features/index.js");
-const { zipParts } = await import("../src/ooxml-package.js");
+const { readRelationships, zipParts } = await import("../src/ooxml-package.js");
 const { parseXlsx } = await import("../src/xlsx-extraction.js");
 const { parseInline, parseMarkdown } = await import("../src/documents/markdown.js");
 const { parseWorkbook } = await import("../src/artifacts/xlsx-preview.js");
@@ -90,6 +90,59 @@ test("a Markdown report saves as a .docx that extract_document reads back with t
   assert.match(document, /<w:hyperlink r:id="rId3"/);
   assert.match(zip.read("word/_rels/document.xml.rels"), /Target="https:\/\/acme\.example\.test\/quote\?id=7&amp;v=2" TargetMode="External"/);
   assert.match(zip.read("word/numbering.xml"), /<w:startOverride w:val="1"\/>/);
+});
+
+test("Word links keep balanced parentheses and share a relationship only for the same full target", async () => {
+  const a = "https://e.test/v(1)/a", b = "https://e.test/v(1)/b", mercury = "https://e.test/Mercury_(planet)";
+  const markdown = `[A](${a}) [B](${b})\n\n[Mercury](${mercury}) [Again](${a} "title")`;
+  const links = parseMarkdown(markdown).flatMap((block) => block.lines.flat()).filter((run) => run.link);
+  assert.deepEqual(links.map((run) => [run.text, run.link]), [["A", a], ["B", b], ["Mercury", mercury], ["Again", a]]);
+
+  const path = target(".docx");
+  assert.equal((await write({ path, markdown })).action, "document_created");
+  assert.deepEqual(texts(path), ["A B", "Mercury Again"]);
+  const zip = zipParts(readFileSync(path), () => {});
+  const relationships = readRelationships(zip.read("word/_rels/document.xml.rels"), () => {}, "DOCX", { hyperlinks: true });
+  const ids = [...zip.read("word/document.xml").matchAll(/<w:hyperlink r:id="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(ids.map((id) => relationships.get(id)?.target), [a, b, mercury, a]);
+  assert.equal(ids[0], ids[3]);
+  assert.equal([...relationships.values()].filter((rel) => rel.hyperlink).length, 3);
+});
+
+test("Word link destinations allow nesting and escaped parentheses while incomplete links stay literal", () => {
+  const runs = (input) => parseInline(input).map((run) => [run.text, run.link]);
+  assert.deepEqual(runs('[deep](https://e.test/a(b(c)d)/z "title (one)").'), [["deep", "https://e.test/a(b(c)d)/z"], [".", null]]);
+  assert.deepEqual(runs('[title]( https://e.test/a(1) "a ) sign" )!'), [["title", "https://e.test/a(1)"], ["!", null]]);
+  assert.deepEqual(runs("[literal](https://e.test/a\\)b)"), [["literal", "https://e.test/a)b"]]);
+  const broken = "[broken](https://e.test/path(1)";
+  assert.deepEqual(runs(`${broken} [ok](https://e.test/ok)`), [[broken + " ", null], ["ok", "https://e.test/ok"]]);
+  assert.deepEqual(runs(`${broken} and [ok](https://e.test/ok) end)`), [[broken + " and ", null], ["ok", "https://e.test/ok"], [" end)", null]]);
+  const long = "[too long](https://e.test/(" + "x".repeat(2_000) + "))";
+  assert.deepEqual(runs(long), [[long, null]]);
+});
+
+test("Word code lines starting with fence markers survive and the following heading retains its style", async () => {
+  for (const fence of ["```", "~~~"]) {
+    const code = ["one", fence + "literal", "two"];
+    const markdown = [fence + "js", ...code, fence, "# After"].join("\n");
+    const blocks = parseMarkdown(markdown);
+    assert.deepEqual(blocks[0], { type: "code", lines: code });
+    assert.equal(blocks[1].type, "heading");
+    assert.equal(blocks[1].level, 1);
+    const path = target(".docx");
+    assert.equal((await write({ path, markdown })).action, "document_created");
+    assert.deepEqual(texts(path), [...code, "After"]);
+    const document = zipParts(readFileSync(path), () => {}).read("word/document.xml");
+    const styles = [...document.matchAll(/<w:pStyle w:val="([^"]+)"\/>/g)].map((match) => match[1]);
+    assert.deepEqual(styles, ["Code", "Code", "Code", "Heading1"]);
+  }
+});
+
+test("Word code closes only with enough matching markers and no trailing text", () => {
+  const code = ["~~~", "````", "    ~~~~", "~~~~ writing", "~~~~~more"];
+  const blocks = parseMarkdown(["~~~~", ...code, "   ~~~~~ \t", "After"].join("\n"));
+  assert.deepEqual(blocks[0], { type: "code", lines: code });
+  assert.equal(blocks[1].type, "paragraph");
 });
 
 test("a table of rows saves as an .xlsx whose values and text-typed IDs survive", async () => {

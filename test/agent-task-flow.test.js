@@ -4,14 +4,21 @@
 import { askBefore } from "./helpers/approval-rules.js";
 import test, { beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
 import { agentFixture } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
 
 const { home, workspace } = agentFixture("task-flow");
 const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
+const { default: shellFeature } = await import("../src/features/shell-session.js");
+const { PIPE_PREFIX, PowerShellSession } = await import("../src/ps-session.js");
+const { runShellTool } = await import("../src/shell.js");
 const { finishReply } = await import("../src/api.js");
 const { final } = await import("./helpers/model-replies.js");
 const { TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
@@ -934,6 +941,95 @@ test("a changing call whose result is too large is not run again by an identical
   assert.equal(toolResult(agent, 1).blocked_by_unknown, true);
   assert.deepEqual(agent.sessionSnapshot().taskEvidence.actions.map((action) => action.state), ["outcome_unknown"]);
   assert.deepEqual(endRuns(ui), ["Unknown"]);
+});
+
+// A host that accepts the real session request and exits after writing the
+// given receipt. Omitting the stderr marker makes exit race the pipe drain.
+const encoded = value => Buffer.from(JSON.stringify(value)).toString("base64");
+const marker = (id, payload) => `\n\u0001EDITH-END:${id}:${payload}\n`;
+function shellWithReceipt(t, { payload, stderrMarker = false, closeBeforeSend = false }) {
+  function launcher({ pipeName, token }) {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const socket = connect(PIPE_PREFIX + pipeName, () => {
+      socket.write(token + "\n");
+      stdout.write(marker(token, encoded({ ready: true })));
+    });
+    createInterface({ input: socket }).once("line", line => {
+      const { id } = JSON.parse(Buffer.from(line, "base64").toString());
+      stdout.write("10 rows saved");
+      if (stderrMarker) stderr.write(marker(id, ""));
+      if (payload !== undefined) stdout.write(marker(id, payload));
+      socket.end();
+    });
+    return {
+      stdout, stderr, exited: new Promise(resolve => socket.once("close", resolve)), kill: async () => socket.destroy(),
+      onConnected(pipe) { if (closeBeforeSend) pipe.destroy(); },
+    };
+  }
+  const session = new PowerShellSession({ cwd: workspace, launcher, onStartFailure(error) { throw error; } });
+  t.after(() => session.dispose());
+  return session;
+}
+
+function signalledShell(args, context) {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  const result = runShellTool(args, context, { spawn: () => child });
+  child.stdout.end("10 rows saved");
+  child.emit("exit", null, "SIGTERM");
+  child.emit("close", null, "SIGTERM");
+  return result;
+}
+
+for (const [reason, receipt] of [
+  ["the host exited before its receipt", {}],
+  ["the host exited with a malformed receipt", { payload: "!" }],
+  ["both markers arrived without a result", { payload: encoded({}), stderrMarker: true }],
+  ["the exit code was missing", { payload: encoded({ exit_code: null, stopped: false }) }],
+  ["the exit code was not numeric", { payload: encoded({ exit_code: "0" }) }],
+  ["the receipt contradicted itself", { payload: encoded({ exit_code: 0, stopped: true }) }],
+  ["the host reported an internal error", { payload: encoded({ error: "host error" }) }],
+  ["a one-off process ended by signal", null],
+]) {
+  test(`a shell change is held for inspection when ${reason} (#1117)`, async t => {
+    const session = receipt && shellWithReceipt(t, receipt);
+    const run = t.mock.method(shellFeature.handlers, "run_shell", session ? session.run.bind(session) : signalledShell);
+    const args = { command: "echo saved" };
+    const replies = [call("run_shell", args), call("run_shell", args), final()];
+    const { agent, ui } = await agentWith(async () => replies.shift());
+    t.after(() => agent.quit());
+    await agent.submit("Save the rows");
+    const first = toolResult(agent, 0);
+    assert.equal(first.stdout, "10 rows saved");
+    assert.equal(first.exit_code, null);
+    assert.ok(first.error);
+    assert.equal(first.outcome_unknown, true);
+    if (!session) assert.equal(first.terminated_by_signal, "SIGTERM");
+    assert.equal(run.mock.callCount(), 1);
+    assert.equal(toolResult(agent, 1).blocked_by_unknown, true);
+    assert.deepEqual(agent.sessionSnapshot().taskEvidence.actions.map(action => action.state), ["outcome_unknown"]);
+    assert.deepEqual(endRuns(ui), ["Unknown"]);
+  });
+}
+
+test("a valid shell exit code survives host exit while stderr drains (#1117)", async t => {
+  for (const exitCode of [0, 7]) {
+    const session = shellWithReceipt(t, { payload: encoded({ exit_code: exitCode, stopped: false }) });
+    const result = await session.run({ command: "echo saved" });
+    assert.equal(result.exit_code, exitCode);
+    assert.equal(result.error, undefined);
+    assert.equal(result.outcome_unknown, undefined);
+  }
+});
+
+test("a lost session pipe before dispatch leaves the command unexecuted (#1117)", async t => {
+  const session = shellWithReceipt(t, { closeBeforeSend: true });
+  const result = await session.run({ command: "echo saved" });
+  assert.equal(result.not_executed, true);
+  assert.equal(result.outcome_unknown, undefined);
+  assert.equal(result.stdout, "");
 });
 
 // ------------------------------------------- an edit that changes nothing --

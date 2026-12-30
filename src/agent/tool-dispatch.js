@@ -861,7 +861,9 @@ export function installToolDispatch(ctx) {
       const reading = readOnly(turn, tool);
       turn.taskEvidence.record(tool.name, tool.args, result, reading ? "read-only" : "mutating", actionIds.get(tool), tool.id,
         reading ? inspectionKey(turn, tool) : null);
-      notifyFeatureEvidence(ctx.featureStates, turn.taskEvidence, hookContext({ signal: turn.signal }));
+      // A subagent's read can verify an action in the parent record. Notify
+      // task-wide features from the root as soon as the observation lands.
+      notifyFeatureEvidence(ctx.featureStates, ctx.activeTaskEvidence ?? turn.taskEvidence, hookContext({ signal: turn.signal }));
     }
   }
 

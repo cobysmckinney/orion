@@ -73,6 +73,10 @@ A clean Linux job runs `npm ci --ignore-scripts` and `npm run build:release -- -
 
 Keep the launcher and boot guard independent so a broken bundle can roll back. The installer, Electron processes and worker threads need their own paths. Register new entries in `scripts/release-app.js`, use literal dynamic imports for code loaded on demand, and check the installed copy. The package still includes the sandboxed preload, renderer, microphone worklet, signed PowerShell scripts, manual, skills and runtime pins. Its smaller lockfile covers PDF.js and the local dictation runtime. A change to the files kept from these packages also changes the dependency archive recipe.
 
+Updates leave the original launcher in place. If the active entry fails during import, a launcher with #1123 records the copy that actually starts, including the install copy if the previous entry also fails. On an older installation, a previous release with the fix can confirm the failed import and record the fallback when the launcher calls its `run(argv)`.
+
+If both the launcher and the copy it starts predate the fix, the broken entry cannot help. Its static imports fail before any of its code runs. Those installations gain this protection once a working release with the fix becomes the fallback. Launchers that always return to the original install copy on import failure (including 6.4) need a new installation to cover this case.
+
 ### Actions storage
 
 Pages keeps its deployment artifact for two days. The sealed Windows build stays available for three days. Signed builds, dry-run release state, desktop screenshots and vendored bundles last seven days. Nightly and upgrade reports last fourteen days. Rebuild an expired intermediate artifact before retrying a job that needs it. These limits have no effect on published GitHub Releases.
