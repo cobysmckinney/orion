@@ -25,6 +25,10 @@ import { createBackgroundCompaction } from "./background-compaction.js";
 export const OMITTED_IMAGE_NOTE = "The image from the previous step could not be attached: the request is at its size limit. " +
   "You have not seen it; rely on text results.";
 
+// Learning keeps the original goal and its corrections separately. Look up
+// memories and skill hints for the latest correction that was actually saved.
+const latestUserText = turn => turn.current?.lastUpdate?.text ?? turn.userText ?? "";
+
 // A request carries one image from tools (#795): the latest. Each earlier
 // one is a line that says where it is, to reopen with view_image.
 export function latestImageOnly(pending) {
@@ -63,17 +67,18 @@ export function installRequestBuilder(ctx) {
   // Notes that change from turn to turn go to the end of the request with the
   // turn context, so they never alter the long, cacheable prefix.
   function volatileNotes(turn, memory) {
+    const userText = latestUserText(turn);
     if (!turn.notes) {
-      turn.notes = featureTurnNotes(ctx.featureStates, { userText: turn.userText ?? "", skills: ctx.userSkills });
+      turn.notes = featureTurnNotes(ctx.featureStates, { userText, skills: ctx.userSkills });
       // Said once, in the first turn after the user changed the chat's folder.
       const folderNote = ctx.takeDirectoryNote();
       if (folderNote) turn.notes["Working folder changed"] = folderNote;
     }
-    // A tool or another window may have forgotten or replaced a fact.
-    // Refresh only memory-dependent notes, preserving one-shot reminders.
+    // Either the saved facts or the user's question may have changed.
+    // Preserve one-shot reminders while refreshing only the recall notes.
     if (turn.memoryGeneration !== memory.generation) {
       turn.sentMemories = new Map();
-      turn.memoryNotes = featureMemoryNotes(ctx.featureStates, { userText: turn.userText ?? "", memories: memory.memories,
+      turn.memoryNotes = featureMemoryNotes(ctx.featureStates, { userText, skills: ctx.userSkills, memories: memory.memories,
         onRecall: (name, stamp) => turn.sentMemories.set(name, stamp) });
       turn.memoryGeneration = memory.generation;
     }
@@ -164,7 +169,7 @@ export function installRequestBuilder(ctx) {
   }
 
   async function prepareRequestMemory(turn) {
-    await prepareMemorySearch(turn.userText, turn.signal);
+    await prepareMemorySearch(latestUserText(turn), turn.signal);
     ctx.checkTurn(turn);
   }
 

@@ -127,6 +127,13 @@ export function installRootFrame(ctx) {
     return turn;
   }
 
+  // Anchor newly loaded groups to the message that needs them so the text
+  // bridge can deliver their tools without changing the cached history.
+  function loadMessageTools(turn, message, userText) {
+    const added = turn.toolset.activateGroups(featureRequiredGroups(ctx.featureStates, { userText }));
+    if (added.length) message.tool_groups = added;
+  }
+
   async function runTurn(text, current, { attachments, attachmentText, accepted, board, independent, direction }, linkedTaskId = null) {
     // Only an explicit host-validated link carries obligations across turns.
     // New tasks retain conversation history, but never inherit prior effects.
@@ -188,18 +195,13 @@ export function installRootFrame(ctx) {
     turn.startMessage = ctx.taskStartMessage;
     ui.message("YOU", attachments.length ? `${text}\n\n${attachments.map((attachment) => `📎 ${attachment.name}`).join("\n")}` : text);
     ui.follow();
+    loadMessageTools(turn, turn.userMessage, text);
     // A received correction restored from a checkpoint is user direction, not
     // a saved model proposal. Apply it only on an explicitly linked turn.
     if (linkedTaskId && ctx.latestTaskUpdate?.taskId === linkedTaskId && ctx.latestTaskUpdate.status === 'received') {
       current.pendingUpdate = { ...ctx.latestTaskUpdate };
       applyPendingUpdate(current, turn);
     }
-    // Tool groups a feature needs for this chat (a bot's chat: the bots tools)
-    // or for this message (a website task: the browser's tools). The message
-    // records them: where the catalog is cached, their tools are sent after
-    // it (src/protocol.js, deliveries).
-    const required = turn.toolset.activateGroups(featureRequiredGroups(ctx.featureStates, { userText: text }));
-    if (required.length) turn.userMessage.tool_groups = required;
     // A follow-up can revoke permission while the next model request
     // is still in flight. Save it with any new holds before that wait.
     // Desktop chats also opt into recovery on the very first message.
@@ -359,14 +361,17 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     const prior = ctx.latestTaskUpdate;
     current.pendingUpdate = null;
     ctx.latestTaskUpdate = { taskId: update.taskId, text: update.text, status: 'applied' };
-    turn.history.push({ role: 'user', content: update.text, sent_at: new Date().toISOString(), follow_up: true });
+    const message = { role: 'user', content: update.text, sent_at: new Date().toISOString(), follow_up: true };
+    turn.history.push(message);
     // Commit any protection with the user's words, before the next
     // provider request. Keep a new hold even if storage becomes unavailable.
     const priorDirection = turn.reviewedDirection;
     const priorReview = current.reconsider;
     current.reconsider = reconsideration(ctx.activeTaskEvidence, update.text);
     noteDirection(ctx, turn, update.text, true);
+    loadMessageTools(turn, message, update.text);
     if (!ctx.checkpoint()) {
+      for (const id of message.tool_groups ?? []) turn.toolset.groups.delete(id);
       turn.reviewedDirection = priorDirection;
       current.reconsider = priorReview;
       turn.history.pop();
@@ -376,7 +381,9 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     }
     update.status = 'applied';
     current.lastUpdate = update;
-    turn.replyRecord?.updates.push(turn.history.at(-1).sent_at);
+    // Prepare recall for the new message even when no saved memory changed.
+    turn.memoryGeneration = null;
+    turn.replyRecord?.updates.push(message.sent_at);
     // A saved user revision supersedes the previous answer, its read-only
     // check and any repetition stop from the old instructions. Keep the
     // evidence, approvals and remaining budget.
