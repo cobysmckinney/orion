@@ -564,6 +564,23 @@ test("Google source status distinguishes scheduling, sign-in, missing grants and
   assert.equal(brief.report().partial, false);
 });
 
+test("Google brief recovery recommends retrying temporary failures and reconnecting only for a rejected sign-in", () => {
+  const brief = createBriefingRun(briefFields("google"), { google: () => googleAccount });
+  const fail = (action, reason) => brief.observe({ name: "app_read", args: { app: "google", action } },
+    { error: "private detail", reason });
+  for (const [reason, guidance] of [["rate_limited", /limiting requests/i], ["timeout", /did not respond in time/i], ["unavailable", /temporarily unavailable/i]]) {
+    fail("gmail_search", reason);
+    const report = brief.report();
+    assert.equal(report.partial, true);
+    assert.equal(report.checks[0].reason, reason);
+    assert.match(report.text, guidance);
+    assert.match(report.text, /Run now/);
+    assert.doesNotMatch(report.text, /Settings|Reconnect|private detail/i);
+  }
+  fail("calendar_events", "expired");
+  assert.match(brief.report().text, /Reconnect Google Workspace.*Settings.*Accounts.*Run now/);
+});
+
 test("a saved source survives editing the prompt and only switches on an explicit choice", async () => {
   const job = googleTask();
   const change = { name: job.name, prompt: "Check for meetings", schedule: job.schedule };

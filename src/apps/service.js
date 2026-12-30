@@ -119,9 +119,9 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     guard?.();
     let next;
     try { next = await googleAccess(previous, { signal, fetchImpl }); }
-    catch {
+    catch (error) {
       signal?.throwIfAborted();
-      throw new AppProblem("Google could not renew access. Check your network or reconnect Google Workspace.", "expired");
+      throw appProblem(error);
     }
     signal?.throwIfAborted();
     if (next !== previous) await accounts.rotate(current, next);

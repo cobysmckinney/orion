@@ -9,7 +9,7 @@ fixtureHome('gmail-watch', { workspace: true });
 const { CONFIG_DIR, SCHEDULE_PATH } = await import('../src/constants.js');
 const { createAppService } = await import('../src/apps/service.js');
 const { createAppAccounts } = await import('../src/apps/accounts.js');
-const { GOOGLE_APP } = await import('../src/apps/google.js');
+const { GOOGLE_APP, googleAccess } = await import('../src/apps/google.js');
 const { gmailPicker, checkGmail } = await import('../src/apps/gmail-watch.js');
 const { createAppsFeature } = await import('../src/features/apps.js');
 const { findJob, readJobs, listScheduledTasksTool, setJobEnabled, queueJobRun, updateJob, updateJobs,
@@ -41,14 +41,18 @@ async function mailbox({ remember = true, scheduled = true, granted = ['gmail'] 
   const secrets = new Map();
   const vault = { get: name => secrets.get(name), put: (name, value) => secrets.set(name, value), remove: name => secrets.delete(name) };
   const accounts = createAppAccounts({ vault });
-  const connect = () => accounts.connect('google', { accessToken: secret, granted }, address, { remember, scheduled });
+  const credential = { clientId: 'test.apps.googleusercontent.com', clientSecret: 'test-client-secret', accessToken: secret,
+    refreshToken: '1//test-offline', granted, expiresAt: start + 3600000 };
+  const connect = () => accounts.connect('google', credential, address, { remember, scheduled });
+  const expire = () => accounts.rotate(accounts.current('google'), { ...credential, expiresAt: 0 });
   await connect();
-  const box = { accounts, connect, start, now: start, messages: [message('original', start - minute)], calls: [], notices: [] };
+  const box = { accounts, connect, expire, start, now: start, messages: [message('original', start - minute)], calls: [], notices: [] };
   async function fetchImpl(url, options) {
     const parsed = new URL(url);
     const path = parsed.pathname.split('/');
     box.calls.push({ url: parsed, options });
     await box.beforeResponse?.();
+    if (url === 'https://oauth2.googleapis.com/token') return box.tokenResponse();
     if (box.failure) return Response.json({ error: { message: 'private failure details' } }, { status: box.failure });
     if (path.at(-1) === 'messages') {
       return Response.json({ messages: box.messages.map(({ id, threadId }) => ({ id, threadId })) });
@@ -58,7 +62,7 @@ async function mailbox({ remember = true, scheduled = true, granted = ['gmail'] 
     return Response.json({ id: threadId, messages: box.messages, ...box.extra });
   }
   const service = () => createAppService({ accounts: createAppAccounts({ vault }), catalog: [GOOGLE_APP],
-    fetchImpl, googleAccess: async previous => box.rotate ? { ...previous, ...box.rotate } : previous });
+    fetchImpl, googleAccess: box.rotate ? async previous => ({ ...previous, ...box.rotate }) : googleAccess });
   box.service = service();
   const now = () => box.now;
   const picker = gmailPicker({ service: box.service, now });
@@ -306,6 +310,32 @@ test('an account change, even a reconnect to the same address, invalidates picks
   const { items } = await reviewList();
   assert.deepEqual(items[0].watch, { id: job.id, subject: title });
   assert.doesNotMatch(items[0].summary, /@|https:|private-thread/);
+});
+
+test('a Gmail reply watch keeps its account and original messages through a temporary renewal outage', async () => {
+  const box = await mailbox();
+  const job = await box.create();
+  await box.expire();
+  const account = box.accounts.current('google');
+  const before = box.calls.length;
+  box.tokenResponse = () => new Response('private failure details', { status: 503 });
+  const failed = await box.run(job.id, 5);
+  assert.match(failed.reply, /temporarily unavailable.*try again/i);
+  assert.doesNotMatch(failed.reply, /expired|reconnect|new watch|private|test-offline/i);
+  assert.deepEqual(box.calls.slice(before).map(call => call.options.method), ['POST']);
+  assert.deepEqual(box.accounts.current('google'), account);
+  const saved = findJob(job.id);
+  assert.equal(saved.gmail.closed, null);
+  assert.equal(saved.gmail.checked, job.gmail.checked);
+  assert.deepEqual(saved.gmail.baseline, job.gmail.baseline);
+  assert.deepEqual(saved.gmail.account, job.gmail.account);
+  box.tokenResponse = () => Response.json({ access_token: 'renewed-access', expires_in: 3600 });
+  box.messages.push(message('missed-reply', box.start + minute));
+  setJobEnabled(job.id, true, undefined, box.now);
+  assert.match((await box.run(job.id, 10)).reply, /reply arrived/);
+  assert.equal(findJob(job.id).gmail.closed, 'Reply received');
+  assert.equal(box.accounts.current('google').ref, account.ref);
+  assert.equal((await box.run(job.id, 15)).quiet, true);
 });
 
 for (const change of ['rules', 'policy', 'disabled', 'grant expired', 'disconnect mid-read', 'revoke at commit']) {

@@ -247,6 +247,45 @@ test("the next read retries old key removal and never falls back to the previous
   assert.equal(secrets.size, 0);
 });
 
+test("queued Google reads preserve the grant and the reason when a renewal fails", async () => {
+  const credential = { clientId: "gizmo-test.apps.googleusercontent.com", clientSecret: "test-client-secret",
+    accessToken: "old-access-token", refreshToken: "1//test-offline", granted: ["gmail"], expiresAt: 0 };
+  for (const [failure, reason] of [
+    [new Response(null, { status: 429 }), "rate_limited"],
+    [new Response("private error", { status: 503 }), "unavailable"],
+    [new Response(null, { status: 408 }), "timeout"],
+    [Response.json({ error: "invalid_grant", error_description: "private error" }, { status: 400 }), "expired"],
+  ]) {
+    const methods = [];
+    const { service, accounts } = sample({ catalog: [GOOGLE_APP], googleAccess, fetchImpl: async (url, options) => {
+      methods.push(options.method);
+      if (url === "https://oauth2.googleapis.com/token") {
+        assert.equal(new URLSearchParams(options.body).get("refresh_token"), credential.refreshToken);
+        if (methods.length === 1) return failure;
+        return Response.json({ access_token: "new-access-token", expires_in: 3600 });
+      }
+      assert.equal(new URL(url).hostname, "gmail.googleapis.com");
+      assert.equal(options.headers.get("Authorization"), "Bearer new-access-token");
+      return Response.json({ messages: [] });
+    } });
+    await accounts.connect("google", credential, "pat@example.invalid", { ...remember, scheduled: true });
+    const before = accounts.current("google");
+    const read = () => service.read({ app: "google", action: "gmail_search", query: "meeting" }, { unattended: true });
+    const [failed, recovered] = await Promise.all([read(), ...(reason === "expired" ? [] : [read()])]);
+    assert.equal(failed.reason, reason);
+    assert.doesNotMatch(JSON.stringify(failed), /private error|test-offline|access-token|test-client-secret/);
+    assert.equal(accounts.current("google").ref, before.ref);
+    if (reason === "expired") {
+      assert.deepEqual(methods, ["POST"]);
+      assert.match(failed.error, /expired|revoked/);
+    } else {
+      assert.doesNotMatch(failed.error, /reconnect|expired|sign in/i);
+      assert.deepEqual(methods, ["POST", "POST", "GET"]);
+      assert.deepEqual(recovered.data.items, []);
+    }
+  }
+});
+
 test("a restarted desktop removes the original offline grant when Google renews without a new refresh token", async () => {
   const credential = { clientId: "gizmo-test.apps.googleusercontent.com", clientSecret: "test-client-secret",
     accessToken: "old-access-token", refreshToken: "1//test-offline", granted: ["gmail"], expiresAt: 0 };
