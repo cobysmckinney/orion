@@ -156,7 +156,9 @@ function fileVersion(file) {
   } catch { return null; } // A transient failure must not stick.
 }
 
-function rememberSummary(id, stem, key, summary, markdown) {
+const summaryToKeep = (id, stem, run) => ({ summary: summarizeRun(id, stem, run), automatic: run.automatic });
+
+function rememberSummary(id, stem, key, saved, markdown) {
   if (!key || (!markdown && key === "-")) return;
   let cached = summaries.get(id);
   if (!cached) {
@@ -172,17 +174,23 @@ function rememberSummary(id, stem, key, summary, markdown) {
     cached.delete(oldest);
   }
   // A substring can retain the entire report. Copy just the small view.
-  cached.set(stem, { key, markdown, summary: structuredClone(summary) });
+  cached.set(stem, { key, markdown, saved: structuredClone(saved) });
 }
 
-export function executionSummary(id, stem) {
+export const executionSummary = (id, stem) => savedSummary(id, stem)?.summary ?? null;
+
+// Whether a report came from automatic work decides if it may be posted.
+// Keep that permission stamp apart from the summary, which views show.
+export const automaticStamp = (id, stem) => savedSummary(id, stem)?.automatic;
+
+function savedSummary(id, stem) {
   if (!validJobId(id) || !runStartedOf(stem)) return null;
   const base = join(runsDirectory(id), stem);
   // The JSON is authoritative. A change to its human-readable copy
   // matters only when the summary actually came from that copy.
   let key = fileVersion(base + ".json");
   const cached = summaries.get(id)?.get(stem);
-  if (cached && key === cached.key && (!cached.markdown || cached.markdown === fileVersion(base + ".md"))) return cached.summary;
+  if (cached && key === cached.key && (!cached.markdown || cached.markdown === fileVersion(base + ".md"))) return cached.saved;
   summaries.get(id)?.delete(stem);
   let markdown;
   const run = readRun(id, stem, {
@@ -191,12 +199,12 @@ export function executionSummary(id, stem) {
     beforeMarkdown: () => { markdown = fileVersion(base + ".md"); },
   });
   if (!run) return null;
-  const summary = summarizeRun(id, stem, run);
+  const saved = summaryToKeep(id, stem, run);
   if (key && key === fileVersion(base + ".json") &&
       (markdown === undefined || (markdown && markdown !== "-" && markdown === fileVersion(base + ".md")))) {
-    rememberSummary(id, stem, key, summary, markdown);
+    rememberSummary(id, stem, key, saved, markdown);
   }
-  return summary;
+  return saved;
 }
 
 // Review can cover the full retained history of many jobs. Keep file reads
@@ -415,6 +423,6 @@ export function writeRunRecord(job, record) {
   pruneOldRuns(job);
   const stem = runStem(record.started);
   const run = runView({ ...full, report: reply, session: full.sessionId });
-  rememberSummary(job.id, stem, fileVersion(base + ".json"), summarizeRun(job.id, stem, run));
+  rememberSummary(job.id, stem, fileVersion(base + ".json"), summaryToKeep(job.id, stem, run));
   return `${base}.md`;
 }

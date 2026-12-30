@@ -847,7 +847,9 @@ function enabledPlan(id, enabled, now, check) {
   return { change, result: foundJob(found, id) };
 }
 
-export const SCHEDULING_PAUSED = `Scheduled tasks are turned off. Enable “Run scheduled tasks” in Settings → Behavior, then choose ${RUN_ONCE_LABEL}.`;
+// next: the control that repeats what scheduling being off just stopped.
+export const schedulingPaused = next => `Scheduled tasks are turned off. Enable “Run scheduled tasks” in Settings → Behavior, then choose ${next}.`;
+export const SCHEDULING_PAUSED = schedulingPaused(RUN_ONCE_LABEL);
 
 function checkRunNow() {
   if (machinePolicy().disableScheduledRuns) throw new Error(SCHEDULE_BLOCKED);

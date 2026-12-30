@@ -23,7 +23,7 @@ import { inferredSpecialty } from '../bot-specialty.js';
 import { hasBotProfile } from './browser-profiles.js';
 import { listSessions } from '../sessions.js';
 import { desktopTask, schedulerView, shortText, jobModeView, jobTimingView } from './data.js';
-import { reportHistory, markResultsSeen, taskHistory, RECENT_REPORTS } from './run-summaries.js';
+import { reportHistory, markResultsSeen, retainedStarts, taskHistory, RECENT_REPORTS } from './run-summaries.js';
 import { reportView } from './run-summary-reader.js';
 import { MORNING_BRIEFING } from '../daily-brief.js';
 import { addBriefingSkill, briefingOptions, hasBriefingSkill } from './briefing-starter.js';
@@ -144,6 +144,18 @@ function continuingBots(text, sender, previous) {
   return { ...boardFor(text, lead, roster, bots, members), previous };
 }
 
+// A report read after a restart has the same consent boundary as a live
+// post. Explicit background runs never carry an automatic stamp. Reports
+// for the chat and the unread count both decide here.
+function mayPostFor(bot) {
+  const policy = machinePolicy();
+  const decided = new Map([[undefined, true]]);
+  return key => {
+    if (!decided.has(key)) decided.set(key, mayDeliverMission(bot, key, policy));
+    return decided.get(key);
+  };
+}
+
 // What the chat manager (chats.js) needs for a bot's chat: the bot's name,
 // the conversation its chat last had, and the run reports the chat is owed.
 export const botChatDirectory = Object.freeze({
@@ -182,11 +194,8 @@ export const botChatDirectory = Object.freeze({
   reports(id) {
     const bot = validBotId(id) && findBot(id);
     if (!bot || hasTaskThread(bot)) return { runs: [], earlier: 0 };
-    const { runs, earlier } = unreportedRuns(id, [bot]);
-    // A report read after a restart has the same consent boundary as a
-    // live post. Explicit background runs never carry an automatic stamp.
-    return { earlier, runs: runs.filter(run => run.automatic === undefined || mayDeliverMission(bot, run.automatic, machinePolicy()))
-      .map(run => ({ ...run, botName: bot.name })) };
+    const { runs, earlier } = unreportedRuns(id, [bot], mayPostFor(bot));
+    return { earlier, runs: runs.map(run => ({ ...run, botName: bot.name })) };
   },
   post: runReportPost,
   // The chat remembers delivery in memory and with its saved conversation.
@@ -212,7 +221,11 @@ export function withoutBotSessions(sessions) {
 
 function missionResults(bot, history) {
   if (hasTaskThread(bot)) return taskHistory(history.get(bot.id));
-  try { return { newResults: unreportedRunCount(bot.id, [bot], history) }; } catch { return { newResults: 0 }; }
+  // A report withheld from the chat has no unread mark. Its history in
+  // Activity lists every retained run either way.
+  const missionStarts = retainedStarts(history.get(bot.id).names);
+  try { return { missionStarts, newResults: unreportedRunCount(bot.id, [bot], history, mayPostFor(bot)) }; }
+  catch { return { missionStarts, newResults: 0 }; }
 }
 
 // The same merged mission and task timeline for any view of one specialist.

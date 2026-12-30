@@ -450,3 +450,66 @@ test("a folder choice withdrawn after reservation stops launch and later deliver
   await setAutomaticFolder(bot.id, option().revision, "documents");
   assert.deepEqual(botChatDirectory.reports(bot.id).runs, []);
 });
+
+// An automatic run finished while its bot's chat was closed.
+async function finishedRun(count = 1) {
+  const { botChatDirectory, botsView, botsViewAsync } = await import("../src/desktop/bots-data.js");
+  const { writeRunRecord } = await import("../src/run-records.js");
+  const bot = make();
+  const { key } = missionFor(bot);
+  const save = (minutes, fields) => {
+    const started = new Date(Date.now() - minutes * 60_000).toISOString();
+    writeRunRecord(bot, { started, finished: started, outcome: "Finished", ...fields });
+    return started;
+  };
+  const starts = Array.from({ length: count }, (_, index) => save(index + 1, { reply: "Minutes ready.", automatic: key }));
+  const reports = () => botChatDirectory.reports(bot.id).runs.map(run => run.report);
+  // The window's own path reads the reports in a worker.
+  async function view() {
+    const [direct, shown] = [botsView(), await botsViewAsync()].map(({ bots }) => bots.find(item => item.id === bot.id));
+    assert.equal(direct.unreadReports, shown.unreadReports);
+    assert.deepEqual(direct.missionStarts, shown.missionStarts);
+    return shown;
+  }
+  return { bot, key, starts, save, reports, view, directory: botChatDirectory };
+}
+
+const withdrawals = {
+  "editing its instructions": bot => updateBot(bot.id, { mission: "Only list the action items." }),
+  "pausing it": bot => updateBot(bot.id, { enabled: false }),
+  "pausing and resuming it": async bot => {
+    const { botActionFromDesktop } = await import("../src/desktop/bots-data.js");
+    await botActionFromDesktop(bot.id, "pause");
+    await botActionFromDesktop(bot.id, "resume-on-demand");
+  },
+  "turning automatic actions off": () => createPreferences().set({ automaticActions: false }),
+};
+for (const [change, apply] of Object.entries(withdrawals)) {
+  test(`${change} withholds a finished report without leaving an unread mark, and its history keeps it`, async () => {
+    const { reviewDetail } = await import("../src/desktop/run-review.js");
+    const { runStem } = await import("../src/run-records.js");
+    const { bot, starts, save, reports, view } = await finishedRun(6);
+    assert.equal((await view()).unreadReports, 1, "the first visit owes the newest report");
+    await apply(bot);
+    assert.deepEqual(reports(), []);
+    const shown = await view();
+    assert.equal(shown.unreadReports, 0);
+    assert.deepEqual(shown.missionStarts, starts);
+    assert.equal((await reviewDetail(`${bot.id}/${bot.id}/${runStem(starts[0])}`)).report, "Minutes ready.");
+    // Withheld reports never crowd out one the chat is owed.
+    save(10, { reply: "Requested report" });
+    assert.deepEqual(reports(), ["Requested report"]);
+    assert.equal((await view()).unreadReports, 1);
+  });
+}
+
+test("a new name keeps a finished automatic report and its unread mark until the chat has it", async () => {
+  const { bot, key, starts, reports, view, directory } = await finishedRun();
+  updateBot(bot.id, { name: "Meeting notes" });
+  assert.deepEqual(reports(), ["Minutes ready."]);
+  assert.equal(directory.canDeliverAutomatic(bot.id, key), true);
+  assert.equal((await view()).unreadReports, 1);
+  await directory.reported(bot.id, starts[0]);
+  assert.deepEqual(reports(), []);
+  assert.equal((await view()).unreadReports, 0);
+});

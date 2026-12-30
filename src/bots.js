@@ -728,23 +728,28 @@ function reportedThrough(id) {
 // The newest mission report for an older bot opening for the first time,
 // plus the reports of its new tasks. One scheduler runs one job at a time,
 // so the existing reported-through time covers the merged timeline.
-function unreportedNames(id, { jobs = readJobs(), history, options } = {}) {
+// mayPost: whether the chat may be given a run with this permission stamp.
+// Decide it here, before counting or limiting, so that the unread count is
+// always the number of reports the chat would be given.
+function unreportedNames(id, { jobs = readJobs(), history, options, mayPost = () => true } = {}) {
   const through = reportedThrough(id);
   const names = runNames(checkId(id), jobs, history, options).filter(({ stem }) => runStartedOf(stem) !== null);
-  if (through) return names.filter(({ stem }) => stem > runStem(through));
-  const newestMission = names.find(name => !name.taskId);
+  const allowed = ({ stem, taskId }) => Boolean(taskId) || mayPost(history ? history.get(id)?.automatic?.get(stem)
+    : readRunSummary(id, stem, 0, options)?.automatic);
+  if (through) return names.filter(name => name.stem > runStem(through) && allowed(name));
+  const newestMission = names.find(name => !name.taskId && allowed(name));
   return names.filter(name => name.taskId || name === newestMission);
 }
 
-export function unreportedRunCount(id, jobs, history) {
-  return unreportedNames(id, { jobs, history }).length;
+export function unreportedRunCount(id, jobs, history, mayPost) {
+  return unreportedNames(id, { jobs, history, options: DELIVERY_READ, mayPost }).length;
 }
 
 // The reports the chat is owed: { runs, earlier }. runs: the newest ones,
 // oldest first, at most MAX_REPORTS_AT_ONCE; earlier: how many older ones are
 // left out (they stay in the bot's run history).
-export function unreportedRuns(id, jobs) {
-  const names = unreportedNames(id, { jobs, options: DELIVERY_READ });
+export function unreportedRuns(id, jobs, mayPost) {
+  const names = unreportedNames(id, { jobs, options: DELIVERY_READ, mayPost });
   if (!names.length) return { runs: [], earlier: 0 };
   const written = notebookVersionsByRun(id);
   const runs = names.slice(0, MAX_REPORTS_AT_ONCE).reverse()

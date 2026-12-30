@@ -8,7 +8,7 @@ import { agentFixture, removeTree } from "./helpers/fixture-home.js";
 
 const { workspace } = agentFixture("daily-brief");
 process.env.ORION_SCHEDULED_CHILD = "1";
-const { APPROVALS_PATH, CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
+const { APPROVALS_PATH, CONFIG_DIR, CONFIG_PATH, SCHEDULE_PATH } = await import("../src/constants.js");
 const { BRIEF_REQUEST, BRIEF_SCOPE, INBOX_REQUEST, MAIL_ONLY, MAIL_AND_CALENDAR, briefFields } = await import("../src/daily-brief.js");
 const { createBriefingRun } = await import("../src/briefing-run.js");
 const { sharedGraphConnection } = await import("../src/graph/connection.js");
@@ -673,6 +673,10 @@ test("the offline preview and paused save never inspect accounts, then activatio
     assert.equal(findJob(task.id).next_run_at, null);
   }
   microsoft = { ...connected(), persistent: true };
+  writeFileSync(CONFIG_PATH, "SCHEDULER_ENABLED=0\n");
+  await assert.rejects(start(), /Enable “Run scheduled tasks” in Settings → Behavior, then choose Turn on briefing\.$/);
+  assert.equal(findJob(task.id).enabled, false);
+  removeTree(CONFIG_PATH);
   await start();
   assert.equal(google.mock.callCount(), 0);
   assert.equal(findJob(created).enabled, false, "turning on the task never turns on outreach");

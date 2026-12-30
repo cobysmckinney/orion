@@ -6,7 +6,7 @@ import { readTunables } from '../config.js';
 import { BRIEF_SCOPE, MAIL_ONLY, MORNING_BRIEFING, requiredBriefSources } from '../daily-brief.js';
 import { readSkillFile, saveSkillTextAsync } from '../learning/skill-store.js';
 import { machinePolicy, SCHEDULE_BLOCKED } from '../machine-policy.js';
-import { enableMorningBriefing, findJob, SCHEDULING_PAUSED } from '../schedule.js';
+import { enableMorningBriefing, findJob, schedulingPaused } from '../schedule.js';
 import { appService } from '../apps/index.js';
 import { createConnectionsController } from './connections.js';
 import { MORNING_SKILL } from './briefing-setup.js';
@@ -58,7 +58,7 @@ export function startBriefing(id, review) {
       throw new Error('Review the saved briefing and its account in Tasks.');
     }
     if (machinePolicy().disableScheduledRuns) throw new Error(SCHEDULE_BLOCKED);
-    if (!readTunables().tunables.schedulerEnabled) throw new Error(SCHEDULING_PAUSED);
+    if (!readTunables().tunables.schedulerEnabled) throw new Error(schedulingPaused('Turn on briefing'));
     if (!hasBriefingSkill(bot.id)) throw new Error('Add the briefing skill in Tasks first.');
     const account = briefingReview(job.briefSource, { owner: bot, status: savedStatus(job) });
     if (account.warning || account.identity !== review.identity) throw new Error('Review the account and its saved read access again.');

@@ -66,7 +66,8 @@ function assignment(bot, policy, documents) {
   // An assignment without inputs may still create new outputs in Work.
   const binding = documents ? watchedFolder(bot, policy, access) : assignmentFolder(bot, policy);
   if (!binding) return null;
-  const key = digest(binding.key, bot.id, bot.name, bot.created_at, bot.mission_updated_at, bot.prompt, bot.computer,
+  // The name is only a label: a rename changes nothing the user allowed.
+  const key = digest(binding.key, bot.id, bot.created_at, bot.mission_updated_at, bot.prompt, bot.computer,
     bot.approval_mode, accessRevision(bot, access), Boolean(documents));
   return { key, binding };
 }

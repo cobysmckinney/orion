@@ -85,12 +85,18 @@ function WorkflowForm({ chatId, id, data, bot, original, close }) {
       <Button variant="primary" autoFocus onClick={close}>Done</Button>
     </div>
   </>;
+  // Saving a skill needs learning. A drafted message only asks for one.
+  const noSkill = !originalOnly && data?.canLearn === false;
   const choices = originalOnly ? { ...destinations, skill: originalSkill } : destinations;
   return <form className="editor workflow-form" onSubmit={submit} aria-busy={saving}>
     {data && !editing && <div className="workflow-source spread">
       <div className="segmented" role="group" aria-label="Source">
         <button type="button" disabled={saving} aria-pressed={!originalOnly}
-          onClick={() => { setError(''); setOriginalOnly(false); }}>Reviewed instructions</button>
+          onClick={() => {
+            setError('');
+            setOriginalOnly(false);
+            if (destination === 'skill' && !data.canLearn) setDestination('schedule');
+          }}>Reviewed instructions</button>
         <button type="button" disabled={saving} aria-pressed={originalOnly}
           onClick={() => { setError(''); setOriginalOnly(true); }}>Original request only</button>
       </div>
@@ -115,10 +121,10 @@ function WorkflowForm({ chatId, id, data, bot, original, close }) {
       <div className="segmented" role="group" aria-label="Destination">
         {Object.entries(choices).map(([value, { label }]) =>
           <button key={value} type="button" aria-pressed={destination === value}
-            disabled={saving || (value === 'skill' && data?.canLearn === false)}
+            disabled={saving || (value === 'skill' && noSkill)}
             onClick={() => { setError(''); setDestination(value); }}>{label}</button>)}
       </div>
-      {data?.canLearn === false && <p className="caption">Skill saving is unavailable while learning is off.</p>}
+      {noSkill && <p className="caption">Skill saving is unavailable while learning is off.</p>}
       <p className="caption" aria-live="polite">{choices[destination].hint}</p>
     </div>}
     <FormError>{error}</FormError>

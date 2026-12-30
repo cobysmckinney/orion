@@ -276,7 +276,9 @@ Conversation storage and window preferences (`window.orion`)
 Also on `orion.bots`: `view()` (bots with mission, notebook, recent runs and
 `unreadReports`), `create(fields)`, `action(id, action, payload)`,
 `notebookHistory(id)`. `unreadReports` counts unread results across this bot's
-tasks and any pending on-demand reports. `bots.action(id, 'seen', { owner, started })`
+tasks and any pending on-demand reports. An on-demand report its chat may not
+be given is not unread. `missionStarts` lists up to 50 retained start times
+of an on-demand mission, newest first, including those. `bots.action(id, 'seen', { owner, started })`
 marks a scheduled mission's own reports seen after displaying its newest report.
 The host rechecks the owner and start time before writing the read position.
 

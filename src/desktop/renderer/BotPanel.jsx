@@ -112,6 +112,8 @@ function BotActivity({ chatId, bot, onClose, onManage, onRead, onSchedule, onOpe
     </div>
     <h3>History</h3>
     <div className="bot-panel-group">
+      {bot.missionStarts?.length > 0 && <Destination icon="clock" label="Run reports" thread={bot.id}
+        detail="Past runs, including any not posted in chat" onClick={() => onRead(bot.id)} />}
       <Destination icon="history" label="Conversations" onClick={() => actions.navigate('bot-history')} />
       <Destination icon="pulse" label="Action history" onClick={() => actions.navigate('action-history')} />
     </div>

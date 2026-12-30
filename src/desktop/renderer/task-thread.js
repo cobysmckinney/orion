@@ -10,10 +10,11 @@ export const taskTitle = (bot, task) => task === bot ? 'Run bot instructions' : 
 
 // A profile's recentRuns merges its mission and named tasks. The separate
 // runStarts are per job and also include older reports outside the preview.
+// An on-demand mission has missionStarts: its reports are read in chat.
 export function threadRuns(task) {
   const previews = new Map((task.recentRuns ?? []).filter(run => (!run.taskId || run.taskId === task.id) && run.started)
     .map(run => [run.started, run]));
-  return (task.runStarts ?? [...previews.keys()]).map(started => previews.get(started) ?? { started });
+  return (task.runStarts ?? task.missionStarts ?? [...previews.keys()]).map(started => previews.get(started) ?? { started });
 }
 
 export function resultTime(started, { short = false, now = new Date() } = {}) {

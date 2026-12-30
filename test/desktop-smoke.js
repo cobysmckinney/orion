@@ -810,6 +810,28 @@ try {
     await closeBotConversation();
   }
 
+  // Automatic work the user has since withdrawn stays out of the chat. It
+  // leaves no unread mark there, and Activity still opens the report.
+  async function checkWithheldReport(id, jobs) {
+    const { writeRunRecord } = await import('../src/run-records.js');
+    const started = new Date().toISOString();
+    writeRunRecord(jobs().find(job => job.id === id), { started, finished: started, outcome: 'Finished',
+      reply: 'A report from withdrawn work.', automatic: 'w'.repeat(43) });
+    refreshSchedule();
+    await until(`window.orion.bots.view().then(view => view.bots.find(bot => bot.id === '${id}').missionStarts[0] === '${started}')`);
+    assert.doesNotMatch(await js(`document.querySelector('.bot-item[data-bot-id="${id}"] .chat-sub')?.textContent ?? ''`), /new report/i);
+    await clickBot(`#bots-list [data-bot-id="${id}"] .chat-open`);
+    await clickBot('#bot-panel-toggle');
+    await clickBot(`.bot-panel [data-thread="${id}"]`);
+    await until("document.querySelector('.thread-results li')?.textContent.includes('A report from withdrawn work.')");
+    await shot('withheld-report');
+    await clickBot('.bot-panel .thread-back');
+    await until(`document.activeElement?.dataset.thread === '${id}'`);
+    await clickBot('.bot-panel [aria-label="Close bot details"]');
+    assert.equal(await js("document.getElementById('conversation').textContent.includes('withdrawn work')"), false);
+    await closeBotConversation();
+  }
+
   async function checkBriefingTemplate() {
     await clickBot('#new-bot');
     await fill('.creation-dialog .bot-editor input', 'On-demand briefing');
@@ -5056,6 +5078,7 @@ try {
   assert.equal(await js("[...document.querySelectorAll('#conversation .message-notice')].filter(node => node.textContent.includes('Widgets cost $4 today.')).length"), 1, 'the report is placed once');
   await closeBotConversation();
   await checkPausedOnDemand('b1b1b1b1', scheduledJobs);
+  await checkWithheldReport('b1b1b1b1', scheduledJobs);
   await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
   await until(`document.getElementById('chat-title')?.textContent === 'Price watch bot' && ${hasRunReport}`);
   // /schedule follows the active bot without adding a message.

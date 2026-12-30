@@ -7,7 +7,7 @@ import { defineStore } from '../core/store.js';
 import { hasTaskThread, isBotId, ownerOf } from '../bot-tasks.js';
 import { isReplyWatch } from '../outlook-watch.js';
 import { savedSessionInfo } from '../sessions.js';
-import { executionSummary, isRunStart, listRunStems, runStartedOf, RUNS_KEPT_PER_JOB } from '../run-records.js';
+import { automaticStamp, executionSummary, isRunStart, listRunStems, runStartedOf, RUNS_KEPT_PER_JOB } from '../run-records.js';
 import { needsReview, reviewFacts } from '../run-outcome.js';
 import { skippedApproval } from '../run-review-facts.js';
 import { reportExcerpt } from '../run-report-text.js';
@@ -70,8 +70,10 @@ export async function markResultsSeen(id, through = null) {
 // The folder is the thread. Only send the retained run identities with
 // the roster. The panel reads a full report on demand via review.detail.
 export function taskHistory({ names, newResults }) {
-  return { runStarts: names.slice(0, RUNS_KEPT_PER_JOB).map(runStartedOf).filter(Boolean), newResults };
+  return { runStarts: retainedStarts(names), newResults };
 }
+
+export const retainedStarts = names => names.slice(0, RUNS_KEPT_PER_JOB).map(runStartedOf).filter(Boolean);
 
 // The first visit owes only the newest result. Reading an older one must
 // not create a marker and make the rest of the folder look unread.
@@ -92,7 +94,9 @@ export function jobReports(job) {
     if (run) recent.set(stem, { ...run, session: matchingRunSession(job, run.session)?.id ?? null });
   }
   return { owner: ownerOf(job), names, recent, lastSession: matchingRunSession(job, job.last_session)?.id ?? null,
-    newResults: newResultCount(job.id, names) };
+    newResults: newResultCount(job.id, names),
+    // Only an on-demand mission posts in chat, where consent decides.
+    ...(!hasTaskThread(job) && { automatic: new Map(names.map(stem => [stem, automaticStamp(job.id, stem)])) }) };
 }
 
 // The directory is read again after the worker finishes. Never attach

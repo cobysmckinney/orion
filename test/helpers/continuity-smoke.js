@@ -177,6 +177,27 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   await capture('workflow-original');
   await click('.workflow-editor button', 'Cancel');
   await until('!document.querySelector(".workflow-editor")');
+  // With learning off a skill cannot be saved, but a message can be drafted.
+  const { saveConfig } = await import('../../src/config.js');
+  const { readLearningConfig } = await import('../../src/learning/state.js');
+  const { mode } = readLearningConfig();
+  saveConfig({ LEARNING: 'off' });
+  await openWorkflow();
+  const skill = '.workflow-destination button:first-child';
+  assert.ok(await js(`document.querySelector('${skill}').disabled`));
+  await has('.workflow-destination', 'unavailable while learning is off');
+  await click('.workflow-source button', 'Original request only');
+  await until(`document.querySelector('${skill}')?.disabled === false`);
+  assert.equal(await js('document.querySelector(".workflow-destination").textContent.includes("learning is off")'), false);
+  await click(skill, 'Draft skill');
+  await click('.workflow-source button', 'Reviewed instructions');
+  await until(`document.querySelector('${skill}').disabled && document.querySelector('${skill}').getAttribute('aria-pressed') === 'false'`);
+  await click('.workflow-source button', 'Original request only');
+  await click(skill, 'Draft skill');
+  await click('.workflow-editor button', 'Review message');
+  await until('!document.querySelector(".workflow-editor") && document.getElementById("input").value.includes(' + quoted(firstRequest) + ')');
+  await fill('#input', '');
+  saveConfig({ LEARNING: mode });
   assert.deepEqual(readJobs(), beforeReuse);
   await click('.reply-correction button', 'Remember for this bot');
   await until('document.activeElement?.matches(".reply-editor textarea")');
