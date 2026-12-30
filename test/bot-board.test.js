@@ -1393,7 +1393,7 @@ for (const mode of ["native", "bridge"]) {
     process.env.TOOL_MODE = mode;
     const [lead, ...bots] = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
     const members = ["main", ...bots.map(bot => bot.id)];
-    const text = "@All check the plan with @Bot1 and @all. ".padEnd(mode === "bridge" ? 22_000 : 46_000, "a");
+    const text = "@All check the plan with @Bot1 and @all. ".padEnd(mode === "bridge" ? 22_000 : 44_000, "a");
     const board = invitedBots(text, lead.id, members);
     const { agent, requests, events } = await setup(t, ({ bot }) =>
       answer(bot ? ("Checked by " + bot + ".").padEnd(1_600, "x") : "Combined."));
@@ -1867,7 +1867,7 @@ for (const mode of ["native", "bridge"]) {
     process.env.TOOL_MODE = mode;
     // Every question fits the board's usual share alone. Together they
     // exceed even the room in the guest's own request.
-    const [limit, senders] = mode === "native" ? [80_000, 3] : [48_000, 2];
+    const [limit, senders] = mode === "native" ? [80_000, 3] : [64_000, 2];
     const bots = Array.from({ length: senders + 1 }, (_, i) => make("Bot" + i));
     const text = "@All check the figures.";
     contextLimit(limit);
