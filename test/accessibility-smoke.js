@@ -558,6 +558,18 @@ async function checkNewChat() {
     await js("document.getElementById('input').select()");
     await press('Backspace', 8);
     await until("!document.querySelector('.invited-bots') && !document.getElementById('input').value", 'clearing a draft removes its invitation');
+    await window.webContents.insertText('@al');
+    await until("document.querySelector('#suggestions strong')?.textContent === 'All'", 'All appears without a saved group');
+    await press('Tab');
+    const count = await js("orion.bots.view().then(view => view.bots.length)");
+    await until(`document.querySelectorAll('.group-recipients li').length === ${count}`, 'All previews every specialist');
+    await press('Tab', 9, 8);
+    await until("document.activeElement.matches('.group-recipients')", 'Shift+Tab reaches the scrollable list of recipients');
+    await check('All invitation at 200%', { keys: false });
+    await press('Tab', 9, 8);
+    await until("document.activeElement.getAttribute('aria-label') === 'Remove @All'", 'Shift+Tab reaches Remove All');
+    await press(' ', 32);
+    await until("document.activeElement.id === 'input' && !document.activeElement.value", 'removing All returns to the empty draft');
     await window.webContents.insertText('/');
     await until("!!document.getElementById('suggestions')", 'the command list');
     if (!await js("document.getElementById('suggestions').scrollWidth <= document.getElementById('suggestions').clientWidth + 1")) {

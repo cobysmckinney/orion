@@ -8,7 +8,7 @@ Consult relevant specialists even when unnamed. Respect requests to work alone.
 
 ## Before starting
 
-Read this turn’s board. Users can choose guests. The lead or a guest in its first post can propose another bot. Gizmo checks permission. Four guests at most. Manual retries can resume a board.
+Read this turn’s board. Users can choose guests. The lead or a guest in its first post can propose another bot. Gizmo checks permission. Only the user can choose the built-in @All group to invite everyone. Otherwise the limit is four guests. Manual retries can resume a board.
 
 ## Procedure
 

@@ -5,13 +5,16 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
+import { MAX_BOTS } from "../src/bot-tasks.js";
 
 const { workspace } = agentFixture("bot-board");
 const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
+const { saveConfig } = await import("../src/config.js");
 const { createAgent } = await import("../src/agent.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { invitedBots, botChatDirectory } = await import("../src/desktop/bots-data.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
+const { DEFAULT_REQUEST_DEADLINE_MS } = await import("../src/settings-registry.js");
 const { finishReply } = await import("../src/api.js");
 const { createBot, updateBot, writeNotebook, pendingChat } = await import("../src/bots.js");
 const { storeAttachmentFromBytes } = await import("../src/attachments.js");
@@ -294,7 +297,7 @@ test("only the leading address of a first post can invite a bot, never an exampl
   await createPreferences().set({ botGroups: [{ id: "group-12345678", name: "Team", botIds: [calendar.id] }] });
   let prompts = 0;
   const posts = ["I asked @Calendar.", "> @Calendar", "\\@Calendar", "`@Calendar`", "@Calendar.com", "@Unknown @Calendar",
-    "@Team", "@Inbox", "@Gizmo", "@Calendar, will you join?"];
+    "@Team", "@All", "@All~everyone", "@Inbox", "@Gizmo", "@Calendar, will you join?"];
   const { agent, requests } = await setup(t, ({ bot, text }) => {
     if (bot) return answer(posts.shift() ?? "Unexpected.");
     if (posts.length === 1 && !text.includes("Which day?")) return calls(["ask_bot", { bot: "@Inbox", question: "Which day?" }]);
@@ -797,6 +800,191 @@ test("a group never authorizes a stale, partial or expanded recipient list", asy
   assert.throws(() => invitedBots(text + " @Inbox", null, [a]), /list changed/);
   await preferences.set({ botGroups: [] });
   assert.throws(() => invitedBots(text, null, [a, b]), /list changed/);
+});
+
+for (const mode of ["native", "bridge"]) {
+  test("@All reaches a full roster once and the lead combines long posts in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const [lead, ...bots] = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
+    const members = ["main", ...bots.map(bot => bot.id)];
+    const text = "@All check the plan with @Bot1 and @all. ".padEnd(mode === "bridge" ? 22_000 : 46_000, "a");
+    const board = invitedBots(text, lead.id, members);
+    const { agent, requests, events } = await setup(t, ({ bot }) =>
+      answer(bot ? ("Checked by " + bot + ".").padEnd(1_600, "x") : "Combined."));
+    agent.featureAction("bindBotChat", lead.id);
+    await agent.submit(text, { board });
+    assert.deepEqual(requests.map(request => request.bot), ["Gizmo", ...bots.map(bot => bot.name), null]);
+    for (const request of requests.slice(0, -1)) {
+      assert.ok(request.text.includes(text));
+      assert.ok(requests.at(-1).text.includes("Checked by " + request.bot + "."));
+    }
+    assert.equal(events.filter(event => event.type === "step-finish" && event.detail?.length >= 1_600).length, MAX_BOTS);
+    assert.equal(agent.botHandoff, null, "a large board cannot become an implicit follow-up audience");
+    assert.equal(agent.conversation.at(-1).content, "Combined.");
+  });
+
+  test("@All fits several long follow-ups without losing the original replies in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const bots = ["Inbox", "Research", "Calendar"].map(make);
+    const text = "@All check the plan.";
+    const board = invitedBots(text, null, bots.map(bot => bot.id));
+    const questions = bots.map(bot => ["ask_bot", { bot: "@" + bot.name, question: "Confirm the amount." }]);
+    const draft = name => ("Reply from " + name + ".").padEnd(5_700, "x") + " End of " + name;
+    let asked = false;
+    const { agent, requests } = await setup(t, ({ bot }, index) => {
+      if (!bot && index === 1) return answer("Ready.");
+      if (bot) return answer(asked ? draft(bot) : "Checked by " + bot);
+      if (asked) return answer("Combined.");
+      asked = true;
+      return mode === "native" ? calls(...questions)
+        : answer(questions.map(([name, args]) => callTool(mode, name, args).message.content).join("\n"));
+    });
+    await agent.submit(text);
+    for (const room of [14_000, 80_000]) {
+      const limit = requests[0].chars + room;
+      await agent.submit("/new");
+      saveConfig({ MAX_CONTEXT_CHARS: limit });
+      asked = false;
+      const before = requests.length;
+      await agent.submit(text, { board });
+      assert.equal(requests.length - before, bots.length * 2 + 2);
+      const lead = requests.at(-1);
+      assert.ok(lead.chars <= limit);
+      for (const bot of bots) {
+        assert.ok(lead.text.includes("Reply from " + bot.name));
+        if (room === 80_000) assert.ok(lead.text.includes(draft(bot.name)));
+        assert.ok(agent.conversation.some(message => message.content?.includes(draft(bot.name))));
+      }
+      assert.equal(agent.conversation.at(-1).content, "Combined.");
+    }
+  });
+
+  test("@All measures the lead's actual " + mode + " request and makes room for everyone before sending", async t => {
+    process.env.TOOL_MODE = mode;
+    const bots = Array.from({ length: MAX_BOTS }, (_, i) => make("Bot" + i));
+    const text = "@All check the plan.";
+    const board = invitedBots(text, null, bots.map(bot => bot.id));
+    const { agent, requests, events } = await setup(t, ({ bot }) =>
+      answer(bot ? ("From " + bot + ".").padEnd(1_600, "x") : "Combined."));
+    // The tool definitions differ by platform. Leave the same amount of
+    // room for a board above the actual cost of an ordinary request.
+    await agent.submit(text);
+    const base = requests.pop().chars;
+    await agent.submit("/new");
+    saveConfig({ MAX_CONTEXT_CHARS: base + 3_800 });
+    await agent.submit(text, { board });
+    assert.equal(requests.length, MAX_BOTS + 1);
+    const lead = requests.at(-1);
+    assert.ok(lead.chars <= base + 3_800);
+    assert.equal(lead.tools.includes("ask_bot"), false);
+    for (const bot of bots) assert.ok(lead.text.includes("From " + bot.name + "."));
+    assert.equal(agent.conversation.at(-1).content, "Combined.");
+
+    await agent.submit("/new");
+    requests.length = events.length = 0;
+    saveConfig({ MAX_CONTEXT_CHARS: base + 500 });
+    await agent.submit(text, { board });
+    assert.equal(requests.length, 0);
+    assert.equal(events.some(event => event.type === "step-start"), false);
+    assert.ok(events.some(event => event.entry?.text.includes("No invitations were sent.")));
+  });
+}
+
+test("a guest's oversized private brief stops the whole board before anyone receives the message", async t => {
+  process.env.TOOL_MODE = "bridge";
+  const first = make("Inbox"), last = make("Research");
+  writeNotebook(last.id, '"'.repeat(8_000));
+  const text = "@All review this.".padEnd(14_000, "x");
+  const { agent, requests, events } = await setup(t, () => answer("Unexpected."));
+  await agent.submit(text, { board: invitedBots(text, null, [first.id, last.id]) });
+  assert.equal(requests.length, 0);
+  assert.ok(events.some(event => event.entry?.text.includes("No invitations were sent.")));
+});
+
+test("a busy board keeps each addressed question intact and gives the lead every reply", async t => {
+  const bots = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
+  const text = "@All check the figures.";
+  const seen = new Set();
+  // Each guest but the first asks the previous one a long, heavily escaped
+  // question. The lead uses the one remaining follow-up.
+  const { agent, requests } = await setup(t, ({ bot }, round) => {
+    if (!bot) return round === MAX_BOTS * 2
+      ? calls(["ask_bot", { bot: "@" + bots.at(-1).name, question: "Check".padEnd(780, " ") + "the last entry?" }])
+      : answer("Combined.");
+    if (seen.has(bot)) return answer(("Reply by " + bot + ".").padEnd(1_600, "x"));
+    seen.add(bot);
+    const index = Number(bot.slice(3));
+    const request = index ? "@Bot" + (index - 1) + " check " : "Start ";
+    return answer(request.padEnd(1_580, '"') + "entry " + index + "?");
+  });
+  await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+  assert.equal(requests.length, MAX_BOTS * 2 + 2);
+  for (const [index, bot] of bots.entries()) {
+    const [first, reply] = requests.filter(request => request.bot === bot.name);
+    assert.ok(first.text.includes(text));
+    assert.ok(reply.text.includes(index === bots.length - 1 ? "the last entry?" : "entry " + (index + 1) + "?"));
+    assert.ok(requests.at(-1).text.includes("Reply by " + bot.name + "."));
+  }
+  assert.equal(agent.conversation.at(-1).content, "Combined.");
+});
+
+test("an expired board gives the lead completed posts and names the outstanding checks", async t => {
+  const bots = [make("Inbox"), make("Calendar")];
+  const { agent, requests, events } = await setup(t, ({ bot }) => {
+    if (bot) t.mock.timers.tick(DEFAULT_REQUEST_DEADLINE_MS);
+    return answer(bot ? "The parcel shipped." : "Calendar is outstanding.");
+  });
+  const text = "@All please check.";
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+  assert.deepEqual(requests.map(request => request.bot), ["Inbox", null]);
+  assert.match(requests[1].text, /The parcel shipped\./);
+  assert.match(requests[1].text, /Outstanding: @Calendar/);
+  assert.equal(requests[1].tools.includes("ask_bot"), false);
+  assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
+});
+
+test("a large @All board can return a delivered draft to its author without inviting everyone again", async t => {
+  const [writer, ...peers] = ["Writer", "Orders", "Research", "Calendar", "Sales"].map(make);
+  const draft = "Hello Ana, please bring your updated delivery estimate to the meeting on Friday.";
+  const { agent, requests } = await setup(t, ({ bot }) => answer(!bot || bot === "Writer" ? draft : "Checked by " + bot));
+  const text = "@All prepare a note for Ana.";
+  const board = invitedBots(text, null, [writer, ...peers].map(bot => bot.id));
+  await agent.submit(text, { board });
+  assert.equal(requests.length, 6);
+  assert.equal(agent.botHandoff.authorId, writer.id);
+  assert.deepEqual(agent.botHandoff.members.map(member => member.id), [writer.id]);
+  assert.equal(agent.botHandoff.members[0].work, draft);
+});
+
+test("only the built-in All group authorizes more than four recipients and the host requires the exact current list", async () => {
+  const bots = ["Inbox", "Research", "Calendar", "Writing", "Sales"].map(make);
+  const ids = bots.map(bot => bot.id);
+  const text = "@All check the quote.";
+  assert.deepEqual(invitedBots(text, null, ids).members.map(bot => bot.id), ids);
+  for (const changed of [ids.slice(0, 4), ids.toReversed(), [...ids, "main"], [...ids, ids[0]]]) {
+    assert.throws(() => invitedBots(text, null, changed), /list changed/);
+  }
+  const names = bots.map(bot => "@" + bot.name).join(" ");
+  for (const message of [names, names + " `@All`", "/learn " + text]) {
+    assert.throws(() => invitedBots(message, null, ids), /list changed/);
+  }
+  await createPreferences().set({ botGroups: [{ id: "group-12345678", name: "All", botIds: ids.slice(0, 4) }] });
+  assert.throws(() => invitedBots("@All @Sales", null, ids), /list changed/);
+  const everyone = "@All~everyone check the quote.";
+  assert.deepEqual(invitedBots(everyone, null, ids).members.map(bot => bot.id), ids);
+  make("Newcomer");
+  assert.throws(() => invitedBots(everyone, null, ids), /list changed/);
+});
+
+test("the host refuses an ambiguous broadcast even with the full list of recipients", async () => {
+  const ids = [make("All Stars"), make("Inbox")].map(bot => bot.id);
+  assert.throws(() => invitedBots("@All Stars check in.", null, ids), /list changed/);
+  assert.deepEqual(invitedBots("@All, Stars check in.", null, ids).members.map(bot => bot.id), ids);
+  await createPreferences().set({ botGroups: [{ id: "group-12345678", name: "All Sales & Ops", botIds: [ids[1]] }] });
+  assert.throws(() => invitedBots("@All Sales & Ops only.", null, ids), /list changed/);
+  assert.throws(() => invitedBots("@All Sales & Ops’s notes", null, ids), /list changed/);
+  assert.deepEqual(invitedBots("@All-Sales-Ops only.", null, [ids[1]]).members.map(bot => bot.id), [ids[1]]);
 });
 
 test("the ask_bot workflow alone cannot invite a bot or enable the board tool", async t => {

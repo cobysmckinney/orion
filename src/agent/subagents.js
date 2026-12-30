@@ -398,12 +398,30 @@ export function installSubagents(ctx) {
     return runChild(profile, args, parent, parentTool);
   }
 
-  function runBoardMember(parent, parentTool, member, boardMessage, signal) {
+  function boardProfile(parent, name) {
     const tools = ["web_search", "web_fetch", "graph_status", "graph_request"];
     const offered = parent.toolset.definitions.filter(availableToSubagents).map(nameOf);
-    const profile = { name: "@" + member.handle, readOnly: true, maxRounds: 4, maxToolCalls: 6,
+    return { name, readOnly: true, maxRounds: 4, maxToolCalls: 6,
       tools: tools.filter(name => offered.includes(name)) };
-    return runChild(profile, {}, parent, parentTool, boardMessage, signal);
+  }
+
+  // All guests have the same read-only tools and empty starting history.
+  // Measure that fixed cost once without starting a child or sharing data.
+  function boardBriefLimit(parent) {
+    const { mode, modelProfile, tunables } = parent;
+    const agent = boardProfile(parent);
+    const { definitions, groups } = subagentDefinitions(agent, parent.toolset.definitions);
+    const toolset = createToolset({ getDefinitions: () => definitions, groups: new Set(groups) });
+    const { build } = childRequestContext({ agent, mode, modelProfile, tunables, toolset, featureContext: {} });
+    const messages = build([{ role: "user", content: "", sent_at: new Date().toISOString() }]);
+    const tools = mode === "native" ? toolset.requestTools().provider : null;
+    // The self-contained bridge repeats the current request, here the whole brief.
+    const copies = modelProfile.layout.at === "final" ? 2 : 1;
+    return Math.floor((tunables.maxContextChars - measureRequest(messages, tools).chars) / copies);
+  }
+
+  function runBoardMember(parent, parentTool, member, boardMessage, signal) {
+    return runChild(boardProfile(parent, "@" + member.handle), {}, parent, parentTool, boardMessage, signal);
   }
 
   async function runChild(profile, args, parent, parentTool, boardMessage, requestSignal = parent.signal) {
@@ -439,5 +457,5 @@ export function installSubagents(ctx) {
     return report;
   }
 
-  return { runSubagent, runBoardMember };
+  return { runSubagent, runBoardMember, boardBriefLimit };
 }

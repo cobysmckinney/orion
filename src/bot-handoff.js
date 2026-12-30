@@ -100,6 +100,12 @@ export function completedHandoff(board, replyId, answer) {
   // answer doesn't settle authorship, prefer the one assigned author
   // over any helpers they consulted. A shared assignment stays shared.
   const authors = matches.length === 1 ? matches : members.filter(item => assignedAuthor(board, item, normalized));
+  // A broadcast authorizes one request. A large board may pass on its
+  // delivered draft, but never the whole roster as a follow-up audience.
+  if (board.inviteAll && members.length > MAX_INVITES) {
+    if (matches.length !== 1) return null;
+    return { replyId, leadId, members: matches, authorId: matches[0].id };
+  }
   return { replyId, leadId, members, ...(authors.length === 1 && { authorId: authors[0].id }),
     ...(authors.length > 1 && { team: true }) };
 }

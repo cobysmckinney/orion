@@ -8,8 +8,8 @@ import {
   MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId,
 } from '../bots.js';
 import { intactJobs, readJobs } from '../schedule.js';
-import { hasTaskThread, ownerOf } from '../bot-tasks.js';
-import { MAX_INVITES, MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
+import { hasTaskThread, MAX_BOTS, ownerOf } from '../bot-tasks.js';
+import { MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
 import { matchSpecialists } from '../bot-specialists.js';
 import { groupRoster } from '../bot-groups.js';
 import { createPreferences } from './preferences.js';
@@ -79,7 +79,7 @@ function boardFor(text, lead, roster, bots, members = []) {
 // The composer authorizes only the selected ids. Resolve them from one
 // current directory snapshot. Bot-initiated invitations check their own rule.
 export function invitedBots(text, sender, ids) {
-  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_INVITES) throw new Error('Check the bots mentioned in your message.');
+  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_BOTS) throw new Error('Check the bots mentioned in your message.');
   const bots = listBots(intactJobs() ?? []);
   const roster = botRosterHandles(bots);
   const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
@@ -91,7 +91,8 @@ export function invitedBots(text, sender, ids) {
       recipients.length !== ids.length || recipients.some(({ id }, index) => id !== ids[index])) {
     throw new Error('The bot list changed. Check your @mentions and try again.');
   }
-  return boardFor(text, lead, roster, bots, recipients.map(bot => boardMember(bot, bots)));
+  const members = recipients.map(bot => boardMember(bot, bots));
+  return { ...boardFor(text, lead, roster, bots, members), inviteAll: mentions.inviteAll };
 }
 
 // A follow-up is a new invitation to a subset of the last contributors.

@@ -7,7 +7,7 @@
 //   applyCompaction(history, ...)   puts a compaction in place and reports it
 //   summarizeForCompaction(turn, d) the model's summary of dropped turns
 // A subagent brings its own request context (src/agent/subagents.js).
-import { compactHistory, exceedsStorage, fitRequestHistory, leanResults, measureRequest, requestSizer, summaryPrompt, SUMMARY_MAX_TOKENS } from "../context.js";
+import { compactHistory, exceedsStorage, fitRequestHistory, leanResults, measureRequest, requestSizer, summarizeHistory, summaryPrompt, SUMMARY_MAX_TOKENS } from "../context.js";
 import { describeContextBudget } from "../context-window.js";
 import { addRequestExtras, buildRequestMessages, mergeConsecutiveUserMessages } from "../protocol.js";
 import { readOnlyCheck } from "../tool-definitions.js";
@@ -163,18 +163,38 @@ export function installRequestBuilder(ctx) {
     return error;
   }
 
+  async function prepareRequestMemory(turn) {
+    await prepareMemorySearch(turn.userText, turn.signal);
+    ctx.checkTurn(turn);
+  }
+
+  // How much more can the lead put in its turn notes before the first
+  // reply? Probe the real request, including this platform's tools and
+  // attachments. If needed, also try the same deterministic summary as
+  // fitRequestHistory, without changing history or calling a model.
+  async function firstRequestRoom(turn, target) {
+    if (!turn.memoryGeneration) await prepareRequestMemory(turn);
+    const { history, mode, tunables } = turn;
+    const { build } = turn.requestContext();
+    const tools = mode === "native" ? turn.toolset.requestTools().provider : null;
+    const room = items => tunables.maxContextChars - measureRequest(build(items, true), tools).chars;
+    const current = room(history);
+    if (current >= target || history.length === 1) return current;
+    const summary = { role: "user", content: summarizeHistory(history.slice(0, -1)) };
+    return Math.max(current, room([summary, turn.userMessage]));
+  }
+
   // Measure the outgoing layout, including any merged bridge messages. Only
   // the required text notice can affect compaction, never a screenshot or
   // the optional paths for reopening earlier images.
   async function buildTurnRequest(turn) {
     const { history, mode, tunables } = turn;
-    if (turn.depth === 0 && !turn.memoryGeneration) {
-      await prepareMemorySearch(turn.userText, turn.signal);
-      ctx.checkTurn(turn);
-    }
+    if (turn.depth === 0 && !turn.memoryGeneration) await prepareRequestMemory(turn);
     // An earlier round may have run out of space for the guest list.
     if (turn.invitationHint) turn.omitInvitations = false;
-    let { build } = turn.requestContext();
+    let context = turn.requestContext();
+    let previews;
+    const build = (items, probe) => context.build(previews ? items.map(item => previews.get(item) ?? item) : items, probe);
     // Loaded tool groups can change between rounds, so this is per request.
     const providerTools = turn.toolset.requestTools().provider;
     const measuredTools = mode === "native" ? providerTools : null;
@@ -202,20 +222,26 @@ export function installRequestBuilder(ctx) {
     function fitInvitations(items, refresh = false) {
       if (refresh || turn.omitInvitations) {
         turn.omitInvitations = false;
-        build = turn.requestContext().build;
+        context = turn.requestContext();
       }
-      const request = outgoing(items);
+      let request = outgoing(items);
+      // Try the full results first. Only this outgoing request uses the
+      // shorter copies, including any measurements made during compaction.
+      if (!previews && turn.resultPreviews && (request.omitted || request.chars > tunables.maxContextChars)) {
+        previews = turn.resultPreviews;
+        request = outgoing(items);
+      }
       const fits = request.chars <= tunables.maxContextChars;
       if (!turn.invitationHint || (fits && !request.omitted)) return request;
-      const withGuests = build;
+      const withGuests = context;
       turn.omitInvitations = true;
-      build = turn.requestContext().build;
+      context = turn.requestContext();
       const smaller = outgoing(items);
       // If neither layout can carry the image, the omission notice
       // already fits beside the list. Dropping the list gains nothing.
       if (fits && smaller.omitted) {
         turn.omitInvitations = false;
-        build = withGuests;
+        context = withGuests;
         return request;
       }
       return smaller;
@@ -302,6 +328,6 @@ export function installRequestBuilder(ctx) {
     return reply.text;
   }
 
-  return { buildTurnRequest, rootRequestContext, compactRootHistory,
+  return { buildTurnRequest, rootRequestContext, firstRequestRoom, compactRootHistory,
     resetBackgroundCompaction: background.reset, cancelBackgroundCompaction: background.cancel };
 }

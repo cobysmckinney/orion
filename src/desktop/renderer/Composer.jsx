@@ -3,7 +3,7 @@ import { Icon, CloseButton, IconButton } from './Icons.jsx';
 import { BRAND } from './brand.js';
 import { BotAvatar, BotBadge, BotOwner } from './BotAvatar.jsx';
 import { followUpChoices, followUpTarget, mentionedFollowUp } from './bot-follow-up.js';
-import { MAX_INVITES, MAIN_BOT_IDENTITY, botMentions, insertMention, matchingBots, removeMention, invitationPeers, invitationProblem } from '../../bot-mentions.js';
+import { MAIN_BOT_IDENTITY, botMentions, canInviteMore, insertMention, matchingBots, removeMention, invitationPeers, invitationProblem } from '../../bot-mentions.js';
 import { DictationButton } from './Dictation.jsx';
 import { Button, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
 import { mayTakeFocus } from './focus-policy.js';
@@ -78,6 +78,7 @@ function FailedSends({ items, occupied, busy, waiting, turn, conversation, onRet
 function Invitations({ invited, recipients, problem, attachments, returning, onRemove }) {
   if (!invited.length) return null;
   const grouped = invited.some(target => target.members);
+  const audience = grouped ? (recipients.length === 1 ? '1 bot sees' : `${recipients.length} bots see`) : 'Invited bots see';
   return <div className="invitation-bar">
     <ul className="invited-bots" aria-label="Invited bots">
       {invited.map(bot => <li key={bot.id} className="inline-row">
@@ -86,14 +87,14 @@ function Invitations({ invited, recipients, problem, attachments, returning, onR
         <CloseButton label={`Remove @${bot.handle}`} onClick={() => onRemove(bot)} />
       </li>)}
     </ul>
-    {grouped && !problem && <ul className="group-recipients wrap-row" aria-label="Bots receiving this message">
+    {grouped && !problem && <ul className="group-recipients wrap-row" aria-label="Bots receiving this message" tabIndex={0}>
       {recipients.map(bot => <li key={bot.id} className="inline-row">
         <BotAvatar id={bot.id} size={19} /><BotOwner bot={bot} />
       </li>)}
     </ul>}
     <p className="caption" id="invite-scope" role="status" data-warning={Boolean(problem) || undefined}>
       {grouped && !problem && <span className="sr-only">Sharing with {recipients.map(bot => bot.qualifiedName ?? bot.name).join(', ')}. </span>}
-      {problem || 'Invited bots see this message and board posts.' + (returning ? ' Using previous work from ' + returning + '.' : '') +
+      {problem || audience + ' this message and board posts.' + (returning ? ' Using previous work from ' + returning + '.' : '') +
         (attachments ? ' They won’t receive attachments.' : '')}
     </p>
   </div>;
@@ -357,7 +358,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const canInvite = ordinaryDraft && peers.length > 0;
   const mentions = useMemo(() => botMentions(text, canInvite ? peers : [], cursor), [text, peers, canInvite, cursor]);
   const { invited, recipients, active } = mentions;
-  const canAddInvite = canInvite && profiles?.length > 1 && recipients.length < Math.min(MAX_INVITES, profiles.length - 1);
+  const canAddInvite = canInvite && profiles?.length > 1 && canInviteMore(mentions, profiles.length - 1);
   const choices = useMemo(() => followUpChoices(chats, profiles ?? [], chatId, botId), [chats, profiles, chatId, botId]);
   // Keep a stale selection visible even if the last other bot vanished
   // while the user was drafting. Never silently reroute it to the lead.
@@ -606,7 +607,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
         aria-label={inputLabel} aria-controls={suggestions.length ? 'suggestions' : undefined} aria-autocomplete="list"
         aria-activedescendant={suggestions.length ? `suggestion-${highlighted}` : undefined} placeholder={placeholder} disabled={blocked} readOnly={dictating} />
       <AttachMenu folder={folder} locked={waiting || busy || hasQueue} preview={workspaceMismatch} busy={busy} filesLocked={filesLocked} onAttach={() => addAttachments(api.chats.attachDialog(chatId))} />
-      {canInvite && profiles?.length > 1 && <IconButton id="invite-bot" label={groups?.length ? 'Invite a bot or group' : 'Invite a bot'} title="Invite a bot or group to this message (type @)" aria-haspopup="listbox"
+      {canInvite && profiles?.length > 1 && <IconButton id="invite-bot" label="Invite a bot or group" title="Invite a bot or group to this message (type @)" aria-haspopup="listbox"
         aria-expanded={Boolean(active && suggestions.length)} disabled={!canAddInvite}
         onMouseDown={event => event.preventDefault()} onClick={() => active ? dismissBots() : insertBot()}>@</IconButton>}
       {canReturn && !showTarget && choices.length > 0 &&

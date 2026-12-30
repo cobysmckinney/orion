@@ -1,7 +1,11 @@
 // Both sides of the desktop bridge agree on the bots chosen in a draft.
 // A bot's own @handle proposal uses the same parser and needs approval.
+import { MAX_BOTS } from "./bot-tasks.js";
+
 export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true });
 export const MAX_INVITES = 4;
+const ALL_GROUP_ID = "group-all";
+export const invitationLimit = inviteAll => inviteAll ? MAX_BOTS : MAX_INVITES;
 
 // Use the same narrow retry wording to choose a recipient in the
 // composer and to restore that recipient's last shared direction.
@@ -64,8 +68,8 @@ function* tokens(text) {
 // first occurrence of each recipient, even if also mentioned individually.
 export function invitationPeers(profiles = [], groups = [], leadId) {
   const other = bot => bot.id !== (leadId ?? MAIN_BOT_IDENTITY.id);
-  const peers = (profiles ?? []).filter(other);
-  if (!groups.length) return peers;
+  const members = (profiles ?? []).filter(other);
+  const peers = [...members];
   const reserved = new Set((profiles ?? []).map(bot => botNameKey(bot.name)));
   for (const group of groups) {
     const peer = { ...group, members: group.members.filter(other) };
@@ -78,21 +82,35 @@ export function invitationPeers(profiles = [], groups = [], leadId) {
     }
     peers.push(peer);
   }
+  // All exists only in the composer. Keep existing handles and their
+  // priority in autocomplete, including when the lead is named All.
+  if (profiles?.length) {
+    const taken = reserved.has("all") || groups.some(group => keyOf(group.handle) === "all");
+    const handle = taken ? "All~everyone" : "All";
+    // Guard the lead and saved groups too. Valid group mentions win below.
+    const conflicts = new Set();
+    if (!taken) for (const { name } of [...profiles, ...groups]) {
+      const key = keyOf(name);
+      if (!key.startsWith("all")) continue;
+      const prefix = namePrefixAfterAll(key.slice(handle.length));
+      if (prefix) conflicts.add(prefix);
+    }
+    peers.push({ id: ALL_GROUP_ID, name: "All", handle, members, conflicts });
+  }
   return peers;
 }
 
-// Match the longest complete name and keep the original span so removing
-// the chip takes out both words, leaving following punctuation in place.
-function spelledGroup(text, token, candidates) {
-  if (!candidates || text[token.end] !== " ") return;
-  const start = token.start + 1;
-  for (const group of candidates) {
-    const end = start + group.name.length;
-    if (!endsHandle(text, end) || keyOf(text.slice(start, end)) !== keyOf(group.name)) continue;
-    token.end = end;
-    token.word = group.name;
-    return group;
-  }
+function matchesName(text, token, name) {
+  const start = token.start + 1, end = start + name.length;
+  return text[token.end] === " " && endsHandle(text, end) && keyOf(text.slice(start, end)) === keyOf(name);
+}
+
+// "All Sales & Ops" is ambiguous as soon as the whole word "Sales"
+// appears. Keep the separator so "@All, Sales" remains an explicit
+// broadcast, and never match across a line break.
+function namePrefixAfterAll(text) {
+  const prefix = /^[^\p{L}\p{M}\p{N}_\r\n]+[\p{L}\p{M}\p{N}_]+/u.exec(text);
+  return prefix && keyOf(prefix[0].replace(/\s+/gu, " "));
 }
 
 export function botMentions(text, peers, caret = -1) {
@@ -103,13 +121,22 @@ export function botMentions(text, peers, caret = -1) {
     const names = Map.groupBy(peers.filter(bot => bot.firstWord).sort((a, b) => b.name.length - a.name.length), bot => bot.firstWord);
     for (const token of tokens(text)) {
       const key = keyOf(token.word);
-      // A full group name beats a shorter group handle. Bot handles
-      // already took priority when invitationPeers reserved their names.
-      const bot = spelledGroup(text, token, names.get(key)) ?? byHandle.get(key);
+      // Match the longest complete group name before a shorter handle.
+      // Keep the original span so removing the chip takes out both words.
+      const group = names.get(key)?.find(candidate => matchesName(text, token, candidate.name));
+      const bot = group ?? byHandle.get(key);
+      if (group) {
+        token.end = token.start + 1 + group.name.length;
+        token.word = group.name;
+      }
       if (caret > token.start && caret <= token.end) active = token;
       if (!bot) continue;
       if (!invited.has(bot.id)) invited.set(bot.id, { ...bot, tokens: [] });
-      invited.get(bot.id).tokens.push(token);
+      const target = invited.get(bot.id);
+      if (bot.id === ALL_GROUP_ID && bot.conflicts.size && bot.conflicts.has(namePrefixAfterAll(text.slice(token.end)))) {
+        target.ambiguous = true;
+      }
+      target.tokens.push(token);
     }
   }
   const recipients = new Map();
@@ -118,32 +145,51 @@ export function botMentions(text, peers, caret = -1) {
       if (!recipients.has(bot.id)) recipients.set(bot.id, bot);
     }
   }
-  return { invited: [...invited.values()], recipients: [...recipients.values()], active };
+  return { invited: [...invited.values()], recipients: [...recipients.values()], active, inviteAll: invited.has(ALL_GROUP_ID) };
 }
 
-export function invitationProblem({ invited, recipients }) {
+export function invitationProblem({ invited, recipients, inviteAll }) {
+  if (invited.some(target => target.ambiguous)) {
+    return "That could be a bot or group name. Pick its @handle, or put a comma or a new line after @All to invite everyone.";
+  }
   const incomplete = invited.find(target => target.members && target.unavailable);
   if (incomplete) return `Some bots in @${incomplete.handle} are unavailable. Wait for them to return or edit the group.`;
   const empty = invited.find(target => target.members?.length === 0);
+  if (empty?.id === ALL_GROUP_ID) return "There are no other bots to invite. Remove the mention to send this message.";
   if (empty) return `@${empty.handle} has no other bots to invite. Edit the group or remove the mention.`;
-  if (recipients.length > MAX_INVITES) return `Choose up to ${MAX_INVITES} other bots per message.`;
+  if (recipients.length > invitationLimit(inviteAll)) return inviteAll ? "Too many bots to invite everyone."
+    : `Choose up to ${MAX_INVITES} other bots or pick All to invite everyone.`;
   return "";
 }
 
-export function matchingBots(peers, { active, invited, recipients }) {
+// Even if every bot was named separately, allow All to resolve an
+// over-limit draft without having to remove those mentions first.
+export function canInviteMore({ recipients, inviteAll }, available) {
+  return !inviteAll && (recipients.length < available || recipients.length > MAX_INVITES);
+}
+
+export function matchingBots(peers, mentions) {
+  const { active, invited, recipients } = mentions;
   if (!active) return [];
   const query = keyOf(active.word);
   const exact = invited.find(member => member.tokens.includes(active));
   if (exact) {
     // Keep @Admin first while also offering @Admin-Team. Choosing the
     // longer handle replaces the token under the cursor.
-    const longer = peers.filter(bot => bot.members?.length && bot.id !== exact.id && keyOf(bot.handle).startsWith(query));
+    const longer = peers.filter(bot => bot.id !== exact.id && (bot.members?.length || (!bot.members && exact.id === ALL_GROUP_ID)) &&
+      keyOf(bot.handle).startsWith(query));
     return exact.members?.length === 0 ? longer : [exact, ...longer];
   }
-  if (recipients.length >= MAX_INVITES) return [];
   const chosen = new Set(recipients.map(bot => bot.id));
-  const matches = peers.filter(bot => (bot.members ?? [bot]).some(member => !chosen.has(member.id)) &&
+  const eligible = bot => bot.id === ALL_GROUP_ID ? canInviteMore(mentions, bot.members.length)
+    : recipients.length < MAX_INVITES && (bot.members ?? [bot]).some(member => !chosen.has(member.id));
+  const matches = peers.filter(bot => eligible(bot) &&
     (keyOf(bot.handle).includes(query) || keyOf(bot.name).includes(query)));
+  // Keep All in view without making a broadcast the default on Tab.
+  if (!query) {
+    if (matches.length > 2 && matches.at(-1).id === ALL_GROUP_ID) matches.splice(1, 0, matches.pop());
+    return matches;
+  }
   const starts = bot => Number(keyOf(bot.handle).startsWith(query));
   return matches.sort((a, b) => starts(b) - starts(a));
 }
