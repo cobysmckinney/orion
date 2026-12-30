@@ -434,6 +434,18 @@ function decide(target, { install, commit, packageRoot, reason, role, dataDir, n
   return decision;
 }
 
+// The active entry failed before its own guard could run. The launcher
+// knows the destination only after trying the previous entry too (#1123).
+// Keep the notice shown just once across repeated launches of that copy.
+export function recordLoadFallback({ install, commit, role, target }) {
+  const to = target ?? { commit: null, version: releaseVersion(install) };
+  globalThis[HANDED_OVER] = { from: commit, to: to.commit };
+  if (ELEVATED_ROLES.has(role)) return;
+  const dataDir = dataDirectory();
+  if (keptFallback(install, commit, dataDir)?.to.commit === to.commit) return;
+  decide(to, { install, commit, packageRoot: versionPath(install, commit), reason: "start_failed", role, dataDir, now: new Date() });
+}
+
 // Starts this release (start(argv, hooks)), or the one before it when it
 // fails to start (see the top of this file). packageRoot: this release's
 // folder. hooks.onStartFailure(error) is for a start that fails inside the
