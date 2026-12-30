@@ -7,7 +7,7 @@ import {
 } from "../bot-handoff.js";
 import { endsTurnWithDone, withoutDoneText } from "./mark-done.js";
 import {
-  checkInstructions, contributionPlan, leadChecks, NO_ANSWER, noteForAnswer, planChecks, possibleChecks, reasonsNote, recordReport,
+  checkInstructions, contributionPlan, leadChecks, NO_ANSWER, noteForAnswer, planChecks, possibleChecks, reasonsNote, recordQuotes, recordReport,
 } from "./board-checks.js";
 import { replyProse } from "./history-view.js";
 import { SENT_RESULT_CHARS } from "../constants.js";
@@ -856,7 +856,8 @@ export async function startBotBoard(ctx, turn, offered) {
     // A second question for a guest already queued for approval must
     // also get back to its sender. Reservation still happens only once.
     const target = followUps && !followUp && post.message && addressedTo(report.summary, [...members, ...(board.candidates ?? [])]);
-    if (!target) {
+    if (target) recordQuotes(board, member, report, post);
+    else {
       recordReport(board, member, report, post);
       if (report.summary || report.findings.length) recordContribution(board, member, post);
     }

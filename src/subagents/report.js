@@ -118,8 +118,7 @@ function checkFindings(findings, { observed, requireSources, gaps, field, entrie
     // key. Compare the validated findings before shortening either.
     if (values.has(fullKey) && values.get(fullKey) !== value) gaps.push(`Conflicting findings for ${key}.`);
     values.set(fullKey, value);
-    const quote = item.quote && checkedQuote(item.quote);
-    kept.push({ key, value: field(value, 1_000), refs, ...(quote && { quote }) });
+    kept.push({ key, value: field(value, 1_000), refs });
   }
   if (findings?.length > MAX_FINDINGS) gaps.push("Finding count exceeded the subagent limit.");
   return kept;
@@ -169,11 +168,15 @@ export function buildReport(outcome, { profile, observed, changes, blockedRetrie
   let status;
   let summary;
   let findings = [];
+  let quotes = [];
   if (outcome.submission) {
     const submitted = outcome.submission;
     status = REPORT_STATUSES.includes(submitted.status) ? submitted.status : "partial";
     summary = field(submitted.summary, MAX_SUMMARY_CHARS);
     findings = checkFindings(submitted.findings, { observed, requireSources: profile.requireSources === true, gaps, field, entries });
+    // Every quote counts, also in a finding that is left out above: a board
+    // that misses an offer could name the wrong one as the lowest.
+    if (postLimit && Array.isArray(submitted.findings)) quotes = submitted.findings.filter(item => item?.quote != null).map(item => checkedQuote(item.quote));
     for (const gap of entries(submitted.gaps, MAX_GAPS)) {
       const text = field(gap, 500);
       if (text) gaps.push(text);
@@ -206,6 +209,7 @@ export function buildReport(outcome, { profile, observed, changes, blockedRetrie
     status,
     summary,
     findings,
+    ...(quotes.length && { quotes }),
     gaps: reportedGaps,
     ...(truncated && { truncated: true, ...(postLimit && { ownStatus }) }),
     changes,

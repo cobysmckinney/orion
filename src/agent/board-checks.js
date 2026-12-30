@@ -7,7 +7,7 @@
 // status, their gaps, and findings with sources and quotes. After the answer, which is
 // delivered whole, it may add one note with those, and only what the answer
 // lacks. The outcome is Partial for a gap in them, whatever the answer says.
-import { quoteTotals, totalsForLead, totalsNote } from "./board-quotes.js";
+import { correctedQuotes, quoteTotals, totalsForLead, totalsNote } from "./board-quotes.js";
 import { datesIn, daysApart, sameDate } from "./reported-dates.js";
 import { OTHER_ZONE, sameCurrency, sameTimes, withoutTimes } from "./reported-values.js";
 
@@ -73,7 +73,18 @@ export function contributionPlan(board, member) {
   ];
 }
 
+// Kept apart from the findings: two quotes can share a key, and a guest that
+// is blocked, or first asks a question, has still seen the offer. A report
+// that was withheld only says that something is missing.
+export function recordQuotes(board, member, report, result) {
+  if (!report.quotes?.length) return;
+  const quotes = result.message ? report.quotes : [{ offer: "", problem: "report withheld" }];
+  board.quotes ??= new Map();
+  board.quotes.set(member.id, correctedQuotes(board.quotes.get(member.id) ?? [], quotes));
+}
+
 export function recordReport(board, member, report, result) {
+  recordQuotes(board, member, report, result);
   const prior = board.evidence.get(member.id);
   if (!board.checks.delivery && board.text && result.message && comparesPrices(board.text, result.message)) {
     board.checks.delivery = true;
@@ -176,7 +187,7 @@ export function assessBoard(board, reply) {
     incomplete: all.filter(item => item.message && item.status !== "complete"),
     // Complete, but the host cut its text.
     shortened: all.filter(item => item.message && item.status === "complete" && item.truncated && !item.gaps.length),
-    quotes: quoteTotals(checks.delivery ? records : []),
+    quotes: quoteTotals(checks.delivery ? [...board.quotes?.values() ?? []].flat() : []),
     corroborated: corroborated.length === values.size ? corroborated : [] };
 }
 
@@ -246,7 +257,12 @@ function noteFor({ conflicts, incomplete, shortened, unsourced, silent, quotes }
     const values = byValue(said.map(item => ({ ...item, value: shorten(item.value, 60) })));
     add("Findings on " + shorten(key, 60) + ": " + attributed(values) + ".", said.every(item => hasWords(answer, item.value)));
   }
-  const numbers = numbersIn(answer), totals = totalsNote(quotes, total => numbers.has(Math.round(total * 100)));
+  const numbers = numbersIn(answer);
+  // Cents are enough to find most amounts. One with more decimals is looked
+  // for as it is written.
+  const has = (total, text) => Math.round(total * 100) / 100 === total && numbers.has(Math.round(total * 100)) ||
+    new RegExp("(?<![\\d.,])" + RegExp.escape(text) + "(?!\\d|[.,]\\d)").test(answer);
+  const totals = totalsNote(quotes, has);
   if (totals) notes.push(totals);
   if (incomplete.length) add("Incomplete report from " + handles(incomplete) + ".", admitted(incomplete));
   if (shortened.length) notes.push(shortened.length > 1 ? "The reports from " + handles(shortened) + " were shortened." : handles(shortened) + "'s report was shortened.");

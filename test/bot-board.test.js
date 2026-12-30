@@ -2171,6 +2171,25 @@ for (const mode of ["native", "bridge"]) {
   });
 }
 
+test("a blocked guest and one that first asks a question still have their quotes counted", async t => {
+  const quote = (status, summary, quotes) => calls(["submit_report", { status, summary,
+    findings: quotes.map((item, i) => ({ key: "price", value: "quote " + i, quote: { currency: "USD", ...item } })) }]);
+  const b = { offer: "B", amount: 106, fee: 0 };
+  for (const [first, lowest] of [
+    [quote("blocked", "The site needs a login.", [{ offer: "A", amount: 95, fee_unknown: true }]), "These cannot all be compared."],
+    [quote("complete", "@Maple what does B cost?", [{ offer: "A", amount: 80, fee: 5 }]), 'Lowest: ["A"].'],
+  ]) {
+    removeTree(CONFIG_DIR);
+    const { requests, agent } = await setup(t, ({ bot }, i) => i === 1 ? first : bot === "Maple" ? quote("complete", "Checked.", [b, { offer: "C", amount: 120, fee: 0 }]) :
+      answer(bot ? "Nothing to add." : "B is the cheapest."));
+    const ids = ["Cedar", "Maple"].map(name => make(name).id), text = "Compare the supplier quotes. @Cedar @Maple";
+    await agent.submit(text, { board: invitedBots(text, null, ids) });
+    const lead = requests.at(-1).messages.map(message => message.content).join("\n");
+    assert.match(lead, /"A: [^"]*"/);
+    assert.ok(lead.includes(lowest), lead.slice(-2_000));
+  }
+});
+
 // The user never sees Partial without a reason, whatever was asked.
 test("a request without checks also says why it ends Partial", async t => {
   const partial = calls(["submit_report", { status: "partial", summary: "Step two is unclear.", gaps: ["Who does it."] }]);
