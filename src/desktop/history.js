@@ -1,6 +1,7 @@
 // Storage information and the current chat's history actions.
 import { Worker } from 'node:worker_threads';
 import { randomBytes } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
 import { isBotId } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
 import { MAX_SESSION_BYTES, MAX_SESSION_MESSAGES } from '../constants.js';
@@ -13,6 +14,10 @@ import { HISTORY_FILE_ID } from './ipc/contract.js';
 import { fileRevision } from '../file-writes.js';
 import { actionRows } from './action-rows.js';
 import { listFileChanges, undoFileChange, clearFileChanges } from '../file-undo.js';
+
+// Finish the current bounded worker batch, then let the user decide
+// whether to spend more time looking through older records.
+const SEARCH_BUDGET_MS = 2_000;
 
 // Search normally needs only an excerpt of each live chat. With recovery
 // off, a request for earlier messages in the active chat needs the same
@@ -144,11 +149,15 @@ function historyReferences() {
 // Only one search and one detail can be visible. A new query cancels the
 // previous walk, even if the storage device is slow. Never forward a path
 // or a storage exception in an IPC error.
-function historyReader(chats) {
+function historyReader(chats, now = () => performance.now()) {
   const running = new Map();
   const search = createWorkerQueue(new URL('./history-worker.js', import.meta.url),
     { label: 'History', timeoutMs: 10_000, idleMs: 30_000, cooperative: true });
   const references = historyReferences();
+  // A page change cancels the old visit and retires its grants. Only a
+  // partial-coverage warning may follow the exact cursor into the next page,
+  // where it stays while background work refreshes the same results.
+  let partialCursor;
   let page = null;
   function cancelAll(chatId) {
     if (!chatId || page?.chatId === chatId) page = null;
@@ -164,21 +173,28 @@ function historyReader(chats) {
     const owner = references.resolve(chatId, active, request);
     const { kind, sessionId } = request;
     if (kind !== 'search' && (typeof sessionId !== 'string' || !SESSION_ID_PATTERN.test(sessionId))) throw new Error('Invalid conversation.');
+    const cursor = offset => fileRevision(JSON.stringify([chatId, active, { ...request, offset }]));
     if (kind === 'search') {
       // The same query, filters and offset refresh the rows still on
       // screen. Only a new page should interrupt its open reader.
       const key = JSON.stringify([active, request]);
-      if (page?.chatId !== chatId || page.key !== key) cancelAll();
-      page = { chatId, key };
+      if (page?.chatId !== chatId || page.key !== key) {
+        cancelAll();
+        page = { chatId, key, partial: request.offset > 0 && partialCursor === cursor(request.offset) };
+      }
     }
     running.get(kind)?.cancel(true);
     const unavailable = kind === 'search' ? 'History could not be read. Try again.' : 'This saved item is no longer available. Refresh history.';
     if (kind === 'search') {
       const controller = new AbortController();
       const conversationId = chats.get(chatId).agent?.conversationId;
+      const { partial: warned } = page;
       const cancel = () => controller.abort();
       running.set(kind, { chatId, cancel });
       async function find() {
+        const deadline = now() + SEARCH_BUDGET_MS;
+        let offset = request.offset;
+        let incomplete = warned;
         const live = [];
         if (['all', 'chats', 'pinned', 'files', 'documents', 'attachments'].includes(request.filter)) {
           // Let the worker validate the roster before copying live work.
@@ -191,11 +207,25 @@ function historyReader(chats) {
           const text = request.query.trim() && ['all', 'chats', 'pinned'].includes(request.filter);
           for (const id of owners) for (const chat of chats.historyChats(id)) live.push(liveWork(chat, files, text && chat.id === chatId));
         }
-        return search({ ...request, owner, live }, controller.signal);
+        // Stay in this search. Re-entering read() would cancel a newer
+        // query and invalidate its references. The worker's cursor also
+        // includes the position within a conversation with many files.
+        for (;;) {
+          const { items, next, incomplete: partial } = await search({ ...request, offset, owner, live }, controller.signal);
+          incomplete ||= partial;
+          if (next !== null && (!Number.isSafeInteger(next) || next <= offset)) throw new Error(unavailable);
+          if (items.length || next === null) return { items, next, incomplete };
+          await setImmediate();
+          controller.signal.throwIfAborted();
+          if (historyOwner(chats, chatId) !== active) throw new Error(unavailable);
+          if (now() >= deadline) return { items, next, incomplete };
+          offset = next;
+        }
       }
       return find().then(value => {
         if (controller.signal.aborted) return { items: [], next: null, incomplete: true };
         if (historyOwner(chats, chatId) !== active) throw new Error(unavailable);
+        partialCursor = value.incomplete && value.next !== null ? cursor(value.next) : null;
         references.grant(chatId, active, value.items, conversationId);
         return value;
       }, () => {
@@ -253,8 +283,8 @@ function reviewed(chats, scope, expected) {
   };
 }
 
-export function installHistoryHandlers({ handle, chats, sessionList, reveal, choose }) {
-  const { read, check, cancelAll, attachment } = historyReader(chats);
+export function installHistoryHandlers({ handle, chats, sessionList, reveal, choose, now }) {
+  const { read, check, cancelAll, attachment } = historyReader(chats, now);
   handle('history:search', (chatId, query, filter, offset, scope, from, through) =>
     read(chatId, { kind: 'search', query, filter, offset, ...searchRange(scope, from, through) }));
   handle('history:cancel', chatId => cancelAll(chatId));

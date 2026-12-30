@@ -70,7 +70,7 @@
     "src/desktop/renderer/EventTrigger.jsx": "1794d1b9794f9a807bed712feae762b1c015b811c873b312cc3b62a2219412f9",
     "src/desktop/renderer/FirstRun.jsx": "0f828d769c0d0f2d0f0e636201ba906a68b00ef5d8aee1b9952229087b474210",
     "src/desktop/renderer/HelpPage.jsx": "a5be7affde392dce81f53272039bd5c6834853fa10942a75b4a22231da948330",
-    "src/desktop/renderer/HistoryPage.jsx": "c99621325c683af2cbcd050c25a5b8245931eed86d0285835ac5fd887014e080",
+    "src/desktop/renderer/HistoryPage.jsx": "6b8ece1ffc48657e456b656ee2d712dc4ee3419f0693e43b55d05903d03a372a",
     "src/desktop/renderer/Icons.jsx": "dc4ba405f9ba81b6ddbef394e9b47f987c359726537659f7f1bb3d8088061116",
     "src/desktop/renderer/LoadError.jsx": "627c113de4f49b141a90de56516d398a8bc480f3b914a7f0b9571825687a3b5b",
     "src/desktop/renderer/Logo.jsx": "6d1394624dbbddfb330919816e5a02f7604a3593f6a1c46554cfa1f6dd512212",
@@ -236,8 +236,8 @@
   },
   "outputs": {
     "assets/index-Asgg-1W5.css": "f97182ef70f0f3ef5e20195fa662989c2a32365415c514bc66910dc2c54d30b5",
-    "assets/index-CAtsKNnG.js": "9430783013514c14c426e3a0151d2f01723ab6288988859843c8c6945a45ff40",
+    "assets/index-C3uFw40z.js": "4f013fd02ae6a9f5c7fe967ed04982d531d3d37b1d9a7ef71273db28f2e43578",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "5af5555217faf1fc7ef39486dcf8a3eb93f7155738ece9c742e5e99c788ca3a6"
+    "index.html": "835f3bf984362ae8f4cfabfdcaf6993169e52a2c74baba4b16f1d81cbab9c9c1"
   }
 }

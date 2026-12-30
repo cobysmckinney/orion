@@ -3,6 +3,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, truncateSync, writeFileSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { fixtureHome, removeTree, spyOnFs } from './helpers/fixture-home.js';
 
 fixtureHome('bot-history', { workspace: true });
@@ -10,7 +11,7 @@ const { CONFIG_DIR, ATTACHMENTS_DIR } = await import('../src/constants.js');
 const { MAX_ATTACHMENTS, describeAttachments, stageAttachmentFromBytes, storeAttachmentFromBytes, unstageAttachment } = await import('../src/attachments.js');
 const { addHistoryAttachment } = await import('../src/desktop/renderer/file-draft.js');
 const { createDraftFiles } = await import('../src/desktop/chats/draft-files.js');
-const { saveSession } = await import('../src/sessions.js');
+const { saveSession, saveRecovery } = await import('../src/sessions.js');
 const { createBot } = await import('../src/bots.js');
 const { withBotKnowledge, knowledgeFolders } = await import('../src/bot-knowledge.js');
 const { saveMemory } = await import('../src/memory.js');
@@ -33,7 +34,7 @@ const main = 'chat-000000000001';
 const other = 'chat-000000000002';
 const stamp = new Date(2026, 1, 3, 12).toISOString(); // February 3 in the user's local calendar.
 
-function host(bot, open = [], { choose } = {}) {
+function host(bot, open = [], { choose, now } = {}) {
   const handlers = new Map(), revealed = [], events = [];
   const chat = { copying: 0, id: main, botId: bot?.id ?? null, agent: { ready: true, conversationId: 'new-chat' }, staged: new Map() };
   chat.draftFiles = createDraftFiles(chat, event => events.push(event));
@@ -44,7 +45,7 @@ function host(bot, open = [], { choose } = {}) {
     copyForDraft: (id, load) => chats.get(id).draftFiles.copy(load),
     historyChats: owner => open.filter(chat => chat.botId === owner),
   };
-  installHistoryHandlers({ handle: (name, run) => handlers.set(name, run), chats, choose, reveal: path => revealed.push(path) });
+  installHistoryHandlers({ handle: (name, run) => handlers.set(name, run), chats, choose, now, reveal: path => revealed.push(path) });
   function call(channel, ...args) {
     const name = 'history:' + channel;
     return handlers.get(name)(...checkArguments(methodForChannel(name), args));
@@ -52,6 +53,11 @@ function host(bot, open = [], { choose } = {}) {
   const search = (query = '', filter = 'all', offset, ...options) => call('search', main, query, filter, offset, ...options);
   const stage = (row, choose) => call('stage-attachment', main, row.sessionId, row.attachmentId, choose);
   return { chats, chat, revealed, events, call, search, stage };
+}
+
+function oneBatchAtATime() {
+  let time = 0;
+  return { now: () => time += 10_000 };
 }
 
 test('the bridge accepts only a bounded query with a known filter and a valid chat', async () => {
@@ -352,9 +358,15 @@ test('scheduled files follow their recorded owner or the matching legacy job, in
   const legacy = saveSession({ messages: [message('Earlier run')], artifacts: state.items }, { scheduledJob: job.id });
   const recorded = saveSession({ messages: [message('Saved run')], artifacts: state.items.slice(0, 1) },
     { scheduledJob: job.id, scheduledBot: bot.id });
-  const { search } = host(bot);
+  // The first automatic scan is empty. The next stops inside one
+  // file-heavy record. Its within-record position must reach the caller.
+  for (let i = 0; i < 120; i++) {
+    saveRecovery({ botChat: bot.id, messages: [message('No files')] }, 'recovery-no-files-' + i, 'active-owner');
+  }
+  const { search } = host(bot, [], { now: () => 0 });
   const first = await search('', 'files');
   assert.equal(first.items.length, 32);
+  assert.ok(first.next > 120_000 && first.next % 1_000 > 0);
   const second = await search('', 'files', first.next);
   assert.equal(second.items.length, 9);
   assert.equal(second.next, null);
@@ -641,14 +653,14 @@ test('paging does not repeat conversations, and a later match opens at the right
   assert.equal(detail.entries, undefined, 'partial Markdown stays plain text');
 });
 
-test('a cold multi-bot search pages beyond a batch, yields to other work and can be superseded or closed', async () => {
+test('a cold multi-bot search pages beyond a batch, yields to other work and can be superseded or closed', async t => {
   const first = profile('Books'), second = profile('Trips');
   const expected = new Set();
   for (let index = 0; index < 205; index++) {
     const botChat = index % 2 ? first.id : second.id;
     expected.add(saveSession({ botChat, messages: [message('History fixture ' + index)] }).id);
   }
-  const { call, search } = host();
+  const { call, search } = host(null, [], oneBatchAtATime());
   const cold = search('absent', 'chats', 0, 'all');
   let tick = false;
   setImmediate(() => { tick = true; });
@@ -668,20 +680,44 @@ test('a cold multi-bot search pages beyond a batch, yields to other work and can
     offset = next;
   } while (offset !== null);
   assert.equal(expected.size, 0);
+
+  // Supersede the query while its second real worker batch is running.
+  // A retry from the old search must not cancel the new one or its grants.
+  const active = host(null, [], { now: () => 0 });
+  const post = Worker.prototype.postMessage, scans = [];
+  let replacement;
+  t.mock.method(Worker.prototype, 'postMessage', function (packet, ...args) {
+    const sent = post.call(this, packet, ...args);
+    const { input } = packet;
+    if (input?.query === 'absent') {
+      scans.push(input.offset);
+      if (input.offset) queueMicrotask(() => { replacement = active.search('fixture', 'chats', 0, 'all'); });
+    }
+    return sent;
+  });
+  assert.deepEqual(await active.search('absent', 'chats', 0, 'all'), { items: [], next: null, incomplete: true });
+  assert.deepEqual(scans, [0, 120_000]);
+  const { items } = await replacement;
+  assert.equal(items.length, 32);
+  const [hit] = items;
+  assert.match((await active.call('detail', main, hit.sessionId, 0, hit.reference)).report, /History fixture/);
 });
 
-test('older records remain reachable past the cold listing limit even when no owner can be cached', async () => {
-  const { saveRecovery, sessionPath, deleteSession } = await import('../src/sessions.js');
+test('older records remain reachable past the cold listing limit even when no owner can be cached', async t => {
+  const { sessionPath, deleteSession } = await import('../src/sessions.js');
   const { LISTING_PATH } = await import('../src/session-listing-store.js');
-  const { existsSync, readFileSync } = await import('node:fs');
   const record = index => 'recovery-continuation-' + index;
   let written = 0;
-  for (const count of [159, 160, 161, 200]) {
+  function addThrough(count) {
     while (written < count) {
       saveRecovery({ messages: [message(written ? 'Other report ' + written : 'Oldest bluebell')] }, record(written), 'active-owner');
       written++;
     }
-    const { search } = host();
+  }
+  const slow = host(null, [], oneBatchAtATime());
+  for (const count of [159, 160, 161, 200]) {
+    addThrough(count);
+    const { search } = slow;
     const first = await search('bluebell', 'chats');
     assert.deepEqual(first.items, []);
     assert.ok(first.next > 0);
@@ -690,7 +726,7 @@ test('older records remain reachable past the cold listing limit even when no ow
     assert.equal(last.next, null);
     assert.equal(last.incomplete, false);
   }
-  const { search } = host();
+  const { search } = host(null, [], oneBatchAtATime());
   const rewrite = (index, owner) => {
     const path = sessionPath(record(index));
     const saved = JSON.parse(readFileSync(path, 'utf8'));
@@ -708,4 +744,35 @@ test('older records remain reachable past the cold listing limit even when no ow
   assert.throws(() => deleteSession(record(2)), /running Gizmo/);
   deleteSession(record(1));
   assert.doesNotMatch(readFileSync(LISTING_PATH, 'utf8'), /recovery-continuation-1\.json/);
+
+  // One deleted record leaves 245 newer conversations. A damaged save is
+  // set aside on the first pass, so later batches alone see no warning.
+  addThrough(247);
+  const damage = () => writeFileSync(sessionPath(record(written++)), '{"version":');
+  const fast = host(null, [], { now: () => 0 });
+  const snapshot = t.mock.method(fast.chats, 'historyChats');
+  damage();
+  const rare = await fast.search('bluebell', 'chats');
+  assert.deepEqual(rare.items.map(row => row.sessionId), [record(0)]);
+  assert.equal(rare.incomplete, true);
+  assert.equal(rare.next, null);
+  assert.equal(snapshot.mock.callCount(), 1, 'all three scans share one snapshot');
+  assert.deepEqual(await fast.search('absent', 'chats'), { items: [], next: null, incomplete: false });
+  assert.equal((await fast.search('report', 'chats')).items.length, 32);
+
+  damage();
+  let offset = 0;
+  for (const next of [120_000, 240_000]) {
+    const batch = await slow.search('bluebell', 'chats', offset);
+    assert.deepEqual(batch, { items: [], next, incomplete: true });
+    slow.call('cancel', main); // leaving the page retires its grants
+    offset = batch.next;
+  }
+  assert.deepEqual(await slow.search('bluebell', 'chats', offset), rare);
+  assert.deepEqual(await slow.search('bluebell', 'chats', offset), rare, 'a background refresh of this page keeps its warning');
+  assert.equal((await slow.search('bluebell', 'chats')).incomplete, false, 'a fresh search starts clean');
+  damage();
+  const paused = await slow.search('bluebell', 'chats');
+  assert.equal(paused.incomplete, true);
+  assert.equal((await slow.search('different', 'chats', paused.next)).incomplete, false, 'a cursor alone cannot transfer a warning');
 });

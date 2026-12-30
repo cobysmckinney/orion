@@ -60,7 +60,9 @@ Choose **History** in the bot’s header or press Ctrl+K. History starts with th
 
 **Open conversations** lists live work, drafts and working folders first. Choose a row to return to it. **New conversation** reuses an untouched blank in the same folder. At the limit of 24 general conversations, you can return to an open one or choose **Close** on an idle row. Closing saves messages in History and closes the tabs. Empty conversations have no saved messages. Review waiting requests and send or clear drafts before closing.
 
-Use **From** and **Through** to include whole days in your local time. Try words from a conversation or report, a task name or a date such as `2026-02-03`. **Files** searches document titles and filenames. Narrow it to **Documents** or **Attachments**. **Memories** and **Skills** search the bot’s own library. Use **Search older items** to continue, even if the current page has no matches. If some items couldn’t be checked, choose **Refresh history** to try again.
+Use **From** and **Through** to include whole days in your local time. Try words from a conversation or report, a task name or a date such as `2026-02-03`. **Files** searches document titles and filenames. Narrow it to **Documents** or **Attachments**. **Memories** and **Skills** search the bot’s own library.
+
+History keeps checking older items until it finds a match or finishes. If the search takes more than a couple of seconds, it can pause between batches. Choose **Continue search** to pick up where it stopped. After a page of results, choose **Search older items** to look for more. If some items couldn’t be checked, choose **Refresh history** to try again from the start.
 
 Use ↑ and ↓ to move between matches. Enter in the search field opens the first result. Escape clears the field, then returns to the bot. You can read a saved conversation without replacing your draft, view a report or open a document in Files or its folder. Tasks, memories and skills open in the owning bot’s settings or library.
 

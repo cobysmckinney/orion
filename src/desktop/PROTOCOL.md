@@ -248,7 +248,7 @@ Conversation storage and window preferences (`window.orion`)
 <!-- BEGIN GENERATED ipc history: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Returns | Notes |
 | --- | --- | --- |
-| `searchHistory(chatId, query, filter, offset = 0, scope = 'current', from = '', through = '')` | `{ items, next, incomplete }` | Desktop only. Scope is current, all, main or a bot id. Dates are inclusive local YYYY-MM-DD days. An empty query shows recent work. Each item identifies its owner. Use next as the offset for older items. |
+| `searchHistory(chatId, query, filter, offset = 0, scope = 'current', from = '', through = '')` | `{ items, next, incomplete }` | Desktop only. Scope is current, all, main or a bot id. Dates are inclusive local YYYY-MM-DD days. An empty query shows recent work. Each item identifies its owner. An empty page with next is a paused search. Pass next unchanged as the offset to continue. The incomplete flag includes any skipped records on earlier pages of the same search. |
 | `cancelHistory(chatId)` | `true` | Stop outstanding reads for this visit and forget its result references. |
 | `historyDetail(chatId, sessionId, page = 0, reference?)` | `{ report, pageCount, truncated, entries? }` | Read a conversation without changing the chat or draft. Another bot’s conversation requires the reference from its current search result. |
 | `openHistoryChat(chatId, sessionId, reference?)` | ChatSummary | Open a saved specialist conversation in its owning bot. Uses the same scoped reference as the preview. |

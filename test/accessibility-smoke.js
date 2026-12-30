@@ -1332,6 +1332,36 @@ async function checkBotHistory() {
     await js("a11yDemo.history.refresh.resolve('Other results')");
     await press('Escape', 27);
     await until("document.activeElement.id === 'history-search' && !document.activeElement.value", 'Escape clears the query first');
+    await js(`(() => {
+      const slow = a11yDemo.history;
+      slow.resume = Promise.withResolvers();
+      slow.offsets = [];
+      orion.searchHistory = async (chat, query, filter, offset) => {
+        if (query !== 'rare') return { items: [], next: null, incomplete: query === 'partial' };
+        slow.offsets.push(offset);
+        return offset ? slow.resume.promise : { items: [], next: 120003, incomplete: true };
+      };
+    })()`);
+    await window.webContents.insertText('rare');
+    await until("document.querySelector('.history-status')?.textContent.includes('paused')", 'a paused search reports more work');
+    assert.deepEqual(await js("[...document.querySelectorAll('.history-page .row-actions button')].map(button => button.textContent)"), ['Continue search']);
+    assert.equal(await js("!!document.querySelector('.history-page .empty')"), false);
+    await check('paused history', { from: 'place-back', required: ['#history-search', '.history-page .row-actions button'] });
+    await js("document.querySelector('.history-page .row-actions button').focus()");
+    await press(' ', 32);
+    await until("document.activeElement.id === 'history-search' && document.querySelector('.history-status')?.textContent.includes('Checking older items') && a11yDemo.history.offsets.length === 2", 'resume announces the older scan and returns focus');
+    assert.deepEqual(await js("a11yDemo.history.offsets"), [0, 120003]);
+    await js(`a11yDemo.history.resume.resolve({ items: [{ type: 'chat', owner: 'main', bot: 'Gizmo', title: 'Oldest bluebell', sessionId: 'rare' }],
+      next: null, incomplete: true })`);
+    await until("document.querySelector('.history-hit')?.textContent.includes('Oldest bluebell') && document.querySelector('.history-page .page-note')?.textContent.includes('couldn’t be checked')", 'a rare match keeps the warning');
+    assert.equal(await js("!!document.querySelector('.history-page .row-actions')"), false, 'no back button to an empty batch');
+    await press('Escape', 27);
+    await window.webContents.insertText('partial');
+    await until("document.querySelector('.history-page .empty')?.textContent.includes('items checked')", 'an incomplete search cannot rule out matches');
+    await press('Escape', 27);
+    await window.webContents.insertText('absent');
+    await until("document.querySelector('.history-page .empty')?.textContent.includes('No matches')", 'only a completed search rules out matches');
+    await press('Escape', 27);
     await press('Escape', 27);
     await until("document.activeElement.id === 'input'", 'Escape goes back to the message box');
   } finally { await js('a11yDemo.history.restore(); true'); }

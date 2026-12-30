@@ -14,7 +14,7 @@ export default [
       arg('offset', v.integer({ min: 0 }), { default: 0 }),
       arg('scope', v.string({ nonBlank: true, max: 8 }), { default: 'current' }), date('from'), date('through')],
     invalid: 'Invalid history search.', returns: '`{ items, next, incomplete }`',
-    notes: 'Desktop only. Scope is current, all, main or a bot id. Dates are inclusive local YYYY-MM-DD days. An empty query shows recent work. Each item identifies its owner. Use next as the offset for older items.',
+    notes: 'Desktop only. Scope is current, all, main or a bot id. Dates are inclusive local YYYY-MM-DD days. An empty query shows recent work. Each item identifies its owner. An empty page with next is a paused search. Pass next unchanged as the offset to continue. The incomplete flag includes any skipped records on earlier pages of the same search.',
   }),
   history('cancelHistory', 'history:cancel', {
     params: [chat()], returns: '`true`', notes: 'Stop outstanding reads for this visit and forget its result references.',

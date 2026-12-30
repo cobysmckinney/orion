@@ -138,10 +138,13 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
   const invalidRange = from && through && from > through;
   const request = useLoader(() => invalidRange ? null : api.searchHistory(chatId, query, filter, offset, scope, from, through), refresh, key, query ? 160 : 0);
   const { items: matches = [], next, incomplete } = request.data ?? {};
+  const paused = !matches.length && next != null;
+  const newer = starts.length > 1;
   const selected = scope === 'current' ? owner : profiles.find(bot => bot.id === scope);
-  const open = useMemo(() => !offset && !from && !through && ['all', 'chats'].includes(filter)
+  // Continuing a paused search is still the first page of results.
+  const open = useMemo(() => !newer && !from && !through && ['all', 'chats'].includes(filter)
     ? openConversations(list, profiles, handlers.savedDraft, scope === 'current' ? owner.id : scope, query) : [],
-  [offset, from, through, filter, list, profiles, handlers.savedDraft, scope, owner.id, query]);
+  [newer, from, through, filter, list, profiles, handlers.savedDraft, scope, owner.id, query]);
   // Retain pinned previews, which can be read without leaving the page.
   const shown = new Set(open.map(item => item.chat));
   const items = matches.filter(row => row.type !== 'chat' || row.pinned || !shown.has(historyChat(row, list, MAIN_BOT)));
@@ -205,7 +208,7 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
       <SearchField id="history-search" inputRef={input} data-page-search="true" value={query}
         label={`Search history for ${name}`} placeholder="Search by name, date or words…" maxLength={200}
         onChange={text => change(setQuery, text)} />
-      <IconButton icon="reload" label="Refresh history" onClick={() => { setExpanded(null); setStarts([...starts]); }} />
+      <IconButton icon="reload" label="Refresh history" onClick={() => { setExpanded(null); setStarts(incomplete ? [0] : [...starts]); }} />
     </div>
     <div className="history-range">
       <Field label="Bot">
@@ -236,24 +239,26 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
         onClick={() => change(setFilter, id)}>{label}</button>)}
     </div>}
     <OpenConversations rows={open} list={list} handlers={handlers} onClosed={() => { setStarts([...starts]); input.current?.focus(); }} />
-    <p className="caption history-status" role="status">{request.data
-      ? `${items.length} ${open.length ? 'other ' : ''}${items.length === 1 ? 'result' : 'results'}${offset || next != null ? ' on this page' : ''} · On this computer`
-      : !invalidRange && !request.error && 'Searching on this computer…'}</p>
+    <p className="caption history-status" role="status">{paused ? 'Search paused. There are older items to check.' : request.data
+      ? `${items.length} ${open.length ? 'other ' : ''}${items.length === 1 ? 'result' : 'results'}${newer || next != null ? ' on this page' : ''} · On this computer`
+      : !invalidRange && !request.error && (offset ? 'Checking older items on this computer…' : 'Searching this computer, including older items…')}</p>
     <LoadError request={request} label="history" />
-    {incomplete && <p className="page-note">Some items couldn’t be checked. Refresh history to search again.</p>}
+    {incomplete && <p className="page-note" role="status">Some items couldn’t be checked. Refresh history to search again.</p>}
     <ul className="history-results" ref={results} aria-label="Search results">
       {items.map(row => <HistoryRow key={historyKey(row)} row={row} chatId={chatId} owner={owner} profile={profiles.find(bot => bot.id === row.owner)} list={list}
         handlers={handlers} inspect={inspect} expanded={expanded === historyKey(row)}
         onExpand={() => setExpanded(expanded === historyKey(row) ? null : historyKey(row))} />)}
     </ul>
-    {request.data && !items.length && !open.length && <Empty title={next != null || offset ? 'No matches on this page'
+    {request.data && !items.length && !open.length && !paused && <Empty title={incomplete ? 'No results in the items checked' : newer ? 'No more matches'
       : query.trim() || from || through ? 'No matches' : filter === 'pinned' ? 'No pinned conversations' : 'Nothing here yet'}>
       {filter === 'all' && !query.trim() && !from && !through ? `Conversations, reports, tasks, files, memories and skills for ${name} will appear here.`
         : <Button variant="text" small onClick={() => { clearDates(); setQuery(''); setFilter('all'); input.current.focus(); }}>Clear filters</Button>}
     </Empty>}
-    {(offset > 0 || next != null) && <div className="row-actions">
-      {offset > 0 && <Button small onClick={() => page(starts.slice(0, -1))}>Newer items</Button>}
-      {next != null && <Button small onClick={() => page([...starts, next])}>Search older items</Button>}
+    {(newer || next != null) && <div className="row-actions">
+      {newer && <Button small onClick={() => page(starts.slice(0, -1))}>Newer items</Button>}
+      {next != null && <Button small onClick={() => page([...(paused ? starts.slice(0, -1) : starts), next])}>
+        {paused ? 'Continue search' : 'Search older items'}
+      </Button>}
     </div>}
   </main>;
 }

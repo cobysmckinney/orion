@@ -61,7 +61,7 @@
     "src/desktop/renderer/EventTrigger.jsx": "1794d1b9794f9a807bed712feae762b1c015b811c873b312cc3b62a2219412f9",
     "src/desktop/renderer/FirstRun.jsx": "0f828d769c0d0f2d0f0e636201ba906a68b00ef5d8aee1b9952229087b474210",
     "src/desktop/renderer/HelpPage.jsx": "a5be7affde392dce81f53272039bd5c6834853fa10942a75b4a22231da948330",
-    "src/desktop/renderer/HistoryPage.jsx": "c99621325c683af2cbcd050c25a5b8245931eed86d0285835ac5fd887014e080",
+    "src/desktop/renderer/HistoryPage.jsx": "6b8ece1ffc48657e456b656ee2d712dc4ee3419f0693e43b55d05903d03a372a",
     "src/desktop/renderer/Icons.jsx": "dc4ba405f9ba81b6ddbef394e9b47f987c359726537659f7f1bb3d8088061116",
     "src/desktop/renderer/LoadError.jsx": "627c113de4f49b141a90de56516d398a8bc480f3b914a7f0b9571825687a3b5b",
     "src/desktop/renderer/Logo.jsx": "6d1394624dbbddfb330919816e5a02f7604a3593f6a1c46554cfa1f6dd512212",
@@ -225,7 +225,7 @@
   },
   "outputs": {
     "assets/index.css": "45db5cca702ea3551ceaa409cefaf4856710bd09dec0fa6bb5e317484ac521a7",
-    "assets/index.js": "082e9d6da2672282f9a68b63986a0827e4d60631f840ebcb3b3050625e4c9aba",
+    "assets/index.js": "584cedff6ccb82d2876b818361d62f9ddf9dad1cbfce6b1f75008541987f1897",
     "assets/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "aa4ddf2037fef9f67b5e4e0b74ad21aea0e003b0067a18bd7cce77b5ff088a60"
