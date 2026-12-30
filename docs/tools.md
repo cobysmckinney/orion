@@ -98,6 +98,8 @@ PDF pages without extractable text may be blank or scanned. Gizmo reports their 
 
 Exact accounting of CSV rows by ID (up to 100 rows, 20 per page); source and method revisions are rechecked. Counts keep proposed apart from applied and verified. A `batch_link` ties one `edit_file` (its exact file destination), browser or `graph_request` call to a proposed row under normal approval, receipt and read-back; uncertain writes are not retried. `batch_export` writes the results as a CSV file. This is not a graphical batch.
 
+The results CSV starts with the source ID column, followed by `decision`, `label` and `effect`. If the ID column has one of those exact names, only the matching result header changes to `result_decision`, `result_label` or `result_effect`. You can reuse the original `id_column` when starting a batch from that export.
+
 ## Artifacts
 
 ### create_artifact(type, title, path, overwrite, html, page, slides, theme)

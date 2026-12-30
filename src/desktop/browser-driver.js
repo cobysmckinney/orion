@@ -16,7 +16,7 @@ import { abortableSleep as sleep, waitOrAbort } from "../abortable-sleep.js";
 import { pageAgentCall, PAGE_AGENT_INSTALL, PAGE_AGENT_MISSING } from "../browser/page-agent.js";
 import { pageDialogScript, frameWindowScript, parseDialogRequest, dialogResponse, DIALOG_URL_PATTERN, PRINT_REQUEST, COLOR_REQUEST } from "../browser/page-dialogs.js";
 import { parseKey } from "../browser/operations.js";
-import { fillQuestion, fillRefusal, fillStopMessage } from "../browser/fill-form.js";
+import { fillQuestion, fillRefusal, fillStopMessage, textSize } from "../browser/fill-form.js";
 import { tableResult } from "../browser/page-table.js";
 import { pageOutline, withFrameLines, createRefSpans } from "../browser/outline.js";
 import { notExecuted, outcomeUnknown } from "../tool-results.js";
@@ -581,10 +581,11 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     };
   }
 
-  async function mouseClick(x, y, { button = "left", double = false } = {}, signal) {
+  async function mouseClick(x, y, { button = "left", double = false, beforePress } = {}, signal) {
     dispatched = true;
     const point = { x, y, modifiers: 0 };
     await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...point, button: "none" }, { signal });
+    if (beforePress) await beforePress();
     for (let count = 1; count <= (double ? 2 : 1); count++) {
       await cdp("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button, clickCount: count }, { signal });
       await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button, clickCount: count });
@@ -602,18 +603,41 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   const heldText = (value) => (value?.password ? { field_holds: `${value.length} hidden characters` }
     : value ? { field_holds: value.value, ...(value.length > value.value.length ? { field_chars: value.length } : {}) } : {});
 
-  // Types text into a field and reads back what it then holds (null when the
-  // field went away as it was filled). beforeSend() runs right before the
-  // page gets the input.
+  // An append needs its original prefix until the last check before Save.
+  // Discard it even on cancellation or an early stop, without waiting on
+  // a page dialog or creating a new world in a replacement document.
+  const appendFrames = new Set();
+  function forgetPrefixes() {
+    for (const frame of appendFrames) {
+      if (frame.world === null || tabClosed()) continue;
+      try {
+        send("Runtime.evaluate", { expression: pageAgentCall("forgetPrefixes"), contextId: frame.world }, frame.session).catch(() => {});
+      } catch { /* the frame went away */ }
+    }
+    appendFrames.clear();
+  }
+
+  async function readBack({ ref, text, replace = true }, signal) {
+    let value;
+    try { value = await evaluate("fieldValue", { ref, text, replace }, { signal }); }
+    catch { /* a field or its frame can disappear while it is being filled */ }
+    signal?.throwIfAborted();
+    if (!value || typeof value.verified !== "boolean") return { reason: "The field could not be read back to check its text." };
+    if (!value.verified) return { value, reason: "The field holds different text. The page may have shortened or reformatted it." };
+    return { value };
+  }
+
+  // Types text into a field and checks the result. beforeSend() runs right
+  // before the page gets the input.
   async function enterText({ ref, text, replace }, signal, beforeSend = () => {}) {
-    const field = await evaluate("focusField", { ref, replace }, { signal });
+    if (!replace) appendFrames.add(frameOfRef(ref) ?? page);
+    const field = await evaluate("focusField", { ref, ...textSize(text, replace) }, { signal });
     if (field.refused) throw new PageRefusal(field.refused);
     if (text) { beforeSend(); dispatched = true; await cdp("Input.insertText", { text }, { signal }); }
     else if (replace && field.had_text) { beforeSend(); await pressKey({ key: "Delete", modifiers: [] }, signal); }
-    signal?.throwIfAborted();
-    let value = null;
-    try { value = await evaluate("fieldValue", { ref }); } catch { /* the field went away as it was filled */ }
-    return { target: field.target, value };
+    // Let input handlers and formatters react before checking the value.
+    await sleep(FILL_STEP_MS, signal);
+    return { target: field.target, ...await readBack({ ref, text, replace }, signal) };
   }
 
   // --- fill: a whole form in one operation ------------------------------------
@@ -674,8 +698,9 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       if (chosen.refused) { progress.sending = false; throw new PageRefusal(chosen.refused); }
       return { selected: chosen.selected };
     }
-    const { value } = await enterText({ ref: field.ref, text: field.text, replace: field.replace ?? true }, signal, beforeSend);
-    return value ? heldText(value) : { unconfirmed: "The text was sent, but the field was gone before it could be read back." };
+    const { value, reason } = await enterText({ ref: field.ref, text: field.text, replace: field.replace ?? true }, signal, beforeSend);
+    if (reason) throw new Error(reason);
+    return heldText(value);
   }
 
   // Enters one field and says how it went: { entry } when it was entered,
@@ -695,7 +720,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     if (outcome.dialog) { progress.stopped = true; return { reason: "The page opened a dialog while this field was being entered.", uncertain: progress.sending }; }
     const entry = outcome.value;
     if (!more) return { entry };
-    await sleep(FILL_STEP_MS, signal);
+    if (field.text === undefined) await sleep(FILL_STEP_MS, signal);
     if (tabClosed()) return { entry, reason: "The tab closed after the field before this one was entered." };
     if (webContents.isLoadingMainFrame()) return { entry, reason: "The page began to load after the field before this one was entered, so the form is going away." };
     return { entry };
@@ -703,14 +728,29 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
 
   // The click on a fill's submit control, after its fields: { target }, or
   // { reason } when it was not clicked or that is not known (uncertain).
-  async function clickAfterFill(ref, signal) {
-    let sending = false;
+  async function clickAfterFill(ref, fields, signal) {
+    let sending = false, stopped = false;
+    // Other fields and even moving onto Save can change earlier answers.
+    // Recheck after aiming, while it is still safe to withhold the click.
+    const beforePress = async () => {
+      for (const field of fields) {
+        if (field.text === undefined) continue;
+        const { reason } = await readBack(field, signal);
+        if (reason) throw new Error(`${field.ref}: ${reason}`);
+      }
+      if (stopped || webContents.isLoadingMainFrame()) throw new Error("The page changed before the click.");
+      if (dialog) throw dialogRefusal();
+      sending = true;
+    };
     try {
       // Only the pointer has moved until the press: the submit is not sent before it.
       const found = await aimAt(ref, signal);
       if (found.refused) return { reason: found.refused };
-      sending = true;
-      await untilDialog(mouseClick(found.x, found.y, {}, signal));
+      const outcome = await untilDialog(mouseClick(found.x, found.y, { beforePress }, signal));
+      if (outcome.dialog && !sending) {
+        stopped = true;
+        return { reason: "The page opened a dialog before the click." };
+      }
       return { target: found.target };
     } catch (error) {
       if (signal?.aborted) throw error;
@@ -844,7 +884,13 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
 
     async type({ ref, text, replace = false, submit = false }, signal) {
       const before = location();
-      const { target, value } = await enterText({ ref, text, replace }, signal);
+      const { target, value, reason } = await enterText({ ref, text, replace }, signal);
+      const problem = reason ?? (submit && !value.focused ? "The field lost focus."
+        : submit && webContents.isLoadingMainFrame() ? "The page began to load after typing." : null);
+      if (problem) {
+        const { ok: _ok, ...where } = await afterAction(before, signal, heldText(value));
+        return outcomeUnknown(`${problem}${submit ? " Enter was not pressed." : ""} Check the page before continuing.`, where);
+      }
       if (submit) await untilDialog(pressKey({ key: "Enter", modifiers: [] }, signal));
       return afterAction(before, signal, { typed_into: target, ...heldText(value), ...(submit ? { submitted: "Enter pressed" } : {}) });
     },
@@ -871,7 +917,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       }
       let submitted;
       if (!stop && submitRef !== undefined) {
-        const click = await clickAfterFill(submitRef, signal);
+        const click = await clickAfterFill(submitRef, fields, signal);
         if (click.reason) stop = { at: fields.length, ...click }; else submitted = click.target;
       }
       if (!stop) return afterAction(before, signal, { filled, ...(submitted ? { submitted } : {}) });
@@ -1058,7 +1104,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       return dispatched
         ? outcomeUnknown("This tab closed while the action was being sent, so it is not known whether the page received it. Use operation tabs for the tabs still open.", { tab_closed: true })
         : notExecuted("This tab closed before anything was sent to it. Use operation tabs for the tabs still open.", { tab_closed: true });
-    }
+    } finally { forgetPrefixes(); }
   }
 
   return {
