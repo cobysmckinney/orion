@@ -30,7 +30,7 @@ const MAX_HANDLES = 32;
 const TIME_MS = 5_000;
 const workerPage = createWorkerQueue(new URL('./document-worker.js', import.meta.url),
   { label: 'Extraction', timeoutMs: TIME_MS, timeoutIncludesWait: false });
-// Includes worker startup and loading pdf.js, not only parsing.
+// Reading and parsing. Starting the worker has its own limit (pdf-extraction.js).
 const PDF_TIME_MS = 15_000;
 const MAX_PARSED_CACHE = 6;
 const handles = new Map();
@@ -234,8 +234,8 @@ function sheetRows(parsed) {
   return { ...parsed, items: rows };
 }
 // A PDF is parsed in a worker: its result is a promise.
-function parse(bytes, format, signal, deadline) {
-  if (format === 'pdf') return parsePdf(bytes, () => check(signal, deadline), signal, deadline);
+function parse(bytes, format, signal, deadline, onStart) {
+  if (format === 'pdf') return parsePdf(bytes, () => check(signal, deadline), signal, deadline, onStart);
   if (format === 'docx') return parseDocx(bytes, () => check(signal, deadline));
   if (format === 'xlsx') return sheetRows(parseXlsx(bytes, () => check(signal, deadline)));
   if (format === 'pptx') return parsePptx(bytes, () => check(signal, deadline));
@@ -461,7 +461,9 @@ export function readDocumentPage({ document, args, excerpt, start, count }) {
 }
 function readSource(document, args, signal, excerpt, start, count) {
   const { path, format } = document;
-  const deadline = Date.now() + (format === 'pdf' ? PDF_TIME_MS : TIME_MS);
+  let deadline = Date.now() + (format === 'pdf' ? PDF_TIME_MS : TIME_MS);
+  // Starting the PDF reader does not count as reading.
+  const onStart = ms => { deadline += ms; };
   const extract = ({ bytes, sha, cached }) => {
     if (excerpt && sha !== document.sha) throw new Error('Source changed since extraction; extract again.');
     const finish = parsed => {
@@ -470,7 +472,7 @@ function readSource(document, args, signal, excerpt, start, count) {
       return excerpt ? laterPage(args.handle, path, sha, format, parsed, start, count, itemOffset(args.offset))
         : openedResult(args, path, sha, format, parsed, signal, deadline);
     };
-    const parsed = cachedParse(sha, format, signal, () => cached ?? parse(bytes, format, signal, deadline));
+    const parsed = cachedParse(sha, format, signal, () => cached ?? parse(bytes, format, signal, deadline, onStart));
     return typeof parsed?.then === 'function' ? parsed.then(finish) : finish(parsed);
   };
   return format === 'pdf' ? loadPdf(document, signal, deadline).then(extract) : extract(load(path, signal, deadline));
