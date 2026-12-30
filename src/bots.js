@@ -482,7 +482,7 @@ function notebookVersionsByRun(id) {
 // notebook's lock. A run, a review and the Bots page can all write at once.
 // The desktop waits for that lock asynchronously. The previous copy has
 // its own lock for older writers, which never hold the notebook lock too.
-function changeNotebook(id, choose, { desktop = false, expect = null } = {}) {
+function changeNotebook(id, choose, { desktop = false, expect = null, waitMs } = {}) {
   const store = notebookStore(notebookPath(id));
   let result;
   let recordChange;
@@ -496,7 +496,10 @@ function changeNotebook(id, choose, { desktop = false, expect = null } = {}) {
     }
     const { text, author, expected = null } = choose(current);
     const notebook = validateNotebook(text);
-    if (expected !== null && current !== expected && (author?.by === "review" || current !== notebook)) {
+    // A run merges against the text it saw. A review, including one
+    // approved later, belongs to a particular revision (0 if empty).
+    const observed = typeof expected === "number" ? notebookStamp(id, current) : current;
+    if (expected !== null && observed !== expected && (author?.by === "review" || current !== notebook)) {
       result = { changed: false, conflict: current };
       return;
     }
@@ -504,7 +507,7 @@ function changeNotebook(id, choose, { desktop = false, expect = null } = {}) {
     if (!result.changed) return;
     const written = notebookStat(id)?.mtime.toISOString() ?? null;
     // Even an empty notebook is a real Undo target.
-    previousNotebookStore(id).replace(current ? `${current}\n` : "", desktop ? { waitMs: 0 } : {});
+    previousNotebookStore(id).replace(current ? `${current}\n` : "", { waitMs: desktop ? 0 : waitMs });
     recordChange = () => {
       const version = recordNotebookVersion(id, current, notebook, author, written);
       if (version) result.version = version;
@@ -515,7 +518,7 @@ function changeNotebook(id, choose, { desktop = false, expect = null } = {}) {
     store.remove();
     recordChange();
   }
-  const options = { afterWrite: () => recordChange() };
+  const options = { waitMs, afterWrite: () => recordChange() };
   if (desktop) return store.updateAsync(change, options).then(() => result);
   store.update(change, options);
   return result;
@@ -528,7 +531,10 @@ function writeResult({ text, ...result }) {
 // Replaces the notebook, keeping the version it replaces for undo and the
 // new one in the history. author: { by, run? } (NOTEBOOK_AUTHORS).
 export function writeNotebook(id, text, author = { by: "chat" }, expected = null) {
-  return writeResult(changeNotebook(id, () => ({ text, author, expected })));
+  // Review and approval can run on the desktop thread. If a writer is
+  // busy, leave the chat or the suggestion pending for a later attempt.
+  const waitMs = author?.by === "review" ? 0 : undefined;
+  return writeResult(changeNotebook(id, () => ({ text, author, expected }), { waitMs }));
 }
 
 export async function writeNotebookAsync(id, text, author = { by: "chat" }, expect = null) {
