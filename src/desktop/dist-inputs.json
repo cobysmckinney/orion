@@ -182,7 +182,7 @@
     "src/graph/policy.js": "627921b9a4241f7f1fd5d8d5be87095669a49abee6be3d6a44f12f58a11fff06",
     "src/is-record.js": "f3e0f5d208909a27c07f55aa84aa1f2e6fd64f97a5ba7bbab734293a957a7b48",
     "src/learning/redact.js": "de47a6b813ce9e03b0a692dc7c41f932cc97c99eaf16068a8039ed835a69ad4f",
-    "src/legacy-names.js": "6b65a6e5cfc8608dcffb2af54928682cd865d1e4317b419e50911cc6634a5ca7",
+    "src/legacy-names.js": "a59ec5e542afabd47b96449f1a8875e3a6b6973fe4f16a82401bfcc9055453e8",
     "src/message-input.js": "2d0996a51ea1200f871e547691cd8f539af4733b8c5fc34ecbf19f947d27254a",
     "src/model-profiles.js": "875e2992962bd4502adf5ecbdf61f4ffaec60c20c1bb8d8f72dd592b97b7a9f1",
     "src/optional-skills/catalog.js": "12efb32909ab1ee472ca9313c4cfc0606fd805fca7be883bca04fe25ffb3b059",
