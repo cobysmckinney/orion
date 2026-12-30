@@ -102,7 +102,7 @@ export async function reviewBotChat(id, { callModel, signal }) {
     return { status: "unchanged" };
   }
   let written;
-  try { written = writeNotebook(id, proposal.notebook, { by: "review" }, notebook); }
+  try { written = writeNotebook(id, proposal.notebook, { by: "review", replyId: through.replyId }, notebook); }
   catch (error) { markChatReviewed(id, through); return { status: "rejected", reason: error.message }; }
   if (written.conflict !== undefined) return { status: "conflict" };
   clearPendingChat(id, through);

@@ -276,7 +276,7 @@ export function installToolDispatch(ctx) {
       return null;
     };
     const context = { signal: turn.signal, requestId: current.id, generation: current.generation,
-      actionId: actionIds.get(tool) ?? null,
+      actionId: actionIds.get(tool) ?? null, replyId: turn.replyRecord?.id,
       ...(current.review && { singleDirectory: true }),
       scheduled: Boolean(ctx.dependencies?.scheduledJob),
       authorizedSkillName: ctx.skillAuthoringName, conversationId: ctx.conversationId,
