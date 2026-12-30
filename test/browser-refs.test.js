@@ -700,6 +700,83 @@ test("a textarea's native line-ending normalization preserves the intended text"
   assert.deepEqual(result.filled, [{ ref, field_holds: "A\nB" }]);
 });
 
+// Chromium's simple editable boxes: a line can be text, a <br> (null)
+// or a <div> (an array). innerText can collapse spaces or add line breaks.
+async function editableTab(before, after) {
+  let draft, draw;
+  const page = standInDocument(el => {
+    draft = Object.assign(el("div", { contenteditable: "true", "aria-label": "Draft", rect: at(0) }), { isContentEditable: true });
+    const part = item => item === null ? el("br") : Array.isArray(item) ? el("div", {}, ...item.map(part)) : item;
+    draw = ([innerText, ...items]) => {
+      draft.innerText = innerText;
+      draft.childNodes = el("div", {}, ...items.map(part)).childNodes;
+    };
+    draw(before);
+    return el("body", { rect: { left: 0, top: 0, width: 600, height: 400 } }, draft, el("button", { rect: at(120) }, "Save"));
+  });
+  const range = page.document.createRange;
+  page.document.createRange = () => ({ ...range(), collapse() {} });
+  page.document.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+  const tab = standInTab(page);
+  tab.submits = 0;
+  tab.onInput = (method, params) => {
+    if (method === "Input.insertText" || (params.type === "rawKeyDown" && params.key === "Delete")) draw(after);
+    if ((params.type === "keyDown" && params.key === "Enter") || params.type === "mouseReleased") tab.submits++;
+  };
+  const { content } = await tab.driver.run("snapshot", {});
+  return { tab, ref: refOf(content, 'textbox "Draft"'), save: refOf(content, 'button "Save"') };
+}
+
+test("a contenteditable's placeholder break, preserved spaces and blank lines can be verified", async () => {
+  for (const [before, text, after, replace = false] of [
+    [["\n", null], "hello", ["hello", "hello"]],
+    [["old", "old"], "", ["\n", null], true],
+    [["first\n\n", ["first"], [null]], "two", ["first\ntwo", ["first"], ["two"]]],
+    [["start\n\n", "start", null, null], "end", ["start\nend", "start", null, "end"]],
+    [[""], "a\r\n\r\nb\n", ["a\n\n\nb\n\n", "a", [null], ["b"], [null]]],
+    [[""], "a  b", ["a b", "a  b"]],
+    [[""], " a  b ", ["\u00a0a\u00a0 b\u00a0", "\u00a0a\u00a0 b\u00a0"]],
+    [["end\u00a0", "end\u00a0"], "here", ["end here", "end here"]],
+  ]) {
+    const { tab, ref } = await editableTab(before, after);
+    const result = await tab.driver.run("type", { ref, text, replace, submit: true });
+    assert.deepEqual([result.ok, tab.submits], [true, 1], JSON.stringify({ before, text, after, result }));
+  }
+  const { tab, ref, save } = await editableTab(["\n", null], ["first\u00a0\n\n\nlast", "first\u00a0", [null], ["last"]]);
+  const result = await tab.driver.run("fill", { fields: [{ ref, text: "first \n\nlast", replace: false }], submit_ref: save });
+  assert.deepEqual([result.ok, tab.submits], [true, 1]);
+});
+
+test("an editor must keep each requested space, line break and character before Save or Enter", async () => {
+  for (const [text, after] of [
+    ["a  b", ["a b", "a b"]], ["a b", ["a b", "a  b"]], ["a b", ["a b", "a\tb"]],
+    [" a", ["a", "a"]], ["a ", ["a", "a"]], ["a\u00a0b", ["a b", "a b"]], ["a b", ["a\u00a0b", "a\u00a0b"]],
+    ["a\n\nb", ["a\nb", "a", ["b"]]], ["a\nb", ["a\n\n\nb", "a", [null], ["b"]]],
+    ["a\n", ["a", "a"]], ["\n", ["\n", null]], ["a\nb", ["ab", "ab"]],
+    ["a".repeat(400) + "z", ["a".repeat(400) + "!", "a".repeat(400) + "!"]],
+  ]) {
+    const { tab, ref, save } = await editableTab([""], after);
+    const result = await tab.driver.run("fill", { fields: [{ ref, text }], submit_ref: save });
+    assert.deepEqual([result.outcome_unknown, result.filled, tab.submits], [true, [], 0], JSON.stringify({ text, after, result }));
+  }
+  const { tab, ref } = await editableTab(["A\u00a0B", "A\u00a0B"], ["A Bx", "A Bx"]);
+  const result = await tab.driver.run("type", { ref, text: "x", submit: true });
+  assert.deepEqual([result.outcome_unknown, tab.submits], [true, 0]);
+});
+
+test("only contenteditable gets space equivalence, never an input or password", async () => {
+  for (const label of ["Full name", "Password"]) {
+    const tab = formTab();
+    const refs = await formRefs(tab);
+    const field = elementByLabel(tab, label);
+    tab.onInput = method => { if (method === "Input.insertText") field.value = "secret\u00a0"; };
+    const result = await tab.driver.run("type", { ref: label === "Password" ? refs.password : refs.name, text: "secret ", replace: true, submit: true });
+    assert.equal(result.outcome_unknown, true);
+    assert.deepEqual(inputsSent(tab), ["Input.insertText"]);
+    if (label === "Password") assert.doesNotMatch(JSON.stringify(result), /secret/);
+  }
+});
+
 // --- The outline with an action's result (#238) ------------------------------
 
 test("an action returns the page's outline when asked, and its result is unchanged otherwise", async () => {
