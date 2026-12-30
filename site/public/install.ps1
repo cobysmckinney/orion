@@ -853,6 +853,35 @@ function Install-Gizmo {
     return $Root
   }
 
+  # The checks before install.mjs runs can leave an error without a status.
+  # The installer itself writes both. Show its last five nonblank lines on
+  # failure, reading at most 4 KiB even if one line is very long. Write-Host
+  # keeps the exit code the only value returned to the caller.
+  function Read-InstallerResult {
+    param([hashtable]$Files)
+    $status = "$(Get-Content -LiteralPath $Files.Code -TotalCount 1 -ErrorAction SilentlyContinue)".Trim()
+    $code = 0
+    $reported = [int]::TryParse($status, [ref]$code)
+    if ($reported -and ($code -eq 0 -or $code -eq 3)) { return $code }
+    $limit = 4096
+    $tail = ''
+    try {
+      $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Files.Errors))
+      try {
+        if ($reader.BaseStream.Length -gt $limit) { $reader.BaseStream.Position = $reader.BaseStream.Length - $limit }
+        $tail = [Text.Encoding]::UTF8.GetString($reader.ReadBytes($limit)).TrimStart([char]0xFEFF)
+      } finally { $reader.Dispose() }
+    } catch { }
+    $said = @($tail -split '\r?\n' | Where-Object { $_.Trim() } | Select-Object -Last 5)
+    if ($said.Count) {
+      Clear-Running
+      foreach ($line in $said) { Write-Host ('    ' + ($line -replace '[\x00-\x1F\x7F-\x9F]', '?')) }
+    }
+    if ($reported) { return $code }
+    if (-not $said.Count) { Write-StepLine $marks.Fail 'Red' "The administrator's PowerShell ended before Gizmo's installer said how it went." }
+    return 1
+  }
+
   # install.mjs (and the desktop runtime, when it waits in $pending) as an
   # administrator, through Invoke-Elevated. install.mjs is in the temporary
   # folder too, so it is copied into Program Files\Wingman and run only if
@@ -969,8 +998,8 @@ function Install-Gizmo {
         if ($said -ne 'installed') { Stop-Install $(if ($said) { $said } else { "The administrator's PowerShell ended before it had put the desktop runtime in $runtimes." }) }
         Write-StepLine $marks.Ok 'Green' 'Desktop runtime' "Electron $($runtimePin.Version), signed by $(Get-RuntimeSigner $runtime.Path)"
       }
-      $code = "$(Get-Content -LiteralPath $files.Code -TotalCount 1 -ErrorAction SilentlyContinue)".Trim()
-      if ($code -eq '0' -or $code -eq '3') {
+      $code = Read-InstallerResult $files
+      if ($code -eq 0 -or $code -eq 3) {
         $launchers = "$(Get-Content -LiteralPath $files.Launchers -TotalCount 1 -ErrorAction SilentlyContinue)".Trim()
         $script:sharedLaunchers = $launchers -eq 'shared'
         if ($script:sharedLaunchers) { Write-StepLine $marks.Ok 'Green' 'Every user' 'Desktop, Start Menu and start at sign-in' }
@@ -980,11 +1009,7 @@ function Install-Gizmo {
         else { Write-Host '    Automatic updates are not on: turn them on in Settings, Updates.' -ForegroundColor DarkGray }
       }
       $script:detected = "$(Get-Content -LiteralPath $files.Detection -TotalCount 1 -ErrorAction SilentlyContinue)".Trim() -replace '[^\x20-\x7E]', '?'
-      if ($code -match '^-?\d+$') { return [int]$code }
-      $said = @(Get-Content -LiteralPath $files.Errors -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() } | Select-Object -Last 5)
-      foreach ($line in $said) { Write-Host "    $line" }
-      if (-not $said.Count) { Write-StepLine $marks.Fail 'Red' "The administrator's PowerShell ended before Gizmo's installer said how it went." }
-      return 1
+      return $code
     } finally {
       Remove-TreeNoFollow $work
       if ($pending.Download) { Remove-TreeNoFollow $pending.Download }
