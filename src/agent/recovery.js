@@ -82,6 +82,14 @@ export function installRecovery(ctx) {
 
   function restoreTaskState(session, pendingWorkspace = null) {
     const saved = session ?? {};
+    // /new and a successful /resume have replaced the history. Release the
+    // old request builder (including images) before the meter is read again.
+    ctx.contextStats = null;
+    ctx.memorySnapshot = null;
+    ctx.taskStartMessage = null;
+    // The old save marks also hold the last message and reply records.
+    recorded = null;
+    kept = null;
     forgetTaskPermissions(ctx.activeTaskEvidence);
     ctx.replyRecords = saved.replyRecords ?? [];
     ctx.botHandoff = saved.botHandoff ?? null;
