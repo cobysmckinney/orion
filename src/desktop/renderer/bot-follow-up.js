@@ -34,18 +34,21 @@ function excludesGuest(request, choices, afterBut = false) {
   const kind = !prefix ? "subject" : Object.keys(prefix.groups).find(key => prefix.groups[key]) ?? "other";
   const names = choices.filter(choice => choice.local).flatMap(choice => choice.bots)
     .flatMap(bot => [normalized(bot.name), normalized(bot.handle)]).sort((a, b) => b.length - a.length);
+  // A bot can be called "The Editor", so try the full name before "the" + name.
   const item = text => {
-    const start = text.startsWith("the ") ? 4 : 0;
-    const name = names.find(value => [value, value + "'s", value + "’s"].some(form => text.startsWith(form, start)) &&
-      !/^[\p{L}\p{N}]/u.test(text.slice(start + value.length)));
-    return name ? start + name.length : guests.exec(text)?.[0].length;
+    for (const start of text.startsWith("the ") ? [0, 4] : [0]) {
+      const name = names.find(value => text.startsWith(value, start) && !/^[\p{L}\p{N}]/u.test(text.slice(start + value.length)));
+      if (name) return start + name.length;
+    }
+    // "Agents shouldn't be included" can be about the draft.
+    return prefix ? guests.exec(text)?.[0].length : 0;
   };
   let rest = request.slice(prefix?.[0].length ?? 0).replace(/^either /, "");
   for (;;) {
     const length = item(rest);
     if (!length) return false;
     rest = rest.slice(length);
-    const next = /^ n?or /.exec(rest);
+    const next = /^(?:['’]s)? n?or /.exec(rest);
     if (!next) break;
     rest = rest.slice(next[0].length);
   }
