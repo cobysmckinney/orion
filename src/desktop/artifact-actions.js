@@ -43,7 +43,8 @@ async function checkFiles(source, paths) {
 // replace the source without changing the artifact id or version.
 // A research refresh keeps the original only while it is the same version
 // in the same chat. Once running, the user may look at another preview or
-// chat, or attach files to the next message.
+// chat, attach files to the next message, or close the window and let the
+// work finish without it (#1569).
 export function previewContext({ chats, displayed, lookup }, chatId, conversationId, id, version, updatedAt) {
   const source = displayed();
   const chat = chats.get(chatId);
@@ -58,7 +59,7 @@ export function previewContext({ chats, displayed, lookup }, chatId, conversatio
         record.botId !== source.record.botId || record.conversationId !== conversationId ||
         source.record.id !== id || source.record.version !== version || source.record.updatedAt !== updatedAt ||
         !isAbsolute(record.path) || source.record.path !== record.path || source.record.kind !== record.kind) throw changed();
-    if (writing && (!chat.agent.ready || (!running && chats.busy(chatId)) || chats.draining)) throw new Error('Wait for this conversation to be ready.');
+    if (writing && (!chat.agent.ready || (!running && (chats.busy(chatId) || chats.draining)))) throw new Error('Wait for this conversation to be ready.');
     return record;
   }
   // The file itself, read without a gap before the caller acts on it.

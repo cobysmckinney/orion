@@ -585,3 +585,29 @@ test("Stop during the comparison keeps the original report and both dates", asyn
   assert.equal(r.record().version, 1);
   assert.deepEqual(r.ledger(), first);
 });
+
+test("a comparison that is running when the window closes is saved, and a new one is refused (#1569)", async t => {
+  const answer = r => final(JSON.stringify({ claims: r.sources.map((_, i) => ({ id: "C" + (i + 1), source: i + 1, label: "Plan " + i,
+    status: "supported", value: i ? "$8" : r.run.price, quote: (i ? "Starter plan $8" : "Pro plan " + r.run.price) })) }));
+  // Closing the window takes the preview with it and leaves working chats running.
+  const closeWindow = (r, done) => { r.show(null); assert.equal(r.chats.drain({ pollMs: 10, onDone: done }), 1); };
+
+  for (const refreshing of [false, true]) {
+    const r = await researchChat(t, { slug: refreshing ? "closed-refresh" : "closed-save" });
+    const id = r.chats.activeChatId;
+    const answerId = r.snapshot().replyRecords.at(-1).id;
+    if (refreshing) { await r.save(); await r.settled(); }
+    r.run.price = "$12";
+    let input = refreshing ? await r.select() : null, finished = false;
+    r.run.extract = () => { closeWindow(r, () => { finished = true; }); return answer(r); };
+    assert.equal(refreshing ? await r.actions.refresh(...input) : await r.save(), true);
+    await t.waitFor(() => assert.ok(finished), { interval: 5, timeout: 10_000 });
+    assert.equal(r.chats.draining, true);
+    assert.match(r.html(), refreshing ? /Changed · \$10 → \$12/ : /\$12/);
+    const saved = r.html(), visits = r.visits.length;
+    await assert.rejects(r.actions.save(id, answerId));
+    if (refreshing) await assert.rejects(r.actions.refresh(...await r.select()));
+    assert.equal(r.html(), saved);
+    assert.equal(r.visits.length, visits);
+  }
+});
