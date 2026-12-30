@@ -1249,9 +1249,17 @@ test("session_read opens a saved session: redacted, bounded, tool results shorte
   assert.match(tool.text, /\[\d+ characters\]$/);
   const page = readSessionExcerpt(id, { offset: first.next_offset });
   assert.equal(page.messages[0].index, first.next_offset);
-  const near = readSessionExcerpt(id, { query: "firewall" });
-  assert.ok(near.messages.slice(0, 3).some((message) => /firewall rule added/.test(message.text)));
-  const end = readSessionExcerpt(id, { offset: near.total_messages - 1 });
+  for (const leading of [0, 100]) {
+    messages[62].content = `${"output ".repeat(leading)}firewall rule added ${"output ".repeat(200 - leading)}`;
+    const saved = leading ? saveSession({ messages }).id : id;
+    const hit = searchSessions("firewall").results.find(result => result.session_id === saved);
+    assert.match(hit.snippets[0].text, /firewall rule added/);
+    const near = readSessionExcerpt(hit.session_id, { query: "firewall" });
+    assert.equal(near.messages[2].index, 62);
+    assert.match(near.messages[2].text, /firewall rule added/);
+    assert.equal(near.next_offset, 71);
+  }
+  const end = readSessionExcerpt(id, { offset: first.total_messages - 1 });
   assert.equal(end.next_offset, undefined);
   assert.doesNotMatch(JSON.stringify(end), /sk-abcdefghijklmnopqrstuvwxyz123456/);
   assert.match(readSessionExcerpt(id, { query: "zebra" }).note, /No message matches/);
