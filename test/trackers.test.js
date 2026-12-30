@@ -493,3 +493,30 @@ test("the private store preserves forward fields, rejects links and restores a m
   await assert.rejects(saveCsv(exportTable(tracker_id, 2), join(link, "file.csv")), /symbolic link/);
   assert.equal(existsSync(join(target, "file.csv")), false);
 });
+
+test("receipts stay bounded in a tracker in daily use, and recent and creating requests can still be repeated", async () => {
+  const a = createBot({ name: "Inventory", mission: "Count loans." });
+  const save = forBot(args => saveTracker(args));
+  const created = await save(a.id, { action: "create", ...blank });
+  const { tracker_id } = created;
+  const added = await save(a.id, { action: "add", operation_id: "add", tracker_id, changes: [{ column: "Item", value: "Adapter" }, { column: "Units", value: "0" }] });
+  const edit = version => ({ action: "edit", operation_id: "edit-" + version, tracker_id, row_id: added.row_id, version, changes: [{ column: "Units", value: String(version) }] });
+  // A file from before the limit holds more. The next change trims it.
+  const path = join(BOTS_DIR, a.id, "trackers", "tables.json");
+  await save(a.id, edit(1));
+  const old = JSON.parse(readFileSync(path, "utf8"));
+  const [table] = old.tables;
+  const last = table.receipts.pop();
+  for (let i = 0; i < 3_000; i++) table.receipts.push({ ...last, key: i.toString(16).padStart(64, "0") });
+  table.receipts.push(last);
+  writeFileSync(path, JSON.stringify(old) + "\n");
+  let latest;
+  for (let version = 2; version <= 12; version++) latest = await save(a.id, edit(version));
+  const { receipts, rows, undo } = JSON.parse(readFileSync(path, "utf8")).tables[0];
+  assert.equal(receipts.length, 200);
+  assert.deepEqual([receipts[0].action, rows[0].version, undo.length], ["create", 13, 13]);
+  assert.deepEqual(await save(a.id, edit(12)), latest);
+  assert.deepEqual(await save(a.id, { action: "create", ...blank }), created);
+  // A forgotten edit still cannot run twice: its row has another version.
+  await assert.rejects(save(a.id, { ...edit(1), operation_id: "forgotten" }), /row changed/);
+});

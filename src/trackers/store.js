@@ -17,6 +17,9 @@ import { changedCells, checkCells, checkColumns, checkLabel, fields, integer, MA
 const MAX_TABLES = 32;
 const MAX_BYTES = 8 * 1024 * 1024;
 const KEEP_UNDO = 20;
+// A repeated request comes soon after the original: a retry, or a resumed
+// task. The receipts of a tracker in daily use must not fill the store.
+const KEEP_RECEIPTS = 200;
 const digest = value => fileRevision(canonicalJson(value));
 const hash = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const idOf = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
@@ -213,7 +216,7 @@ function resultOf(table, receipt) {
 
 // Plan against a disposable snapshot for approval and again under the
 // store lock to save. A successful operation has a durable receipt even
-// after later edits or undo. Look it up BEFORE comparing any versions.
+// after a later edit or undo, up to KEEP_RECEIPTS changes back. Look it up BEFORE comparing any versions.
 function prepare(book, args, signal, receiptOnly = false) {
   signal?.throwIfAborted();
   const action = args?.action;
@@ -238,6 +241,8 @@ function prepare(book, args, signal, receiptOnly = false) {
   const saved = { key, request, action, revision: table.revision, count: table.rows.length,
     ...(row_id && { row_id }), ...(version && { version }) };
   table.receipts.push(saved);
+  // The first receipt is the tracker's own creation.
+  if (table.receipts.length > KEEP_RECEIPTS) table.receipts.splice(1, table.receipts.length - KEEP_RECEIPTS);
   return { ...plan, result: resultOf(table, saved) };
 }
 
