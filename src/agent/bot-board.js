@@ -414,14 +414,15 @@ function brief(board, member, history, round, invitation) {
   ].join("\n");
 }
 
-function postOf(report) {
+export function postOf(report) {
   if (report.status === "failed" || report.status === "stopped") return blocked("This bot could not finish its check.");
   const text = [report.summary, ...report.findings.map(({ key, value, refs }) => [key, value, ...(refs ?? [])].join(" ")),
     ...report.gaps].filter(Boolean).join("\n").trim();
   if (!text) return blocked("This bot returned no findings.");
   if (report.truncated || text.length > MAX_BOT_POST) {
     const message = text.length > MAX_BOT_POST ? excerpt(text, MAX_BOT_POST - 1) : text;
-    return { status: "partial", truncated: true, message };
+    // "blocked" stays: the guest said so itself.
+    return { status: report.status === "complete" ? "partial" : report.status, truncated: true, message };
   }
   return { status: report.status, message: text };
 }

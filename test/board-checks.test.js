@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { datesIn, sameDate } from "../src/agent/reported-dates.js";
-import { assessBoard, comparesPrices, noteForAnswer, planChecks, recordReport } from "../src/agent/board-checks.js";
+import { assessBoard, checkInstructions, comparesPrices, contributionPlan, noteForAnswer, planChecks, recordReport } from "../src/agent/board-checks.js";
+import { postOf } from "../src/agent/bot-board.js";
+import { MAX_BOT_POST } from "../src/bot-handoff.js";
+import { buildReport } from "../src/subagents/report.js";
 
 test("delivery counts only in a request that compares prices", () => {
   for (const text of ["Compare the supplier quotes.", "Which offer is cheaper with shipping?", "Compare the bids: $95 or 106 USD."]) assert.equal(comparesPrices(text), true, text);
@@ -70,14 +73,30 @@ test("findings agree across notations, and only then", () => {
   }
 });
 
-test("a blocked report is named as incomplete, and one the host shortened is not", () => {
-  const note = result => {
+test("an incomplete report is named at any length, and a complete one the host shortened is not", () => {
+  const note = submission => {
     const board = { checks: planChecks("Compare the supplier quotes."), evidence: new Map(), requests: new Map() };
-    recordReport(board, { id: "a", handle: "Cedar" }, { findings: [], gaps: [] }, { message: "Half.", ...result });
+    const report = buildReport({ submission }, { profile: {}, observed: new Set(), changes: [], stats: {}, postLimit: MAX_BOT_POST });
+    recordReport(board, { id: "a", handle: "Cedar" }, report, postOf(report));
+    assert.deepEqual(assessBoard(board).unresolved, submission.status === "complete" && submission.summary.length < MAX_BOT_POST ? [] : ["@Cedar"]);
     return noteForAnswer(board, { current: {}, replyRecord: {} }, "Done.");
   };
-  assert.deepEqual([note({ status: "blocked" }), note({ status: "partial" }), note({ status: "partial", truncated: true }), note({ status: "complete" })],
-    ["Note: Incomplete report from @Cedar.", "Note: Incomplete report from @Cedar.", "", ""]);
+  const incomplete = "Note: Incomplete report from @Cedar.";
+  for (const length of [40, MAX_BOT_POST - 10, MAX_BOT_POST + 100]) for (const [status, gaps, expected] of [
+    ["partial", ["Delivery fee missing"], incomplete], ["blocked", ["Delivery fee missing"], incomplete], ["blocked", [], incomplete], ["complete", [], ""],
+  ]) assert.equal(note({ status, summary: "A base USD 95.".padEnd(length, "x"), gaps }), expected, status + " " + length);
+});
+
+test("a guest is asked only for the facts its own part needs", () => {
+  const cedar = { id: "a", handle: "Cedar" }, checks = planChecks("Compare the supplier quotes.");
+  const board = { lead: { handle: "Gizmo" }, checks, requests: new Set() };
+  for (const assignments of [undefined, { duties: [{ botId: "a", duty: "Find the base prices." }] }]) {
+    const plan = contributionPlan({ ...board, assignments }, cedar).join("\n");
+    assert.equal(plan.includes("Find the base prices."), Boolean(assignments));
+    assert.match(plan, /If your part needs a fee, date or approval you can't find, use submit_report with status partial/);
+    assert.doesNotMatch(plan, /a required fee/);
+  }
+  assert.match(checkInstructions(checks).join("\n"), /If a required fee, date or approval is not in the posts/, "the lead still checks the whole request");
 });
 
 test("a date or an approval is checked only when the request asks for one", () => {

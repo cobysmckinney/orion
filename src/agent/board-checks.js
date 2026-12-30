@@ -53,7 +53,7 @@ export function checkInstructions(checks, guest = false) {
     checks.independent && "Give separate initial assessments. Compare them only after both are in.",
     checks.delivery && "Label each offer. Obtain matching quantities, dates, currency, base price and mandatory fees or an explicit delivered amount. Add fees and verify both totals before naming the cheaper offer. Unknown fees are not zero.",
     checks.date && "Confirm the current date from the evidence.",
-    (checks.delivery || checks.date || checks.approval) && (guest ? "If you can't find a required fee, date or approval, use submit_report with status partial and name it in gaps." :
+    (checks.delivery || checks.date || checks.approval) && (guest ? "If your part needs a fee, date or approval you can't find, use submit_report with status partial and name it in gaps." :
       "If a required fee, date or approval is not in the posts, or they disagree, say so in the answer."),
     checks.approval && "Check who approved what. Missing approval is a gap, never permission to act.",
     checks.sources && (guest ? "Use submit_report findings with refs to sources actually read." : "Cite the sources that support each finding."),
@@ -81,8 +81,11 @@ export function recordReport(board, member, report, result) {
   // repeating its own claim. Keep separate facts through a clarification.
   const findings = new Map(prior?.findings);
   for (const finding of report.findings) findings.set(finding.key.trim().toLowerCase(), finding);
+  // The guest's own status, not "partial" because the host cut its text. A
+  // post that was withheld has none.
+  const status = result.message ? report.ownStatus ?? report.status ?? result.status : result.status;
   board.evidence.set(member.id, {
-    handle: member.handle, status: result.status, findings, gaps: report.gaps,
+    handle: member.handle, status, findings, gaps: report.gaps,
     message: result.message, truncated: result.truncated, requested: board.requests.has(member.id),
   });
 }
@@ -155,13 +158,12 @@ export function assessBoard(board, reply) {
     ["web", "document", "app"].includes(source.kind) && !source.incomplete && source.access !== "unavailable");
   if (unsourced) gaps.push("No supporting source was verified.");
   const silent = all.filter(item => !item.message);
-  const unresolved = all.filter(item => item.status !== "complete" || item.gaps.length).map(item => "@" + item.handle);
+  const unresolved = all.filter(item => item.status !== "complete" || item.truncated || item.gaps.length).map(item => "@" + item.handle);
   const corroborated = [...supported].filter(([key, item]) => item.reviewers > 1 && item.sources.size > 1 &&
     !differing.has(key)).map(([key]) => values.get(key).map(item => item.value).reduce((a, b) => b.length < a.length ? b : a));
   const partial = Boolean(conflicts.size || unsourced);
   return { gaps, unresolved, conflicts, differing, unsourced, partial, silent,
-    // A report the host shortened was complete.
-    incomplete: all.filter(item => item.message && item.status !== "complete" && !item.truncated),
+    incomplete: all.filter(item => item.message && item.status !== "complete"),
     corroborated: corroborated.length === values.size ? corroborated : [] };
 }
 

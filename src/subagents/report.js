@@ -175,7 +175,10 @@ export function buildReport(outcome, { profile, observed, changes, blockedRetrie
   }
   if (!summary && !findings.length && !gaps.length) gaps.push("No result returned.");
   const reportedGaps = entries(gaps, MAX_GAPS + 10);
-  if (status === "complete" && (gaps.length || truncated)) status = "partial";
+  if (status === "complete" && gaps.length) status = "partial";
+  // A board reads the guest's own status apart from what the host cut.
+  const ownStatus = status;
+  if (status === "complete" && truncated) status = "partial";
   return {
     action: "agent_report",
     agent: profile.name,
@@ -183,7 +186,7 @@ export function buildReport(outcome, { profile, observed, changes, blockedRetrie
     summary,
     findings,
     gaps: reportedGaps,
-    ...(truncated && { truncated: true }),
+    ...(truncated && { truncated: true, ...(postLimit && { ownStatus }) }),
     changes,
     // A refused retry has no action of its own in changes.
     ...(blockedRetries > 0 && { blocked_retries: blockedRetries }),
