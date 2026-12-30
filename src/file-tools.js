@@ -6,6 +6,7 @@ import {
 import { copyFile, cp, link, mkdtemp, readdir, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { removeTree, removeTreeSync } from "./core/remove-tree.js";
+import { lineContentEnd, nextLineBreak } from "./core/text-lines.js";
 import { deleteApprovalChanged, destructiveTarget, moveSourceRevision } from "./file-change-preview.js";
 import { retryBusyFile, retryBusyFileSync } from "./file-destination.js";
 import { finishLinkedMove, moveFileByCopy } from "./file-move.js";
@@ -228,24 +229,23 @@ export function searchFilesTool(args = {}) {
     }
     filesScanned++;
 
-    // Walk one line at a time, including the empty line after a final LF.
+    // Walk one line at a time, including the empty line after a final break.
     let start = 0;
     for (let number = 1; ; number++) {
       if (Date.now() > deadline) {
         stopReason = `Search stopped at the ${SEARCH_BUDGET_LABEL} time budget; results are partial.`;
         return false;
       }
-      const lf = content.indexOf("\n", start);
-      const end = lf < 0 ? content.length : content[lf - 1] === "\r" ? lf - 1 : lf;
-      const line = content.slice(start, end);
+      const next = nextLineBreak(content, start);
+      const line = content.slice(start, lineContentEnd(content, next));
       const match = regex.exec(line);
       if (match) matches.push({ file: fullPath, line: number, text: searchExcerpt(line, match) });
       if (matches.length >= maxResults) {
         stopReason = `Stopped at ${maxResults} matches (max_results cap).`;
         return false;
       }
-      if (lf < 0) break;
-      start = lf + 1;
+      if (next === -1) break;
+      start = next;
     }
     return undefined;
   };
