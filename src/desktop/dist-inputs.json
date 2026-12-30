@@ -4,7 +4,7 @@
   "output": "src/desktop/dist",
   "sources": {
     "scripts/build-inputs.js": "9bbe0e376c23f81c11e49c9edf958cb7015a7c156d7a91617b0ce58fbd912f93",
-    "src/approval-wording.js": "2bc8a2129e9a9451126acee95c5e3e57ec0bbda81d3b6376f1f5a8a83e01f689",
+    "src/approval-wording.js": "759e646d78d5a793dd449307a824deffc73fa2da8debe64d65715a377bb5f575",
     "src/apps/collaboration-directory.js": "02992ffc30019dcce6349ae05f56b6e416a77086bd6d643850f05a0e4a18a840",
     "src/apps/design-directory.js": "04c745a6163f39f67ae010011c37709a0267e4c5690a18311116c60ac25c89e1",
     "src/apps/directory.js": "3f683bd13c2d91a7f4bde535561ccc1fcdaae1cab891f8653caf9f223d3d666e",
@@ -169,7 +169,7 @@
     "src/desktop/renderer/model-picker-view.js": "d611a5bb6ff00cb071b4117722e66e0f684ed97fcde564c001e650f394362b6f",
     "src/desktop/renderer/nav-view.js": "cee5e8a51bd203aba1a2890cc9f171600c573a579528f697a7955d29a356bb9e",
     "src/desktop/renderer/outcome-tags.js": "24bea28b79837ecfaaa8886fdd5c6f6a94d35f5324ade819b2bde05047b61649",
-    "src/desktop/renderer/page-requests.js": "36277d9fa4c3bca1b8dc42a798fc111eb94dcd532ea9b1398405ae3123f1dc03",
+    "src/desktop/renderer/page-requests.js": "351727a11e14f584b79bc4c406d50f36e72a31cd013521ff153e541c93344d02",
     "src/desktop/renderer/panel-view.js": "1106affec58db0f2809e3ce73247f16f95c778c5d64bf8fedce3fc817b58bd8d",
     "src/desktop/renderer/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "src/desktop/renderer/pickers.css": "780df09892f3b754daf5f175997daddab4c1d01cf4158dd774701b844d190040",
@@ -216,7 +216,7 @@
     "src/graph/policy.js": "627921b9a4241f7f1fd5d8d5be87095669a49abee6be3d6a44f12f58a11fff06",
     "src/group-workflow.js": "e3eb11be977ecbd98dc7ebb03c8c1e3e304aa28af9c32667ce796b83ca88e308",
     "src/is-record.js": "f3e0f5d208909a27c07f55aa84aa1f2e6fd64f97a5ba7bbab734293a957a7b48",
-    "src/labs/list.js": "b10a65ac4579f17c17bdca8b45ee141ad1c0b19b4ce7af0369ab1f2e82b05dd1",
+    "src/labs/list.js": "0c142b3018529424ae03d39c5499c7fe1bcf997af04cc4fd741422dbae5a52a0",
     "src/labs/rules.js": "1941996cc65f736f3a772fab5cdfdaef2de9cbb5e4c610a164585760dbdb2a77",
     "src/learning/redact.js": "de47a6b813ce9e03b0a692dc7c41f932cc97c99eaf16068a8039ed835a69ad4f",
     "src/legacy-names.js": "814ba4c77d60d2f875e00c19a088404fb3eb7b0c00531dfb960e46faf609cf7d",
@@ -251,7 +251,7 @@
   },
   "outputs": {
     "assets/index.css": "adad23736ff19768744b77ab764fbba0c667d98a6eb92d6a0ba15b7a15130da7",
-    "assets/index.js": "c831d171283b89f0a99efd67c985e5e5e4932d380189f1159ac778f25e4f9812",
+    "assets/index.js": "d79f7bc18735c5ed7c57ef37b9fffa0370dd10b32a41ba602e58c3877f7f52df",
     "assets/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "aa4ddf2037fef9f67b5e4e0b74ad21aea0e003b0067a18bd7cce77b5ff088a60"
