@@ -1082,6 +1082,46 @@ test("a suggested archive leaves a corrected or recently used skill active", asy
   assert.ok(readSkillFile(name));
 });
 
+test("restoring a learned skill expires old archive approvals and starts a new inactivity period", async () => {
+  const { archiveSkill, restoreArchivedSkill, skillSnapshot } = await import("../src/learning/skill-store.js");
+  const { queueSuggestion } = await import("../src/learning/state.js");
+  const name = "old-report";
+  const day = 86_400_000;
+  applyProposal({ action: "create_skill", skill: skill({ name }) }, { mode: "auto" });
+  recordSkillUse(name, true, { replyId: "first" });
+  recordSkillUse(name, false);
+  const file = readSkillFile(name);
+  const old = new Date(Date.now() - 120 * day).toISOString();
+  writeFileSync(file.path, "\uFEFF" + file.raw.replace(/^(created|updated|last_used): .*/gm, `$1: ${old}`)
+    .replace("origin: learned", "origin: learned\nfuture_field: keep this"));
+  const before = readSkillFile(name);
+  const pass = (mode, now) => runCurator({ skills: readUserSkills(), mode, now, callModel: () => assert.fail("only one skill") });
+  assert.equal((await pass("suggest")).suggested, 1);
+  const [prior] = listSuggestions();
+  const legacy = queueSuggestion({ kind: "archive", name, expected: skillSnapshot(before), lastUsed: old,
+    createdAt: new Date(Date.now() - day).toISOString() });
+  archiveSkill(name);
+  const start = Date.now();
+  restoreArchivedSkill(name);
+  const restored = readSkillFile(name);
+  const activity = Date.parse(restored.meta.updated);
+  assert.ok(activity >= start && activity <= Date.now());
+  assert.deepEqual(restored.meta, { ...before.meta, updated: restored.meta.updated });
+  assert.equal(restored.body, before.body);
+  assert.match(restored.raw, /future_field: keep this/);
+  assert.equal(existsSync(join(ARCHIVE_DIR, name + ".md")), false);
+  assert.deepEqual(approveSuggestion(prior.id).reasons, ["stale"]);
+  assert.deepEqual(approveSuggestion(legacy.id).reasons, ["stale"]);
+  assert.deepEqual((await pass("auto")).archived, []);
+  assert.equal((await pass("suggest", activity + 60 * day)).suggested, 0);
+  assert.equal((await pass("suggest", activity + 60 * day + 1)).suggested, 1);
+  const fresh = listSuggestions().at(-1);
+  assert.equal(fresh.lastActivity, activity);
+  assert.equal((await pass("suggest", activity + 61 * day)).suggested, 0, "the new suggestion deduplicates against itself");
+  assert.equal(approveSuggestion(fresh.id).action, "archived");
+  assert.equal(readSkillFile(name), null);
+});
+
 test("the curator merges near-duplicates and archives unused skills; nothing is deleted", async () => {
   for (const [name, description] of [["clear-print-queue", "Clear a stuck print queue."], ["flush-print-jobs", "Flush stuck print jobs."], ["old-report", "Build the old weekly report."]]) {
     applyProposal({ action: "create_skill", skill: skill({ name, description }) }, { mode: "auto", skills: [] });

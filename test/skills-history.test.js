@@ -441,6 +441,42 @@ test("a second archived skill with the same name is listed and can be restored",
   assert.equal(update("1. the first demo, revised").version, 4, "the other archived copies still own versions 2 and 3");
 });
 
+test("a failed restore leaves the original learned skill in the archive", t => {
+  create("1. Keep this text.");
+  archiveSkill("demo");
+  const archived = join(ARCHIVE_DIR, "demo.md");
+  const original = readFileSync(archived, "utf8");
+  const rename = fs.renameSync;
+  const mock = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === join(SKILLS_DIR, "demo.md")) throw new Error("write failed");
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => restoreArchivedSkill("demo"), /write failed/); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(readFileSync(archived, "utf8"), original);
+  assert.equal(readSkillFile("demo"), null);
+  assert.equal(restoreArchivedSkill("demo").action, "unarchived");
+});
+
+test("a restore while an archive approval waits for the lock invalidates that approval", async t => {
+  const { runCurator } = await import("../src/learning/curator.js");
+  const { listSuggestions } = await import("../src/learning/state.js");
+  const { approveSuggestion } = await import("../src/learning/apply.js");
+  create("1. Keep this text.");
+  const { path, raw } = readSkillFile("demo");
+  const old = new Date(Date.now() - 90 * 86_400_000).toISOString();
+  writeFileSync(path, raw.replace(/^(created|updated): .*/gm, `$1: ${old}`));
+  await runCurator({ skills: readUserSkillFiles().skills, mode: "suggest" });
+  const [archive] = listSuggestions();
+  beforeNextSave(t, () => {
+    archiveSkill("demo");
+    restoreArchivedSkill("demo");
+  });
+  assert.deepEqual(approveSuggestion(archive.id).reasons, ["stale"]);
+  assert.match(readSkillFile("demo").body, /Keep this text/);
+});
+
 test("copies archived under the old timestamp names are listed and restorable", () => {
   mkdirSync(ARCHIVE_DIR, { recursive: true });
   writeFileSync(join(ARCHIVE_DIR, "demo.md"), "# Demo\n\nThe first.\n");
