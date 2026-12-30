@@ -8,8 +8,8 @@
 // delivered whole, it may add one note with those, and only what the answer
 // lacks. The outcome is Partial for a gap in them, whatever the answer says.
 import { quoteTotals, totalsForLead, totalsNote } from "./board-quotes.js";
-import { datesIn, sameDate } from "./reported-dates.js";
-import { sameCurrency, sameTimes, withoutTimes } from "./reported-values.js";
+import { datesIn, daysApart, sameDate } from "./reported-dates.js";
+import { OTHER_ZONE, sameCurrency, sameTimes, withoutTimes } from "./reported-values.js";
 
 // "Up to date" asks for no date, and "before the due date" sets a time limit.
 const otherDates = /\b(?:up|out)[- ]?(?:to|of)[- ]?date\b|\bto date\b|\b(?:by|before|until|after|ahead of|in time for|since) (?:(?:the|our|its|their|that|this|a) )?(?:\w+ )?(?:date|deadline)\b/gi;
@@ -102,12 +102,18 @@ const plainValue = value => value.normalize("NFKC").replace(/(?<![\d.,])(\d[\d,]
   .replace(/\b0(?=\d:\d\d)/g, "");
 
 // "120" and "120 seats" are one value, and so are two spellings of a date,
-// a time or a currency. Two currencies or two times never are.
+// a time or a currency. Two currencies or two times never are. null: the
+// times are in different zones, so this neither agrees nor disagrees.
 function sameValue(a, b) {
   const times = sameTimes(a, b);
   if (times === false || !sameCurrency(a, b)) return false;
   const [first, second] = [datesIn(a), datesIn(b)];
-  if (first.length === 1 && second.length === 1) return sameDate(first[0], second[0]) !== false;
+  if (first.length === 1 && second.length === 1) {
+    if (times !== OTHER_ZONE) return sameDate(first[0], second[0]) !== false;
+    // It can already be the next day in one of the zones.
+    return sameDate(first[0], second[0]) === false && daysApart(first[0], second[0]) > 1 ? false : null;
+  }
+  if (times === OTHER_ZONE) return sameValue(withoutTimes(a), withoutTimes(b)) && null;
   if (times) [a, b] = [withoutTimes(a), withoutTimes(b)];
   else if ((a.search(halfDay) < 0) !== (b.search(halfDay) < 0) && plainValue(a.replace(halfDay, "$1")) === plainValue(b.replace(halfDay, "$1"))) return true;
   const [left, right] = [factWords(plainValue(a)), factWords(plainValue(b))];
@@ -121,11 +127,13 @@ function sameValue(a, b) {
 // same label with another value is a disagreement only between contributors
 // who were asked to check the same thing. Otherwise it is worth a look.
 function factChecks(records, independent) {
-  const values = new Map(), differing = new Map(), supported = new Map();
+  const values = new Map(), differing = new Map(), supported = new Map(), unclear = new Set();
   for (const record of records) {
     for (const [key, { value, refs }] of record.findings) {
       const known = values.get(key) ?? [], said = { value, handle: record.handle };
-      if (known.length && (differing.has(key) || !known.some(item => sameValue(item.value, value)))) differing.set(key, [...known, said]);
+      const results = known.map(item => sameValue(item.value, value));
+      if (known.length && (differing.has(key) || results.every(same => same === false))) differing.set(key, [...known, said]);
+      if (results.includes(null)) unclear.add(key);
       values.set(key, [...known, said]);
       if (refs?.length) {
         const support = supported.get(key) ?? { reviewers: 0, sources: new Set() };
@@ -135,7 +143,7 @@ function factChecks(records, independent) {
       }
     }
   }
-  return { conflicts: independent ? differing : new Map(), differing, supported, values };
+  return { conflicts: independent ? differing : new Map(), differing, supported, values, unclear };
 }
 
 const shorten = (text, limit) => text.length > limit ? text.slice(0, limit - 1).trimEnd() + "…" : text;
@@ -154,7 +162,7 @@ export function assessBoard(board, reply) {
   const all = [...board.evidence.values()];
   const records = all.filter(item => item.message && ["complete", "partial"].includes(item.status));
   const { checks } = board, gaps = [];
-  const { conflicts, differing, supported, values } = factChecks(records, checks.independent);
+  const { conflicts, differing, supported, values, unclear } = factChecks(records, checks.independent);
   if (conflicts.size) gaps.push("Sources disagree on a required fact. Check the conflicting findings.");
   const unsourced = checks.sources && !supported.size && !reply?.sources?.some(source =>
     ["web", "document", "app"].includes(source.kind) && !source.incomplete && source.access !== "unavailable");
@@ -162,7 +170,7 @@ export function assessBoard(board, reply) {
   const silent = all.filter(item => !item.message);
   const unresolved = all.filter(item => item.status !== "complete" || item.truncated || item.gaps.length).map(item => "@" + item.handle);
   const corroborated = [...supported].filter(([key, item]) => item.reviewers > 1 && item.sources.size > 1 &&
-    !differing.has(key)).map(([key]) => values.get(key).map(item => item.value).reduce((a, b) => b.length < a.length ? b : a));
+    !differing.has(key) && !unclear.has(key)).map(([key]) => values.get(key).map(item => item.value).reduce((a, b) => b.length < a.length ? b : a));
   const partial = Boolean(conflicts.size || unsourced);
   return { gaps, unresolved, conflicts, differing, unsourced, partial, silent,
     incomplete: all.filter(item => item.message && item.status !== "complete"),

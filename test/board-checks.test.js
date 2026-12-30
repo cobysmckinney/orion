@@ -66,7 +66,18 @@ test("findings agree across notations, and only then", () => {
     // "3:00" may be either half of the day. A leading zero is a 24-hour
     // clock, so "03:00" is 3 AM and never 3 PM.
     ["3 PM", "3:00", true], ["3 PM", "15:00", true], ["3 PM", "3", true], ["03:00", "3 AM", true], ["03:00", "3:00 AM", true], ["03:00", "3:00", true],
-    ["03:00", "3 PM", false], ["03:00", "3:00 PM", false], ["3:00", "15:00", false], ["9 AM to 5 PM", "9:00-17:00", true], ["9 AM to 5 PM", "9 AM to 6 PM", false]]) {
+    ["03:00", "3 PM", false], ["03:00", "3:00 PM", false], ["3:00", "15:00", false], ["9 AM to 5 PM", "9:00-17:00", true], ["9 AM to 5 PM", "9 AM to 6 PM", false],
+    // A country, a scale or punctuation can stand between number and currency.
+    ["95 US dollars", "95 Canadian dollars", false], ["1.2 million USD", "1.2 million EUR", false], ["95k USD", "95k EUR", false],
+    ["USD: 95", "EUR: 95", false], ["95 (USD)", "95 (EUR)", false], ["95 US dollars", "USD: 95", true], ["95 (USD)", "95 dollars", true],
+    // A bare "$" is any currency written with it.
+    ...["ARS", "COP", "CLP", "TWD", "BRL", "MXN", "CAD"].map(code => ["$1000", code + " 1000", true]), ["$1000", "EUR 1000", false], ["ARS 1000", "CLP 1000", false],
+    // A different number of times differs only when none of them match.
+    ["March 14, 9 AM", "March 14, 6 PM to 8 PM", false], ["March 14, 9 AM", "March 14, doors 6 PM, show 8 PM", false],
+    ["March 14, 6 PM", "March 14, 6 PM to 8 PM", true], ["9 AM", "doors 6 PM, show 8 PM", false],
+    // Two zones cannot be compared, unless the day differs too.
+    ["March 14, 3 PM ET", "March 14, 12 PM PT", true], ["3 PM ET", "12 PM PT", true], ["March 14, 11 PM PT", "March 15, 2 AM ET", true],
+    ["March 14, 3 PM ET", "March 20, 12 PM PT", false], ["March 14, 3 PM ET", "March 14, 4 PM EST", false], ["March 14, 3 PM ET", "March 14, 3 PM", true]]) {
     const board = { checks: planChecks("Verify the facts independently."), evidence: new Map(), requests: new Map() };
     for (const [id, value] of [["A", a], ["B", b]]) recordReport(board, { id, handle: id }, { findings: [{ key: "Fact", value }], gaps: [] }, { status: "complete", message: "Done." });
     assert.equal(assessBoard(board).conflicts.size === 0, same, a + " | " + b);
