@@ -5,6 +5,7 @@ import {
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { sessionText } from "./session-encoding.js";
 import { hasPendingTasks, forgetTaskQueue } from "./task-queue.js";
 import { retryWhileBusy, withStoreLock } from "./store-file.js";
 import { fileRevision, readFileRevision, writeExclusiveFile } from "./file-writes.js";
@@ -16,10 +17,12 @@ import {
   SESSION_DIR, MAX_SESSION_BYTES, MAX_SESSION_MESSAGES, SESSION_TITLE_CHARS, CUSTOM_TITLE_CHARS, MAX_TOOL_CALLS, OPEN_CHATS_PATH,
   HISTORY_MAX_CONVERSATIONS, HISTORY_MAX_BYTES, SESSION_ID_PATTERN,
 } from "./constants.js";
-import { isInternalUserMessage } from "./context.js";
+import { isInternalUserMessage, isRealUserMessage } from "./context.js";
 import { savedKnowledgeHolds, validTaskEvidence } from './task-evidence.js';
 import { validOpenTask } from './agent/continuation.js';
-import { validPostId } from './agent/host-posts.js';
+import { acknowledgesWork, savedBotHandoff } from './bot-handoff.js';
+import { isSuccess } from './outcomes.js';
+import { endsWithPost, validPostId } from './agent/host-posts.js';
 // Per-task feature state (the batch ledger's taskBatch, for example).
 import { stepNote, stepActivity } from "./plan-details.js";
 import { MAX_REPLY_ITEMS, savedReplies } from "./reply-records.js";
@@ -232,6 +235,41 @@ function validTaskWorkspace(value, evidence) {
   return { taskId: value.taskId, plan: validPlan(value.plan), methods };
 }
 
+// Tie the optional draft to a real exchange. A failed edit can be
+// unanswered or have a plain reply reporting a guest failure. Verify
+// every later message so a tool, cancellation or report ends the chain.
+function conversationHandoff(value, replies, messages, taskId, leadId) {
+  const latest = replies.at(-1);
+  if (!value || !latest || latest.taskId !== taskId) return null;
+  let index = replies.length - 1;
+  let end = messages.length;
+  const carried = value.retryAfter ?? value.acknowledgedBy;
+  if (carried !== undefined) {
+    const guestFailure = reply => !value.direct && reply.outcome === "Partial";
+    if (carried !== latest.id || latest.id === value.replyId ||
+        (value.retryAfter !== undefined) !== (latest.outcome === "Needs attention" || guestFailure(latest))) return null;
+    while (index >= 0 && replies[index].id !== value.replyId) {
+      const reply = replies[index--];
+      if (reply.updates.length) return null;
+      if (isSuccess(reply.outcome) || guestFailure(reply)) {
+        const answer = messages[--end];
+        if (answer?.role !== "assistant" || answer.tool_calls?.length ||
+            (!guestFailure(reply) && !acknowledgesWork(messages[end - 1]?.content))) return null;
+      } else if (reply.outcome !== "Needs attention") return null;
+      const message = messages[--end];
+      if (!message || !isRealUserMessage(message) || message.sent_at !== reply.sentAt) return null;
+    }
+  }
+  const reply = replies[index];
+  const history = end === messages.length ? messages : messages.slice(0, end);
+  const last = history.at(-1);
+  if (!reply || last?.role !== "assistant" || last.tool_calls?.length || endsWithPost(history) ||
+      history.findLast(isRealUserMessage)?.sent_at !== (reply.updates.at(-1) ?? reply.sentAt)) return null;
+  const handoff = savedBotHandoff(value, reply, leadId);
+  if (!handoff || !carried) return handoff;
+  return value.retryAfter ? { ...handoff, retryAfter: latest.id } : { ...handoff, acknowledgedBy: latest.id };
+}
+
 export function serializeSession({ messages, summary = "", model = "", toolMode = "bridge", workspace = process.cwd(), conversationId = "", plan = [], activeSkills = [], taskEvidence = null, taskUpdate = null, taskWorkspace = null, openTask = null, toolGroups = [], approvalMode = null, taskNotes = [], directory = null, title, customTitle = false, kept, ...rest }) {
   if (typeof summary !== "string" || typeof model !== "string" || typeof workspace !== "string" ||
       typeof conversationId !== "string" || (conversationId && !SESSION_ID_PATTERN.test(conversationId)) ||
@@ -244,6 +282,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
   if (!evidence && taskEvidence != null && taskWorkspace != null) throw new Error('Invalid task evidence metadata: the task record cannot be saved.');
   const bound = validTaskWorkspace(taskWorkspace, evidence);
   const featureFields = validateFeatureSessionFields(rest, evidence?.taskId);
+  const botHandoff = conversationHandoff(rest.botHandoff, replies, safeMessages, evidence?.taskId, featureFields.botChat);
   // customTitle: the title is a name the user gave the conversation (renamed
   // in the sidebar or in History), not one taken from its first message.
   let named = null;
@@ -263,17 +302,10 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
     // worked in `workspace`, the directory Gizmo was started from.
     ...(normalizeDirectory(directory) ? { directory: normalizeDirectory(directory) } : {}),
     ...(replies.length && { replyRecords: replies }),
+    ...(botHandoff && { botHandoff }),
     ...(holds.length || rest.knowledgeHolds !== undefined ? { knowledgeHolds: holds } : {}),
     taskNotes: normalizeTaskNotes(taskNotes), messages: safeMessages,
   };
-}
-
-// Compact JSON: checkpoints rewrite the whole file at every tool boundary.
-// Pretty-printed files from older versions still load.
-function sessionText(payload) {
-  const text = JSON.stringify(payload);
-  if (Buffer.byteLength(text, "utf8") > MAX_SESSION_BYTES) throw new Error(`Session exceeds ${MAX_SESSION_BYTES} byte limit. Start /new or reduce context.`);
-  return text;
 }
 
 const temporaryPath = () => join(SESSION_DIR, `.session-${process.pid}-${randomUUID()}.tmp`);
@@ -411,7 +443,7 @@ function placeSession(id, temporary, payload, options) {
 }
 
 function writeSession(id, payload, options) {
-  const text = sessionText(payload);
+  const text = sessionText(payload, MAX_SESSION_BYTES);
   const revision = options?.ownerToken ? fileRevision(text) : undefined;
   ensureSessionDir();
   const temporary = temporaryPath();
@@ -491,7 +523,7 @@ function writeInWorker(temporary, payload) {
 }
 
 async function writeOnThisThread(temporary, payload) {
-  const text = sessionText(payload);
+  const text = sessionText(payload, MAX_SESSION_BYTES);
   const revision = fileRevision(text);
   const handle = await open(temporary, "wx", 0o600);
   try {

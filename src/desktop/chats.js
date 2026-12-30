@@ -15,6 +15,7 @@ import { CHAT_ID_PATTERN, SESSION_ID_PATTERN, BOT_ID_PATTERN } from "./ids.js";
 import { createReplayBuffer, REPLAY_LIMITS } from "./chats/replay-buffer.js";
 import { createChatListStore, validSelection, MAX_OPEN_CHATS, MAX_SAVED_CHATS, MAX_TITLE_CHARS, NEW_CHAT_TITLE } from "./chats/chat-list-store.js";
 import { createBotReports } from "./chats/bot-reports.js";
+import { draftBoard, handoffSummary } from "./chats/bot-handoffs.js";
 import { createBackgroundHandoff, BACKGROUND_NOTES } from "./chats/background-handoff.js";
 import { createTaskQueues } from "./chats/task-queue.js";
 import { hasPendingTasks } from "../task-queue.js";
@@ -184,6 +185,7 @@ export function createChatManager(options) {
 
   function summary(chat) {
     return {
+      ...handoffSummary(chat),
       id: chat.id, title: titleOf(chat), customTitle: chat.customTitle, status: statusOf(chat),
       phase: chat.background ? BACKGROUND_PHASE : chat.phase, background: Boolean(chat.background), promptKind: chat.promptKind, outcome: chat.lastOutcome, unseen: chat.unseen,
       ...(chat.pending && { pending: chat.pending }),
@@ -754,7 +756,7 @@ export function createChatManager(options) {
 
   // A command can reject its arguments after looking up a workflow. Keep
   // the staged files until a turn accepts them, without waiting for a reply.
-  async function submitDraft(chatId, text, attachmentIds = [], invitees) {
+  async function submitDraft(chatId, text, attachmentIds = [], invitees, handoff) {
     await whenStarted(chatId);
     const chat = getForInput(chatId);
     if (typeof text !== "string" || text.length > 100_000) throw new Error("Enter a message under 100,000 characters.");
@@ -762,7 +764,7 @@ export function createChatManager(options) {
         new Set(attachmentIds).size !== attachmentIds.length || attachmentIds.some(id => !chat.staged.has(id))) {
       throw new Error("An attachment is no longer available. Attach it again.");
     }
-    const board = invitees?.length ? bots.invitedBots(text, chat.botId, invitees) : bots?.invitationOptions?.(text, chat.botId);
+    const board = draftBoard(chats, bots, chat, text, invitees, handoff, attachmentIds.length > 0);
     if (!attachmentIds.length) {
       if (!text.trim()) throw new Error("Enter a message.");
       const { command, argument } = parseInput(text.trim());

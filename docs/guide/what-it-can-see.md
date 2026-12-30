@@ -22,7 +22,11 @@ An **@mention** in a new message invites a bot or a group to a board for that re
 
 Even without an **@mention**, a bot can propose a specialist. Gizmo compares your message with bot names and instructions on this computer. The suggestion contains handles and matching words from your message. It leaves out the specialists’ instructions and notebooks. By default, Gizmo shows you the question and asks before sharing with a new guest. If you choose **Always allow for all bots**, any bot can invite another in future desktop chats without asking. Remove **Bot invitations** in **Settings → Rules** to be asked again.
 
-Each guest sees your message, its own instructions and notebook, and the board posts, including earlier posts on that board. Earlier conversations, browser hand-backs and attachments stay with the lead bot. Guests can read public pages and connected Microsoft 365 data. They use your configured model service, just as the lead bot does.
+Each guest sees your message, its own instructions and notebook, and posts on this board. Guests can read public pages and connected Microsoft 365 data. They use your configured model service, just as the lead bot does.
+
+For an edit, check the name above the message. Use **×** to work with your current bot alone. Gizmo can keep a contributor’s work and original shared request with the conversation. A returning bot gets its own part. If a revision fails, “Try again” in that chat can give the same bot the edit it was asked to make.
+
+To continue from another open chat, choose the reply yourself. For a direct chat, only the specialist’s last piece of work goes back to that specialist. Gizmo skips a brief exchange of thanks or an unanswered request. Other chat history, browser hand-backs and attachments stay in their original chat.
 
 ## What leaves this computer
 

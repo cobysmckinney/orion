@@ -3,6 +3,14 @@
 export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true });
 export const MAX_INVITES = 4;
 
+// Use the same narrow retry wording to choose a recipient in the
+// composer and to restore that recipient's last shared direction.
+export function isBotRetry(text) {
+  if (text.length > 160) return false;
+  const request = text.trim().replace(/^@[\p{L}\p{M}\p{N}_~-]+[ ,:]+/u, "");
+  return /^(?:(?:can|could|would|will) you )?(?:please[ ,]+)?(?:try (?:that |it )?again|retry)(?:[ ,]+please)?[.!? ]*$/i.test(request);
+}
+
 const keyOf = text => text.normalize("NFKC").toLowerCase();
 export const handleOf = name => Array.from(name.normalize("NFKC").replace(/[^\p{L}\p{N}\p{M}_]+/gu, "-"))
   .slice(0, 40).join("").replace(/^-|-$/g, "") || "bot";

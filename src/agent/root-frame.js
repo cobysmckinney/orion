@@ -171,6 +171,9 @@ export function installRootFrame(ctx) {
 
     turn.history.push({ role: "user", content: text + attachmentText, sent_at: new Date().toISOString(),
       ...(attachments.length ? { attachments: attachments.map(attachmentRecord) } : {}) });
+    // A selected handoff already holds its own snapshot. A stopped,
+    // unrelated or independent turn must not revive the previous team.
+    ctx.botHandoff = null;
     accepted();
     // Where "earlier turns" end for this request: the task's first message,
     // so a continued (or automatically resumed) task keeps its own results
@@ -376,6 +379,7 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     turn.verificationFollowUp = false;
     Object.assign(turn, repetitionState());
     turn.invitationHint = "";
+    turn.finishBoard = null;
     if (turn.boardNote) {
       turn.boardNote = () => "The bot board closed when the user updated the request. No new invitations were sent.";
       turn.toolset = ctx.rootToolset();

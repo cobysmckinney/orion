@@ -163,6 +163,8 @@ export function createAgent(ui, dependencies = {}) {
     // The saved session this conversation reopens from (src/agent/recovery.js).
     get reopenSessionId() { return ctx.reopenSessionId(); },
     get conversationId() { return ctx.conversationId; },
+    // Host only. The desktop lists the contributors, never their work.
+    get botHandoff() { return ctx.botHandoff; },
     sessionSnapshot() { return ctx.sessionState(); },
     changeReply: (id, changes) => ctx.inWorkspace(() => changeReply(ctx, id, changes)),
     replyLocation: (id, index) => ctx.sourceLocations.get(id)?.get(index),

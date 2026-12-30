@@ -427,6 +427,12 @@ export function installSubagents(ctx) {
     const stats = { rounds: child.stats.rounds, tool_calls: child.stats.tool_calls, duration_ms: Date.now() - started };
     const report = buildReport(outcome, { profile, observed: child.observed, changes: changesFrom(child.taskEvidence, child.ownActions),
       blockedRetries: child.blockedRetries, stats });
+    // The report limit can truncate even a plain final answer. A reader
+    // may use an excerpt, but it cannot stand in for a completed draft.
+    if (boardMessage && String(outcome.submission?.summary ?? "").trim().length > report.summary.length) {
+      report.truncated = true;
+      if (report.status === "complete") report.status = "partial";
+    }
     recordDiagnostic("subagent_finished", { kind: profile.builtIn ? profile.name : "custom", outcome: report.status,
       rounds: stats.rounds, tool_calls: stats.tool_calls, duration_ms: stats.duration_ms, depth: child.depth });
     if (!boardMessage) child.sink.activity(`Finished (${report.status}) after ${stats.rounds} replies and ${stats.tool_calls} tool calls`);

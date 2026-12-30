@@ -94,10 +94,24 @@ export function invitedBots(text, sender, ids) {
   return boardFor(text, lead, roster, bots, recipients.map(bot => boardMember(bot, bots)));
 }
 
+// A follow-up is a new invitation to a subset of the last contributors.
+// Resolve their public identities first. The engine gets their current
+// private briefs only after checking the policy for this request.
+function continuingBots(text, sender, previous) {
+  const bots = listBots(intactJobs() ?? []);
+  const roster = botRosterHandles(bots);
+  const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
+  const members = previous.map(item => roster.find(bot =>
+    bot.id === item.id && bot.id !== lead?.id && bot.name === item.name && bot.handle === item.handle));
+  if (!lead || members.some(member => !member)) throw new Error('The bot list changed. Check who should continue this work.');
+  return { ...boardFor(text, lead, roster, bots, members), previous };
+}
+
 // What the chat manager (chats.js) needs for a bot's chat: the bot's name,
 // the conversation its chat last had, and the run reports the chat is owed.
 export const botChatDirectory = Object.freeze({
   invitedBots,
+  continuingBots,
   // Ordinary drafts only. Browser notes and attachment descriptions are
   // added to the lead's input later, never to the shareable message.
   invitationOptions(text, sender) {

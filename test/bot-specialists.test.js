@@ -50,7 +50,15 @@ test("an inbox request prefers the mail specialist over a writer who happens to 
     { id: "inbox", name: "Iris", prompt: "Review new mail, flag important messages and draft replies for me to check." },
   ];
   assert.equal((await match("Check my inbox for urgent messages.", bots))[0]?.id, "inbox");
-  assert.equal((await match("Draft a professional email from these rough notes.", bots))[0]?.id, "writer");
+  for (const text of ["Draft a professional email from these rough notes.", "Write an email to Maya.",
+    "Draft an email.", "Can you help me write an email?", "Compose a thank-you note to our sponsor."]) {
+    const matches = await match(text, bots);
+    assert.equal(matches[0]?.id, "writer", text);
+    assert.ok(matches[0].topics.every(topic => text.includes(topic)));
+  }
+  for (const text of ["Check my email.", "Find the draft email.", "Show my new mail."]) {
+    assert.equal((await match(text, bots))[0]?.id, "inbox", text);
+  }
 });
 
 test("a second role can cover another part of a request, but an identical role does not duplicate a suggestion", async () => {

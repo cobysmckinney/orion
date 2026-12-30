@@ -196,7 +196,7 @@ function AlwaysAllowStep({ prompt, view, onAnswer, onBack }) {
       {view.allowBot && choice('allow-bot', 'bot', 'Always allow for this bot',
         <>Only <strong>{view.approvalOwner}</strong>, including its future chats and scheduled work.</>)}
       {choice('always-confirm', 'always', 'Always allow for all bots', inviting
-        ? 'Guests can only read. Earlier messages, attachments and browser notes stay with the lead bot.'
+        ? 'Guests can only read. A returning bot can reuse its own work and original assignment. Other messages, attachments and browser notes stay with the lead bot.'
         : 'Every bot, including new bots and scheduled work. Saves a global rule.')}
     </div>
     <p className="subtext">Blocks still apply. Revoke in <SettingsLink tab="permissions" />.</p>
