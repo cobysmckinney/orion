@@ -39,7 +39,16 @@ export const SECTION_LIMIT = 2000;
 const quoted = text => text.split(/\r\n?|\n|\u2028|\u2029/).map(line => '> ' + line).join('\n');
 const newFile = 'Save it under a new, unused name. Leave the original, the attached copy and all existing files unchanged.';
 
-export function filePrompt(action, section = '') {
+export function filePrompt(action, section = '', kind) {
+  if (kind === 'xlsx') {
+    if (action === 'suggest') return 'Review the attached Excel workbook and suggest edits. Inspect formulas and their stored results. ' +
+      'Flag missing or potentially outdated results. Do not change the workbook or create a file.';
+    if (action === 'export') return 'Export a values-only .xlsx copy of the attached workbook. Use the stored cell values, including cached formula results. ' +
+      'Keep numeric zero as a number and identifiers with leading zeros as text. Leave missing formula results blank and list those cells. ' +
+      'Do not guess or recalculate. Omit formulas, charts and original formatting. If you cannot read all the cells, stop and explain what is missing. ' +
+      newFile + ' Check the exported values against the source and report any differences.';
+    if (action === 'revise') throw new Error('Choose whether to review edits or export a values-only workbook.');
+  }
   switch (action) {
     case 'ask': return 'I have a question about the attached file.\n\n';
     case 'summarize': return 'Summarize the attached file, including the main points and any next steps. Leave the file unchanged.';
@@ -55,12 +64,18 @@ export function filePrompt(action, section = '') {
   }
 }
 
-function reviewPrompt(review, version) {
+function reviewPrompt(review, { version, kind }, action) {
   if (!review?.key || !review.notes?.length || review.notes.some(note => note.stale || note.resolved || note.version !== version)) {
     throw new Error('Select open notes from this version.');
   }
   const edits = review.notes.map(note => quoted(`${note.section} — ${note.comment}`)).join('\n');
-  const text = `Create a revised version of the attached file from version ${version}. Make only these changes.\n\n${edits}\n\n${newFile}`;
+  let text;
+  if (kind === 'xlsx' && ['suggest', 'export'].includes(action)) {
+    const request = action === 'suggest' ? 'Consider these notes' : 'Apply only these edits to the values-only copy';
+    text = `${filePrompt(action, '', kind)}\n\n${request} for version ${version}.\n${edits}`;
+  } else if (kind !== 'xlsx' && action === 'review') {
+    text = `Create a revised version of the attached file from version ${version}. Make only these changes.\n\n${edits}\n\n${newFile}`;
+  } else throw new Error('Choose a review action for this file.');
   if (text.length > 50_000) throw new Error('Select fewer notes to fit in one message.');
   return text;
 }
@@ -71,14 +86,14 @@ function reviewPrompt(review, version) {
 export async function prepareFileDraft({ chatId, conversationId, artifact, action, section, review, current },
   { api, state, savedDraft, input, compose }) {
   const { id, version, updatedAt } = artifact;
-  const text = action === 'review' ? reviewPrompt(review, version) : filePrompt(action, section);
+  const text = review ? reviewPrompt(review, artifact, action) : filePrompt(action, section, artifact.kind);
   function check() {
     const { chats, list, selectedChatId } = state();
     const chat = chats[chatId];
     const summary = list.find(item => item.id === chatId);
     const file = chat?.artifacts.find(item => item.id === id);
     if (!current() || selectedChatId !== chatId || !conversationId || summary?.conversationId !== conversationId ||
-        !file || file.version !== version || file.updatedAt !== updatedAt) {
+        !file || file.version !== version || file.updatedAt !== updatedAt || file.kind !== artifact.kind) {
       throw new Error('The file or chat changed. Choose the file again.');
     }
     if (!chat.hydrated || !summary.ready) throw new Error('Wait for this conversation to open.');
@@ -91,7 +106,7 @@ export async function prepareFileDraft({ chatId, conversationId, artifact, actio
     }
   }
   check();
-  const selection = action === 'review' ? [{ key: review.key, ids: review.notes.map(note => note.id) }] : [];
+  const selection = review ? [{ key: review.key, ids: review.notes.map(note => note.id) }] : [];
   const attachments = await api.artifacts.stage(chatId, conversationId, id, version, updatedAt, action === 'compare', ...selection);
   if (!attachments.length) return false;
   try {

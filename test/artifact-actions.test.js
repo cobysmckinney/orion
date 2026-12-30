@@ -238,3 +238,31 @@ test('a review requires the bytes actually previewed even if the source stamp st
   assert.equal(chat.staged.size, 0);
   assert.deepEqual(stagedFiles(), []);
 });
+
+test('workbook drafts distinguish advice from a values-only export, including selected review notes', async () => {
+  const book = { ...artifact, name: 'Budget.xlsx', kind: 'xlsx' };
+  const r = renderer();
+  r.chat.artifacts = [book];
+  const run = (action, review) => r.run({ action, artifact: book, review });
+  const review = { key: 'review-id', notes: [{ section: 'Budget!A2', comment: 'Check ID', version: book.version, id: 'a' }] };
+  await assert.rejects(run('revise'), /values-only/);
+  await assert.rejects(run('review', review), /review action/);
+  await assert.rejects(r.run({ action: 'revise' }), /changed/);
+  assert.equal(r.calls.length, 0);
+  for (const notes of [undefined, review]) {
+    await run('suggest', notes);
+    const [advice] = r.composed.at(-1);
+    assert.match(advice, /Inspect formulas.*Do not change the workbook or create a file/);
+    await run('export', notes);
+    const [request, { attachments }] = r.composed.at(-1);
+    assert.match(request, /values-only.*cached formula results.*numeric zero.*leading zeros as text/);
+    assert.match(request, /missing formula results blank.*list those cells.*Do not guess or recalculate/);
+    assert.match(request, /Omit formulas, charts.*new, unused name.*all existing files unchanged/);
+    assert.doesNotMatch(request, /same format/);
+    for (const text of [request, advice]) assert.equal(text.includes('Budget!A2 — Check ID'), !!notes);
+    assert.deepEqual(r.calls.at(-1), [...args, false, ...(notes ? [{ key: review.key, ids: ['a'] }] : [])]);
+    assert.equal(attachments.length, 1);
+  }
+  assert.throws(() => filePrompt('export', '', 'html'), /Choose/);
+  assert.match(filePrompt('revise', '', 'pptx'), /revised version/);
+});

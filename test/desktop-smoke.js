@@ -3450,15 +3450,15 @@ try {
 
     // Local review controls belong to the app, outside the offline page.
     await clickBot('[aria-controls=file-review]');
-    const addReview = async (slide, comment) => {
+    const addReview = async (section, comment) => {
       await clickBot('#file-review button[aria-expanded=false]');
-      await fill('#file-review label:first-child textarea', 'Slide ' + slide + ', Overview');
+      await fill('#file-review label:first-child textarea', section);
       await fill('#file-review label:nth-child(2) textarea', comment);
       await clickBot('#file-review button[type=submit]:enabled');
       await until("!document.querySelector('#file-review form')");
     };
-    await addReview(2, 'Update heading');
-    await addReview(3, 'Correct the total');
+    await addReview('Slide 2, Overview', 'Update heading');
+    await addReview('Slide 3, Overview', 'Correct the total');
     await clickBot('#file-review [aria-label^="Edit note 1"]');
     await fill('#file-review label:nth-child(2) textarea', 'Quarterly results');
     await clickBot('#file-review button[type=submit]:enabled');
@@ -3591,6 +3591,69 @@ try {
       await until("!document.querySelector('.attachment-chip')");
       await fill('#input', '');
     } finally { dialog.showOpenDialog = picker; }
+    // A real workbook with formula results, a missing cache, an identifier
+    // and a chart. Neither choice sends the message or changes this file.
+    const budget = readFileSync(join(import.meta.dirname, 'fixtures/budget-with-chart.xlsx'));
+    writeFileSync(workbookPath, budget);
+    await selectArtifact("document.getElementById('artifact-reload').click()");
+    await pageUntil("document.body.textContent.includes('=SUM(B2:C2)')");
+    await until("!!document.querySelector('.file-actions')");
+    await chooseAction('More');
+    assert.equal(await js("document.querySelector('.file-actions').textContent.includes('Create a revised version')"), false);
+    await chooseAction('Export a values-only copy');
+    await until("!!document.querySelector('.workbook-notice')");
+    assert.match(await js("document.querySelector('.workbook-notice').textContent"), /stored values.*drops formulas, charts.*won’t recalculate/);
+    assert.equal(await js("document.getElementById('input').value"), '');
+    assert.equal(await js("document.querySelectorAll('.attachment-chip').length"), 0);
+    await shotAcross('workbook-export', async () => {
+      await chooseAction('Cancel');
+      await chooseAction('Export a values-only copy');
+    }, async () => {
+      assert.equal(await js(`(() => {
+        const panel = document.querySelector('.file-actions').getBoundingClientRect();
+        const notice = document.querySelector('.workbook-notice');
+        const draft = notice.parentElement.querySelector('button');
+        return draft.getAttribute('aria-describedby') === notice.id &&
+          notice.getBoundingClientRect().top >= panel.top && draft.getBoundingClientRect().bottom <= panel.bottom + 1;
+      })()`), true);
+    });
+    await chooseAction('Cancel');
+    assert.equal(await js("document.querySelector('.workbook-notice')"), null);
+    assert.equal(await js("document.querySelectorAll('.attachment-chip').length"), 0);
+    const saveDialog = dialog.showSaveDialog;
+    const exactCopy = join(fixture, 'Budget copy.xlsx');
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: exactCopy });
+    try {
+      await clickBot('#artifact-save[aria-label="Save a copy"]');
+      await until("document.querySelector('#artifact-panel').textContent.includes('Saved a copy as Budget copy.xlsx')");
+      assert.deepEqual(readFileSync(exactCopy), budget);
+    } finally { dialog.showSaveDialog = saveDialog; }
+    await chooseAction('Review suggested edits');
+    await until("document.getElementById('input')?.value.includes('Do not change the workbook or create a file') && document.querySelectorAll('.attachment-chip').length === 1");
+    await clickBot('.attachment-chip button');
+    await until("!document.querySelector('.attachment-chip')");
+    await fill('#input', '');
+    await chooseAction('More');
+    await chooseAction('Export a values-only copy');
+    await chooseAction('Draft export request');
+    await until("document.getElementById('input')?.value.startsWith('Export a values-only') && document.querySelectorAll('.attachment-chip').length === 1");
+    assert.match(await js("document.getElementById('input').value"), /missing formula results blank.*new, unused name/);
+    await clickBot('.attachment-chip button');
+    await until("!document.querySelector('.attachment-chip')");
+    await fill('#input', '');
+    await clickBot('[aria-controls=file-review]');
+    await addReview('Budget!B2', 'Round up to 50');
+    await clickBot('#file-review [aria-label^="Include note 1"]');
+    await chooseAction('Export a values-only copy');
+    await until("!!document.querySelector('#file-review .workbook-notice')");
+    assert.equal(await js("document.getElementById('input').value"), '');
+    await chooseAction('Draft export request');
+    await until("document.getElementById('input')?.value.includes('Budget!B2 — Round up to 50') && document.querySelectorAll('.attachment-chip').length === 1");
+    assert.match(await js("document.getElementById('input').value"), /Apply only these edits to the values-only copy/);
+    assert.deepEqual(readFileSync(workbookPath), budget);
+    await clickBot('.attachment-chip button');
+    await until("!document.querySelector('.attachment-chip')");
+    await fill('#input', '');
     await js("document.getElementById('panel-close').click()");
     await until("!document.getElementById('artifact-panel')");
     // A new conversation in the chat starts without the old one's artifacts.

@@ -23,3 +23,6 @@
 .file-review li input[type=checkbox] { margin-right: 6px; vertical-align: middle; }
 .file-review li p { margin: 4px 0 0; }
 .file-review .file-actions-row { gap: 6px; }
+.workbook-actions { margin: 5px 0; padding: 4px 0; border-top: 1px solid var(--line); }
+.workbook-actions .file-actions-row { gap: 6px; margin-top: 6px; }
+.workbook-notice { margin: 8px 0; font-size: var(--t-small); line-height: 1.5; }

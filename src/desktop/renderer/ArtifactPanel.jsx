@@ -3,6 +3,7 @@ import { Button, FormError, useLoader } from './ui.jsx';
 import { useSubmission } from './EditorForm.jsx';
 import { SECTION_LIMIT } from './file-draft.js';
 import { FileReview } from './FileReview.jsx';
+import { WorkbookActions } from './WorkbookActions.jsx';
 import { Icon, IconButton, CloseButton } from './Icons.jsx';
 import { PanelHead } from './PanelHead.jsx';
 import { useStage } from './use-stage.js';
@@ -129,6 +130,7 @@ function FileView({ chatId, conversationId, artifact, onDraft, onOpenLink, onErr
 // Inline controls keep focus and the section field outside the native
 // preview. No page text, selection or script crosses into the renderer.
 function FileActions({ chatId, conversationId, artifact, onDraft }) {
+  const workbook = artifact.kind === 'xlsx';
   const [more, setMore] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const reviewButton = useRef(null);
@@ -171,16 +173,18 @@ function FileActions({ chatId, conversationId, artifact, onDraft }) {
     </div>
     {stale && <p role="status" className="caption">The file changed. Review it again and add fresh notes. Earlier notes can’t be used.</p>}
     <div id="file-review" hidden={!reviewing}>
-      {notes.data ? <FileReview version={artifact.version} data={notes.data} preparing={saving}
-        save={async change => notes.setData(await review(change))} onPrepare={selection => run('review', selection)} />
+      {notes.data ? <FileReview version={artifact.version} workbook={workbook} active={reviewing} data={notes.data} preparing={saving}
+        save={async change => notes.setData(await review(change))} onPrepare={(selection, action = 'review') => run(action, selection)} />
         : notes.error ? <FormError>{notes.error}</FormError> : <p role="status">Loading notes…</p>}
     </div>
     <div id="more-file-actions" hidden={!more}>
       <div className="file-actions-row">
         <Button small variant="text" ref={explain} aria-expanded={explaining} aria-disabled={saving}
           onClick={() => { if (!saving) { setExplaining(!explaining); setError(''); } }}>Explain this section</Button>
-        <Button small variant="text" aria-disabled={saving} onClick={() => run('suggest')}>Suggest improvements</Button>
-        <Button small variant="text" aria-disabled={saving} onClick={() => run('revise')}>Create a revised version</Button>
+        {!workbook && <>
+          <Button small variant="text" aria-disabled={saving} onClick={() => run('suggest')}>Suggest improvements</Button>
+          <Button small variant="text" aria-disabled={saving} onClick={() => run('revise')}>Create a revised version</Button>
+        </>}
         <Button small variant="text" aria-disabled={saving} onClick={() => run('compare')}>Compare with another file</Button>
       </div>
       {explaining && <form className="file-section" onSubmit={event => { event.preventDefault(); run('explain'); }}>
@@ -193,10 +197,11 @@ function FileActions({ chatId, conversationId, artifact, onDraft }) {
           <Button small variant="text" aria-disabled={saving} onClick={() => { if (!saving) closeSection(); }}>Cancel</Button>
         </div>
       </form>}
+      {workbook && more && <WorkbookActions disabled={saving} onChoose={action => run(action)} />}
     </div>
     <p className="caption" role="status">{saving ? 'Preparing attachments…' : reviewing
       ? 'Only selected notes go into the draft. Nothing is sent. Notes stay open until you resolve them.'
-      : 'Adds a copy to a draft you can edit before sending.'}{more && !saving && ' Revisions request a new file.'}</p>
+      : 'Adds a copy to a draft you can edit before sending.'}{more && !workbook && !saving && ' Revisions request a new file.'}</p>
     <FormError>{error}</FormError>
   </div>;
 }

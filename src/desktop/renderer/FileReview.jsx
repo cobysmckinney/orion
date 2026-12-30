@@ -1,11 +1,12 @@
 import React, { useRef, useState } from 'react';
 import { Button, FormError } from './ui.jsx';
 import { useSubmission } from './EditorForm.jsx';
+import { WorkbookActions } from './WorkbookActions.jsx';
 import { REVIEW_LIMITS } from '../../artifacts/review.js';
 
 // The section is entered by hand. This form never reads or modifies the
 // preview page and has no way to send a message.
-export function FileReview({ version, data, preparing, save, onPrepare }) {
+export function FileReview({ version, workbook, active, data, preparing, save, onPrepare }) {
   const [editor, setEditor] = useState(null);
   const [selected, setSelected] = useState([]);
   const add = useRef(null);
@@ -27,9 +28,11 @@ export function FileReview({ version, data, preparing, save, onPrepare }) {
       <strong>Version {version}</strong>
       <Button small ref={add} aria-disabled={saving || preparing} aria-expanded={!!editor}
         onClick={() => { if (!saving && !preparing) editor ? cancel() : edit({ section: '', comment: '' }); }}>{editor ? 'Cancel' : 'Add note'}</Button>
-      {!editor && <Button small variant="primary" disabled={saving || preparing || !chosen.length}
+      {!workbook && !editor && <Button small variant="primary" disabled={saving || preparing || !chosen.length}
         onClick={() => onPrepare({ key, notes: chosen })}>Create a revised version</Button>}
     </div>
+    {workbook && active && !editor && chosen.length > 0 && <WorkbookActions disabled={saving || preparing}
+      onChoose={action => onPrepare({ key, notes: chosen }, action)} />}
     {editor && <form className="file-section" onSubmit={submit} onKeyDown={event => {
       if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); if (!saving) cancel(); }
     }}>
