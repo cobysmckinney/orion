@@ -48,6 +48,92 @@ test("both recall tools and indexed terms redact automatic, renamed and imported
   assert.deepEqual(searchSessions("RedDoor75").results, []);
 });
 
+test("session_read centers long replies on the redacted match and can continue inside the reply", async () => {
+  const before = "notes ".repeat(750) + " \t\n".repeat(500) + "password=RedDoor75 ";
+  const reply = before + "Ｒｅｓｔａｒｔｉｎｇ the print queue. " + "step ".repeat(720) + "Final instruction.";
+  const saved = saveSession({ messages: [
+    { role: "user", content: "How did that go?" }, { role: "assistant", content: reply },
+  ] });
+  const { results: [hit] } = await session_search({ query: "restarting" });
+  assert.equal(hit.session_id, saved.id);
+  assert.match(hit.snippets[0].text, /Ｒｅｓｔａｒｔｉｎｇ the print queue/);
+  for (const query of ["restarting", "restart"]) {
+    const page = await session_read({ session_id: saved.id, query });
+    assert.equal(page.next_offset, undefined, "there is no later message");
+    assert.equal(page.partial, true);
+    const match = page.messages[1];
+    assert.match(match.text, /password=<redacted> Ｒｅｓｔａｒｔｉｎｇ the print queue/);
+    assert.ok(match.char_offset > 0);
+    assert.equal(match.next_char_offset, match.char_offset + 2_000);
+    assert.doesNotMatch(JSON.stringify(page), /RedDoor75/);
+  }
+  let at = 0;
+  const redacted = reply.replace("RedDoor75", "<redacted>");
+  for (let chunk = 0; chunk < 5; chunk++) {
+    const page = await session_read({ session_id: saved.id, offset: 1, char_offset: at });
+    const [message] = page.messages;
+    assert.equal(message.index, 1);
+    assert.equal(message.char_offset, at);
+    const text = redacted.slice(at, at + 2_000).replace(/\s+/g, " ").trim();
+    assert.ok(message.text.includes(text));
+    assert.doesNotMatch(JSON.stringify(page), /RedDoor75/);
+    if (chunk === 4) {
+      assert.match(message.text, /Final instruction\.$/);
+      assert.equal(message.next_char_offset, undefined);
+    } else {
+      assert.equal(message.next_char_offset, at + 2_000);
+      at = message.next_char_offset;
+    }
+  }
+});
+
+test("session_read continues bounded tool output with the message index and validates character offsets", async () => {
+  const content = "a ".repeat(145) + "sk-abcdefghijklmnopqrstuvwxyz123456 " + "b ".repeat(560) + "tail marker " + "c ".repeat(100) + "outside";
+  const { id: session_id } = saveSession({ messages: [
+    { role: "user", content: "Run the check." },
+    { role: "assistant", content: null, tool_calls: [{ id: "read", type: "function", function: { name: "read_file", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "read", content },
+    { role: "assistant", content: "Done." },
+  ] });
+  const first = await session_read({ session_id });
+  assert.equal(first.messages[1].next_char_offset, 300);
+  assert.equal(first.messages[2].text, "Done.");
+  const message = first.messages[1];
+  assert.doesNotMatch(message.text, /abcde|123456/);
+  let at = message.next_char_offset;
+  for (let page = 1; page <= 4; page++) {
+    const part = await session_read({ session_id, offset: message.index, char_offset: at });
+    assert.equal(part.messages.length, 1);
+    assert.equal(part.next_offset, 2);
+    const [tool] = part.messages;
+    assert.equal(tool.role, "tool");
+    assert.equal(tool.char_offset, page * 300);
+    assert.ok(tool.text.length < 340);
+    assert.doesNotMatch(JSON.stringify(part), /abcde|123456|outside/);
+    if (page === 4) assert.match(tool.text, /tail marker/);
+    at = tool.next_char_offset;
+  }
+  assert.equal(at, undefined, "the tool excerpt ends at the indexed 1,500 characters");
+  for (const args of [{ char_offset: 1 }, { offset: 8, char_offset: 0 },
+    ...[-1, 1.5, "3", 1_500].map(char_offset => ({ offset: 1, char_offset }))]) {
+    assert.match((await session_read({ session_id, ...args })).error, /char_offset/);
+  }
+  await withBotKnowledge(otherBot, async () => {
+    assert.match((await session_read({ session_id, offset: 1, char_offset: 300 })).error, /No readable saved session/);
+  });
+});
+
+test("a character page preserves a Unicode character that straddles the limit", async () => {
+  const { id: session_id } = saveSession(chat("x".repeat(1_999) + "📘 end"));
+  const first = await session_read({ session_id });
+  const [message] = first.messages;
+  assert.equal(message.next_char_offset, 1_999);
+  assert.ok(message.text.isWellFormed());
+  const last = await session_read({ session_id, offset: message.index, char_offset: message.next_char_offset });
+  assert.equal(last.messages[0].text, "…📘 end");
+  assert.equal(last.messages[0].next_char_offset, undefined);
+});
+
 test("old unredacted titles leave the cache even on a first search by an empty bot", async () => {
   const saved = saveSession(chat("Beacon password=RedDoor75"));
   mkdirSync(INDEX_DIR, { recursive: true });

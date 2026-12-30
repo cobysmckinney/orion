@@ -360,10 +360,14 @@ it in `versions/active.json` (a beta release that stable has overtaken stops
 being beta's), and removes releases that no channel and no running Gizmo
 uses. It never writes over the installed files, which a running Gizmo may
 be using; the launcher starts the new release the next time Gizmo starts.
-The bootstrap itself decides only two things: a git checkout or a copy from
-before 5.2 is left alone without asking the server, and a copy whose channel
-already runs the newest release downloads nothing beyond the manifest. It
-keeps the copy's channel unless `GIZMO_CHANNEL` is set, and exits with 0 when
+The bootstrap leaves a git checkout or a copy from before 5.2 alone without
+asking the server. A copy whose channel already runs the newest release
+downloads nothing beyond the manifest. For a Stable update, the bootstrap
+also checks what the launcher will start after the signed installer returns.
+An older installer can save Stable while leaving Beta active. In that case
+setup exits with 1 and explains how to install Stable in a new empty folder.
+Only the release's own installer writes the selection. Setup keeps the
+copy's channel unless `GIZMO_CHANNEL` is set, and exits with 0 when
 it installed or updated, 3 when there was nothing to do, 1 when it failed.
 `test/installer-update.test.js` and `test/site.test.js` publish releases that
 carry this checkout's installer and updater (`test/installer-release.js`), so

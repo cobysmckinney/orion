@@ -93,6 +93,9 @@ export function installContextReport(ctx) {
     if (!clear && !tokens) return `Enter the window in tokens, between ${MIN_WINDOW_TOKENS.toLocaleString("en-US")} and ${MAX_WINDOW_TOKENS.toLocaleString("en-US")}, or clear.`;
     setProviderWindow(provider.id, endpoint.model, tokens);
     const budget = ctx.applyContextBudget(readTunables().tunables, ctx.contextEndpoints());
+    // Keep the request breakdown, but measure it against the window we just confirmed.
+    const { request } = stats();
+    if (request) request.budget = budget;
     return `${clear ? "Cleared the saved window" : "Saved"} for ${endpoint.model} on ${provider.name}. ${describeContextBudget(budget, endpoint.model)}`;
   }
 

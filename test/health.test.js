@@ -305,6 +305,9 @@ test("baseline save merges partial runs", () => {
   assert.equal(baseline.checks.a.status, "ok");
   assert.equal(baseline.checks.b.status, "ok");
   assert.equal(baseline.created_at, "2026-11-02T00:00:00Z");
+  const unavailable = [{ name: "a", status: "error" }, { name: "b", status: "skipped" }];
+  assert.equal(health.saveBaseline({ at: "2026-11-03T00:00:00Z", computer: "pc", results: unavailable }, path), null);
+  assert.deepEqual(health.readBaseline(path), baseline);
 });
 
 test("a run and its baseline record the PowerShell edition, and a comparison says when they differ", async () => {
@@ -313,7 +316,8 @@ test("a run and its baseline record the PowerShell edition, and a comparison say
     run: async (loader) => {
       const path = Buffer.from(/FromBase64String\('([^']+)'\)/.exec(loader)[1], "base64").toString("utf8");
       const directory = join(path, "..");
-      writeFileSync(join(directory, "result.json"), JSON.stringify({ is_admin: false, ps_edition: "Core", checks: { disk_space: { data: { volumes: [] } } } }));
+      const disk = { volumes: [{ drive: "C:", size: 500 * GB, free: 100 * GB }] };
+      writeFileSync(join(directory, "result.json"), JSON.stringify({ is_admin: false, ps_edition: "Core", checks: { disk_space: { data: disk } } }));
       return { stdout: "edith-done" };
     } });
   assert.equal(run.ps_edition, "Core");

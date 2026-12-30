@@ -6,6 +6,7 @@ import { releasedReplyWriter } from "../sessions.js";
 import { notifyRequestFinished } from "../features/index.js";
 import { isRoutineReply, looksLikeCorrection } from "../learning/digest.js";
 import { isCompleted } from "../outcomes.js";
+import { readTunables } from "../config.js";
 import { sideRequest } from "./side-request.js";
 import { backgroundRoute, withBackgroundModel } from "./background-model.js";
 
@@ -60,6 +61,7 @@ export function installLearningHook(ctx) {
 
   function baseEvent() {
     return { conversationId: ctx.conversationId, skills: ctx.userSkills, headless: ctx.isHeadless(),
+      reviewBudget: () => ctx.applyContextBudget(readTunables().tunables).chars,
       callModel, notify, activity: (text, level) => { if (!ctx.closed) ui.activity(text, level); } };
   }
 
@@ -68,11 +70,14 @@ export function installLearningHook(ctx) {
   function offerTeamChat(board, replyId) {
     const { chatId, conversationId } = ctx;
     const route = backgroundRoute(ctx);
+    // A new foreground request preempts the idle exchange. It does not
+    // invalidate the previous reply while its counts wait for the lock.
+    const canRecord = () => !ctx.closed && ctx.conversationId === conversationId &&
+      !ctx.knowledgeHolds.length && ctx.replyRecords.some(reply => reply.id === replyId && !reply.feedback) &&
+      backgroundRoute(ctx).identity === route.identity;
     ctx.dependencies.teamChats.offer({
-      chatId, board, policy: ctx.dependencies.machinePolicy,
-      current: () => !ctx.closed && !ctx.operation && ctx.conversationId === conversationId &&
-        !ctx.knowledgeHolds.length && ctx.replyRecords.some(reply => reply.id === replyId && !reply.feedback) &&
-        backgroundRoute(ctx).identity === route.identity,
+      chatId, board, policy: ctx.dependencies.machinePolicy, canRecord,
+      current: () => !ctx.operation && canRecord(),
       withModel: (signal, run) => withBackgroundModel(ctx, route, signal, () => run(callModel)),
     });
   }
@@ -109,14 +114,15 @@ export function installLearningHook(ctx) {
     };
     const recordNotice = notice => {
       if (ctx.closed) return;
+      const action = learnedAction(notice);
       if (!sameChat()) {
-        if (notice.status === "applied" && recordReleased) {
-          try { recordReleased(learnedAction(notice)); }
+        if (action && recordReleased) {
+          try { recordReleased(action); }
           catch { /* The original checkpoint may have been removed. Never write to the new chat. */ }
         }
         return;
       }
-      if (notice.status === "applied") changeReply(ctx, info.replyId, { learned: notice });
+      if (action) changeReply(ctx, info.replyId, { action });
       notify(notice);
     };
     notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, watchReview, canLearn, notify: recordNotice, kind: request.kind, outcome, info,
