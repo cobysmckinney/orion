@@ -411,12 +411,27 @@ function completeHostResult(saved, run) {
     ...(run.timed_out ? { timed_out: true } : {}), ...(run.cancelled ? { cancelled: true } : {}) };
 }
 
-// The budget of a whole WinRM run: connecting, then each wave of `parallel`
-// hosts with its own timeout. It is not cut to run_shell's 300 s, which would
-// stop hosts still waiting for their turn.
-export function winRmRunBudget(hostCount, parallel, timeoutMs) {
-  const waves = Math.ceil(hostCount / Math.max(1, parallel));
-  return Math.min(MAX_INTERNAL_TIMEOUT_MS, OPEN_TIMEOUT_MS * 2 + waves * (timeoutMs + 2_000) + 10_000);
+// Mirror buildWinRmScript's sequential connection groups. With a cold cache
+// each endpoint may need every distinct address, throttled within its group.
+function winRmOpeningWaves(hosts, parallel) {
+  const groups = new Map();
+  for (const host of hosts) {
+    const key = JSON.stringify([host.port, host.use_ssl, host.credential_path, host.endpoints]);
+    if (!groups.has(key)) groups.set(key, { addresses: new Set(), attempts: host.endpoints.length });
+    groups.get(key).addresses.add(host.address);
+  }
+  let waves = 0;
+  for (const { addresses, attempts } of groups.values()) waves += Math.ceil(addresses.size / parallel) * attempts;
+  return waves;
+}
+
+// Commands run after all connections open. Each named host needs its own
+// command slot, including aliases that shared a connection.
+export function winRmRunBudget(hosts, parallel, timeoutMs) {
+  const limit = Math.max(1, parallel);
+  const openingMs = winRmOpeningWaves(hosts, limit) * OPEN_TIMEOUT_MS;
+  const commandMs = Math.ceil(hosts.length / limit) * (timeoutMs + 2_000);
+  return Math.min(MAX_INTERNAL_TIMEOUT_MS, openingMs + commandMs + 10_000);
 }
 
 // Returns the WinRM transport: (request) => per-host results. `sessionFor`
@@ -428,7 +443,7 @@ export function createWinRmTransport({ sessionFor, credentialDir } = {}) {
     const directory = mkdtempSync(join(tmpdir(), "orion-remote-"));
     try {
       const spec = { hosts: hosts.map((host) => winRmHostSpec(host, { credentialDir })), command, timeout_ms: timeoutMs, parallel, open_timeout_ms: OPEN_TIMEOUT_MS, result_dir: directory };
-      const budget = winRmRunBudget(hosts.length, parallel, timeoutMs);
+      const budget = winRmRunBudget(spec.hosts, parallel, timeoutMs);
       const run = await session.run({ command: buildWinRmScript(spec), timeout_ms: budget }, { signal, maxTimeoutMs: budget });
       const saved = readHostResults(directory, hosts);
       if (saved.some(Boolean)) {

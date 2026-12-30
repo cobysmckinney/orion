@@ -650,11 +650,47 @@ test("WinRM run: sessions are created, reused, recreated when broken; per-host t
 
 test("a WinRM fan-out has the budget of all its waves, past run_shell's 300 s, and internal callers may raise a session's limit", async () => {
   const { normalizeShellTimeout } = await import("../src/shell.js");
+  const { MAX_INTERNAL_TIMEOUT_MS } = await import("../src/constants.js");
   // 30 hosts, 8 at a time, 90 s each: four waves.
-  assert.ok(remote.winRmRunBudget(30, 8, 90_000) > 4 * 90_000);
-  assert.ok(remote.winRmRunBudget(1, 1, 300_000) > 300_000, "one host at the maximum is not cut off by the outer limit");
+  const specs = Array.from({ length: 30 }, (_, i) => remote.winRmHostSpec(winHost(`web${i}`)));
+  assert.ok(remote.winRmRunBudget(specs, 8, 90_000) > 4 * 90_000);
+  assert.ok(remote.winRmRunBudget(specs.slice(0, 1), 1, 300_000) > 300_000, "one host at the maximum is not cut off by the outer limit");
+  assert.equal(remote.winRmRunBudget([...specs, ...specs], 1, 300_000), MAX_INTERNAL_TIMEOUT_MS);
   assert.equal(normalizeShellTimeout(900_000), 300_000, "tool arguments stay capped");
   assert.equal(normalizeShellTimeout(900_000, 1_200_000), 900_000);
+});
+
+test("WinRM budget covers sequential groups and each opening wave on both session limits", async () => {
+  const limitsFor = async hosts => {
+    let limits;
+    const session = { run: async ({ timeout_ms }, { maxTimeoutMs }) => {
+      limits = [timeout_ms, maxTimeoutMs];
+      return { not_executed: true };
+    } };
+    const winrm = remote.createWinRmTransport({ sessionFor: () => session });
+    await winrm({ hosts, command: "'done'", parallel: 8, timeoutMs: 1_000 });
+    return limits;
+  };
+  const groups = Array.from({ length: 5 }, (_, i) => winHost(`port${i}`, { port: 6000 + i, endpoint: "PowerShell.7" }));
+  const sequential = await limitsFor(groups);
+  assert.ok(Math.min(...sequential) > 5 * 12_000, "five 12-second openings must fit before commands start");
+  assert.deepEqual(sequential, [88_000, 88_000]); // Five opens, one command wave and the run margin.
+
+  const list = Array.from({ length: 9 }, (_, i) => winHost(`wave${i}`));
+  const fixed = await limitsFor(list.map(host => ({ ...host, endpoint: "PowerShell.7" })));
+  const auto = await limitsFor(list);
+  assert.deepEqual(fixed, [46_000, 46_000]); // Two opening waves and two command waves.
+  assert.deepEqual(auto, fixed.map(ms => ms + 2 * 15_000), "each wave may need the second endpoint");
+  list[8].address = list[0].address;
+  assert.deepEqual(await limitsFor(list), [46_000, 46_000], "aliases share openings but still need two command waves");
+});
+
+test("WinRM budget separates settings even when addresses match", () => {
+  const spec = remote.winRmHostSpec(winHost("one", { endpoint: "PowerShell.7" }));
+  const groups = [spec, { ...spec, use_ssl: true }, { ...spec, credential_path: "fixture-a" },
+    { ...spec, credential_path: "fixture-b" }, { ...spec, endpoints: ["Microsoft.PowerShell"] },
+    { ...spec, endpoints: remote.winRmEndpoints("auto") }];
+  assert.equal(remote.winRmRunBudget(groups, 8, 1_000), 7 * 15_000 + 3_000 + 10_000);
 });
 
 test("WinRM recovery distinguishes queued, issuing, running and finished hosts", async () => {
