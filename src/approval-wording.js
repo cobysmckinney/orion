@@ -59,6 +59,7 @@ const EFFECT_TITLES = Object.freeze({
   save_document: "Gizmo wants to save a file",
   save_memory: "Save this memory?",
   replace_notebook: "Replace this bot’s notebook?",
+  change_tracker: "Review this tracker change",
   run_command: "Gizmo wants to run a command",
   submit_form: "Gizmo wants to send a form",
   publish_issue: "Gizmo wants to post a public GitHub issue",

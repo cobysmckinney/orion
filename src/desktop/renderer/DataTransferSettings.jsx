@@ -26,7 +26,7 @@ export function DataTransferSettings({ onError }) {
   });
   const busy = saving || restarting;
   return <SettingsGroup id="settings-transfer" title="Move to another computer"
-    description="Move your bots, their skills and memory, conversations, scheduled tasks, tools, rules and settings in one folder. On the new computer, choose Import setup on the welcome screen to review it."
+    description="Move your bots, their skills, memory and trackers, conversations, scheduled tasks, tools, rules and settings in one folder. On the new computer, choose Import setup on the welcome screen to review it."
     action={<span className="folder-list">
       <Button small icon="folder" disabled={busy} onClick={() => run('export')}> Export…</Button>
       <Button small disabled={busy} onClick={() => run('preview')}>Import…</Button>

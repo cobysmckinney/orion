@@ -127,7 +127,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
         <span role="status">Draft restored</span>
         <Button small variant="text" onClick={() => { setForm(initial); setRestored(null); setAddingInstructions(false); }}>Start over</Button>
       </div>}
-      {duplicate && <p className="page-note">The copy starts with a fresh notebook, skills and memory. Messages and scheduled tasks stay with the original bot.</p>}
+      {duplicate && <p className="page-note">The copy starts with a fresh notebook, skills and memory. Messages, trackers and scheduled tasks stay with the original bot.</p>}
       <div className="bot-form">
         <div className="bot-fields">
           {creating ? <>
@@ -186,7 +186,7 @@ export function DeleteBotDialog({ bot, onDelete, onCancel }) {
     <EditorForm className="delete-bot" onCancel={onCancel} submitVariant="danger" submitLabel="Delete bot" savingLabel="Deleting…"
       onSubmit={remove} submitDisabled={!onDelete} cancelLabel={onDelete ? 'Cancel' : 'Close'}>
       <div className="profile-header"><h2><BotAvatar id={bot.id} size={36} />{label}</h2></div>
-      <p className="row-text">This stops work in progress and deletes {tasks.length ? `${taskCountText(bot)}, the notebook, skills, memory and reports` : 'the notebook, skills, memory and reports'}.</p>
+      <p className="row-text">This stops work in progress and deletes {tasks.length ? `${taskCountText(bot)}, ` : ''}the notebook, skills, memory, trackers and reports.</p>
       <p className="row-text">Saved messages, files and shared sign-ins stay on this computer.</p>
       {onDelete && bot.hasPrivateBrowser && <Toggle id="delete-bot-browser" label="Clear this bot’s separate browser" checked={clear} onChange={setClear}
         description="Sign out of websites and clear site data, cache and browsing history for this bot only." />}

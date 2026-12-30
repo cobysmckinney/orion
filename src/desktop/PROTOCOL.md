@@ -1246,6 +1246,12 @@ in main.
 | `subagents.remove(name)` | `subagent-delete` | `name`: text | Invalid subagent. |
 | `customTools()` | `custom-tools` | none | |
 | `libraryCounts()` | `library-counts` | none | |
+| `trackers.list(botId)` | `trackers:list` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
+| `trackers.read(botId, fields)` | `trackers:read` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `fields`: an object | Invalid tracker query. |
+| `trackers.choose(botId)` | `trackers:choose` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
+| `trackers.create(botId, fields)` | `trackers:create` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `fields`: an object | Invalid tracker. |
+| `trackers.change(botId, fields)` | `trackers:change` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `fields`: an object | Invalid row change. |
+| `trackers.exportCsv(botId, id, revision)` | `trackers:export` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `id`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `revision`: a safe integer, at least 1 | Invalid tracker export. |
 | `memories(botId)` | `memories` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
 | `relatedMemories(botId, query)` | `memory-related` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `query`: text of at most 512 characters, not blank | Invalid memory query. |
 | `saveMemory(botId, fields)` | `memory-save` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `fields`: an object | Invalid memory. |

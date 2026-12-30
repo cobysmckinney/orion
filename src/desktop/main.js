@@ -17,6 +17,7 @@ import { createTeamChats } from '../learning/team-chats.js';
 import { teamworkView, setTeamScope, decideTeamwork } from '../learning/teamwork.js';
 import { createDesktopTransfers } from './data-move.js';
 import { createPstackImporter, pstackCatalog } from './pstack.js';
+import { createTrackerLibrary } from './trackers.js';
 import * as bots from './bots-data.js';
 import { hasTaskThread, ownerOf } from '../bot-tasks.js';
 import { runNotificationEvent } from './run-summaries.js';
@@ -1020,6 +1021,27 @@ function installDataHandlers(scheduler) {
   handle('overview', () => data.overviewView());
   handle('library-counts', () => data.libraryCounts());
   handle('usage-report', period => data.usageReportView(period));
+  const csvFilters = [{ name: 'CSV', extensions: ['csv'] }];
+  const trackers = createTrackerLibrary({
+    chooseCsv: async () => {
+      const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+        title: 'Review a CSV for a tracker', filters: csvFilters, properties: ['openFile'],
+      });
+      return canceled ? null : filePaths[0];
+    },
+    chooseExport: async ({ name, count }) => {
+      const { canceled, filePath } = await dialog.showSaveDialog(window, {
+        title: `Export all ${count} rows of “${name}” to a new CSV`, filters: csvFilters, defaultPath: 'Tracker.csv',
+      });
+      return canceled ? null : filePath;
+    },
+  });
+  handle('trackers:list', data.forBot(trackers.list));
+  handle('trackers:read', data.forBot(trackers.read));
+  handle('trackers:choose', data.forBot(trackers.choose));
+  handle('trackers:create', data.forBot(trackers.create));
+  handle('trackers:change', data.forBot(trackers.change));
+  handle('trackers:export', data.forBot(trackers.exportCsv));
   handle('memories', data.forBot(data.memoriesView));
   handle('memory-related', data.forBot(data.relatedMemories));
   handle('memory-save', data.forBot(data.saveMemoryFromDesktop));

@@ -111,6 +111,7 @@ function BotLibrary({ bot, onManage, onOpenPanel }) {
     <h3>Knowledge</h3>
     <div className="bot-panel-group">
       <Destination icon="memory" label="Memory" detail="Standing instructions and relevant facts" onClick={() => onManage('memory')} />
+      <Destination icon="table" label="Trackers" onClick={() => onManage('trackers')} />
       <Destination icon="layers" label="Skills" onClick={() => onManage('skills')} />
     </div>
     <h3>Workspace</h3>

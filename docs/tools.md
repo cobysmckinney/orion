@@ -108,6 +108,12 @@ Exact accounting of CSV rows by ID (up to 100 rows, 20 per page); source and met
 
 The results CSV starts with the source ID column, followed by `decision`, `label` and `effect`. If the ID column has one of those exact names, only the matching result header changes to `result_decision`, `result_label` or `result_effect`. You can reuse the original `id_column` when starting a batch from that export.
 
+### tracker_read, tracker_create, tracker_change, tracker_export
+
+The [Trackers tab](bots-and-schedules.md#keep-a-tracker-across-chats) and the `trackers` tool group share the current bot’s local tables. Call `tracker_read` with no arguments to list them. Supply `tracker_id` to read rows in column order. Use an exact `filter` with `column` and `value`, `group_by` for group counts, and `sum` for a number column. The filter, matching `row_count` and sums describe the entire selection. Only the list of rows or groups is paged. Continue with the same query and `revision`, passing `next_start` as `start` and any `next_offset` as `offset` for a split item.
+
+Creation, row changes and exports each need interactive approval. Create a blank table or supply the reviewed CSV’s path, `source_sha256` from `extract_document` and all headers in order with their types. A row edit names its `row_id` and `version`. Undo names the tracker revision. Give each creation or change a new `operation_id` and reuse it with identical arguments to retrieve the original receipt on retry. On conflict, read again. Export writes all rows of the specified revision to a new CSV.
+
 ## Artifacts
 
 ### create_artifact(type, title, path, overwrite, html, page, slides, theme)

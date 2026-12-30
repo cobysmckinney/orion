@@ -5,6 +5,7 @@ import { BotAvatar, BotBadge, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor } from './AvatarPicker.jsx';
 import { BotEditor, Computer, DeleteBotDialog, TaskEditor } from './BotEditor.jsx';
 import { MemoryPage } from './MemoryPage.jsx';
+import { Trackers } from './Trackers.jsx';
 import { SkillsPage } from './SkillsPage.jsx';
 import { EditorDialog } from './EditorForm.jsx';
 import { SchedulerLine, ScheduleFileNotice } from './ScheduleParts.jsx';
@@ -16,11 +17,11 @@ import { orion, botChatAfterSave, libraryOwnerProps } from './bots-view.js';
 
 const api = window.orion;
 
-function BotDetails({ bot, section, profile, skills, memory, onComputer, onEditTask, children }) {
+function BotDetails({ bot, section, profile, skills, memory, trackers, onComputer, onEditTask, children }) {
   const [tab, setTab] = useState(section);
   const [visited, setVisited] = useState([section]);
   const primary = bot.id === orion.id;
-  const sections = ['Profile', 'Tasks', 'Memory', 'Skills', 'Computer'];
+  const sections = ['Profile', 'Tasks', 'Memory', 'Skills', 'Trackers', 'Computer'];
   function select(next) {
     setTab(next);
     if (!visited.includes(next)) setVisited([...visited, next]);
@@ -41,6 +42,7 @@ function BotDetails({ bot, section, profile, skills, memory, onComputer, onEditT
     {/* Fetch each library only on its first visit, then keep its drafts and pending saves. */}
     {visited.includes('skills') && <div hidden={tab !== 'skills'}>{skills}</div>}
     {visited.includes('memory') && <div hidden={tab !== 'memory'}>{memory}</div>}
+    {visited.includes('trackers') && <div hidden={tab !== 'trackers'}>{trackers}</div>}
     <div hidden={tab !== 'computer'}><Computer bot={bot} onSave={onComputer} /></div>
     {tab === 'tasks' && <>
       {children}
@@ -191,7 +193,8 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
     return <BotDetails key={profile.id} bot={profile} section={section} profile={form} onComputer={act} onEditTask={editTask}
       skills={<SkillsPage embedded owner={profile} {...library} refresh={refresh} onError={onError} onCompose={onCompose} />}
-      memory={<MemoryPage embedded {...library} directory={bots} refresh={refresh} onError={onError} onOpenSession={onOpenSession} />}>
+      memory={<MemoryPage embedded {...library} directory={bots} refresh={refresh} onError={onError} onOpenSession={onOpenSession} />}
+      trackers={<Trackers api={api} botId={library.botId} refresh={refresh} />}>
       {!profile.runsDisabled && <div className="task-shortcuts">
         <Button small icon="clock" onClick={() => setDraft({ watch: true })}>Watch for a reply</Button>
         <Button small icon="bell" onClick={() => setDraft({ event: true })}>New event trigger</Button>

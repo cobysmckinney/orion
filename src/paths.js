@@ -34,6 +34,23 @@ export function resolveAbsPath(pathStr) {
   return isAbsolute(expanded) ? expanded : _resolve(workspaceDirectory(), expanded);
 }
 
+// Whether any existing component of a path is a symbolic link or junction.
+// Comparing canonical and resolved strings instead would flag every Windows
+// path, since canonical paths are case-folded and expand 8.3 short names.
+export function pathHasSymlink(path) {
+  const absolute = resolveAbsPath(path);
+  const { root } = parse(absolute);
+  for (let current = absolute; current !== root; current = dirname(current)) {
+    try {
+      if (lstatSync(current).isSymbolicLink()) return true;
+    } catch (err) {
+      if (err.code !== "ENOENT" && err.code !== "ENOTDIR") throw err;
+    }
+    if (dirname(current) === current) break;
+  }
+  return false;
+}
+
 // realpathSync.native asks the OS for the final path, which also expands
 // Windows 8.3 short names (C:\Users\COBYMC~1) that realpathSync keeps.
 function realPath(value) {
@@ -181,7 +198,7 @@ const privateFiles = () => inEveryDataFolder([CONFIG_PATH, PROVIDERS_PATH, LEGAC
 // Task recaps and reports can contain several bots' private work. Only the
 // scoped history and task tools may retrieve it for a model.
 const privateRecords = [SESSION_DIR, MEMORY_DIR, FILE_UNDO_DIR, TASK_QUEUES_DIR, SCHEDULE_RUNS_DIR,
-  join(CONFIG_DIR, "learning"), join(CONFIG_DIR, "index")];
+  join(CONFIG_DIR, "learning"), join(CONFIG_DIR, "trackers"), join(CONFIG_DIR, "index")];
 const privateFolders = () => inEveryDataFolder([...privateRecords, join(CONFIG_DIR, "graph"), join(CONFIG_DIR, "apps"), join(CONFIG_DIR, "keys"),
   join(CONFIG_DIR, "credentials"), CRASH_DIR, BROWSER_PROFILE_DIR]);
 

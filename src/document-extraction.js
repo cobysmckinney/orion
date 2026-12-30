@@ -239,13 +239,19 @@ function parse(bytes, format, signal, deadline) {
   if (format === 'text') return { ...withOmitted(lines(text, signal, deadline), encodingWarnings), header: null, encoding };
   return { ...withOmitted(csv(text, format === 'tsv' ? '\t' : ',', signal, deadline), encodingWarnings), encoding };
 }
+// Whole CSV records before a model-facing page can split a wide row.
+// Consumers that need every record must refuse complete === false.
+export function readCsvSource(path, signal, deadline = Date.now() + TIME_MS) {
+  const { bytes, sha } = load(resolveAbsPath(path), signal, deadline);
+  return { ...parse(bytes, 'csv', signal, deadline), sha };
+}
+
 // Reuse the protected path and strict CSV parser; resume re-reads the exact file.
 export function collectCsvBatch(args = {}, context = {}) {
   if (typeof args.path !== 'string' || !args.path.trim() || extname(args.path).toLowerCase() !== '.csv' ||
       typeof args.id_column !== 'string' || !args.id_column || args.id_column.length > 100) throw new Error('Batch needs a CSV path and ID column.');
   const deadline = Date.now() + TIME_MS;
-  const { bytes, sha } = load(resolveAbsPath(args.path), context.signal, deadline);
-  const { header, items, complete } = parse(bytes, 'csv', context.signal, deadline);
+  const { header, items, complete, sha } = readCsvSource(args.path, context.signal, deadline);
   if (complete === false) throw new Error('The CSV was only partially read. Remove extra blank lines or split it into batches of at most 100 data rows.');
   if (!header || items.length > 100 || new Set(header).size !== header.length) throw new Error('Batch requires a unique CSV header and at most 100 data rows.');
   const column = header.indexOf(args.id_column);
@@ -324,25 +330,25 @@ function rowSlice(parts, from, to) {
   return text;
 }
 // Whole items from `start` while they fit one page, at most `count` of them.
-function wholeItems(data, start, count) {
+function wholeItems(data, start, count, budget) {
   const items = [];
   let used = 1;
   for (const item of data.items.slice(start - 1, start - 1 + count)) {
     used += itemJson(item).length + 1;
-    if (used > MAX_PAGE_CHARS) break;
+    if (used > budget) break;
     items.push(item);
   }
   return items;
 }
 // An item too large for a page is returned as consecutive slices of its JSON
 // text. Joined in order they are the item, so nothing is cut off or skipped.
-function itemSlice(data, start, offset) {
+function itemSlice(data, start, offset, budget) {
   const json = itemJson(data.items[start - 1]);
   if (offset >= json.length) throw new Error('offset is past the end of the item.');
-  let piece = json.slice(offset, offset + MAX_PAGE_CHARS);
+  let piece = json.slice(offset, offset + budget);
   // The slice is quoted again inside the result; shrink until that fits too.
-  for (let size; (size = JSON.stringify(piece).length) > MAX_PAGE_CHARS;) {
-    piece = piece.slice(0, Math.max(1, Math.floor(piece.length * MAX_PAGE_CHARS / size) - 1));
+  for (let size; (size = JSON.stringify(piece).length) > budget;) {
+    piece = piece.slice(0, Math.max(1, Math.floor(piece.length * budget / size) - 1));
   }
   // Keep a surrogate pair (an emoji, for one) in one slice.
   if (piece.length > 1 && (piece.charCodeAt(piece.length - 1) & 0xfc00) === 0xd800) piece = piece.slice(0, -1);
@@ -353,11 +359,12 @@ function itemSlice(data, start, offset) {
     ...continuation(!last || start < data.items.length, last ? start + 1 : start, last ? 0 : end),
     note: itemSliceNote(start, offset, end, json.length, last) };
 }
-function page(data, start, count, offset = 0) {
+export function itemPage(data, start, count, offset = 0, budget = MAX_PAGE_CHARS) {
+  if (!Number.isInteger(budget) || budget < 16) throw new Error('No room for an item on this page.');
   const total = data.items.length;
   if (offset && start > total) throw new Error('offset needs the start of an existing item.');
-  const items = offset ? [] : wholeItems(data, start, count);
-  if (!items.length && start <= total) return itemSlice(data, start, offset);
+  const items = offset ? [] : wholeItems(data, start, count, budget);
+  if (!items.length && start <= total) return itemSlice(data, start, offset, budget);
   const end = start - 1 + items.length;
   return { items, start, total_items: total, ...continuation(end < total, end + 1) };
 }
@@ -367,13 +374,13 @@ function itemCap(value) { return bound(value, MAX_RECORDS, MAX_RECORDS, 'max_ite
 function firstPage(handle, path, sha, format, parsed, count) {
   return { handle, path, source_sha256: sha, format, method: methods[format], header: parsed.header ?? null,
     complete: parsed.complete ?? true, warnings: parsed.warnings ?? (parsed.items.length || parsed.header?.some(Boolean) ? [] : ['No extractable content.']),
-    ...page(parsed, 1, count) };
+    ...itemPage(parsed, 1, count) };
 }
 // Later pages do not repeat the method and warnings: the source hash is
 // rechecked for every page, so they cannot have changed since the first.
 function laterPage(handle, path, sha, format, parsed, start, count, offset) {
   return { handle, path, source_sha256: sha, format, ...(parsed.header ? { header: parsed.header } : {}),
-    complete: parsed.complete ?? true, ...page(parsed, start, count, offset) };
+    complete: parsed.complete ?? true, ...itemPage(parsed, start, count, offset) };
 }
 const handleScope = () => JSON.stringify([workspaceConversation(), workspaceDirectory(), botKnowledge().id]);
 

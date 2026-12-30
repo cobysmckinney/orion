@@ -16,8 +16,8 @@
 // task starts without one and a resumed session keeps it only for its task.
 import { existsSync, lstatSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { isAbsolute, dirname, extname, parse } from "node:path";
-import { resolveAbsPath, canonicalPath, describeProtection } from "../paths.js";
+import { isAbsolute, dirname, extname } from "node:path";
+import { resolveAbsPath, canonicalPath, describeProtection, pathHasSymlink } from "../paths.js";
 import { destinationRefusal, rememberDestination, replaceableFile, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
 import { collectCsvBatch } from "../document-extraction.js";
 import { createBatch, resumeBatch, interpretBatch, accountBatch, reconcileBatchEffect, bindBatchSource, LINKED_TOOLS } from "./batch-accounting.js";
@@ -40,22 +40,7 @@ function sourceArgs(args, ledger) {
 // A call's arguments with the stored source filled in.
 const withSource = (args, ledger) => ({ ...args, ...sourceArgs(args, ledger) });
 
-// Whether any existing component of a path is a symbolic link or junction.
-// Comparing canonical and resolved strings instead would flag every Windows
-// path, since canonical paths are case-folded and expand 8.3 short names.
-export function pathHasSymlink(path) {
-  const absolute = resolveAbsPath(path);
-  const { root } = parse(absolute);
-  for (let current = absolute; current !== root; current = dirname(current)) {
-    try {
-      if (lstatSync(current).isSymbolicLink()) return true;
-    } catch (err) {
-      if (err.code !== "ENOENT" && err.code !== "ENOTDIR") throw err;
-    }
-    if (dirname(current) === current) break;
-  }
-  return false;
-}
+export { pathHasSymlink };
 
 // The exact ledger input for one call: task, method, bound parameters and
 // the CSV rows as they are now.

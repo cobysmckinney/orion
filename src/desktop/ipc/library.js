@@ -6,9 +6,19 @@ const learning = methodsFor('learning');
 // Explicit null for the main Gizmo bot. An omitted owner is a stale or
 // incomplete request and must never save a different bot's knowledge.
 const bot = arg('botId', v.nullOr(v.string({ pattern: 'BOT_ID' })), { message: 'Invalid bot.' });
+const trackerFields = [bot, arg('fields', v.plainObject())];
 
 export default [
   method('libraryCounts', 'library-counts'),
+  method('trackers.list', 'trackers:list', { params: [bot] }),
+  method('trackers.read', 'trackers:read', { params: trackerFields, invalid: 'Invalid tracker query.' }),
+  method('trackers.choose', 'trackers:choose', { params: [bot] }),
+  method('trackers.create', 'trackers:create', { params: trackerFields, invalid: 'Invalid tracker.' }),
+  method('trackers.change', 'trackers:change', { params: trackerFields, invalid: 'Invalid row change.' }),
+  method('trackers.exportCsv', 'trackers:export', {
+    params: [bot, arg('id', v.string({ pattern: 'REPLY_ID' })), arg('revision', v.integer({ min: 1 }))],
+    invalid: 'Invalid tracker export.',
+  }),
   method('memories', 'memories', { params: [bot] }),
   method('relatedMemories', 'memory-related', {
     params: [bot, arg('query', v.string({ nonBlank: true, max: 512 }))],

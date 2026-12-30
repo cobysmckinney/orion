@@ -226,6 +226,10 @@ const HELP_REFERENCE = `DOCUMENTS AND BATCHES
   batch_link ties one edit_file (exact file destination), browser or
   graph_request call to a proposed row under normal approval; proposals are
   not writes. batch_export writes the results as a CSV file.
+  tracker_read lists this bot's local tables and totals all matching rows.
+  tracker_create starts blank or copies a reviewed CSV. tracker_change adds,
+  edits or undoes one row. tracker_export saves all rows to a new CSV.
+  Each tracker write needs your approval.
 
 KEYS
 

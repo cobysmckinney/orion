@@ -54,7 +54,19 @@ Pick a bot in the sidebar to open its chat. Right-click its name or point to it 
 
 In **Bot settings**, you can switch between **Profile**, **Skills**, **Memory** and the other tabs without losing unfinished edits. Save your changes before leaving the settings page or switching bots.
 
-Specialists also have **Duplicate bot** and **Delete**. A copy starts with the same profile instructions, specialty and appearance and a fresh notebook, personal skills and memory. Messages and scheduled tasks stay with the original bot.
+Specialists also have **Duplicate bot** and **Delete**. A copy starts with the same profile instructions, specialty and appearance and a fresh notebook, personal skills and memory. Messages, trackers and scheduled tasks stay with the original bot.
+
+## Keep a tracker across chats
+
+Open **Bot settings → Trackers**, or select the bot’s name above the chat and choose **Library → Trackers**. The table stays on this computer with that bot. When the bot reads it, your configured AI provider can see the results. Leave out passwords and other secrets.
+
+1. Choose **Blank tracker** and name the columns, or **Review CSV** to check the file, row count and sample. Choose **Text**, **Number** or **Date** for each column. Use text for IDs with leading zeros and YYYY-MM-DD for dates. Import copies the entire CSV and leaves the original alone.
+2. Use **Add row** or **Edit**. Each row has a permanent number and a version. If two items have the same name, use the row number or a column such as Loan ID to tell them apart. You can also ask the bot to propose a change. Check the row and the old and new values before allowing it. An edit starts no scheduled work.
+3. To count equipment on loan, set **Filter by** to Status, enter On loan in **Equals**, choose Team in **Group by** and Units in **Sum**, then select **Apply**. Counts and sums cover every matching row, even with one row per page. Text matches exactly. Blank numbers contribute zero.
+
+Use **Refresh** to see changes from another chat. A stale edit stops with a conflict. Check the updated row before trying again. **Undo** reverses the latest addition or edit, up to 20 changes per tracker. **Export all rows** writes a new CSV including rows outside the filter. Text that could run as a spreadsheet formula gets a leading apostrophe.
+
+Each bot can keep up to 32 trackers within 8 MiB including history and retry records. Each tracker holds up to 10,000 rows and 32 columns, with up to 8,000 characters per cell. Numbers can have up to 18 digits before the decimal point and nine after it.
 
 ## Find a bot by specialty
 
@@ -161,7 +173,7 @@ Finish any work in progress before switching. Saving closes the bot's tabs and s
 
 To remove a specialist, right-click it in the sidebar and choose **Delete**. You can also choose **Delete bot** in **Bot settings**. Expand **Review tasks** to check what will be removed, then choose **Delete bot** to confirm. If the task list changes during review, Gizmo stops the deletion and refreshes the list.
 
-Finish or remove tasks in the specialist’s **Task queue** before deleting it, including tasks held after a restart. Deleting the specialist stops its work and removes its scheduled tasks, notebook, personal skills, memories and reports. Saved messages and files stay on your computer. If the bot has used a separate browser profile, you can also clear that profile’s sign-ins, cache and browsing history. Other bots’ shared sign-ins stay in place.
+Finish or remove tasks in the specialist’s **Task queue** before deleting it, including tasks held after a restart. Deleting the specialist stops its work and removes its scheduled tasks, notebook, personal skills, memories, trackers and reports. Saved messages and files stay on your computer. If the bot has used a separate browser profile, you can also clear that profile’s sign-ins, cache and browsing history. Other bots’ shared sign-ins stay in place.
 
 ## Scheduled tasks
 

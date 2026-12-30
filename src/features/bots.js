@@ -110,14 +110,14 @@ const definitions = [
         } };
       },
     }),
-  definition("bot_delete", "Delete a bot, its scheduled tasks, notebook, personal skills, memories and run records. Saved conversations stay on disk. Confirm first.", ID, ["id"], {
+  definition("bot_delete", "Delete a bot, its scheduled tasks, notebook, personal skills, memories, trackers and run records. Saved conversations stay on disk. Confirm first.", ID, ["id"], {
     approval: "always",
     approvalDetail: args => {
       const bot = requireBot(args.id);
       const check = botRemovalCheck(bot);
       const count = check();
       deletionReviews.set(args, check);
-      return { approval_text: `Delete ${bot.name} and its ${count} scheduled ${count === 1 ? "task" : "tasks"}? Its notebook, personal skills, memories and run records will also be removed. Saved messages stay on disk.` };
+      return { approval_text: `Delete ${bot.name} and its ${count} scheduled ${count === 1 ? "task" : "tasks"}? Its notebook, personal skills, memories, trackers and run records will also be removed. Saved messages stay on disk.` };
     },
   }),
 ];

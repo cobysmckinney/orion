@@ -5,6 +5,7 @@
 // --artifacts runs just the focused Files panel checks after setup.
 // --continuity covers reply details, saved preferences, workflows, plans and queues.
 // --events checks event setup, background detection and a linked alert before the first message.
+// --trackers checks bot-owned tables, the CSV picker and one reviewed return.
 // --actions checks a private checklist. Add --mission for an isolated specialist run.
 // Screenshots: set ORION_TEST_SCREENSHOT_DIR, or pass --screenshots.
 // Focus: checks use the page's own focus (document.activeElement), so the
@@ -267,6 +268,14 @@ function fakeProvider(request, response, body, models) {
   }
   const lastUser = messages.findLast(message => message.role === 'user')?.content;
   const lastText = typeof lastUser === 'string' ? lastUser : JSON.stringify(lastUser ?? '');
+  if (process.argv.includes('--trackers')) {
+    const result = messages.find(message => message.tool_call_id === 'call_return');
+    if (result) return say(response, JSON.parse(result.content).version === 6 ? 'Return saved.' : 'No return saved.');
+    const tracker_id = body.match(/Return fixture loan in ([a-f0-9-]{36})/)?.[1];
+    if (tracker_id) return toolCall(response, 'call_return', 'tracker_change', {
+      tracker_id, action: 'edit', operation_id: 'return-v5', row_id: 2, version: 5, changes: [{ column: 'Status', value: 'Returned' }],
+    });
+  }
   // The result can be followed by Gizmo's turn context.
   const feedback = messages.slice(-2).find(message => message.tool_call_id === 'call_feedback');
   if (feedback) {
@@ -539,7 +548,7 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 mkdirSync(join(fixture, '.edith'));
 const endpoint = `http://127.0.0.1:${server.address().port}/v1`;
 if (!setupMode) {
-  const disableScheduler = process.argv.includes('--review') ? 'SCHEDULER_ENABLED=0\n' : '';
+  const disableScheduler = ['--review', '--trackers'].some(option => process.argv.includes(option)) ? 'SCHEDULER_ENABLED=0\n' : '';
   writeFileSync(join(fixture, '.edith/config'), `API_URL=${endpoint}\nAPI_KEY=smoke-fixture\nMODEL=fixture\nTOOL_MODE=native\nRECOVERY_ENABLED=0\n${disableScheduler}`);
 }
 // Fixture memory and schedule so the pages have something to show.
@@ -1692,7 +1701,7 @@ try {
     if (!screenshotDirectory) return;
     const [width, height] = window.getSize();
     const sizes = [[1280, 800], [480, 800]];
-    if (['--continuity', '--artifacts', '--review', '--events'].some(option => process.argv.includes(option))) sizes.push([480, 480]);
+    if (['--continuity', '--artifacts', '--review', '--events', '--trackers'].some(option => process.argv.includes(option))) sizes.push([480, 480]);
     for (const [size, h] of sizes) {
       window.setSize(size, h);
       if (prepare) await prepare();
@@ -3410,6 +3419,14 @@ try {
   }
   await until("window.orion.tour.status().then(view => view.seenVersion === view.version)");
   await until("document.activeElement?.id === 'input'");
+  if (process.argv.includes('--trackers')) {
+    const { checkTrackers } = await import('./desktop-trackers.js');
+    await checkTrackers({ fixture, js, fill, click: clickBot, until, shot, shotAcross, send, idle });
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Tracker creation, reviewed import, totals, row edits, undo, export and bot approval passed.');
+    return;
+  }
   // The fixture provider's model list was never listed, so the model picker
   // stays and can list it (#749). It lists one model: once the providers are
   // read again (after the next run) the picker goes, checked further down.

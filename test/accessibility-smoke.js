@@ -2766,12 +2766,13 @@ async function checkBotProfiles() {
   window.setContentSize(520, 800);
   try { await reflow('compact bot settings'); } finally { window.setContentSize(...profileSize); }
   await until("innerWidth > 760", 'restore the bot settings window');
-  for (const section of ['Profile', 'Tasks', 'Memory', 'Computer']) {
+  for (const section of ['Profile', 'Tasks', 'Memory', 'Trackers', 'Computer']) {
     await selectBotTab(section);
     const required = { Profile: ['.bot-appearance .preview-button', '.bot-appearance .avatar-shapes button',
       '.bot-appearance .avatar-colors button', '.bot-editor input', 'input[name=specialty]', '.bot-starters button', '.show-instructions', '.bot-editor textarea'],
       Tasks: ['#new-task'], Memory: ['.bot-notebook .page-header [aria-expanded]', '.bot-notebook .page-header .primary-button',
         '[aria-label="Relevant facts"] .page-header .primary-button'],
+      Trackers: ['.trackers .page-actions .outline-button:nth-child(2)', '.trackers .page-actions .primary-button'],
       Computer: ['#bot-own-folder', '#bot-own-browser'] };
     await check('bot ' + section, { from: 'place-back', required: required[section] });
     if (section === 'Profile') {
@@ -2795,6 +2796,16 @@ async function checkBotProfiles() {
     if (section === 'Tasks') {
       try { await checkTaskEditor(id, name); }
       finally { await js('window.a11yDemo.scheduleSpecialist = null'); }
+    }
+    if (section === 'Trackers') {
+      const create = '.trackers .page-actions .primary-button';
+      await js(`document.querySelector('${create}').focus()`);
+      await press(' ', 32);
+      await until("document.activeElement.matches('.tracker-dialog input')", 'the tracker editor opens on its name');
+      await check('blank tracker editor', { keys: false });
+      await press('Escape', 27);
+      await until(`!document.querySelector('.tracker-dialog') && document.activeElement.matches('${create}')`,
+        'Escape closes only the tracker editor and returns focus to Blank tracker');
     }
     if (section === 'Memory') {
       await js("document.querySelector('.bot-notebook .page-header .primary-button').focus()");
