@@ -9,12 +9,13 @@
 // Screenshots: set ORION_TEST_SCREENSHOT_DIR, or pass --screenshots.
 // Focus: checks use the page's own focus (document.activeElement), so the
 // run passes with another window in front, such as another session's smoke
-// test. --os-focus (CI) also checks what needs the operating system's focus:
-// the system clipboard and typing into a page. --window-in-front puts a
+// test. --os-focus also checks typing into a page and, only on an isolated
+// GitHub-hosted runner, the native clipboard. --window-in-front puts a
 // window of its own in front of the app's, to check that the run passes so.
 import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, webContents } from 'electron';
 import os from 'node:os';
 import { checkContinuity, continuityResponse } from './helpers/continuity-smoke.js';
+import { createCopyCheck } from './helpers/smoke-clipboard.js';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { removeTreeSync } from '../src/core/remove-tree.js';
@@ -611,6 +612,7 @@ try {
   const errors = [];
   window.webContents.on('console-message', ({ level, message }) => { if (level === 'error') errors.push(message); });
   const js = code => window.webContents.executeJavaScript(code);
+  const checkCopy = createCopyCheck({ window, clipboard, osFocus });
   const refreshSchedule = () => window.webContents.send('orion:event', { type: 'schedule-changed' });
   // An error nothing caught in the main process (this script's fake provider
   // included) ends the run at once with that error, rather than as a step
@@ -829,14 +831,9 @@ try {
     assert.equal(await js("!!document.querySelector('.board-post b')"), false);
     await until("window.orion.learning.teamwork().then(view => view.pairs.length === 3 && view.pairs.every(pair => pair.tasks > 0))");
     await shot('bot-board');
-    await watchClipboard(async copied => {
-      await window.webContents.executeJavaScript(`${sent}.querySelector('[data-kind=folder]').click()`, true);
-      assert.ok(await copiedBecomes(copied, text => text === folder), 'the chip copies the full folder path');
-      await window.webContents.executeJavaScript(`${sent}.querySelector('[data-kind=file]').click()`, true);
-      assert.ok(await copiedBecomes(copied, text => text === 'docs/readme.md'), 'a second chip copies only the relative path');
-      await window.webContents.executeJavaScript(`${sent}.querySelector('.message-actions button').click()`, true);
-      assert.ok(await copiedBecomes(copied, text => clipboardLines(text) === request), 'the whole message keeps paths and handles');
-    });
+    await checkCopy(`${sent}.querySelector('[data-kind=folder]')`, text => text === folder, 'the chip copies the full folder path');
+    await checkCopy(`${sent}.querySelector('[data-kind=file]')`, text => text === 'docs/readme.md', 'a second chip copies only the relative path');
+    await checkCopy(`${sent}.querySelector('.message-actions button')`, text => text === request, 'the whole message keeps paths and handles');
     const examples = '~~~text\n@Price-watch-bot docs/readme.md\n~~~\n\n| Example |\n| --- |\n|@Price-watch-bot|\n\n```txt\nexample.txt';
     await fill('#input', examples);
     assert.equal(await js("document.querySelectorAll('#input .reference-chip, .invited-bots li').length"), 0);
@@ -1464,30 +1461,6 @@ try {
     if (await js(`${toggle}?.getAttribute('aria-expanded') === 'true'`)) await js(`${toggle}.click()`);
     await until(`${toggle}?.getAttribute('aria-expanded') !== 'true'`);
   }
-  // What a click copies. With --os-focus: the system clipboard, which a page
-  // writes only while its window has the operating system's focus; the
-  // user's clipboard is put back afterwards, and its contents are never
-  // printed. Otherwise: what the page hands navigator.clipboard, stood in for
-  // in the page, so the check does not depend on which window is in front.
-  async function watchClipboard(body) {
-    if (!osFocus) {
-      await js("window.smokeCopied = ''; navigator.clipboard.writeText = async text => { window.smokeCopied = String(text); }; true");
-      try { return await body(() => js('window.smokeCopied')); }
-      finally { await js('delete navigator.clipboard.writeText; delete window.smokeCopied; true'); }
-    }
-    const saved = clipboard.readText();
-    try {
-      clipboard.writeText('');
-      window.focus(); window.webContents.focus();
-      return await body(async () => clipboard.readText());
-    } finally { if (typeof saved === 'string') clipboard.writeText(saved); }
-  }
-  // Windows uses CRLF on the system clipboard. Keep every other character.
-  const clipboardLines = text => text.replace(/\r\n/g, '\n');
-  const copiedBecomes = async (copied, check) => {
-    for (let i = 0; i < 40; i++) { if (check(await copied())) return true; await new Promise(resolve => setTimeout(resolve, 50)); }
-    return false;
-  };
   const optionsMenu = '.header-menu.bot-options';
   async function botOptions(id, label) {
     const row = '#bots-list [data-bot-id="' + id + '"]';
@@ -1738,16 +1711,12 @@ try {
     rmSync(written, { force: true });
     assert.equal(await js(`window.orion.chats.clearDirectory(${JSON.stringify(chatId)})`), null);
     await stayBehind();
-    await watchClipboard(async copied => {
-      await window.webContents.executeJavaScript("lastTurn().querySelector('.message-actions button').click()", true);
-      // The answer (after the file step the fixture model sends its usual
-      // reply) copies as its Markdown source, not the rendered text.
-      assert.ok(await copiedBecomes(copied, text => clipboardLines(text).startsWith('## Ready\n\nA **clean** reply with [the docs](https://example.com/docs)')), 'a reply copies as its Markdown');
-      await openMenuFor('copy-conversation');
-      await window.webContents.executeJavaScript("document.getElementById('copy-conversation').click()", true);
-      assert.ok(await copiedBecomes(copied, text => clipboardLines(text).includes('### You\n\nWrite the summary file\n\n### Gizmo\n\n## Ready\n\nA **clean** reply')),
-        'the conversation copies as Markdown, without the work steps');
-    });
+    await checkCopy("lastTurn().querySelector('.message-actions button')",
+      text => text.startsWith('## Ready\n\nA **clean** reply with [the docs](https://example.com/docs)'), 'a reply copies as its Markdown');
+    await openMenuFor('copy-conversation');
+    await checkCopy("document.getElementById('copy-conversation')",
+      text => text.includes('### You\n\nWrite the summary file\n\n### Gizmo\n\n## Ready\n\nA **clean** reply'),
+      'the conversation copies as Markdown, without the work steps');
     await closeMenu();
     // Show in folder takes only an id this chat recorded.
     assert.match(await js(`window.orion.chats.revealFile(${JSON.stringify(chatId)}, 987654).then(() => 'revealed', error => error.message)`), /This bot has no record of that file/);
@@ -3006,6 +2975,15 @@ try {
     await chooseInMenu('activity-toggle');
     assert.equal(await viewCount(1), 1, 'the page comes back');
 
+    // The refused deck is still unresolved. Successfully writing the
+    // other files must not silently make this a finished task (#1098).
+    const newTask = "[...document.querySelectorAll('.continuing-chip button')].find(button => button.textContent === 'Start a new task instead')";
+    await until(`!!(${newTask})`);
+    assert.match(await js("document.querySelector('.continuing-text').textContent"), /Make the artifacts/);
+    await js(`(${newTask}).click()`);
+    await until("!document.querySelector('.continuing-chip')");
+    await until(idle);
+
     // A revision is a new version of the same artifact: the card says so and
     // the panel shows the new file.
     await send('Revise the page');
@@ -3555,11 +3533,9 @@ try {
   assert.equal(await js("document.querySelectorAll('#messages pre .copy-code').length"), 1);
   // The copy button copies the code.
   await stayBehind();
-  await watchClipboard(async copied => {
-    await window.webContents.executeJavaScript("document.querySelector('#messages pre .copy-code').click()", true);
-    await until("document.querySelector('#messages pre .copy-code').textContent === 'Copied'");
-    assert.ok(await copiedBecomes(copied, text => text.trimEnd() === 'const ready = true;'), 'the copy button did not put the code block on the clipboard');
-  });
+  await checkCopy("document.querySelector('#messages pre .copy-code')", text => text.trimEnd() === 'const ready = true;',
+    'the copy button did not put the code block on the clipboard');
+  await until("document.querySelector('#messages pre .copy-code').textContent === 'Copied'");
   assert.equal(await js("document.getElementById('activity').hidden"), true);
   await shot('conversation');
 

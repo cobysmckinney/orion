@@ -5,6 +5,7 @@ import { extname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { resolveAbsPath, isPrivateConfigFile } from './paths.js';
 import { decodeText } from './binary.js';
+import { lineContentEnd, nextLineBreak } from './core/text-lines.js';
 import { itemSliceNote } from './tool-results.js';
 import { parseDocx } from './docx-extraction.js';
 import { parseXlsx } from './xlsx-extraction.js';
@@ -141,19 +142,18 @@ function lines(text, signal, deadline) {
   // Keep counting after the limit without allocating a string for each
   // omitted line. A file of short lines can contain millions of them.
   const items = [];
-  let start = 0, total = 0;
-  const add = end => {
-    if (++total > MAX_RECORDS) return;
-    if (end - start > MAX_ITEM_CHARS) throw new Error('Document line exceeds the extraction item limit.');
-    items.push({ line: total, text: text.slice(start, end) });
-  };
-  for (let i = 0; i < text.length; i++) {
-    if ((i & 0x3fff) === 0) check(signal, deadline);
-    if (text[i] !== '\n' && text[i] !== '\r') continue;
-    if (text[i] !== '\n' || text[i - 1] !== '\r') add(i);
-    start = i + 1;
+  let total = 0;
+  for (let start = 0; start < text.length;) {
+    if ((total & 1023) === 0) check(signal, deadline);
+    const next = nextLineBreak(text, start);
+    if (++total <= MAX_RECORDS) {
+      const end = lineContentEnd(text, next);
+      if (end - start > MAX_ITEM_CHARS) throw new Error('Document line exceeds the extraction item limit.');
+      items.push({ line: total, text: text.slice(start, end) });
+    }
+    if (next === -1) break;
+    start = next;
   }
-  if (start < text.length) add(text.length);
   return { items, omitted: total > MAX_RECORDS ? recordsOmitted('Line', total, MAX_RECORDS) : null };
 }
 function csv(text, separator, signal, deadline) {
@@ -217,10 +217,19 @@ function withOmitted({ omitted, ...result }, warnings = []) {
 // reads like the sheet and every value keeps its sheet, row and column.
 function sheetRows(parsed) {
   const rows = [];
-  for (const cell of parsed.items) {
-    let row = rows.at(-1);
-    if (!row || row.sheet !== cell.sheet || row.row !== cell.row) rows.push(row = { sheet: cell.sheet, row: cell.row, cells: {} });
-    row.cells[cell.column] = cell.kind === 'formula' ? { formula: cell.formula, cached_value: cell.cached_value } : cell.value;
+  for (let at = 0; at < parsed.items.length;) {
+    const first = parsed.items[at];
+    const row = { sheet: first.sheet, row: first.row }, cells = {};
+    if (first.hidden) row.hidden = true;
+    if (first.sheet_hidden) row.sheet_hidden = true;
+    while (at < parsed.items.length) {
+      const cell = parsed.items[at];
+      if (cell.sheet !== row.sheet || cell.row !== row.row) break;
+      if (cell.column_hidden) (row.hidden_columns ??= []).push(cell.column);
+      cells[cell.column] = cell.kind === 'formula' ? { formula: cell.formula, cached_value: cell.cached_value } : cell.value;
+      at++;
+    }
+    rows.push({ ...row, cells });
   }
   return { ...parsed, items: rows };
 }
@@ -267,7 +276,7 @@ function continuation(more, nextStart, nextOffset) {
 }
 // A single Excel row can refer to the same 8,000-character shared string
 // 10,000 times. Keep only cell boundaries for a row that large. Its JSON
-// must match JSON.stringify({ sheet, row, cells }) at every page boundary.
+// must match JSON.stringify(item) at every page boundary.
 const wideRows = new WeakMap();
 function itemJson(item) {
   if (item.sheet === undefined) return JSON.stringify(item);
@@ -289,7 +298,9 @@ function itemJson(item) {
 // Measure escaped text once per distinct string. Keep each cell's position
 // and its original value without retaining a second, escaped copy.
 function indexRow(item, cells) {
-  const prefix = `{"sheet":${JSON.stringify(item.sheet)},"row":${item.row},"cells":{`;
+  // sheetRows puts cells last. Keep all the metadata before them, including
+  // visibility, and leave the two closing braces for the final cell.
+  const prefix = JSON.stringify({ ...item, cells: {} }).slice(0, -2);
   const lengths = new Map();
   let end = 0;
   return cells.map(([column, value], index) => {

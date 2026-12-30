@@ -2,7 +2,7 @@
 // package (ZIP, XML, relationships, content types) is read by src/ooxml-package.js.
 import { zipParts, parseXml, readRelationships, relationshipId, readContentTypes, unreadParts, createWarnings, ExtractionLimit, grouped, firstFive,
   PACKAGE_RELATIONSHIPS_NS, RELATIONSHIPS_NS as R, MAX_ITEMS, MAX_ITEM_CHARS } from './ooxml-package.js';
-import { columnNumber, MAX_COLUMNS } from './cell-reference.js';
+import { columnLetters, columnNumber, MAX_COLUMNS } from './cell-reference.js';
 import { decodeCellText } from './spreadsheet-text.js';
 const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const M = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml';
@@ -27,6 +27,7 @@ const SILENT_PARTS = [/^xl\/calcChain\.xml$/, /^xl\/printerSettings\/printerSett
   /^docProps\/(custom\.xml|thumbnail\.\w+)$/, /^customXml\//, /^xl\/metadata\.xml$/];
 const fail = () => { throw new Error('Malformed or unsafe XLSX package.'); };
 const attr = (tag, name) => tag.attributes[name]?.value;
+const hidden = tag => ['1', 'true'].includes(attr(tag, 'hidden'));
 const local = (tag, uri) => tag.uri === uri ? tag.local : '';
 // Each limit bounds what one workbook can make Gizmo hold or do. Going over
 // one is reported by name; none of them means the workbook is damaged.
@@ -45,7 +46,9 @@ class CellLimit { constructor(range) { this.range = range; } }
 function xmlRead(xml, open, text, close, check) {
   const stack = [];
   parseXml(xml, {
-    open(tag) { const parent = stack.at(-1) ?? ''; stack.push(tag.local); open?.(tag, parent, stack.length); },
+    // A different namespace's <row> must not let a cell inherit the last
+    // worksheet row's position. Match parents and closing tags as on open.
+    open(tag) { const parent = stack.at(-1) ?? ''; stack.push(local(tag, S)); open?.(tag, parent, stack.length); },
     text(value) { text?.(value, stack.at(-1), stack.length); },
     close(tag) { close?.(tag, stack.at(-1), stack.length); stack.pop(); },
   }, check, 'XLSX');
@@ -77,8 +80,11 @@ function sharedStrings(xml, check) {
   return strings;
 }
 // Reads one sheet's cells into items; throws CellLimit when MAX_CELLS stops it.
-function parseSheet(xml, name, index, shared, items, warnings, check) {
+function parseSheet(xml, sheet, index, shared, items, warnings, check) {
+  const { name } = sheet;
   let root = false, inData = false, row = 0, cell = null, capture = '', captureText = false, count = 0, range = null;
+  let rowHidden = false, nextColumn = 1;
+  const hiddenColumns = new Uint8Array(MAX_COLUMNS + 1);
   // Addresses of the current row. A cell's row must be the current row and
   // rows only increase, so a duplicate can only be in the same row.
   const seen = new Set();
@@ -90,17 +96,31 @@ function parseSheet(xml, name, index, shared, items, warnings, check) {
     const n = local(tag, S);
     if (depth === 1) { if (n !== 'worksheet') fail(); root = true; }
     if (n === 'dimension' && parent === 'worksheet' && /^[A-Z]{1,3}[1-9]\d{0,6}(:[A-Z]{1,3}[1-9]\d{0,6})?$/.test(attr(tag, 'ref') ?? '')) range = attr(tag, 'ref');
+    if (n === 'col' && parent === 'cols' && hidden(tag)) {
+      // The range is inclusive and one-based. Never expand it past XFD.
+      const first = Math.max(1, Number(attr(tag, 'min'))), last = Math.min(MAX_COLUMNS, Number(attr(tag, 'max')));
+      if (Number.isInteger(first) && Number.isInteger(last) && first <= last) hiddenColumns.fill(1, first, last + 1);
+    }
     if (n === 'sheetData') { if (inData || parent !== 'worksheet') fail(); inData = true; }
-    if (n === 'row') { if (!inData || parent !== 'sheetData') fail();
-      const r = Number(attr(tag, 'r'));
-      if (!Number.isInteger(r) || r <= row || r > 1_048_576) fail(); row = r; seen.clear();
+    if (n === 'row') {
+      if (!inData || parent !== 'sheetData') fail();
+      const r = Number(attr(tag, 'r') ?? row + 1);
+      if (!Number.isInteger(r) || r <= row || r > 1_048_576) fail();
+      row = r; nextColumn = 1; seen.clear();
+      rowHidden = hidden(tag);
     }
     if (n === 'c') {
       if (!inData || parent !== 'row' || cell) fail();
-      const address = attr(tag, 'r'), match = /^([A-Z]{1,3})([1-9][0-9]*)$/.exec(address ?? '');
+      const address = attr(tag, 'r') ?? `${columnLetters(nextColumn)}${row}`;
+      const match = /^([A-Z]{1,3})([1-9][0-9]*)$/.exec(address);
       if (!match || Number(match[2]) !== row || seen.has(address)) fail();
-      if (columnNumber(match[1]) > MAX_COLUMNS) fail(); seen.add(address);
+      const column = columnNumber(match[1]);
+      if (column > MAX_COLUMNS) fail();
+      // As in preview, even an empty cell advances the next position.
+      seen.add(address);
+      nextColumn = column + 1;
       cell = { sheet: name, sheet_index: index, address, row, column: match[1], type: attr(tag, 't') ?? 'n', value: null, formula: null, hasValue: false };
+      if (hiddenColumns[column]) cell.column_hidden = true;
     }
     if (cell && (n === 'v' || n === 'f' || n === 't')) {
       if (n === 't' && parent !== 'is' && parent !== 'r') return;
@@ -138,6 +158,15 @@ function parseSheet(xml, name, index, shared, items, warnings, check) {
     // The cap bounds the result. Stop here and let the caller report the
     // rest as omitted, instead of refusing a workbook that is only large.
     if (items.length >= MAX_CELLS) throw new CellLimit(range);
+    if (rowHidden) {
+      location.hidden = true;
+      warnings.add('Hidden rows are included. Exclude rows marked hidden from visible totals.');
+    }
+    if (sheet.hidden) {
+      location.sheet_hidden = true;
+      warnings.add('Hidden sheets are included. Their rows are marked sheet_hidden.');
+    }
+    if (location.column_hidden) warnings.add('Hidden columns are included in hidden_columns on each affected row. Search hits in them are marked column_hidden.');
     let kind, decoded;
     if (type === 's') {
       if (hasValue && (!/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value)) || shared[Number(value)] === undefined)) fail();
@@ -209,7 +238,7 @@ export function parseXlsx(bytes, check) {
       const name = attr(tag, 'name'), id = relationshipId(tag);
       if (!name || name.length > 128 || sheetNames.has(name) || !id) fail();
       if (sheets.length >= MAX_SHEETS) overLimit(`XLSX sheet limit exceeded: the workbook has more than ${MAX_SHEETS} sheets.`);
-      sheetNames.add(name); sheets.push({ name, id });
+      sheetNames.add(name); sheets.push({ name, id, hidden: ['hidden', 'veryHidden'].includes(attr(tag, 'state')) });
     }
   }, null, null, check);
   if (!root || !sheets.length) fail();
@@ -231,7 +260,7 @@ export function parseXlsx(bytes, check) {
     if (referenced.has(path) || declared.get(path) !== W) fail();
     referenced.add(path);
     if (stopped) { unread.push(sheet.name); continue; }
-    try { parseSheet(zip.read(path), sheet.name, i + 1, shared, items, warnings, check); }
+    try { parseSheet(zip.read(path), sheet, i + 1, shared, items, warnings, check); }
     catch (reason) {
       // A sheet too large to read costs that sheet, not the whole workbook.
       if (reason instanceof ExtractionLimit) warnings.add(`Sheet ${i + 1} (${sheet.name}) omitted: ${reason.message}`, omitted);
