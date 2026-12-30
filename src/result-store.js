@@ -17,9 +17,10 @@
 // text is conversation content: it is never logged or put in a debug pack.
 import { lstatSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
-import { SENT_RESULT_CHARS, SESSION_ID_PATTERN, TOOL_RESULTS_DIR } from "./constants.js";
-import { boundToolResult } from "./tool-results.js";
+import { hash, randomBytes } from "node:crypto";
+import { MAX_TOOL_RESULT_CHARS, SENT_RESULT_CHARS, SESSION_ID_PATTERN, TOOL_RESULTS_DIR } from "./constants.js";
+import { boundResultData, boundToolResult, toolResultFingerprint, toolResultSnapshot } from "./tool-results.js";
+import { createWorkerQueue } from "./worker-queue.js";
 import { fileStamp } from "./output-files.js";
 import { removeTreeSync } from "./core/remove-tree.js";
 import { isRecord } from "./is-record.js";
@@ -212,9 +213,18 @@ export function saveResultText(text, options) {
   return resultFile(options).save(text);
 }
 
-function previewForFile(text, path, limit) {
-  const sent = JSON.parse(text);
-  const texts = longTexts(sent);
+// Two nonempty JSON objects join with a comma in place of two braces.
+// If the tool supplied a placeholder, measure the replacement normally.
+function sizeWithFields(data, text, fields) {
+  if (Object.keys(fields).some(key => Object.hasOwn(data, key))) return undefined;
+  return text.length + JSON.stringify(fields).length - (text === "{}" ? 2 : 1);
+}
+
+function previewForFile(original, text, path, limit) {
+  const texts = longTexts(original);
+  // Only the text previews change nested fields. List-only results can
+  // use the original snapshot throughout, including the final JSON save.
+  const sent = texts.length ? JSON.parse(text) : original;
   const reference = whole => ({ full_output_path: path, full_output_chars: whole.length, full_output_note: STORED_RESULT_NOTE });
   if (texts.length) {
     const whole = storedText(texts);
@@ -230,12 +240,12 @@ function previewForFile(text, path, limit) {
   // Shortening just the texts isn't enough. Save every field before
   // shortening a list too. A text outline would point at the wrong lines
   // in the JSON file (#1191).
-  const original = texts.length ? JSON.parse(text) : sent;
   const whole = JSON.stringify(original, null, 2);
-  const bounded = boundToolResult({ ...original, ...reference(whole) }, limit);
+  const fields = reference(whole);
+  const bounded = boundResultData({ ...original, ...fields }, limit, sizeWithFields(original, text, fields));
   // Keep short summaries intact when possible. Some custom fields need
   // the smallest text preview as well as a shortened list.
-  if (bounded.result_omitted && texts.length) return { whole, sent: boundToolResult({ ...sent, ...reference(whole) }, limit) };
+  if (bounded.result_omitted && texts.length) return { whole, sent: boundResultData({ ...sent, ...fields }, limit) };
   return { whole, sent: bounded };
 }
 
@@ -247,21 +257,66 @@ export function referenceLargeResult(result, options = {}) {
   let text;
   try { text = JSON.stringify(result); } catch { return boundToolResult(result, limit); }
   if (text === undefined || text.length <= limit) return result;
-  const receipt = isRecord(result) ? operationReceipt(result) : null;
-  const preview = saveOrShorten(result, text, limit, options);
-  if (!receipt) return preview;
+  return referenceData(JSON.parse(text), text, limit, options);
+}
+
+function referenceData(result, text, limit, storage, check) {
+  if (!isRecord(result)) return boundResultData(result, limit, text.length);
+  const receipt = operationReceipt(result);
+  const preview = saveOrShorten(result, text, limit, storage, check);
   const note = preview.full_output_path === result.full_output_path ? result.full_output_note : STORED_RESULT_NOTE;
   return withSavedReceipt(preview, receipt, note, limit);
 }
 
-function saveOrShorten(result, text, limit, { conversationId, tool, root = TOOL_RESULTS_DIR, now = new Date() }) {
-  if (!isRecord(result) || readableAgain(result)) return boundToolResult(result, limit);
-  try {
-    const file = resultFile({ conversationId, tool, root, now });
-    const { whole, sent } = previewForFile(text, file.path, limit);
-    file.save(whole);
-    return sent;
-  } catch { return boundToolResult(result, limit); }
+function saveOrShorten(result, text, limit, storage, check) {
+  if (storage && !readableAgain(result)) {
+    try {
+      const file = resultFile(storage);
+      const { whole, sent } = previewForFile(result, text, file.path, limit);
+      check?.();
+      file.save(whole);
+      return sent;
+    } catch { /* A missing file must never be advertised. */ }
+  }
+  return boundResultData(result, limit, text.length);
+}
+
+// Serialize saves so concurrent calls cannot trim a file while another
+// is still writing it. Never pass the tool context or handler to a worker.
+const saveInWorker = createWorkerQueue(new URL("./result-store-worker.js", import.meta.url),
+  { label: "Tool result", timeoutMs: 120_000, cooperative: true, scoped: false });
+
+// Dispatch waits for one file before closing the step. If the worker is
+// unavailable or cancelled, bound both views locally without a file write.
+export async function prepareResultViews(raw, { conversationId, tool, root = TOOL_RESULTS_DIR, signal } = {}) {
+  const { text, problem } = toolResultSnapshot(raw);
+  if (problem) return { result: problem, preview: problem, observed: hash("sha256", toolResultFingerprint(problem, tool)) };
+  if (text.length > SENT_RESULT_CHARS) {
+    const storage = { conversationId, tool, root, now: new Date() };
+    try { return await saveInWorker({ text, tool, storage }, signal); }
+    catch { /* No usable result from the worker. */ }
+  }
+  return resultViews({ text, tool });
+}
+
+// Only the worker receives storage. The step, request and repeat detector
+// all use the same snapshot, even if the tool defines a custom toJSON.
+export function resultViews({ text, tool, storage }, check) {
+  const data = JSON.parse(text);
+  // Timing alone can push the same read or failure over the save limit.
+  // Compare the original content even when saving fails or a preview omits it.
+  const observed = hash("sha256", toolResultFingerprint(data, tool, text));
+  if (text.length <= SENT_RESULT_CHARS) return { result: data, preview: data, observed };
+  const preview = referenceData(data, text, SENT_RESULT_CHARS, storage, check);
+  const saved = preview?.full_output_path && preview.full_output_path !== data.full_output_path;
+  // Put the locator first in the capped step detail, replacing any empty
+  // placeholder the tool supplied (#1192). Always save before shortening.
+  const locator = saved && { full_output_path: preview.full_output_path, full_output_chars: preview.full_output_chars };
+  const bounded = saved
+    ? boundResultData({ ...locator, ...data, ...locator }, MAX_TOOL_RESULT_CHARS, sizeWithFields(data, text, locator))
+    : boundResultData(data, MAX_TOOL_RESULT_CHARS, text.length);
+  const result = bounded?.result_omitted || preview?.result_omitted ? preview : bounded;
+  return { result, preview, observed };
 }
 
 // --- Going with the conversation -------------------------------------------

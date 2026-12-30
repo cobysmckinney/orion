@@ -7,14 +7,13 @@
 // the conversation's own turn, or a subagent's run inside it. A frame brings
 // its history, toolset, signal, UI sink and policy, so a subagent's calls go
 // through exactly the same approval, evidence and recovery rules as Gizmo's.
-import { hash } from "node:crypto";
 import { MAX_PARALLEL_TOOLS, APPROVALS_PATH } from "../constants.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { isReadOnlyTool, TOOL_DEFINITIONS } from "../tool-definitions.js";
-import { boundToolResult, toolResultData, toolOperationKey, toolResultFingerprint, awaitWithSignal,
+import { toolOperationKey, awaitWithSignal,
   failedToolState, isToolFailure, toolResultState, notExecuted, outcomeUnknown } from "../tool-results.js";
 import { toolResultMessage } from "../protocol.js";
-import { referenceLargeResult } from "../result-store.js";
+import { prepareResultViews } from "../result-store.js";
 import { toolStepSummary } from "../tool-presentation.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { WAITING_FOR_ANSWER, MAX_APPROVAL_LABEL } from "../approval-wording.js";
@@ -636,7 +635,8 @@ export function installToolDispatch(ctx) {
         // Notes depend on call order. A preview already names its file, so
         // fitting an extra note cannot save a second, shortened copy.
         const noted = withGroupNote(withRepeatNote(turn, tool, preview), loadedGroups.get(tool));
-        const sent = noted === preview ? preview : referenceLargeResult(noted, { conversationId: ctx.conversationId, tool: tool.name });
+        const sent = noted === preview ? preview : (await boundedOutcome(noted, tool, signal)).preview;
+        if (!isCurrent(current)) return;
         telemetry.toolFinished(tool, sent, durationMs);
         const message = toolResultMessage(tool, sent, mode);
         history[resultStart + index] = message;
@@ -753,7 +753,8 @@ export function installToolDispatch(ctx) {
       if (undo) await undo;
       if (!isCurrent(current)) return;
       const durationMs = Date.now() - (toolStarts.get(tool) ?? Date.now());
-      const { result, preview, observed } = boundedOutcome(raw, tool);
+      const { result, preview, observed } = await boundedOutcome(raw, tool, signal);
+      if (!isCurrent(current)) return;
       turn.runningTools.delete(tool);
       // Always close a stopped step too. The result says whether the call
       // ran, and the status line stays on "Stopping".
@@ -822,26 +823,8 @@ export function installToolDispatch(ctx) {
     return turn.recentCalls.filter((recent) => recent === entry).length;
   }
 
-  // Start both views from a single JSON snapshot. Save from the whole
-  // result (#990) before finishing the step so the UI and request name
-  // the same file (#1192). Keep the generated path out of repeat detection.
-  function boundedOutcome(raw, tool) {
-    const data = toolResultData(raw);
-    if (!data) {
-      const result = boundToolResult(raw);
-      return { result, preview: result, observed: hash("sha256", toolResultFingerprint(result, tool.name)) };
-    }
-    const preview = referenceLargeResult(data, { conversationId: ctx.conversationId, tool: tool.name });
-    const saved = preview.full_output_path && preview.full_output_path !== data.full_output_path;
-    // Put the locator before a long payload in the step's capped detail,
-    // and let the actual file replace any empty placeholder from the tool.
-    const locator = { full_output_path: preview.full_output_path, full_output_chars: preview.full_output_chars };
-    const bounded = boundToolResult(saved ? { ...locator, ...data, ...locator } : data);
-    const result = bounded.result_omitted || preview.result_omitted ? preview : bounded;
-    // Timing alone can push the same read or failure over the save limit.
-    // Compare the original content the same way on both sides of it.
-    const observed = hash("sha256", toolResultFingerprint(data, tool.name));
-    return { result, preview, observed };
+  function boundedOutcome(raw, tool, signal) {
+    return prepareResultViews(raw, { conversationId: ctx.conversationId, tool: tool.name, signal });
   }
 
   // A read-only call that returns the same result a second time usually

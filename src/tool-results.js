@@ -1,4 +1,5 @@
 import { MAX_TOOL_RESULT_CHARS } from "./constants.js";
+import { isRecord } from "./is-record.js";
 import { nextLineBreak } from "./core/text-lines.js";
 
 // What a failed call did, in the words dispatch, recovery, the context
@@ -183,50 +184,70 @@ function shortenField(bounded, field, limit) {
   }
 }
 
-// The result as plain JSON data, as boundToolResult reads it (a plain value
-// kept under `result`), or null when it is not JSON. A large result is saved
-// whole from this, never from its bounded copy (#990).
-export function toolResultData(result) {
+// Take one snapshot, including any custom toJSON. Dispatch can send the
+// exact text to a worker without first rebuilding a large object on the host.
+export function toolResultSnapshot(result) {
   if (result === null || ["string", "number", "boolean"].includes(typeof result)) result = { result };
   try {
     const text = JSON.stringify(result);
-    return text === undefined ? null : JSON.parse(text);
-  } catch { return null; }
+    if (text !== undefined) return { text };
+  } catch {
+    return { problem: outcomeUnknown("Tool returned a non-JSON-serializable result. It may already have performed its operation.") };
+  }
+  return { problem: outcomeUnknown("Tool returned no JSON result. It may already have performed its operation.") };
+}
+
+// The whole result as plain JSON data, or null when it is not JSON.
+export function toolResultData(result) {
+  const { text } = toolResultSnapshot(result);
+  return text === undefined ? null : JSON.parse(text);
 }
 
 const PAYLOAD_FIELDS = ["content", "stdout", "stderr", "text", "files", "matches", "results", "rows", "items", "item_json", "memories", "lines", "entries"];
+const SHORTENED = {
+  truncated: true,
+  result_notice: "Payload shortened by Gizmo; request a smaller page/range for omitted data. File revisions remain unchanged; paging instructions describe the returned content.",
+};
+// Appending these fields replaces their opening and closing braces with a comma.
+const SHORTENED_CHARS = JSON.stringify(SHORTENED).length - 1;
 
 // Always an object (or an array): a custom tool may return null or a plain
 // value, which is kept under `result` so callers can read fields safely.
 // A result that cannot be returned at all says nothing about what the call
 // did: its outcome is unknown, so a changing call is not repeated blindly.
 export function boundToolResult(result, limit = MAX_TOOL_RESULT_CHARS) {
-  if (result === null || ["string", "number", "boolean"].includes(typeof result)) result = { result };
-  let text;
-  try { text = JSON.stringify(result); } catch {
-    return outcomeUnknown("Tool returned a non-JSON-serializable result. It may already have performed its operation.");
-  }
-  if (text === undefined) return outcomeUnknown("Tool returned no JSON result. It may already have performed its operation.");
-  if (text.length <= limit) return JSON.parse(text);
-  const bounded = result && typeof result === "object" && !Array.isArray(result) ? JSON.parse(text) : {};
-  bounded.truncated = true;
-  bounded.result_notice = "Payload shortened by Gizmo; request a smaller page/range for omitted data. File revisions remain unchanged; paging instructions describe the returned content.";
+  const { text, problem } = toolResultSnapshot(result);
+  return problem ?? boundResultData(JSON.parse(text), limit, text.length);
+}
+
+// Only for plain JSON data. Shortening replaces top-level fields, so a
+// shallow copy leaves the snapshot intact. Measure only after a field changes.
+export function boundResultData(result, limit = MAX_TOOL_RESULT_CHARS, chars = JSON.stringify(result).length) {
+  if (chars <= limit) return result;
+  if (!isRecord(result)) return omittedResult();
+  const bounded = { ...result, ...SHORTENED };
+  let size = "truncated" in result || "result_notice" in result || chars === 2
+    ? JSON.stringify(bounded).length : chars + SHORTENED_CHARS;
   for (const field of PAYLOAD_FIELDS) {
-    while (JSON.stringify(bounded).length > limit && bounded[field]?.length) {
+    while (size > limit && bounded[field]?.length) {
       const value = bounded[field];
       if (typeof value !== "string" && !Array.isArray(value)) break;
-      const before = JSON.stringify(bounded).length;
+      const before = size;
       shortenField(bounded, field, limit);
+      size = JSON.stringify(bounded).length;
       // A marker can outweigh a tiny remainder; stop instead of looping.
-      if (JSON.stringify(bounded).length >= before) break;
+      if (size >= before) break;
     }
   }
-  if (JSON.stringify(bounded).length <= limit && typeof result === "object" && !Array.isArray(result)) return bounded;
+  return size <= limit ? bounded : omittedResult(bounded, limit);
+}
+
+function omittedResult(bounded, limit) {
   const omitted = outcomeUnknown("Tool result omitted: required metadata or custom payload exceeds the result budget. The operation may have completed; do not repeat mutations blindly. Inspect state with a smaller read-only request.",
     { result_omitted: true });
   // A saved file remains inspectable even if the metadata itself is too
   // large. The result store can still try a smaller preview (#1191, #1192).
-  if (typeof bounded.full_output_path !== "string" || !bounded.full_output_path) return omitted;
+  if (typeof bounded?.full_output_path !== "string" || !bounded.full_output_path) return omitted;
   const linked = { ...omitted, full_output_path: bounded.full_output_path, full_output_chars: bounded.full_output_chars };
   if (bounded.full_output_truncated) linked.full_output_truncated = true;
   return JSON.stringify(linked).length <= limit ? linked : omitted;
@@ -246,13 +267,15 @@ export function toolOperationKey(tool) {
 // Ignore only the call's own timing. Dates in text and fields inside
 // returned records (such as a deployment's finished_at) are evidence of
 // progress, even when they are the only values that changed.
-export function toolResultFingerprint(result, toolName) {
-  if (!result || typeof result !== "object" || Array.isArray(result)) return JSON.stringify(result);
+export function toolResultFingerprint(result, toolName, snapshot) {
+  if (!isRecord(result)) return snapshot ?? JSON.stringify(result);
   const stable = { ...result };
   if (Number.isFinite(stable.duration_ms)) delete stable.duration_ms;
   if (Number.isFinite(stable.elapsed_ms)) delete stable.elapsed_ms;
   if (toolName === "app_read") delete stable.checked_at;
   if (toolName === "web_fetch") delete stable.fetched_at;
+  // Reuse the exact snapshot when none of these fields was removed.
+  if (snapshot !== undefined && Object.keys(stable).length === Object.keys(result).length) return snapshot;
   return JSON.stringify(stable);
 }
 

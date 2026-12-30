@@ -3,7 +3,7 @@ import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { agentFixture, baseConfig, temporaryFolder } from "./helpers/fixture-home.js";
+import { agentFixture, baseConfig, spyOnFs, temporaryFolder } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
 
 const { home, workspace } = agentFixture("agent-features");
@@ -417,6 +417,57 @@ test("a large tool result is saved in the conversation's folder and the request 
   assert.equal(readFileSync(sent.full_output_path, "utf8"), page);
   assert.equal(agent.conversation.find((message) => message.role === "tool").content, result.content, "history holds what was sent");
   agent.quit();
+});
+
+test("dispatch takes one JSON snapshot of a large list and saves it off the host thread", async t => {
+  const { TOOL_RESULTS_DIR, MAX_TOOL_RESULT_CHARS, SENT_RESULT_CHARS } = await import("../src/constants.js");
+  const entries = Array.from({ length: 10_000 }, (_, id) => ({ id, name: `row ${id}`, value: "é証😀".padEnd(64, "x") }));
+  const data = { count: entries.length, entries, duration_ms: 123, full_output_path: null };
+  let conversions = 0, step, saved;
+  const tool = custom("custom_list", () => ({ ...data, toJSON() { conversions++; return data; } }), "read-only");
+  const flow = recordingProvider(callsWith(["custom_list"]), final());
+  const ui = mockUi();
+  ui.toolFinished = (_, result) => {
+    step = result;
+    saved = readFileSync(step.full_output_path, "utf8");
+  };
+  const { agent } = await agentWith(flow.api, [tool], ui);
+  t.after(() => agent.quit());
+  const writes = spyOnFs(t, "writeFileSync");
+  const stringify = t.mock.method(JSON, "stringify");
+  try { await agent.submit("List the rows"); }
+  finally { stringify.mock.restore(); writes.restore(); }
+  assert.equal(conversions, 1);
+  const encodings = stringify.mock.calls.filter(({ arguments: [value] }) => value?.entries?.length === entries.length);
+  assert.equal(encodings.length, 1, "one full list serialization on the host");
+  assert.ok(!writes.spy.mock.calls.some(({ arguments: [path] }) => String(path).startsWith(TOOL_RESULTS_DIR)));
+  assert.ok(JSON.stringify(step).length <= MAX_TOOL_RESULT_CHARS);
+  const message = flow.sent[1].messages.find(item => item.role === "tool");
+  assert.ok(message.content.length <= SENT_RESULT_CHARS);
+  const sent = JSON.parse(message.content);
+  assert.ok(sent.entries.length > 0 && sent.entries.length < step.entries.length);
+  assert.deepEqual(sent.entries, entries.slice(0, sent.entries.length));
+  assert.equal(sent.full_output_path, step.full_output_path);
+  assert.equal(step.full_output_chars, saved.length);
+  assert.equal(sent.full_output_chars, saved.length);
+  assert.deepEqual(JSON.parse(saved), data);
+});
+
+test("a repeat note fits the preview without replacing or duplicating the saved list", async t => {
+  const { TOOL_RESULTS_DIR } = await import("../src/constants.js");
+  const entries = Array.from({ length: 500 }, (_, id) => ({ id, value: "x".repeat(150) }));
+  const flow = recordingProvider(callsWith(["repeat_list"]), callsWith(["repeat_list"]), final());
+  const { agent } = await agentWith(flow.api, [custom("repeat_list", () => ({ entries }), "read-only")]);
+  t.after(() => agent.quit());
+  await agent.submit("Check the list twice");
+  const [first, second] = toolResults(agent);
+  assert.equal(first.gizmo_note, undefined);
+  assert.match(second.gizmo_note, /already returned/);
+  assert.notEqual(first.full_output_path, second.full_output_path);
+  assert.equal(readdirSync(join(TOOL_RESULTS_DIR, agent.conversationId)).length, 2);
+  for (const sent of [first, second]) {
+    assert.deepEqual(JSON.parse(readFileSync(sent.full_output_path, "utf8")), { entries });
+  }
 });
 
 // #990: results over MAX_TOOL_RESULT_CHARS were bounded before the store saw

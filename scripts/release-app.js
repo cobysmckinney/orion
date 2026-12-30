@@ -39,6 +39,7 @@ const ENTRY_POINTS = {
   "desktop/main.js": [],
   "desktop/pdf-print-main.js": [],
   "desktop/transfer-worker.js": [],
+  "result-store-worker.js": [],
   "apps/key-worker.js": [],
   "desktop/run-summary-worker.js": [],
   "desktop/history-worker.js": [],
