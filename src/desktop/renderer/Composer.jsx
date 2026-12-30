@@ -10,6 +10,8 @@ import { mayTakeFocus } from './focus-policy.js';
 import { finishDictation, insertDictation } from './dictation-recorder.js';
 import { ANSWER_PLACEHOLDER } from '../../approval-wording.js';
 import { acceptsAttachments } from '../../message-input.js';
+import { referenceRanges } from './references.js';
+import './message-input.js';
 import { BUSY_ATTACH_MESSAGE, BUSY_COMMAND_MESSAGE, EMPTY_SIDE_QUESTION_MESSAGE, STAGED_ATTACHMENTS_NOTE, activeSuggestion, busyInputAction, canSend, commandSuggestions, mergeAttachments, pasteAction, recallStep, sendsAsTyped, sideQuestion } from './composer-input.js';
 
 const api = window.orion;
@@ -21,7 +23,7 @@ function AttachmentChips({ attachments, note, onRemove }) {
   if (!attachments.length) return null;
   return <>
     <ul className="attachment-chips" aria-label="Attachments">
-      {attachments.map(item => <li className="attachment-chip inline-row" key={item.id}>
+      {attachments.map(item => <li className="attachment-chip reference-chip inline-row" title={item.name} key={item.id}>
         <Icon name="clip" size={13} /><span className="attachment-name truncate">{item.name}</span>
         <CloseButton label={`Remove ${item.name}`} onClick={() => onRemove(item.id)} />
       </li>)}
@@ -334,23 +336,6 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     if (workspaceMismatch) return;
     addAttachments(api.chats.attachDialog(chatId));
   }, [attachRequest, workspaceMismatch]);
-  // The desktop sizes the draft as lines wrap, including on resize. Keep
-  // the demo usable in browsers without field-sizing.
-  useEffect(() => {
-    const field = input.current;
-    if (!field || CSS.supports('field-sizing: content')) return;
-    field.style.height = 'auto';
-    field.style.height = `${Math.min(field.scrollHeight, 200)}px`;
-  }, [displayedText]);
-
-  useLayoutEffect(() => {
-    const field = input.current;
-    if (field && saved?.selection && !draft) {
-      field.setSelectionRange(...saved.selection);
-      field.scrollTop = saved.scrollTop;
-    }
-  }, []);
-
   const [cursor, setCursor] = useState(-1);
   const pendingCaret = useRef(null);
   const dismissBots = () => {
@@ -366,6 +351,16 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const canInvite = ordinaryDraft && peers.length > 0;
   const mentions = useMemo(() => botMentions(text, canInvite ? peers : [], cursor), [text, peers, canInvite, cursor]);
   const { invited, recipients, active } = mentions;
+  useLayoutEffect(() => {
+    input.current.render(displayedText, referenceRanges(displayedText, invited));
+  }, [displayedText, invited]);
+  useLayoutEffect(() => {
+    const field = input.current;
+    if (field && saved?.selection && !draft) {
+      field.setSelectionRange(...saved.selection);
+      field.scrollTop = saved.scrollTop;
+    }
+  }, []);
   const canAddInvite = canInvite && profiles?.length > 1 && canInviteMore(mentions, profiles.length - 1);
   const choices = useMemo(() => followUpChoices(chats, profiles ?? [], chatId, botId), [chats, profiles, chatId, botId]);
   // Keep a stale selection visible even if the last other bot vanished
@@ -388,6 +383,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     const field = input.current;
     const replacement = insertMention(source, (bot && active) || { start: at, end: at }, bot?.handle);
     if (replacement.text.length > field.maxLength) { onError(new Error('Shorten your message to add this invitation.')); return; }
+    if (bot) field.rememberEdit(marker.current?.before, marker.current?.selection);
     field.focus();
     marker.current = bot ? null : { before: source, text: replacement.text, scrollTop: field.scrollTop,
       selection: source === text ? [at, field.selectionEnd, field.selectionDirection] : [at, at] };
@@ -400,6 +396,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const removeBot = bot => {
     const field = input.current;
     const edit = removeMention(text, bot, field.selectionStart, field.selectionEnd);
+    field.rememberEdit();
     pendingCaret.current = [edit.start, edit.end, field.selectionDirection];
     marker.current = null;
     recalled.current = null;
@@ -408,7 +405,8 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     field.focus();
   };
   const trackCursor = field => {
-    setCursor(field.selectionStart === field.selectionEnd ? field.selectionStart : -1);
+    const [start, end] = field.selection;
+    setCursor(start === end ? start : -1);
     setSelected(0);
   };
   // The list can shrink under the highlight (a task starts, the commands change).
@@ -423,9 +421,10 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   };
   const pasteFiles = event => {
     const files = Array.from(event.clipboardData?.files ?? []);
-    const action = pasteAction({ hasFiles: files.length > 0, text: event.clipboardData?.getData('text/plain'), busy: filesLocked });
-    if (action === 'text') return;
+    const plain = event.clipboardData?.getData('text/plain');
+    const action = pasteAction({ hasFiles: files.length > 0, text: plain, busy: filesLocked });
     event.preventDefault();
+    if (action === 'text') { if (plain) input.current.insert(plain); return; }
     if (action === 'refuse') { onError(new Error(BUSY_ATTACH_MESSAGE)); return; }
     for (const file of files) {
       addAttachments(file.arrayBuffer().then(buffer => api.chats.attachData(chatId, file.name || 'pasted-image.png', new Uint8Array(buffer))).then(item => [item]));
@@ -601,19 +600,24 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     {showTarget && <FollowUpBar choices={choices} target={target} recipient={recipient} attached={!!attachments.length} onChoose={chooseWork} />}
     <AttachmentChips attachments={attachments} note={queue ? 'These files go only with this queued task.' : busy || aside ? STAGED_ATTACHMENTS_NOTE : ''} onRemove={removeAttachment} />
     <div className="composer-tools">
-      <textarea id="input" ref={input} rows={1} maxLength={100000} value={displayedText}
+      <message-input id="input" ref={input} role="textbox" aria-multiline="true" contentEditable={blocked || dictating ? 'false' : 'plaintext-only'}
+        tabIndex={blocked ? -1 : 0} aria-disabled={blocked ? 'true' : undefined} aria-readonly={dictating ? 'true' : undefined}
+        data-empty={!displayedText || undefined}
         data-long={displayedText.includes('\n') || displayedText.length > 48 || undefined}
-        onChange={event => {
+        onInput={event => {
+          const field = event.currentTarget;
           marker.current = null;
-          if (!event.target.value.trim()) setChoice(null);
-          setText(event.target.value);
-          trackCursor(event.target);
+          if (!field.value.trim()) setChoice(null);
+          setText(field.value.slice(0, field.maxLength));
+          trackCursor(field);
           recalled.current = null;
-        }} onKeyDown={keyDown} onPaste={pasteFiles}
-        onClick={event => trackCursor(event.target)} onBlur={dismissBots} aria-describedby={invited.length ? 'invite-scope' : showTarget ? 'follow-up-scope' : undefined}
-        onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) trackCursor(event.target); }}
+        }}
+        onKeyDown={keyDown} onPaste={pasteFiles}
+        onClick={event => { event.currentTarget.edit(event.target); trackCursor(event.currentTarget); }}
+        onBlur={dismissBots} aria-describedby={invited.length ? 'invite-scope' : showTarget ? 'follow-up-scope' : undefined}
+        onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) trackCursor(event.currentTarget); }}
         aria-label={inputLabel} aria-controls={suggestions.length ? 'suggestions' : undefined} aria-autocomplete="list"
-        aria-activedescendant={suggestions.length ? `suggestion-${highlighted}` : undefined} placeholder={placeholder} disabled={blocked} readOnly={dictating} />
+        aria-activedescendant={suggestions.length ? `suggestion-${highlighted}` : undefined} aria-placeholder={placeholder} />
       <AttachMenu folder={folder} locked={waiting || busy || hasQueue} preview={workspaceMismatch} busy={busy} filesLocked={filesLocked} onAttach={() => addAttachments(api.chats.attachDialog(chatId))} />
       {canInvite && profiles?.length > 1 && <IconButton id="invite-bot" label="Invite a bot or group" title="Invite a bot or group to this message (type @)" aria-haspopup="listbox"
         aria-expanded={Boolean(active && suggestions.length)} disabled={!canAddInvite}

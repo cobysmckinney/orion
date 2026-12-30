@@ -246,7 +246,7 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   const base = { chatId: waiting.chatId, commands: [], onDraft: NOOP, onUnsent: NOOP, onSubmit: NOOP, onUpdate: NOOP, onSide: NOOP, onStop: NOOP, onError: NOOP,
     mode: "ask", onMode: NOOP };
   const idle = markup(Composer, { ...base, busy: false, waiting: false });
-  assert.match(idle, /<textarea id="input"[^>]* aria-label="Message Gizmo"[^>]* placeholder="Message Gizmo…"/);
+  assert.match(idle, /<message-input id="input" role="textbox" aria-multiline="true" contentEditable="plaintext-only"[^>]* aria-label="Message Gizmo"[^>]* aria-placeholder="Message Gizmo…"/);
   assert.match(idle, /<button id="send" class="send-button" type="submit" aria-label="Send message" disabled="">/, "nothing typed: Send waits");
   assert.match(idle, /<button id="update-task"[^>]* hidden=""/);
   // Attach and Rules have names that don't rely on tooltips. The model
@@ -282,27 +282,27 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
 
   // A card waits (#742, board M3): no Send and no Follow up, and the box says where to answer.
   const asking = markup(Composer, { ...base, busy: true, waiting: true, answering: true });
-  assert.match(asking, new RegExp(`<textarea id="input"[^>]* placeholder="${ANSWER_PLACEHOLDER}" disabled=""`));
+  assert.match(asking, new RegExp(`<message-input id="input"[^>]* contentEditable="false" tabIndex="-1" aria-disabled="true"[^>]* aria-placeholder="${ANSWER_PLACEHOLDER}"`));
   assert.equal(ANSWER_PLACEHOLDER, "Answer the request above");
   assert.match(asking, /<button id="send"[^>]* hidden=""/);
   assert.match(asking, /<button id="update-task"[^>]* hidden=""/);
   const waitingForReply = { ...base, busy: true, waiting: true, answering: true, conversationId: "live" };
   const beforeChoice = markup(Composer, waitingForReply);
   assert.match(beforeChoice, /aria-pressed="false">Queue next task<\/button>/);
-  assert.match(beforeChoice, /placeholder="Answer the request above" disabled=""/);
+  assert.match(beforeChoice, /aria-disabled="true"[^>]* aria-placeholder="Answer the request above"/);
   const queued = markup(Composer, { ...waitingForReply, saved: { mode: "queue", text: "A different task" } });
   assert.match(queued, /aria-pressed="true">Queue next task<\/button>/);
   assert.match(queued, /aria-label="Add to task queue"/);
-  assert.doesNotMatch(queued, /<textarea id="input"[^>]* disabled|<button id="update-task"[^>]* (hidden|disabled)=/);
+  assert.doesNotMatch(queued, /<message-input id="input"[^>]* aria-disabled|<button id="update-task"[^>]* (hidden|disabled)=/);
   const changed = markup(Composer, { ...base, busy: true, turn: "turn-23", conversationId: "live",
     saved: { mode: "update", text: "A follow-up for the first task", addressed: "turn-8" } });
   assert.match(changed, /Choose where to send this draft/);
   assert.match(changed, /<button id="update-task"[^>]* disabled=""/);
   // A chat another Gizmo process is finishing waits too, without a card to answer.
   const background = markup(Composer, { ...base, busy: true, waiting: true });
-  assert.match(background, /placeholder="Gizmo is finishing this task in the background…" disabled=""/);
+  assert.match(background, /aria-disabled="true"[^>]* aria-placeholder="Gizmo is finishing this task in the background…"/);
   const closing = markup(Composer, { ...waitingForReply, answering: false, saved: { mode: "queue", text: "Still here" } });
-  assert.match(closing, /placeholder="Gizmo is finishing this task in the background…" disabled=""/);
+  assert.match(closing, /aria-disabled="true"[^>]* aria-placeholder="Gizmo is finishing this task in the background…"/);
   assert.doesNotMatch(closing, /Queue next task/);
   // A bot's chat names the bot; the same autonomous behavior applies.
   const bot = markup(Composer, { ...base, busy: false, waiting: false, mode: undefined, recipient: "Inbox bot" });
@@ -336,7 +336,7 @@ test("an unsent message stays separate from the active text, files and invitees"
   const newer = show({ text: "Another message" });
   assert.match(newer, /Unsent message.*Check @Scout &lt;sample&gt;.*invoice.txt.*Invited bots: 1/);
   assert.doesNotMatch(newer, /attachment-chip|class="invited-bots"/);
-  assert.match(newer, /<textarea[^>]+>Another message<\/textarea>/);
+  assert.doesNotMatch(newer, /<message-input[^>]* data-empty|<button id="send"[^>]* disabled/);
   assert.match(newer, />Retry<.*disabled="">Restore<.*>Discard</);
   assert.match(show({ attachments: [{ id: "g", name: "notes.txt" }] }), /disabled="">Restore</);
   assert.match(show(), />Restore</);

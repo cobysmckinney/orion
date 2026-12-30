@@ -16,7 +16,7 @@ async function until(check, timeoutMs = 8000) {
 }
 
 function setValue(field, value) {
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, value);
+  field.value = value;
   field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
