@@ -524,5 +524,173 @@ test("two review notes survive restart and a same-length replacement cannot inhe
   assert.equal(chat.staged.size, 0);
   registerArtifact(state, file, 400);
   await user.reload();
-  assert.ok((await review(chatId, conversationId, "a1", 4, 400)).notes.every(note => note.stale));
+  // Only the bytes decide: the note on this content stays usable in the new version.
+  assert.deepEqual((await review(chatId, conversationId, "a1", 4, 400)).notes.map(note => [note.stale, note.version]),
+    [[true, 3], [true, 3], [false, 4]]);
+});
+
+test("a review note stays usable when the bot shows the same file again, until a byte changes (#1555)", { skip }, async t => {
+  const { createArtifactReview, createArtifactStager } = await import("../src/desktop/artifact-actions.js");
+  const { setArtifactHost } = await import("../src/artifacts/host.js");
+  const { default: feature, showArtifactTool } = await import("../src/features/artifacts.js");
+  const { discardStagedAttachments } = await import("../src/attachments.js");
+  const { makeSessionId } = await import("../src/sessions.js");
+  const { prepareFileDraft } = await import("../src/desktop/renderer/file-draft.js");
+  const chatId = "chat-000000000001", conversationId = makeSessionId();
+  const file = join(home, "shown-twice.html");
+  writeFileSync(file, "<p>Total 42</p>");
+  const state = feature.createState({ ui: { artifact: () => {} } });
+  const agent = { ready: true, conversationId, persistConversation: () => "saved",
+    featureAction: (name, ...args) => feature.actions[name](state, ...args) };
+  const chat = { agent, botId: null, staged: new Map() };
+  t.after(() => discardStagedAttachments(chat.staged));
+  const chats = { activeChatId: chatId, get: () => chat, busy: () => false };
+  const lookup = () => ({ ...agent.featureAction("artifactRecord", "a1"), botId: null, conversationId });
+  const { manager, user } = panel(t, lookup);
+  setArtifactHost(manager);
+  t.after(() => setArtifactHost(null));
+  const host = { chats, lookup, displayed: manager.displayed };
+  const review = createArtifactReview(host), stage = createArtifactStager(host);
+  const notes = change => { const { version, updatedAt } = lookup(); return review(chatId, conversationId, "a1", version, updatedAt, change); };
+  const context = { state, chatId };
+  // The panel is closed at first, so nothing confirms this one.
+  const listed = showArtifactTool({ path: file }, { ...context, chatId: undefined });
+  assert.equal((await listed).preview_status, "requested");
+  await user.show(chatId, "a1");
+  const { key } = await notes();
+  await notes({ action: "add", key, section: "Total", comment: "Should be 47" });
+
+  const again = await showArtifactTool({ path: file }, context);
+  assert.deepEqual([again.preview_status, again.shown_to_user], ["shown", true], "it is still on view");
+  // Saving the same bytes changes the dates and the file's identity.
+  const copy = join(home, "same-bytes.html");
+  writeFileSync(copy, "<p>Total 42</p>");
+  renameSync(copy, file);
+  utimesSync(file, new Date(5_000), new Date(5_000));
+  await showArtifactTool({ path: file }, context);
+  const kept = await notes();
+  assert.deepEqual(kept.notes.map(note => note.stale), [false]);
+  const drafts = [];
+  const artifact = agent.featureAction("artifacts")[0];
+  const draft = data => prepareFileDraft({ chatId, conversationId, artifact, action: "review", current: () => true, review: data }, {
+    api: { artifacts: { stage } }, compose: (...args) => drafts.push(args), savedDraft: () => ({}), input: () => ({}),
+    state: () => ({ selectedChatId: chatId, list: [{ id: chatId, conversationId, ready: true }],
+      chats: { [chatId]: { hydrated: true, artifacts: [artifact] } } }),
+  });
+  assert.equal(await draft(kept), true);
+  assert.match(drafts[0][0], /Total — Should be 47/);
+  discardStagedAttachments(chat.staged);
+
+  writeFileSync(file, "<p>Total 43</p>");
+  await assert.rejects(notes({ action: "resolve", key: kept.key, id: kept.notes[0].id }), /changed/);
+  await user.reload();
+  const changed = await notes();
+  assert.deepEqual(changed.notes.map(note => note.stale), [true]);
+  await assert.rejects(draft(changed), /this version/);
+  // The record still names the old content, so this view confirms nothing.
+  const { version } = lookup();
+  assert.equal((await showArtifactTool({ path: file }, { ...context, chatId: undefined })).preview_status, "requested");
+  assert.equal(lookup().version, version + 1);
+});
+
+// A file shown again with the content on record keeps its version, so nothing
+// tells the renderer to load it: the panel's own page must follow (#1555).
+async function shownAgain(t, name) {
+  const { createArtifactReview } = await import("../src/desktop/artifact-actions.js");
+  const { setArtifactHost } = await import("../src/artifacts/host.js");
+  const { default: feature, showArtifactTool } = await import("../src/features/artifacts.js");
+  const { makeSessionId } = await import("../src/sessions.js");
+  const chatId = "chat-000000000001", conversationId = makeSessionId();
+  const file = join(home, name);
+  writeFileSync(file, "<p>Content A</p>");
+  const state = feature.createState({ ui: { artifact: () => {} } });
+  const agent = { ready: true, conversationId, persistConversation: () => "saved",
+    featureAction: (action, ...args) => feature.actions[action](state, ...args) };
+  const chat = { agent, botId: null, staged: new Map() };
+  const chats = { activeChatId: chatId, get: () => chat, busy: () => false };
+  const lookup = (_chatId, id) => {
+    const record = agent.featureAction("artifactRecord", id);
+    return record && { ...record, botId: null, conversationId };
+  };
+  const made = panel(t, lookup);
+  setArtifactHost(made.manager);
+  t.after(() => setArtifactHost(null));
+  const review = createArtifactReview({ chats, lookup, displayed: made.manager.displayed });
+  const show = (context = {}) => showArtifactTool({ path: file }, { state, chatId, ...context });
+  await show({ chatId: undefined });
+  await made.user.show(chatId, "a1");
+  return { ...made, chatId, file, show, record: () => lookup(chatId, "a1"),
+    onView: () => made.manager.displayed()?.revision ?? null,
+    states: () => made.events.filter(event => event.type === "artifact-view").map(event => event.state),
+    notes: change => { const { version, updatedAt } = lookup(chatId, "a1"); return review(chatId, conversationId, "a1", version, updatedAt, change); } };
+}
+
+test("showing a file again replaces other content the panel still has on view (#1555)", { skip }, async t => {
+  const { file, user, show, record, onView, states, chatId, notes } = await shownAgain(t, "back-again.html");
+  const before = record();
+  const first = await notes();
+  writeFileSync(file, "<p>Content B</p>");
+  await user.reload();
+  assert.notEqual(onView(), before.revision, "the panel shows B");
+  writeFileSync(file, "<p>Content A</p>");
+  const result = await show();
+  assert.deepEqual([result.preview_status, result.shown_to_user], ["shown", true]);
+  assert.deepEqual([record().version, record().updatedAt], [before.version, before.updatedAt], "not a new version");
+  assert.equal(onView(), before.revision, "the panel shows A again");
+  // The renderer hears of it. It asks for the notes again, whose key changed.
+  assert.deepEqual(states(), [{ chatId, id: "a1", kind: "html", version: before.version, note: "", problem: "" }]);
+  const { key } = await notes();
+  assert.notEqual(key, first.key);
+  assert.equal((await notes({ action: "add", key, section: "Total", comment: "Typed before the reload" })).notes[0].stale, false);
+  // Nothing more to load while it stays on view.
+  await show();
+  assert.equal(states().length, 1);
+});
+
+test("showing a restored file again clears the panel's error (#1555)", { skip }, async t => {
+  const { file, user, show, record, onView, states } = await shownAgain(t, "restored.html");
+  const { version, revision } = record();
+  const away = join(home, "restored-away.html");
+  renameSync(file, away);
+  assert.match((await user.reload()).problem, /./);
+  renameSync(away, file);
+  assert.equal((await show()).preview_status, "shown");
+  assert.deepEqual([record().version, onView()], [version, revision]);
+  assert.deepEqual(states().map(state => state.problem), [""]);
+});
+
+test("a file restored while the panel was still opening it is loaded again (#1555)", { skip }, async t => {
+  const { file, user, show, record, onView } = await shownAgain(t, "restored-late.html");
+  const { revision } = record();
+  const away = join(home, "restored-late-away.html");
+  renameSync(file, away);
+  // Hold its page load, once it has read that the file is missing.
+  const contents = Object.getPrototypeOf(browser.created.at(-1));
+  const { loadURL } = contents;
+  let release;
+  const held = new Promise(resolve => {
+    t.mock.method(contents, "loadURL", async function (url) {
+      if (!release) await new Promise(done => { release = done; resolve(); });
+      return loadURL.call(this, url);
+    });
+  });
+  const reloading = user.reload();
+  await held;
+  renameSync(away, file);
+  const shown = show();
+  setTimeout(release, 50);
+  assert.equal((await shown).preview_status, "shown");
+  assert.equal((await reloading).problem, "");
+  assert.equal(onView(), revision);
+});
+
+test("a minimized window has the file's current content when it comes back (#1555)", { skip }, async t => {
+  const { file, user, show, record, onView, window, states } = await shownAgain(t, "minimized.html");
+  writeFileSync(file, "<p>Content B</p>");
+  await user.reload();
+  writeFileSync(file, "<p>Content A</p>");
+  t.mock.method(window, "isMinimized", () => true);
+  assert.equal((await show()).preview_status, "requested", "nobody can see it yet");
+  for (let turns = 0; turns < 200 && !states().length; turns++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(onView(), record().revision);
 });

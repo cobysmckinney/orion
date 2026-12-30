@@ -883,12 +883,12 @@ function helperCoverage(messages = []) {
     changes: results.reduce((n, value) => n + count(value, 'changes'), 0) };
 }
 
-async function saveRunSession(agent, job) {
+async function saveRunSession(agent, job, automaticRun) {
   const { saveSession, pruneScheduledSessions } = await import("./sessions.js");
   const title = `${ownerOf(job) ? "[Bot]" : "[Scheduled]"} ${job.name}`;
   // A matching title alone cannot distinguish an old run from a personal
   // conversation. Only prune marked sessions, after the new save succeeded.
-  const saved = saveSession({ ...agent.sessionSnapshot(), title }, { scheduledJob: job.id, scheduledBot: ownerOf(job) });
+  const saved = saveSession({ ...agent.sessionSnapshot(), title }, { scheduledJob: job.id, scheduledBot: ownerOf(job), automaticRun });
   try { pruneScheduledSessions(job.id, SESSIONS_KEPT_PER_JOB, saved.id); }
   catch (error) { recordDiagnostic("scheduled_session_prune_failed", { job: job.id, phase: "run-job", error }); }
   return saved.id;
@@ -1076,7 +1076,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job), scheduledPrompt: job.prompt, machinePolicy: policy, learningEligible,
     scheduledApprovalMode: jobRunMode(job), excludeTools: CLIPBOARD_TOOL_NAMES,
     ...((brief || isBriefFollowUp(job)) && { readOnly: true, admitTool: brief?.admit }),
-    ...work?.dependencies });
+    ...(automatic && { automaticRun: automatic.key }), ...work?.dependencies });
   let sessionId = null;
   let evidence = 'unavailable';
   let notes;
@@ -1118,7 +1118,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     captureActions(snapshot.taskEvidence);
     notes = snapshot.taskNotes;
     coverage = helperCoverage(snapshot.messages);
-    try { sessionId = await saveRunSession(agent, job); }
+    try { sessionId = await saveRunSession(agent, job, automatic?.key); }
     catch (error) { errors.push(`Session not saved: ${error.message}`); }
   } catch (error) {
     if (!submitted && event?.deferFiles && jobWorkspaceMissing(job)) return await event.deferFiles();
@@ -1129,7 +1129,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
         const snapshot = agent.sessionSnapshot();
         coverage ??= helperCoverage(snapshot.messages);
         captureActions(snapshot.taskEvidence);
-        sessionId = await saveRunSession(agent, job);
+        sessionId = await saveRunSession(agent, job, automatic?.key);
       } catch { errors.push('Interrupted session could not be saved.'); }
     }
     const checkpoint = agent.recoveryId;

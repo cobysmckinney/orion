@@ -7,7 +7,7 @@ import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js"
 import { recordingUi } from "./helpers/agent-ui.js";
 
 // Modules that read ~/.edith load after HOME points at a fixture.
-const { workspace } = agentFixture("learn");
+agentFixture("learn");
 
 const { CONFIG_PATH, CONFIG_DIR, SKILLS_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
@@ -31,7 +31,9 @@ const { suggestionFromDesktop } = await import("../src/desktop/learning-data.js"
 
 mkdirSync(CONFIG_DIR, { recursive: true });
 function config(extra = "") { writeFileSync(CONFIG_PATH, baseConfig + extra); }
-const sops = join(workspace, "sops");
+// Relative to the workspace (the working folder): the secret check reads the
+// saved source, and takes the long folder name in a Mac's TMPDIR for a secret.
+const sops = "sops";
 function resetState() {
   for (const dir of [SKILLS_DIR, join(CONFIG_DIR, "learning"), sops]) removeTree(dir);
   mkdirSync(SKILLS_DIR, { recursive: true });

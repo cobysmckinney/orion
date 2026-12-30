@@ -43,6 +43,8 @@ Choose **Suggestions and private work** to allow automatic actions. No rule or f
 
 Automatic assignments use the saved notebook as read-only guidance. Queued chat messages stay separate. If you edit the notebook after the bot decides to start, Gizmo stops the old assignment before the next operation. Check any files the bot already saved in **Work**.
 
+If you later change the bot’s instructions, pause it or turn automatic actions off, its chat no longer uses the reports or conversations of earlier automatic work, including runs that were cut off. You can still read them in **Activity** and **History**.
+
 A specialist decides whether a new document needs work. For a task you want done every time, [set up a file trigger](#set-up-an-event-trigger) and choose **Run a task**. The bot’s automatic checks skip matching files, even when its rule is paused or set to **Ping me**. For example, a rule for `.pdf` handles incoming invoices while the bot can still consider a new spreadsheet on its own.
 
 Both routes wait for a nonempty file with the same identity, size and file times across two checks. The specialist waits if its **Work** folder is blocked. Even an automatic message about a filename waits for a stable file. A long pause in a download can look like a finished file.
@@ -409,7 +411,7 @@ Ask the bot what it found, tell it what to do differently or have it work while 
 
 “Skip newsletters from now on” can update the notebook. “Run every weekday at 9 instead” can change the schedule. Unattended runs start from the mission and notebook, so corrections need to reach the notebook.
 
-To teach the bot, ask it to follow its instructions with you watching. Answer its questions and correct anything it should do differently. You can also tell Gizmo, “Tell the inbox bot to skip newsletters.” The usual approval rules apply to notebook edits in chat.
+To teach the bot, ask it to follow its instructions with you watching. Answer its questions and correct anything it should do differently. You can also tell Gizmo, “Tell the inbox bot to skip newsletters.” The usual approval rules apply to notebook edits in chat. If Gizmo thinks of a change to a specialist’s notebook that you didn’t ask for, it waits for your review in every learning mode.
 
 To start fresh with the same specialist, select **New conversation** (the pencil). The bot saves its messages in History and keeps its working folder, tabs, instructions, notebook and scheduled tasks. To keep the messages in view too, choose **⋯ → Start a new task in this conversation**. **End session** closes a specialist’s chat while keeping its messages. Opening that bot again picks up where you left off, even after a restart. Gizmo protects its latest conversation from automatic cleanup.
 
@@ -433,7 +435,7 @@ You can add directions while the bot works. The reviewer reads your messages in 
 
 The reviewer looks for lasting preferences and corrections and skips one-time requests. If Gizmo already offered your correction for approval, or the bot saved it, the reviewer sees it only to understand what changed. Messages such as “Don’t save this”, “Off the record”, “Keep this confidential” or “Leave your notebook alone” keep the whole exchange out.
 
-If the list already holds messages when you ask Gizmo not to save something, stop a task or turn learning off, it adds only a note that you said something more. Your words stay out. The same happens if the task fails, pauses or never finishes. The reviewer is told to leave out any earlier rule you may have changed, and a change it proposes with such a note or gap always waits for your approval, even in **Auto**. Say a rule again if you still want it.
+If the list already holds messages when you ask Gizmo not to save something, stop a task or turn learning off, it adds only a note that you said something more. Your words stay out. The same happens if the task fails, pauses or never finishes. The note never pushes a message out of a full list. Commands such as `/learn` leave the list alone, even if they fail or you stop them, except for directions you add while they work. If the list is full, the note takes the place of such directions, so they never push out a message that waits for review. The reviewer is told to leave out any earlier rule you may have changed, and a change it proposes with such a note or gap always waits for your approval, even in **Auto**. Say a rule again if you still want it.
 
 By default, review proposed standing instructions under **Memory → Pending changes** or on the bot’s **Skills** page, alongside its skill and memory suggestions. Explicitly choosing **Auto** lets the specialist save them with **View** and **Undo** in chat. Undo works while that change is current. Older versions stay available under **Memory → Standing instructions → Versions**.
 
