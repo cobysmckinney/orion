@@ -210,6 +210,14 @@ export default {
   actions: {
     artifacts: (state) => listArtifacts(state),
     artifactRecord: (state, id) => { const record = findArtifact(state, id); return record ? { ...record } : null; },
+    // Review edits replace the list, leaving checkpoint snapshots untouched.
+    setArtifactNotes(state, id, notes) {
+      const record = findArtifact(state, id);
+      if (!record) return false;
+      if (notes?.length) record.notes = notes;
+      else delete record.notes;
+      return true;
+    },
     // An unattended draft joins this chat's Files without opening a panel
     // over the user's current work. The host post persists both together.
     addDraft(state, file) {

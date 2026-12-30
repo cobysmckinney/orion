@@ -36,6 +36,9 @@ export async function addHistoryAttachment({ chatId, row, choose, current }, { a
 // Names stay in the attachment chips. A file name or a pasted heading can
 // contain an @handle and must never invite a second bot into this chat.
 export const SECTION_LIMIT = 2000;
+const quoted = text => text.split(/\r\n?|\n|\u2028|\u2029/).map(line => '> ' + line).join('\n');
+const newFile = 'Save it under a new, unused name. Leave the original, the attached copy and all existing files unchanged.';
+
 export function filePrompt(action, section = '') {
   switch (action) {
     case 'ask': return 'I have a question about the attached file.\n\n';
@@ -43,23 +46,32 @@ export function filePrompt(action, section = '') {
     case 'explain': {
       const quote = section.trim();
       if (!quote || section.length > SECTION_LIMIT) throw new Error('Enter a short passage or section to explain.');
-      return 'Explain this part of the attached file in plain language. Leave the file unchanged.\n\n' +
-        quote.split(/\r\n?|\n|\u2028|\u2029/).map(line => '> ' + line).join('\n');
+      return 'Explain this part of the attached file in plain language. Leave the file unchanged.\n\n' + quoted(quote);
     }
     case 'suggest': return 'Suggest specific improvements to the attached file and explain why they would help. Leave the file unchanged.';
-    case 'revise': return 'Create a revised version of the attached file in the same format. Save it under a new, unused name. Leave the original, the attached copy and all existing files unchanged.';
+    case 'revise': return 'Create a revised version of the attached file in the same format. ' + newFile;
     case 'compare': return 'Compare the two attached files. Highlight important differences, additions and omissions. Leave both files unchanged.';
     default: throw new Error('Choose a file action.');
   }
 }
 
+function reviewPrompt(review, version) {
+  if (!review?.key || !review.notes?.length || review.notes.some(note => note.stale || note.resolved || note.version !== version)) {
+    throw new Error('Select open notes from this version.');
+  }
+  const edits = review.notes.map(note => quoted(`${note.section} — ${note.comment}`)).join('\n');
+  const text = `Create a revised version of the attached file from version ${version}. Make only these changes.\n\n${edits}\n\n${newFile}`;
+  if (text.length > 50_000) throw new Error('Select fewer notes to fit in one message.');
+  return text;
+}
+
 // Check again after the native picker or a slow copy. A draft typed while
 // waiting, a new conversation in the same chat, and another file in the
 // same panel must all win over this request.
-export async function prepareFileDraft({ chatId, conversationId, artifact, action, section, current },
+export async function prepareFileDraft({ chatId, conversationId, artifact, action, section, review, current },
   { api, state, savedDraft, input, compose }) {
-  const text = filePrompt(action, section);
   const { id, version, updatedAt } = artifact;
+  const text = action === 'review' ? reviewPrompt(review, version) : filePrompt(action, section);
   function check() {
     const { chats, list, selectedChatId } = state();
     const chat = chats[chatId];
@@ -79,7 +91,8 @@ export async function prepareFileDraft({ chatId, conversationId, artifact, actio
     }
   }
   check();
-  const attachments = await api.artifacts.stage(chatId, conversationId, id, version, updatedAt, action === 'compare');
+  const selection = action === 'review' ? [{ key: review.key, ids: review.notes.map(note => note.id) }] : [];
+  const attachments = await api.artifacts.stage(chatId, conversationId, id, version, updatedAt, action === 'compare', ...selection);
   if (!attachments.length) return false;
   try {
     check();

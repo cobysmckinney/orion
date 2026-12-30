@@ -216,6 +216,8 @@ A page is shown live, a PDF in the built-in PDF viewer, and a presentation or wo
 
 Select **Ask about this file** or **Summarize** to attach a copy to an editable message in the same chat. Finish or clear any existing draft first. Nothing is sent until you send the message. If the original changes while it’s open, choose **Reload from the file** before trying again.
 
+Use **Review notes** to collect changes as you read. Choose **Add note**, enter a page, slide, heading, cell range or excerpt, and describe the change. **Save note** keeps it locally with this bot’s conversation and file version. You can edit, resolve or reopen a note. Select the open notes you want and choose **Create a revised version** to prepare one editable request with a copy of the file. Preparing a draft leaves the notes open. If the file changes, reload it and add fresh notes after reviewing it again. Earlier notes stay visible for reference.
+
 Under **More**, use **Explain this section** to type a heading, page number or cell range, or paste a short passage. **Suggest improvements** asks for advice. **Create a revised version** asks the bot to save a new file and keep the original unchanged. **Compare with another file** lets you choose a second file on this computer and attaches copies of both. Cancelling the picker leaves your draft alone.
 
 The panel's page is offline and separate from the app: it cannot load anything from the internet, reach Gizmo or leave for another address. A link it follows is offered to you to open in Gizmo's browser. Use the switch at the top of the panel to return to Browser or Files.

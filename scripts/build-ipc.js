@@ -147,6 +147,8 @@ export function describeCheck([check, options = {}]) {
     case 'nullOr': return `${code('null')} or ${describeCheck(options)}`;
     case 'attachmentIds': return 'up to 10 distinct staged attachment IDs';
     case 'replyQuote': return 'conversation ID, completed reply ID, SHA-256 digest, visible text offset and selected passage (up to 4,000 characters)';
+    case 'fileNote': return `a review key and an add, edit, resolve or reopen action with a note ID for existing notes and section and comment text (up to ${options.section} and ${options.comment} characters) for add and edit`;
+    case 'fileNotes': return `a review key and 1 to ${options} distinct note IDs`;
     case 'botHandoff': return `"solo" or a chat ID, reply ID and 1 to ${options} distinct contributor IDs`;
     case 'reviewEdit': return 'a single new name (up to 100 characters) and, only for a plain text note, text up to 700 characters';
     case 'appScopes': return 'a list of 1 to 20 distinct app permission IDs';

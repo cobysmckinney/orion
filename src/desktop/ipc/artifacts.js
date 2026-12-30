@@ -2,8 +2,11 @@
 // panel. One is named by its chat and id; a file's path is never sent from
 // the window.
 import { arg, artifact, chat, methodsFor, v } from './declare.js';
+import { REVIEW_LIMITS } from '../../artifacts/review.js';
 
 const artifacts = methodsFor('artifacts');
+const preview = [chat(), arg('conversationId', v.string({ nonBlank: true, max: 160 })), artifact(),
+  arg('version', v.integer({ min: 1 })), arg('updatedAt', v.integer({ min: 0 }))];
 
 export default [
   // Loads one into the panel's page. Resolves { chatId, id, kind, version, note, problem }.
@@ -17,11 +20,16 @@ export default [
     returns: '`ArtifactView` or `null`',
     notes: 'Reads the shown artifact\'s file again.',
   }),
+  artifacts('review', 'artifacts:review', {
+    params: [...preview, arg('change', v.fileNote(REVIEW_LIMITS), { optional: true })],
+    invalid: 'Invalid file review.', returns: '`{ key, notes }`',
+    notes: 'Read or change local notes for this preview. A new key after each save or reload invalidates earlier edits and selections.',
+  }),
   artifacts('stage', 'artifacts:stage', {
-    params: [chat(), arg('conversationId', v.string({ nonBlank: true, max: 160 })), artifact(),
-      arg('version', v.integer({ min: 1 })), arg('updatedAt', v.integer({ min: 0 })), arg('compare', v.boolean(), { default: false })],
+    params: [...preview, arg('compare', v.boolean(), { default: false }),
+      arg('selection', v.fileNotes(REVIEW_LIMITS.notes), { optional: true })],
     invalid: 'Invalid file reference.', returns: 'an array of staged attachments',
-    notes: 'Copy the document on display into an unsent draft for the current conversation. For comparison, main asks for one other file and stages both together. Cancelling returns an empty list.',
+    notes: 'Copy the document on display into an unsent draft for the current conversation. A review selection requires open notes on these exact bytes. For comparison, main asks for one other file and stages both together. Cancelling returns an empty list.',
   }),
   // The panel closed: the page holds nothing.
   artifacts('clear', 'artifacts:clear', {

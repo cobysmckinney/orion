@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, memo } from 'react';
-import { Button, FormError } from './ui.jsx';
+import { Button, FormError, useLoader } from './ui.jsx';
 import { useSubmission } from './EditorForm.jsx';
 import { SECTION_LIMIT } from './file-draft.js';
+import { FileReview } from './FileReview.jsx';
 import { Icon, IconButton, CloseButton } from './Icons.jsx';
 import { PanelHead } from './PanelHead.jsx';
 import { useStage } from './use-stage.js';
@@ -129,34 +130,50 @@ function FileView({ chatId, conversationId, artifact, onDraft, onOpenLink, onErr
 // preview. No page text, selection or script crosses into the renderer.
 function FileActions({ chatId, conversationId, artifact, onDraft }) {
   const [more, setMore] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+  const reviewButton = useRef(null);
+  const review = change => api.artifacts.review(chatId, conversationId, artifact.id, artifact.version, artifact.updatedAt, change);
+  const notes = useLoader(() => review(), null, artifact.id);
+  const stale = notes.data?.notes.some(note => note.stale);
   const [explaining, setExplaining] = useState(false);
   const [section, setSection] = useState('');
   const toggle = useRef(null);
   const explain = useRef(null);
   const mounted = useRef(false);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const { run, saving, error, setError } = useSubmission(async action => {
-    const prepared = await onDraft({ chatId, conversationId, artifact, action, section, current: () => mounted.current });
-    if (prepared && mounted.current) { setSection(''); setExplaining(false); setMore(false); }
+  const { run, saving, error, setError } = useSubmission(async (action, review) => {
+    const prepared = await onDraft({ chatId, conversationId, artifact, action, section, review, current: () => mounted.current });
+    if (prepared && mounted.current) { setSection(''); setExplaining(false); setMore(false); setReviewing(false); }
   });
   const closeSection = () => { setExplaining(false); setError(''); explain.current?.focus(); };
   const escape = event => {
-    if (event.nativeEvent.isComposing || event.key !== 'Escape' || (!more && !error)) return;
+    if (event.nativeEvent.isComposing || event.key !== 'Escape' || (!more && !reviewing && !error)) return;
     event.preventDefault();
     event.stopPropagation();
     if (saving) return;
-    if (explaining) closeSection();
+    if (reviewing) { setReviewing(false); setError(''); reviewButton.current?.focus(); }
+    else if (explaining) closeSection();
     else { setMore(false); setError(''); toggle.current?.focus(); }
   };
   return <div className="file-actions" role="group" aria-label="File actions" aria-busy={saving} onKeyDown={escape}>
     <div className="file-actions-row">
       <Button small icon="chat" aria-disabled={saving} onClick={() => run('ask')}>Ask about this file</Button>
       <Button small variant="text" aria-disabled={saving} onClick={() => run('summarize')}>Summarize</Button>
+      <Button small variant="text" ref={reviewButton} aria-expanded={reviewing} aria-controls="file-review" aria-disabled={saving}
+        onClick={() => { if (!saving) { setReviewing(!reviewing); setMore(false); setExplaining(false); setError(''); } }}>
+        Review notes{notes.data?.notes.length ? ` (${notes.data.notes.length})` : ''}
+      </Button>
       <Button small variant="text" ref={toggle} aria-expanded={more} aria-controls="more-file-actions"
         aria-label="More file actions" aria-disabled={saving}
-        onClick={() => { if (!saving) { setMore(!more); setExplaining(false); setError(''); } }}>
+        onClick={() => { if (!saving) { setMore(!more); setReviewing(false); setExplaining(false); setError(''); } }}>
         More <Icon name="chevron" size={13} />
       </Button>
+    </div>
+    {stale && <p role="status" className="caption">The file changed. Review it again and add fresh notes. Earlier notes can’t be used.</p>}
+    <div id="file-review" hidden={!reviewing}>
+      {notes.data ? <FileReview version={artifact.version} data={notes.data} preparing={saving}
+        save={async change => notes.setData(await review(change))} onPrepare={selection => run('review', selection)} />
+        : notes.error ? <FormError>{notes.error}</FormError> : <p role="status">Loading notes…</p>}
     </div>
     <div id="more-file-actions" hidden={!more}>
       <div className="file-actions-row">
@@ -177,8 +194,9 @@ function FileActions({ chatId, conversationId, artifact, onDraft }) {
         </div>
       </form>}
     </div>
-    <p className="caption" role="status">{saving ? 'Preparing attachments…' :
-      'Adds a copy to a draft you can edit before sending.'}{more && !saving && ' Revisions request a new file.'}</p>
+    <p className="caption" role="status">{saving ? 'Preparing attachments…' : reviewing
+      ? 'Only selected notes go into the draft. Nothing is sent. Notes stay open until you resolve them.'
+      : 'Adds a copy to a draft you can edit before sending.'}{more && !saving && ' Revisions request a new file.'}</p>
     <FormError>{error}</FormError>
   </div>;
 }

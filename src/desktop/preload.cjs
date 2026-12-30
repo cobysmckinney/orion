@@ -83,6 +83,26 @@ const validFrames = list => Array.isArray(list) && list.length <= 25 && list.eve
 
 // check name -> (value, options) => boolean
 const CHECKS = Object.freeze({
+  fileNote: (value, limits) => {
+    if (!isPlainObject(value) || !CHECKS.string(value.key, { pattern: 'REPLY_ID' })) return false;
+    const { action, id, section, comment } = value;
+    if (!['add', 'edit', 'resolve', 'reopen'].includes(action)) return false;
+    const fields = ['key', 'action'];
+    if (action !== 'add') {
+      if (!CHECKS.string(id, { pattern: 'REPLY_ID' })) return false;
+      fields.push('id');
+    }
+    if (action === 'add' || action === 'edit') {
+      if (!CHECKS.string(section, { nonBlank: true, max: limits.section }) ||
+          !CHECKS.string(comment, { nonBlank: true, max: limits.comment })) return false;
+      fields.push('section', 'comment');
+    }
+    return Object.keys(value).every(key => fields.includes(key));
+  },
+  fileNotes: (value, max) => isPlainObject(value) && Object.keys(value).every(key => key === 'key' || key === 'ids') &&
+    CHECKS.string(value.key, { pattern: 'REPLY_ID' }) && Array.isArray(value.ids) && value.ids.length > 0 &&
+    value.ids.length <= max && new Set(value.ids).size === value.ids.length &&
+    [...value.ids].every(id => CHECKS.string(id, { pattern: 'REPLY_ID' })),
   reviewEdit: value => isPlainObject(value) && typeof value.name === 'string' && value.name.trim().length > 0 &&
     value.name.length <= 100 && !/[\\/:\0]/.test(value.name) && Object.keys(value).every(key => key === 'name' || key === 'text') &&
     (!Object.hasOwn(value, 'text') || typeof value.text === 'string' && value.text.length <= 700 && !!value.text.trim()),
@@ -364,7 +384,8 @@ const METHODS = [
   {"path":"browser.openBookmark","channel":"browser:bookmark-open","params":[{"name":"bookmarkId","check":["string",{"pattern":"BOOKMARK_ID"}]},{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true,"optional":true}],"invalid":"Invalid bookmark."},
   {"path":"artifacts.show","channel":"artifacts:show","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"id","check":["string",{"pattern":"ARTIFACT_ID"}],"message":"Invalid artifact."}]},
   {"path":"artifacts.reload","channel":"artifacts:reload","params":[]},
-  {"path":"artifacts.stage","channel":"artifacts:stage","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"conversationId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"ARTIFACT_ID"}],"message":"Invalid artifact."},{"name":"version","check":["integer",{"min":1}]},{"name":"updatedAt","check":["integer",{"min":0}]},{"name":"compare","check":["boolean"],"default":false}],"invalid":"Invalid file reference."},
+  {"path":"artifacts.review","channel":"artifacts:review","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"conversationId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"ARTIFACT_ID"}],"message":"Invalid artifact."},{"name":"version","check":["integer",{"min":1}]},{"name":"updatedAt","check":["integer",{"min":0}]},{"name":"change","check":["fileNote",{"notes":50,"section":500,"comment":1500}],"optional":true}],"invalid":"Invalid file review."},
+  {"path":"artifacts.stage","channel":"artifacts:stage","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"conversationId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"ARTIFACT_ID"}],"message":"Invalid artifact."},{"name":"version","check":["integer",{"min":1}]},{"name":"updatedAt","check":["integer",{"min":0}]},{"name":"compare","check":["boolean"],"default":false},{"name":"selection","check":["fileNotes",50],"optional":true}],"invalid":"Invalid file reference."},
   {"path":"artifacts.clear","channel":"artifacts:clear","params":[]},
   {"path":"artifacts.setBounds","channel":"artifacts:bounds","params":[{"name":"bounds","check":["bounds"],"shape":["bounds"]}],"invalid":"Invalid artifact bounds."},
   {"path":"artifacts.saveAs","channel":"artifacts:save-as","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"id","check":["string",{"pattern":"ARTIFACT_ID"}],"message":"Invalid artifact."}]},

@@ -74,7 +74,7 @@ import { createBrowserManager } from './browser-view.js';
 import { hardenRendererProcesses } from './page-hardening.js';
 import { setBrowserHost, browserHost } from '../browser/host.js';
 import { createArtifactManager } from './artifact-view.js';
-import { createArtifactStager } from './artifact-actions.js';
+import { createArtifactReview, createArtifactStager } from './artifact-actions.js';
 import { requireArtifactFile, saveArtifactCopy } from './artifact-files.js';
 import { setArtifactHost } from '../artifacts/host.js';
 import { ARTIFACT_KINDS, artifactKindOf, opensInOwnApp } from '../artifacts/kinds.js';
@@ -903,7 +903,9 @@ function installArtifactHandlers() {
   onQuit(() => { setArtifactHost(null); artifacts.dispose(); });
   handle('artifacts:show', (chatId, id) => { chats.get(chatId); return artifacts.user.show(chatId, id); });
   handle('artifacts:reload', () => artifacts.user.reload());
-  const stageArtifact = createArtifactStager({ chats, displayed: artifacts.displayed, lookup: record,
+  const preview = { chats, displayed: artifacts.displayed, lookup: record };
+  handle('artifacts:review', createArtifactReview(preview));
+  const stageArtifact = createArtifactStager({ ...preview,
     choose: () => dialog.showOpenDialog(window, { title: 'Compare with another file', properties: ['openFile'] }) });
   handle('artifacts:stage', (chatId, ...args) => chats.get(chatId).draftFiles.copy(() => stageArtifact(chatId, ...args)));
   handle('artifacts:clear', () => artifacts.user.clear());

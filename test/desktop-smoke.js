@@ -3448,6 +3448,42 @@ try {
     assert.equal(await pageJs("document.querySelector('details p').textContent"), 'Mention Fabrikam.');
     await pageShot('artifact-page-pptx');
 
+    // Local review controls belong to the app, outside the offline page.
+    await clickBot('[aria-controls=file-review]');
+    const addReview = async (slide, comment) => {
+      await clickBot('#file-review button[aria-expanded=false]');
+      await fill('#file-review label:first-child textarea', 'Slide ' + slide + ', Overview');
+      await fill('#file-review label:nth-child(2) textarea', comment);
+      await clickBot('#file-review button[type=submit]:enabled');
+      await until("!document.querySelector('#file-review form')");
+    };
+    await addReview(2, 'Update heading');
+    await addReview(3, 'Correct the total');
+    await clickBot('#file-review [aria-label^="Edit note 1"]');
+    await fill('#file-review label:nth-child(2) textarea', 'Quarterly results');
+    await clickBot('#file-review button[type=submit]:enabled');
+    await until("document.querySelector('#file-review li p')?.textContent === 'Quarterly results'");
+    await clickBot('#file-review [aria-label^="Resolve note 2"]');
+    await clickBot('#file-review [aria-label^="Reopen note 2"]:enabled');
+    await until("document.querySelectorAll('#file-review input[type=checkbox]').length === 2");
+    await selectArtifact("document.querySelector('#artifact-reload').click()");
+    await clickBot('[aria-controls=file-review]');
+    await clickBot('#file-review [aria-label^="Include note 1"]');
+    await clickBot('#file-review [aria-label^="Include note 2"]');
+    await until("document.querySelectorAll('#file-review input:checked').length === 2");
+    await shotAcross('file-review');
+    assert.equal(await pageJs("typeof window.orion"), 'undefined');
+    assert.equal(await pageJs("document.body.textContent.includes('Quarterly results')"), false);
+    await clickBot('#file-review [aria-label^="Include note 2"]');
+    await clickBot('#file-review .primary-button:enabled');
+    await until("document.activeElement?.id === 'input' && document.activeElement.value.includes('Quarterly results') && document.querySelectorAll('.attachment-chip').length === 1");
+    assert.doesNotMatch(await js("document.getElementById('input').value"), /Correct the total/);
+    assert.equal(await js("document.querySelector('.attachment-name').textContent"), 'Supplier review.pptx');
+    assert.equal(await js("document.querySelectorAll('#file-review input[type=checkbox]').length"), 2, 'drafting leaves both notes open');
+    await clickBot('.attachment-chip button');
+    await until("!document.querySelector('.attachment-chip')");
+    await fill('#input', '');
+
     // Something drawn over the panel hides the page; it comes back after.
     await chooseInMenu('activity-toggle');
     assert.equal(await viewCount(0), 0, 'the page hides under the drawer');

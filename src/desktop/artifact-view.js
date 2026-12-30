@@ -140,7 +140,8 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
     try {
       await artifacts.ready;
       if (signal.aborted) return null;
-      const stamp = artifactStamp(record.path);
+      const identity = await artifactStamp(record.path);
+      if (signal.aborted) return null;
       const result = await readPreview(record, { signal });
       if (signal.aborted) return null;
       if (!currentFile(chatId, record)) { closePreview(); return null; }
@@ -151,12 +152,13 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
       target.webContents.setZoomLevel(0);
       place();
       await target.webContents.loadURL(published.url);
-      const identity = await stamp;
+      const current = await artifactStamp(record.path);
       if (signal.aborted) return null;
       if (!currentFile(chatId, record)) { closePreview(); return null; }
       // Main alone keeps the source and its identity at preview time.
       // The renderer receives only the public fields in viewState().
-      if (!shown.problem) shown.source = { chatId, record, identity };
+      if (!shown.problem && current !== identity) shown.problem = "The file changed while opening. Reload it before reviewing.";
+      if (!shown.problem) shown.source = { chatId, record, identity, revision: result.revision };
       // A successful navigation to Chromium's PDF viewer does not tell us
       // whether the viewer decoded and displayed any pages.
       const confirmed = record.kind !== "pdf" && attached && usable();

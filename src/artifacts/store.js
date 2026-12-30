@@ -6,6 +6,7 @@ import { basename, isAbsolute } from "node:path";
 import { artifactKindOf, isArtifactType, MAX_VIEW_BYTES } from "./kinds.js";
 import { canonicalPath } from "../paths.js";
 import { withoutUnsupportedCharacters } from "../documents/xml.js";
+import { savedReviewNotes } from "./review.js";
 
 export const MAX_ARTIFACTS = 50;
 export const MAX_TITLE_CHARS = 120;
@@ -102,9 +103,10 @@ function savedRecord(entry) {
   if (typeof entry.path !== "string" || !entry.path || entry.path.length > MAX_PATH_CHARS || !isAbsolute(entry.path)) return null;
   // The file's extension must be the kind's: a record never names another sort of file.
   if (artifactKindOf(entry.path) !== entry.kind) return null;
+  const notes = savedReviewNotes(entry.notes);
   return { id: entry.id, kind: entry.kind, title: cleanTitle(entry.title, basename(entry.path)), path: entry.path, bytes: number(entry.bytes, 0),
     version: Number.isSafeInteger(entry.version) && entry.version > 0 ? entry.version : 1,
-    createdAt: number(entry.createdAt, 0), updatedAt: number(entry.updatedAt, 0) };
+    createdAt: number(entry.createdAt, 0), updatedAt: number(entry.updatedAt, 0), ...(notes.length && { notes }) };
 }
 
 // A saved list from an untrusted session file. A malformed entry is dropped;

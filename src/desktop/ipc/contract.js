@@ -70,6 +70,26 @@ const validFrames = list => Array.isArray(list) && list.length <= 25 && list.eve
 
 // check name -> (value, options) => boolean
 export const CHECKS = Object.freeze({
+  fileNote: (value, limits) => {
+    if (!isPlainObject(value) || !CHECKS.string(value.key, { pattern: 'REPLY_ID' })) return false;
+    const { action, id, section, comment } = value;
+    if (!['add', 'edit', 'resolve', 'reopen'].includes(action)) return false;
+    const fields = ['key', 'action'];
+    if (action !== 'add') {
+      if (!CHECKS.string(id, { pattern: 'REPLY_ID' })) return false;
+      fields.push('id');
+    }
+    if (action === 'add' || action === 'edit') {
+      if (!CHECKS.string(section, { nonBlank: true, max: limits.section }) ||
+          !CHECKS.string(comment, { nonBlank: true, max: limits.comment })) return false;
+      fields.push('section', 'comment');
+    }
+    return Object.keys(value).every(key => fields.includes(key));
+  },
+  fileNotes: (value, max) => isPlainObject(value) && Object.keys(value).every(key => key === 'key' || key === 'ids') &&
+    CHECKS.string(value.key, { pattern: 'REPLY_ID' }) && Array.isArray(value.ids) && value.ids.length > 0 &&
+    value.ids.length <= max && new Set(value.ids).size === value.ids.length &&
+    [...value.ids].every(id => CHECKS.string(id, { pattern: 'REPLY_ID' })),
   reviewEdit: value => isPlainObject(value) && typeof value.name === 'string' && value.name.trim().length > 0 &&
     value.name.length <= 100 && !/[\\/:\0]/.test(value.name) && Object.keys(value).every(key => key === 'name' || key === 'text') &&
     (!Object.hasOwn(value, 'text') || typeof value.text === 'string' && value.text.length <= 700 && !!value.text.trim()),

@@ -4,6 +4,7 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { MAX_VIEW_BYTES } from "./kinds.js";
+import { fileRevision } from "../file-writes.js";
 
 function readFile(path) {
   // A saved path may now be a FIFO. On POSIX, reach the descriptor check
@@ -42,6 +43,13 @@ async function preview({ path, kind, title, outline }) {
   }
   if (file.problem) return file;
   const { bytes } = file;
+  const result = await render(bytes, kind, title, outline);
+  // Fingerprint the actual input, never the simplified Office preview.
+  if (!outline && !result.problem) result.revision = fileRevision(bytes);
+  return result;
+}
+
+async function render(bytes, kind, title, outline) {
   if (kind === "html") return { body: bytes };
   if (kind === "pdf") return bytes.subarray(0, 5).toString("latin1") === "%PDF-" ? { body: bytes } : { problem: "It is not a PDF file." };
   try {
