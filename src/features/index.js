@@ -117,8 +117,8 @@
 //   turnNotes(state, turn):    { title: text } added to GIZMO TURN CONTEXT, optional;
 //                turn is { userText, skills } (the current message, the chat's skills).
 //                Turn notes go at the end of the request, never in its cached prefix.
-//   memoryNotes(state, turn):  like turnNotes, with { userText, memories }.
-//                Runs again when saved memories change during the turn.
+//   memoryNotes(state, turn):  recall notes for { userText, skills, memories, onRecall }.
+//                Runs again after a task update or a change to saved memories.
 //   parameters:  { toolName: { property: schema } }, optional. Extra optional
 //                parameters for another tool's definition (the batch
 //                ledger's batch_link on edit_file, browser, graph_request);
@@ -166,7 +166,7 @@
 //                chat reopens its last conversation, however old).
 //   requiredGroups(state, turn): ids of on-demand tool groups this chat's turns
 //                need loaded (a bot's chat needs the bots tools), optional.
-//                turn is { userText }: the message that starts the turn, so a
+//                turn is { userText }: the initial message or a follow-up, so a
 //                feature can load its group on cues in it (the browser's
 //                tools for a website task).
 //   conversationRestored(state): a saved conversation was restored into the

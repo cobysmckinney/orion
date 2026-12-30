@@ -147,6 +147,20 @@ test("a delayed summary is charged once to the originating chat and never to the
   assert.equal(agent.usageSnapshot().session.requests, 1);
 });
 
+test("a rejected background summary keeps its usage in the original chat", async t => {
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve(final("Unused")));
+  const { agent, summaries } = await rootChat(t, "native", () => gate.promise);
+  await t.waitFor(() => assert.equal(summaries.length, 1), { interval: 5 });
+  await agent.submit("Continue while the summary is running.");
+  summaries[0].options.onRejectedUsage({ prompt_tokens: 120, completion_tokens: 45 });
+  gate.reject(new Error("Provider rejected the reply."));
+  await nextTick();
+  const { turn, session } = agent.usageSnapshot();
+  assert.equal(turn.requests, 0);
+  assert.deepEqual([session.requests, session.input, session.output], [1, 120, 45]);
+});
+
 test("saved history pressure takes priority over a pending summary even when the request fits", async t => {
   const gate = Promise.withResolvers();
   t.after(() => gate.resolve(final("Obsolete")));

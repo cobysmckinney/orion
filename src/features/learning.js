@@ -48,10 +48,12 @@ export function skillHintsNote(userText, skills = []) {
     likely.map(({ item }) => `${item.name}${reliability(item.learned)}`).join(", ");
 }
 
-function turnNotes(state, turn = {}) {
-  const notes = { ...(state?.turnNotes?.() ?? {}) };
-  const hints = skillHintsNote(turn.userText, turn.skills);
+function memoryNotes(_state, { userText, skills, memories, onRecall }) {
+  const notes = {};
+  const hints = skillHintsNote(userText, skills);
   if (hints) notes["Skill hints"] = hints;
+  const recalled = recalledMemoriesNote(userText, memories, onRecall);
+  if (recalled) notes["Recalled memories"] = recalled;
   return notes;
 }
 
@@ -101,11 +103,8 @@ export default {
   // The review in flight (and a curator pass after it), for unattended runs.
   settle: (state) => state?.idle?.(),
   onRequestFinished: (event, { state }) => state?.onRequestFinished?.(event),
-  turnNotes,
-  memoryNotes(_state, { userText, memories, onRecall }) {
-    const recalled = recalledMemoriesNote(userText, memories, onRecall);
-    return recalled ? { "Recalled memories": recalled } : {};
-  },
+  turnNotes: state => state?.turnNotes?.(),
+  memoryNotes,
   actions: {
     // The curator on demand (/skills curate): a function that runs one pass
     // (event) => Promise<{ text }>, or null when this chat has no learner.
