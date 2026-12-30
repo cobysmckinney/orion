@@ -1033,7 +1033,7 @@ for (const mode of ["native", "bridge"]) {
     process.env.TOOL_MODE = mode;
     const [lead, ...bots] = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
     const members = ["main", ...bots.map(bot => bot.id)];
-    const text = "@All check the plan with @Bot1 and @all. ".padEnd(mode === "bridge" ? 22_000 : 44_000, "a");
+    const text = "@All check the plan with @Bot1 and @all. ".padEnd(mode === "bridge" ? 20_000 : 44_000, "a");
     const board = invitedBots(text, lead.id, members);
     const { agent, requests, events } = await setup(t, ({ bot }) =>
       answer(bot ? ("Checked by " + bot + ".").padEnd(1_600, "x") : "Combined."));
@@ -1358,7 +1358,7 @@ test("@All keeps the original questions on a lead request with ample space", asy
 });
 
 test("@All can make room for the new batch by compacting an older turn after resume",
-  async t => longBroadcast(t, 10, { resumed: true }));
+  async t => longBroadcast(t, 10, { resumed: true, limit: 51_000 }));
 
 for (const mode of ["native", "bridge"]) {
   test("@All counts the lead's prose and escaped question arguments in " + mode,
