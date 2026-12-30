@@ -651,16 +651,23 @@ export async function runRemote(args = {}, { signal, state, winrm, ssh = runSsh,
   const started = Date.now();
   const winrmHosts = targets.filter((host) => host.transport === "winrm");
   const sshHosts = targets.filter((host) => host.transport === "ssh");
-  const [winrmResults, sshResults] = await Promise.all([
-    winrmHosts.length
-      ? Promise.resolve(winrm ? winrm({ hosts: winrmHosts, command, timeoutMs, parallel, signal, state }) : winrmHosts.map((host) => ({ host: host.name, error: "WinRM is unavailable." })))
-        .catch((error) => winrmHosts.map((host) => ({ host: host.name, error: error.message, outcome_unknown: true })))
-      : [],
-    mapLimit(sshHosts, parallel, (host) => withHostTimeout(host, timeoutMs, signal, (hostSignal) => ssh(host, command, { timeoutMs, signal: hostSignal,
+  // WinRM runs one batch with a fixed throttle. Give it a proportional share
+  // when the hosts don't all fit, leaving room for SSH unless parallel is one.
+  const winrmParallel = targets.length <= parallel ? parallel : Math.max(1, Math.floor(parallel * winrmHosts.length / targets.length));
+  const winrmBatch = winrmHosts.length
+    ? Promise.resolve(winrm ? winrm({ hosts: winrmHosts, command, timeoutMs, parallel: winrmParallel, signal, state }) : winrmHosts.map((host) => ({ host: host.name, error: "WinRM is unavailable." })))
+      .catch((error) => winrmHosts.map((host) => ({ host: host.name, error: error.message, outcome_unknown: true })))
+    : [];
+  // Reserve one worker per possible active WinRM host. Once the batch
+  // settles, those same workers can pick up any remaining SSH hosts.
+  const reserved = winrmHosts.slice(0, winrmParallel);
+  const sshResults = await mapLimit([...reserved, ...sshHosts], parallel, async (host) => {
+    if (host.transport === "winrm") { await winrmBatch; return; }
+    return withHostTimeout(host, timeoutMs, signal, (hostSignal) => ssh(host, command, { timeoutMs, signal: hostSignal,
       ...(onOutput ? { onOutput: prefixLines(chunk => { if (!hostSignal.aborted) onOutput(chunk); }, targets.length > 1 ? `[${host.name}] ` : "") } : {}) }))
-      .catch((error) => ({ host: host.name, error: error.message, outcome_unknown: true }))),
-  ]);
-  const byName = new Map([...winrmResults, ...sshResults].filter(Boolean).map((result) => [result.host, result]));
+      .catch((error) => ({ host: host.name, error: error.message, outcome_unknown: true }));
+  });
+  const byName = new Map([...(await winrmBatch), ...sshResults].filter(Boolean).map((result) => [result.host, result]));
   const results = targets.map((host) => byName.get(host.name) ?? { host: host.name, outcome_unknown: true, error: "No result was reported for this host." });
   const budget = Math.max(200, Math.min(3_000, Math.floor(RESULT_TABLE_BUDGET / targets.length)));
   const rows = targets.map((host, index) => rowFor(results[index], host, budget));
