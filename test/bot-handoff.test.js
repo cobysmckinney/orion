@@ -737,11 +737,13 @@ test("named exclusions cover continuation wording while the quoted words still b
 });
 
 test("lists and everyday wording leave the named bots out", () => {
-  const bots = ["Writer", "Editor", "Research or Writing"].map(name => ({ name, handle: name.replaceAll(" ", "-") }));
+  const bots = ["Writer", "Editor", "Research or Writing", "The Reviewer"].map(name => ({ name, handle: name.replaceAll(" ", "-") }));
   const choices = [{ local: true, bots }];
   for (const text of ["Edit it without involving Writer or Editor.", "Make it shorter. Don't ask Writer or Editor.",
     "Make it shorter, but don't ask Editor or Writer for help.",
-    "Shorten it without either Editor or the writer.", "Make it shorter. Neither Writer nor Editor should be involved.",
+    "Shorten it without either Editor or the writer.", "Edit it without The Reviewer.",
+    "Make it shorter. Don't ask The Reviewer.", "Edit it without Writer or The Reviewer.",
+    "Leave The Reviewer out of it. Make it shorter.", "Edit it without Writer's or Editor's help.", "Make it shorter. Neither Writer nor Editor should be involved.",
     "Make it shorter. Writer or Editor shouldn't be involved.", "Edit it without Writer, please.", "Make it shorter, not Writer this time.",
     "Edit it without involving Research or Writing.", "Leave Writer or Editor out of it and make it shorter.",
     "Edit it without Writer's help.", "Edit it without Writer’s input please.", "Edit it without help from Writer.",
@@ -758,6 +760,7 @@ test("lists and everyday wording leave the named bots out", () => {
     "Make it shorter. Skip the intro and send it to Editor or Writer.",
     "Make it shorter and address it to Editor, not Writer.", "Make it warmer. Focus on the reader, not the writer.",
     "Make it shorter. Don't use the words author or writer.", "Edit it without the intro or writer.",
+    "Make it shorter. Agents shouldn't be included.",
     "Edit it. No writer jargon please.", "Make it shorter, not writer-focused.", "Edit it and skip writer credits."]) {
     assert.equal(followUpIntent(text, choices), "continue", text);
   }
