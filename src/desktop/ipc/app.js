@@ -76,10 +76,10 @@ export default [
     returns: 'export summary, conflicts, a review id and a terminal command, or null on cancellation',
   }),
   method('dataImport', 'data-import', {
-    params: [arg('id', v.string({ min: 36, max: 36 }))],
+    params: [arg('id', v.string({ min: 36, max: 36 })), arg('schedulingOff', v.boolean(), { default: false })],
     invalid: 'Invalid import review.',
     returns: 'whether restart was requested',
-    notes: 'Requires a current review and native confirmation. Rechecks other processes and the reviewed files before completing the import.',
+    notes: 'Requires a current review and native confirmation. Rechecks other processes and the reviewed files before completing the import. `schedulingOff` turns off scheduling here before any imported task arrives.',
   }),
   // The feature tour: which release's tour was seen; markSeen() records the installed release (main
   // picks the version, the renderer cannot).

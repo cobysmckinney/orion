@@ -396,13 +396,15 @@ text, for Copy); both are plain text, never HTML. `customTools()` returns
 load); `openFolder('tools')` opens that folder. The renderer never writes it.
 `dataExport(includeKeys)` shows a folder dialog in main and exports into a new
 `Gizmo export <date>` folder there: `{ folder, keysIncluded, removedKeys,
-categories: [{ label, files }], notMoved }`, or `null` when cancelled.
+categories: [{ label, files }], notMoved, activeTasks }`, or `null` when cancelled.
+`activeTasks` counts the scheduled tasks in the export that would run on both computers.
 `dataImportPreview()` opens a folder dialog and returns a review or `null` on cancellation.
-The review includes `{ id, folder, createdAt, edith, keysIncluded, categories: [{ label, conflict }], command, terminal, notMoved, dataFolder }`.
+The review includes `{ id, folder, createdAt, edith, keysIncluded, categories: [{ label, conflict }], command, commandSchedulingOff, terminal, notMoved, dataFolder, activeTasks }`.
 The `edith` field identifies the source release. The terminal command is an optional
-alternative for a closed installation. `dataImport(id)` rechecks the reviewed files
+alternative for a closed installation. `dataImport(id, schedulingOff)` rechecks the reviewed files
 and conflicts before asking for native confirmation. After a clean shutdown a worker
 checks again, backs up replaced items and applies the import before relaunch.
+With `schedulingOff` it saves the settings with scheduling off before the schedule.
 Main accepts only the current review id. The window cannot supply a folder or change
 what gets replaced. Exporting plain-text keys also requires native confirmation.
 
@@ -1433,7 +1435,7 @@ in main.
 | `uncleanExit.dismiss()` | `unclean-exit-dismiss` | none | |
 | `dataExport(includeKeys)` | `data-export` | `includeKeys`: a boolean | Invalid export. |
 | `dataImportPreview()` | `data-import-preview` | none | |
-| `dataImport(id)` | `data-import` | `id`: text of 36 to 36 characters | Invalid import review. |
+| `dataImport(id, schedulingOff = false)` | `data-import` | `id`: text of 36 to 36 characters; `schedulingOff`: a boolean (default `false`) | Invalid import review. |
 | `tour.status()` | `tour-status` | none | |
 | `tour.markSeen()` | `tour-seen` | none | |
 | `updates.status()` | `update-status` | none | |

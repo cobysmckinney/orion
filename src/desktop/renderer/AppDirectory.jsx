@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Button, FormError, SearchField, Toggle, useLoader, useOfferedFilter, usePoll, Select } from './ui.jsx';
+import { Button, FormError, SearchField, Toggle, useLoader, useOfferedFilter, usePoll } from './ui.jsx';
 import { LoadError } from './LoadError.jsx';
 import { Icon } from './Icons.jsx';
 import { AccountActions, AccountBots, AccountImpact, ManageBots } from './AccountBots.jsx';

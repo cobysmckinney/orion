@@ -28,16 +28,18 @@ function validHistory(history) {
 }
 
 const parseObject = jsonObjectParser("Invalid review history.");
+// An import checks a moved copy the same way (src/data-transfer.js).
+export function parseReviewed(text) {
+  const record = parseObject(text);
+  if (!Array.isArray(record.ids) || record.ids.some(id => typeof id !== "string") ||
+      (record.expired !== undefined && (!Array.isArray(record.expired) || !record.expired.every(validHistory)))) {
+    throw new Error("Invalid review history.");
+  }
+  return record;
+}
 export const reviewed = defineStore({
   name: "reviewed-runs", path: join(CONFIG_DIR, "reviewed-runs.json"),
-  parse(text) {
-    const record = parseObject(text);
-    if (!Array.isArray(record.ids) || record.ids.some(id => typeof id !== "string") ||
-        (record.expired !== undefined && (!Array.isArray(record.expired) || !record.expired.every(validHistory)))) {
-      throw new Error("Invalid review history.");
-    }
-    return record;
-  },
+  parse: parseReviewed,
   empty: () => ({ ids: [] }),
 });
 
