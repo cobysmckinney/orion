@@ -1529,6 +1529,8 @@ async function checkDictation() {
   await until(`!${input}.readOnly && ${input}.value === 'Email Ana.' && ${mic}.opens === 4`, 'finished dictation keeps the final words');
   await nextPaint();
   await js(input + '.focus()');
+  // The composer places the caret one frame after the words. Undo records it for redo.
+  await until(`${input}.selectionStart === 9 && ${input}.selectionEnd === 9`, 'the caret follows the final words');
   await undo();
   assert.deepEqual(await js(`[${input}.value, ...${input}.selection]`), ['Email Bob.', 6, 9, 'backward'],
     'one undo restores the typed sentence and the selection from before the preview');
@@ -3742,7 +3744,8 @@ async function checkTransfer() {
   const sample = {
     folder: 'Copies/Gizmo setup for another computer', dataFolder: 'Local data', keysIncluded: false,
     categories: [{ label: 'Bots', files: 2 }, { label: 'Desktop preferences', files: 1, conflict: true }],
-    notMoved: ['Account sign-ins'], command: 'gizmo import "Copies/Gizmo setup for another computer"',
+    notMoved: ['Account sign-ins'], command: 'gizmo import "Copies/Gizmo setup for another computer"', activeTasks: 2,
+    commandSchedulingOff: 'gizmo import "Copies/Gizmo setup for another computer" --scheduling-off',
   };
   if (await js(`${keys}.checked`)) failures.push('transfer: API keys are enabled by default');
   for (const [kind, selector] of [['export', '.folder-list button:first-child'], ['preview', '.folder-list button:last-child'], ['import', '.transfer-result .primary-button']]) {
@@ -3754,12 +3757,16 @@ async function checkTransfer() {
         if (await js(`${calls}.last`) !== false) failures.push('transfer: the export did not honor the key setting');
         await js(`${calls}[0](${JSON.stringify(sample)})`);
         await until(`${result}?.role === 'status' && ${result}.textContent.includes('Bots (2 files)')`, 'the completed export is announced');
-        await check('export summary', { from: 'place-back', required: ['#export-keys'] });
+        await until(`${result}.textContent.includes('Both computers will run these tasks')`, 'the export warns about tasks that are on');
+        await check('export summary', { from: 'place-back', required: ['#export-keys', '.transfer-result .page-warning button'] });
       } else if (kind === 'preview') {
         await js(`${calls}[0](${JSON.stringify({ ...sample, id: 'reviewed' })})`);
         await until(`${result}?.textContent.includes('replaces data here') && !${keys}.disabled`, 'import preview identifies existing data');
         await js(`${result}.querySelectorAll('summary').forEach(item => item.click()); true`);
-        await check('import review', { from: 'place-back', required: ['.transfer-result .primary-button', '.transfer-result summary'] });
+        if (await js("document.getElementById('import-scheduling-off').checked")) failures.push('transfer: scheduling off is chosen by default');
+        await js("document.getElementById('import-scheduling-off').click()");
+        await until(`${result}.querySelector('.transfer-command code').textContent.endsWith('--scheduling-off')`, 'the terminal command follows the choice');
+        await check('import review', { from: 'place-back', required: ['#import-scheduling-off', '.transfer-result .primary-button', '.transfer-result summary'] });
       } else {
         if (await js(`${calls}.last`) !== 'reviewed') failures.push('transfer: import did not identify the reviewed folder');
         await js(`${calls}[0]()`);

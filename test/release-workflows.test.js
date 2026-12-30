@@ -4,9 +4,12 @@
 // cut-over, the environments of 3.1, and secrets only where 3.1 puts them.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { fixtureHome } from "./helpers/fixture-home.js";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { fixtureHome, temporaryFolder } from "./helpers/fixture-home.js";
 
 fixtureHome("release-workflows");
 
@@ -84,7 +87,7 @@ test("every action is GitHub's or a verified creator's, pinned by full commit SH
 
 test("the workflows' token is read-only, and each job asks only for what it needs", () => {
   const expected = {
-    "release.yml": { plan: ["contents: read", "actions: read"], build: ["contents: read", "id-token: write"], draft: ["contents: write"], publish: ["contents: write"],
+    "release.yml": { plan: ["# Write, only to see draft releases: GitHub lists them to nobody else.", "contents: write", "actions: read"], build: ["contents: read", "id-token: write"], draft: ["contents: write"], publish: ["contents: write"],
       "deploy-site": ["actions: write"], discard: ["contents: write"] },
     "release-manage.yml": { manage: ["contents: read"], "deploy-site": ["actions: write"] },
     "pages.yml": { deploy: ["pages: write", "id-token: write"] },
@@ -255,7 +258,9 @@ test("release.yml: nightly beta from next, stable from master by hand, and the s
   // A scheduled beta follows a green nightly of next (#803), from the commit it tested.
   assert.match(all.plan, /- id: nightly\n\s+name: .*\n\s+if: github\.event_name == 'schedule'/);
   assert.match(all.plan, /gh api "repos\/\$REPO\/actions\/workflows\/nightly\.yml\/runs\?branch=next&event=schedule&per_page=1" \| node gate\/scripts\/nightly-gate\.js/);
-  assert.equal((all.plan.match(/if: steps\.nightly\.outputs\.green != 'false'/g) ?? []).length, 3, "the checkouts and the plan wait for the gate");
+  assert.equal((all.plan.match(/if: steps\.nightly\.outputs\.green != 'false'/g) ?? []).length, 4, "the checkouts, the version check and the plan wait for the gate");
+  // A failed plan's outputs still reach these jobs, and !cancelled() alone lets them start (#1553).
+  for (const job of ["test-linux", "compile", "test-windows"]) assert.match(all[job], /^ {4}if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && /m);
   assert.match(all["test-windows"], /ELECTRON_RUN_AS_NODE: '1'\n\s+run: \|\n\s+& \$env:ORION_TEST_ELECTRON scripts\/run-tests\.js \| Out-Host\n\s+if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/);
   assert.match(all.plan, /STATE_DIR=state SHA="\$SHA" node scripts\/release-plan\.js/);
   assert.match(all.build, /node scripts\/release-build\.js --stage --channel "\$CHANNEL" --tag "\$TAG" --platform win32-x64 --state release\/state --expect-version "\$VERSION"/);
@@ -286,6 +291,99 @@ test("release.yml: nightly beta from next, stable from master by hand, and the s
   assert.ok(!steps.includes(-1));
   assert.match(all.publish, /git diff --cached --quiet \|\| git commit -m "Publish \$TAG to \$CHANNEL"\n/, "a re-run after the push goes on");
   assert.match(all["deploy-site"], /gh workflow run pages\.yml --repo "\$REPO" --ref next -f dry_run=false/);
+});
+
+// The plan job's own shell steps, run as its Linux runner does (#1553).
+const onRunner = { skip: process.platform === "win32" && "the plan job runs on Linux" };
+const planStep = (name) => {
+  const step = jobs(workflows["release.yml"]).plan.split(/\n {6}- /).find((text) => text.includes(`name: ${name}\n`));
+  return runScripts(step)[0].replace(/^ {10}/gm, "");
+};
+
+// A repository with one commit per entry of versions, each { path: text }.
+function repository(t, ...versions) {
+  const folder = temporaryFolder("orion-release-plan-", t);
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: folder, encoding: "utf8" }).trim();
+  git("init", "-q");
+  const commits = versions.map((files) => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(folder, path, ".."), { recursive: true });
+      writeFileSync(join(folder, path), text);
+    }
+    git("add", "-A");
+    git("commit", "-q", "--allow-empty", "-m", "version");
+    return git("rev-parse", "HEAD");
+  });
+  return { folder, git, commits };
+}
+
+function runStep(name, folder, env) {
+  const output = join(folder, "github-output");
+  writeFileSync(output, "");
+  const run = spawnSync("bash", ["-e", "-c", planStep(name)], { cwd: folder, encoding: "utf8", env: { ...process.env, GITHUB_OUTPUT: output, ...env } });
+  return { status: run.status, text: run.stdout + run.stderr, output: readFileSync(output, "utf8") };
+}
+
+test("a run whose workflow and release scripts are of different versions stops in Plan, by schedule and by hand", onRunner, (t) => {
+  const check = (folder, workflowCommit) => runStep("This workflow and the release scripts are of one version", folder, { GITHUB_WORKFLOW_SHA: workflowCommit });
+  const files = { ".github/workflows/release.yml": "one\n", "scripts/release-state.js": "one\n", "scripts/verify-install.js": "one\n", "src/main.js": "one\n" };
+  for (const changed of [".github/workflows/release.yml", "scripts/release-state.js", "scripts/verify-install.js", "scripts/release-new.js"]) {
+    const { folder, git, commits: [tested, head] } = repository(t, files, { [changed]: "two\n" });
+    // A run by hand checks out the head its workflow came from.
+    assert.equal(check(folder, head).status, 0);
+    // A scheduled run checks out the commit the nightly tested.
+    git("checkout", "-q", tested);
+    const stopped = check(folder, head);
+    assert.equal(stopped.status, 1, changed);
+    assert.ok(stopped.text.includes("::error::") && [changed, tested, head].every((part) => stopped.text.includes(part)), stopped.text);
+  }
+  const { folder, git, commits: [tested, head] } = repository(t, files, { "src/main.js": "two\n" });
+  git("checkout", "-q", tested);
+  assert.equal(check(folder, head).status, 0, "other changes since the nightly do not stop the beta");
+  assert.notEqual(check(folder, "0".repeat(40)).status, 0, "a commit that cannot be compared stops the run");
+  // Nothing is built after it: the version check is before the plan, which every other job needs.
+  const { plan } = jobs(workflows["release.yml"]);
+  assert.ok(plan.indexOf("are of one version") < plan.indexOf("- id: plan"));
+});
+
+test("a plan without publication_base fails, and one with it goes on", onRunner, (t) => {
+  const plan = (lines) => {
+    const { folder } = repository(t, { "scripts/release-build.js": "console.log('27.3.0-beta.20261230');\n",
+      "scripts/release-plan.js": `require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, ${JSON.stringify(lines)});\n` });
+    return runStep("Version, tag and whether to publish", folder, { CHANNEL: "beta", FIX: "", GITHUB_EVENT_NAME: "schedule" });
+  };
+  for (const lines of ["publish=true\n", "publish=true\npublication_base=\n"]) {
+    const failed = plan(lines);
+    assert.equal(failed.status, 1);
+    assert.match(failed.text, /::error::The plan names no publication_base/);
+  }
+  assert.equal(plan("publish=false\n").status, 0, "nothing to publish needs no base");
+  const planned = plan("publish=true\npublication_base=abc\n");
+  assert.equal(planned.status, 0, planned.text);
+  assert.match(planned.output, /^version=27\.3\.0-beta\.20261230$/m);
+});
+
+test("a beta by schedule or by hand leaves another commit's draft its tag and reuses its own", onRunner, (t) => {
+  const { folder, commits: [commit] } = repository(t, { "state/README": "empty\n" });
+  const bin = join(folder, "bin");
+  mkdirSync(bin);
+  const plan = (EVENT, releases) => {
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\ncat <<'END'\n${releases.map((release) => JSON.stringify(release)).join("\n")}\nEND\n`);
+    chmodSync(join(bin, "gh"), 0o755);
+    const { GITHUB_OUTPUT, ...env } = process.env;
+    const text = execFileSync(process.execPath, [fileURLToPath(new URL("scripts/release-plan.js", root))],
+      { cwd: folder, encoding: "utf8", env: { ...env, PATH: `${bin}${delimiter}${env.PATH}`, EVENT, SHA: commit, STATE_DIR: "state", REPO: "owner/name" } });
+    assert.match(text, /^publish=true$/m);
+    assert.match(text, /^publication_base=[0-9a-f]{64}$/m);
+    return /^tag=(.*)$/m.exec(text)[1];
+  };
+  for (const event of ["schedule", "workflow_dispatch"]) {
+    const tag = plan(event, []);
+    assert.match(tag, /^nightly-\d{8}$/);
+    assert.equal(plan(event, [{ tag, target: "f".repeat(40), draft: true }]), `${tag}-${commit.slice(0, 7)}`);
+    assert.equal(plan(event, [{ tag, target: commit, draft: true }]), tag);
+  }
+  assert.match(jobs(workflows["release.yml"]).plan, /GH_TOKEN: \$\{\{ github\.token \}\}\n\s+REPO: \$\{\{ github\.repository \}\}\n\s+run: \|\n\s+SHA=/);
 });
 
 test("release staging and both upgrade modes run without installing checkout dependencies", async t => {
