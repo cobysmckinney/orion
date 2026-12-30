@@ -51,10 +51,12 @@ const withoutRecallQuestions = text => text.replace(
 // Use the same scope for the current proposal and later turns. A user
 // shouldn't have to repeat "for this run" after a follow-up question.
 function temporaryDirection(text, update) {
+  // Privacy wording counts wherever it stands, even inside the request.
+  if (noLearning(withoutRecallQuestions(privacyWords(reminder(withoutSkillRule(text)))))) return true;
   text = withoutSkillRequest(text);
   const words = withoutRecallQuestions(privacyWords(reminder(text)));
   const question = /^(?:what|which|where|how|when|who|why)\b[^.!?\n]+\?$/i.test(words.trim());
-  return (!question && temporary.test(words)) || noLearning(words) || /\bfor this (?:run|time|task|conversation)\b/i.test(text) ||
+  return (!question && temporary.test(words)) || /\bfor this (?:run|time|task|conversation)\b/i.test(text) ||
     !lasting.test(text) && /\bfor this (?:report|one)\b/i.test(text) && (update || looksLikeCorrection(text));
 }
 
@@ -149,25 +151,22 @@ const newSkill = new RegExp("^(?:" + [
   "i(?:['’]d like| would like| want| need)\\s+" + oneSkill,
 ].join("|") + ")" + afterSkill, "i");
 const draftedSkill = /^save (?:it|this|that|(?:the|this|that|my) (?:(?:new|revised|updated) )?skill)$/i;
-const politeOpening = /^(?:(?:ok(?:ay)?|yes|great|now|please|just|gizmo|(?:could|can|would|will) you|i (?:need|want) you to|let['’]?s)\s+)*/i;
+const politeOpening = /^(?:(?:ok(?:ay)?|yes|great|now|first|please|just|gizmo|(?:could|can|would|will) you|i (?:need|want) you to|let['’]?s)\s+)*/i;
 function asksForSkill(text, pattern) {
   const words = reminder(String(text ?? ""));
   return /\bskills?\b/i.test(words) && !/\b(?:do not|don['’]?t|never|without|avoid)\b[^.!?\n]{0,100}\bskills?\b/i.test(words) &&
     words.split(clauseBoundary).some(part => pattern.test(part.trim().replace(politeOpening, "")));
 }
 export const requestsNewSkill = text => asksForSkill(text, newSkill);
-// The message without the words that ask for a skill. "This task" and
-// "one-off invoices" in them say what the skill is about, not how long
+// "A skill that never stores passwords": what the skill avoids, not Gizmo.
+const withoutSkillRule = text => text.replace(/\b(skills?\s+(?:that|which)\s+)(?:never|avoids?|(?:does|do|must|should|will) not|(?:does|do|must|should|wo)n['’]?t)\s+\w+/gi, "$1");
+// The message without the clause that asks for a skill. "This task" and
+// "one-off invoices" in it say what the skill is about, not how long
 // anything else applies.
 export function withoutSkillRequest(text) {
   if (!requestsNewSkill(text)) return text;
-  let asking = false;
-  return text.split(new RegExp(`(${clauseBoundary.source})`, "i")).reduce((kept, part, index, parts) => {
-    if (index % 2) return kept + (asking ? " " : part);
-    asking = newSkill.test(part.trim().replace(politeOpening, "")) ||
-      asking && /^(?:and|,)$/i.test(parts[index - 1]) && !/\b(?:do not|don['’]?t|never|without|not?|just|only|use)\b/i.test(part);
-    return kept + (asking ? " " : part);
-  }, "");
+  return text.split(new RegExp(`(${clauseBoundary.source})`, "i"))
+    .map((part, index) => index % 2 || !newSkill.test(part.trim().replace(politeOpening, "")) ? part : " ").join("");
 }
 const requestsSkillSave = text => requestsNewSkill(text) || asksForSkill(text, draftedSkill);
 

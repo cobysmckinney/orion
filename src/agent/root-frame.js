@@ -218,9 +218,6 @@ export function installRootFrame(ctx) {
     // a one-off instruction or a declined save still needs protection.
     turn.independent = Boolean(independent);
     noteDirection(ctx, turn, text, turn.userMessage.sent_at);
-    // Asking for another skill ends an unfinished /author-skill interview,
-    // whose one name would otherwise be the only one this chat can save.
-    if (!authoring && requestsNewSkill(text)) ctx.skillAuthoringName = "";
     if (!authoring) ctx.skillRequest = followSkillRequest(ctx.skillRequest, text);
     if (!linkedTaskId || !turn.history.includes(ctx.taskStartMessage)) ctx.taskStartMessage = turn.history.at(-1);
     turn.startMessage = ctx.taskStartMessage;

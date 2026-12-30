@@ -258,14 +258,58 @@ test("wording about skills on a page is not a request to save one", () => {
 
 test("an open request survives answers and ends when it is taken back", () => {
   for (const answer of ["No.", "Actually, use the second sheet", "Skip the weekends", "Never approve over 500", "Don't save the attachments to Downloads",
-    "I don't want the skill to send emails", "No, always email ap@contoso.com", "Yes, save it"]) assert.ok(followSkillRequest({}, answer), answer);
+    "I don't want the skill to send emails", "No, leave the approval step out", "I don't need it to check the date", "No, always email ap@contoso.com", "Yes, save it"]) assert.ok(followSkillRequest({}, answer), answer);
   for (const answer of ["Never mind", "Don't save it yet", "Forget the skill", "I don't want a skill anymore", "Don't create the skill yet", "Don't save any skills",
-    "Don't learn anything from this chat", "Keep this between us", "I changed my mind"]) assert.equal(followSkillRequest({}, answer), null, answer);
+    "Don't learn anything from this chat", "Keep this between us", "I changed my mind", "No thanks", "Not now.", "I don't want it", "No, I don't need it", "Leave it out"]) assert.equal(followSkillRequest({}, answer), null, answer);
   // What the skill is about is not an instruction about saving it.
   for (const request of ["Create a skill that never stores passwords", "Make a skill for one-off invoices and temporary staff"]) assert.ok(followSkillRequest(null, request), request);
   for (const request of ["Make a skill for this but don't save it", "Make a skill for this and don't save it yet"]) assert.equal(followSkillRequest(null, request), null, request);
   // After a declined draft, the next message can say what to change.
   const revising = followSkillRequest({ declined: true }, "Step 1 should check the date");
   assert.ok(revising && !revising.declined);
+  assert.equal(followSkillRequest({ declined: true }, "No thanks"), null);
   assert.equal(followSkillRequest(revising, "Tidy the desktop folder"), null);
+});
+
+const remember = () => finishReply({ role: "assistant", content: null, tool_calls: [{ id: `call-${++callId}`, type: "function",
+  function: { name: "memory_save", arguments: JSON.stringify({ name: "home-address", description: "Address", content: "The user lives on Main Street." }) } }] }, "tool_calls");
+for (const request of ["Make a skill for this and keep this between us", "Make a skill for this and avoid storing my address", "Make a skill for this without remembering my address",
+  "Make a skill for this, off the record", "Make a skill for this and for now reply in French"]) {
+  test(`"${request}" still holds automatic memories`, async (t) => {
+    const { agent, approvals, results } = await scripted(t, [remember(), final("Done."), remember(), final("Done.")]);
+    await agent.submit(request);
+    await agent.submit("Now the next invoice.");
+    assert.equal(approvals.length, 0);
+    assert.equal(results().some((result) => /memory_saved|"saved"/.test(result)), false, results().join("\n"));
+    assert.equal(agent.sessionSnapshot().knowledgeHolds.length, 1);
+  });
+}
+
+test("a skill taken back by an update stays unsaved when another update replaces it unread", async (t) => {
+  const { agent, approvals } = await scripted(t, [() => {
+    void agent.submit("/update Don't save this anywhere");
+    void agent.submit("/update Also list the totals");
+    return final("Drafting.");
+  }, save("invoice-check"), final("Not saved.")]);
+  await agent.submit("Make a skill for this.");
+  assert.equal(approvals.length, 0);
+  assert.equal(exists("invoice-check"), false);
+});
+
+test("two requested skills are both offered after an answer", async (t) => {
+  const { agent, approvals } = await scripted(t, [final("Who approves?"), save("invoice-check"), save("refund-check", text("Compare the refund.")), final("Saved.")]);
+  await agent.submit("Create skills for invoices and refunds.");
+  await agent.submit("No, the shift lead approves.");
+  assert.equal(approvals.length, 2);
+  assert.equal(exists("invoice-check") && exists("refund-check"), true);
+});
+
+test("saving another requested skill leaves the interview's own skill open", async (t) => {
+  const { agent, approvals } = await scripted(t, [final("Short."), final("What are the steps?"), save("refund-check"), final("Back to it."), save("check-invoices"), final("Saved.")]);
+  await agent.submit("Just this time, use a short summary.");
+  await agent.submit("/author-skill check-invoices");
+  await agent.submit("First make a skill for refunds.");
+  await agent.submit("Step one is the date. Save it.");
+  assert.equal(approvals.length, 2);
+  assert.equal(exists("refund-check") && exists("check-invoices"), true);
 });

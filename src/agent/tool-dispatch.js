@@ -24,7 +24,7 @@ import { reportIncident } from "../incidents.js";
 import { toolStarted } from "../watchdog-state.js";
 import { captureUndo, observeCall } from "./reply-record.js";
 import { scopedApproval } from "../approval-scopes.js";
-import { authoredSkillName } from "../learning/skill-request.js";
+import { authoredSkillName, settleSkillRequest } from "../learning/skill-request.js";
 import { refusalKeys, MAX_DENIALS } from "../task-evidence.js";
 import { workspaceDirectory } from "../workspace.js";
 import { featurePreflight, featureToolLocation, assessFeatureTool, prepareFeatureCall, bindFeatureCall, checkFeatureCall, notifyFeatureEvidence, featureResultImage,
@@ -600,10 +600,7 @@ export function installToolDispatch(ctx) {
           return call;
         } catch (error) { finished(); throw error; }
       }), context.signal);
-      if (tool.name === "save_skill" && result?.action === "skill_saved") {
-        ctx.skillAuthoringName = "";
-        ctx.skillRequest = null;
-      }
+      if (tool.name === "save_skill" && result?.action === "skill_saved") settleSkillRequest(ctx, result.name);
       return result;
     }
   }
