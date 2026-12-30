@@ -128,7 +128,7 @@ export function scopedApproval(tool, { task, rules, location, folder }) {
         if (!current()) return;
         const kept = data.grants.filter(grant => !(sameOwner(grant, candidate) && grant.tool === candidate.tool &&
           grant.ask === candidate.ask && grant.path === candidate.path && grant.commandId === candidate.commandId));
-        if (kept.length >= MAX_ALLOW_RULES) throw new Error("Remove unused bot permissions in Settings, Rules.");
+        if (kept.length >= MAX_ALLOW_RULES) throw new Error("Remove unused bot permissions in Settings, Permissions.");
         return { ...data, grants: [candidate, ...kept] };
       });
       return saved ? candidate : null;

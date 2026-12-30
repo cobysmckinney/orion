@@ -75,8 +75,9 @@ function TopicList({ topics, selected, searching, query, onOpen }) {
 // (never raw HTML). It opens on its home; typing narrows the topics, and the
 // headings that mention the words. Everything is read from the program's own
 // docs folder, so Help works offline; nothing here goes to the model.
-// request: { topic, query, nonce } from /help, /docs or Ctrl+/; each new
-// nonce shows that topic or search (no topic: the home).
+// request: { topic, heading, query, nonce } from /help, /docs, Ctrl+/ or a
+// setting's Help link; each new nonce shows that topic (at the heading, if
+// one is named) or search (no topic: the home).
 export const HelpPage = memo(function HelpPage({ request }) {
   const [query, setQuery] = useState(request?.query ?? '');
   const [selected, setSelected] = useState(request?.topic ?? null);
@@ -86,7 +87,8 @@ export const HelpPage = memo(function HelpPage({ request }) {
   useEffect(() => {
     if (!request) return;
     setQuery(request.query ?? '');
-    setSelected(request.topic ?? null); setJump(null);
+    setSelected(request.topic ?? null);
+    setJump(request.heading ? { heading: request.heading, nonce: request.nonce } : null);
     if (request.query || !request.topic) search.current?.focus();
   }, [request?.nonce]);
   const words = query.trim();

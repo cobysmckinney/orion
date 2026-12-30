@@ -865,7 +865,7 @@ function enabledPlan(id, enabled, now, check) {
 }
 
 // next: the control that repeats what scheduling being off just stopped.
-export const schedulingPaused = next => `Scheduled tasks are turned off. Enable “Run scheduled tasks” in Settings → Behavior, then choose ${next}.`;
+export const schedulingPaused = next => `Scheduled tasks are turned off. Enable “Run scheduled tasks” in Settings → Bots and automation, then choose ${next}.`;
 export const SCHEDULING_PAUSED = schedulingPaused(RUN_ONCE_LABEL);
 
 function checkRunNow() {

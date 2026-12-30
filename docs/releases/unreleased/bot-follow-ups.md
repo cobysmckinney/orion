@@ -1,1 +1,1 @@
-Bots can now message you first without a trigger or schedule. A bot can notice a pending decision, choose a useful time to check back, or stay quiet. Choose Suggestions in Settings → Behavior to allow these short model requests. Mute one bot in Activity.
+Bots can now message you first without a trigger or schedule. A bot can notice a pending decision, choose a useful time to check back, or stay quiet. Choose Suggestions in Settings → Bots and automation to allow these short model requests. Mute one bot in Activity.

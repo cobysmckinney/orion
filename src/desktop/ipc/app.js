@@ -67,7 +67,7 @@ export default [
     returns: '`true`',
     notes: 'Closes the notice for the rest of this run.',
   }),
-  // Settings, Data and transfer. Only main can choose or confirm a folder.
+  // Settings, Data. Only main can choose or confirm a folder.
   method('dataExport', 'data-export', {
     params: [arg('includeKeys', v.boolean())],
     invalid: 'Invalid export.',

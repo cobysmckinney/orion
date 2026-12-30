@@ -1022,9 +1022,9 @@ async function checkNewChat() {
   await press('Tab');
   await until("document.activeElement.id === 'invite-bot'", 'Tab moves on to Invite a bot');
   await click('#mode-chip');
-  await until("!!document.getElementById('settings-permissions')", 'Review rules opens the Rules settings');
+  await until("!!document.getElementById('settings-permissions')", 'Review rules opens the Permissions settings');
   await shortcut('j');
-  await until("document.activeElement.id === 'input'", 'return to the chat from Rules');
+  await until("document.activeElement.id === 'input'", 'return to the chat from Permissions');
   // Reusing an empty chat schedules focus for its next frame. Opening a
   // menu in that frame takes precedence over the older focus request.
   await js(`document.querySelector('[data-bot-id=main] .chat-open').click();
@@ -2610,6 +2610,17 @@ async function checkThemeChanges() {
   }
 }
 
+// A setting's Help link opens the topic with its heading in view, and Settings
+// comes back to the same page.
+async function checkHelpLink() {
+  await js("document.querySelector('#settings-automatic-work .settings-link').focus()");
+  await press('Enter', 13);
+  const heading = "[...document.querySelectorAll('.help-article :is(h2, h3, h4)')].find(node => node.textContent === 'Choose what happens while Gizmo is idle')";
+  await until(`${heading}?.getBoundingClientRect().top >= 0 && ${heading}.getBoundingClientRect().top < innerHeight / 2`, 'Help opens at the heading');
+  await js("document.getElementById('settings').click()");
+  await until("!!document.getElementById('settings-panel-behavior')", 'Settings returns to the same page');
+}
+
 // A failed read must leave the rule editor locked until the list is known.
 // Double-clicking Retry makes one request and never submits a rule.
 async function checkRulesRetry() {
@@ -2669,8 +2680,12 @@ async function checkSettingsSearch() {
     await window.webContents.insertText('custom tools');
     await until("!!document.querySelector('.settings-results button')", 'find custom tools');
     await press('Enter', 13);
-    await until("document.activeElement.id === 'settings-custom-tools-title' && document.querySelector('.settings-tabs details').open",
-      'search opens the matching advanced section');
+    await until("document.activeElement.id === 'settings-custom-tools-title'", 'search opens the matching section');
+    await focus();
+    await window.webContents.insertText('token prices');
+    await until("document.querySelector('.settings-results button')?.textContent.includes('Token prices')", 'find token prices');
+    await press('Enter', 13);
+    await until("document.activeElement.id === 'settings-prices-title' && document.querySelector('.settings-more').open", 'search opens the folded section');
     await focus();
     await window.webContents.insertText('dark mode');
     await until("document.querySelector('.settings-results button')?.textContent.includes('Appearance')", 'search again');
@@ -4024,15 +4039,10 @@ async function run() {
       continue;
     }
     const tabs = await js("[...document.querySelectorAll('.settings-tabs [role=tab]')].map(tab => tab.value)");
-    if (tabs.join() !== 'general,models,connections,updates,system,permissions,behavior,model-details,web,subagents') {
+    if (tabs.join() !== 'general,models,behavior,connections,permissions,subagents,system,updates') {
       failures.push(`Unexpected Settings sections: ${tabs.join()}`);
     }
     for (const tab of tabs) {
-      if (tab === 'behavior') {
-        await js("document.querySelector('.settings-tabs summary').focus()");
-        await press(' ', 32);
-        await until("document.querySelector('.settings-tabs details').open", 'Space expands advanced settings');
-      }
       if (tab === 'permissions') await checkRulesRetry();
       else await click(`#settings-tab-${tab}`);
       await until(`document.getElementById('settings-tab-${tab}')?.getAttribute('aria-selected') === 'true'`, `${tab} opens`);
@@ -4041,11 +4051,20 @@ async function run() {
         await checkForcedColors('.setting-toggle input');
         await checkThemeChanges();
       }
-      if (tab === 'behavior') await checkSaving();
-      if (tab === 'models') await checkProviderEdit();
+      if (tab === 'behavior') {
+        await checkSaving();
+        await checkHelpLink();
+      }
+      if (tab === 'models') {
+        await checkProviderEdit();
+        await js("document.querySelector('.settings-more > summary').focus()");
+        await press(' ', 32);
+        await until("document.querySelector('.settings-more').open", 'Space expands the advanced model settings');
+        await check('settings: advanced model settings');
+        await checkTextEdits();
+      }
       if (tab === 'connections') await checkSignedInAccounts();
       if (tab === 'system') await checkTransfer();
-      if (tab === 'model-details') await checkTextEdits();
       if (tab === 'updates') await checkForcedColors('.channel-option input');
     }
   }

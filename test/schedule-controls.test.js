@@ -1,6 +1,7 @@
 // Render the actual controls against the demo bridge without a live account.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { markup } from './fixtures/renderer-components.js';
 import { briefFollowUp, briefParts } from '../src/desktop/renderer/briefing.js';
 import { inboxDraft } from '../src/desktop/renderer/bot-editor.js';
@@ -26,8 +27,12 @@ test('the scheduler and trigger explain waiting files before and after pausing',
   for (const enabled of [true, false]) {
     const settings = markup(SettingsPanel, { target: { tab: 'behavior' }, loads: { config: {}, appearance: {} },
       values: { schedulerEnabled: enabled, learningMode: 'off' } });
-    assert.match(settings, /Resume from now skips missed runs and events by default.*Review missed items/);
-    assert.match(settings, /Reply watches keep their deadlines.*Automatic folder checks start fresh/);
+    // Help says what resuming does (test/settings-text.test.js checks the link).
+    assert.match(settings, /What pausing and resuming do/);
+    const manual = readFileSync(new URL('../docs/bots-and-schedules.md', import.meta.url), 'utf8');
+    assert.match(manual, /\*\*Resume from now\*\* skips overdue runs.*\*\*Review missed items\*\*/);
+    assert.match(manual, /Reply watches keep their deadlines/);
+    assert.match(manual, /When you resume follow-ups.*skips files already present at its first folder check/);
     const details = (action, source = 'file', gap) => markup(EventDetails, { job: { enabled, event: { source, action, waiting: 1, gap } } });
     assert.match(details('run'), /Waiting at last check<\/dt><dd>1 file/);
     assert.match(details('run'), /nonempty file.*two checks.*working folder.*automatic checks skip matching files/);

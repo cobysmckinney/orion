@@ -57,7 +57,7 @@ test("a new command or config key makes the generated reference stale", () => {
   assert.match(withZebra, /### ZEBRA_MODE\n\nZebras\.\n\n\*Default: 0 · Values: 1 or 0\*/);
   // The reference follows the registry's defaults, overrides and Settings tabs.
   const reference = configurationReference();
-  assert.match(reference, /### MAX_WORKING_CHATS\n[^\n]*\n[^\n]*\n\n\*Default: 8 · .*Changed in: Settings, Behavior \(Concurrent tasks\)\*/);
+  assert.match(reference, /### MAX_WORKING_CHATS\n[^\n]*\n[^\n]*\n\n\*Default: 8 · .*Changed in: Settings, Bots and automation \(Concurrent tasks\)\*/);
   assert.match(reference, /### API_URL\n[\s\S]*?Overridden by the environment variable API_URL/);
   assert.doesNotMatch(reference, /^### (?:AGENTS_ENABLED|KEEP_AWAKE|RECOVERY_ENABLED|CONFIRM_TOOLS|CONFIRM_TOOLS_SKIP)$/m);
   assert.throws(() => settingDocs([{ key: "ZEBRA_MODE", type: "boolean", default: () => true, group: "Learning", docs: "Zebras." }]), /needs docsDefault/);
@@ -180,7 +180,7 @@ test("the manual and the guides name Settings' tabs and rows where they are", ()
     }
   }
   assert.deepEqual(wrong, []);
-  assert.deepEqual(rowTab.get("Concurrent tasks"), "Behavior", "the registry names rows");
+  assert.deepEqual(rowTab.get("Concurrent tasks"), "Bots and automation", "the registry names rows");
 });
 
 test("no paragraph of the manual or the guide is over 1,200 characters", () => {

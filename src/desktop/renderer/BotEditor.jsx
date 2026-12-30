@@ -34,13 +34,13 @@ function Starters({ form, selected, onChoose }) {
 // while Gizmo is idle, so say when that setting still holds the bot back.
 function idleLimit(mode, { automaticFollowUps, automaticActions }) {
   if (mode !== 'messages' && mode !== 'automatic') return '';
-  if (automaticFollowUps !== true) return ' All bots are quiet until you allow suggestions in Settings → Behavior.';
-  return mode === 'automatic' && automaticActions !== true ? ' Private work is off for all bots in Settings → Behavior.' : '';
+  if (automaticFollowUps !== true) return ' All bots are quiet until you allow suggestions in Settings → Bots and automation.';
+  return mode === 'automatic' && automaticActions !== true ? ' Private work is off for all bots in Settings → Bots and automation.' : '';
 }
 
 function WorkPreference({ input, mode }) {
   const preferences = usePreferences();
-  const hint = mode === 'automatic' ? 'Auto · Can message you first and do private work. Choose folders to watch in Settings → Behavior. Your rules still apply.'
+  const hint = mode === 'automatic' ? 'Auto · Can message you first and do private work. Choose folders to watch in Settings → Bots and automation. Your rules still apply.'
     : mode === 'messages' ? 'Ask · Can message you first about new work. Automatic actions stay off.'
       : 'Ask · No automatic follow-ups or actions. You can change this in Activity.';
   return <Field label="When can this bot work?" hint={hint + idleLimit(mode, preferences)}>

@@ -527,11 +527,11 @@ export function installToolDispatch(ctx) {
         }
         if (saved && active() && choice !== "always") {
           const who = choice === "task" ? "This task only" : `${scoped.name} only, including scheduled work`;
-          ctx.ui.message("SYSTEM", `${who}. Gizmo can skip this prompt for ${offer.scope}. Revoke permission #${saved.id.slice(0, 8)} in Settings, Rules.`);
+          ctx.ui.message("SYSTEM", `${who}. Gizmo can skip this prompt for ${offer.scope}. Revoke permission #${saved.id.slice(0, 8)} in Settings, Permissions.`);
         } else if (saved && active()) {
           sink.activity(`Approval rule added to ${APPROVALS_PATH}: ${describeRule(saved)}`);
           ctx.ui.message("SYSTEM", `Saved an approval rule: this prompt is skipped from now on for ${offer.scope}. `
-            + `Change or remove it in Settings, Rules (${APPROVALS_PATH}).`);
+            + `Change or remove it in Settings, Permissions (${APPROVALS_PATH}).`);
         }
         return result;
       } finally {
