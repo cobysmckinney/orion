@@ -17,7 +17,7 @@
 import { existsSync, lstatSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { isAbsolute, dirname, extname, parse } from "node:path";
-import { resolveAbsPath, canonicalPath, describeProtection } from "../paths.js";
+import { resolveAbsPath, canonicalPath, sameFile, describeProtection } from "../paths.js";
 import { destinationRefusal, rememberDestination, replaceableFile, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
 import { collectCsvBatch } from "../document-extraction.js";
 import { createBatch, resumeBatch, interpretBatch, accountBatch, reconcileBatchEffect, reconcileBatchEvidence, bindBatchSource, LINKED_TOOLS } from "./batch-accounting.js";
@@ -120,6 +120,7 @@ function fileLink(tool, row, sourceArgs, signal) {
   }
   // Reject aliases for this action before reserving its ID. Other rows may
   // have invalid destinations without blocking an independent valid row.
+  if (sameFile(destination, resolveAbsPath(sourceArgs.path))) throw new Error('Batch destination must not be the source CSV.');
   if (pathHasSymlink(destination)) throw new Error('Batch destination contains a symlink.');
   try {
     const stats = lstatSync(destination);
@@ -244,7 +245,7 @@ function exportTarget({ output_path: value, overwrite }, sourcePath) {
   const target = resolveAbsPath(value);
   const protection = describeProtection(target);
   if (protection) throw new Error(protection);
-  if (sourcePath && canonicalPath(target) === canonicalPath(resolveAbsPath(sourcePath))) throw new Error('output_path must not be the source CSV.');
+  if (sourcePath && sameFile(target, resolveAbsPath(sourcePath))) throw new Error('output_path must not be the source CSV.');
   if (pathHasSymlink(target)) throw new Error('output_path contains a symbolic link.');
   let stats = null;
   try { stats = lstatSync(target); } catch (err) { if (err.code !== 'ENOENT') throw err; }
