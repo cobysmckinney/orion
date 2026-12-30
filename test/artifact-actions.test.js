@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fixtureHome, spyOnFs } from './helpers/fixture-home.js';
+import { fixtureHome } from './helpers/fixture-home.js';
 
 const { home } = fixtureHome('file-actions', { workspace: true });
 const { artifactStamp, createArtifactStager } = await import('../src/desktop/artifact-actions.js');
+const { stageDesktopAttachments } = await import('../src/desktop/attachment-staging.js');
 const { checkArguments } = await import('../src/desktop/ipc/contract.js');
 const { methodForChannel } = await import('../src/desktop/ipc/index.js');
 const { filePrompt, prepareFileDraft, SECTION_LIMIT } = await import('../src/desktop/renderer/file-draft.js');
@@ -24,7 +25,7 @@ const picked = path => ({ canceled: false, filePaths: [path] });
 const stagedFiles = () => existsSync(ATTACHMENTS_DIR)
   ? readdirSync(ATTACHMENTS_DIR, { recursive: true, withFileTypes: true }).filter(item => item.isFile()) : [];
 
-async function host(t, choose = async () => picked(second)) {
+async function host(t, choose = async () => picked(second), copy) {
   const path = join(home, artifact.name);
   writeFileSync(path, '<p>First</p>');
   writeFileSync(second, 'Other file');
@@ -32,7 +33,7 @@ async function host(t, choose = async () => picked(second)) {
   const chats = { activeChatId: chatId, get: () => chat, busy: () => false };
   const record = { ...artifact, botId: chat.botId, path, conversationId };
   const source = { chatId, record: { ...record }, identity: await artifactStamp(path) };
-  const stage = createArtifactStager({ chats, displayed: () => source, lookup: () => record, choose });
+  const stage = createArtifactStager({ chats, displayed: () => source, lookup: () => record, choose, copy });
   const call = (...params) => stage(...checkArguments(methodForChannel('artifacts:stage'), params));
   t.after(() => discardStagedAttachments(chat.staged));
   return { call, draft: () => call(...args), compare: () => call(...args, true), chat, chats, record, source, path };
@@ -110,13 +111,11 @@ test('comparison rechecks the displayed file after the picker and refuses overla
 
 test('a stale preview never opens the picker and a change during either copy discards the whole comparison', async t => {
   let pickers = 0;
-  const { compare, path, chat } = await host(t, async () => { pickers++; return picked(second); });
-  const copy = copyFileSync;
-  const { spy, restore } = spyOnFs(t, 'copyFileSync');
-  t.after(restore);
-  spy.mock.mockImplementation((...args) => {
-    copy(...args);
-    if (args[0] === second) writeFileSync(second, 'Edited during attachment');
+  const { compare, path, chat } = await host(t, async () => { pickers++; return picked(second); }, async input => {
+    const files = await stageDesktopAttachments(new Map(), input);
+    assert.equal(files.length, 2);
+    writeFileSync(second, 'Edited during attachment');
+    return files;
   });
   await assert.rejects(compare, /changed/);
   assert.equal(chat.staged.size, 0);

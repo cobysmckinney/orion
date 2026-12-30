@@ -32,6 +32,8 @@ test("a new export detaches processes without releasing the source or changing u
       { ...fields, id: "abcd1235", prompt: "Read", schedule: "every 1h", last_status: "running" },
     ] }],
     briefFollowUps: [{ ...fields, id: "abcd1236", scope: "brief-follow-up-read-only", prompt: "Read", schedule: "every 1h" }],
+    boundedTasks: [{ ...fields, id: "abcd1237", prompt: "Check", schedule: "every 1h", last_day: "2099-04-20",
+      last_status: "running", ownerBotId: "abcd1234" }],
     future: fields,
   };
   for (const [index, kind] of ["outlook", "gmail", "event"].entries()) {
@@ -45,6 +47,8 @@ test("a new export detaches processes without releasing the source or changing u
   write(join(profile, "sessions", "manual.json"), manual);
   const { folder } = exportData(join(root, "new-export"), { home: source });
   const payload = join(folder, DATA_FOLDER);
+  const [bounded] = json(join(payload, "schedule.json")).boundedTasks;
+  for (const field of Object.keys(fields)) assert.ok(!Object.hasOwn(bounded, field), field);
   assert.deepEqual(json(join(payload, "sessions", "open.json")), { ...open, owner: null });
   assert.deepEqual(json(join(profile, "sessions", "open.json")), open);
   assert.deepEqual(json(join(payload, "sessions", "unreadable", "copy.json")), open);
@@ -56,9 +60,11 @@ test("a new export detaches processes without releasing the source or changing u
   const file = join(dataDir({ home: target }), "schedule.json");
   assert.deepEqual(json(file).future, fields);
   const jobs = readJobs(file);
-  assert.equal(jobs.length, 6);
+  assert.equal(jobs.length, 7);
   for (const job of jobs) for (const field of Object.keys(fields)) assert.ok(!Object.hasOwn(job, field), job.id + " " + field);
   assert.equal(jobs.find(job => job.id === "abcd1235").last_status, "running");
+  assert.equal(jobs.find(job => job.id === "abcd1237").last_status, "running");
+  assert.equal(jobs.find(job => job.id === "abcd1237").ownerBotId, "abcd1234");
   assert.equal(jobs.find(job => job.kind === "gmail").gmail.checked, 42);
 });
 

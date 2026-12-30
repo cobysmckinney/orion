@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { getEventListeners } from "node:events";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { downloadModel, modelBaseUrl, modelInstalled, modelPaths, modelSize, readModelManifest, removeModel, validateModelManifest } from "../src/dictation/model.js";
@@ -79,18 +80,76 @@ test("cancellation before a model download leaves an installed model alone", asy
   assert.deepEqual(requests, []);
 });
 
-test("cancelling after the final model file was verified leaves files for a retry without marking it installed", async t => {
-  const directory = temporaryFolder("orion-final-model-", t);
-  const { manifest, downloads, requests, served } = fakeModel();
-  for (const [file, contents] of Object.entries(served)) writeFileSync(join(directory, file), contents);
-  const controller = new AbortController();
-  const options = { directory, downloads, baseUrl: "https://example.test/m/" };
-  await assert.rejects(downloadModel(manifest, { ...options, signal: controller.signal,
-    onProgress: ({ received, total }) => { if (received === total) controller.abort(); } }), { name: "AbortError" });
-  assert.equal(modelInstalled(manifest, directory), false);
-  await downloadModel(manifest, options);
-  assert.ok(modelInstalled(manifest, directory));
-  assert.deepEqual(requests, []);
+for (const action of ["resume", "remove"]) {
+  test(`cancelling after the final model file was verified leaves the full size to ${action} without marking it installed`, async t => {
+    const directory = temporaryFolder("orion-final-model-", t);
+    const { manifest, downloads, requests, served } = fakeModel();
+    for (const [file, contents] of Object.entries(served)) writeFileSync(join(directory, file), contents);
+    const controller = new AbortController();
+    const options = { directory, downloads, baseUrl: "https://example.test/m/" };
+    await assert.rejects(downloadModel(manifest, { ...options, signal: controller.signal,
+      onProgress: ({ received, total }) => { if (received === total) controller.abort(); } }), { name: "AbortError" });
+    assert.equal(modelInstalled(manifest, directory), false);
+    const fresh = createDictationController({ manifest, directory, downloads, supported: true });
+    assert.deepEqual([fresh.view().installed, fresh.view().retainedBytes], [false, modelSize(manifest)]);
+    if (action === "remove") {
+      assert.equal(fresh.remove().retainedBytes, 0);
+      assert.equal(existsSync(directory), false);
+    } else {
+      await downloadModel(manifest, options);
+      assert.ok(modelInstalled(manifest, directory));
+      assert.equal(fresh.view().retainedBytes, modelSize(manifest));
+    }
+    assert.deepEqual(requests, []);
+  });
+}
+
+test("Settings can remove a verified component after cancellation and download the model again", async t => {
+  const directory = temporaryFolder("partial-model-", t);
+  const { manifest, downloads, requests } = fakeModel();
+  const secondFile = Promise.withResolvers();
+  let transfer, pause = true;
+  const controller = createDictationController({ manifest, directory, supported: true,
+    download: (model, options) => (transfer = downloadModel(model, options)),
+    downloads: { async retrieve(url, receive, { signal }) {
+      if (pause && url.endsWith("decoder.onnx")) {
+        pause = false;
+        receive(Buffer.from("dec"));
+        secondFile.resolve();
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+      }
+      return downloads.retrieve(url, receive);
+    } },
+  });
+  t.after(() => controller.dispose());
+  assert.equal(controller.download().retainedBytes, 0);
+  await secondFile.promise;
+  const bytes = manifest.files[0].size;
+  assert.equal(controller.view().progress.received, bytes + 3);
+  assert.equal(controller.view().retainedBytes, bytes, "the unfinished .part file is not retained");
+  assert.throws(() => controller.remove(), /Cancel the download first/);
+  controller.cancel();
+  await assert.rejects(transfer, { name: "AbortError" });
+  const view = controller.view();
+  assert.deepEqual([view.phase, view.progress, view.installed, view.retainedBytes], ["idle", null, false, bytes]);
+  assert.equal(controller.remove().retainedBytes, 0);
+  assert.equal(existsSync(directory), false);
+  requests.length = 0;
+  controller.download();
+  await transfer;
+  assert.ok(controller.view().installed);
+  assert.deepEqual(requests.map(url => url.split("/").pop()), manifest.files.map(entry => entry.file));
+});
+
+test("retained bytes count only the actual files named by the model manifest", t => {
+  const directory = temporaryFolder("partial-model-size-", t);
+  const { manifest, downloads } = fakeModel();
+  const controller = createDictationController({ manifest, directory, downloads, supported: true });
+  writeFileSync(join(directory, "encoder.onnx"), "tiny");
+  mkdirSync(join(directory, "decoder.onnx"));
+  writeFileSync(join(directory, "other.txt"), "unrelated");
+  assert.equal(controller.view().retainedBytes, 4);
+  assert.equal(controller.view().installed, false);
 });
 
 test("a tampered model file is deleted and nothing is marked installed; a retry fetches only what is missing", async t => {
@@ -185,12 +244,68 @@ test("a queued short dictation gets its full timeout after the longer recording 
   reply({ id: ids[1], text: "second" });
   assert.deepEqual(await results, [{ status: "fulfilled", value: "first" }, { status: "fulfilled", value: "second" }]);
   const first = transcriber.transcribe(recording());
+  const firstId = ids.at(-1);
   const stuck = assert.rejects(transcriber.transcribe(recording()), /too long/);
-  reply({ id: ids.at(-2), text: "ready" });
+  assert.equal(ids.at(-1), firstId, "the waiting decode stays out of the worker until it is ready");
+  reply({ id: firstId, text: "ready" });
   assert.equal(await first, "ready");
   t.mock.timers.tick(95_000);
   await stuck;
   assert.equal(transcriber.running, false);
+});
+
+// Keep references to old callbacks so tests can deliver them after a restart.
+function controlledDecoder() {
+  const workers = [], timers = new Set();
+  const transcriberFor = options => createTranscriber({
+    ...options,
+    setTimer(fn, ms) { const timer = { fn, ms }; timers.add(timer); return timer; },
+    clearTimer(timer) { timers.delete(timer); },
+    fork() {
+      const worker = {
+        sent: [], kills: 0,
+        send(message) { this.sent.push(message); }, kill() { this.kills++; },
+        onMessage(handler) { this.reply = handler; }, onExit(handler) { this.exit = handler; },
+      };
+      workers.push(worker);
+      return worker;
+    },
+  });
+  return { workers, timers, transcriberFor };
+}
+
+test("cancelling queued dictation affects only that recording, even when its worker has started", async t => {
+  const { workers, timers, transcriberFor } = controlledDecoder();
+  const transcriber = transcriberFor({ paths: {} });
+  t.after(() => transcriber.dispose());
+  const decode = recordingId => transcriber.transcribe(recording(), { recordingId });
+  const first = assert.rejects(decode("first"), /cancelled/);
+  const queued = assert.rejects(decode("queued"), /cancelled/);
+  const next = decode("next");
+  const sameRecording = assert.rejects(decode("first"), /cancelled/);
+  assert.equal(transcriber.cancel("queued"), true);
+  await queued;
+  assert.deepEqual([workers[0].kills, workers[0].sent.length, timers.size], [0, 1, 1]);
+  assert.equal(transcriber.cancel("first"), true);
+  await Promise.all([first, sameRecording]);
+  assert.deepEqual([workers[0].kills, workers[1].sent.length, timers.size], [1, 1, 1]);
+  workers[1].reply({ id: workers[1].sent[0].id, text: "next recording" });
+  assert.equal(await next, "next recording");
+});
+
+test("a timed-out decode leaves the next recording its own worker and time budget", async t => {
+  const { workers, timers, transcriberFor } = controlledDecoder();
+  const transcriber = transcriberFor({ paths: {} });
+  t.after(() => transcriber.dispose());
+  const first = assert.rejects(transcriber.transcribe(recording(), { recordingId: "first" }), /too long/);
+  const next = transcriber.transcribe(recording(0, 2), { recordingId: "next" });
+  const [expired] = timers;
+  expired.fn();
+  await first;
+  assert.deepEqual([...timers].map(timer => timer.ms), [94_000]);
+  assert.equal(workers[0].kills, 1);
+  workers[1].reply({ id: workers[1].sent[0].id, text: "next recording" });
+  assert.equal(await next, "next recording");
 });
 
 test("the dictation process is ended after it has been idle", async () => {
@@ -328,7 +443,7 @@ function substituteAudioGlobal(t, name, value) {
 test("cancelling microphone startup stops a late stream or a pending worklet immediately", async t => {
   const permission = Promise.withResolvers(), worklet = Promise.withResolvers(), loading = Promise.withResolvers();
   let stopped = 0, closed = 0;
-  const stream = { getTracks: () => [{ stop() { stopped++; } }] };
+  const stream = { getTracks: () => [Object.assign(new EventTarget(), { stop() { stopped++; } })] };
   substituteAudioGlobal(t, "navigator", { mediaDevices: { getUserMedia: () => permission.promise } });
   substituteAudioGlobal(t, "AudioContext", class {
     audioWorklet = { addModule() { loading.resolve(); return worklet.promise; } };
@@ -350,25 +465,39 @@ test("cancelling microphone startup stops a late stream or a pending worklet imm
   assert.deepEqual([stopped, closed], [2, 1], "each resource was released once");
 });
 
+function mockAudio(t, { closedPort = false, addModule = async () => {} } = {}) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const counts = { stopped: 0, closed: 0, flushes: 0 };
+  const track = Object.assign(new EventTarget(), { stop() { counts.stopped++; } });
+  const stream = { getTracks: () => [track] };
+  const port = { postMessage(message) {
+    assert.equal(message, "flush");
+    counts.flushes++;
+    if (closedPort) throw new Error("disconnected");
+  } };
+  const capture = Object.assign(new EventTarget(), { port, connect() {} });
+  substituteAudioGlobal(t, "navigator", { mediaDevices: { getUserMedia: async () => stream } });
+  substituteAudioGlobal(t, "AudioContext", class {
+    audioWorklet = { addModule };
+    createMediaStreamSource() { return { connect: node => node }; }
+    async close() { counts.closed++; }
+  });
+  substituteAudioGlobal(t, "AudioWorkletNode", class { constructor() { return capture; } });
+  const send = (flushed, length = 10) => port.onmessage?.({ data: { samples: new Float32Array(length), level: 0.1, flushed } });
+  const released = () => {
+    assert.deepEqual([counts.stopped, counts.closed], [1, 1]);
+    assert.equal(getEventListeners(track, "ended").length, 0);
+    assert.equal(getEventListeners(capture, "processorerror").length, 0);
+    assert.ok(!port.onmessage);
+  };
+  return { counts, track, capture, send, released };
+}
+
 for (const ending of ["reply", "closed port", "timeout", "cancel"]) {
   test(`stopping a recording releases the microphone exactly once after a worklet ${ending}`, async t => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    let stopped = 0, closed = 0, flushes = 0, samples = 0;
-    const stream = { getTracks: () => [{ stop() { stopped++; } }] };
-    const port = { postMessage(message) {
-      assert.equal(message, "flush");
-      flushes++;
-      if (ending === "closed port") throw new Error("disconnected");
-    } };
-    substituteAudioGlobal(t, "navigator", { mediaDevices: { getUserMedia: async () => stream } });
-    substituteAudioGlobal(t, "AudioContext", class {
-      audioWorklet = { async addModule() {} };
-      createMediaStreamSource() { return { connect: node => node }; }
-      async close() { closed++; }
-    });
-    substituteAudioGlobal(t, "AudioWorkletNode", class { port = port; connect() {} });
-    const recorder = await startRecording({ maxSeconds: 10, onAudio: chunk => { samples += chunk.length; } });
-    const send = flushed => port.onmessage?.({ data: { samples: new Float32Array(10), level: 0.1, flushed } });
+    const { counts, send, released } = mockAudio(t, { closedPort: ending === "closed port" });
+    let samples = 0, limits = 0;
+    const recorder = await startRecording({ maxSeconds: 10, onAudio: chunk => { samples += chunk.length; }, onLimit: () => { limits++; } });
     send(false);
     const first = recorder.stop();
     const second = recorder.stop();
@@ -377,14 +506,103 @@ for (const ending of ["reply", "closed port", "timeout", "cancel"]) {
     if (ending === "cancel") recorder.cancel();
     await Promise.all([first, second]);
     assert.equal(first, second, "both callers wait for the same final chunk");
-    assert.deepEqual([stopped, closed, flushes], [1, 1, 1]);
+    assert.equal(counts.flushes, 1);
+    released();
     recorder.cancel();
     send(true);
-    t.mock.timers.tick(2000);
+    t.mock.timers.tick(11_000);
     assert.equal(samples, ending === "reply" ? 20 : 10);
-    assert.deepEqual([stopped, closed], [1, 1]);
+    assert.equal(limits, 0, "stopping early disarms the recording deadline");
+    released();
   });
 }
+
+test("a silent worklet gets one flush at the wall-clock deadline and one second to reply", async t => {
+  const { counts, released } = mockAudio(t);
+  let limits = 0, stopped;
+  const recorder = await startRecording({ maxSeconds: 0.1, onLimit() { limits++; stopped = recorder.stop(); } });
+  t.mock.timers.tick(99);
+  assert.equal(counts.flushes, 0);
+  t.mock.timers.tick(1);
+  assert.deepEqual([limits, counts.flushes], [1, 1]);
+  t.mock.timers.tick(999);
+  assert.deepEqual([counts.stopped, counts.closed], [0, 0]);
+  t.mock.timers.tick(1);
+  released();
+  await stopped;
+  recorder.cancel();
+  t.mock.timers.tick(2000);
+  assert.deepEqual([limits, counts.flushes], [1, 1]);
+  released();
+});
+
+test("a sample limit and a wall-clock deadline cannot stop the same recording twice", async t => {
+  const { counts, send, released } = mockAudio(t);
+  let samples = 0, limits = 0;
+  const recorder = await startRecording({ maxSeconds: 0.1, onAudio: chunk => { samples += chunk.length; }, onLimit: () => { limits++; } });
+  send(false, 1601);
+  t.mock.timers.tick(100);
+  send(true);
+  await recorder.stop();
+  assert.deepEqual([limits, samples, counts.flushes], [1, 1600, 1]);
+  released();
+});
+
+test("a manual stop just before the deadline still flushes, and a disconnect ends that wait", async t => {
+  const { counts, track, released } = mockAudio(t);
+  let limits = 0;
+  const recorder = await startRecording({ maxSeconds: 0.1, onLimit: () => { limits++; } });
+  t.mock.timers.tick(99);
+  const pending = recorder.stop();
+  assert.equal(counts.flushes, 1);
+  t.mock.timers.tick(1);
+  track.dispatchEvent(new Event("ended"));
+  released();
+  await pending;
+  t.mock.timers.tick(1000);
+  assert.deepEqual([limits, counts.flushes], [0, 1]);
+  released();
+});
+
+test("cancelling a live recording never flushes or notifies the composer of a limit", async t => {
+  const { counts, capture, released } = mockAudio(t);
+  let limits = 0;
+  const recorder = await startRecording({ maxSeconds: 0.1, onLimit: () => { limits++; } });
+  recorder.cancel();
+  capture.dispatchEvent(new Event("processorerror"));
+  t.mock.timers.tick(2000);
+  assert.deepEqual([limits, counts.flushes], [0, 0]);
+  released();
+});
+
+for (const event of ["ended", "processorerror"]) {
+  test(`a microphone or worklet interruption (${event}) finalizes what arrived and releases once`, async t => {
+    const { counts, track, capture, send, released } = mockAudio(t);
+    const target = event === "ended" ? track : capture;
+    let samples = 0, limits = 0, stopped;
+    const recorder = await startRecording({ maxSeconds: 10, onAudio: chunk => { samples += chunk.length; },
+      onLimit() { limits++; stopped = recorder.stop(); } });
+    send(false);
+    target.dispatchEvent(new Event(event));
+    released();
+    await stopped;
+    send(false);
+    target.dispatchEvent(new Event(event));
+    t.mock.timers.tick(12_000);
+    assert.deepEqual([limits, samples, counts.flushes], [1, 10, 0]);
+    released();
+  });
+}
+
+test("a worklet that never loads cannot keep the microphone open past the deadline", async t => {
+  const loading = Promise.withResolvers();
+  const { released } = mockAudio(t, { addModule() { loading.resolve(); return new Promise(() => {}); } });
+  const opening = startRecording({ maxSeconds: 0.1 });
+  await loading.promise;
+  t.mock.timers.tick(100);
+  released();
+  await assert.rejects(opening, /before dictation could start/);
+});
 
 test("recorded chunks are joined and cut at the length limit", () => {
   const chunks = [new Float32Array([1, 2]), new Float32Array([3, 4, 5]), new Float32Array([6])];
@@ -465,6 +683,57 @@ test("cancelling before a queued dictation request starts discards the audio", a
   await tick();
   assert.deepEqual(calls, []);
   assert.deepEqual(shown, []);
+});
+
+test("discarding an in-flight draft cannot stop the next recording with a stale timeout, exit or cancel", async t => {
+  const directory = temporaryFolder("dictation-restart-", t);
+  const { manifest, downloads } = fakeModel();
+  await downloadModel(manifest, { directory, downloads });
+  const { workers, timers, transcriberFor } = controlledDecoder();
+  const controller = createDictationController({ manifest, directory, downloads, supported: true, transcriberFor });
+  t.after(() => controller.dispose());
+  const ids = [], cancelled = [];
+  const start = () => {
+    controller.prepare();
+    return liveDictation({
+      transcribe(samples, options) { ids.push(options.recordingId); return controller.transcribe(samples, options); },
+      cancelTranscription(id) { cancelled.push(id); controller.cancelTranscription(id); },
+    });
+  };
+  const a = start();
+  const [oldIdle] = timers;
+  a.stream.push(tone(1));
+  await tick();
+  const [oldDeadline] = timers;
+  assert.equal(oldDeadline.ms, 92_000);
+  assert.equal(workers[0].sent.at(-1).type, "transcribe");
+  const discarded = a.stream.finish();
+  a.stream.cancel();
+  a.stream.cancel();
+  const b = start();
+  b.stream.push(tone(1));
+  await tick();
+  assert.equal(await discarded, "");
+  assert.deepEqual(cancelled, [ids[0]]);
+  assert.notEqual(ids[0], ids[1]);
+  assert.equal(workers[0].kills, 1);
+  assert.equal(timers.has(oldDeadline), false);
+  assert.equal(workers[1].sent.at(-1).type, "transcribe");
+  oldDeadline.fn();
+  oldIdle.fn();
+  workers[0].exit(1);
+  workers[0].reply({ id: workers[0].sent.at(-1).id, text: "stale" });
+  assert.equal(controller.cancelTranscription(ids[0]), false);
+  assert.equal(workers[1].kills, 0);
+  assert.equal(controller.view().transcribing, true);
+  workers[1].reply({ id: workers[1].sent.at(-1).id, text: "preview" });
+  const final = b.stream.finish();
+  await tick();
+  assert.equal(ids[2], ids[1], "draft and final belong to the same recording");
+  workers[1].reply({ id: workers[1].sent.at(-1).id, text: "new words" });
+  assert.equal(await final, "new words");
+  assert.equal(controller.view().transcribing, false);
+  assert.deepEqual([a.shown, a.errors, b.shown, b.errors], [[], [], ["preview", "new words"], []]);
 });
 
 test("live dictation shows drafts while the user speaks and the final text of each utterance after a pause", async () => {

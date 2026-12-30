@@ -3,7 +3,8 @@
 // asks it to stop. No provider, browser or other process is used.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, utimesSync } from "node:fs";
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
 import { setImmediate as turn } from "node:timers/promises";
@@ -18,7 +19,13 @@ const { loadSession } = await import("../src/sessions.js");
 const { createChatManager } = await import("../src/desktop/chats.js");
 const { createDesktopTransfers } = await import("../src/desktop/data-move.js");
 const { restartWaitsMessage } = await import("../src/desktop/restart-restore-store.js");
-const { saveConfig } = await import("../src/config.js");
+const { saveConfig, saveConfigAsync, readTunables, readSavedConfig } = await import("../src/config.js");
+const { desktopSettingsChanges, changesNeedIdleChats, orderedSettingsWriter } = await import("../src/desktop/settings.js");
+const { withSearchKeyOwner } = await import("../src/search-key.js");
+const { reviewMissedItems } = await import("../src/desktop/missed-items.js");
+const { installAutomationHandlers } = await import("../src/desktop/automation-handlers.js");
+const { eventTarget } = await import("../src/event-sources.js");
+const { armEventTask, checkEventTask, eventDefinition } = await import("../src/event-triggers.js");
 const { startScheduler, schedulerStatus } = await import("../src/scheduler.js");
 const { LOCK_PATH } = await import("../src/scheduler-lock.js");
 const { addJob, findJob, readJobs, setJobEnabled, queueJobRun, SCHEDULING_PAUSED } = await import("../src/schedule.js");
@@ -36,6 +43,74 @@ function between(from, to) {
   const end = source.indexOf(to, start);
   assert.ok(start >= 0 && end > start, from);
   return source.slice(start, end);
+}
+
+for (const control of ["tray", "Settings", "Tasks"]) {
+  test(`${control} confirms missed file actions before resuming, even with the main window hidden`, async () => {
+    const folder = join(workspace, control);
+    mkdirSync(folder);
+    const write = file => writeFileSync(join(folder, file), "private contents");
+    const job = await armEventTask(eventDefinition(eventTarget({ source: "file", folder }),
+      { source: "file", name: "Intake", action: "run", filter: ".pdf", prompt: "Process new deliveries." }, "auto"));
+    const handlers = new Map(), prompts = [];
+    const host = {
+      handle: (channel, fn) => handlers.set(channel, fn), window: {}, inTray: control === "tray",
+      readTunables, saveConfigAsync, readSavedConfig, reviewMissedItems, withSearchKeyOwner, orderedSettingsWriter, desktopSettingsChanges, changesNeedIdleChats,
+      assertIdle() {}, settingsSnapshot: () => readTunables().tunables, chats: { afterSettingsChange() {} },
+      sendEvent() {}, trayIcon: { refresh() {}, explain() {} }, recordDiagnostic: () => assert.fail("Tray error"),
+      dialog: { showMessageBox: async (...args) => {
+        assert.equal(args.length, host.inTray ? 1 : 2);
+        if (!host.inTray) assert.equal(args[0], host.window);
+        const options = args.at(-1);
+        prompts.push(options);
+        if (prompts.length === 1) return { response: options.cancelId };
+        if (prompts.length === 3) return { response: options.buttons.indexOf("Review missed items") };
+        if (prompts.length === 4) return { response: options.buttons.indexOf("Include listed files") };
+        write("during-confirmation.pdf");
+        return { response: options.defaultId };
+      } },
+    };
+    runInNewContext([
+      between("const schedulingPaused =", "// The tray icon, its menu"),
+      between("async function togglePause()", "// Quit stops every chat"),
+      between("handle('save-settings'", "// Providers, load balancing"),
+    ].join("\n"), host);
+    installAutomationHandlers({ handle: host.handle, reviewMissed: host.reviewMissed, withBackground: view => view });
+    const toggle = enabled => control === "tray" ? host.togglePause()
+      : control === "Settings" ? handlers.get("save-settings")({ schedulerEnabled: enabled })
+        : handlers.get("schedule-action")(job.id, enabled ? "resume" : "pause");
+    const active = () => findJob(job.id).enabled && readTunables().tunables.schedulerEnabled;
+    await toggle(false);
+    assert.equal(active(), false);
+    write("waiting.pdf");
+    await toggle(true);
+    assert.equal(active(), false);
+    assert.equal(prompts.length, 1);
+    assert.deepEqual(Array.from(prompts[0].buttons), ["Resume from now", "Review missed items", "Cancel"]);
+    assert.equal(prompts[0].defaultId, 0);
+    assert.match(prompts[0].message, /Resume.*Intake/);
+    assert.match(prompts[0].detail, /1 file is waiting/);
+    assert.doesNotMatch(prompts[0].detail, /private contents/);
+    await toggle(true);
+    assert.equal(active(), true);
+    write("after.pdf");
+    const poll = () => checkEventTask(findJob(job.id));
+    assert.equal((await poll()).quiet, true);
+    const match = await poll();
+    assert.match(match.context, /after\.pdf/);
+    assert.doesNotMatch(match.context, /waiting\.pdf|during-confirmation\.pdf/);
+    assert.equal((await poll()).quiet, true);
+    await toggle(false);
+    write("approved.pdf");
+    await toggle(true);
+    assert.deepEqual(prompts[3].buttons, ["Resume from now", "Include listed files", "Cancel"]);
+    assert.match(prompts[3].message, /Review missed items.*Intake/);
+    assert.match(prompts[3].detail, /approved\.pdf/);
+    assert.doesNotMatch(prompts[3].detail, /after\.pdf|waiting\.pdf|private contents/);
+    const afterCooldown = () => checkEventTask(findJob(job.id), { now: () => Date.now() + 300000 });
+    assert.equal((await afterCooldown()).quiet, true);
+    assert.match((await afterCooldown()).context, /approved\.pdf/);
+  });
 }
 
 function desktop(scheduler, tray) {
@@ -68,6 +143,7 @@ function desktop(scheduler, tray) {
     transfers: { whenIdle: async () => {} }, flushLedger() {}, autoDoneTimer: null, clearInterval, recordDiagnostic() {},
     handOverScheduler: () => calls.push("handover"), readSavedConfig: () => ({ ON_CLOSE: "stop" }),
     globalActivity: text => assert.fail(text), exitApp: () => calls.push("exit"),
+    events: [], sendEvent: event => host.events.push(event),
     handle: (_name, handler) => { host.forceQuit = handler; },
   };
   runInNewContext([
@@ -378,7 +454,14 @@ test("a hidden host retries a failed save without asking or abandoning a staged 
   host.scheduler.runInFlight = false;
   assert.equal(host.hostCheck.check(), "quit");
   ready = true;
-  assert.equal(host.hostCheck.check(), "restart");
+  // The hidden window first confirms that no draft would be lost (#1166).
+  const restartHidden = () => {
+    assert.equal(host.hostCheck.check(), null);
+    const { type, request } = host.events.at(-1);
+    assert.equal(type, "tray-restart");
+    host.hostCheck.allowRestart(request);
+  };
+  restartHidden();
   await turn();
   assert.equal(host.relaunchHidden, false);
   assert.equal(chat.ui.closed, false);
@@ -386,10 +469,21 @@ test("a hidden host retries a failed save without asking or abandoning a staged 
   assert.equal(host.scheduler.stop.mock.callCount(), 0);
   assert.deepEqual(host.prompts, []);
   restore();
-  assert.equal(host.hostCheck.check(), "restart");
+  restartHidden();
+  assert.equal(host.events.length, 2, "a refused save asks the window again");
   await turn();
   assert.equal(host.relaunchHidden, true);
   assert.deepEqual(host.calls, ["tray", "launch", "destroy", "quit"]);
+});
+
+test("a refused close keeps file copies running and only an accepted one cancels them (#1103, #1155)", async t => {
+  const { manager, chat, restore } = await desktopWithChat(t, "conversation");
+  const { signal } = chat.attachmentController;
+  assert.equal(manager.prepareQuit(), false);
+  assert.equal(signal.aborted, false);
+  restore();
+  assert.equal(manager.prepareQuit(), true);
+  assert.equal(signal.aborted, true);
 });
 
 test("a pending restart at the close callback cannot fall through to interactive discard", async t => {

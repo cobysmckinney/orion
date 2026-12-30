@@ -241,6 +241,38 @@ async function running() {
   return { bot: current, automatic, prefs, work, source, ...prepared };
 }
 
+for (const action of ["run", "notify"]) {
+  test("a file rule added during automatic startup takes the matching input, even when paused · " + action, async () => {
+    const { eventTarget } = await import("../src/event-sources.js");
+    const { armEventTask, eventDefinition } = await import("../src/event-triggers.js");
+    const { setJobEnabled } = await import("../src/schedule.js");
+    const { bot, verify, dependencies } = await running();
+    const target = eventTarget({ source: "file", folder: bot.workspace, botId: bot.id });
+    const rule = await armEventTask(eventDefinition(target, { source: "file", name: "My rule", action,
+      filter: "SOURCE.txt", ...(action === "run" && { prompt: "Process inputs." }) }, "ask"));
+    assert.throws(verify, /changed/);
+    setJobEnabled(rule.id, false);
+    assert.throws(verify, /changed/);
+    assert.ok(dependencies.admitTool({ name: "read_file", args: { path: "source.txt" } }));
+    edit(bot, { last_status: "Finished" });
+    const idle = findJob(bot.id);
+    assert.equal(missionFor(idle, ["source.txt"]), null);
+    assert.deepEqual(missionFor(idle, ["source.txt", "other.txt"]), missionFor(idle, ["other.txt"]));
+    assert.ok(missionFor(idle, ["other.txt"]));
+  });
+}
+
+test("automatic work waits while the destination is a file, then accepts a regular Work directory", () => {
+  const bot = make();
+  const work = join(bot.workspace, "Work");
+  writeFileSync(join(bot.workspace, "ready.txt"), "Ready");
+  writeFileSync(work, "Blocked");
+  assert.equal(missionFor(bot, ["ready.txt"]), null);
+  renameSync(work, work + ".old");
+  mkdirSync(work);
+  assert.equal(missionFor(bot, ["ready.txt"]).files.length, 1);
+});
+
 test("automatic tool admission limits both inputs and outputs, even for tools otherwise allowed", async () => {
   const { bot, work, source, dependencies, prompt } = await running();
   const may = (name, args) => !dependencies.admitTool({ name, args });
@@ -281,12 +313,13 @@ test("automatic tool admission limits both inputs and outputs, even for tools ot
   }
 });
 
-for (const change of ["source", "link", "hard link", "output folder", "replacement folder", "mute", "short mute", "disabled", "assignment", "slot"]) {
+for (const change of ["source", "truncated input", "link", "hard link", "output folder", "replacement folder", "mute", "short mute", "disabled", "assignment", "slot"]) {
   test(`the execution guard notices a changed ${change} before another operation`, async () => {
     const { bot, work, source, prefs, dependencies, verify } = await running();
     const call = { name: "edit_file", args: { path: join(work, "summary.md"), old_str: "", new_str: "New" } };
     assert.equal(dependencies.admitTool(call), null);
     if (change === "source") writeFileSync(source, "unrelated replacement");
+    if (change === "truncated input") truncateSync(source, 0);
     if (change === "link") {
       renameSync(work, work + "-moved");
       symlinkSync(work + "-moved", work, "junction");

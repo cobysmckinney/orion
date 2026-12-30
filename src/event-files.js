@@ -10,6 +10,7 @@ import { normalizeDirectory } from "./workspace.js";
 import { canonicalPath, isProtectedPath } from "./paths.js";
 import { messageStamp } from "./reply-watch.js";
 import { isEventTask } from "./event-task.js";
+import { observeFile, stableInput } from "./document-readiness.js";
 
 export const MAX_FILES = 1000;
 
@@ -29,7 +30,8 @@ function inspectFolder(path, policy) {
   checkEventRead({ name: "list_files", args: { path } }, policy);
   if (isProtectedPath(path)) throw new Error("Choose a folder outside Gizmo’s private data.");
   const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  if (!stat?.isDirectory() || stat.isSymbolicLink()) throw new Error("Choose an existing folder. Links and shortcuts can’t be watched.");
+  if (!stat) throw Object.assign(new Error("Choose an existing folder."), { code: "ENOENT" });
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Choose an existing folder. Links and shortcuts can’t be watched.");
   const key = messageStamp(JSON.stringify([canonicalPath(path), String(stat.dev), String(stat.ino)]));
   return { binding: { path, key }, version: String(stat.mtimeNs) };
 }
@@ -47,6 +49,22 @@ export function checkFolder(binding, policy) {
 function matchesFile(name, suffix) {
   return name.toLowerCase().endsWith(suffix) &&
     !/^(?:\.|~\$)|\.(?:crdownload|part|tmp|download)$|[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\ufffd]/i.test(name);
+}
+
+// A paused rule and a name-only alert still own their matching names.
+// Use the same test during discovery and again before automatic work.
+export function coveredByFileRule(jobs, botId, binding, name) {
+  return jobs.some(job => isEventTask(job) && job.ownerBotId === botId && job.event?.source === "file" &&
+    job.event.binding?.key === binding.key && matchesFile(name, job.event.filter.toLowerCase()));
+}
+
+export function sameFileInputs(binding, files) {
+  return files.every(({ item: { name }, stamp, revision }) => {
+    try {
+      const file = lstatSync(join(binding.path, name), { bigint: true, throwIfNoEntry: false });
+      return Boolean(revision && revision === observeFile(name, file, stamp)?.input);
+    } catch { return false; }
+  });
 }
 
 // Count only files a known local tool says this run produced. Replacing the
@@ -75,7 +93,8 @@ export async function folderSnapshot(event, policy, { limit, describe } = {}) {
   // A copy may already have its final name while bytes are still arriving.
   // An action waits for the same file and metadata on two scheduler ticks.
   // The initial baseline and simple alerts only need the filename.
-  const prior = event.action === "run" && event.seen ? new Set(event.seen) : null;
+  const seen = event.action === "run" && event.seen ? new Set(event.seen) : null;
+  const copies = seen && new Set(event.pendingFiles);
   const pendingFiles = [];
   const rows = [];
   let count = 0;
@@ -96,16 +115,18 @@ export async function folderSnapshot(event, policy, { limit, describe } = {}) {
     if (rows.length + pendingFiles.length === limit) return null;
     if (rows.length + pendingFiles.length === MAX_FILES) throw new Error("Choose a folder or filter with at most 1,000 matching files.");
     const stamp = messageStamp(name);
-    if (prior && !prior.has(stamp)) {
-      const revision = messageStamp([stamp, info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":"));
-      // A placeholder can sit unchanged for many checks. Keep it pending
-      // without forgetting a seen name during a truncate and refill.
-      if (info.size === 0n || !event.pendingFiles?.includes(revision)) {
-        pendingFiles.push(revision);
+    const row = { stamp, item: { name } };
+    if (seen && !seen.has(stamp)) {
+      const observed = observeFile(name, info, stamp);
+      if (!observed) continue;
+      if (!stableInput(observed.input, copies)) {
+        // A placeholder wakes the next check without ever qualifying
+        // as a nonempty input, however long its metadata stays the same.
+        pendingFiles.push(observed.revision);
         continue;
       }
+      row.revision = observed.input;
     }
-    const row = { stamp, item: { name } };
     if (describe) row.details = describe(name, info);
     rows.push(row);
   }

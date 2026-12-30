@@ -1,0 +1,1 @@
+Ask Gizmo to report a bug or request a feature on GitHub. You can review the complete public issue before allowing it once. Gizmo uses fixed choices and its release number so your chat text, files, logs and account details stay out of the report. You don’t need a GitHub account.

@@ -74,13 +74,12 @@ export default [
     returns: '`{ settled, activeChatId }`',
     notes: 'Marks the work Done or, with `false`, brings it back (Undo). Completing the active session opens an empty one with Gizmo. Rejects for a specialist, while the session is busy or when it has no conversation. Sending a message in a finished session brings it back. When Gizmo needs room for more work, the oldest finished session closes if it is idle and off screen.',
   }),
-  // Whether the chat on screen is in view (false while a page such as Settings or Usage covers
-  // it): leaving it may let Gizmo mark it Done.
+  // A page or a whole-window panel can cover the selected chat.
   chats('inView', 'chats:in-view', {
     params: [arg('showing', v.boolean())],
     invalid: 'Invalid view state.',
     returns: '`showing`',
-    notes: 'Whether the window shows the chat (`true`) or a page over it, such as Settings or Usage (`false`): a boolean, validated in the preload and main. Showing a page leaves the chat, which may let Gizmo mark it Done (see Done by Gizmo).',
+    notes: 'Whether the window shows the chat (`true`) or a page or whole-window panel covers it (`false`). Covering the chat counts as leaving it, which may let Gizmo mark it Done (see Done by Gizmo).',
   }),
   // Delete in the chat's menu, once the user has confirmed: closes the chat and deletes its
   // conversation.
@@ -91,8 +90,8 @@ export default [
   }),
   chats('activate', 'chats:activate', {
     params: [chat()],
-    returns: '`Snapshot`',
-    notes: 'Marks the chat shown (clears `done`/unseen) and returns its snapshot.',
+    returns: '`{ chatId }`',
+    notes: 'Selects the chat. Clears unseen results only when the chat is visible in a focused window.',
   }),
   chats('snapshot', 'chats:snapshot', {
     params: [chat()],
@@ -110,7 +109,7 @@ export default [
   }),
   chats('taskQueue', 'chats:task-queue', {
     params: [chat()], returns: 'Task queue',
-    notes: 'Pending messages for the active conversation. Files are shown by name only.',
+    notes: 'Pending messages for the active conversation. Files are shown by name only. Each item has an opaque revision covering its instructions and file references. Edits still require the queue revision.',
   }),
   chats('enqueue', 'chats:enqueue', {
     params: [chat(), arg('conversationId', v.string({ nonBlank: true, max: 160 })), arg('id', v.string({ pattern: 'REPLY_ID' })),
@@ -212,7 +211,7 @@ export default [
     params: [chat(), arg('text', v.string({ nonBlank: true, max: 4000 }))],
     invalid: 'Type a question of at most 4,000 characters after /btw.',
     returns: '`true`',
-    notes: 'A side question (`/btw`): at most 4,000 characters, validated in the preload and main. Works whether or not the chat is working and changes neither its status, its conversation nor its task. The answer arrives as `side` events. A newer question replaces one still being answered.',
+    notes: 'A side question (`/btw`) takes at most 4,000 characters, validated in the preload and main. Resolves on acceptance and rejects if the question cannot start, including in an empty, idle chat. It leaves the chat’s status, conversation and task unchanged. The answer arrives as `side` events. A newer question replaces one still being answered.',
   }),
   chats('dismissSide', 'chats:side-dismiss', {
     params: [chat(), arg('id', v.integer())],

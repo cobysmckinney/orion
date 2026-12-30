@@ -14,6 +14,7 @@ import { parseBookmarks } from "../store-formats.js";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../constants.js";
 import { isWebUrl, MAX_URL_CHARS, MAX_BOOKMARK_TITLE_CHARS, MAX_BOOKMARK_NOTE_CHARS, BOOKMARK_ID } from "./operations.js";
+export { bookmarkMatches } from "./bookmark-search.js";
 
 export const BOOKMARKS_PATH = join(CONFIG_DIR, "bookmarks.json");
 export const MAX_BOOKMARKS = 500;
@@ -57,12 +58,6 @@ export const folderName = (value) => plainLine(value, MAX_BOOKMARK_FOLDER_CHARS)
 // list without folders is written exactly as 6.4 wrote it.
 function stored({ folder, ...bookmark }) {
   return folder ? { ...bookmark, folder } : bookmark;
-}
-
-// Whether every word of the query is in the bookmark's title, address, note or folder.
-export function bookmarkMatches(bookmark, query) {
-  const text = `${bookmark.title}\n${bookmark.url}\n${bookmark.note}\n${bookmark.folder ?? ""}`.toLowerCase();
-  return String(query ?? "").toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word));
 }
 
 // The file as a list: { bookmarks (newest first), nextId }.

@@ -11,8 +11,9 @@ import { SCENARIOS } from "../site/demo/scenarios.js";
 
 const { PromptCard } = await import("../src/desktop/renderer/ApprovalCard.jsx");
 const { Composer } = await import("../src/desktop/renderer/Composer.jsx");
+const { DictationSetup } = await import("../src/desktop/renderer/Dictation.jsx");
 const { Turn } = await import("../src/desktop/renderer/Turn.jsx");
-const { ProvidersSettings, CheckResult } = await import("../src/desktop/renderer/ProvidersSettings.jsx");
+const { ProvidersSettings, CheckResult, ServiceChoice } = await import("../src/desktop/renderer/ProvidersSettings.jsx");
 const { ANSWER_PLACEHOLDER } = await import("../src/approval-wording.js");
 const { Sidebar } = await import("../src/desktop/renderer/Sidebar.jsx");
 const { ConversationActions } = await import("../src/desktop/renderer/ChatMenu.jsx");
@@ -68,6 +69,21 @@ test("the live and finished reply names the processing provider as text", () => 
   assert.doesNotMatch(show({ provider: "" }), /turn-provider/);
 });
 
+test("the service picker keeps a saved Azure provider editable without offering it in setup", async () => {
+  const { FIRST_RUN_SERVICES } = await import("../src/desktop/renderer/first-run-view.js");
+  const { presetForProvider, serviceMenu } = await import("../src/provider-presets.js");
+  const service = presetForProvider({ apiUrl: "https://team.openai.azure.com/openai/v1" });
+  const edit = markup(ServiceChoice, { id: "provider-service", formatId: "provider-service-format", label: "Service",
+    options: serviceMenu(service), service, onChoose: NOOP });
+  assert.match(edit, /value="azure" selected="">Azure OpenAI/);
+  assert.doesNotMatch(edit, /value="codex"|API format/);
+  const setup = markup(ServiceChoice, { id: "first-run-service", formatId: "first-run-format", label: "AI service",
+    options: FIRST_RUN_SERVICES, service: "google-other", onChoose: NOOP });
+  assert.doesNotMatch(setup, /value="azure"/);
+  assert.match(setup, /value="other" selected="">Other[^]*value="codex"/);
+  assert.match(setup, /id="first-run-format"[^]*value="google" selected="">Google-compatible/);
+});
+
 test("provider checks show discovery as neutral and offer a recovery action for the failed step", () => {
   const listed = { reachable: true, auth: "ok", models: ["missing"], message: "Models listed" };
   const show = (check) => markup(CheckResult, { check: { ...listed, ...check } });
@@ -103,6 +119,16 @@ test("settings separate a named backup at quota from broad load balancing", () =
   assert.match(show(true), /overrides each API provider/);
 });
 
+test("task rows distinguish scheduled bot instructions, named tasks and health checks", async () => {
+  const { ScheduleRow } = await import("../src/desktop/renderer/ScheduleRow.jsx");
+  const row = (type, item) => markup(ScheduleRow, { entry: { type, item: { id: "job", enabled: true, schedule: "every 2h", ...item } } });
+  assert.match(row("bot", { name: "Scout" }), /Run bot instructions[^]*Every 2 hours/);
+  const task = row("task", { name: "Digest" });
+  assert.match(task, /Digest[^]*Every 2 hours/);
+  assert.doesNotMatch(task, /Health check|Run bot instructions/);
+  assert.match(row("task", { name: "Disk", kind: "health" }), /Disk[^]*Health check/);
+});
+
 test("the shared schedule controls keep mission timing, run reports and administrator limits distinct", () => {
   const bot = { id: "bot", name: "Scout", enabled: true, schedule: "every 10m", lastStatus: "running", workspace: "team", recentRuns: [] };
   const job = { id: "task", name: "Digest", enabled: false, runs: 2, lastSession: "previous", lastReport: "Some **results**" };
@@ -111,7 +137,7 @@ test("the shared schedule controls keep mission timing, run reports and administ
   assert.match(running, /No reports yet/);
   assert.doesNotMatch(running, /Delete bot|Delete task/, "removing a mission schedule must keep the bot");
   assert.match(running, /<button [^>]*disabled=""[^>]*><svg[^]*? Run now<\/button>/);
-  assert.match(running, /title="Pause schedule"><input type="checkbox" aria-label="Schedule for Scout" checked=""/);
+  assert.match(running, /title="Pause schedule"><input type="checkbox" aria-label="Schedule for Scout" aria-description="Resume sets the next run\. Missed runs don’t queue up\." checked=""/);
   assert.match(running, /aria-label="Edit Scout"[^]*>Remove schedule<\/button>/);
   const task = controls({ job });
   assert.match(task, /<div class="report"><div class="message-content /, "a task with no run list still offers its saved report");
@@ -202,11 +228,33 @@ test("only a free-form question pairs suggestions with a typed answer", () => {
   for (const html of [question, choice]) assert.match(html, /class="choice" aria-disabled="true">Tomorrow/);
   assert.match(question, /maxLength="10000".*Or type your own answer/);
   assert.match(question, />Skip<.*disabled="">Answer</);
+  assert.doesNotMatch(question, /aria-describedby=|id="prompt-label"/, "no reference to an absent question");
+  for (const items of [[], [{ key: 2, label: "Tomorrow" }]]) {
+    const labeled = card("question", { label: "Which day?", items });
+    assert.match(labeled, /<p id="prompt-label"[^>]*>Which day\?<\/p>/);
+    assert.match(labeled, /<input id="prompt-input"[^>]*aria-label="Your answer"/);
+    assert.match(labeled, /<input id="prompt-input"[^>]*aria-describedby="prompt-label"/);
+  }
+  for (const kind of ["input", "editor"]) {
+    const setup = card(kind, { label: "File name" });
+    assert.match(setup, /id="prompt-input"[^>]*aria-label="File name"/);
+    assert.doesNotMatch(setup, /aria-describedby=/, "the setup field's name already says what to enter");
+  }
   assert.doesNotMatch(choice, /prompt-input|type="submit"/);
   const input = card("input", { secret: true });
   assert.match(input, /type="password"/);
   assert.doesNotMatch(input, /Tomorrow/);
   assert.match(card("editor", { initial: "Draft" }), /<textarea[^>]*maxLength="100000"[^>]*>Draft<\/textarea>.*>Save</);
+});
+
+test("only the original ordinary question gets a partial answer on remount", () => {
+  const draft = { id: 4, text: "Half an answer" };
+  const card = fields => markup(PromptCard, { prompt: { id: 4, kind: "question", ...fields }, draft, onDraft: NOOP, onAnswer: NOOP });
+  assert.match(card({}), /id="prompt-input"[^>]+value="Half an answer"/);
+  for (const fields of [{ id: 5 }, { secret: true }, { sensitive: true }, { kind: "credential" },
+    { kind: "input", secret: true }, { kind: "editor" }, { kind: "choice" }, { kind: "confirm" }]) {
+    assert.doesNotMatch(card(fields), /Half an answer/);
+  }
 });
 
 test("an approval, a question and a credential request show the model's words as text, never as markup", () => {
@@ -240,6 +288,33 @@ test("a specialist keeps its chat's model picker while its profile loads or is u
     assert.ok(html.includes(bot.profileStatus));
     assert.doesNotMatch(html, /bot-panel-tabs|Set up a schedule/);
   }
+});
+
+test("Dictation shows saved files and offers partial removal only in Settings when the download has stopped", () => {
+  const model = { name: "Test model", size: 663_000_000, license: "Test license" };
+  const setup = (overrides, onRemove = NOOP) => markup(DictationSetup, {
+    view: { model, phase: "idle", installed: false, retainedBytes: 0, ...overrides }, onRemove,
+  });
+  assert.match(setup({}), /Download \(663 MB\)/);
+  assert.doesNotMatch(setup({}), /Resume|Remove|Ready/);
+  for (const retainedBytes of [654_000_000, model.size]) {
+    const partial = setup({ retainedBytes });
+    assert.match(partial, new RegExp(`${retainedBytes / 1_000_000} MB saved`));
+    assert.match(partial, /Resume download.*Remove partial download/);
+    assert.doesNotMatch(partial, /Ready|Remove the model/);
+  }
+  const failed = setup({ phase: "error", error: "Interrupted", retainedBytes: 1_000_000 });
+  assert.match(failed, /Interrupted/);
+  assert.match(failed, /Resume download.*Remove partial download/);
+  const offer = setup({ retainedBytes: model.size }, null);
+  assert.match(offer, /Resume download/);
+  assert.doesNotMatch(offer, /Remove|Ready/);
+  const downloading = setup({ retainedBytes: model.size, phase: "downloading" });
+  assert.match(downloading, /Cancel/);
+  assert.doesNotMatch(downloading, /Resume|Remove|Ready/);
+  const installed = setup({ installed: true, retainedBytes: model.size });
+  assert.match(installed, /Ready.*Remove the model/);
+  assert.doesNotMatch(installed, /Resume|Remove partial download/);
 });
 
 test("the message box: Send when idle, Follow up while a task runs, closed while a question waits (#749)", () => {
@@ -308,6 +383,21 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   const bot = markup(Composer, { ...base, busy: false, waiting: false, mode: undefined, recipient: "Inbox bot" });
   assert.match(bot, /aria-label="Message Inbox bot"/);
   assert.match(bot, /Review rules/);
+});
+
+test("a restart keeps the side or queue choice and holds both send buttons for file review (#1166)", () => {
+  const show = saved => markup(Composer, { chatId: waiting.chatId, commands: [], conversationId: "live", saved });
+  const side = show({ text: "Who?", mode: "side" });
+  assert.match(side, /aria-pressed="true">Ask a side question/);
+  assert.match(side, /id="update-task"[^>]*aria-label="Ask the side question"/);
+  for (const text of ["", "Review these notes"]) {
+    const queued = show({ text, mode: "queue", review: "files" });
+    assert.match(queued, /aria-pressed="true">Queue next task/);
+    assert.match(queued, /aria-describedby="restart-review"/);
+    assert.match(queued, /id="restart-review">Files couldn’t be restored/);
+    assert.match(queued, /type="button"[^>]*>Continue without files/);
+    for (const id of ["send", "update-task"]) assert.match(queued, new RegExp(`id="${id}"[^>]*disabled=""`));
+  }
 });
 
 test("All previews every recipient before sending and keeps the finished board compact", () => {
@@ -394,7 +484,7 @@ test("the sidebar offers only bots, with live status, task results and access to
   assert.match(row, /Run now/);
   // Frequent destinations stay visible. The Tools menu is checked open in the desktop smoke test.
   const places = [...html.matchAll(/<button type="button" id="([\w-]+)" class="place-row"[^>]*><svg[^]*?<\/svg><span>([^<]+)<\/span><\/button>/g)];
-  assert.deepEqual(places.map(([, id, label]) => [id, label]), [["nav-review", "Needs review"], ["nav-apps", "Apps &amp; skills"], ["nav-usage", "Usage"], ["nav-help", "Help"], ["settings", "Settings"]]);
+  assert.deepEqual(places.map(([, id, label]) => [id, label]), [["nav-review", "Needs review"], ["nav-apps", "Skills"], ["nav-usage", "Usage"], ["nav-help", "Help"], ["settings", "Settings"]]);
   assert.doesNotMatch(html, /nav-more|nav-menu|role="menu"|nav-icon|nav-browser/);
   // The place shown is marked; a chat row is not then.
   const onUsage = markup(Sidebar, { ...props, list, page: "usage" });
@@ -406,6 +496,27 @@ function conversationMenu({ groups = [], sessionUsage, showUsage = false, ...pro
   return markup(PreferencesContext.Provider, { value: { showUsage }, children: createElement(ConversationActions,
     { act: fn => fn, chat: { groups, sessionUsage }, ...props }) });
 }
+
+test("a windowed conversation offers earlier pages beside the live messages and keeps a pending prompt", async () => {
+  const { ChatView } = await import("../src/desktop/renderer/ChatView.jsx");
+  const { createChat, hydrateChat } = await import("../src/desktop/renderer/chat-store.js");
+  const entries = Array.from({ length: 100 }, (_, id) => ({ id, role: "HISTORY", text: "a".repeat(40_000) }));
+  const chat = hydrateChat(createChat(waiting.chatId), { events: [{ type: "history", entries }, prompt] });
+  const summary = { id: chat.id, sessionId: "saved", status: "awaiting_approval" };
+  const show = summary => markup(ChatActionsContext.Provider, { value: {}, children: createElement(ChatView,
+    { chat, summary, chats: [summary], profiles: [], botGroups: [] }) });
+  const html = show(summary);
+  assert.match(html, /aria-expanded="false"[^>]*>Read earlier messages/);
+  assert.match(html, /Search history/);
+  assert.doesNotMatch(html, /class="history-body"|Earlier messages are hidden/);
+  assert.match(html, /data-prompt="open"/);
+  assert.deepEqual([...html.matchAll(/data-message-count="(\d+)"/g)].map(match => Number(match[1])), [6, 32, 32, 4]);
+  assert.match(conversationMenu({ chat, summary }), /Copy recent messages/);
+  const unsaved = show({ ...summary, sessionId: null });
+  assert.match(unsaved, /Earlier messages are hidden/);
+  assert.match(unsaved, /Search history/);
+  assert.doesNotMatch(unsaved, /Read earlier messages/);
+});
 
 test("the header offers only useful conversation actions and keeps optional totals with diagnostics", () => {
   const empty = conversationMenu({ summary: {}, groups: [{ entry: { role: "SYSTEM", text: "Welcome" } }] });

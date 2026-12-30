@@ -5,7 +5,8 @@
 // sidebar and pages get the window's handlers as props.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { MAIN_BOT } from './bot-appearance.js';
-import { reusableChat, reviewDraft, reviewDraftProblem } from './workspace-view.js';
+import { heldSkillCommand, reusableChat, reviewDraft, reviewDraftProblem } from './workspace-view.js';
+import { parseInput } from '../../message-input.js';
 import { prepareFileDraft } from './file-draft.js';
 import { historyArtifact } from './search-view.js';
 import { chatTitle, undoShowsChat } from './chat-store.js';
@@ -47,9 +48,17 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     }
   }, [store.list]);
 
-  // Deliver a draft after restart to the right chat.
-  const restoreUnsent = useCallback((chatId, text, attachments = []) => {
-    dispatch({ type: 'restore-unsent', chatId, text, attachments, nonce: Date.now() });
+  // Restart can bring back one composer's draft. A hidden update must
+  // leave every draft alone, including drafts in other chats.
+  const canRestart = useCallback(restoreId => storeRef.current.list.every(({ id }) => {
+    // A reload may still be discovering staged files in a hidden chat.
+    const chat = storeRef.current.chats[id];
+    if (chat?.hydrated === false || chat?.attachmentRequests?.length) return false;
+    const draft = savedDraft(id);
+    return id === restoreId ? !draft?.failedCount : !hasUnsent(draft);
+  }), []);
+  const restoreUnsent = useCallback(({ chatId, text, mode, review }) => {
+    dispatch({ type: 'restore-unsent', chatId, text, mode, review, nonce: Date.now() });
   }, []);
   const rename = useCallback((chatId, title) => { api.chats.rename(chatId, title).catch(error => report(error, chatId)); }, []);
   // "<title>" is Done, with Undo (board M2): { chatId, title,
@@ -201,34 +210,39 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     const { chatId } = await api.review.continue(item.id, ticket, edit);
     if (stillHere()) openWork(chatId);
   }, [savedDraft]);
-  const composeForBot = useCallback(async (botId, text, { invite = false } = {}) => {
-    const chatId = await openBot(botId);
-    if (chatId) compose(text, { chatId, append: true, invite });
-  }, []);
   // Gizmo can start a separate conversation. A specialist has just one,
   // which may still be restoring its previous task when openBot resolves.
-  const [pendingReview, setPendingReview] = useState(null);
+  const [pendingDraft, setPendingDraft] = useState(null);
+  const composeForBot = useCallback(async (botId, text, { invite = false } = {}) => {
+    const chatId = await openBot(botId);
+    if (!chatId) return;
+    if (parseInput(text).isCommand) setPendingDraft({ chatId, stillHere: beginVisit(), text, command: true });
+    else compose(text, { chatId, append: true, invite });
+  }, []);
   const reviewRun = useCallback(async (item, started) => {
     const stillHere = beginVisit();
     const { sessionId } = await api.review.detail(item.id);
     if (!stillHere()) return;
     const chatId = await openBot(item.owner, { blank: true });
-    if (chatId) setPendingReview({ chatId, stillHere: beginVisit(), text: reviewDraft(item.task, started, sessionId) });
+    if (chatId) setPendingDraft({ chatId, stillHere: beginVisit(), text: reviewDraft(item.task, started, sessionId) });
   }, []);
   useEffect(() => {
-    if (!pendingReview) return;
-    const { chatId, stillHere, text } = pendingReview;
-    if (!stillHere()) { setPendingReview(null); return; }
+    if (!pendingDraft) return;
+    const { chatId, stillHere, text, command } = pendingDraft;
+    if (!stillHere()) { setPendingDraft(null); return; }
     const chat = store.chats[chatId];
     const summary = store.list.find(item => item.id === chatId);
     if (!chat?.hydrated || !summary?.ready || store.selectedChatId !== chatId) return;
     // Starting also reports 'working'. Wait for the restored continuation.
     if (summary.status === 'working' && !chat.busy && !summary.background) return;
-    setPendingReview(null);
-    const problem = reviewDraftProblem(chat, summary, savedDraft(chatId));
+    setPendingDraft(null);
+    const draft = savedDraft(chatId);
+    const held = command && heldSkillCommand(text, chat.conversation, draft);
+    if (held) { dispatch({ type: 'send-failed', chatId, payload: held }); return; }
+    const problem = reviewDraftProblem(chat, summary, draft, command ? 'starting a skill' : undefined);
     if (problem) setToast(problem);
-    else compose(text, { chatId });
-  }, [pendingReview, store, savedDraft, layout.page]);
+    else compose(text, { chatId, command });
+  }, [pendingDraft, store, savedDraft, layout.page]);
   // Review deletion over the current chat or editor, keeping its drafts on Cancel.
   const [removingBot, setRemovingBot] = useState(null);
   const cancelBotRemoval = useCallback(() => setRemovingBot(null), []);
@@ -305,6 +319,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     revealFile: (chatId, fileId) => { api.chats.revealFile(chatId, fileId).catch(error => report(error, chatId)); },
     clearDirectory: chatId => { api.chats.clearDirectory(chatId).catch(error => report(error, chatId)); },
     settle, deleteChat, rename,
+    draftAnswer: (chatId, id, text) => dispatch({ type: 'draft-answer', chatId, id, text }),
     answer: (chatId, requestId, value) => { api.chats.answer(chatId, requestId, value).catch(error => report(error, chatId)); },
     answerCredential: (chatId, requestId, value) => { api.chats.answerCredential(chatId, requestId, value).catch(error => report(error, chatId)); },
     keep: (chatId, kept) => api.chats.keep(chatId, kept).catch(error => report(error, chatId)),
@@ -373,7 +388,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     },
     saveScroll: (chatId, value) => scrolls.current.set(chatId, value),
     consumeCompose: pages.consumeCompose,
-    inputRestored: (chatId, nonce) => dispatch({ type: 'input-restored', chatId, nonce }),
+    inputRestored: (chatId, nonce, occupied) => dispatch({ type: 'input-restored', chatId, nonce, occupied }),
     // View or Undo on a "learned" notice in a chat.
     // A bot's notebook update (kind 'notebook', name: the bot's id) opens
     // that bot's page, and Undo puts back the notebook it replaced (refused
@@ -403,8 +418,10 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   }), []);
 
   return {
-    chatActions, restoreUnsent, doneNotice, undoDone, dismissDone, showDoneByOrion,
-    savedDraft, savedScroll: chatId => scrolls.current.get(chatId),
+    chatActions, canRestart, restoreUnsent, doneNotice, undoDone, dismissDone, showDoneByOrion,
+    // The roster's preview can include text awaiting restoration. Only the
+    // user's actual draft occupies the message box when a chat reopens.
+    savedDraft, composerDraft: chatId => drafts.current.get(chatId), savedScroll: chatId => scrolls.current.get(chatId),
     resume, openSession, openHistoryChat,
     workspacePrompt, cancelWorkspacePrompt, switchModel, finishSetup, setReasoningVisible,
     openBot, composeForBot, reviewRun, continueReview, manageBot, removingBot, cancelBotRemoval, newBot, openWork, openRun,

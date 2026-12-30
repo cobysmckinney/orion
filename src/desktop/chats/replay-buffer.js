@@ -9,10 +9,17 @@ export const REPLAY_LIMITS = Object.freeze({ events: 5000, chars: 3_000_000 });
 // One-off view nudges that must not repeat when a chat is shown again. A side
 // answer (/btw) is not part of the conversation, so it is not replayed either.
 const TRANSIENT_EVENTS = new Set(["restore-input", "focus", "follow", "activity-visible", "side", "open-help", "open-schedule"]);
+export const isTransientEvent = event => TRANSIENT_EVENTS.has(event.type);
 
 // Rough size of an event for the replay budget.
 const receiptSize = item => item.receipt ? JSON.stringify(item.receipt).length : 0;
-const entrySize = entry => entry.text.length + sourceChars(entry.sources) + receiptSize(entry) + 64;
+// Charge both the display text and any separate prompt and filenames
+// against the history batch and replay limits.
+export function messageChars(entry) {
+  return entry.text.length + sourceChars(entry.sources) + receiptSize(entry) +
+    (entry.prompt?.length ?? 0) + (entry.attachmentNames?.length ? JSON.stringify(entry.attachmentNames).length : 0);
+}
+export const entrySize = entry => messageChars(entry) + 64;
 function eventSize(event) {
   if (event.type === "history") return event.entries.reduce((sum, row) => sum + entrySize(row), 0);
   if (event.type === "append") return event.text.length;
@@ -29,7 +36,7 @@ function eventSize(event) {
 // open and a follow-up still queued. Bounded: one event per kind and at most
 // MAX_CARRIED_STEPS running steps.
 const STATE_EVENTS = new Set(["initialize", "meta", "state", "plan", "usage", "reasoning-visible", "continuation", "context-window"]);
-const MAX_CARRIED_STEPS = 64;
+export const MAX_CARRIED_STEPS = 64;
 function createCarriedState(live) {
   const kept = new Map();
   const stepKeys = () => [...kept.keys()].filter((key) => key.startsWith("step:"));
@@ -119,7 +126,9 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
   };
   return {
     push(event) {
-      if (TRANSIENT_EVENTS.has(event.type)) return;
+      // Attachment results settle a request from a specific snapshot.
+      // Unlike view hints, they still matter across a conversation reset.
+      if (isTransientEvent(event) || event.type === "attachment-result") return;
       // Only retain output while its step is still part of the snapshot.
       if (event.type === "step-start") live.set(event.id, null);
       if (event.type === "step-progress") {

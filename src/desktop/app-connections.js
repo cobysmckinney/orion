@@ -1,6 +1,7 @@
 // The user can bind a Tanium host and key together at sign-in. No read can
 // override that address or choose an OAuth client. Only metadata returns over IPC.
 import { open } from 'node:fs/promises';
+import { selectBots } from '../apps/access.js';
 import { AppProblem, appProblem } from '../apps/request.js';
 
 const invalid = () => new AppProblem('Invalid app connection request.', 'invalid');
@@ -22,9 +23,9 @@ export function createAppConnections({ service, googleScopes, googleSignIn, choo
   const problems = new Map();
   const scopes = googleScopes.map(({ id, name, description }) => ({ id, name, description }));
   const view = () => {
-    const { apps, storage } = service.directory();
+    const { apps, storage, bots, tasks } = service.directory();
     return { apps: apps.map(app => ({ ...app, problem: problems.get(app.id) ?? null })),
-      storage, googleScopes: scopes, taniumCac: process.platform === 'win32',
+      storage, bots, tasks, googleScopes: scopes, taniumCac: process.platform === 'win32',
       pending: pending ? { app: pending.id, phase: pending.phase } : null };
   };
   const check = id => {
@@ -49,20 +50,21 @@ export function createAppConnections({ service, googleScopes, googleSignIn, choo
     return view();
   }
 
-  function token(id, value, remember, scheduled) {
+  function token(id, value, remember, scheduled, botIds) {
     if (id === 'google' || id === 'tanium' || typeof value !== 'string') throw invalid();
-    return start(id, 'checking', signal => service.connect(id, value.trim(), { remember, scheduled, signal }));
+    return start(id, 'checking', signal => service.connect(id, value.trim(), { remember, scheduled, botIds, signal }));
   }
 
-  function tanium(host, accessToken, remember, scheduled, api = 'gateway', c2c = false) {
+  function tanium(host, accessToken, remember, scheduled, api = 'gateway', c2c = false, botIds) {
     if (typeof host !== 'string' || typeof accessToken !== 'string' || !['gateway', 'gateway-cac', 'server'].includes(api)) throw invalid();
     return start('tanium', api === 'gateway-cac' ? 'certificate' : 'checking', signal => service.connect('tanium',
-      { host, api, c2c, accessToken: accessToken.trim() }, { remember, scheduled, signal }));
+      { host, api, c2c, accessToken: accessToken.trim() }, { remember, scheduled, botIds, signal }));
   }
 
-  function google(selected, remember, scheduled) {
+  function google(selected, remember, scheduled, botIds) {
     if (!Array.isArray(selected) || !selected.length || new Set(selected).size !== selected.length ||
         !selected.every(item => scopes.some(scope => item === scope.id))) throw invalid();
+    if (botIds != null) selectBots(botIds); // Before opening a file picker or starting consent.
     return start('google', 'signing-in', async signal => {
       const clientJson = await chooseClient();
       signal.throwIfAborted();
@@ -75,7 +77,7 @@ export function createAppConnections({ service, googleScopes, googleSignIn, choo
         throw new AppProblem('Google sign-in didn’t finish. Check your desktop client file, enabled APIs and consent settings.');
       }
       signal.throwIfAborted();
-      await service.connect('google', credential, { remember, scheduled, signal });
+      await service.connect('google', credential, { remember, scheduled, botIds, signal });
     });
   }
 
@@ -97,6 +99,7 @@ export function createAppConnections({ service, googleScopes, googleSignIn, choo
     view, token, google, tanium, cancel,
     refresh: id => start(id, 'checking', signal => service.check(id, signal)),
     disconnect: id => update(id, () => service.disconnect(id)),
+    botAccess: (id, ids, revision) => update(id, () => service.setBotAccess(id, ids, revision)),
     allowScheduled: (id, allowed) => update(id, () => service.allowScheduled(id, allowed)),
     dispose: () => pending?.controller?.abort(),
   };

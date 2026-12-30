@@ -12,8 +12,8 @@ import { legacyStorageKey } from "../src/legacy-names.js";
 import { filterByWords, searchWords, offeredFilter } from "../src/desktop/renderer/search-view.js";
 import { toneTagClass, outcomeTagClass, outcomeBadgeTone, RUNNING_TAG, PAUSED_TAG } from "../src/desktop/renderer/outcome-tags.js";
 import { filterSkills } from "../src/desktop/renderer/learning-view.js";
-import { healthTagClass, describeSchedule } from "../src/desktop/renderer/schedule-view.js";
-import { botStatus, botListEntries, filterEntries } from "../src/desktop/renderer/bots-view.js";
+import { healthTagClass } from "../src/desktop/renderer/schedule-view.js";
+import { botStatus, findBots, orion } from "../src/desktop/renderer/bots-view.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -143,22 +143,15 @@ test("Skills and Bots search their own words", () => {
   assert.deepEqual(filterSkills(skills, "cite").map((skill) => skill.name), ["evidence-brief"]);
   assert.deepEqual(filterSkills(skills, "unread mail").map((skill) => skill.name), ["mail-digest"]);
   assert.deepEqual(filterSkills(undefined, "x"), []);
-  const jobs = [
-    { id: "1", name: "Morning brief", prompt: "Summarize my unread email", schedule: "0 8 * * 1-5" },
-    { id: "2", name: "Disk check", kind: "health", health: { checks: ["disk_space"], notify: "always" }, schedule: "every 1h", prompt: "" },
+  const bots = [
+    { id: "a", name: "Supplier portal bot", mission: "Check new orders" },
+    { id: "b", name: "Price watch", specialty: "Procurement", mission: "Report the price" },
   ];
-  const bots = [{ id: "a", name: "Supplier portal bot", mission: "Check new orders", schedule: null }, { id: "b", name: "Price watch", mission: "Report the price", schedule: "every 1h" }];
-  // The Bots page searches bots and scheduled tasks as one list (#757).
-  const entries = botListEntries(bots, jobs);
-  const found = (query, describe = describeSchedule) => filterEntries(entries, query, describe).map((entry) => entry.id);
-  assert.deepEqual(found("unread"), ["1"]);
-  assert.deepEqual(found("weekdays"), ["1"], "the schedule as shown, in words");
-  assert.deepEqual(found("disk_space"), ["2"], "a health check by its checks");
-  assert.deepEqual(found("orders"), ["a"]);
-  assert.deepEqual(found("on demand"), ["a"]);
-  assert.deepEqual(found("hourly", (spec) => (spec === "every 1h" ? "Every hour, hourly" : spec)), ["b", "2"]);
-  assert.deepEqual(found("scheduled task"), ["1"], "what each is: a health check is not a scheduled task by name");
-  assert.deepEqual(found("learns from each run"), ["a", "b", "1"]);
+  const found = query => findBots(orion, bots, query).map(bot => bot.id);
+  assert.deepEqual(found("portal orders"), ["a"]);
+  assert.deepEqual(found("procurement report"), ["b"]);
+  assert.deepEqual(found("@Price-watch"), ["b"]);
+  assert.deepEqual(found("unread mail"), []);
 });
 
 test("every page tags an outcome from one map", () => {

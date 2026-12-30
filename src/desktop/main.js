@@ -19,14 +19,15 @@ import { createDesktopTransfers } from './data-move.js';
 import { createPstackImporter, pstackCatalog } from './pstack.js';
 import * as bots from './bots-data.js';
 import { hasTaskThread, ownerOf } from '../bot-tasks.js';
-import { isEventTask } from '../event-task.js';
-import { runStartedOf } from '../run-records.js';
+import { runNotificationEvent } from './run-summaries.js';
 import * as subagents from './subagents-data.js';
 import { createSignInStart } from './autostart.js';
-import { stageAttachmentsFromPaths, stageAttachmentFromBytes, unstageAttachment, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from '../attachments.js';
+import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from '../attachment-limits.js';
+import { stagedView } from './chats/draft-files.js';
 import { listSessions, groupSessionsByConversation } from '../sessions.js';
 import { createSpecialtyQueue } from './bot-specialties.js';
 import { installAutomationHandlers } from './automation-handlers.js';
+import { reviewMissedItems } from './missed-items.js';
 import { installReplyHandlers } from './replies.js';
 import { installHistoryHandlers } from './history.js';
 import { createPreferences } from './preferences.js';
@@ -214,18 +215,14 @@ async function withBackground(view) {
 const shownNotices = new Set();
 async function notifyRun({ title, message, job, result }) {
   if (!nativeNotifications || !Notification.isSupported()) return sendRunNotification({ title, message });
-  // The user may open a notification after another match. Only the run's
-  // validated timestamp crosses the bridge, never the local report path.
-  const started = isEventTask(job) && typeof result?.runRecord === 'string'
-    ? runStartedOf(basename(result.runRecord, '.md')) : null;
+  const event = runNotificationEvent(job, result);
   const notice = new Notification({ title, body: message });
   shownNotices.add(notice);
   const forget = () => shownNotices.delete(notice);
   notice.on('click', () => {
     forget();
     if (!bringWindowForward()) return;
-    const botId = bots.validBotId(ownerOf(job)) ? ownerOf(job) : null;
-    sendEvent({ type: 'open-run', jobId: job.id, botId, thread: hasTaskThread(job), ...(started && { started }) });
+    sendEvent(event);
   });
   notice.on('close', forget);
   notice.on('failed', () => { forget(); sendRunNotification({ title, message }).catch(() => {}); });
@@ -511,7 +508,7 @@ const checkSessionId = id => {
 };
 
 // What the window that restarted into this release handed over (the open
-// chat and its message box's text), once per process: { chatId, text } for a
+// chat and its unsent draft), once per process for a
 // chat still open, or null (#998).
 function restoreAfterRestart() {
   if (restoreTaken) return null;
@@ -668,7 +665,6 @@ function installChatHandlers() {
 // Attachments are stored in the main process, staged per chat; the renderer
 // only ever holds their ids and display names.
 function installAttachmentHandlers() {
-  const stagedView = attachment => ({ id: attachment.id, name: attachment.name, kind: attachment.kind, size: attachment.size });
   // Several files are staged together or not at all (src/attachments.js): a
   // call that fails leaves nothing staged that the renderer was not told of.
   handle('chats:attach-dialog', async chatId => {
@@ -676,23 +672,22 @@ function installAttachmentHandlers() {
       { title: 'Attach files', properties: ['openFile', 'multiSelections'] }));
     return files.map(stagedView);
   });
-  handle('chats:attach-paths', (chatId, paths) => {
-    const chat = chats.get(chatId);
+  handle('chats:attach-paths', async (chatId, paths) => {
     if (Array.isArray(paths) && paths.length > MAX_ATTACHMENTS) throw new Error(`At most ${MAX_ATTACHMENTS} attachments per message.`);
     if (!Array.isArray(paths) || paths.some(path => typeof path !== 'string' || !path || path.length > 4096)) {
       throw new Error('Invalid attachment request.');
     }
-    return stageAttachmentsFromPaths(chat.staged, paths).map(stagedView);
+    return (await chats.stageAttachments(chatId, { paths })).map(stagedView);
   });
-  handle('chats:attach-data', (chatId, name, bytes) => {
-    const chat = chats.get(chatId);
+  handle('chats:attach-data', async (chatId, name, bytes) => {
     if (typeof name !== 'string' || name.length > 200 || !(bytes instanceof Uint8Array) || bytes.length > MAX_ATTACHMENT_BYTES) {
       throw new Error('Invalid attachment data.');
     }
-    return stagedView(stageAttachmentFromBytes(chat.staged, name, bytes));
+    const [file] = await chats.stageAttachments(chatId, { name, bytes });
+    return stagedView(file);
   });
   // The removed file's copy goes with it (#501).
-  handle('chats:remove-attachment', (chatId, id) => unstageAttachment(chats.get(chatId).staged, id));
+  handle('chats:remove-attachment', (chatId, id) => chats.removeAttachment(chatId, id));
 }
 
 // Saved sessions. Saving, resuming and deleting run as commands in a chat,
@@ -725,7 +720,7 @@ function installSettingsHandlers() {
     if (changesNeedIdleChats(changes)) assertIdle({ requireReady: false });
     if (!Object.keys(changes).length) return settingsSnapshot();
     // Another process's lock on the settings file is waited for without holding up the window.
-    await saveConfigAsync(withSearchKeyOwner(changes, readSavedConfig()));
+    if (!await saveConfigAsync(withSearchKeyOwner(changes, readSavedConfig()), { reviewMissed })) return settingsSnapshot();
     if (changes.LEARNING) teamChats.cancel();
     if (changes.MODEL && chats.configured) await chats.command(settingsChat().id, `/model ${changes.MODEL}`);
     else if (changes.MODEL) process.env.MODEL = changes.MODEL;
@@ -774,7 +769,7 @@ function restartIntoUpdate(scheduler) {
 // for the user) would go on in this process beside the new release, which
 // then could not open the window's storage or the browser's sign-ins this
 // one holds (#998): the restart waits for the user to let it finish or stop it.
-// restore: what the next window brings back ({ chatId, text } or null).
+// restore: what the next window brings back (the open chat and draft or null).
 function restartFromWindow(scheduler, restore, start) {
   const wait = restartWaitsMessage(chats.runningTasks().length, scheduler.runInFlight);
   if (wait) throw new Error(wait);
@@ -816,6 +811,7 @@ function installUpdateHandlers(scheduler) {
   handle('update-check', () => updates.checkNow());
   handle('update-channel', channel => updates.setChannel(channel));
   handle('update-restart', restore => restartFromWindow(scheduler, restore, () => updates.restart()));
+  handle('update-allow-tray-restart', request => hostCheck?.allowRestart(request));
   // The active release did not start (src/update/boot-guard.js): start it again, or close the notice.
   handle('update-retry', restore => restartFromWindow(scheduler, restore, () => updates.retryRelease()));
   handle('update-dismiss-fallback', () => updates.dismissFallbackNotice());
@@ -864,6 +860,7 @@ function installConnectionHandlers() {
   handle('apps-refresh', apps.refresh);
   handle('apps-disconnect', apps.disconnect);
   handle('apps-scheduled', apps.allowScheduled);
+  handle('apps-bot-access', apps.botAccess);
 }
 
 // Where a native page (a browser tab, an artifact) is drawn: an area inside
@@ -902,8 +899,9 @@ function installArtifactHandlers() {
   onQuit(() => { setArtifactHost(null); artifacts.dispose(); });
   handle('artifacts:show', (chatId, id) => { chats.get(chatId); return artifacts.user.show(chatId, id); });
   handle('artifacts:reload', () => artifacts.user.reload());
-  handle('artifacts:stage', createArtifactStager({ chats, displayed: artifacts.displayed, lookup: record,
-    choose: () => dialog.showOpenDialog(window, { title: 'Compare with another file', properties: ['openFile'] }) }));
+  const stageArtifact = createArtifactStager({ chats, displayed: artifacts.displayed, lookup: record,
+    choose: () => dialog.showOpenDialog(window, { title: 'Compare with another file', properties: ['openFile'] }) });
+  handle('artifacts:stage', (chatId, ...args) => chats.get(chatId).draftFiles.copy(() => stageArtifact(chatId, ...args)));
   handle('artifacts:clear', () => artifacts.user.clear());
   handle('artifacts:bounds', value => artifacts.user.setBounds(panelBounds(value, 'artifact')));
   // A copy where the user chooses: the save dialog is shown here.
@@ -946,7 +944,8 @@ function installDictationHandlers() {
   handle('dictation-cancel', () => dictation.cancel());
   handle('dictation-remove', () => dictation.remove());
   handle('dictation-prepare', () => dictation.prepare());
-  handle('dictation-transcribe', (samples, options) => dictation.transcribe(samples, { draft: options?.draft === true }));
+  handle('dictation-transcribe', (samples, options) => dictation.transcribe(samples, options));
+  handle('dictation-cancel-transcription', id => dictation.cancelTranscription(id));
   app.on('will-quit', () => dictation.dispose());
 }
 
@@ -1032,6 +1031,7 @@ function installDataHandlers(scheduler) {
   });
   handle('help:topic', id => helpTopic(id));
   handle('overview', () => data.overviewView());
+  handle('library-counts', () => data.libraryCounts());
   handle('usage-report', period => data.usageReportView(period));
   handle('memories', data.forBot(data.memoriesView));
   handle('memory-related', data.forBot(data.relatedMemories));
@@ -1045,7 +1045,7 @@ function installDataHandlers(scheduler) {
     });
     return canceled ? null : filePaths[0];
   }
-  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, chooseEventFolder, withBackground });
+  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, chooseEventFolder, reviewMissed, withBackground });
   handle('skills', data.forBot(data.skillsView));
   handle('optional-skills', data.forBot(data.optionalSkills));
   handle('optional-skill-set', data.forBot(data.changeOptionalSkill));
@@ -1328,6 +1328,12 @@ function enterTray({ explain = false } = {}) {
 // "Pause scheduling" in the tray menu is Settings' Scheduled tasks switch.
 const schedulingPaused = () => readTunables().tunables.schedulerEnabled === false;
 
+// The tray can resume with the main window hidden. Do not attach a
+// native question to an invisible parent or send source data over IPC.
+function reviewMissed(preview) {
+  return reviewMissedItems(preview, options => inTray ? dialog.showMessageBox(options) : dialog.showMessageBox(window, options));
+}
+
 // The tray icon, its menu and the hidden host's check (./tray-host.js).
 function installTrayHost(scheduler) {
   trayIcon = createTrayIcon({ electron: { Tray, Menu, nativeImage }, iconPath: appIcon, open: bringWindowForward,
@@ -1335,8 +1341,15 @@ function installTrayHost(scheduler) {
     menu: () => trayMenuTemplate({ paused: schedulingPaused(), runsDisabled: machinePolicy().disableScheduledRuns,
       open: bringWindowForward, togglePause: () => { togglePause().catch(() => {}); }, quit: () => { quitFromTray().catch(() => {}); } }) });
   async function togglePause() {
-    try { await saveConfigAsync({ SCHEDULER_ENABLED: schedulingPaused() ? '1' : '0' }); }
-    catch (error) { recordDiagnostic('desktop_tray_failed', { phase: 'desktop', error }); }
+    try {
+      const resume = schedulingPaused();
+      await saveConfigAsync({ SCHEDULER_ENABLED: resume ? '1' : '0' }, { reviewMissed });
+      if (!resume) trayIcon.explain({ title: 'Scheduling paused',
+        content: 'Running tasks can finish. Resume skips missed runs and events unless you include them. Reply watches keep their deadlines.' });
+    } catch (error) {
+      recordDiagnostic('desktop_tray_failed', { phase: 'desktop', error });
+      trayIcon.explain({ title: 'Scheduling could not be changed', content: 'Check your triggers in Tasks and try again.' });
+    }
     trayIcon.refresh();
     sendEvent({ type: 'schedule-changed' });
   }
@@ -1368,6 +1381,7 @@ function installTrayHost(scheduler) {
     updateReady: () => Boolean(updates?.view().ready),
     scheduledWork: scheduledWorkExists,
     residentByChoice: () => RESIDENT_BY_CHOICE,
+    requestRestart: request => sendEvent({ type: 'tray-restart', request }),
     restart: () => {
       relaunchHidden = true;
       recordDiagnostic('desktop_tray', { outcome: 'idle_restart' });

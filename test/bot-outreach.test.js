@@ -3,7 +3,7 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
 
@@ -31,7 +31,7 @@ const { saveConfig, saveConfigAsync } = await import("../src/config.js");
 const { eventTarget } = await import("../src/event-sources.js");
 const { armEventTask, eventDefinition } = await import("../src/event-triggers.js");
 const { markResultsSeen } = await import("../src/desktop/run-summaries.js");
-const { callsWith, final } = await import("./helpers/model-replies.js");
+const { callsWith, final, recordingProvider } = await import("./helpers/model-replies.js");
 
 const mission = "Prepare launch slides for the board meeting tomorrow morning.";
 const make = (name = "Planner", instructions = mission, own = false) =>
@@ -1754,6 +1754,100 @@ test("an empty placeholder is still noticed when the download actually finishes"
   assert.equal(calls.length, 1);
   assert.equal(calls[0].input.evidence, "report.pdf");
   assert.deepEqual(calls[0].input.actions, ["mission"]);
+});
+
+test("a specialist leaves the entire interrupted download to its explicit rule, including the refill", async t => {
+  const { runJobHere } = await import("../src/scheduler.js");
+  const bot = make("Invoicing", mission, true);
+  updateJobs(jobs => jobs.map(job => ({ ...job, created_at: new Date(Date.now() - 3 * DAY).toISOString() })));
+  const target = eventTarget({ botId: bot.id, source: "file", folder: bot.workspace });
+  const rule = await armEventTask(eventDefinition(target, {
+    source: "file", action: "run", name: "Invoices", prompt: "Record this invoice.", filter: ".pdf",
+  }, "ask"));
+  const { tick, calls, notices } = await desktop(t, () => quiet, { runMission: async () => false });
+  const provider = recordingProvider(final("Invoice recorded."));
+  const path = join(bot.workspace, "invoice.PDF");
+  const run = () => runJobHere(rule.id, { createAgent: (ui, options) => createAgent(ui, {
+    ...options, processHooks: false, executeLlmCall: provider.api, loadCustomTools: async () => [],
+  }) });
+  await tick();
+  writeFileSync(path, "Partial");
+  assert.equal((await run()).quiet, true);
+  await tick(1);
+  let submissions = 0;
+  const interrupted = await runJobHere(rule.id, { createAgent: () => ({
+    setDirectory() {}, async start() { truncateSync(path, 0); }, async quit() {}, async submit() { submissions++; },
+  }) });
+  assert.equal(interrupted.quiet, true);
+  assert.equal(submissions, 0);
+  await tick(1);
+  assert.equal((await run()).quiet, true);
+  writeFileSync(path, "Complete");
+  await tick(1);
+  assert.equal((await run()).quiet, true);
+  await tick(1);
+  assert.equal((await run()).outcome, "Finished");
+  await tick(1);
+  assert.equal((await run()).quiet, true);
+  assert.equal(provider.sent.length, 1);
+  assert.match(JSON.stringify(provider.sent[0].messages), /invoice\.PDF/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(notices, []);
+  // The specialist is still eligible for documents outside the rule.
+  writeFileSync(join(bot.workspace, "separate.txt"), "Notes");
+  await tick(1);
+  await tick(1);
+  assert.deepEqual(calls.map(call => call.input.evidence), ["separate.txt"]);
+  assert.deepEqual(calls[0].input.actions, ["mission"]);
+});
+
+for (const problem of ["source", "destination"]) {
+  test("an automatic document stays eligible through a temporary gap in its " + problem, async t => {
+    const bot = make("Receiving", mission, true);
+    updateJobs(jobs => jobs.map(job => ({ ...job, created_at: new Date(Date.now() - 3 * DAY).toISOString() })));
+    const { tick, calls } = await desktop(t, () => quiet, { runMission: async () => false });
+    const path = join(bot.workspace, "intake.pdf");
+    const work = join(bot.workspace, "Work");
+    await tick();
+    writeFileSync(path, problem === "source" ? "Partial" : "Ready");
+    await tick(1);
+    if (problem === "source") renameSync(bot.workspace, bot.workspace + "-offline");
+    else writeFileSync(work, "Not a folder");
+    await tick(1);
+    await tick(1);
+    assert.equal(calls.length, 0);
+    if (problem === "source") {
+      renameSync(bot.workspace + "-offline", bot.workspace);
+      writeFileSync(path, "Final file");
+      await tick(1);
+      assert.equal(calls.length, 0);
+    } else unlinkSync(work);
+    await tick(1);
+    await tick(1);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].input.evidence, "intake.pdf");
+    assert.deepEqual(calls[0].input.actions, ["mission"]);
+  });
+}
+
+test("a replacement specialist folder never inherits a pending document from a disconnected folder", async t => {
+  const bot = make("Receiving", mission, true);
+  updateJobs(jobs => jobs.map(job => ({ ...job, created_at: new Date(Date.now() - 3 * DAY).toISOString() })));
+  const { tick, calls } = await desktop(t, () => quiet, { runMission: async () => false });
+  await tick();
+  writeFileSync(join(bot.workspace, "pending.pdf"), "Partial");
+  await tick(1);
+  renameSync(bot.workspace, bot.workspace + "-offline");
+  await tick(1);
+  mkdirSync(bot.workspace);
+  writeFileSync(join(bot.workspace, "pending.pdf"), "Unrelated");
+  await tick(1);
+  await tick(1);
+  assert.equal(calls.length, 0);
+  writeFileSync(join(bot.workspace, "next.pdf"), "Next");
+  await tick(1);
+  await tick(1);
+  assert.deepEqual(calls.map(call => call.input.evidence), ["next.pdf"]);
 });
 
 test("a copy that continues across a restart must settle again before any action", async t => {

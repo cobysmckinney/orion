@@ -44,6 +44,7 @@ const calls = [];
 globalThis.window = {
   orion: {
     chats: {
+      delete: async chatId => { calls.push(["delete", chatId]); },
       close: async chatId => { calls.push(["close", chatId]); },
       settle: async (chatId, settled) => { calls.push(["settle", chatId, settled]); return { settled }; },
       activate: async (chatId) => { calls.push(["activate", chatId]); },
@@ -76,12 +77,24 @@ function windowWithChats(showBots = () => {}) {
   return { store, errors, toasts, render, showChat };
 }
 
+test("Delete targets the confirmed chat even when the selected chat is busy or asking", { skip }, async () => {
+  const { store, render } = windowWithChats();
+  const { chats, selectedChatId } = store.current;
+  chats["chat-new"] = { busy: false };
+  for (const current of [{ busy: false }, { busy: true }, { prompt: { id: "p" } }]) {
+    chats[selectedChatId] = current;
+    calls.length = 0;
+    await render().chatActions.deleteChat("chat-new");
+    assert.deepEqual(calls, [["delete", "chat-new"]]);
+  }
+});
+
 test("End session checks the specialist's latest draft, restored input, attachments and failed sends", { skip }, async () => {
   const { store, errors, toasts, render } = windowWithChats();
   const id = store.current.selectedChatId;
   store.current.list[0].botId = "0123abcd";
   const chat = store.current.chats[id] = { failedSends: [], restoreInput: null };
-  const { chatActions, savedDraft } = render();
+  const { chatActions, savedDraft, composerDraft } = render();
   calls.length = 0;
   for (const draft of [{ text: "My note" }, { attachments: [{ id: "ticket" }] }, { staging: true }]) {
     chatActions.saveDraft(id, draft);
@@ -92,6 +105,7 @@ test("End session checks the specialist's latest draft, restored input, attachme
   chat.restoreInput = { text: "Recovered note" };
   chatActions.closeChat(id);
   assert.equal(savedDraft(id).text, "Recovered note");
+  assert.deepEqual(composerDraft(id), { text: "", attachments: [] }, "an offered restore is not already a typed draft");
   chat.restoreInput = null;
   chat.failedSends.push({ id: 1, text: "Unsent note" });
   chatActions.closeChat(id);
@@ -104,6 +118,47 @@ test("End session checks the specialist's latest draft, restored input, attachme
   await flush();
   assert.deepEqual(calls, [["close", id]]);
   assert.deepEqual(errors, []);
+});
+
+test("a question's reply stays out of the composer draft used for an update restart", { skip }, () => {
+  const { store, render } = windowWithChats();
+  const selected = store.current.selectedChatId;
+  store.current.chats[selected] = { failedSends: [], restoreInput: null, questionDraft: { id: 7, text: "Partial reply" } };
+  const { chatActions, savedDraft } = render();
+  assert.equal(savedDraft(selected), undefined);
+  chatActions.saveDraft(selected, { text: "A separate request", mode: "queue" });
+  assert.deepEqual(savedDraft(selected), { text: "A separate request", mode: "queue" });
+});
+
+test("a hidden restart leaves every draft alone, a requested one can restore the selected draft (#1166)", { skip }, () => {
+  const { store, render } = windowWithChats();
+  const selected = store.current.selectedChatId;
+  const chat = store.current.chats[selected] = { failedSends: [], restoreInput: null };
+  const { canRestart, chatActions } = render();
+  assert.equal(canRestart(), true);
+  for (const draft of [{ text: "Note" }, { text: "Ask", mode: "side" }, { mode: "queue", attachments: [{ id: "ticket" }] },
+    { staging: true }, { review: "files" }]) {
+    chatActions.saveDraft(selected, draft);
+    assert.equal(canRestart(), false);
+    assert.equal(canRestart(selected), true);
+    assert.equal(canRestart("chat-new"), false);
+  }
+  chatActions.saveDraft(selected, { text: "" });
+  chat.restoreInput = { text: "Still pending" };
+  assert.equal(canRestart(), false);
+  chat.restoreInput = null;
+  chat.failedSends.push({ id: 1 });
+  assert.equal(canRestart(), false);
+  assert.equal(canRestart(selected), false);
+  chat.failedSends = [];
+  chat.attachmentRequests = [7];
+  assert.equal(canRestart(), false, "the old window's file copy is still pending");
+  assert.equal(canRestart(selected), false, "the request cannot be passed to a new process");
+  chat.attachmentRequests = [];
+  store.current.chats["chat-new"] = { hydrated: false, failedSends: [] };
+  assert.equal(canRestart(selected), false, "a hidden chat has not reported its staged files yet");
+  store.current.chats["chat-new"].hydrated = true;
+  assert.equal(canRestart(), true);
 });
 
 test("End session releases a cancelled picker or failed copy while another chat is shown (#1097)", { skip }, async () => {

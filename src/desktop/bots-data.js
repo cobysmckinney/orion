@@ -7,7 +7,10 @@ import {
   readNotebook, notebookInfo, recentRuns, botTeachPrompt, unreportedRuns, unreportedRunCount, markRunsReportedAsync, runReportPost,
   MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId,
 } from '../bots.js';
-import { intactJobs, readJobs } from '../schedule.js';
+import { intactJobs, jobWorkspaceMissing, readJobs } from '../schedule.js';
+import { decideApproval, loadApprovalRules } from '../approvals.js';
+import { machinePolicy, toolDisabled } from '../machine-policy.js';
+import { grantOwner } from '../grant-owner.js';
 import { hasTaskThread, MAX_BOTS, ownerOf } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
 import { matchSpecialists } from '../bot-specialists.js';
@@ -33,10 +36,44 @@ function defaultFolder(bot) {
   return bot.computer && bot.workspace !== process.cwd() ? bot.workspace : null;
 }
 
-export function botFolder(id) {
+export function botFolder(id, taskId = null) {
+  if (taskId !== null) {
+    const { task, jobs } = previewTask(id, taskId);
+    if (!task.workspace || jobWorkspaceMissing(task, jobs)) throw new Error('The task’s working folder is unavailable.');
+    return task.workspace;
+  }
   if (id === null) return process.cwd();
   const bot = findBot(id);
   return defaultFolder(bot) ?? bot.workspace;
+}
+
+// Resolve a saved task from its owner and id, never a renderer-supplied
+// path. A draft for a new task uses the bot's current working folder.
+function previewTask(botId, taskId) {
+  // The first task for Gizmo can predate the schedule file itself.
+  if (botId === null && taskId === null) return { task: { workspace: process.cwd() } };
+  const jobs = intactJobs();
+  if (!jobs || !grantOwner(botId ?? MAIN_BOT_IDENTITY.id, jobs)) throw new Error('Check the task’s bot.');
+  if (taskId === null) return { task: jobs.find(job => job.id === botId && job.kind === 'bot'), jobs };
+  const tasks = jobs.filter(job => job.id === taskId);
+  if (tasks.length !== 1 || ownerOf(tasks[0]) !== botId) throw new Error('Check the task’s owner.');
+  return { task: tasks[0], jobs };
+}
+
+// These are limits on whole tools. A preview cannot authorize a particular
+// call or predict rules tied to a file or a browser operation.
+export function taskSources(botId, taskId, includeFolder, { policy = machinePolicy(), rules = loadApprovalRules().rules } = {}) {
+  const { task, jobs } = previewTask(botId, taskId);
+  const folder = task.workspace;
+  const limits = {};
+  for (const name of ['apps_list', 'app_read', 'graph_request', 'browser', 'read_file']) {
+    const decision = toolDisabled(name, policy) ? 'deny' : decideApproval({ name, args: {} }, {
+      readOnly: true, rules, workspace: folder, alwaysConfirm: policy.requireApproval.includes(name),
+    }).decision;
+    if (decision !== 'allow') limits[name] = decision;
+  }
+  if (!includeFolder) return { limits };
+  return { limits, folder: folder || null, unavailable: !folder || jobWorkspaceMissing(task, jobs) };
 }
 
 // The saved conversation a bot's chat reopens: the newest session recorded

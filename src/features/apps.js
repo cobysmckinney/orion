@@ -1,5 +1,6 @@
 // Connected app tools are strictly read-only. Connecting, choosing
 // scopes and allowing background use are desktop user actions.
+import { botKnowledge } from "../bot-knowledge.js";
 import { appService } from "../apps/index.js";
 import { checkGmail, gmailWatchView } from "../apps/gmail-watch.js";
 import { appProblem } from "../apps/request.js";
@@ -7,7 +8,7 @@ import { param, toolDefinition } from "./tool-definition.js";
 
 export function createAppsFeature(service = appService) {
   function available(app, { headless, allows } = {}) {
-    const accounts = service.connected({ app, unattended: headless?.() === true });
+    const accounts = service.connected({ app, botId: botKnowledge().id, unattended: headless?.() === true });
     if (!allows) return accounts;
     return accounts.flatMap(account => {
       const id = account.app;
@@ -50,7 +51,7 @@ export function createAppsFeature(service = appService) {
     readOnly: ["apps_list", "app_read"],
     handlers: {
       apps_list: list,
-      app_read: (args, { signal, headless } = {}) => service.read(args, { signal, unattended: headless?.() === true }),
+      app_read: (args, { signal, headless } = {}) => service.read(args, { signal, botId: botKnowledge().id, unattended: headless?.() === true }),
     },
     present: {
       apps_list: { label: "Checking connected apps" },

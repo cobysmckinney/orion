@@ -1,7 +1,7 @@
 // Run with npm run test:desktop. Uses the actual desktop entrypoint, isolated
 // configuration and a local fake provider; never touches the user's credentials.
 // --setup starts without configuration and goes through first-run setup.
-// --review exercises the cross-bot list, run receipts, Undo and schedule preview.
+// --review exercises startup notices, the cross-bot list, run receipts, Undo and schedule preview.
 // --artifacts runs just the focused Files panel checks after setup.
 // --continuity covers reply details, saved preferences, workflows, plans and queues.
 // --events checks event setup, background detection and a linked alert before the first message.
@@ -268,6 +268,17 @@ function fakeProvider(request, response, body, models) {
   }
   const lastUser = messages.findLast(message => message.role === 'user')?.content;
   const lastText = typeof lastUser === 'string' ? lastUser : JSON.stringify(lastUser ?? '');
+  // The result can be followed by Gizmo's turn context.
+  const feedback = messages.slice(-2).find(message => message.tool_call_id === 'call_feedback');
+  if (feedback) {
+    const { url } = JSON.parse(feedback.content);
+    return say(response, url ? `[Issue filed](${url})` : 'No issue filed.');
+  }
+  if (lastText.includes('Suggest searching across bots')) {
+    return toolCall(response, 'call_feedback', 'submit_gizmo_issue', {
+      kind: 'feature', action: 'Search', subject: 'chat history', option: 'across bots', benefit: 'Find information faster',
+    });
+  }
   if (lastText.startsWith('GIZMO FOLLOW-UP DECISION')) {
     const facts = JSON.parse(lastText.split('\n').at(-1));
     const first = facts.source === 'new assignment' && facts.evidence.includes('board slides');
@@ -460,9 +471,11 @@ async function withOutlookMailbox(check) {
 
 // Only the account and the transport are fixtures. The Google request
 // builder, choice validation, IPC, scheduler and cancel flow are real.
-async function withGmailMailbox(check, expected = ['messages', 'messages/other', 'messages/quote', 'threads/thread-quote']) {
+async function withGmailMailbox(check, expected = ['messages', 'messages/other', 'messages/quote', 'threads/thread-quote'],
+  { recoverSearch = false } = {}) {
   const { appService } = await import('../src/apps/index.js');
   const { GOOGLE_APP } = await import('../src/apps/google.js');
+  const { AppProblem } = await import('../src/apps/request.js');
   const { gmailAccount, gmailHeaders } = appService;
   const account = { address: 'team@example.org', ref: 'fixture-google' };
   const rows = ['other', 'quote'].map(id => ({
@@ -477,8 +490,13 @@ async function withGmailMailbox(check, expected = ['messages', 'messages/other',
     assert.equal(method, 'GET');
     const path = pathname.split('/me/')[1];
     requests.push(path);
+    if (recoverSearch && path === 'messages') {
+      if (!searchParams.has('q')) return { messages: 'unreadable' };
+      assert.equal(searchParams.get('q'), 'subject:"quote"');
+    }
     if (path === 'messages') return { messages: rows.map(({ id, threadId }) => ({ id, threadId })) };
     assert.equal(searchParams.get('format'), 'metadata');
+    if (recoverSearch && path === 'messages/other') throw new AppProblem('Missing message', 'missing');
     if (path === 'threads/thread-quote') return { id: 'thread-quote', messages: [rows[1]] };
     return rows.find(row => path === 'messages/' + row.id);
   }
@@ -740,7 +758,7 @@ try {
     await fill('.task-dialog .when-fields input[type=time]', '07:35');
     await until("document.querySelector('.task-dialog [type=submit]')?.textContent.includes(new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date('2000-01-01T07:35')))");
     assert.match(await js("document.querySelector('.brief-preview').textContent"), /Next local run.*Read only/);
-    assert.match(await js("document.querySelector('.brief-sources').textContent"), /Outlook and Calendar.*Gmail and Calendar.*Account/);
+    assert.match(await js("document.querySelector('.brief-sources').textContent"), /Outlook and Calendar.*Gmail and Calendar.*Outlook mail.*Outlook Calendar/);
     await fill('.brief-sources select', 'google');
     await until("document.querySelector('.brief-sources [aria-live=polite]')?.textContent.includes('Connect Google Workspace')");
     await shot('bot-briefing');
@@ -900,8 +918,10 @@ try {
 
     // The author got the answer back from Supplier. Review the private
     // follow-up in the composer, send it solo or keep the author.
-    await fill('#input', 'Make it warmer for the buyer.');
     const choice = "document.getElementById('continue-with')";
+    await fill('#input', 'Another version please without involving Price watch bot.');
+    await until(choice + "?.textContent === 'Updated form bot only'");
+    await fill('#input', 'Make it warmer for the buyer.');
     await until(choice + "?.textContent === 'With Price watch bot'");
     await shot('edit-with-author');
     await clickBot('.follow-up-chip .icon-button');
@@ -1414,11 +1434,17 @@ try {
   // window loading again: the release itself is not started here.
   async function checkUpdateLineRestart(chatId) {
     const draft = 'Draft kept across the restart';
-    let restarts = 0;
+    let restarts = 0, handed;
     ipcMain.removeHandler('orion:update-restart');
-    ipcMain.handle('orion:update-restart', () => { restarts++; setTimeout(() => window.webContents.reload(), 50); });
+    ipcMain.handle('orion:update-restart', (_event, restore) => { handed = restore; restarts++; setTimeout(() => window.webContents.reload(), 50); });
     try {
       await fill('#input', draft);
+      await js(`(() => {
+        const clipboardData = new DataTransfer();
+        clipboardData.items.add(new File(['Sample'], 'restart.txt', { type: 'text/plain' }));
+        document.getElementById('input').dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+      })()`);
+      await until("document.querySelector('.attachment-chip .attachment-name')?.textContent === 'restart.txt'");
       assert.equal(await js("!!document.querySelector('#sidebar.collapsed')"), false, 'the sidebar shows before the panel opens');
       await js("document.getElementById('input').focus()");
       await js("document.getElementById('browser-toggle').click()");
@@ -1435,6 +1461,7 @@ try {
       await waitFor(() => restarts > 0);
       await until("!window.beforeRestart && !!document.getElementById('conversation')");
       assert.equal(restarts, 1, 'a second click cannot start another restart');
+      assert.deepEqual(handed, { chatId, text: draft, review: 'files' });
       await until(`document.querySelector('[data-chat-id].selected')?.dataset.chatId === ${JSON.stringify(chatId)}`);
       await until(`document.getElementById('input')?.value === ${JSON.stringify(draft)}`);
       await until("!!document.getElementById('browser-panel')");
@@ -1444,7 +1471,32 @@ try {
       // The sidebar made room for the panel before the restart: closing the
       // panel in the next window brings it back as well (#962).
       await until("!document.querySelector('#sidebar.collapsed')");
+      await until("!!document.getElementById('restart-review') && document.getElementById('send').disabled");
+      // This fixture reloads only the renderer. The same host still has
+      // the file, so it should be offered separately from the restart text.
+      const recovered = "[...document.querySelectorAll('.failed-send')].find(item => item.textContent.includes('restart.txt'))";
+      await until(`${recovered}?.querySelector('button').disabled && !document.querySelector('.attachment-chip')`);
+      await key({ key: 'Enter' }, "document.getElementById('input')");
+      await js("document.getElementById('composer').requestSubmit()");
+      assert.equal(await js("document.getElementById('input').value"), draft, 'neither Enter nor submit can drop the missing file');
       await fill('#input', '');
+      window.webContents.send('orion:event', { type: 'follow-up', chatId, status: 'queued', text: 'Check the dates' });
+      window.webContents.send('orion:event', { type: 'follow-up', chatId, status: 'cancelled' });
+      await until("document.querySelector('.failed-send-text')?.textContent === 'Check the dates'");
+      assert.ok(await js("!document.getElementById('input').value && !!document.getElementById('restart-review')"),
+        'a returned follow-up stays separate when the only draft content is a file awaiting review');
+      await fill('#input', draft);
+      await js("document.querySelector('#restart-review + button').click()");
+      await until("!document.getElementById('restart-review') && !document.getElementById('send').disabled");
+      await fill('#input', '');
+      await js("document.querySelector('.failed-send-text').closest('.failed-send').querySelector('.failed-send-actions button:nth-child(2)').click()");
+      await until("document.getElementById('input').value === 'Check the dates' && !document.querySelector('.failed-send-text')");
+      await fill('#input', '');
+      await until(`${recovered}?.querySelector('button').disabled === false`);
+      await js(`${recovered}.querySelector('button').click()`);
+      await until("document.querySelector('.attachment-chip .attachment-name')?.textContent === 'restart.txt' && !document.querySelector('.failed-send')");
+      await js("document.querySelector('.attachment-chip button').click()");
+      await until("!document.querySelector('.attachment-chip')");
     } finally {
       ipcMain.removeHandler('orion:update-restart');
       ipcMain.handle('orion:update-restart', () => { throw new Error('No update is ready to start.'); });
@@ -1542,6 +1594,107 @@ try {
     assert.equal(after.activeChatId, before.activeChatId);
     assert.equal(after.chats.length, before.chats.length);
     assert.equal(after.chats.find(chat => chat.id === after.activeChatId).sessionId, null);
+  }
+  async function reloadRenderer() {
+    const loaded = new Promise(resolve => window.webContents.once('did-finish-load', resolve));
+    window.webContents.reload();
+    await loaded;
+  }
+  // Reload with a real question pending. Override only the release and
+  // the record of seeing it, in this window.
+  async function checkStartupNotices() {
+    const chat = await selectedChat();
+    await send('Ask a review question about an order');
+    const question = "document.getElementById('prompt')?.textContent.includes('Which day should I check?')";
+    await until(question);
+    const { ipc } = window.webContents;
+    const calls = [];
+    let notes = '- The updated task editor shows upcoming runs.';
+    ipc.handle('orion:tour-status', () => {
+      calls.push('status');
+      return { version: '27.1.2', seenVersion: '27.1.1', notes };
+    });
+    ipc.handle('orion:tour-seen', () => { calls.push('seen'); });
+    try {
+      await reloadRenderer();
+      await until(`!document.querySelector('.splash') && ${question}`);
+      // Let the effect for the restored chat run before clearing its prompt.
+      await js('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))');
+      assert.deepEqual(calls, [], 'a pending question defers the startup notice');
+      await js(`window.orion.chats.cancel(${JSON.stringify(chat)})`);
+      await until(`!document.getElementById('prompt') && ${idle}`);
+      await waitFor(() => calls.length > 0);
+      assert.deepEqual(calls, ['status']);
+      await clearChat();
+      const card = "document.querySelector('#whats-new li')?.textContent === 'The updated task editor shows upcoming runs.'";
+      await until(card);
+      await key({ key: ',', ctrlKey: true });
+      await until("!!document.getElementById('settings-search')");
+      await clickBot('#place-back');
+      await until(card);
+      assert.deepEqual(calls, ['status'], 'returning to the chat neither checks again nor dismisses the card');
+      await clickBot('.whats-new-dismiss');
+      await until("!document.getElementById('whats-new')");
+      await waitFor(() => calls.includes('seen'));
+      assert.deepEqual(calls, ['status', 'seen']);
+
+      notes = '';
+      calls.length = 0;
+      await reloadRenderer();
+      await waitFor(() => calls.includes('seen'));
+      await until("!!document.getElementById('welcome')");
+      assert.deepEqual(calls, ['status', 'seen'], 'an update without notes or tour steps needs no dismissal');
+      assert.equal(await js("!!document.querySelector('#whats-new, #tour-offer, .tour-layer')"), false);
+    } finally {
+      ipc.removeHandler('orion:tour-status');
+      ipc.removeHandler('orion:tour-seen');
+    }
+  }
+  // The review fixture keeps the real scheduler off. Give just this
+  // renderer an enabled scheduler and a fixed local clock, so the editor
+  // can distinguish an overdue task from a task paused by its owner.
+  async function checkSchedulePreviews() {
+    const { ipc, debugger: devtools } = window.webContents;
+    const [bots, schedule] = await js('Promise.all([window.orion.bots.view(), window.orion.schedule()])');
+    const overdue = schedule.jobs.find(job => job.id === 'f1f1f1f1');
+    const paused = { ...overdue, id: 'f2f2f2f2', name: 'Paused check', schedule: 'every 5m',
+      enabled: false, lastRunAt: overdue.nextRunAt, nextRunAt: null };
+    const scheduler = { ...bots.scheduler, enabled: true };
+    ipc.handle('orion:bots', () => ({ ...bots, scheduler }));
+    ipc.handle('orion:schedule', () => ({ ...schedule, scheduler, jobs: [...schedule.jobs, paused] }));
+    devtools.attach('1.3');
+    try {
+      await devtools.sendCommand('Page.enable');
+      await devtools.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
+        source: 'Date.now = () => new Date(2027, 0, 4, 9, 2).getTime();',
+      });
+      await reloadRenderer();
+      await until(idle);
+      await botOptions('main', 'Scheduled tasks');
+      const edit = item => clickBot(`.row[data-task-id="${item.id}"] button[aria-label="Edit ${item.name}"]`);
+      const preview = '.task-dialog .schedule-preview';
+      await edit(overdue);
+      await until(`document.querySelector('${preview} time')?.textContent.includes('Due since')`);
+      assert.equal(await js(`!!document.querySelector('${preview} .schedule-preview-state')`), false);
+      await shot('schedule-overdue');
+      await clickBot('.task-dialog[open] .editor-actions [type=button]');
+      await until("!document.querySelector('.task-dialog[open]')");
+      await edit(paused);
+      await until(`!!document.querySelector('${preview} .schedule-preview-state')`);
+      assert.match(await js(`document.querySelector('${preview} .schedule-preview-state').textContent`), /paused.*resumed it now/);
+      const times = await js(`[...document.querySelectorAll('${preview} time')].map(time => time.dateTime)`);
+      assert.deepEqual(times, await js('[3, 8, 13].map(minute => new Date(2027, 0, 4, 9, minute).toISOString())'));
+      const first = await js(`document.querySelector('${preview} time').textContent`);
+      const clock = await js("new Date(2027, 0, 4, 9, 3).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })");
+      assert.doesNotMatch(first, /Due since/);
+      assert.ok(first.includes(clock), first);
+    } finally {
+      devtools.detach();
+      ipc.removeHandler('orion:bots');
+      ipc.removeHandler('orion:schedule');
+    }
+    await reloadRenderer();
+    await until(idle);
   }
   const statusOf = id => js(`window.orion.chats.list().then(view => view.chats.find(chat => chat.id === ${JSON.stringify(id)})?.status)`);
   // Waits for something in this (the main) process.
@@ -2473,6 +2626,25 @@ try {
     await until("!document.getElementById('browser-panel') && getComputedStyle(document.getElementById('sidebar')).display !== 'none'");
     askFor();
 
+    // An explicit handoff can open the Browser even after Close turned off
+    // automatic following. Settings covers it when it takes the whole window.
+    const follow = "localStorage.getItem('orion.browserFollow')";
+    assert.equal(await js(follow), '0');
+    window.webContents.send('orion:event', { type: 'browser-show', requested: true });
+    await clickBot('#panel-wide');
+    const wideBrowser = "!!document.querySelector('.browser-solo #browser-panel')";
+    await until(wideBrowser);
+    await key({ key: ',', ctrlKey: true });
+    await until("!!document.getElementById('settings-search') && !document.getElementById('browser-panel')");
+    assert.equal(await js(follow), '0');
+    const toggleBrowser = () => key({ key: 'b', ctrlKey: true, shiftKey: true });
+    await toggleBrowser();
+    await until(`!document.getElementById('settings-search') && ${wideBrowser}`);
+    assert.equal(await js(follow), '1', 'revealing the covered Browser enables automatic following');
+    await toggleBrowser();
+    await until("!document.getElementById('browser-panel') && !!document.getElementById('input')");
+    assert.equal(await js(follow), '0', 'closing the visible Browser turns following off');
+
     // Gizmo hands a tab to the user and waits: the panel says what it needs,
     // Gizmo does nothing in the tab meanwhile, and "Done, continue" goes on
     // with where the page is now.
@@ -2666,8 +2838,11 @@ try {
     // First run (#755): three screens take the window, with no prompt cards
     // and no error: Welcome, Connect (a service, its key, Test, a model) and
     // the Ready screen.
-    const screen = name => until(`document.querySelector('.first-run')?.dataset.screen === ${JSON.stringify(name)}`);
-    await screen('welcome');
+    const screen = async (name, step) => {
+      await until(`document.querySelector('.first-run')?.dataset.screen === ${JSON.stringify(name)}`);
+      assert.equal(await js("document.querySelector('.first-run-steps').textContent"), `Step ${step} of 3`, name);
+    };
+    await screen('welcome', 1);
     assert.equal(await js("!!document.getElementById('prompt')"), false, 'setup is the first-run screens, not prompt cards');
     assert.equal(await js("!!document.getElementById('sidebar')"), false, 'first run takes the window');
     assert.equal(await js("document.activeElement?.id"), 'first-run-title', 'each screen starts at its heading');
@@ -2701,9 +2876,9 @@ try {
     }
     await clickBot('#place-back');
     await clickBot('#setup-guided');
-    await screen('welcome');
+    await screen('welcome', 1);
     await js("document.getElementById('first-run-start').click()");
-    await screen('connect');
+    await screen('connect', 2);
     // A preset needs only its key.
     assert.equal(await js("document.getElementById('first-run-service').value"), 'openai');
     assert.equal(await js("!!document.getElementById('first-run-url')"), false, 'a preset needs no address');
@@ -2720,12 +2895,12 @@ try {
     await until("!!document.querySelector('input#first-run-model')");
     // "I don't have a key" says what to ask for, with Copy.
     await js("document.getElementById('first-run-no-key').click()");
-    await screen('no-key');
+    await screen('no-key', 2);
     assert.match(await js("document.getElementById('first-run-request').textContent"), /a key for it[\s\S]*which model to use/);
     assert.equal(await js("!!document.querySelector('.first-run-copy-button')"), true);
     await shot('setup-no-key');
     await js("[...document.querySelectorAll('.first-run button')].find(button => button.textContent === 'Back').click()");
-    await screen('connect');
+    await screen('connect', 2);
     // The Settings path earlier releases had still works: the chat says setup
     // is not finished and the full provider form is there; "Set up step by
     // step" comes back to the screens.
@@ -2746,13 +2921,29 @@ try {
     assert.equal(await js("document.querySelectorAll('.message-error').length"), 0, 'an unfinished setup is not an error');
     await shot('setup-banner');
     await js("document.getElementById('setup-guided').click()");
-    await screen('welcome');
+    await screen('welcome', 1);
     await js("document.getElementById('first-run-start').click()");
-    await screen('connect');
+    await screen('connect', 2);
     // Another server: its format, address and key. The models are listed
     // on their own; choosing one checks its tool calls.
     await fill('#first-run-service', 'other');
     await until("document.getElementById('first-run-format')?.value === 'openai' && !!document.getElementById('first-run-url')");
+    await fill('#first-run-url', endpoint);
+    await fill('#first-run-model', 'manual-fixture');
+    await fill('#first-run-key', 'other-fixture');
+    await fill('#first-run-format', 'google');
+    await until("document.getElementById('first-run-format')?.value === 'google' && document.getElementById('first-run-url')?.placeholder === 'https://example.com/v1beta'");
+    assert.equal(await js("document.getElementById('first-run-service').value"), 'other');
+    assert.equal(await js("document.getElementById('first-run-url').value"), endpoint);
+    assert.ok(await js("document.getElementById('first-run-key').value === 'other-fixture'"), 'the same server keeps its key');
+    assert.equal(await js("document.getElementById('first-run-model').value"), 'manual-fixture');
+    await fill('#first-run-service', 'palantir');
+    await until("!document.getElementById('first-run-format')");
+    assert.ok(await js("document.getElementById('first-run-key').value === ''"), 'a named service starts without the key');
+    assert.equal(await js("document.getElementById('first-run-url').value"), '');
+    assert.equal(await js("document.getElementById('first-run-model').value"), '');
+    await fill('#first-run-service', 'other');
+    await until("document.getElementById('first-run-format')?.value === 'openai'");
     await fill('#first-run-url', endpoint);
     await fill('#first-run-key', 'smoke-fixture');
     await until("[...(document.querySelector('select#first-run-model')?.options ?? [])].some(option => option.value === 'fixture-gone')");
@@ -2777,7 +2968,7 @@ try {
     await shot('setup-checked');
     // Continue saves the provider and explains the one working policy.
     await js("document.getElementById('first-run-continue').click()");
-    await screen('ready');
+    await screen('ready', 3);
     assert.match(await js("document.querySelector('.first-run-lead').textContent"), /works on its own/i);
     assert.equal(await js("!!document.querySelector('.first-run input[type=radio]')"), false);
     assert.equal(await js(`window.orion.providers().then(view => view.providers.find(provider => provider.apiUrl === ${JSON.stringify(endpoint)})?.toolMode)`), 'native');
@@ -3189,6 +3380,8 @@ try {
     return;
   }
   if (process.argv.includes('--review')) {
+    await checkStartupNotices();
+    await checkSchedulePreviews();
     const { writeRunRecord } = await import('../src/run-records.js');
     const { readJobs } = await import('../src/schedule.js');
     const { saveSession } = await import('../src/sessions.js');
@@ -3284,11 +3477,46 @@ try {
     assert.equal(readJobs().length, before);
     await click('#place-back');
     await repeat();
+    const lastDayInput = '.task-dialog .when-fields [type=date][aria-label="Last day"]';
+    const secondLocalDay = await js(`(() => {
+      const date = new Date(document.querySelectorAll('.task-dialog .schedule-preview time')[1].dateTime);
+      const pad = n => String(n).padStart(2, '0');
+      return [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-');
+    })()`);
+    await fill(lastDayInput, '2001-01-01');
+    await until("document.querySelector('.task-dialog [role=status]')?.textContent.includes('before the first automatic run')");
+    assert.equal(await js("document.querySelector('.task-dialog [type=submit]').disabled"), true);
+    await fill(lastDayInput, secondLocalDay);
+    await until("document.querySelectorAll('.task-dialog .schedule-preview time').length === 2");
+    assert.equal(await js("document.querySelector('.schedule-preview').textContent.includes(Intl.DateTimeFormat().resolvedOptions().timeZone)"), true);
+    await click('.source-review .text-button');
+    await fill('.source-picker select', 'gmail');
+    await click('.source-picker .outline-button');
+    await click('.source-review [aria-label="Review Gmail in Accounts"]');
+    await until("!!document.querySelector('.account-dialog:modal #settings-connection-google')");
+    await click('.account-dialog .spread button');
+    await until("!document.querySelector('.account-dialog') && document.querySelectorAll('.task-dialog .schedule-preview time').length === 2");
+    assert.equal(await js(`document.querySelector('${lastDayInput}').value`), secondLocalDay);
+    assert.equal(await js("document.querySelector('.task-dialog textarea').value"), request);
+    assert.equal(readJobs().length, before, 'reviewing a source preserves the cutoff without scheduling the task');
+    await shotAcross('schedule-last-day', () => js("document.querySelector('.when-fields').scrollIntoView({block: 'start'})"), async () => {
+      assert.equal(await js("document.querySelector('.task-dialog').scrollWidth <= document.querySelector('.task-dialog').clientWidth"), true);
+      assert.equal(await js("document.querySelector('.task-dialog .editor-actions').getBoundingClientRect().bottom <= innerHeight"), true);
+    });
     await click('.task-dialog [type=submit]');
     await until("!document.querySelector('.task-dialog[open]')");
     assert.equal(readJobs().length, before + 1);
     const saved = readJobs().find(job => job.prompt === request);
     assert.equal(saved.schedule, '0 8 * * 1-5');
+    assert.equal(saved.last_day, secondLocalDay);
+    const row = `.row[data-task-id="${saved.id}"]`;
+    await until(`document.querySelector('${row}')?.textContent.includes('Last day ${secondLocalDay}')`);
+    await click(row + ' [aria-label^="Edit "]');
+    await until(`document.querySelector('${lastDayInput}')?.value === '${secondLocalDay}'`);
+    await fill(lastDayInput, '');
+    await until("document.querySelector('.task-dialog .schedule-preview')?.textContent.includes('no end date')");
+    await click('.task-dialog .editor-actions [type=button]');
+    assert.equal(readJobs().find(job => job.id === saved.id).last_day, secondLocalDay);
     assert.equal(saved.runs, 0);
     await click('.task-shortcuts button:last-child');
     await until("document.querySelector('.task-dialog textarea')?.value.includes('Waiting on others')");
@@ -3311,6 +3539,23 @@ try {
     });
     await click('.task-dialog .editor-actions [type=button]');
     assert.equal(readJobs().length, before + 1);
+    await click('#place-back');
+    await withGmailMailbox(async () => {
+      await click('.brief-item button:nth-child(2)');
+      await until("document.querySelector('.watch-fields .page-warning')?.textContent.includes('Could not load')");
+      assert.equal(await js("document.querySelector('.task-dialog [type=submit]').disabled"), true);
+      assert.doesNotMatch(await js("document.querySelector('.watch-fields').textContent"), /No conversations found/);
+      await fill('.watch-search input', 'quote');
+      await click('.watch-search button');
+      await until("document.querySelector('.watch-fields select')?.options.length === 2");
+      assert.match(await js("document.querySelector('.watch-fields .page-warning').textContent"), /incomplete/);
+      await fill('.watch-fields select', await js("document.querySelector('.watch-fields select').options[1].value"));
+      await until("document.querySelector('.watch-fields select')?.selectedOptions[0]?.textContent === 'Updated quote'");
+      assert.equal(await js("document.querySelector('.task-dialog [type=submit]').disabled"), false);
+      await shotAcross('watch-gmail-partial');
+      await click('.task-dialog .editor-actions [type=button]');
+      assert.equal(readJobs().length, before + 1);
+    }, ['messages', 'messages', 'messages/other', 'messages/quote'], { recoverSearch: true });
     await click('#place-back');
     await withGmailMailbox(async () => {
       await click('.brief-item button:nth-child(2)');
@@ -3433,11 +3678,6 @@ try {
     await click('.row[data-task-id=f1f1f1f1] .report .row-actions button:last-child');
     await until("document.querySelector('.bot-run .report-page')?.textContent.endsWith('Inbox offline.')");
     await click('.row[data-task-id=f1f1f1f1] .bot-run-head');
-    await click('.row[data-task-id=f1f1f1f1] button[aria-label="Edit Morning inbox summary"]');
-    await until("document.querySelector('.task-dialog .schedule-preview time')?.textContent.includes('Due since')");
-    await shot('schedule-overdue');
-    await click('.task-dialog[open] .editor-actions [type=button]');
-    await until("!document.querySelector('.task-dialog[open]')");
     await click('#nav-review');
     await until("document.querySelectorAll('.review-row').length === 3");
     await click('.review-row:nth-child(2) [aria-expanded]');
@@ -3510,7 +3750,7 @@ try {
     await checkThreads();
     assert.deepEqual(errors, []);
     result = 0;
-    console.log('Review, acknowledgement, action history, file restoration and schedule preview passed.');
+    console.log('Startup notices, review, acknowledgement, action history, file restoration and schedule previews passed.');
     return;
   }
   // Slash commands.
@@ -3519,12 +3759,22 @@ try {
   await js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true}))");
   assert.match(await js("document.getElementById('input').value"), /^\/save /);
 
+  // An empty conversation cannot answer a side question. Keep the original
+  // input available and let the user send just the question through chat.
+  await send('/btw Hello');
+  await until("document.querySelector('.failed-send-text')?.textContent === '/btw Hello' && document.getElementById('messages').textContent.includes('no conversation to ask about')");
+  assert.equal(await js("!!document.querySelector('#side-panel, #messages .turn')"), false);
+  const sendNormally = "[...document.querySelectorAll('.failed-send-actions button')].find(button => button.textContent === 'Send normally')";
+  await until(`${sendNormally}?.disabled === false`);
+
   // A reply: safe Markdown with a table, links and a copyable code block.
   // The live region says it started and finished, not each phase (#759).
   await js("window.announced = []; new MutationObserver(() => { const text = document.getElementById('announcer').textContent; if (text) window.announced.push(text); })"
     + ".observe(document.getElementById('announcer'), { childList: true, subtree: true, characterData: true }); true");
-  await send('Hello');
+  await js(`${sendNormally}.click()`);
   await until(`document.querySelector('#messages .answer strong')?.textContent === 'clean' && ${idle}`);
+  assert.equal(await js("!!document.querySelector('#side-panel, .failed-send')"), false);
+  assert.doesNotMatch(await js("document.getElementById('messages').textContent"), /\/btw Hello/);
   await until("window.announced.join(' | ') === 'Started. | Finished.'");
   assert.equal(await js("document.querySelectorAll('#messages img, #messages script').length"), 0);
   assert.equal(await js("document.querySelectorAll('#messages .answer li').length"), 2);
@@ -3776,6 +4026,34 @@ try {
   await until("!!lastTurn().querySelector('.step-detail .step-facts')");
   await shot('step-details');
 
+  // A public issue needs a visible preview and a one-time decision. Even a
+  // regression that skips approval can only reach this synthetic service.
+  const { FEEDBACK_URL, ISSUES_URL } = await import('../src/feedback/report.js');
+  const beforeFeedback = globalThis.fetch;
+  const submissions = [];
+  try {
+    globalThis.fetch = async (url, options) => {
+      if (String(url) !== FEEDBACK_URL) return beforeFeedback(url, options);
+      const payload = JSON.parse(options.body);
+      submissions.push(payload);
+      return Response.json({ digest: payload.digest, number: 123 }, { status: 201 });
+    };
+    await send('Suggest searching across bots. My email is fictional@example.test.');
+    await until("document.getElementById('prompt-title')?.textContent.includes('public GitHub issue')");
+    assert.equal(await js("document.activeElement?.id"), 'cancel');
+    assert.equal(await js("!!document.getElementById('always')"), false);
+    const preview = await js("document.querySelector('.approval-exact #prompt-label')?.textContent");
+    assert.match(preview, /\[Feature\] Search chat history across bots[\s\S]*Find information faster/);
+    assert.doesNotMatch(preview, /fictional@example/);
+    assert.equal(submissions.length, 0);
+    await until("document.getElementById('confirm')?.getAttribute('aria-disabled') === 'false'");
+    await js("document.getElementById('confirm').click()");
+    await until(`${idle} && (${answerText}).includes('Issue filed')`);
+    assert.equal(await js("lastTurn().querySelector('.answer a')?.getAttribute('href')"), ISSUES_URL + '/123', await js("lastTurn().textContent"));
+    assert.equal(submissions.length, 1);
+    assert.doesNotMatch(JSON.stringify(submissions), /fictional@example/);
+  } finally { globalThis.fetch = beforeFeedback; }
+
   // A running step expands to its live output; the result replaces it.
   // Ordinary commands run under the same policy without a mode switch.
   await send('Stream live output');
@@ -3961,7 +4239,8 @@ try {
   await js("document.querySelector('#settings-connection-tanium .app-row').click()");
   const tanium = '#settings-connection-tanium';
   await until(`!!document.querySelector('${tanium} input[type=password]')`);
-  assert.equal(await js(`document.querySelectorAll('${tanium} input:checked').length`), 0);
+  assert.equal(await js(`document.querySelectorAll('${tanium} input[type=checkbox]:checked').length`), 0);
+  assert.equal(await js(`document.querySelector('${tanium} input[type=radio]:checked').parentElement.textContent.startsWith('All bots')`), true);
   assert.equal(await js(`document.querySelector('${tanium} select').value`), 'gateway');
   assert.equal(await js(`document.querySelector('${tanium} option[value=gateway-cac]').disabled`), process.platform !== 'win32');
   // Exercise the session-only form even on Linux. Stand in for the native
@@ -3990,8 +4269,8 @@ try {
     assert.match(connected, /cached C2C/i);
     assert.doesNotMatch(connected, /fixture-token|private-fixture-user|tanium\.example\.invalid|Allow scheduled reads/);
     await js(`document.querySelector('${tanium} .app-setup .text-button').click()`);
-    await until(`!!document.querySelector('${tanium} button.armed')`);
-    await js(`document.querySelector('${tanium} button.armed').click()`);
+    await until(`!!document.querySelector('${tanium} .account-review .danger-button')`);
+    await js(`document.querySelector('${tanium} .account-review .danger-button').click()`);
     await until(`!!document.querySelector('${tanium} form')`);
   } finally { TANIUM_APP.credential = originalCredential; }
   await fill(tanium + ' select', 'server');
@@ -4196,6 +4475,9 @@ try {
   // A welcome shortcut to the next task follows its owner, even when it was
   // just moved from Gizmo into a new specialist.
   await until("document.querySelector('#welcome .brief-row')?.textContent.includes('Morning inbox summary')");
+  const counts = await js("orion.libraryCounts()");
+  assert.deepEqual(Object.keys(counts).sort(), ['memories', 'personalSkills']);
+  assert.ok(Object.values(counts).every(Number.isSafeInteger));
   await clickBot('#welcome .brief-row');
   await until("!!document.querySelector('.bots-page .row[data-task-id=f1f1f1f1]')");
   await clickBot('#place-back');
@@ -4358,19 +4640,30 @@ try {
   const skillBot = "document.querySelector('.skill-bot-trigger')";
   assert.equal(await js(`${skillBot}.textContent`), 'Gizmo');
   assert.equal(await js("document.querySelectorAll('.skill-choice input:checked').length"), 0);
-  assert.equal(await js("document.querySelectorAll('.app-list > [id^=settings-connection-]').length"), 39);
+  assert.equal(await js("document.querySelectorAll('.app-list > [id^=settings-connection-]').length"), 0);
   await js(`${skillSwitch}.click()`);
   await until(`${skillSwitch}?.checked && !${skillSwitch}.disabled`);
   await js(`document.querySelector('${networkSkill} .app-row').click()`);
   await until(`!!document.querySelector('${networkSkill} .skill-details > div:first-child button')`);
   await shot('optional-skills');
   await js(`document.querySelector('${networkSkill} .skill-details > div:first-child button').click()`);
-  await until("document.getElementById('input')?.value.includes('/skills run network-engineering Split')");
+  await until("document.getElementById('input')?.value.startsWith('/skills run network-engineering Split')");
+  const skillExample = await js("document.getElementById('input').value");
+  await fill('#input', 'An unrelated draft');
+  await openPlace('apps');
+  await until(`${skillSwitch}?.checked && !${skillSwitch}.disabled`);
+  await clickBot(networkSkill + ' .app-row');
+  await clickBot(networkSkill + ' .skill-details > div:first-child button');
+  await until(`document.querySelector('.failed-send-text')?.textContent === ${JSON.stringify(skillExample)}`);
+  assert.equal(await js("document.getElementById('input').value"), 'An unrelated draft');
+  assert.ok(await js("document.querySelector('.failed-send-actions button').disabled"));
+  await clickBot('.failed-send-actions .text-button');
+  await until("!document.querySelector('.failed-send')");
+  assert.equal(await js("document.getElementById('input').value"), 'An unrelated draft');
   assert.equal(await js("document.querySelectorAll('#messages .message, #messages .turn').length"), entriesBeforeSchedule);
   await fill('#input', '');
   await openPlace('apps');
   await until(`${skillSwitch}?.checked && !${skillSwitch}.disabled`);
-  await clickBot('.directory-tabs button:nth-child(3)');
   await fill('.app-search input', 'Network engineering');
   await clickBot('.skill-bot-trigger');
   const skillBotOption = '.skill-bot-picker [role=menuitemradio]';
@@ -4378,18 +4671,19 @@ try {
   await until(`${skillSwitch}?.disabled === false && !${skillSwitch}.checked`);
   assert.notEqual(await js(`${skillBot}.textContent`), 'Gizmo');
   assert.equal(await js("document.querySelector('.app-search input').value"), 'Network engineering');
-  assert.equal(await js("document.querySelector('.directory-tabs button:nth-child(3)').getAttribute('aria-pressed')"), 'true');
+  assert.equal(await js("document.querySelectorAll('#settings-apps, .app-setup, .account-access').length"), 0);
   await clickBot('.skill-bot-trigger');
   await clickBot(skillBotOption + ':first-child');
   await until(`${skillSwitch}?.checked && !${skillSwitch}.disabled`);
   assert.equal(await js(`${skillBot}.textContent`), 'Gizmo');
   const category = "document.querySelector('.category-trigger')";
   await clickBot('.category-trigger');
-  await clickBot('.category-picker [role=menuitemradio][value=connected]');
-  await until(`${category}.textContent === 'In use (1)' && ${skillSwitch}?.checked`);
+  await clickBot('.category-picker [role=menuitemradio][value=installed]');
+  await until(`${category}.textContent.startsWith('Installed (') && ${skillSwitch}?.checked`);
+  const installedCount = await js(`Number(${category}.textContent.match(/[0-9]+/)[0])`);
   assert.equal(await js("document.querySelector('.app-search input').value"), 'Network engineering');
   await js(`${skillSwitch}.click()`);
-  await until(`${category}.textContent === 'In use (0)' && !${skillSwitch}`);
+  await until(`${category}.textContent === 'Installed (${installedCount - 1})' && !${skillSwitch}`);
   await clickBot('.category-trigger');
   await clickBot('.category-picker [role=menuitemradio]:first-child');
   await until(`${skillSwitch}?.disabled === false && !${skillSwitch}.checked`);

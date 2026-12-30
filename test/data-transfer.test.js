@@ -390,6 +390,21 @@ test("a malformed task name cannot conceal the outcome of a completed import", (
   assert.ok(redo.some(line => line.includes("task-1")));
 });
 
+test("a transferred task keeps its last day, ends when missed and still reports a missing working folder", () => {
+  const source = fresh("bounded-source"), home = fresh("bounded-target");
+  const task = { id: "ab12cd34", name: "Deliveries", prompt: "Check.", schedule: "every 1h", last_day: "2022-03-18",
+    workspace: join(home, "missing-deliveries"), next_run_at: "2022-03-18T12:00:00.000Z", enabled: true };
+  write(join(dataDir({ home: source }), "schedule.json"), JSON.stringify({ jobs: [], boundedTasks: [task] }));
+  const { folder } = exportData(fresh("bounded-export"), { home: source });
+  const { redo } = importData(folder, { home, replace: true });
+  assert.ok(redo.some(line => line.includes("Deliveries") && line.includes("missing-deliveries")));
+  const [imported] = readJobs(join(dataDir({ home }), "schedule.json"));
+  assert.equal(imported.id, task.id);
+  assert.equal(imported.last_day, task.last_day);
+  assert.equal(imported.disabled_reason, "ended");
+  assert.equal(imported.next_run_at, null);
+});
+
 test("a disk error after a partial import write leaves the original file in place", (t) => {
   const source = fresh("partial-source"), home = fresh("partial-target");
   const local = join(dataDir({ home }), "notes.md");

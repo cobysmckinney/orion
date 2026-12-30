@@ -10,7 +10,7 @@ import { currentRelease } from "../src/update/release.js";
 import { activateVersion, checkChannel, isUpdate, latestForChannel, selectChannel } from "../src/update/updater.js";
 import { readActive, versionPath } from "../src/update/versions.js";
 import { displayVersion as installerDisplay, latestRelease, preferredRelease as installerPreferred } from "../site/public/install.mjs";
-import { TOUR_STEPS, newsSince, startupTour } from "../src/desktop/renderer/tour-steps.js";
+import { TOUR_STEPS, newsSince, newsTourSince } from "../src/desktop/renderer/tour-steps.js";
 import { releaseDetails, releaseName, updateStatus } from "../src/desktop/renderer/updates-view.js";
 import { temporaryFolder } from "./helpers/fixture-home.js";
 
@@ -239,8 +239,8 @@ test("the tour and the splash treat a line's nightlies, release and fixes as one
   const steps = [{ id: "a", since: "27.1.0", title: "A" }, { id: "b", since: "27.2.0", title: "B" }];
   assert.deepEqual(newsSince("6.4.0", "27.1.0-beta.20261215", steps).map((step) => step.id), ["a"], "a nightly toward 27.1 shows 27.1's news");
   assert.deepEqual(newsSince("27.1.0-beta.20261215", "27.1.2", steps), [], "seen on beta: the release and its fixes add nothing");
-  assert.match(startupTour({ version: "27.1.0", seenVersion: "6.4.0" }).steps[0].title, /^What's new in Gizmo 27\.1$/);
-  assert.equal(startupTour({ version: "27.1.2", seenVersion: "6.4.0" }).steps[0].title, "What's new in Gizmo 27.1", "a fix still names its line");
+  assert.match(newsTourSince("6.4.0", "27.1.0").steps[0].title, /^What's new in Gizmo 27\.1$/);
+  assert.equal(newsTourSince("6.4.0", "27.1.2").steps[0].title, "What's new in Gizmo 27.1", "a fix still names its line");
   // The splash intro (Splash.jsx) keys on lineOrVersion.
   assert.equal(lineOrVersion("27.2.0-beta.20270415"), "27.2");
   assert.equal(lineOrVersion("27.2.0-beta.20270416.2"), "27.2", "the intro plays once per line, not per nightly");

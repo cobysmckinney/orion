@@ -1,0 +1,1 @@
+Choose Connected app change in New event trigger to watch a Linear issue. Gizmo can ping you or run a task when the issue moves into your chosen status. Checking the status and sending a ping use no model.

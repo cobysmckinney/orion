@@ -56,7 +56,7 @@ function FollowUpSetting({ bot, scheduler, onPreferences }) {
     <Toggle id="bot-automatic-actions" label="Automatic actions"
       description={!follows ? 'Requires automatic follow-ups.' : automaticActions === false ? 'Off for all bots in Settings → Behavior.'
         : bot.approvalMode === 'ask' ? 'This bot’s permissions only allow messages.'
-        : bot.computer?.ownFolder && !bot.schedule ? 'Save drafts and work on new documents in this bot’s folder.'
+        : bot.computer?.ownFolder && !bot.schedule ? 'Save drafts and let this bot decide whether to work on new documents. File triggers take priority. For repeatable work, choose New event trigger.'
         : 'Save private drafts and checklists in Files.'}
       disabled={!canAct} checked={canAct && !mutedActions.includes(bot.id)}
       onChange={enabled => onPreferences({ mutedActions: enabled ? mutedActions.filter(id => id !== bot.id) : [...mutedActions, bot.id] })} />
@@ -106,6 +106,7 @@ function BotActivity({ bot, onManage, onRead, onSchedule, onOpenPanel, all, setA
 }
 
 function BotLibrary({ bot, onManage, onOpenPanel }) {
+  const actions = useChatActions();
   return <>
     <h3>Knowledge</h3>
     <div className="bot-panel-group">
@@ -116,7 +117,7 @@ function BotLibrary({ bot, onManage, onOpenPanel }) {
     <h3>Workspace</h3>
     <div className="bot-panel-group">
       <Destination icon="folder" label="Files" onClick={() => onOpenPanel('files')} />
-      <Destination icon="apps" label="Apps & skills" onClick={() => onManage('apps')} />
+      <Destination icon="apps" label="Accounts" detail="Manage shared connections" onClick={() => actions.navigate('settings', 'connections')} />
     </div>
   </>;
 }

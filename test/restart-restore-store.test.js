@@ -16,6 +16,7 @@ import { CONFIG_DIR } from "../src/constants.js";
 import { methodForChannel } from "../src/desktop/ipc/index.js";
 import { checkArguments } from "../src/desktop/ipc/contract.js";
 import { saveRestartRestore as saveInWindow, restoreToApply, RESTART_RESTORE_KEY } from "../src/desktop/renderer/restart-restore.js";
+import { createStore, receiveEvents, unsentInput, hydrate, pendingRestore } from "../src/desktop/renderer/chat-store.js";
 
 const fixture = mkdtempSync(join(tmpdir(), "orion-restart-restore-"));
 after(() => removeTreeSync(fixture));
@@ -45,6 +46,11 @@ test("Restart's restore crosses IPC checked, and only its own fields travel", ()
     assert.throws(() => check({ chatId: "chat-x", text: "" }), /^Error: Invalid restart request\.$/);
     assert.throws(() => check({ chatId: CHAT }), /^Error: Invalid restart request\.$/);
     assert.throws(() => check({ chatId: CHAT, text: "x".repeat(MAX_RESTORE_TEXT + 1) }), /^Error: Invalid restart request\.$/);
+    for (const bad of [{ mode: "other" }, { mode: null }, { review: 1 }, { review: "skip" }]) {
+      const record = { chatId: CHAT, text: "draft", ...bad };
+      assert.throws(() => check(record), /Invalid restart request/);
+      assert.equal(restartRestoreOf(record), null);
+    }
   }
 });
 
@@ -83,6 +89,20 @@ test("Restart waits for working chats and scheduled runs, including bots", () =>
   assert.equal(restartWaitsMessage(3), "3 tasks are still in progress. Finish or stop all work before restarting.");
 });
 
+test("a capped draft keeps whole characters in both restart copies", () => {
+  for (const room of [0, 1, 2, 3]) {
+    const saved = new Map();
+    const storage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+    const prefix = "a".repeat(MAX_RESTORE_TEXT - room);
+    const handed = saveInWindow({ chatId: CHAT, text: prefix + "🌟字!" }, storage, NOW);
+    const expected = prefix + ["", "", "🌟", "🌟字"][room];
+    for (const draft of [handed, restoreToApply(null, storage, NOW)]) {
+      assert.equal(draft.text.isWellFormed(), true);
+      assert.ok(draft.text === expected);
+    }
+  }
+});
+
 test("the window hands main the restore, and the next window prefers main's and clears its own", () => {
   const saved = new Map();
   const storage = { getItem: (key) => (saved.has(key) ? saved.get(key) : null), setItem: (key, value) => saved.set(key, value) };
@@ -96,6 +116,65 @@ test("the window hands main the restore, and the next window prefers main's and 
   assert.deepEqual(restoreToApply(null, storage, NOW + 1000), { chatId: CHAT, text: "draft" });
   assert.equal(restoreToApply(null, storage, NOW + 2000), null);
 });
+
+test("Restart and Try again keep the destination and require review of missing files, even without text", async () => {
+  const saved = new Map();
+  const storage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+  const file = { id: "temporary", name: "notes.pdf" };
+  const nearLimit = "x".repeat(MAX_RESTORE_TEXT - 1);
+  for (const channel of ["update-restart", "update-retry"]) {
+    const check = value => checkArguments(methodForChannel(channel), [value])[0];
+    for (const [draft, result] of [
+      [{ text: "Read", mode: "queue", attachments: [file] }, { text: "Read", mode: "queue", review: "files" }],
+      [{ text: nearLimit + "🌟", mode: "queue", attachments: [file] }, { text: nearLimit, mode: "queue", review: "files" }],
+      [{ text: "Ask", mode: "side" }, { text: "Ask", mode: "side" }],
+      [{ text: "", mode: "update", attachments: [file] }, { text: "", review: "files" }],
+      [{ text: "Pending", mode: "update", staging: { mode: "queue", ready: Promise.resolve([file]) } },
+        { text: "Pending", mode: "queue", review: "files" }],
+      [{ text: "Follow up", choice: "previous-reply" }, { text: "Follow up", review: "destination" }],
+      [{ text: "Update", addressed: "previous-turn" }, { text: "Update", review: "destination" }],
+    ]) {
+      const expected = { chatId: CHAT, ...result };
+      const handed = saveInWindow({ chatId: CHAT, ...draft }, storage, NOW);
+      assert.deepEqual(handed, expected);
+      assert.deepEqual(JSON.parse(saved.get(RESTART_RESTORE_KEY)), { ...expected, at: NOW });
+      assert.deepEqual(restoreToApply(null, storage, NOW), expected, "storage fallback");
+      assert.equal(restoreToApply(null, storage, NOW), null);
+      // Preload and main both shape the argument. No staged ID, file name or other field crosses.
+      const checked = check(check({ ...handed, attachments: [file], extra: true }));
+      assert.deepEqual(checked, expected);
+      const path = join(fixture, channel + ".json");
+      assert.equal(await saveRestartRestore(checked, { path, now: NOW }), true);
+      saveInWindow({ chatId: CHAT, text: "stale copy" }, storage, NOW);
+      const restored = restoreToApply(takeRestartRestore({ path, now: NOW }), storage, NOW);
+      assert.deepEqual(restored, expected);
+      assert.equal(restoreToApply(takeRestartRestore({ path, now: NOW }), storage, NOW), null);
+      let store = receiveEvents(createStore(), [{ type: "chats:status", activeChatId: CHAT, chats: [{ id: CHAT }] }]);
+      store = unsentInput(store, CHAT, restored.text, 123, [], restored);
+      store = hydrate(store, CHAT, { seq: 0, events: [] });
+      const pending = pendingRestore(store.chats[CHAT]);
+      assert.deepEqual(pending, { ...result, nonce: 123, ifEmpty: true });
+      assert.deepEqual(saveInWindow({ chatId: CHAT, ...pending }, storage, NOW), expected, "another restart still requires review");
+    }
+  }
+});
+
+for (const timing of ["before", "after"]) {
+  test(`a follow-up returned ${timing} the snapshot leaves a file-only restart draft awaiting review`, () => {
+    const initial = receiveEvents(createStore(), [{ type: "chats:status", activeChatId: CHAT, chats: [{ id: CHAT }] }]);
+    const review = { mode: "queue", review: "files" };
+    const restore = store => unsentInput(store, CHAT, "", 99, [], review);
+    const load = store => hydrate(store, CHAT, { seq: 0, events: [] });
+    const cancel = store => receiveEvents(store, [
+      { type: "follow-up", chatId: CHAT, seq: 1, status: "queued", text: "Check the dates" },
+      { type: "follow-up", chatId: CHAT, seq: 2, status: "cancelled" },
+    ]);
+    const store = timing === "before" ? load(cancel(restore(initial))) : cancel(restore(load(initial)));
+    const chat = store.chats[CHAT];
+    assert.deepEqual(pendingRestore(chat), { ...review, text: "", nonce: 99, ifEmpty: true });
+    assert.deepEqual(chat.failedSends.map(item => [item.kind, item.text]), [["update", "Check the dates"]]);
+  });
+}
 
 // main.js needs Electron: the order it does things in is checked in its source.
 const main = source("src/desktop/main.js");
@@ -121,7 +200,8 @@ test("the next window gets the restore once, from ready(), for a chat that is op
   const app = source("src/desktop/renderer/App.jsx");
   assert.match(app, /const \{ activeChatId, restore: handed \} = await api\.ready\(\);/);
   assert.match(app, /const restore = restoreToApply\(handed\);/);
-  assert.match(app, /return saveRestartRestore\(\{ chatId, text \}\);/);
+  assert.match(app, /return saveRestartRestore\(\{ \.\.\.handlers\.savedDraft\(chatId\), chatId \}\);/);
+  assert.match(app, /handlers\.restoreUnsent\(restore\)/);
   assert.match(app, /beforeRestart: prepareRestart/);
   // The sidebar, fallback and Settings use the same actions (update-line.test.js).
   assert.equal(app.match(/(?:update=\{update\}|\{\.\.\.update\})/g)?.length, 3);

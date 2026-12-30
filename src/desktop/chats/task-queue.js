@@ -2,7 +2,7 @@
 // claim is on disk before the agent can accept a message. A claim surviving
 // a restart has an unknown outcome, so it is never dispatched again.
 import { randomUUID } from "node:crypto";
-import { queueAttachment, queuedAttachment, MAX_ATTACHMENTS } from "../../attachments.js";
+import { queueAttachment, queuedAttachment } from "../../attachments.js";
 import { SESSION_ID_PATTERN } from "../../constants.js";
 import { isSuccess } from "../../outcomes.js";
 import { changeQueue, editQueue, queueStore, queueView, retireItem, validateQueuedRequest } from "../../task-queue.js";
@@ -62,23 +62,21 @@ export function createTaskQueues({ get, active, working, canStart, start, update
   // Reserve staged files while hashing. A normal send or a second click
   // cannot take the same files. A failed write returns them to the draft.
   async function withFiles(chat, ids, save) {
-    if (!Array.isArray(ids) || ids.length > MAX_ATTACHMENTS || new Set(ids).size !== ids.length || ids.some(id => !chat.staged.has(id))) {
-      throw new Error("An attachment is no longer available. Attach it again.");
-    }
-    const staged = ids.map(id => chat.staged.get(id));
-    for (const id of ids) chat.staged.delete(id);
+    const claim = chat.draftFiles.reserve(ids);
     chat.queueWrites = (chat.queueWrites ?? 0) + 1;
     try {
       const files = [];
-      for (const file of staged) {
+      for (const file of claim?.files ?? []) {
         try { files.push(await queueAttachment(file)); }
         catch { throw new Error("An attachment could not be saved with this task. Remove it and attach it again."); }
       }
-      return await save(files);
-    } catch (error) {
-      for (const file of staged) chat.staged.set(file.id, file);
-      throw error;
-    } finally { chat.queueWrites--; }
+      const result = await save(files);
+      claim?.accept();
+      return result;
+    } finally {
+      claim?.release();
+      chat.queueWrites--;
+    }
   }
 
   async function enqueue(chatId, conversation, id, text, ids) {

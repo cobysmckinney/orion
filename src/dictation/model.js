@@ -5,7 +5,7 @@
 // (model-<id>), else from Gizmo's release tree (models/<id>/).
 // A file is kept only after it matched; .complete marks a verified set, so
 // status checks never hash the ~650 MB of model files.
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { removeTreeSync } from "../core/remove-tree.js";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../constants.js";
@@ -53,6 +53,19 @@ export function modelBaseUrls(manifest, env = process.env) {
 export const modelBaseUrl = (manifest, env = process.env) => modelBaseUrls(manifest, env).at(-1);
 
 const fileSize = path => { try { return statSync(path).size; } catch { return -1; } };
+
+// Count only named model files, never a transfer's temporary .part file.
+// Resume checks each hash. Only the marker and file sizes decide readiness.
+export function retainedModelBytes(manifest, directory = modelDirectory(manifest)) {
+  let bytes = 0;
+  for (const { file } of manifest.files) {
+    try {
+      const stat = lstatSync(join(directory, file), { throwIfNoEntry: false });
+      if (stat?.isFile()) bytes += stat.size;
+    } catch { /* Skip files whose size cannot be read. */ }
+  }
+  return bytes;
+}
 
 // Installed: the verified marker names this manifest and every file is
 // still there at its pinned size.

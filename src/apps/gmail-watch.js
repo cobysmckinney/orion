@@ -1,12 +1,14 @@
 // The desktop chooses a conversation from fresh mailbox data. A hint from
 // a brief may highlight one of those choices. It never supplies a request.
+import { ownerOf } from '../bot-tasks.js';
 import { decideApproval, loadApprovalRules } from '../approvals.js';
+import { schedulingGuard } from '../config.js';
 import { machinePolicy, SCHEDULE_BLOCKED, toolDisabled } from '../machine-policy.js';
 import { addJobAsync, findJob, updateJobsAsync } from '../schedule.js';
 import { WATCH_MINUTES, WATCH_MODES, watchTiming } from '../outlook-watch.js';
 import { CLOCK_TOLERANCE_MS, finishWatch, headerText, InboxUnavailable, messageStamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
 import { appService } from './index.js';
-import { isGmailId } from './google.js';
+import { gmailItemProblem, isGmailId } from './google.js';
 import { googleRetryReason } from './google-oauth.js';
 import { AppProblem } from './request.js';
 
@@ -94,18 +96,18 @@ function metadata(row, threadId) {
 
 // A failed header request can be retried. An expired grant or an
 // incomplete set of messages still requires the user's attention.
-async function readHeaders(service, account, selection, check) {
+async function readHeaders(service, account, selection, check, botId) {
   const signal = AbortSignal.timeout(45000);
   try {
-    return await service.gmailHeaders(account, selection, { signal, check });
+    return await service.gmailHeaders(account, selection, { signal, check, botId });
   } catch (error) {
     if (retryReason(error, signal)) throw new InboxUnavailable();
     throw error;
   }
 }
 
-async function readThread(service, account, threadId, check, now) {
-  const messages = await readHeaders(service, account, { threadId }, check);
+async function readThread(service, account, threadId, check, now, botId) {
+  const messages = await readHeaders(service, account, { threadId }, check, botId);
   const rows = messages.map(message => metadata(message, threadId)).filter(Boolean);
   const checked = now();
   if (!rows.length || rows.some(row => row.at > checked + CLOCK_TOLERANCE_MS) ||
@@ -115,12 +117,15 @@ async function readThread(service, account, threadId, check, now) {
 
 // Reuse the reply watch's permission, sign-in and sender checks. The
 // account reference stays in the host, including during trigger setup.
-export function gmailInbox(expected, { service = appService, policy = machinePolicy(), guard } = {}) {
-  function check(account) {
+export function gmailInbox(expected, { service = appService, policy = machinePolicy(), guard, botId = null } = {}) {
+  function checkAccess() {
     checkRules(policy);
     guard?.();
+  }
+  function check(account) {
+    checkAccess();
     try {
-      const current = service.gmailAccount(account);
+      const current = service.gmailAccount(account, botId);
       if (!address(current.address)) throw new AppProblem(changed, 'changed');
       return current;
     } catch (error) { throw new Error(problem(error)); }
@@ -128,7 +133,8 @@ export function gmailInbox(expected, { service = appService, policy = machinePol
   const account = check(expected);
   const self = mailbox(address(account.address));
   async function read(since) {
-    const messages = await readHeaders(service, account, { inboxSince: since }, () => check(account));
+    // gmailHeaders already verifies the saved account and address at each check.
+    const messages = await readHeaders(service, account, { inboxSince: since }, checkAccess, botId);
     return messages.flatMap(message => {
       const row = metadata(message, message.threadId);
       if (!row || row.sent || !message.labelIds.includes('INBOX') ||
@@ -142,38 +148,54 @@ export function gmailInbox(expected, { service = appService, policy = machinePol
 export function gmailPicker({ service = appService, save = addJobAsync, now = Date.now, policy = machinePolicy() } = {}) {
   const choices = watchChoices(now);
   const check = () => checkRules(policy);
-  async function threads(subject = '', hint = '') {
+  async function threads(subject = '', hint = '', botId = null) {
     if (typeof subject !== 'string' || subject.length > 120 || /[\x00-\x1f\x7f]/.test(subject)) throw new Error('Check the search text.');
     try {
       check();
-      const account = service.gmailAccount();
+      const account = service.gmailAccount(null, botId);
       if (!address(account.address)) throw new AppProblem(changed, 'changed');
-      const messages = await service.gmailHeaders(account, { subject }, { signal: AbortSignal.timeout(45000), check });
+      const view = { account: headerText(account.address), rows: [] };
+      let messages;
+      try {
+        messages = await service.gmailHeaders(account, { subject }, { signal: AbortSignal.timeout(45000), check, botId });
+      } catch (error) {
+        // An unreadable list can be searched again. A lost grant cannot.
+        const retry = retryReason(error);
+        if (!retry && !gmailItemProblem(error)) throw error;
+        check();
+        service.gmailAccount(account, botId);
+        return { ...view, warning: retry ? problem(error) : 'Could not load Gmail conversations. Try another subject or search again.' };
+      }
       const suggestedId = typeof hint === 'string' && hintPattern.exec(hint)?.[1];
       const seen = new Set();
-      const rows = [];
-      let suggested;
       for (const message of messages) {
         const id = message?.threadId;
-        const item = metadata(message, id);
-        if (!item || seen.has(id)) continue;
+        let item, title;
+        try {
+          item = metadata(message, id);
+          if (!item || seen.has(id)) continue;
+          title = headerText(field(message, 'subject')) || 'Untitled conversation';
+        } catch {
+          view.warning = 'Some Gmail messages could not be read. The conversation list may be incomplete.';
+          continue;
+        }
         seen.add(id);
-        const title = headerText(field(message, 'subject')) || 'Untitled conversation';
-        const choice = choices.offer({ id, anchor: item.stamp, title, account });
-        rows.push({ choice, title, from: headerText(item.from), received: new Date(item.at).toISOString() });
-        if (id === suggestedId) suggested = choice;
+        const choice = choices.offer({ id, anchor: item.stamp, title, account, owner: botId });
+        view.rows.push({ choice, title, from: headerText(item.from), received: new Date(item.at).toISOString() });
+        if (id === suggestedId) view.suggested = choice;
       }
-      return { account: headerText(account.address), rows, ...(suggested && { suggested }) };
+      return view;
     } catch (error) {
       throw new Error(problem(error));
     }
   }
 
   async function watch(choice, botId, mode, minutes, deadline) {
-    const { id, anchor, title, account } = choices.select(choice, botId, mode, minutes, deadline);
+    const { id, anchor, title, account, owner } = choices.select(choice, botId, mode, minutes, deadline);
+    if (owner !== botId) throw new Error('Choose a conversation for this bot again.');
     const started = now();
     let rows;
-    try { rows = await readThread(service, account, id, check, now); }
+    try { rows = await readThread(service, account, id, check, now, botId); }
     catch (error) { throw new Error(problem(error)); }
     if (!rows.some(row => row.stamp === anchor)) throw new Error(incomplete);
     const checked = now();
@@ -185,7 +207,7 @@ export function gmailPicker({ service = appService, save = addJobAsync, now = Da
     undefined, () => {
       // The user may have switched accounts while waiting for the schedule lock.
       watchTiming(minutes, deadline, now());
-      try { check(); service.gmailAccount(account); }
+      try { check(); service.gmailAccount(account, botId); }
       catch (error) { throw new Error(problem(error)); }
     });
   }
@@ -210,20 +232,21 @@ function validWatch(watch, start) {
 
 export async function checkGmail(job, { service = appService, now = Date.now, update = updateJobsAsync, policy = machinePolicy() } = {}) {
   const watch = job.gmail;
-  if (!job.enabled || watch.closed || !sameWatch(findJob(job.id), job)) return { outcome: 'Finished', quiet: true };
+  const stillScheduled = schedulingGuard();
+  if (!job.enabled || watch.closed || !stillScheduled() || !sameWatch(findJob(job.id), job)) return { outcome: 'Finished', quiet: true };
   const start = now();
   const check = () => {
     checkRules(policy);
-    if (!sameWatch(findJob(job.id), job)) throw new Error(incomplete);
+    if (!stillScheduled() || !sameWatch(findJob(job.id), job)) throw new Error(incomplete);
   };
   function accessProblem() {
-    try { checkRules(policy); service.gmailAccount(watch.account); }
+    try { checkRules(policy); service.gmailAccount(watch.account, ownerOf(job)); }
     catch (error) { return problem(error); }
   }
   let match, gap, unavailable;
   try {
     if (!validWatch(watch, start) || job.schedule !== 'every ' + watch.minutes + 'm') throw new Error(incomplete);
-    const rows = await readThread(service, watch.account, watch.id, check, now);
+    const rows = await readThread(service, watch.account, watch.id, check, now, ownerOf(job));
     if (now() < start) throw new Error(incomplete);
     const current = new Set(rows.map(row => row.stamp));
     if (watch.baseline.some(id => !current.has(id))) throw new Error(incomplete);
@@ -235,5 +258,5 @@ export async function checkGmail(job, { service = appService, now = Date.now, up
     unavailable = error instanceof InboxUnavailable;
     if (!unavailable) gap = problem(error);
   }
-  return finishWatch(job, { start, checked: now(), match, gap, unavailable, link: gmailLink(watch.id), label: 'Gmail', update, accessProblem });
+  return finishWatch(job, { start, checked: now(), match, gap, unavailable, link: gmailLink(watch.id), label: 'Gmail', update, accessProblem, stillScheduled });
 }

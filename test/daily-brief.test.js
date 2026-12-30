@@ -606,7 +606,9 @@ const googleDirectory = () => ({ apps: [{ id: "google", connection: googleAccoun
 const appService = (await import("../src/apps/index.js")).appService;
 
 test("a Google daily brief uses only the selected app, including in a delegated read", async t => {
-  const job = googleTask();
+  await createBotFromDesktop({ name: "Inbox", mission: "Summarize mail.", schedule: null,
+    firstTask: { ...starter(), ...briefFields("google") } }, workspace);
+  const job = readJobs().find(job => job.ownerBotId);
   const transport = mockGraph(t);
   t.mock.method(appService, "directory", googleDirectory);
   const inventory = t.mock.method(appService, "connected", ({ app }) => [
@@ -631,6 +633,8 @@ test("a Google daily brief uses only the selected app, including in a delegated 
   assert.match(JSON.stringify(sent[0].messages), /gmail_search/);
   assert.ok(inventory.mock.callCount() >= 3, "root context, apps_list and delegated context");
   assert.ok(inventory.mock.calls.every(call => call.arguments[0].unattended));
+  assert.ok(inventory.mock.calls.every(call => call.arguments[0].botId === job.ownerBotId));
+  assert.ok(reads.mock.calls.every(call => call.arguments[1].botId === job.ownerBotId));
   assert.match(JSON.stringify(sent[0].messages), /Workspace fixture/);
   const requests = JSON.stringify(sent.map(item => item.messages));
   assert.match(requests, /Permitted inbox operation/);
@@ -665,6 +669,7 @@ test("a Google task cannot substitute another app or treat a message detail as i
 test("Google source status distinguishes scheduling, sign-in, missing grants and incomplete lists", () => {
   const runWith = google => createBriefingRun(briefFields("google"), { google: () => google });
   assert.match(runWith(null).report().text, /Mail unconfigured.*Connect Google/);
+  assert.match(runWith({ ...googleAccount, botIds: ["abcdef01"] }).report().text, /Mail unconfigured.*Connect Google/);
   assert.match(runWith({ ...googleAccount, scheduled: false }).report().text, /Allow scheduled reads/);
   assert.match(runWith({ ...googleAccount, granted: ["gmail"] }).report().text, /Mail not checked.*Calendar unavailable.*Grant Google/);
   const brief = runWith(googleAccount);

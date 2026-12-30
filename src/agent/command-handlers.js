@@ -26,6 +26,7 @@ import { SHELL_HEAD_CHARS, SHELL_TAIL_CHARS } from "../shell.js";
 import { readJobs, findJob, setJobEnabledAsync, queueJobRun, isBotJob, describeJob, scheduleFileNotice } from "../schedule.js";
 import { updateBot } from "../bots.js";
 import { ownerOf } from "../bot-tasks.js";
+import { isReplyWatch } from "../outlook-watch.js";
 import { botKnowledge, skillFolderLabel } from "../bot-knowledge.js";
 import { schedulerStatus, removeScheduledJob } from "../scheduler.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "../machine-policy.js";
@@ -184,8 +185,19 @@ export function installCommandHandlers(ctx) {
       const job = findJob(id);
       if (!job || (owner !== undefined && ownerOf(job) !== owner)) throw new Error("No such task here. Use /schedule list to see task ids.");
       if (action === "remove") return display("Schedule", removeScheduled(job));
-      if (action === "pause") return display("Schedule", `Paused ${(await setJobEnabledAsync(id, false)).name}.`);
-      if (action === "resume") return display("Schedule", `Resumed ${(await setJobEnabledAsync(id, true)).name}.`);
+      if (action === "pause" || action === "resume") {
+        const resume = action === "resume";
+        const updated = await setJobEnabledAsync(id, resume);
+        let note = "";
+        if (resume && !readTunables().tunables.schedulerEnabled) note = " Scheduling is still paused.";
+        else if (isReplyWatch(updated)) note = " The watch keeps its deadline and checks replies received during the pause.";
+        else if (updated.event) {
+          const noun = updated.event.source === "file" ? "files" : "items";
+          if (!resume) note = ` Resuming here skips waiting ${noun}. To review missed items, resume in Tasks.`;
+          else if (!job.enabled) note = ` Waiting ${noun} are skipped.`;
+        }
+        return display("Schedule", `${resume ? "Resumed" : "Paused"} ${updated.name}.${note}`);
+      }
       if (action === "run") {
         const queued = queueJobRun(id);
         const status = schedulerStatus();
@@ -216,8 +228,8 @@ export function installCommandHandlers(ctx) {
 
   // /config (src/agent/config-command.js). A saved change reaches this chat
   // and the others the way a Settings change does.
-  function configCommand(argument) {
-    const text = configCommandText(argument, {
+  async function configCommand(argument) {
+    const text = await configCommandText(argument, {
       busy: Boolean(ctx.operation),
       onSaved(entry) {
         ctx.cancelPendingResume({ announce: true });

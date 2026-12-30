@@ -9,10 +9,11 @@ import { fixtureHome } from "./helpers/fixture-home.js";
 fixtureHome("chat-store");
 for (const key of ["API_URL", "API_KEY", "MODEL", "MODEL_RUNTIME"]) delete process.env[key];
 const {
-  createStore, createChat, receiveEvent, receiveEvents, hydrate, selectChat, localError, runInProgress, chatsNeedingSnapshot, unsentInput, pendingRestore,
-  failedSend, resolveFailedSend, inputRestored, applyChatEvent, chatStatusView, chatTitle, relativeTime, foldSummary, outcomeView, turnDuration, stepParts,
-  outputPreview, approvalView, liveLabel, RISK_CATEGORIES,
+  createStore, createChat, receiveEvent, receiveEvents, hydrate, selectChat, localError, runInProgress, chatsNeedingSnapshot, snapshotTargets, unsentInput, pendingRestore,
+  failedSend, resolveFailedSend, inputRestored, applyChatEvent, chatActivity, chatStatusView, chatTitle, relativeTime, foldSummary, outcomeView, turnDuration, stepParts,
+  outputPreview, approvalView, liveLabel, RISK_CATEGORIES, draftAnswer,
 } = await import("../src/desktop/renderer/chat-store.js");
+const { createReplayBuffer, REPLAY_LIMITS } = await import("../src/desktop/chats/replay-buffer.js");
 const { childSteps, groupByTurn, replyFlow, splitTurn } = await import("../src/desktop/renderer/turns.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { RISK_CATEGORIES: CLASSIFIER_RISK_CATEGORIES, classifyCommand } = await import("../src/command-safety.js");
@@ -30,6 +31,17 @@ function twoChats() {
 let seqs = {};
 const ev = (chatId, type, fields = {}) => ({ type, chatId, seq: (seqs[chatId] = (seqs[chatId] ?? 0) + 1), ...fields });
 test.beforeEach(() => { seqs = {}; });
+
+test("Welcome and its counts wait for an empty, idle chat", () => {
+  const chat = twoChats().chats[A];
+  assert.equal(chatActivity(chat, summary(A)).empty, true);
+  for (const change of [{ busy: true }, { prompt: { id: 1 } }, { entries: [{ id: 1 }] }]) {
+    assert.equal(chatActivity({ ...chat, ...change }, summary(A)).empty, false);
+  }
+  for (const change of [{ background: true }, { workspaceMismatch: true }]) {
+    assert.equal(chatActivity(chat, summary(A, change)).empty, false);
+  }
+});
 
 test("a restored batch follows message routing and leaves the old chat and saved groups intact", () => {
   const before = createChat(A);
@@ -114,6 +126,153 @@ test("staged files and returned text reach a hidden chat in either order, includ
       assert.equal(pendingRestore(store.chats[A]), null);
     }
   }
+});
+
+test("a declined follow-up restore keeps one unsent copy and consumes only its own nonce (#1153)", () => {
+  for (const event of [{ type: "follow-up", status: "cancelled" }, { type: "finished", outcome: "Stopped" }]) {
+    let store = failedSend(twoChats(), A, { kind: "submit", text: "Earlier refusal" });
+    const other = store.chats[B];
+    const refusal = store.chats[A].failedSends[0];
+    store = receiveEvents(store, [
+      ev(A, "run-start"), ev(A, "follow-up", { status: "queued", text: "Use the new dates" }),
+      ev(A, event.type, event), ev(A, "finished", { outcome: "Stopped" }),
+    ]);
+    const { nonce } = pendingRestore(store.chats[A]);
+    assert.equal(inputRestored(store, A, nonce - 1, true), store, "a stale response cannot consume a new request");
+    assert.equal(inputRestored(store, B, nonce, true), store, "the other chat has no such request");
+    const accepted = inputRestored(store, A, nonce);
+    assert.equal(pendingRestore(accepted.chats[A]), null);
+    assert.deepEqual(accepted.chats[A].failedSends, [refusal], "an accepted draft needs no extra copy");
+    const kept = inputRestored(store, A, nonce, true);
+    const [original, update] = kept.chats[A].failedSends;
+    assert.equal(original, refusal);
+    assert.notEqual(update.id, original.id);
+    assert.deepEqual(update, { id: update.id, kind: "update", text: "Use the new dates", conversation: 0, attachments: [] });
+    assert.equal(pendingRestore(kept.chats[A]), null);
+    assert.equal(kept.chats[B], other);
+    assert.equal(inputRestored(kept, A, nonce, true), kept, "a remount cannot retain a second copy");
+    const closed = receiveEvent(store, status([summary(B)]));
+    assert.equal(inputRestored(closed, A, nonce, true), closed, "a late response cannot reopen a closed chat");
+  }
+});
+
+test("a second returned follow-up cannot replace one still waiting in a hidden chat (#1153)", () => {
+  const events = ["Earlier instructions", "Later instructions"].flatMap(text => [
+    ev(B, "follow-up", { status: "queued", text }), ev(B, "follow-up", { status: "cancelled" }),
+  ]);
+  const beforeSnapshot = receiveEvent(createStore(), status([summary(A), summary(B)]));
+  for (const store of [receiveEvents(twoChats(), events), hydrate(receiveEvents(beforeSnapshot, events), B, { events: [], seq: 0 })]) {
+    const pending = pendingRestore(store.chats[B]);
+    const kept = inputRestored(store, B, pending.nonce, true);
+    assert.equal(kept.chats[B].failedSends.length, 2);
+    assert.deepEqual(kept.chats[B].failedSends.map(item => item.text), ["Earlier instructions", "Later instructions"]);
+    assert.equal(new Set(kept.chats[B].failedSends.map(item => item.id)).size, 2);
+    assert.equal(kept.chats[A].failedSends.length, 0);
+  }
+});
+
+test("a returning follow-up and a restart draft are both recoverable in either order (#1153)", () => {
+  const events = [ev(B, "follow-up", { status: "queued", text: "Unread" }), ev(B, "finished", { outcome: "Stopped" })];
+  const restore = store => unsentInput(store, B, "My draft", 99);
+  const beforeSnapshot = receiveEvent(createStore(), status([summary(A), summary(B)]));
+  for (const store of [restore(receiveEvents(twoChats(), events)), receiveEvents(restore(twoChats()), events),
+    hydrate(receiveEvents(restore(beforeSnapshot), events), B, { events: [], seq: 0 })]) {
+    assert.equal(pendingRestore(store.chats[B]).text, "My draft");
+    const [unread] = store.chats[B].failedSends;
+    assert.equal(unread.kind, "update");
+    assert.equal(unread.text, "Unread");
+    const resolved = resolveFailedSend(store, B, unread.id, "done");
+    assert.deepEqual(resolved.chats[B].failedSends, []);
+    assert.equal(pendingRestore(resolved.chats[B]).text, "My draft");
+  }
+});
+
+test("a delayed snapshot covers the sequence but omits live draft restoration and the start of a side answer", () => {
+  const file = { id: "a1", name: "agenda.txt" };
+  let store = receiveEvent(createStore(), status([summary(A), summary(B)]));
+  store = unsentInput(store, B, "", 40, [file]);
+  store = receiveEvents(store, [
+    ev(B, "restore-input", { text: "Read the agenda" }),
+    ev(B, "side", { id: 7, phase: "start", question: "When?" }),
+  ]);
+  store = hydrate(store, B, { chatId: B, seq: 2, events: [] });
+  store = receiveEvents(store, [
+    ev(B, "side", { id: 7, phase: "delta", text: "Tomorrow" }),
+    ev(B, "side", { id: 7, phase: "done" }),
+  ]);
+  assert.deepEqual(pendingRestore(store.chats[B]), { text: "Read the agenda", attachments: [file], nonce: 1, ifEmpty: true });
+  assert.deepEqual(store.chats[B].side, { id: 7, question: "When?", text: "Tomorrow", error: "", status: "done" });
+  assert.equal(store.chats[B].seq, 4);
+  assert.equal(store.chats[A].side, null);
+  assert.equal(pendingRestore(store.chats[A]), null);
+});
+
+test("retrying a snapshot recovers a side answer once, without repeating history or replaying it in a new window", () => {
+  const replay = createReplayBuffer();
+  let store = receiveEvent(createStore(), status([summary(A)]));
+  const initial = [
+    ev(A, "initialize", { commands: ["/help"] }),
+    ev(A, "side", { id: 2, phase: "start", question: "Why?" }),
+    ev(A, "side", { id: 2, phase: "delta", text: "Be" }),
+  ];
+  store = receiveEvents(store, initial);
+  assert.equal(snapshotTargets(chatsNeedingSnapshot(store), A, new Set([A])).shown, null);
+  const duringRetry = [
+    ev(A, "side", { id: 2, phase: "delta", text: "cause." }),
+    ev(A, "side", { id: 2, phase: "done" }),
+    ev(A, "message", { entry: { id: 9, role: "SYSTEM", text: "Ready" } }),
+  ];
+  for (const event of [...initial, ...duringRetry]) replay.push(event);
+  store = receiveEvents(store, [initial.at(-1), ...duringRetry]);
+  assert.equal(snapshotTargets(chatsNeedingSnapshot(store), A, new Set()).shown, A);
+  const snapshot = { ...replay.view(), chatId: A, seq: 6 };
+  store = hydrate(store, A, snapshot);
+  assert.equal(store.chats[A].side.text, "Because.");
+  assert.equal(store.chats[A].side.status, "done");
+  assert.deepEqual(store.chats[A].entries.map(row => row.text), ["Ready"]);
+  assert.deepEqual(store.chats[A].queue, []);
+  assert.equal(store.chats[A].seq, 6);
+  assert.equal(receiveEvent(store, initial[1]), store);
+  const fresh = receiveEvent(createStore(), status([summary(A)]));
+  assert.equal(hydrate(fresh, A, snapshot).chats[A].side, null);
+});
+
+test("only live hints after the last reset survive loading, even when replay trimmed the reset", () => {
+  const old = [ev(A, "restore-input", { text: "Old draft" }), ev(A, "side", { id: 1, phase: "start", question: "Old?" })];
+  const reset = ev(A, "reset");
+  const current = ev(A, "message", { entry: { id: 1, role: "SYSTEM", text: "New chat" } });
+  const replay = createReplayBuffer({ events: 1, chars: 1000 });
+  for (const event of [...old, reset, current]) replay.push(event);
+  assert.deepEqual(replay.view().events, [current]);
+  const before = receiveEvents(receiveEvent(createStore(), status([summary(A)])), old);
+  for (const [queued, snapshot] of [
+    [[], { events: [reset], seq: reset.seq }],
+    [[reset], { events: [reset], seq: reset.seq }],
+    [[reset, current], { ...replay.view(), seq: current.seq }],
+    [[reset], { events: [], seq: 2 }],
+  ]) {
+    const chat = hydrate(receiveEvents(before, queued), A, snapshot).chats[A];
+    assert.equal(chat.side, null);
+    assert.equal(pendingRestore(chat), null);
+    assert.equal(chat.seq, Math.max(reset.seq, snapshot.seq));
+  }
+  const events = [reset, current, ev(A, "restore-input", { text: "New draft" }), ev(A, "side", { id: 2, phase: "start", question: "New?" })];
+  const chat = hydrate(receiveEvents(before, events), A, { ...replay.view(), seq: events.at(-1).seq }).chats[A];
+  assert.equal(pendingRestore(chat).text, "New draft");
+  assert.equal(chat.side.question, "New?");
+});
+
+test("a full loading queue cannot hide a reset and carry old drafts into a different conversation", () => {
+  const store = receiveEvent(createStore(), status([summary(A)]));
+  // Fill the backlog directly to avoid copying it twenty thousand times.
+  const queue = Array.from({ length: 20_000 }, () => ev(A, "restore-input", { text: "Old draft" }));
+  const full = { ...store, chats: { [A]: { ...store.chats[A], queue } } };
+  const reset = ev(A, "reset");
+  const answer = ev(A, "side", { id: 1, phase: "start", question: "New?" });
+  const waiting = receiveEvents(full, [reset, answer]);
+  const chat = hydrate(waiting, A, { events: [], truncated: true, seq: answer.seq }).chats[A];
+  assert.equal(pendingRestore(chat), null);
+  assert.equal(chat.side.question, "New?");
 });
 
 test("rejections stay intact and separate from the current draft, a late file and each other", () => {
@@ -306,6 +465,126 @@ test("replay and live updates agree on the rows of parallel steps, earlier messa
   assert.equal(rebuilt.groups[4].entries[0].text, "Complete.");
 });
 
+test("a long live transcript keeps the same recent messages as replay, including batched and queued history", () => {
+  const rows = Array.from({ length: 100 }, (_, id) => ({ id, role: "HISTORY", text: String(id).padEnd(40_000, "x") }));
+  const events = rows.map(entry => ev(A, "message", { entry }));
+  const replay = createReplayBuffer();
+  for (const event of events) replay.push(event);
+  const snapshot = { ...replay.view(), seq: events.at(-1).seq };
+  const reopened = hydrate(twoChats(), A, snapshot, 100).chats[A];
+  assert.equal(reopened.entries.length, 75, "74 messages and the earlier messages notice");
+  const queued = receiveEvents(receiveEvent(createStore(), status([summary(A)])), events);
+  const before = receiveEvents(twoChats(), events.slice(0, 74), 100);
+  const live = receiveEvents(before, events.slice(74), 100).chats[A];
+  const batched = applyChatEvent(createChat(A), { type: "history", entries: rows }, 100);
+  for (const chat of [live, batched, hydrate(queued, A, { seq: 0, events: [] }, 100).chats[A]]) {
+    assert.deepEqual(chat.entries.map(item => item.id), reopened.entries.map(item => item.id));
+    assert.deepEqual(chat.groups, groupByTurn(chat.entries));
+    assert.ok(chat.entries.reduce((total, item) => total + item.text.length, 0) < REPLAY_LIMITS.chars);
+    assert.equal(chat.entries.at(-1).text, rows.at(-1).text);
+  }
+  assert.equal(before.chats[A].entries[0].id, 0);
+  assert.equal(live.groups[1].entry, before.chats[A].entries[26], "retained rows keep their identity");
+  assert.deepEqual(applyChatEvent(live, { type: "reset" }).entries, []);
+});
+
+test("the live window and replay both count the separate typed prompt and attachment names", () => {
+  const prompt = "📎 typed.txt".padEnd(40_000, "x");
+  const rows = Array.from({ length: 40 }, (_, id) => ({
+    id, role: "HISTORY", prompt, attachmentNames: ["notes.txt"], text: prompt + "\n\n📎 notes.txt",
+  }));
+  const events = rows.map(entry => ev(A, "message", { entry }));
+  const replay = createReplayBuffer();
+  for (const event of events) replay.push(event);
+  const reopened = hydrate(twoChats(), A, { ...replay.view(), seq: events.at(-1).seq }).chats[A];
+  const live = receiveEvents(twoChats(), events).chats[A];
+  const batched = applyChatEvent(createChat(A), { type: "history", entries: rows });
+  for (const chat of [reopened, live, batched]) {
+    assert.equal(chat.entries.length, 38, "37 messages plus the earlier messages notice");
+    assert.equal(chat.entries[1].id, 3);
+    assert.deepEqual(chat.entries.at(-1).attachmentNames, ["notes.txt"]);
+    assert.equal(chat.entries.at(-1).prompt, prompt);
+    assert.ok(chat.entryChars <= REPLAY_LIMITS.chars);
+  }
+});
+
+test("a streamed append evicts completed turns and keeps parallel steps, prompts and a held notice live", () => {
+  const message = (id, role, text) => ev(A, "message", { entry: { id, role, text } });
+  const old = [ev(A, "run-start"), message(1, "YOU", "q".repeat(500_000)), message(2, "GIZMO", "Old reply".repeat(300)), ev(A, "finished")];
+  const current = [ev(A, "run-start"), message(3, "YOU", "New request"),
+    ev(A, "step-start", { id: 1, label: "First" }), ev(A, "step-start", { id: 2, label: "Second" }),
+    message(4, "SYSTEM", "Held"), message(5, "GIZMO", "Writing"), ev(A, "prompt", { id: 7, kind: "question", label: "Continue?" })];
+  let store = receiveEvents(twoChats(), [...old, ...current]);
+  const before = store.chats[A];
+  const prior = before.entries[1].turnId;
+  assert.equal(before.turns[prior].request.text.length, 500_000);
+  store = receiveEvent(store, ev(A, "append", { id: 5, text: "a".repeat(REPLAY_LIMITS.chars - 1000) }));
+  const trimmed = store.chats[A];
+  assert.equal(Object.hasOwn(trimmed.turns, prior), false);
+  assert.equal(trimmed.turns[trimmed.currentTurn].request.text, "New request");
+  assert.equal(trimmed.prompt.id, 7);
+  assert.equal(trimmed.held.length, 1);
+  assert.equal(before.turns[prior].request.text.length, 500_000, "the previous state is intact");
+  store = receiveEvents(store, [ev(A, "append", { id: 5, text: "!" }), ev(A, "append", { id: 4, text: " notice" }),
+    ev(A, "step-finish", { id: 2, ok: true }), ev(A, "step-progress", { id: 1, text: "still running" })]);
+  assert.equal(store.chats[A].held.length, 1);
+  assert.equal(store.chats[A].entries.find(row => row.id === "step-1").live, "still running");
+  const done = receiveEvents(store, [ev(A, "step-finish", { id: 1, ok: true }), ev(A, "dismiss-prompt", { id: 7 }), ev(A, "finished")]).chats[A];
+  assert.equal(done.held.length, 0);
+  assert.equal(done.prompt, null);
+  assert.deepEqual(done.entries.filter(row => row.id === 4).map(row => row.text), ["Held notice"]);
+  assert.ok(done.entries.find(row => row.id === 5).text.endsWith("!"));
+  assert.deepEqual(done.groups, groupByTurn(done.entries));
+});
+
+test("the transcript row limit counts every restored entry and keeps one oversized latest row", () => {
+  const rows = Array.from({ length: REPLAY_LIMITS.events + 10 }, (_, id) => ({ id, role: "HISTORY", text: "x" }));
+  let chat = applyChatEvent(createChat(A), { type: "history", entries: rows });
+  assert.equal(chat.entries.length, REPLAY_LIMITS.events + 1);
+  assert.equal(chat.entries[0].id, "truncated");
+  assert.equal(chat.entries[1].id, 10);
+  chat = applyChatEvent(chat, { type: "message", entry: { id: 6000, role: "HISTORY", text: "a".repeat(REPLAY_LIMITS.chars) } });
+  assert.deepEqual(chat.entries.map(row => row.id), ["truncated", 6000]);
+  chat = applyChatEvent(chat, { type: "message", entry: { id: 6001, role: "HISTORY", text: "new" } });
+  assert.deepEqual(chat.entries.map(row => row.id), ["truncated", 6001]);
+});
+
+test("a turn loses its evicted request without offering a later correction as the original", () => {
+  const message = (id, role, text) => ev(A, "message", { entry: { id, role, text } });
+  const start = ev(A, "run-start");
+  let store = receiveEvents(twoChats(), [start, message(1, "YOU", "q".repeat(2_000_000)), message(2, "GIZMO", "a".repeat(1_200_000))]);
+  const id = store.chats[A].currentTurn;
+  assert.equal(store.chats[A].turns[id].request, null);
+  store = receiveEvents(store, [message(3, "YOU", "Correction"), message(4, "GIZMO", "Corrected"), ev(A, "finished")]);
+  const chat = store.chats[A];
+  assert.equal(chat.turns[id].request, null);
+  assert.equal(chat.groups.filter(group => group.turnId === id).length, 2);
+  store = receiveEvent(store, message(5, "SYSTEM", "s".repeat(2_000_000)));
+  assert.ok(store.chats[A].turns[id], "the second part of the same reply is still on screen");
+  store = receiveEvent(store, message(6, "SYSTEM", "n".repeat(1_000_000)));
+  assert.deepEqual(store.chats[A].turns, {});
+});
+
+test("running steps can follow a growing reply, and held and Activity messages have their own ceilings", () => {
+  const message = (id, role, text) => ev(A, "message", { entry: { id, role, text } });
+  let store = receiveEvents(twoChats(), [ev(A, "run-start"), message(1, "GIZMO", "Answer"),
+    ev(A, "step-start", { id: 9 }), ev(A, "step-start", { id: 10, parent: 9 }),
+    ev(A, "append", { id: 1, text: "a".repeat(REPLAY_LIMITS.chars) }), ev(A, "append", { id: 1, text: "!" })]);
+  const streaming = store.chats[A];
+  assert.deepEqual(streaming.entries.map(entry => entry.id), [1, "step-9", "step-10"]);
+  assert.ok(streaming.entries[0].text.endsWith("!"));
+  const large = "x".repeat(1_500_000);
+  store = receiveEvents(store, [message(2, "SYSTEM", large), message(3, "SYSTEM", "new"),
+    message(4, "TOOL HISTORY", large), message(5, "TOOL HISTORY", "new"),
+    ev(A, "append", { id: 3, text: large }), ev(A, "append", { id: 5, text: large })]);
+  assert.deepEqual(store.chats[A].held.map(row => row.id), [3]);
+  assert.deepEqual(store.chats[A].activity.map(row => row.id), [5]);
+  const stopped = receiveEvent(store, ev(A, "finished", { outcome: "Stopped" })).chats[A];
+  assert.deepEqual(stopped.held, []);
+  assert.ok(stopped.entries.every(row => row.status !== "running"));
+  assert.equal(stopped.entries.at(-1).id, 3);
+});
+
 test("step labels split into action and target; long output previews collapse", () => {
   assert.deepEqual(stepParts("Reading · notes.md"), { action: "Reading", target: "notes.md" });
   assert.deepEqual(stepParts("Thinking"), { action: "Thinking", target: "" });
@@ -334,6 +613,83 @@ test("approvals are kept per chat and cleared only by their own dismissal", () =
   store = receiveEvent(store, ev(A, "dismiss-prompt", { id: 4 }));
   assert.equal(store.chats[A].prompt, null);
   assert.equal(store.chats[B].prompt.label, "y", "chat B still waits");
+});
+
+test("two pending questions with the same id keep separate drafts through chat switches and background dismissals", () => {
+  const a = ev(A, "prompt", { id: 4, kind: "question", label: "When?" });
+  const b = ev(B, "prompt", { id: 4, kind: "question", label: "Where?" });
+  let store = receiveEvents(twoChats(), [a, b]);
+  store = draftAnswer(store, A, 4, "  Tomorrow at ");
+  store = selectChat(store, B);
+  store = draftAnswer(store, B, 4, "The library");
+  store = receiveEvent(store, ev(A, "dismiss-prompt", { id: 9 }));
+  store = selectChat(store, A);
+  assert.deepEqual(store.chats[A].questionDraft, { id: 4, text: "  Tomorrow at " });
+  assert.equal(store.chats[A].restoreInput, null, "a partial reply cannot go to the composer");
+  assert.equal(store.draftRevision, 0, "the composer draft store is unchanged");
+  assert.equal(Object.hasOwn(a, "questionDraft"), false, "the replay event stays clean");
+  store = selectChat(store, B);
+  store = receiveEvent(store, ev(A, "dismiss-prompt", { id: 4 }));
+  assert.equal(store.chats[A].questionDraft, null);
+  assert.deepEqual(store.chats[B].questionDraft, { id: 4, text: "The library" });
+  assert.equal(draftAnswer(store, A, 4, "late edit"), store);
+  assert.equal(draftAnswer(store, B, 9, "wrong question"), store);
+  assert.equal(draftAnswer(store, B, 4, "").chats[B].questionDraft, null);
+});
+
+test("question drafts stay only with the same live, ordinary question", () => {
+  const question = ev(A, "prompt", { id: 1, kind: "question", label: "Where?" });
+  const store = draftAnswer(receiveEvent(twoChats(), question), A, 1, "At home");
+  const snapshot = { seq: question.seq, events: [question] };
+  assert.equal(hydrate(store, A, snapshot).chats[A].questionDraft.text, "At home");
+  assert.equal(hydrate(twoChats(), A, snapshot).chats[A].questionDraft, null, "a fresh window has no draft");
+  assert.equal(hydrate(store, A, { seq: 10, events: [] }).chats[A].questionDraft, null);
+  assert.equal(receiveEvent(store, ev(A, "reset")).chats[A].questionDraft, null);
+  const replacement = receiveEvent(store, ev(A, "prompt", { id: 2, kind: "question" }));
+  assert.equal(replacement.chats[A].questionDraft, null);
+  assert.equal(draftAnswer(replacement, A, 1, "late edit"), replacement);
+  const closed = receiveEvent(store, status([summary(B)]));
+  assert.equal(draftAnswer(closed, A, 1, "late edit"), closed);
+  for (const fields of [{ kind: "credential" }, { kind: "input", secret: true }, { kind: "question", secret: true },
+    { kind: "question", sensitive: true }, { kind: "confirm" }, { kind: "editor" }, { kind: "choice" }]) {
+    const other = receiveEvent(store, ev(A, "prompt", { id: 1, ...fields }));
+    assert.equal(other.chats[A].questionDraft, null);
+    assert.equal(draftAnswer(other, A, 1, "private"), other);
+  }
+});
+
+test("a question draft, a restart review and recovered attachments stay separate through hydration", () => {
+  const question = ev(A, "prompt", { id: 1, kind: "question", label: "When?" });
+  const file = { id: "copy", name: "agenda.pdf" };
+  const snapshot = { seq: question.seq, events: [question], stagedAttachments: [file] };
+  let store = receiveEvent(createStore(), status([summary(A), summary(B)]));
+  store = unsentInput(store, A, "Review later", 22, [], { mode: "queue", review: "files" });
+  store = draftAnswer(hydrate(store, A, snapshot), A, 1, "Thursday");
+  store = hydrate(selectChat(store, B), A, snapshot);
+  assert.equal(store.chats[A].questionDraft.text, "Thursday");
+  const chat = receiveEvent(store, ev(A, "dismiss-prompt", { id: 1 })).chats[A];
+  assert.equal(chat.questionDraft, null);
+  assert.equal(chat.restoreInput.text, "Review later");
+  assert.equal(chat.restoreInput.review, "files");
+  assert.deepEqual(chat.failedSends.flatMap(item => item.attachments), [file]);
+});
+
+test("the host clears the draft on an answer, Skip or expiry while a different chat is open", async () => {
+  let store = twoChats();
+  const ui = createDesktopUI(({ type, ...fields }) => { store = receiveEvent(store, ev(A, type, fields)); });
+  for (const result of ["Wednesday", null, "expired"]) {
+    const controller = new AbortController();
+    const answer = ui.askUser({ question: "Which day?", signal: controller.signal });
+    const { id } = store.chats[A].prompt;
+    store = draftAnswer(selectChat(store, A), A, id, "Wed");
+    store = selectChat(store, B);
+    if (result === "expired") controller.abort();
+    else assert.equal(ui.answer(id, result), true);
+    assert.equal(await answer, result === "expired" ? null : result);
+    assert.equal(store.chats[A].prompt, null);
+    assert.equal(store.chats[A].questionDraft, null);
+  }
+  ui.close();
 });
 
 test("risky approvals list each finding, hide the duplicated warning lines and default to Deny", () => {
@@ -443,6 +799,10 @@ test("sidebar status, titles and relative times", () => {
   assert.equal(chatStatusView({ status: "awaiting_approval", promptKind: "input" }).label, "Needs your answer");
   assert.equal(chatStatusView({ status: "error" }).tone, "error");
   assert.equal(chatStatusView({ status: "done" }).label, "Finished", "not Done: that is what the user marks a chat (#748)");
+  for (const outcome of ["Paused", "Partial", "Needs verification", "Stopped"]) {
+    assert.equal(chatStatusView({ status: "done", outcome }).label, outcome);
+    assert.equal(chatStatusView({ status: "idle", outcome }).label, "", "a read reply has no unread badge");
+  }
   assert.equal(chatStatusView({ status: "bogus" }).status, "idle");
   assert.equal(chatTitle({ title: "  " }), "Gizmo");
   assert.equal(chatTitle({ title: "Orion" }), "Orion", "keep an explicit title");

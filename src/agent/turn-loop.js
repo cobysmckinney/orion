@@ -256,16 +256,16 @@ export function installTurnLoop(ctx) {
   // Deltas that arrive after the request was replaced or cancelled are ignored.
   function requestReply(turn, { messages, providerTools }, view, thinking, timing, recordUsage) {
     const { current, signal, sink } = turn;
-    let receivedText = false;
     // What the status line says while the reply is heard from.
     let phase = "Waiting for response";
     let warned = false;
-    const accept = (state) => {
-      if (!isCurrent(current) || signal.aborted) return false;
-      if (!receivedText) {
-        sink.setState(state, true);
+    const accept = (delta, state) => {
+      if (!delta || !isCurrent(current) || signal.aborted) return false;
+      // Reasoning can precede the first answer chunk. Once the answer
+      // starts, later reasoning must not move the status back to Thinking.
+      if (phase !== state && phase !== "Streaming") {
         phase = state;
-        receivedText = true;
+        sink.setState(phase, true);
       }
       return true;
     };
@@ -280,8 +280,8 @@ export function installTurnLoop(ctx) {
       warned = true;
     };
     return callApi(messages, (delta) => {
-      if (accept("Streaming")) {
-        if (delta) timing.firstTextMs ??= Date.now() - timing.requestedAt;
+      if (accept(delta, "Streaming")) {
+        timing.firstTextMs ??= Date.now() - timing.requestedAt;
         view.write(delta);
       }
     }, signal, {
@@ -298,7 +298,7 @@ export function installTurnLoop(ctx) {
       onProvider: (label) => { if (isCurrent(current) && !signal.aborted) sink.processingProvider?.(label); },
       onSilence: silent,
       onReasoning: (delta) => {
-        if (accept("Thinking")) thinking.write(delta);
+        if (accept(delta, "Thinking")) thinking.write(delta);
       },
     }).then((reply) => {
       // Balanced requests name the provider that answered.

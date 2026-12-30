@@ -20,3 +20,16 @@
   .schedule-preview-facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .schedule-preview-facts dd + dt, .schedule-preview-facts > div + div dt { margin-top: 8px; }
 }
+
+.source-review, .brief-sources, .source-picker, .task-sources { display: grid; gap: 7px; min-width: 0; }
+.source-review { padding-top: 6px; border-top: 1px solid var(--line); }
+.source-review p, .task-sources p { margin: 0; }
+.task-sources .schedule-preview-facts { border: 0; padding: 0; }
+.task-sources .schedule-preview-facts dt { max-width: 150px; overflow-wrap: anywhere; }
+.task-sources .settings-link { text-align: start; white-space: normal; }
+.task-sources small, .brief-sources > small { color: var(--muted); font-size: var(--t-small); }
+.task-sources .spread, .source-review .spread { flex-wrap: wrap; gap: 4px; }
+.source-picker select { max-width: 100%; min-width: 0; width: 100%; }
+.brief-sources > label { display: grid; gap: 6px; min-width: 0; }
+.account-dialog .spread h2 { margin-bottom: 0; }
+.account-dialog .app-directory { margin-top: 16px; }

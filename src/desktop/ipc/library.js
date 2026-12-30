@@ -8,6 +8,7 @@ const learning = methodsFor('learning');
 const bot = arg('botId', v.nullOr(v.string({ pattern: 'BOT_ID' })), { message: 'Invalid bot.' });
 
 export default [
+  method('libraryCounts', 'library-counts'),
   method('memories', 'memories', { params: [bot] }),
   method('relatedMemories', 'memory-related', {
     params: [bot, arg('query', v.string({ nonBlank: true, max: 512 }))],

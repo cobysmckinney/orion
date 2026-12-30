@@ -123,17 +123,8 @@ export function newsTourSince(seenVersion, version, steps = TOUR_STEPS) {
   return newsTour(version, newsSince(seenVersion, version, steps));
 }
 
-// What to show at startup: the offer of the tour when no tour was seen
-// ({ kind: 'offer' }: the welcome screen asks, nothing starts by itself),
-// what is new when the installed release added steps, otherwise nothing.
-export function startupTour({ version, seenVersion } = {}) {
-  if (!version) return null;
-  if (!seenVersion) return { kind: 'offer' };
-  return newsTour(version, newsSince(seenVersion, version));
-}
-
 // The guide can predate the installed release. Only the release notes
-// and the startup tour announce a version.
+// and the welcome card announce a version.
 export function latestNews(version, steps = TOUR_STEPS) {
   const releases = [...new Set(steps.map(step => step.since))]
     .filter(since => since !== BASELINE && compareVersions(since, version) <= 0)

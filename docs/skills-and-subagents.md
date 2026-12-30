@@ -21,7 +21,7 @@ Right-click a bot in the sidebar to open **Skills** or **Memory**. Its chat and 
 
 Your existing skills and memories stay with Gizmo in `~/.orion/skills` and `~/.orion/memory`. Each additional bot starts with empty folders under `~/.orion/bots/<id>/`. You can give two bots different instructions under the same skill name.
 
-**Add from pstack** in the bot's Skills page lists the public [Cursor pstack workflows](https://github.com/cursor/plugins/tree/main/pstack/skills). Selecting one fetches its Markdown for review. Adding it saves the reviewed copy as `pstack-<name>`. Each bot keeps its own versions. Gizmo checks the instructions before saving and refuses unsafe workflows, names already in use and skills longer than 12,000 characters. It does not install plugin code or fetch related files. Ask for these skills by name.
+**Add skill → Add from pstack** in the bot's Skills page lists the public [Cursor pstack workflows](https://github.com/cursor/plugins/tree/main/pstack/skills). Selecting one fetches its Markdown for review. Adding it saves the reviewed copy as `pstack-<name>`. Each bot keeps its own versions. Gizmo checks the instructions before saving and refuses unsafe workflows, names already in use and skills longer than 12,000 characters. It does not install plugin code or fetch related files. Ask for these skills by name.
 
 In a chat, use `/skills` to list workflows and `/skills run <name> <task>` to start one.
 
@@ -46,9 +46,11 @@ The eight Gizmo names are reserved. If you already have a personal file with one
 
 ## Optional skills
 
-Open **Apps & skills → Skills**, check the bot beside **Skills for** and turn on a skill. Expand the row to see an example. **Try in chat** adds it to the bot’s draft for you to edit and send. Use **In use** to see enabled skills. Turn a switch off to remove the workflow from future requests. Previous messages keep their contents.
+Open **Skills** in the sidebar and check the bot beside **Skills for**. Search by name or task. Choose **Installed** for personal, built-in and enabled optional skills, or **Available** for optional skills you can turn on. Expand a row to see an example and links to relevant apps in **Settings → Accounts**.
 
-All 23 optional skills start off for each bot. Enabling one adds it to that bot’s **Skills** page under **Optional skills in use**. There is no download or sign-in. A personal file with the same name takes precedence. Rename that file if you want the bundled version. [Connected apps](connected-apps.md) have independent sign-ins shared across bots.
+After you enable a skill, **Read instructions** shows its steps. **Try in chat** drafts the example for you to edit and send. If the bot already has a draft or files, the command waits above the draft. Send or clear the draft, then choose **Use command**. Turning a skill off removes it from future requests. Previous messages keep their contents.
+
+All 23 optional skills start off for each bot. Enabling one for a bot requires no download or sign-in. A personal file with the same name takes precedence. Rename that file if you want the bundled version. [Connected apps](connected-apps.md) have independent sign-ins. You choose which bots can use Google Workspace and token-based apps.
 
 If a saved prompt names one of the six retired workflows, update it before the next run. The old names don’t turn on a replacement. For inbox triage, enable **Inbox catch-up** and use `/skills run mail-digest Show unanswered requests from today.` For web research, data entry or a weekly review, try **Compare sources**, **Fill web forms** or **Plan the week**. For a team’s ticket queue or troubleshooting checklist, use `/learn` with the team’s own procedure.
 
@@ -112,11 +114,11 @@ You can describe a folder of manuals, a document (text, PDF, Word, Excel, PowerP
 
 Each skill has the built-in workflows' shape (When to use, Before starting, Procedure, Pitfalls, Verification), ends with the document it came from, and keeps the source's order, roles, thresholds and required approvals as steps where Gizmo stops and asks; nothing the source does not say is added. Gizmo then follows a learned skill whenever a task matches it.
 
-During a `/learn` task, the bot saves skills automatically subject to your safety rules and lists them in its report. Continue with `/continue`. A new message ends the learning task. Outside that task, `save_skill` asks for confirmation. Learning a changed source again updates the same skills and keeps earlier versions for `/skills undo <name>`. Background reviews can suggest changes to a skill learned from a source, but only you can approve them. The curator leaves these skills alone. In the desktop app, open **Skills** and choose **Learn from documents**.
+During a `/learn` task, the bot saves skills automatically subject to your safety rules and lists them in its report. Continue with `/continue`. A new message ends the learning task. Outside that task, `save_skill` asks for confirmation. Learning a changed source again updates the same skills and keeps earlier versions for `/skills undo <name>`. Background reviews can suggest changes to a skill learned from a source, but only you can approve them. The curator leaves these skills alone. In the desktop app, choose **Skills → Add skill → Teach from a source**.
 
 ## Teaching a skill: /author-skill
 
-Use `/author-skill <name> [description]` to teach a bot a new skill in conversation. The bot asks follow-up questions until it understands the task, then asks permission to save `<name>.md` in its skills folder. Use lowercase letters, digits and dashes in the name. The same safety checks and undo command apply as for other learned skills. Existing skills keep their contents.
+Choose **Skills → Add skill → Create with guidance** or use `/author-skill <name> [description]` to teach a bot a new skill in conversation. The bot asks follow-up questions until it understands the task, then asks permission to save `<name>.md` in its skills folder. Use lowercase letters, digits and dashes in the name. The same safety checks and undo command apply as for other learned skills. Existing skills keep their contents.
 
 ## Subagents
 

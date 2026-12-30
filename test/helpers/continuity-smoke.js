@@ -234,8 +234,47 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   await has('.queue-dialog', 'Resume queue');
   await click('.queue-dialog button', 'Edit');
   await fill('.queue-dialog textarea', revisedRequest);
+  // A separate writer adds a task while this editor holds the old queue.
+  const { id, conversationId } = await js('window.orion.chats.list().then(view => view.chats.find(chat => chat.active))');
+  await js(`(async () => {
+    const chats = window.orion.chats;
+    const file = await chats.attachData(${quoted(id)}, 'report.txt', new TextEncoder().encode('old'));
+    return chats.enqueue(${quoted(id)}, ${quoted(conversationId)}, crypto.randomUUID(), 'Other task', [file.id]);
+  })()`);
+  await has('.queue-dialog [role=status]', 'This task is unchanged');
+  assert.equal(await js('document.querySelector(".queue-dialog textarea").value'), revisedRequest);
+  // A second process can also write without a status event. The stale
+  // save must fail, refresh and allow another attempt without retyping.
+  const { changeQueue, queueStore } = await import('../../src/task-queue.js');
+  await changeQueue(queueStore(conversationId).read(), () => {}, queue => { queue.items[1].text = 'New instructions'; });
+  await click('.queue-dialog button', 'Save task');
+  await has('.queue-dialog [role=alert]', 'queue changed');
+  assert.equal(await js('document.querySelector(".queue-dialog textarea").value'), revisedRequest);
   await click('.queue-dialog button', 'Save task');
   await has('.queue-instructions', revisedRequest);
+  await click('.queue-dialog li:last-child button', 'Edit');
+  await fill('.queue-dialog textarea', 'Keep this draft');
+  await js(`(async () => {
+    const chats = window.orion.chats;
+    const queue = await chats.taskQueue(${quoted(id)});
+    const file = await chats.attachData(${quoted(id)}, 'report.txt', new TextEncoder().encode('new'));
+    return chats.editQueue(${quoted(id)}, queue.revision, 'files', queue.items[1].id, '', [file.id]);
+  })()`);
+  await has('.queue-dialog [role=alert]', 'task or its files changed');
+  assert.equal(await js('document.querySelector(".queue-dialog textarea").value'), 'Keep this draft');
+  assert.ok(await js('document.querySelector(".queue-dialog button[type=submit]").disabled'));
+  await js('document.querySelector(".queue-dialog form").requestSubmit()');
+  assert.equal(await js(`window.orion.chats.taskQueue(${quoted(id)}).then(queue => queue.items[1].text)`), 'New instructions');
+  await changeQueue(queueStore(conversationId).read(), () => {}, queue => { queue.items[1].text = 'Changed again'; });
+  await js(`window.orion.chats.taskQueue(${quoted(id)})`);
+  await has('.queue-dialog details', 'Changed again');
+  assert.equal(await js('document.querySelector(".queue-dialog textarea").value'), 'Keep this draft');
+  await js(`window.orion.chats.taskQueue(${quoted(id)}).then(queue =>
+    window.orion.chats.editQueue(${quoted(id)}, queue.revision, 'remove', queue.items[1].id))`);
+  await has('.queue-dialog [role=alert]', 'no longer pending');
+  assert.equal(await js('document.querySelector(".queue-dialog textarea").value'), 'Keep this draft');
+  await click('.queue-dialog button', 'Cancel');
+  await until('document.querySelectorAll(".queue-dialog li").length === 1');
   await capture('queue');
   await click('.queue-dialog button', 'Close');
   await fill('#input', 'A draft addressed to the running task');

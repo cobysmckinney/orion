@@ -7,6 +7,7 @@ import { workspaceDirectory } from "./workspace.js";
 import { readJobs } from "./schedule.js";
 import { headerText, messageStamp } from "./reply-watch.js";
 import { gmailInbox } from "./apps/gmail-watch.js";
+import { linearSnapshot, linearTarget } from "./apps/linear-watch.js";
 import { outlookInbox } from "./graph/outlook-watch.js";
 import { checkFolder, checkEventRead, eventFolder, folderSnapshot } from "./event-files.js";
 import { EVENT_SOURCES, isEventTask, mailSource } from "./event-task.js";
@@ -14,7 +15,7 @@ import { listRunStems, executionSummary, runStartedOf, RUNS_KEPT_PER_JOB } from 
 import { needsReview } from "./run-outcome.js";
 import { knownOutcome } from "./outcomes.js";
 
-const inbox = (source, expected, deps) => source === "gmail" ? gmailInbox(expected, deps) : outlookInbox(expected, deps);
+const inbox = (source, expected, botId, deps) => source === "gmail" ? gmailInbox(expected, { ...deps, botId }) : outlookInbox(expected, deps);
 const accountName = account => headerText(account.address ?? account.username);
 
 // Only these controlled messages may appear verbatim in a paused report.
@@ -56,7 +57,8 @@ export function eventTarget({ source, botId = null, folder, taskId }, deps = {})
     const task = sourceTask(taskId, botId, jobs, policy);
     return { ...target, binding: { id: task.id, created: task.created_at }, label: task.name };
   }
-  const { account } = inbox(source, null, deps);
+  if (source === "linear") return { ...target, ...linearTarget(botId, null, deps) };
+  const { account } = inbox(source, null, botId, deps);
   return { ...target, binding: account, label: accountName(account) };
 }
 
@@ -73,6 +75,7 @@ export function verifyTarget(event, botId, jobs, deps = {}) {
     throw new BotComputerChanged("The bot’s browser profile changed. Review the sign-in and create the trigger again.");
   }
   const { source, binding } = event;
+  if (source === "linear") return linearTarget(botId, event, deps);
   if (source === "file") return checkFolder(binding, policy);
   if (source === "task") {
     const task = sourceTask(binding?.id, botId, jobs, policy);
@@ -80,15 +83,15 @@ export function verifyTarget(event, botId, jobs, deps = {}) {
     return task;
   }
   if (!mailSource(source) || !binding || !accountName(binding)) throw new Error("Choose a mailbox.");
-  inbox(source, binding, deps).check();
+  inbox(source, binding, botId, deps).check();
 }
 
 // Compare identifiers locally, including an overlap to cover second-
 // precision timestamps and mail that appeared while the last read ran.
 const OVERLAP = 120_000;
-async function mailSnapshot(event, at, deps) {
+async function mailSnapshot(event, botId, at, deps) {
   const since = Math.max(0, event.checked - OVERLAP);
-  const messages = await inbox(event.source, event.binding, deps).read(since);
+  const messages = await inbox(event.source, event.binding, botId, deps).read(since);
   if (!Array.isArray(messages) || messages.length > 50) throw new Error("Incomplete inbox check.");
   const rows = [];
   const unique = new Set();
@@ -126,7 +129,8 @@ function taskSnapshot(event, botId, deps) {
 }
 
 export async function eventSnapshot(event, botId, at, deps) {
-  if (event.source === "file") return folderSnapshot(event, deps.policy);
+  if (event.source === "file") return folderSnapshot(event, deps.policy, { describe: deps.describeFile });
   if (event.source === "task") return taskSnapshot(event, botId, deps);
-  return mailSnapshot(event, at, deps);
+  if (event.source === "linear") return linearSnapshot(event, botId, deps);
+  return mailSnapshot(event, botId, at, deps);
 }

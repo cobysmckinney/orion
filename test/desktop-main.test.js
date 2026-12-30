@@ -5,7 +5,7 @@ import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync, existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
+import { agentFixture, baseConfig, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 
 const { root: fixture } = agentFixture("desktop-main");
 // Finish loading before registering any tests. With a name filter, a gap
@@ -14,6 +14,7 @@ const { CONFIG_PATH, CONFIG_DIR, SESSION_DIR, ATTACHMENTS_DIR } = await import("
 const { createAgent } = await import("../src/agent.js");
 const { final } = await import("./helpers/model-replies.js");
 const { createChatManager, createChatListStore, createReplayBuffer } = await import("../src/desktop/chats.js");
+const { stageDesktopAttachments } = await import("../src/desktop/attachment-staging.js");
 const { createBackgroundRegistry } = await import("../src/desktop/background.js");
 const { createChat: createViewChat, hydrateChat, receiveChatEvent } = await import("../src/desktop/renderer/chat-store.js");
 const { stageAttachmentsFromPaths, stageAttachmentFromBytes, unstageAttachment, MAX_ATTACHMENTS } = await import("../src/attachments.js");
@@ -316,6 +317,107 @@ test("background work discards unsent attachments and keeps the ones its message
   assert.equal(chat.staged.size, 0);
 });
 
+const recoveredIds = view => view.failedSends.flatMap(item => item.attachments.map(file => file.id));
+function deliverSince(view, events) {
+  return events.filter(event => event.chatId === view.id).reduce((current, event) => receiveChatEvent(current, event), view);
+}
+
+test("a file returned during loading survives a later reset without reviving the old text (#1162, #1164)", () => {
+  const chatId = "chat-0000000000e5";
+  const file = { id: "one", name: "notes.txt", kind: "text", size: 1 };
+  const snapshot = { seq: 0, events: [], attachmentRequests: [7] };
+  for (const count of [1, 19_999, 20_000]) {
+    const queue = Array.from({ length: count }, (_, i) => ({ chatId, seq: i + 1, type: "restore-input", text: "Old draft" }));
+    const waiting = deliverSince({ ...createViewChat(chatId), queue }, [
+      { chatId, seq: count + 1, type: "attachment-result", request: 7, attachments: [file] },
+      { chatId, seq: count + 2, type: "reset" },
+    ]);
+    assert.ok(waiting.queue.length <= 20_000);
+    const view = hydrateChat(waiting, snapshot);
+    assert.deepEqual(recoveredIds(view), [file.id]);
+    assert.deepEqual(view.attachmentRequests, []);
+    assert.equal(view.restoreInput, null);
+  }
+});
+
+test("a reload before Send recovers all ten files as one discardable batch with no paths (#1162)", async () => {
+  const { manager, first } = await started(setup().listPath);
+  const files = await manager.stageAttachments(first, { paths: sourceFiles(MAX_ATTACHMENTS, "reload") });
+  const snapshot = manager.snapshot(first);
+  const view = hydrateChat(createViewChat(first), snapshot);
+  assert.equal(view.restoreInput, null, "a new message cannot pick them up");
+  assert.equal(view.failedSends.length, 1);
+  const [batch] = view.failedSends;
+  assert.equal(batch.kind, "attachments");
+  assert.deepEqual(batch.attachments, files.map(({ id, name, kind, size }) => ({ id, name, kind, size })));
+  assert.equal(JSON.stringify(snapshot).includes(ATTACHMENTS_DIR), false);
+  assert.deepEqual(recoveredIds(hydrateChat(view, snapshot)), recoveredIds(view), "no duplicate batch");
+  await assert.rejects(manager.stageAttachments(first, { name: "extra.txt", bytes: Buffer.from("x") }), /At most 10/);
+  for (const file of batch.attachments) assert.equal(manager.removeAttachment(first, file.id), true);
+  assert.ok(files.every(file => !existsSync(file.path)));
+  assert.deepEqual(recoveredIds(restoredView(manager, first)), []);
+  const [extra] = await manager.stageAttachments(first, { name: "extra.txt", bytes: Buffer.from("x") });
+  assert.equal(manager.get(first).staged.get(extra.id), extra);
+});
+
+for (const outcome of ["accepted", "cancelled"]) {
+  test(`a reload during a send exposes only unclaimed files until the request is ${outcome} (#1162)`, async () => {
+    const { manager, first, events } = await started(setup().listPath);
+    const original = restoredView(manager, first);
+    const chat = manager.get(first);
+    const selected = stageAttachmentFromBytes(chat.staged, "accepted.txt", Buffer.from("chosen"));
+    const extra = stageAttachmentFromBytes(chat.staged, "extra.txt", Buffer.from("other"));
+    const sending = deferred(), submit = chat.agent.submit;
+    let cancelled = false;
+    chat.agent.submit = async (...args) => { await sending.promise; if (!cancelled) return submit(...args); };
+    chat.agent.cancel = () => { cancelled = true; sending.resolve(); };
+    const pending = manager.submitDraft(first, "Read this", [selected.id]);
+    assert.deepEqual(recoveredIds(restoredView(manager, first)), [extra.id], "reserved even before the first await");
+    await until(() => chat.submitting);
+    const snapshot = manager.snapshot(first);
+    const reloaded = hydrateChat(createViewChat(first), snapshot);
+    assert.deepEqual(recoveredIds(reloaded), [extra.id]);
+    assert.equal(JSON.stringify(snapshot).includes(selected.id), false);
+    assert.equal(manager.removeAttachment(first, selected.id), false, "even stale removal cannot discard a claimed copy");
+    await assert.rejects(manager.submitDraft(first, "Again", [selected.id]), /no longer available/);
+    if (outcome === "accepted") {
+      sending.resolve();
+      await pending;
+    } else {
+      manager.cancel(first);
+      await assert.rejects(pending, /did not start/);
+    }
+    const available = (cancelled ? [selected.id, extra.id] : [extra.id]).sort();
+    const updated = deliverSince(reloaded, events);
+    assert.deepEqual(recoveredIds(updated).sort(), available);
+    assert.deepEqual(recoveredIds(deliverSince(updated, events)).sort(), available, "exactly once");
+    assert.deepEqual(recoveredIds(hydrateChat(deliverSince(createViewChat(first), events), snapshot)).sort(), available,
+      "a response that beat the snapshot also settles the right request");
+    assert.deepEqual(recoveredIds(restoredView(manager, first)).sort(), available);
+    assert.deepEqual(recoveredIds(deliverSince(original, events)), [], "the original renderer owns its own IPC result");
+    assert.equal(existsSync(selected.path), true);
+    assert.equal(manager.removeAttachment(first, extra.id), true);
+    assert.equal(existsSync(extra.path), false);
+    if (cancelled) assert.equal(manager.removeAttachment(first, selected.id), true);
+    else assert.equal(chat.agent.conversation[0].attachments[0].path, selected.path);
+  });
+}
+
+test("a copy that finishes after a renderer reload is offered only to the new window (#1162)", async () => {
+  const slow = slowCopy();
+  const { manager, first, events } = await started(setup().listPath, { copyAttachments: slow.copyAttachments });
+  const original = restoredView(manager, first);
+  const pending = manager.stageAttachments(first, { paths: sourceFiles(2, "late") });
+  await Promise.race([slow.ready, pending]);
+  const reloaded = restoredView(manager, first);
+  assert.deepEqual(recoveredIds(reloaded), []);
+  slow.release();
+  const copied = await pending;
+  assert.deepEqual(recoveredIds(deliverSince(reloaded, events)), copied.map(file => file.id));
+  assert.deepEqual(recoveredIds(deliverSince(original, events)), []);
+  assert.ok(!manager.snapshot(first).events.some(event => event.type === "attachment-result"), "never replay file grants");
+});
+
 test("after a restart the chat on screen is not marked unseen; the others that finished are (#33)", async () => {
   const env = twoProcesses();
   const gate = deferred();
@@ -340,6 +442,21 @@ test("after a restart the chat on screen is not marked unseen; the others that f
   assert.equal(summaryOf(next.manager, other).status, "done");
   await next.manager.quitAll({ timeoutMs: 2000 });
 });
+
+test("a restored window with a panel covering the chat leaves its background result unread (#1158)", async () => {
+  const { listPath } = setup();
+  const id = "chat-010101010101";
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id }] });
+  const background = { others: () => [{ pid: 3001, alive: false, chats: [{ id, done: false }] }], remove() {} };
+  const { manager } = processOver(listPath, { background });
+  manager.setInView(false);
+  assert.equal(manager.start(), id);
+  await until(() => settledDown(manager), "the background result is restored");
+  assert.equal(summaryOf(manager, id).status, "error");
+  manager.setInView(true);
+  assert.equal(summaryOf(manager, id).status, "idle");
+});
+
 test("a chat that only shows a picker is not background work when the window closes (#161)", async () => {
   const env = twoProcesses();
   const gate = deferred();
@@ -691,10 +808,16 @@ test("a side question can be the first message after reopening a chat without a 
   createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id }] });
   const { manager, events } = await started(listPath);
   await manager.whenStarted(id);
-  manager.sideQuestion(id, "What was the question?");
+  const cancelled = manager.sideQuestion(id, "What was the question?");
+  assert.equal(manager.get(id).ui.prompting, true);
+  manager.answer(id, events.findLast(event => event.type === "prompt").id, "cancel");
+  await assert.rejects(cancelled, /side question did not start/);
+  assert.ok(!events.some(event => event.type === "restore-input" || event.type === "side"), "only the rejected send returns the question");
+  const accepted = manager.sideQuestion(id, "What was the question?");
   assert.equal(manager.get(id).ui.prompting, true);
   assert.ok(!events.some(event => event.type === "side"));
-  manager.answer(id, events.find(event => event.type === "prompt").id, "here");
+  manager.answer(id, events.findLast(event => event.type === "prompt").id, "here");
+  assert.equal(await accepted, true);
   const result = () => events.find(event => event.type === "side" && ["done", "error"].includes(event.phase));
   await until(result, "side answer");
   assert.equal(result().phase, "done", result().text);
@@ -1069,6 +1192,125 @@ test("the file picker refuses an oversized selection before copying and ignores 
   last.resolve({ filePaths: files.slice(0, 1) });
   assert.deepEqual(await closing, []);
   assert.equal(storedCopies(), copies);
+});
+
+test("the host runs timers while copying and classifying ten 4 MB text files (#1155)", async t => {
+  const { manager, first } = await started(setup().listPath);
+  const paths = sourceFiles(MAX_ATTACHMENTS, "large");
+  const text = Buffer.alloc(4_000_000, "x");
+  for (const path of paths) writeFileSync(path, text);
+  const before = storedCopies();
+  const reads = spyOnFs(t, "readFileSync"), copies = spyOnFs(t, "copyFileSync");
+  let ticked = false;
+  const timer = setTimeout(() => { ticked = true; }, 1);
+  try {
+    const files = await manager.pickAttachments(first, async () => ({ filePaths: paths }));
+    assert.equal(ticked, true, "a timer ran before the batch completed");
+    assert.equal(copies.spy.mock.calls.some(call => paths.includes(call.arguments[0])), false, "no host copy");
+    assert.equal(reads.spy.mock.calls.some(call => String(call.arguments[0]).startsWith(ATTACHMENTS_DIR)), false, "no host image sniff");
+    assert.deepEqual(files.map(file => file.name), paths.map(path => basename(path)));
+    assert.ok(files.every(file => file.kind === "text" && file.size === text.length));
+    assert.equal(storedCopies(), before + MAX_ATTACHMENTS);
+  } finally { clearTimeout(timer); copies.restore(); reads.restore(); }
+});
+
+// Hold a real worker result just before publication, as when an OS copy
+// finishes after the user closes the chat or pastes into the last slot.
+function slowCopy() {
+  const ready = Promise.withResolvers(), gate = deferred();
+  return {
+    ready: ready.promise, release: gate.resolve,
+    async copyAttachments(input, signal) {
+      const files = await stageDesktopAttachments(new Map(), input, { signal });
+      ready.resolve({ files, signal });
+      await gate.promise;
+      return files;
+    },
+  };
+}
+
+test("a path copy and a paste competing for the last slot keep exactly one new copy (#32, #1155)", async () => {
+  const slow = slowCopy();
+  const { manager, first } = await started(setup().listPath, { copyAttachments: slow.copyAttachments });
+  const { staged } = manager.get(first);
+  const kept = stageAttachmentsFromPaths(staged, sourceFiles(MAX_ATTACHMENTS - 1, "original"));
+  const before = storedCopies();
+  const pending = manager.stageAttachments(first, { paths: sourceFiles(1, "competing") });
+  const { files } = await Promise.race([slow.ready, pending]);
+  assert.equal(staged.size, MAX_ATTACHMENTS - 1, "there are no partial results in the draft");
+  const pasted = stageAttachmentFromBytes(staged, "last.txt", Buffer.from("pasted"));
+  slow.release();
+  await assert.rejects(pending, /At most 10 attachments/);
+  assert.deepEqual([...staged.values()], [...kept, pasted]);
+  assert.equal(storedCopies(), before + 1);
+  assert.equal(existsSync(files[0].path), false, "only the losing copy was removed");
+});
+
+test("closing a chat cancels outstanding copies without waiting for a slow drive (#1155)", async () => {
+  const slow = slowCopy();
+  const { manager, first } = await started(setup().listPath, { copyAttachments: slow.copyAttachments });
+  const chat = manager.get(first);
+  const before = storedCopies();
+  const paths = sourceFiles(2, "slow");
+  const pending = manager.pickAttachments(first, async () => ({ filePaths: paths }));
+  const { files, signal } = await Promise.race([slow.ready, pending]);
+  await manager.close(first);
+  assert.equal(signal.aborted, true);
+  slow.release();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(chat.staged.size, 0);
+  assert.equal(chat.copying, 0);
+  assert.ok(paths.every(path => existsSync(path)) && files.every(file => !existsSync(file.path)));
+  assert.equal(storedCopies(), before);
+});
+
+test("switching chats keeps a copy with its owner, but a new conversation cancels it (#1097, #1155)", async () => {
+  const slow = slowCopy();
+  const { manager, first } = await started(setup().listPath, { copyAttachments: slow.copyAttachments });
+  const chat = manager.get(first);
+  const pending = manager.stageAttachments(first, { paths: sourceFiles(1, "replaced") });
+  const { files, signal } = await Promise.race([slow.ready, pending]);
+  const other = manager.create().id;
+  assert.equal(signal.aborted, false);
+  manager.activate(first);
+  chat.ui.reset();
+  assert.equal(signal.aborted, true);
+  slow.release();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(existsSync(files[0].path), false);
+  assert.equal(chat.staged.size, 0);
+  const [fresh] = await manager.stageAttachments(first, { paths: sourceFiles(1, "fresh") });
+  assert.deepEqual([...chat.staged.values()], [fresh]);
+  assert.equal(manager.get(other).staged.size, 0);
+});
+
+test("a cancelled batch stops before the next file and scans for expired copies just once (#1155)", t => {
+  const staged = new Map(), paths = sourceFiles(4, "cancel");
+  const before = storedCopies();
+  const scans = spyOnFs(t, "readdirSync");
+  let checks = 0;
+  try {
+    assert.throws(() => stageAttachmentsFromPaths(staged, paths, () => {
+      if (++checks === 3) throw new Error("cancelled after two copies");
+    }), /cancelled after two copies/);
+    assert.equal(scans.spy.mock.calls.filter(call => call.arguments[0] === ATTACHMENTS_DIR).length, 1);
+  } finally { scans.restore(); }
+  assert.equal(staged.size, 0);
+  assert.equal(storedCopies(), before);
+});
+
+test("the worker checks private files, removes partial batches and stages pasted bytes (#1155)", async () => {
+  const { manager, first } = await started(setup().listPath);
+  const staged = manager.get(first).staged;
+  const before = storedCopies();
+  await assert.rejects(manager.stageAttachments(first, { paths: [...sourceFiles(2, "ordinary"), CONFIG_PATH] }), /cannot be attached/);
+  await assert.rejects(manager.stageAttachments(first, { name: "empty.txt", bytes: new Uint8Array() }), /1 byte/);
+  assert.equal(storedCopies(), before);
+  assert.equal(staged.size, 0);
+  const [pasted] = await manager.stageAttachments(first, { name: "paste.txt", bytes: Buffer.from("hello") });
+  assert.deepEqual([...staged.values()], [pasted]);
+  assert.equal(readFileSync(pasted.path, "utf8"), "hello");
+  assert.equal(pasted.kind, "text");
 });
 
 for (const command of ["/skills run create_bot Design a review bot", "/author-skill sort-queue Sort these messages"]) {

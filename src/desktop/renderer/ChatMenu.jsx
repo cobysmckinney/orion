@@ -44,7 +44,8 @@ export function ConversationActions({ chat, bot, summary, busy, activityOpen, on
       <Icon name="chat" size={16} /><span>New conversation<small>Keep this chat in history</small></span>
     </MenuItem>}
     {canCopy && <MenuItem id="copy-conversation" onClick={copy}>
-      <Icon name={copied ? 'check' : 'copy'} size={16} /><span>{copied ? 'Copied' : 'Copy messages'}</span></MenuItem>}
+      <Icon name={copied ? 'check' : 'copy'} size={16} />
+      <span>{copied ? 'Copied' : chat.entries?.[0]?.id === 'truncated' ? 'Copy recent messages' : 'Copy messages'}</span></MenuItem>}
     {canManage && <>
       {!busy && !summary?.pending && canSettle(summary) && <MenuItem id="settle-chat" onClick={act(() => actions.settle(chat.id, true))}
         title="Finish this task and save the conversation"><Icon name="check" size={16} />Mark done</MenuItem>}

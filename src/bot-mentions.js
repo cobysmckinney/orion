@@ -8,12 +8,16 @@ export const MAX_INVITES = 4;
 const ALL_GROUP_ID = "group-all";
 export const invitationLimit = inviteAll => inviteAll ? MAX_BOTS : MAX_INVITES;
 
-// Use the same narrow retry wording to choose a recipient in the
-// composer and to restore that recipient's last shared direction.
+// Strip the same conversational opening when recognizing an edit in
+// the composer and when restoring a failed edit for its recipient.
+const opening = /^(?:(?:ok(?:ay)?|thanks?|actually|also|now|then|so|please|and|instead|yes|no|let['’]s|(?:can|could|would|will) (?:you|we)|i(?:['’]d| would) like (?:you )?to|i want (?:you )?to)[\s,.!:-]+)+/i;
+export const botFollowUpRequest = text => text.replace(opening, "");
+
+// A new direction after "try again" is an edit in its own right.
 export function isBotRetry(text) {
   if (text.length > 160) return false;
-  const request = text.trim().replace(/^@[\p{L}\p{M}\p{N}_~-]+[ ,:]+/u, "");
-  return /^(?:(?:can|could|would|will) you )?(?:please[ ,]+)?(?:try (?:that |it )?again|retry)(?:[ ,]+please)?[.!? ]*$/i.test(request);
+  const request = text.trim().replace(/^@[\p{L}\p{M}\p{N}_~-]+[\s,;:]+/u, "");
+  return /^(?:try (?:that |it )?again|retry)(?:[ ,]+please)?[.!? ]*$/i.test(botFollowUpRequest(request));
 }
 
 const keyOf = text => text.normalize("NFKC").toLowerCase();

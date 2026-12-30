@@ -8,12 +8,13 @@ import { eventPicker } from './event-picker.js';
 import { resetTaskHistory, taskHistory } from '../task-continuity.js';
 import { createBriefDecisions } from '../brief-decisions.js';
 
-export function installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile, openWorkingFolder, chooseEventFolder, withBackground }) {
+export function installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile, openWorkingFolder, chooseEventFolder, reviewMissed, withBackground }) {
   const outlook = outlookPicker();
   const gmail = gmailPicker();
   const events = eventPicker({ chooseFolder: chooseEventFolder });
   const decisions = createBriefDecisions();
   handle('event-source', events.source);
+  handle('event-linear-statuses', events.linearStatuses);
   handle('event-create', async (choice, fields) => {
     await events.create(choice, fields);
     return withBackground(await data.scheduleViewAsync());
@@ -39,7 +40,7 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
   handle('task-history-reset', resetTaskHistory);
   handle('schedule-create', async fields => withBackground(await data.createJobFromDesktop(fields, process.cwd())));
   handle('schedule-action', async (id, action, payload = null) => {
-    const view = await data.jobActionFromDesktop(id, action, payload);
+    const view = await data.jobActionFromDesktop(id, action, payload, reviewMissed);
     if (view.bot) specialties.saved(view.bot);
     return withBackground(view);
   });
@@ -55,7 +56,8 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
     return withBackground(specialties.view(view));
   });
   handle('bot-notebook-history', id => bots.notebookHistoryView(id));
-  handle('bot-folder', id => openWorkingFolder(bots.botFolder(id)));
+  handle('task-sources', bots.taskSources);
+  handle('bot-folder', (id, taskId) => openWorkingFolder(bots.botFolder(id, taskId)));
   handle('bot-action', async (id, action, payload) => {
     const controls = action === 'remove' ? { closeBot: chats.closeBot, clearBotProfile }
       : action === 'computer' ? chats.computerChange(id) : undefined;

@@ -6,25 +6,30 @@ export { BRIEF_REQUEST } from '../../daily-brief.js';
 
 export const BRIEF_SECTIONS = ['Decide today', 'Meeting prep', 'Waiting on others', 'Could not check'];
 
+const linkPattern = /https?:\/\/[^\s)\]]+/gi;
+const outlookLink = /^https:\/\/outlook\.(?:office(?:365)?\.(?:com|us)|live\.com|apps\.mil|cloud\.microsoft)\/(?:mail|owa)\//i;
+const gmailLink = /^https:\/\/mail\.google\.com\/mail\//i;
+
+function mailLinks(item) {
+  return (item.match(linkPattern) ?? []).filter(link => outlookLink.test(link) || gmailLink.test(link));
+}
+
 // This only chooses follow-up buttons. It cannot grant access, create a
 // watch, or supply evidence that a scheduled brief checked the account.
 export function briefActions({ item, draft, section }) {
   const meeting = section === 'Meeting prep';
-  const outlook = /https:\/\/outlook\.(?:office(?:365)?|live)\.com\/(?:mail\/|owa\/)/i.test(item);
-  const gmail = /https:\/\/mail\.google\.com\/mail\/|\bgmail\b/i.test(item);
-  const words = item.replace(/https?:\/\/[^\s)\]]+/gi, '');
+  const words = item.replace(linkPattern, '');
   const resolved = /\b(?:no[- ]reply|no (?:response|action) (?:is )?(?:needed|required)|already (?:replied|answered)|do not reply)\b/i.test(words);
-  const mail = !meeting && !resolved && (outlook || gmail || /\b(?:e-?mail|inbox|thread|sender|reply|replies|respond to)\b/i.test(words));
+  const mail = !meeting && !resolved && (mailLinks(item).length > 0 || /\b(?:gmail|e-?mail|inbox|thread|sender|reply|replies|respond to)\b/i.test(words));
   return { reply: Boolean(draft || mail), watch: mail };
 }
 
 // This hint only selects a mailbox tab. The host matches one unambiguous
 // link against choices from the current sign-in, without fetching that URL.
 export function briefMailbox(item = '') {
-  const links = [...new Set(item.match(/https:\/\/[^\s)\]]+/gi))].filter(link => link.length <= 2048 &&
-    /^https:\/\/(?:mail\.google\.com\/mail\/|outlook\.(?:office(?:365)?\.com|live\.com|office(?:365)?\.us|apps\.mil|cloud\.microsoft)\/(?:mail|owa)\/)/i.test(link));
-  const hint = links.length === 1 ? links[0] : '';
-  const gmail = hint ? hint.startsWith('https://mail.google.com/') : /\bgmail\b/i.test(item);
+  const links = [...new Set(mailLinks(item))];
+  const hint = links.length === 1 && links[0].length <= 2048 ? links[0] : '';
+  const gmail = hint ? gmailLink.test(hint) : /\bgmail\b/i.test(item);
   return { provider: gmail ? 'gmail' : 'outlook', hint };
 }
 
@@ -88,7 +93,7 @@ export function briefParts(text) {
       parts.at(-1).draft = line.replace(/^\s+Draft:\s*/i, '');
     } else if (section >= 0 && section < 3 && /^\s*[-*•]\s+\S/.test(line) && !/^\s*[-*•]\s+none\.?\s*$/i.test(line)) {
       const item = line.replace(/^\s*[-*•]\s+/, '');
-      const source = (item.match(/https?:\/\/[^\s)\]]+/gi) ?? []).some(link => safeLinkUrl(link));
+      const source = (item.match(linkPattern) ?? []).some(link => safeLinkUrl(link));
       parts.push({ item, source, checked: Boolean(checkSuffix(item)), section: BRIEF_SECTIONS[section] });
     } else if (parts.at(-1)?.text !== undefined) parts.at(-1).text += '\n' + line;
     else parts.push({ text: line });

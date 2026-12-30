@@ -21,9 +21,11 @@ function firstVisible(items, top) {
   return low;
 }
 
-// The first item that reaches below the top of the scroller, and how far the
-// top of the scroller is into it: { index, offset }. Null without items.
-export function findAnchor(scroller, list) {
+const rowId = group => group?.entry?.id ?? group?.entries?.[0]?.id;
+
+// The index can move as the transcript window slides. Remember the first
+// entry's id too, without retaining its text in a hidden chat's scroll state.
+export function findAnchor(scroller, list, groups) {
   const items = list?.children;
   if (!scroller || !items?.length) return null;
   const top = scroller.getBoundingClientRect().top;
@@ -36,7 +38,8 @@ export function findAnchor(scroller, list) {
     index += row;
     item = item.children[row];
   }
-  return { index, offset: Math.round(scrollUnits(scroller, top - item.getBoundingClientRect().top)) };
+  const id = rowId(groups?.[index]);
+  return { index, ...(id !== undefined && { id }), offset: Math.round(scrollUnits(scroller, top - item.getBoundingClientRect().top)) };
 }
 
 // Scrolls so the anchored item sits where it did. The item is laid out at its
@@ -45,9 +48,15 @@ export function findAnchor(scroller, list) {
 // the item be skipped again when it is off screen (call it once the view has
 // been drawn), or null when the anchor does not name an item of the list
 // (the conversation changed).
-export function scrollToAnchor(scroller, list, anchor) {
+export function scrollToAnchor(scroller, list, anchor, groups) {
   if (!scroller || !list || !Number.isInteger(anchor?.index) || anchor.index < 0) return null;
   let index = anchor.index, position = 0;
+  if (anchor.id !== undefined && groups && rowId(groups[index]) !== anchor.id) {
+    index = groups.findIndex(group => rowId(group) === anchor.id);
+    // The reader went beyond the window. Leave the earlier messages control
+    // in reach instead of jumping to unrelated text at the old index.
+    if (index < 0) { scroller.scrollTop = 0; return () => {}; }
+  }
   while (blockSize(list.children[position]) && index >= blockSize(list.children[position])) {
     index -= blockSize(list.children[position++]);
   }

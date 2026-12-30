@@ -65,7 +65,7 @@ export const COMMANDS = [
     "Browse built-in and personal workflows, read one, or start a task with it.\n" +
     "Every bot can help you invite or create bots, teach them, schedule work,\n" +
     "manage skills and memory, recall earlier work and check app access.\n" +
-    "Choose extra workflows for each bot in Apps & skills. /skills path shows\n" +
+    "Choose extra workflows for each bot in Skills. /skills path shows\n" +
     "this bot's skills folder.\n" +
     "Gizmo also learns skills from finished multi-step tasks (LEARNING=auto|suggest|off\n" +
     `in ${DATA_DIR_LABEL}/config). /skills undo <name> restores a skill's previous version;\n` +

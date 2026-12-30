@@ -668,6 +668,7 @@ test("only the leading address of a first post can invite a bot, never an exampl
   await createPreferences().set({ botGroups: [{ id: "group-12345678", name: "Team", botIds: [calendar.id] }] });
   let prompts = 0;
   const posts = ["I asked @Calendar.", "> @Calendar", "\\@Calendar", "`@Calendar`", "@Calendar.com", "@Unknown @Calendar",
+    "@Calendar", "@Calendar,", "@Calendar: …", "@Calendar and @Gizmo", "“@Calendar, can you help?”",
     "@Team", "@All", "@All~everyone", "@Inbox", "@Gizmo", "@Calendar, will you join?"];
   const { agent, requests } = await setup(t, ({ bot, text }) => {
     if (bot) return answer(posts.shift() ?? "Unexpected.");
@@ -682,6 +683,91 @@ test("only the leading address of a first post can invite a bot, never an exampl
   assert.equal(prompts, 0);
   assert.ok(requests.every(r => r.bot !== "Calendar" && r.bot !== "Gizmo"));
 });
+
+for (const mode of ["native", "bridge"]) {
+  test("a lead can answer with a handle or quoted example without inviting a bot in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const writer = make("Writer");
+    make("Calendar");
+    const prompts = [], replies = [];
+    const { agent, requests, events } = await setup(t, ({ stream }) => {
+      const reply = replies.shift() ?? "Unexpected.";
+      stream(reply.slice(0, 3));
+      stream(reply.slice(3));
+      return answer(reply);
+    }, {
+      approval: async tool => { prompts.push(tool.args); return true; },
+    });
+    const ask = text => agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+    for (const literal of ["@Writer", "@Writer,", "@Writer:  …?!", "@Writer, @Calendar", "@Writer and @Calendar",
+      "@Writer OR @Calendar?", "@Writer and/or @Calendar", "@Writer plus @Calendar", "@Writer, @Calendar, and @Gizmo.",
+      "“@Writer, can you help?”", "> @Writer, can you help?", "`@Writer, can you help?`"]) {
+      const start = requests.length, before = events.length;
+      replies.push(literal);
+      await ask("Give me only the writing bot's handle or an example.");
+      assert.deepEqual(requests.slice(start).map(r => r.bot), [null], literal);
+      assert.equal(prompts.length, 0, literal);
+      assert.equal(agent.conversation.at(-1).content, literal);
+      const visible = events.slice(before).filter(event => event.type === "append").map(event => event.text).join("");
+      assert.equal(visible, literal);
+    }
+    const start = requests.length;
+    replies.push("@Writer, can you help?", "Yes.", "Writer can help.");
+    await ask("Ask the writing bot for help.");
+    assert.deepEqual(prompts, [{ bot: "@Writer", question: "@Writer, can you help?" }]);
+    assert.deepEqual(requests.slice(start).map(r => r.bot), [null, "Writer", null]);
+    assert.equal(agent.conversation.at(-1).content, "Writer can help.");
+    // A user's own composer mention still chooses a guest.
+    replies.push("Yes.", "Writer is here.");
+    await agent.submit("@Writer", { board: invitedBots("@Writer", null, [writer.id]) });
+    assert.deepEqual(requests.slice(start + 3).map(r => r.bot), ["Writer", null]);
+    assert.equal(prompts.length, 1);
+  });
+
+  test("Always allow needs a request beyond a list of handles in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    make("Writer");
+    make("Calendar");
+    addApprovalRule(allowInvitations);
+    const list = "@Writer and @Calendar";
+    const question = "@Writer and @Calendar, can you check Friday?";
+    const replies = [list, question, "Friday is free.", "Yes, Friday works."];
+    const prompts = [];
+    const { agent, requests } = await setup(t, () => answer(replies.shift() ?? "Unexpected."), {
+      approval: async tool => { prompts.push(tool.args); return true; },
+    });
+    const ask = text => agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+    await ask("Which bots could help? Give me just their handles.");
+    assert.deepEqual(requests.map(r => r.bot), [null]);
+    assert.equal(agent.conversation.at(-1).content, list);
+    await ask("Ask them to check Friday.");
+    assert.deepEqual(requests.map(r => r.bot), [null, null, "Writer", null]);
+    assert.ok(requests[2].text.includes(question));
+    assert.equal(agent.conversation.at(-1).content, "Yes, Friday works.");
+    assert.deepEqual(prompts, []);
+  });
+
+  for (const post of ["@Calendar,", "@Calendar and @Inbox"]) {
+    test("a guest answering with " + post + " leaves Calendar's follow-up for the lead in " + mode, async t => {
+      process.env.TOOL_MODE = mode;
+      const calendar = make("Calendar"), inbox = make("Inbox");
+      let asked = false;
+      const { agent, requests } = await setup(t, ({ bot }) => {
+        if (bot === "Calendar") return answer(asked ? "Friday." : "One day is free.");
+        if (bot === "Inbox") return answer(post);
+        if (asked) return answer("Friday is free.");
+        asked = true;
+        return callTool(mode, "ask_bot", { bot: "@Calendar", question: "Which day?" });
+      });
+      const text = "Check the invitation with @Calendar and @Inbox.";
+      await agent.submit(text, { board: invitedBots(text, null, [calendar.id, inbox.id]) });
+      assert.deepEqual(requests.map(r => r.bot), ["Calendar", "Inbox", null, "Calendar", null]);
+      assert.match(requests[2].text, /Available for one follow-up via ask_bot: @Calendar, @Inbox/);
+      assert.match(requests[3].text, /Which day\?/);
+      assert.equal(agent.botHandoff.members.find(member => member.id === inbox.id).work, post);
+    });
+  }
+}
 
 test("the bridge lead can invite Gizmo and its guest can ask one peer for help", async t => {
   process.env.TOOL_MODE = "bridge";

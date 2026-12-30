@@ -43,10 +43,11 @@ import { validPanelBounds } from "./zoom.js";
 import { fillApprovalText, typedText } from "../browser/fill-form.js";
 import { uploadApprovalText } from "../browser/upload-approval.js";
 import { hostOf, reloadTab, showHistoryMenu, showTabMenu, showPageMenu } from "./browser-navigation.js";
-import { createBookmarkStore, bookmarkMatches, MAX_LISTED_BOOKMARKS } from "../browser/bookmarks.js";
+import { createBookmarkStore, MAX_LISTED_BOOKMARKS } from "../browser/bookmarks.js";
+import { filterBookmarks } from "../browser/bookmark-search.js";
 import { activityOf, targetName } from "../browser/activity.js";
 import { createBrowserProfiles } from "./browser-profiles.js";
-import { BLANK, createTabLifecycle, detachView } from "./browser-tab-lifecycle.js";
+import { BLANK, createPageRestoration, createTabLifecycle, detachView } from "./browser-tab-lifecycle.js";
 import { createVisitStore, visitUrl, MAX_LISTED_VISITS } from "../browser/visits.js";
 import { writeOutputFile } from "../output-files.js";
 import { notExecuted, outcomeUnknown } from "../tool-results.js";
@@ -624,7 +625,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   async function bookmarkOperation(operation, args, scope) {
     if (operation === "bookmarks") {
       const all = bookmarks.list();
-      const matching = args.query === undefined ? all : all.filter((bookmark) => bookmarkMatches(bookmark, args.query));
+      const matching = filterBookmarks(all, args.query);
       return { ok: true, bookmarks: matching.slice(0, MAX_LISTED_BOOKMARKS).map(agentBookmark), total: all.length,
         ...(matching.length > MAX_LISTED_BOOKMARKS ? { note: `Showing the newest ${MAX_LISTED_BOOKMARKS} of ${matching.length}; narrow them with query.` } : {}) };
     }
@@ -699,14 +700,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // Chromium can still report events while a replaced page is closing.
     const current = () => livePage(tab, viewInstance);
     const onPage = (name, handler) => contents.on(name, (...args) => { if (current()) handler(...args); });
-    // Waking a tab or signing out of sites reloads a page on Gizmo's
-    // initiative. Follow that one navigation through server redirects,
-    // without re-adding a cleared visit or changing who made it.
-    let restoring = null;
-    tab.restorePage = (url) => {
-      restoring = { url: url ?? contents.getURL(), started: false };
-      return url ? contents.loadURL(url) : contents.reload();
-    };
+    const restoration = createPageRestoration(contents, url => visited(tab, url));
+    tab.restorePage = restoration.restorePage;
     tab.driver = createPageDriver(contents, { refSequence: tab.refSequence, isDisplayed: () => displayed(tab), saveImage: screenshots.save, saveTable,
       onDialogChange: () => { if (current()) dialogChanged(tab); }, waitingForUser: () => tab.certificateRequests.length > 0,
       onPageRequest: (request) => { if (current()) pageRequested(tab, request); } });
@@ -760,10 +755,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // and the message about one that failed.
     onPage("did-start-navigation", (details) => {
       if (!details.isMainFrame || details.isSameDocument) return;
-      if (restoring && details.url !== BLANK) {
-        if (restoring.started || details.url !== restoring.url) restoring = null;
-        else restoring.started = true;
-      }
+      restoration.started(details.url);
       if (details.url !== BLANK) tab.opening = false;
       dropCertificateRequests(tab);
       tab.link = null;
@@ -804,7 +796,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     });
     onPage("did-fail-load", (_event, code, description, url, isMainFrame) => {
       if (!isMainFrame) return;
-      if (restoring?.url === url) restoring = null;
+      restoration.failed(url);
       const error = code === LOAD_ABORTED ? "ERR_ABORTED" : String(description || `error ${code}`).slice(0, 80);
       tab.driver.navigationEvent("failed", error);
       if (code === LOAD_ABORTED) return;
@@ -825,13 +817,10 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     onPage("did-navigate", (_event, url, status) => {
       tab.driver.navigationEvent("committed", url);
       tab.loads++; tab.lastStatus = status; tab.crashed = false;
-      if (url !== BLANK) {
-        // A late notification for the superseded restore cannot confirm
-        // a redirect of the address now loading in its place.
-        if (tab.pendingAddress?.landing && contents.getURL() === url) tab.pendingAddress.landing.resolve(true);
-        if (!restoring?.started && restoring?.url !== url) visited(tab, url);
-        restoring = null;
-      }
+      // A late notification for the superseded restore cannot confirm
+      // a redirect of the address now loading in its place.
+      if (url !== BLANK && tab.pendingAddress?.landing && contents.getURL() === url) tab.pendingAddress.landing.resolve(true);
+      restoration.navigated(url);
       if (tab.loadStage) tab.loadStage = "response";
       publishSoon();
     });

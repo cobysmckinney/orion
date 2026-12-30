@@ -1,0 +1,1 @@
+Learn from documents, Teach a new skill and Try in chat keep your current message and its files separate from the new command. If you already have a draft, send or clear it and choose Use command to edit the shortcut.

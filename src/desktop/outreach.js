@@ -2,7 +2,7 @@
 // the live chats can offer work, with no stored trigger or new schedule.
 import { existsSync } from "node:fs";
 import { accessRevision, readAutomaticAccess } from "../automatic-access.js";
-import { actionsEnabled, automaticMission } from "../automatic-work.js";
+import { actionsEnabled, automaticMission, waitingForWorkFolder } from "../automatic-work.js";
 import { MAIN_BOT_IDENTITY } from "../bot-mentions.js";
 import { isBotId, isBotJob, ownerOf } from "../bot-tasks.js";
 import { listBots, readNotebook } from "../bots.js";
@@ -97,8 +97,17 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
           // Give arrivals one check before starting an assignment without
           // inputs. A long copy must never block the chat or other work.
           deferAssignment = settling;
-          for (const batch of batches ?? []) add(batch.reason, batch.selection, batch.documents);
-        } catch { /* A folder that cannot be verified needs a new baseline. */ }
+          for (const batch of batches ?? []) {
+            // Keep this batch open instead of spending the decision on
+            // a message while the assignment's destination is blocked.
+            if (batch.documents.length && runMission && actionsEnabled(bot, prefs) && waitingForWorkFolder(bot, rules)) continue;
+            add(batch.reason, batch.selection, batch.documents);
+          }
+        } catch (error) {
+          // Only a temporary absence keeps the previous observations.
+          // On return, inspectFiles still requires the same folder and access.
+          if (error?.code === "ENOENT" && state.folders[owner]) folders[owner] = state.folders[owner];
+        }
       }
       if (!room) continue;
       const open = chats.historyChats(idOf(bot));

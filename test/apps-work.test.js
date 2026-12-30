@@ -151,7 +151,7 @@ test("Notion finds renamed title fields, lists data source pages and reads one l
 
 test("Linear sends fixed GraphQL queries with separate variables and rejects partial responses", async () => {
   const issue = {
-    id: "uuid", identifier: "ENG-42", title: "Fix", state: { name: "Open" }, assignee: { name: "Sam", email: privateText },
+    id: "uuid", identifier: "ENG-42", title: "Fix", state: { id: "state-1", name: "Open" }, assignee: { name: "Sam", email: privateText },
     url: "https://linear.app/team/issue/ENG-42/fix", description: "Details",
   };
   const route = "POST /graphql";
@@ -170,6 +170,28 @@ test("Linear sends fixed GraphQL queries with separate variables and rejects par
   await assert.rejects(apps.linear.actions.get_issue.run({ id: "ENG-42" }, async () => ({
     data: { issue }, errors: [{ message: privateText }],
   })), error => /Linear/.test(error.message) && !error.message.includes(privateText));
+
+  const states = { nodes: [issue.state, { id: "state-2", name: "Done" }], pageInfo: { hasNextPage: false } };
+  const source = { ...issue, team: { states } };
+  const watch = fixture(apps.linear, [route, { data: { issue: source } }], [route, { data: { issue } }]);
+  const selected = await apps.linear.watchIssue(watch.request, "ENG-42", true);
+  assert.deepEqual(selected, { id: "uuid", identifier: "ENG-42", state: issue.state, states: states.nodes });
+  assert.deepEqual(await apps.linear.watchIssue(watch.request, selected.id, false),
+    { id: "uuid", identifier: "ENG-42", state: issue.state });
+  assert.deepEqual(watch.calls.map(call => call.body.variables), [{ id: "ENG-42" }, { id: "uuid" }]);
+  assert.match(watch.calls[0].body.query, /states\(first: 50\)/);
+  assert.doesNotMatch(watch.calls[1].body.query, /team|title|description|assignee/);
+  for (const { body } of watch.calls) assert.match(body.query, /state \{ id name \}/);
+  for (const broken of [{ state: null }, { state: { name: "Open" } }, { state: { id: "state-1" } },
+    { state: { id: 123, name: "Open" } }, { id: "" }, { identifier: {} }]) {
+    await assert.rejects(apps.linear.watchIssue(async () => ({ data: { issue: { ...issue, ...broken } } }), "uuid", false));
+  }
+  for (const badPage of [{}, { pageInfo: { hasNextPage: true } }, { nodes: [] },
+    { nodes: [...states.nodes, { id: "other", name: "DONE" }] }, { nodes: [issue.state, issue.state] }]) {
+    const team = { states: { ...states, ...badPage } };
+    if (!Object.keys(badPage).length) delete team.states.pageInfo;
+    await assert.rejects(apps.linear.watchIssue(async () => ({ data: { issue: { ...issue, team } } }), "ENG-42", true));
+  }
 });
 
 test("Asana keeps project and assignee filters separate and requests notes only for a single task", async () => {

@@ -17,6 +17,7 @@ const { final } = await import("./helpers/model-replies.js");
 const { createChatManager, createChatListStore } = await import("../src/desktop/chats.js");
 const { stageAttachmentFromBytes, unstageAttachment } = await import("../src/attachments.js");
 const { createModelDone, windowInFront } = await import("../src/desktop/chats/model-done.js");
+const { createAttentionNotifier } = await import("../src/desktop/attention.js");
 const { preferencesView, checkPreferenceChanges } = await import("../src/desktop/preferences.js");
 const { createStore, receiveEvents, undoShowsChat } = await import("../src/desktop/renderer/chat-store.js");
 mkdirSync(CONFIG_DIR);
@@ -152,6 +153,63 @@ test("opening a page over the chat leaves it; coming back sees it", async () => 
   assert.equal(summaryOf(manager, first).settled, true);
   assert.throws(() => manager.setInView("no"), /Invalid view state/);
   await manager.quitAll({ timeoutMs: 2000 });
+});
+
+test("a blocked task behind History stays unread until the chat is visible and focused, in either order (#1158)", async t => {
+  let front = true;
+  const notices = [];
+  const attention = createAttentionNotifier({ attending: () => front, flash() {}, notify: notice => notices.push(notice) });
+  const { manager, first, events } = await managerWith({ onScreen: () => front, onRun: attention.run });
+  t.after(() => manager.quitAll({ timeoutMs: 2000 }));
+  const finish = () => {
+    manager.get(first).ui.beginRun();
+    manager.get(first).ui.endRun("Blocked");
+  };
+  const check = (unseen, reason) => {
+    const expected = [unseen ? "error" : "idle", unseen, "Blocked"];
+    const state = chat => [chat.status, chat.unseen, chat.outcome];
+    assert.deepEqual(state(summaryOf(manager, first)), expected, reason);
+    const last = events.findLast(event => event.type === "chats:status");
+    assert.deepEqual(state(last.chats.find(chat => chat.id === first)), expected, "the sidebar receives the change");
+  };
+
+  manager.setInView(false);
+  finish();
+  check(true, "History covers the selected chat");
+  assert.deepEqual(notices.map(item => item.chatId), [first], "a focused page cannot suppress the failure alert");
+  manager.windowShown();
+  check(true, "focus alone cannot show the chat");
+  manager.setInView(true);
+  check(false, "revealing the chat in front acknowledges it");
+
+  front = false;
+  finish();
+  check(true, "a visible but unfocused chat is unread");
+  manager.setInView(false);
+  manager.setInView(true);
+  check(true, "revealing it while unfocused cannot acknowledge it");
+  front = true;
+  manager.windowShown();
+  check(false, "focus arrives last");
+  finish();
+  check(false, "a visible failure is seen immediately");
+  assert.equal(notices.length, 2, "only the two hidden failures notified");
+});
+
+test("neither automatic nor explicit selection reads a hidden chat (#1158)", async t => {
+  const { manager, first } = await managerWith();
+  t.after(() => manager.quitAll({ timeoutMs: 2000 }));
+  const other = await newChat(manager);
+  manager.setInView(false);
+  manager.get(first).ui.beginRun();
+  manager.get(first).ui.endRun("Blocked");
+  await manager.close(other);
+  assert.equal(manager.activeChatId, first);
+  assert.equal(summaryOf(manager, first).unseen, true, "closing the other chat leaves the failure unread");
+  manager.activate(first);
+  assert.equal(summaryOf(manager, first).status, "error");
+  manager.setInView(true);
+  assert.equal(summaryOf(manager, first).unseen, false);
 });
 
 test("a new message before the move cancels it", async () => {

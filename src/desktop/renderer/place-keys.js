@@ -9,7 +9,7 @@ const OPEN_OVER = `${MENUS_AND_DIALOGS}, #activity:not([hidden])`;
 
 // An Escape of its own that nothing has taken.
 function freeEscape(event) {
-  if (event.key !== 'Escape' || event.defaultPrevented) return false;
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return false;
   return !(event.ctrlKey || event.metaKey || event.altKey || event.shiftKey);
 }
 
@@ -19,7 +19,7 @@ function inField(event) {
 }
 
 export function escapeGoesBack(event, doc) {
-  if (!freeEscape(event) || event.isComposing || event.repeat || doc.querySelector(OPEN_OVER)) return false;
+  if (!freeEscape(event) || event.repeat || doc.querySelector(OPEN_OVER)) return false;
   // Ctrl+, starts in search. Clear a query before leaving the
   // page, and never treat a held key or IME cancellation as a second press.
   return !inField(event) || (event.target.dataset?.pageSearch === 'true' && event.target.value === '');

@@ -15,7 +15,16 @@ import { ARTIFACT_ID } from '../artifacts/store.js';
 import { configWarningList } from './config-warnings.js';
 import { botKnowledge } from '../bot-knowledge.js';
 import { isBotId } from '../bot-tasks.js';
-import { sourceChars, taskSource } from '../task-sources.js';
+import { taskSource } from '../task-sources.js';
+import { messageChars } from './chats/replay-buffer.js';
+
+// Never pass the stored attachment records (including private paths) to
+// the renderer. An explicit empty list means all of the text was typed.
+function attachmentFields(source) {
+  if (!Array.isArray(source?.attachmentNames)) return {};
+  const attachmentNames = source.attachmentNames.filter(name => typeof name === 'string' && name && !/[\\/\r\n]/.test(name));
+  return { attachmentNames, ...(attachmentNames.length && typeof source.prompt === 'string' && { prompt: source.prompt }) };
+}
 
 // Command-safety findings as plain, bounded strings: { category, label, reason }.
 const MAX_RISK_FINDINGS = 20;
@@ -237,15 +246,17 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
     // messages. A single large entry travels whole, as it does in message().
     restoreMessages(history) {
       let entries = [], chars = 0;
-      for (const { role, text, sources, receipt, artifactId } of history) {
-        const size = text.length + sourceChars(sources) + (receipt ? JSON.stringify(receipt).length : 0);
+      for (const row of history) {
+        const { role, text, sources, receipt, artifactId } = row;
+        const entry = { id: ++serial, role: String(role), text: String(text), ...(sources?.length && { sources }),
+          ...(receipt && { receipt }), ...(artifactId && { artifactId }), ...attachmentFields(row) };
+        const size = messageChars(entry);
         if (entries.length && (entries.length >= 1024 || chars + size > 256_000)) {
           emit('history', { entries });
           entries = [];
           chars = 0;
         }
-        entries.push({ id: ++serial, role: String(role), text: String(text), ...(sources?.length && { sources }),
-          ...(receipt && { receipt }), ...(artifactId && { artifactId }) });
+        entries.push(entry);
         chars += size;
       }
       if (entries.length) emit('history', { entries });
@@ -253,6 +264,7 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
     // options.retry: a failed chat turn that "Try again" can repeat (/continue).
     message(role, text, options = {}) {
       const entry = { id: ++serial, role: String(role), text: String(text), ...(options?.receipt && { receipt: options.receipt }), ...(options?.retry === true ? { retry: true } : {}) };
+      if (role === 'YOU' || role === 'HISTORY') Object.assign(entry, attachmentFields(options));
       if (options?.sources?.length) entry.sources = options.sources;
       if (options?.artifactId) entry.artifactId = options.artifactId;
       if (/ERROR/.test(entry.role)) recordDiagnostic('ui_error', { error: entry.text });

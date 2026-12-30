@@ -64,6 +64,18 @@ const SIGN_IN_METHODS = ['browser', 'device_code'];
 const MAX_RESTORE_TEXT = 100_000;
 
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// Staged files belong to the old process. Only the need to review them
+// travels with the draft, never file names, paths, IDs or pending reads.
+// Older records can have just a chat id and the text.
+function restartRestoreOf(value) {
+  if (!isPlainObject(value) || typeof value.chatId !== 'string' || !CHAT_ID.test(value.chatId)) return null;
+  const { chatId, text = '', mode, review } = value;
+  if (typeof text !== 'string' || text.length > MAX_RESTORE_TEXT) return null;
+  if (mode !== undefined && mode !== 'queue' && mode !== 'side') return null;
+  if (review !== undefined && review !== 'files' && review !== 'destination') return null;
+  return { chatId, text, ...(mode && { mode }), ...(review && { review }) };
+}
 // An error report's frame names: at most 25, each at most 200 characters.
 const validFrames = list => Array.isArray(list) && list.length <= 25 && list.every(frame => typeof frame === 'string' && frame.length <= 200);
 
@@ -114,9 +126,9 @@ const CHECKS = Object.freeze({
     CHECKS.string(value.chatId, { pattern: 'CHAT_ID' }) && CHECKS.string(value.replyId, { pattern: 'REPLY_ID' }) &&
     CHECKS.botInvites(value.botIds, max) && value.botIds.length > 0),
   samples: value => value instanceof Float32Array && value.length > 0 && value.length <= MAX_DICTATION_SAMPLES,
-  // What Restart hands the next window: null, or { chatId, text }.
-  restartRestore: value => value === null || (isPlainObject(value) && typeof value.chatId === 'string' && CHAT_ID.test(value.chatId)
-    && typeof value.text === 'string' && value.text.length <= MAX_RESTORE_TEXT),
+  dictationOptions: value => isPlainObject(value) && CHECKS.string(value.recordingId, { pattern: 'REPLY_ID' })
+    && (value.draft === undefined || typeof value.draft === 'boolean'),
+  restartRestore: value => value === null || (typeof value?.text === 'string' && restartRestoreOf(value) !== null),
 });
 
 // shape name -> (value, options) => the value sent on: a copy with only the
@@ -126,8 +138,8 @@ const SHAPES = Object.freeze({
   bounds: value => (value === null ? null : { x: value.x, y: value.y, width: value.width, height: value.height }),
   credential: value => (value === null ? null : { username: value.username, password: value.password }),
   errorReport: value => ({ kind: value.kind, area: value.area, name: value.name, frames: [...value.frames], components: [...value.components] }),
-  dictationOptions: value => ({ draft: value?.draft === true }),
-  restartRestore: value => (value === null ? null : { chatId: value.chatId, text: value.text }),
+  dictationOptions: value => ({ recordingId: value.recordingId, draft: value.draft === true }),
+  restartRestore: restartRestoreOf,
   // Text of at most max characters, or null for anything else.
   textOrNull: (value, { max }) => (typeof value === 'string' && value.length <= max ? value : null),
 });
@@ -362,6 +374,7 @@ const METHODS = [
   {"path":"subagents.create","channel":"subagent-create","params":[{"name":"fields"}]},
   {"path":"subagents.remove","channel":"subagent-delete","params":[{"name":"name","check":["string"]}],"invalid":"Invalid subagent."},
   {"path":"customTools","channel":"custom-tools","params":[]},
+  {"path":"libraryCounts","channel":"library-counts","params":[]},
   {"path":"memories","channel":"memories","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."}]},
   {"path":"relatedMemories","channel":"memory-related","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"query","check":["string",{"nonBlank":true,"max":512}]}],"invalid":"Invalid memory query."},
   {"path":"saveMemory","channel":"memory-save","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"fields","check":["plainObject"]}],"invalid":"Invalid memory."},
@@ -391,7 +404,8 @@ const METHODS = [
   {"path":"review.mark","channel":"review-mark","params":[{"name":"id","check":["string",{"max":160,"nonBlank":true}]},{"name":"done","check":["boolean"]}],"invalid":"Invalid review."},
   {"path":"review.continue","channel":"review-continue","params":[{"name":"id","check":["string",{"max":160,"nonBlank":true}]},{"name":"ticket","check":["string",{"pattern":"PERMISSION_RULE_ID"}]},{"name":"edit","check":["reviewEdit"],"optional":true}],"invalid":"Invalid review decision."},
   {"path":"schedule","channel":"schedule","params":[]},
-  {"path":"events.source","channel":"event-source","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]]},{"name":"source","check":["oneOf",["file","outlook","gmail","task"]]},{"name":"taskId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"default":null},{"name":"pickFolder","check":["boolean"],"default":false}],"invalid":"Invalid event source."},
+  {"path":"events.source","channel":"event-source","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]]},{"name":"source","check":["oneOf",["file","outlook","gmail","linear","task"]]},{"name":"taskId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"default":null},{"name":"pickFolder","check":["boolean"],"default":false}],"invalid":"Invalid event source."},
+  {"path":"events.linearStatuses","channel":"event-linear-statuses","params":[{"name":"choice","check":["string",{"nonBlank":true,"max":64}]},{"name":"issue","check":["string",{"nonBlank":true,"max":64}]}],"invalid":"Invalid Linear issue."},
   {"path":"events.create","channel":"event-create","params":[{"name":"choice","check":["string",{"nonBlank":true,"max":64}]},{"name":"fields","check":["plainObject"]}],"invalid":"Invalid event trigger."},
   {"path":"brief.status","channel":"brief-status","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]]},{"name":"keys"}],"invalid":"Invalid brief items."},
   {"path":"brief.change","channel":"brief-change","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]]},{"name":"key","check":["string",{"min":64,"max":64}]},{"name":"action","check":["oneOf",["dismiss","resolve","today","tomorrow","date","undo"]]},{"name":"date","check":["string",{"max":10}]},{"name":"revision","check":["nullOr",["string",{"min":36,"max":36}]]}],"invalid":"Invalid brief decision."},
@@ -399,13 +413,14 @@ const METHODS = [
   {"path":"taskHistory.reset","channel":"task-history-reset","params":[{"name":"id","check":["string",{"pattern":"BOT_ID"}]},{"name":"revision","check":["string",{"nonBlank":true,"max":64}]}],"invalid":"Invalid task history."},
   {"path":"outlook.threads","channel":"outlook-threads","params":[{"name":"subject","check":["string",{"max":120}]},{"name":"hint","check":["string",{"max":2048}],"default":""}],"invalid":"Invalid Outlook subject."},
   {"path":"outlook.watch","channel":"outlook-watch","params":[{"name":"choice","check":["string",{"nonBlank":true,"max":64}]},{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]]},{"name":"mode","check":["oneOf",["reply","deadline","both"]]},{"name":"minutes","check":["oneOf",[5,15,30,60,240,1440]]},{"name":"deadline","check":["integer",{"min":1}]}],"invalid":"Invalid Outlook watch."},
-  {"path":"gmail.threads","channel":"gmail-threads","params":[{"name":"subject","check":["string",{"max":120}]},{"name":"hint","check":["string",{"max":2048}],"default":""}],"invalid":"Invalid Gmail subject."},
+  {"path":"gmail.threads","channel":"gmail-threads","params":[{"name":"subject","check":["string",{"max":120}]},{"name":"hint","check":["string",{"max":2048}],"default":""},{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]]}],"invalid":"Invalid Gmail search."},
   {"path":"gmail.watch","channel":"gmail-watch","params":[{"name":"choice","check":["string",{"nonBlank":true,"max":64}]},{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]]},{"name":"mode","check":["oneOf",["reply","deadline","both"]]},{"name":"minutes","check":["oneOf",[5,15,30,60,240,1440]]},{"name":"deadline","check":["integer",{"min":1}]}],"invalid":"Invalid Gmail watch."},
   {"path":"createScheduledTask","channel":"schedule-create","params":[{"name":"fields"}]},
   {"path":"scheduleAction","channel":"schedule-action","params":[{"name":"id","check":["string"]},{"name":"action","check":["string"]},{"name":"payload","default":null}],"invalid":"Invalid scheduled task action."},
   {"path":"bots.view","channel":"bots","params":[]},
   {"path":"bots.create","channel":"bot-create","params":[{"name":"fields"}]},
-  {"path":"bots.openFolder","channel":"bot-folder","params":[{"name":"id","check":["nullOr",["string",{"pattern":"BOT_ID"}]]}],"invalid":"Invalid bot."},
+  {"path":"bots.taskSources","channel":"task-sources","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]]},{"name":"taskId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"default":null},{"name":"includeFolder","check":["boolean"],"default":false}],"invalid":"Invalid task."},
+  {"path":"bots.openFolder","channel":"bot-folder","params":[{"name":"id","check":["nullOr",["string",{"pattern":"BOT_ID"}]]},{"name":"taskId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"default":null}],"invalid":"Invalid bot."},
   {"path":"bots.action","channel":"bot-action","params":[{"name":"id","check":["string"]},{"name":"action","check":["string"]},{"name":"payload","default":null}],"invalid":"Invalid bot action."},
   {"path":"bots.notebookHistory","channel":"bot-notebook-history","params":[{"name":"id","check":["string",{"pattern":"BOT_ID"}]}],"invalid":"Invalid bot."},
   {"path":"bots.chat","channel":"bot-chat","params":[{"name":"id","check":["string",{"pattern":"BOT_ID"}]}],"invalid":"Invalid bot."},
@@ -437,15 +452,17 @@ const METHODS = [
   {"path":"updates.install","channel":"update-install","params":[]},
   {"path":"updates.turnOnAutomatic","channel":"update-automatic","params":[]},
   {"path":"updates.restart","channel":"update-restart","params":[{"name":"restore","check":["restartRestore"],"default":null,"shape":["restartRestore"]}],"invalid":"Invalid restart request."},
+  {"path":"updates.allowTrayRestart","channel":"update-allow-tray-restart","params":[{"name":"request","check":["integer",{"min":1}]}],"invalid":"Invalid tray restart request."},
   {"path":"updates.retry","channel":"update-retry","params":[{"name":"restore","check":["restartRestore"],"default":null,"shape":["restartRestore"]}],"invalid":"Invalid restart request."},
   {"path":"updates.dismissFallback","channel":"update-dismiss-fallback","params":[]},
   {"path":"connections.apps.status","channel":"apps-status","params":[]},
-  {"path":"connections.apps.connect","channel":"apps-connect","params":[{"name":"app","check":["string",{"min":1,"max":26,"nonBlank":true}]},{"name":"token","check":["string",{"min":6,"max":8192,"nonBlank":true}]},{"name":"remember","check":["boolean"]},{"name":"scheduled","check":["boolean"]}],"invalid":"Invalid app connection."},
-  {"path":"connections.apps.google","channel":"apps-google","params":[{"name":"scopes","check":["appScopes"]},{"name":"remember","check":["boolean"]},{"name":"scheduled","check":["boolean"]}],"invalid":"Invalid Google access request."},
-  {"path":"connections.apps.tanium","channel":"apps-tanium","params":[{"name":"host","check":["string",{"min":4,"max":320,"nonBlank":true}]},{"name":"key","check":["string",{"min":6,"max":8192,"nonBlank":true}]},{"name":"remember","check":["boolean"]},{"name":"scheduled","check":["boolean"]},{"name":"api","check":["oneOf",["gateway","gateway-cac","server"]],"optional":true},{"name":"c2c","check":["boolean"],"optional":true}],"invalid":"Invalid Tanium connection."},
+  {"path":"connections.apps.connect","channel":"apps-connect","params":[{"name":"app","check":["string",{"min":1,"max":26,"nonBlank":true}]},{"name":"token","check":["string",{"min":6,"max":8192,"nonBlank":true}]},{"name":"remember","check":["boolean"]},{"name":"scheduled","check":["boolean"]},{"name":"botIds","check":["nullOr",["botInvites",41]],"optional":true}],"invalid":"Invalid app connection."},
+  {"path":"connections.apps.google","channel":"apps-google","params":[{"name":"scopes","check":["appScopes"]},{"name":"remember","check":["boolean"]},{"name":"scheduled","check":["boolean"]},{"name":"botIds","check":["nullOr",["botInvites",41]],"optional":true}],"invalid":"Invalid Google access request."},
+  {"path":"connections.apps.tanium","channel":"apps-tanium","params":[{"name":"host","check":["string",{"min":4,"max":320,"nonBlank":true}]},{"name":"key","check":["string",{"min":6,"max":8192,"nonBlank":true}]},{"name":"remember","check":["boolean"]},{"name":"scheduled","check":["boolean"]},{"name":"api","check":["oneOf",["gateway","gateway-cac","server"]],"optional":true},{"name":"c2c","check":["boolean"],"optional":true},{"name":"botIds","check":["nullOr",["botInvites",41]],"optional":true}],"invalid":"Invalid Tanium connection."},
   {"path":"connections.apps.cancel","channel":"apps-cancel","params":[]},
   {"path":"connections.apps.refresh","channel":"apps-refresh","params":[{"name":"app","check":["string",{"min":1,"max":26,"nonBlank":true}]}],"invalid":"Invalid app."},
   {"path":"connections.apps.disconnect","channel":"apps-disconnect","params":[{"name":"app","check":["string",{"min":1,"max":26,"nonBlank":true}]}],"invalid":"Invalid app."},
+  {"path":"connections.apps.botAccess","channel":"apps-bot-access","params":[{"name":"app","check":["string",{"min":1,"max":26,"nonBlank":true}]},{"name":"botIds","check":["nullOr",["botInvites",41]]},{"name":"revision","check":["string",{"min":64,"max":64}]}],"invalid":"Invalid bot access."},
   {"path":"connections.apps.scheduled","channel":"apps-scheduled","params":[{"name":"app","check":["string",{"min":1,"max":26,"nonBlank":true}]},{"name":"allow","check":["boolean"]}],"invalid":"Invalid app access."},
   {"path":"connections.status","channel":"connections","params":[]},
   {"path":"connections.signIn","channel":"connection-sign-in","params":[{"name":"options","check":["signIn"],"default":{}}],"invalid":"Invalid sign-in request."},
@@ -462,7 +479,8 @@ const METHODS = [
   {"path":"dictation.cancel","channel":"dictation-cancel","params":[]},
   {"path":"dictation.remove","channel":"dictation-remove","params":[]},
   {"path":"dictation.prepare","channel":"dictation-prepare","params":[]},
-  {"path":"dictation.transcribe","channel":"dictation-transcribe","params":[{"name":"samples","check":["samples"]},{"name":"options","shape":["dictationOptions"]}],"invalid":"Invalid recording."},
+  {"path":"dictation.transcribe","channel":"dictation-transcribe","params":[{"name":"samples","check":["samples"]},{"name":"options","check":["dictationOptions"],"shape":["dictationOptions"]}],"invalid":"Invalid recording."},
+  {"path":"dictation.cancelTranscription","channel":"dictation-cancel-transcription","params":[{"name":"recordingId","check":["string",{"pattern":"REPLY_ID"}]}],"invalid":"Invalid recording."},
 ];
 
 contextBridge.exposeInMainWorld(BRIDGE_NAME, createBridge({ ipcRenderer, webUtils }, METHODS));

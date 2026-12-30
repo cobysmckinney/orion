@@ -1,10 +1,10 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
-import { Button, ConfirmButton, FormError, SearchField, Toggle, useLoader, useOfferedFilter, usePoll, Select } from './ui.jsx';
+import React, { useRef, useState } from 'react';
+import { Button, FormError, SearchField, Toggle, useLoader, useOfferedFilter, usePoll, Select } from './ui.jsx';
 import { LoadError } from './LoadError.jsx';
 import { Icon } from './Icons.jsx';
+import { AccountActions, AccountBots, AccountImpact, ManageBots } from './AccountBots.jsx';
 import { AppMark } from './AppMarks.jsx';
 import { DirectoryPicker } from './DirectoryPicker.jsx';
-import { OptionalSkillRow } from './OptionalSkillRow.jsx';
 import { useSubmission } from './EditorForm.jsx';
 import { matchingApps, sortedApps } from './app-directory.js';
 
@@ -28,6 +28,7 @@ function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi
   const host = useRef(null);
   const [remember, setRemember] = useState(Boolean(directory.storage) && app.id !== 'tanium');
   const [scheduled, setScheduled] = useState(false);
+  const [botIds, setBotIds] = useState(app.botIds ?? null);
   const [c2c, setC2c] = useState(false);
   const [selected, setSelected] = useState([]);
   const google = app.id === 'google';
@@ -43,16 +44,16 @@ function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi
   }
   function connect(event) {
     event.preventDefault();
-    if (busy) return;
-    if (google) return run(() => api.connections.apps.google(selected, remember, scheduled));
+    if (busy || botIds?.length === 0) return;
+    if (google) return run(() => api.connections.apps.google(selected, remember, scheduled, botIds));
     const value = token.current.value.trim();
     token.current.value = '';
     if (tanium) {
       const address = host.current.value.trim();
       host.current.value = '';
-      return run(() => api.connections.apps.tanium(address, value, remember, scheduled, taniumApi, c2c));
+      return run(() => api.connections.apps.tanium(address, value, remember, scheduled, taniumApi, c2c, botIds));
     }
-    run(() => api.connections.apps.connect(app.id, value, remember, scheduled));
+    run(() => api.connections.apps.connect(app.id, value, remember, scheduled, botIds));
   }
   return <form className="app-setup" onSubmit={connect} autoComplete="off">
     <div>
@@ -95,11 +96,13 @@ function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi
       ? <Toggle label="Remember on this computer" description={'Stored ' + directory.storage + '.'}
           checked={remember} onChange={value => { setRemember(value); if (!value) setScheduled(false); }} />
       : <p className="subtext">Secure storage is unavailable. This connection ends when you close Gizmo.</p>}
-    {!cac && remember && <Toggle label="Allow scheduled reads" description="Let scheduled tasks use this account when you’re away."
+    <AccountBots directory={directory} ids={botIds} onChange={setBotIds} disabled={busy} />
+    {!cac && remember && <Toggle label="Allow scheduled reads" description="Let the chosen bots read this account when you’re away."
       checked={scheduled} onChange={setScheduled} />}
-    <p className="subtext">Any bot can read this account in chat. Results go to your model provider.</p>
+    {remember && scheduled && <AccountImpact directory={directory} app={app} before={[]} after={botIds} />}
+    <p className="subtext">The chosen bots can read this account in chat. Results go to your model provider.</p>
     <div>
-      <Button type="submit" variant="primary" disabled={busy || (google && !selected.length)}>
+      <Button type="submit" variant="primary" disabled={busy || botIds?.length === 0 || (google && !selected.length)}>
         {google ? 'Choose client file and sign in' : cac ? 'Choose certificate and connect' : 'Check and connect'}
       </Button>
     </div>
@@ -114,15 +117,9 @@ function ManageApp({ app, directory, run, busy }) {
       <p>{connection.session ? 'Connected until Gizmo closes.' : 'Saved on this computer.'}
         {' '}Last checked {new Date(connection.checkedAt).toLocaleString()}.</p>
       {granted.length > 0 && <p>Allowed apps · {granted.join(', ')}</p>}
-      {!connection.session && <Toggle label="Allow scheduled reads" description="Let scheduled tasks use this account when you’re away."
-        disabled={busy} checked={connection.scheduled} onChange={value => run(() => api.connections.apps.scheduled(app.id, value))} />}
+      <ManageBots key={connection.accessRevision} app={app} directory={directory} run={run} busy={busy} />
     </>}
-    <div className="wrap-row">
-      {!connection.removing && <Button small disabled={busy} onClick={() => run(() => api.connections.apps.refresh(app.id))}>Check now</Button>}
-      <ConfirmButton className="text-button small-button" confirmLabel="Confirm disconnect" disabled={busy}
-        onConfirm={() => run(() => api.connections.apps.disconnect(app.id))}>{connection.removing ? 'Retry disconnect' : 'Disconnect'}</ConfirmButton>
-    </div>
-    <p className="subtext">Disconnecting removes Gizmo’s local sign-in. You can also revoke access in {app.name}.</p>
+    <AccountActions key={connection.accessRevision} app={app} directory={directory} run={run} busy={busy} />
   </div>;
 }
 
@@ -146,7 +143,14 @@ function AppContents({ app, directory, run, busy, onError }) {
   // Keep the selected API across a failed check. The host and token are cleared.
   const [taniumApi, setTaniumApi] = useState('gateway');
   if (directory?.demo) return <AppPreview app={app} />;
-  if (app.panel) return app.panel;
+  if (app.panel) return <>
+    {app.account && <p className="subtext">Shared across all bots. {app.id === 'github'
+      ? 'Switching or signing out changes GitHub CLI on this computer for every bot that uses it.'
+      : 'Signing out affects every bot and task that uses Microsoft 365.'}
+      {directory?.bots?.length > 0 && <> Bots with access include {directory.bots.map(bot => bot.name).join(', ')}.</>}
+    </p>}
+    {app.panel}
+  </>;
   const pending = directory.pending?.app === app.id && directory.pending.phase;
   return <>
     {app.problem && <FormError>{app.problem}</FormError>}
@@ -168,16 +172,18 @@ function AppContents({ app, directory, run, busy, onError }) {
   </>;
 }
 
-function AppRow({ app, expanded, onSelect, demo, browse, children }) {
+function AppRow({ app, expanded, onSelect, demo, directory, children }) {
   const { id, name, connected, account, problem, waiting } = app;
   const status = waiting ? 'Connecting…' : problem ? 'Check access' : connected ? 'Connected'
-    : browse ? (demo ? 'Details' : 'Connect') : demo ? '' : 'Set up';
+    : demo ? '' : 'Set up';
+  const ids = app.connection?.botIds;
+  const scope = ids == null ? 'All bots' : directory?.bots?.filter(bot => ids.includes(bot.id)).map(bot => bot.name).join(', ') || 'No current bots';
   return <li id={'settings-connection-' + id}>
     <button type="button" className="app-row" aria-expanded={expanded} onClick={onSelect}>
       <AppMark id={id} />
-      <span className="app-identity"><strong>{name}</strong><small>{account || app.description}</small></span>
+      <span className="app-identity"><strong>{name}</strong><small>{account || app.description}{connected && <> · {scope}</>}</small></span>
       {status && <span className={'app-state' + (problem ? ' app-issue' : connected ? ' app-connected' : '')}>{status}</span>}
-      {(!browse || expanded) && <Icon name="chevron" size={15} />}
+      <Icon name="chevron" size={15} />
     </button>
     {expanded && <div className="app-details">{children}</div>}
   </li>;
@@ -189,100 +195,57 @@ const categoryIcons = {
   Product: 'agents', Productivity: 'clock', Projects: 'pin', Windows: 'monitor', Writing: 'pencil',
 };
 
-function CategoryPicker({ categories, connected, browse, appCount, filter, onChoose }) {
+function CategoryPicker({ categories, connected, appCount, filter, onChoose }) {
   const options = [
-    { id: '', name: browse ? 'All categories' : `All apps (${appCount})`, icon: 'layers' },
-    { id: 'connected', name: `${browse ? 'In use' : 'Connected'} (${connected})`, icon: 'pulse' },
+    { id: '', name: `All apps (${appCount})`, icon: 'layers' },
+    { id: 'connected', name: `Connected (${connected})`, icon: 'pulse' },
     ...categories.map(name => ({ id: name, name, icon: categoryIcons[name] ?? 'folder' })),
   ];
-  return <DirectoryPicker kind="category" label={browse ? 'Filter directory' : 'Filter apps'} current={options.find(item => item.id === filter)}
+  return <DirectoryPicker kind="category" label="Filter apps" current={options.find(item => item.id === filter)}
     options={options} onChoose={onChoose} renderOption={item => <>
       <Icon name={item.icon} size={17} /><span>{item.name}</span>
     </>} />;
 }
 
-export function AppDirectory({ nativeApps, onError, library }) {
+export function AppDirectory({ nativeApps, onError, only, initialApp }) {
   const request = useLoader(() => api.connections.apps.status());
   const { data, reload, setData } = request;
   const { saving, run, error } = useSubmission(async action => setData(await action()));
   usePoll(Boolean(data?.pending) && !saving, reload, 600);
   const [search, setSearch] = useState('');
-  const [open, setOpen] = useState(null);
-  const [section, setSection] = useState('');
-  const focusApp = useRef(null);
+  const [open, setOpen] = useState(only ?? initialApp ?? null);
   const searchField = useRef(null);
-  const appsTab = useRef(null);
-  useLayoutEffect(() => {
-    if (open && focusApp.current === open) {
-      document.getElementById('settings-connection-' + open)?.querySelector('.app-row')?.focus();
-      focusApp.current = null;
-    }
-  }, [open]);
   const thirdParty = (data?.apps ?? []).map(app => ({
     ...app, account: app.connection?.account, connected: Boolean(app.connection && !app.connection.removing),
     waiting: app.id === data.pending?.app, problem: app.problem || (app.connection?.removing && 'Unlock secure storage to finish disconnecting.'),
   }));
   const apps = sortedApps([...nativeApps, ...thirdParty]);
-  const skills = (library?.options ?? []).map(skill => ({
-    ...skill, connected: skill.enabled && !skill.conflict,
-  }));
-  const catalog = section === 'apps' ? apps : section === 'skills' ? skills : [...apps, ...skills];
-  const categories = [...new Set(catalog.map(app => app.category))].sort();
-  const connected = catalog.filter(app => app.connected).length;
+  const categories = [...new Set(apps.map(app => app.category))].sort();
+  const connected = apps.filter(app => app.connected).length;
   const [filter, setFilter] = useOfferedFilter(['connected', ...categories]);
-  const visible = section === 'skills' ? [] : matchingApps(apps, filter, search);
-  const matching = section === 'apps' ? [] : matchingApps(skills, filter, search);
-  const placeholder = library ? 'Search apps and skills' : 'Find an app';
+  const visible = matchingApps(apps, filter, search);
   const filterBy = value => { setFilter(value); setOpen(null); };
-  const choose = (id, category = '') => { setSection(id); setSearch(''); filterBy(category); };
-  const showApp = app => {
-    focusApp.current = app.id;
-    setSearch(app.name);
-    setFilter('');
-    setSection('apps');
-    setOpen(app.id);
-  };
-  // In All, keep both apps and skills near the top without repeating an
-  // account row. Searching and filtering show the complete matches.
-  const browse = Boolean(library);
-  const split = browse && !section && !filter && !search.trim() && visible.length > 6;
   const rows = items => <ul className="app-list">{items.map(app =>
-    <AppRow key={app.id} app={app} demo={data?.demo} browse={browse} expanded={open === app.id} onSelect={() => setOpen(open === app.id ? null : app.id)}>
+    <AppRow key={app.id} app={app} demo={data?.demo} directory={data} expanded={open === app.id} onSelect={() => setOpen(open === app.id ? null : app.id)}>
       <AppContents app={app} directory={data} run={run} onError={onError} busy={saving || Boolean(data?.pending)} />
     </AppRow>)}</ul>;
+  if (only) return <div className="app-directory">
+    <LoadError request={request} label="account" />
+    <FormError>{error}</FormError>
+    {!data && !request.error && <p role="status">Loading account…</p>}
+    {data && rows(apps.filter(app => app.id === only))}
+  </div>;
   return <div id="settings-apps" className="app-directory">
     <div className="app-search wrap-row">
-      <SearchField inputRef={searchField} value={search} onChange={value => { setSearch(value); setOpen(null); }} label={placeholder} placeholder={placeholder} />
-      <CategoryPicker categories={categories} connected={connected} browse={browse} appCount={apps.length}
+      <SearchField inputRef={searchField} value={search} onChange={value => { setSearch(value); setOpen(null); }} label="Find an app" placeholder="Find an app" />
+      <CategoryPicker categories={categories} connected={connected} appCount={apps.length}
         filter={filter} onChoose={filterBy} />
     </div>
-    {library && <div role="group" aria-label="Browse" className="directory-tabs wrap-row">
-      {[['', 'All'], ['apps', 'Apps'], ['skills', 'Skills']].map(([id, label]) =>
-        <button key={id} ref={id === 'apps' ? appsTab : null} type="button" aria-pressed={section === id && !filter} onClick={() => choose(id)}>{label}
-          {id && <span>{id === 'skills' ? skills.length : apps.length}</span>}</button>)}
-      {['Productivity', 'Communication', 'Design', 'Development'].filter(category => categories.includes(category)).map(category =>
-        <button key={category} type="button" aria-pressed={filter === category} onClick={() => choose(section, filter === category ? '' : category)}>{category}</button>)}
-    </div>}
     <LoadError request={request} label="apps" />
     <FormError>{error}</FormError>
-    {data?.demo && <p className="settings-empty">{library ? 'Skill choices reset on reload. Connect accounts in the desktop app.' : 'Browse permissions here. Connect accounts in the desktop app.'}</p>}
-    {data && !visible.length && !matching.length && <p role="status" className="settings-empty">{library ? 'No matches.' : 'No matching apps.'}
-      <Button small variant="text" onClick={() => { choose(''); searchField.current?.focus(); }}>Show all</Button></p>}
-    {library && visible.length > 0 && <div className="shared-apps spread">
-      <h2>Apps <span>Shared across bots</span></h2>
-      {split && <Button variant="text" small onClick={() => { choose('apps'); appsTab.current?.focus(); }}>View all {apps.length}</Button>}
-    </div>}
-    {rows(split ? visible.slice(0, 6) : visible)}
-    {library && section !== 'apps' && (matching.length > 0 || filter === 'connected') && library.heading}
-    {library && matching.length > 0 &&
-      <ul className="app-list skill-options">{matching.map(skill =>
-        <OptionalSkillRow key={skill.name} skill={skill} apps={apps} library={library}
-          expanded={open === skill.name} onExpand={() => setOpen(open === skill.name ? null : skill.name)} onOpenApp={showApp} />)}
-      </ul>
-    }
-    {split && <>
-      <div className="shared-apps"><h2>More apps <span>Shared across bots</span></h2></div>
-      {rows(visible.slice(6))}
-    </>}
+    {data?.demo && <p className="settings-empty">Browse permissions here. Connect accounts in the desktop app.</p>}
+    {data && !visible.length && <p role="status" className="settings-empty">No matching apps.
+      <Button small variant="text" onClick={() => { setSearch(''); filterBy(''); searchField.current?.focus(); }}>Show all</Button></p>}
+    {rows(visible)}
   </div>;
 }

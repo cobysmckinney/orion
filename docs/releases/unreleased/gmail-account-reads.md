@@ -1,0 +1,1 @@
+Gizmo reads your saved account settings fewer times when listing Gmail conversations or checking Inbox rules. It still checks for account and permission changes before each request and before using the results.

@@ -43,6 +43,8 @@ const ENTRY_POINTS = {
   "apps/key-worker.js": [],
   "desktop/run-summary-worker.js": [],
   "desktop/history-worker.js": [],
+  "desktop/attachment-worker.js": [],
+  "desktop/library-counts-worker.js": [],
   "artifacts/preview-worker.js": [],
   "documents/xlsx-worker.js": [],
   "learning/session-search-worker.js": [],

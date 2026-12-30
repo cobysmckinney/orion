@@ -2,7 +2,7 @@ import React, { createContext, useContext, useLayoutEffect, useMemo, useRef } fr
 import { createMarkdownView, safeLinkUrl } from '../markdown.js';
 import { botMentions } from '../../bot-mentions.js';
 import { sentMessageParts } from './composer-input.js';
-import { referenceRanges, replyFileId } from './references.js';
+import { chipRanges, qualifyPaths, referenceRanges, replyFileId } from './references.js';
 import { copyText } from './clipboard.js';
 
 const api = window.orion;
@@ -15,8 +15,9 @@ function referenceRenderer(peers, reply, submitted) {
   // A sent message uses the same complete input as the invitation parser
   // in the composer. Trimming table cells or formatting text cannot create
   // a new invitation. Streaming replies only parse their unfinished lines.
-  const { prompt, attachments } = submitted === null ? { prompt: null } : sentMessageParts(submitted);
+  const { prompt, attachments } = submitted ? sentMessageParts(submitted.text, submitted.attachmentNames, submitted.prompt) : { prompt: null };
   const invitations = prompt === null ? null : botMentions(prompt, peers).invited;
+  const sentPaths = new Map();
   function append(parent, reference, raw) {
     const { kind, label, value } = reference;
     const button = document.createElement('button');
@@ -35,18 +36,26 @@ function referenceRenderer(peers, reply, submitted) {
     } else {
       button.title = 'Copy · ' + value;
       button.addEventListener('click', () => {
-        const show = result => { name.textContent = result; setTimeout(() => { name.textContent = label; }, 1500); };
+        const show = result => { name.textContent = result; setTimeout(() => { name.textContent = reference.label; }, 1500); };
         copyText(value).then(() => show('Copied'), () => show('Copy failed'));
       });
     }
     button.setAttribute('aria-label', value.includes(label) ? button.title : label + ' · ' + button.title);
     parent.append(button);
+    return name;
   }
   return {
     prompt,
-    // Filenames are separate from the user's Markdown. Even an unfinished
-    // code block must leave them outside the code and its copy action.
-    appendAttachments(parent) {
+    finishMessage(parent) {
+      // Lines, emphasis and cells split one submitted message into runs.
+      // Qualify across those runs without retaining any streamed reply DOM.
+      if (sentPaths.size > 1) {
+        qualifyPaths([...sentPaths.keys()]);
+        for (const [path, name] of sentPaths) if (name.textContent !== path.label) name.textContent = path.label;
+      }
+      sentPaths.clear();
+      // Even an unfinished code block must leave attachments outside the
+      // user's Markdown and its copy action.
       if (!attachments?.length) return;
       const list = document.createElement('p');
       for (const name of attachments) {
@@ -65,12 +74,13 @@ function referenceRenderer(peers, reply, submitted) {
     inline(source, offset) {
       const invited = invitations ?? botMentions(source, peers).invited;
       return (parent, text, from, appendText) => {
-        const ranges = referenceRanges(text, invited, reply?.files, invitations ? offset + from : from);
+        const ranges = chipRanges(text, invited, reply?.files, invitations ? offset + from : from);
         if (!ranges.length) return false;
         let start = 0;
         for (const range of ranges) {
           if (start < range.start) appendText(text.slice(start, range.start));
-          append(parent, range, text.slice(range.start, range.end));
+          const name = append(parent, range, text.slice(range.start, range.end));
+          if (invitations && range.kind !== 'mention') sentPaths.set(range, name);
           start = range.end;
         }
         if (start < text.length) appendText(text.slice(start));
@@ -150,12 +160,11 @@ function handleClick(event) {
 
 // One streaming view per message: finished blocks render once, and each
 // update only rebuilds the unfinished tail. Model text never becomes HTML.
-export function Markdown({ text, className = '', user = false }) {
+export function Markdown({ text, className = '', submitted = null }) {
   const target = useRef(null);
   const view = useRef(null);
   const peers = useContext(ChatReferences);
   const reply = useContext(ReplyReferences);
-  const submitted = user ? String(text ?? '') : null;
   const references = useMemo(() => peers && referenceRenderer(peers, reply, submitted), [peers, reply, submitted]);
   useLayoutEffect(() => {
     target.current.replaceChildren();
@@ -163,7 +172,7 @@ export function Markdown({ text, className = '', user = false }) {
   }, [references]);
   useLayoutEffect(() => {
     view.current.update(references?.prompt ?? text);
-    references?.appendAttachments(target.current);
+    references?.finishMessage(target.current);
     addCopyButtons(target.current);
   }, [text, references]);
   return <div className={`message-content ${className}`} ref={target} onClick={handleClick} />;

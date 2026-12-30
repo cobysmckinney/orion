@@ -270,7 +270,7 @@ How many requests your bots can work on at once in the desktop app. Changes appl
 
 ### NOTIFY_CHATS
 
-1 flashes the taskbar and shows a notification when a bot finishes or needs your approval or answer while Gizmo is in the background. The notification includes a title and status. It omits message text. Select it to return to the request.
+1 flashes the taskbar and shows a notification when a bot finishes or needs your approval or answer while Gizmo is in the background. You also get a notification if a task fails while a page or panel covers the chat. The notification includes a title and status. It omits message text. Select it to return to the request.
 
 *Default: 1 · Values: 1 or 0 · Changed in: Settings, General*
 

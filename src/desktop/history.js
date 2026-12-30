@@ -3,7 +3,8 @@ import { Worker } from 'node:worker_threads';
 import { randomBytes } from 'node:crypto';
 import { isBotId } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
-import { updateSavedConversation, historyStorage, SESSION_ID_PATTERN } from '../sessions.js';
+import { MAX_SESSION_BYTES, MAX_SESSION_MESSAGES } from '../constants.js';
+import { updateSavedConversation, historyStorage, sessionExists, SESSION_ID_PATTERN } from '../sessions.js';
 import { workerStop } from '../worker-stop.js';
 import { createWorkerQueue } from '../worker-queue.js';
 import { requireArtifactFile } from './artifact-files.js';
@@ -12,26 +13,33 @@ import { fileRevision } from '../file-writes.js';
 import { actionRows } from './action-rows.js';
 import { listFileChanges, undoFileChange, clearFileChanges } from '../file-undo.js';
 
-// Include work that has not been saved yet (recovery can be off). Bound
-// what is copied out of each live agent, even during a long streamed task.
-function liveWork(chat, includeFiles) {
-  const { agent } = chat;
-  const history = agent?.conversation ?? [];
+// Search normally needs only an excerpt of each live chat. With recovery
+// off, a request for earlier messages in the active chat needs the same
+// range as a save. Never copy file contents or tool results separately.
+function liveMessages(history, whole) {
   const messages = [];
-  let room = 100_000;
-  const oldest = Math.max(0, history.length - 2_000);
-  for (let i = history.length - 1; i >= oldest && room && messages.length < 400; i--) {
+  let room = whole ? MAX_SESSION_BYTES : 100_000;
+  const oldest = Math.max(0, history.length - (whole ? MAX_SESSION_MESSAGES : 2_000));
+  const limit = whole ? MAX_SESSION_MESSAGES : 400;
+  for (let i = history.length - 1; i >= oldest && room && messages.length < limit; i--) {
     const { role, content, attachments, sent_at } = history[i];
     if (role === 'tool' || typeof content !== 'string') continue;
     messages.push({ role, content: content.slice(0, room), sent_at,
       ...(attachments && { attachments: attachments.slice(0, 10).map(({ name }) => ({ name })) }) });
     room -= Math.min(content.length, room);
   }
+  return messages.reverse();
+}
+
+function liveWork(chat, includeFiles, searchActive) {
+  const { agent } = chat;
+  const history = agent?.conversation ?? [];
+  const unsaved = Boolean(searchActive && history.length && agent.recoveryId && !sessionExists(agent.recoveryId));
   return {
     owner: chat.botId ?? null, chatId: chat.id, sessionId: history.length ? agent.recoveryId : chat.restoreSessionId,
     conversationId: history.length ? agent.conversationId : null, at: chat.lastActivity,
     title: chat.botId ? '' : chat.title, pinned: agent?.kept, done: chat.settled, toolMode: agent?.toolMode,
-    messages: messages.reverse(), files: includeFiles && history.length ? liveFiles(chat) : [],
+    messages: liveMessages(history, unsaved), unsaved, files: includeFiles && history.length ? liveFiles(chat) : [],
   };
 }
 
@@ -87,12 +95,17 @@ function searchRange(scope = 'current', from = '', through = '') {
 function historyReferences() {
   const issued = new Map();
   function grant(chatId, active, items) {
+    // While refreshing this page a detail read can still be using its
+    // reference. Keep only exact matches that survived the refresh.
+    const previous = new Map(Array.from(issued, ([token, match]) => [JSON.stringify(match), token]));
+    issued.clear();
     for (const item of items) {
       const owner = item.owner === MAIN_BOT_IDENTITY.id ? null : item.owner;
       const id = item.attachmentId ?? item.artifactId;
       if (active === owner || !item.sessionId || (item.type !== 'chat' && !id)) continue;
-      item.reference = randomBytes(16).toString('hex');
-      issued.set(item.reference, { chatId, active, owner, sessionId: item.sessionId, id });
+      const match = { chatId, active, owner, sessionId: item.sessionId, id };
+      item.reference = previous.get(JSON.stringify(match)) ?? randomBytes(16).toString('hex');
+      issued.set(item.reference, match);
     }
   }
   function resolve(chatId, active, { sessionId, id, reference }) {
@@ -117,7 +130,9 @@ function historyReader(chats) {
   const search = createWorkerQueue(new URL('./history-worker.js', import.meta.url),
     { label: 'History', timeoutMs: 10_000, idleMs: 30_000, cooperative: true });
   const references = historyReferences();
+  let page = null;
   function cancelAll(chatId) {
+    if (!chatId || page?.chatId === chatId) page = null;
     references.clear(chatId);
     for (const entry of running.values()) if (!chatId || entry.chatId === chatId) entry.cancel(true);
     return true;
@@ -130,8 +145,14 @@ function historyReader(chats) {
     const owner = references.resolve(chatId, active, request);
     const { kind, sessionId } = request;
     if (kind !== 'search' && (typeof sessionId !== 'string' || !SESSION_ID_PATTERN.test(sessionId))) throw new Error('Invalid conversation.');
-    if (kind === 'search') cancelAll();
-    else running.get(kind)?.cancel(true);
+    if (kind === 'search') {
+      // The same query, filters and offset refresh the rows still on
+      // screen. Only a new page should interrupt its open reader.
+      const key = JSON.stringify([active, request]);
+      if (page?.chatId !== chatId || page.key !== key) cancelAll();
+      page = { chatId, key };
+    }
+    running.get(kind)?.cancel(true);
     const unavailable = kind === 'search' ? 'History could not be read. Try again.' : 'This saved item is no longer available. Refresh history.';
     if (kind === 'search') {
       const controller = new AbortController();
@@ -147,7 +168,8 @@ function historyReader(chats) {
           controller.signal.throwIfAborted();
           if (historyOwner(chats, chatId) !== active) throw new Error(unavailable);
           const files = ['all', 'files', 'documents'].includes(request.filter);
-          for (const id of owners) for (const chat of chats.historyChats(id)) live.push(liveWork(chat, files));
+          const text = request.query.trim() && ['all', 'chats', 'pinned'].includes(request.filter);
+          for (const id of owners) for (const chat of chats.historyChats(id)) live.push(liveWork(chat, files, text && chat.id === chatId));
         }
         return search({ ...request, owner, live }, controller.signal);
       }
@@ -162,7 +184,13 @@ function historyReader(chats) {
       }).finally(() => { if (running.get(kind)?.cancel === cancel) running.delete(kind); });
     }
     return new Promise((resolve, reject) => {
-      const worker = new Worker(new URL('./history-worker.js', import.meta.url), { workerData: { ...request, owner } });
+      // Recovery can be off. Only a request for this active chat's own
+      // recovery id may page its unsaved conversation. Use the same worker
+      // to strip host messages and tool details as for a saved preview.
+      const agent = kind === 'detail' && request.reference === undefined && chats.get(chatId).agent;
+      const unsaved = agent?.recoveryId === sessionId && agent.conversation?.length && !sessionExists(sessionId)
+        ? { messages: liveMessages(agent.conversation, true), toolMode: agent.toolMode } : null;
+      const worker = new Worker(new URL('./history-worker.js', import.meta.url), { workerData: { ...request, owner, unsaved } });
       const stop = workerStop(worker);
       function finish(result) {
         if (running.get(kind)?.cancel !== cancel) return;
@@ -170,6 +198,7 @@ function historyReader(chats) {
         clearTimeout(timer);
         try {
           if (check(chatId, request) !== owner || !result?.value) throw new Error(unavailable);
+          if (unsaved && chats.get(chatId).agent?.recoveryId !== sessionId) throw new Error(unavailable);
           resolve(result.value);
         } catch (error) { reject(error); }
       }

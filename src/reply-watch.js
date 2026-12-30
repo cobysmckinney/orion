@@ -50,13 +50,13 @@ export function sameWatch(entry, job) {
     entry.watch_revision === job.watch_revision && isDeepStrictEqual(entry[job.kind], job[job.kind]);
 }
 
-export async function finishWatch(job, { start, checked, match, gap, unavailable, link, label, update, accessProblem }) {
+export async function finishWatch(job, { start, checked, match, gap, unavailable, link, label, update, accessProblem, stillScheduled }) {
   const { failures = 0, ...watch } = job[job.kind];
   const late = start > watch.deadline + 60000;
   const expired = start >= watch.deadline;
   let committed = false;
   await update(jobs => jobs.map(entry => {
-    if (!sameWatch(entry, job)) return entry;
+    if (!sameWatch(entry, job) || !stillScheduled()) return entry;
     gap ||= accessProblem?.();
     if (!gap && unavailable) {
       // The scheduler already booked the next poll, capped at the

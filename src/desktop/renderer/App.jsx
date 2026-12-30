@@ -29,7 +29,7 @@ import { startupNotice } from './whats-new-view.js';
 import { fullTour } from './tour-steps.js';
 import { WhatsNewContext } from './Welcome.jsx';
 import { Button, useLatest, useLoader, useStableCallback, MinuteClock, NavigationContext, PreferencesContext } from './ui.jsx';
-import { createStore, awaitingUserNotice, waitingOnUser, withBrowserWaits, unknownWindows } from './chat-store.js';
+import { createStore, chatActivity, awaitingUserNotice, waitingOnUser, withBrowserWaits, unknownWindows } from './chat-store.js';
 import { storeReducer, useChatEvents, useSnapshots, useProblems, useOverview, useBots, useProviders } from './window-store.js';
 import { useWorkspaceLayout } from './workspace-layout.js';
 import { usePageRequests } from './page-requests.js';
@@ -166,7 +166,6 @@ export function App() {
   const { toast, toastKind, setToast, dismissToast, report, shownRef } = useProblems(storeRef, dispatch);
   const refresh = store.scheduleVersion + store.runsFinished;
   const { bots: sidebarBots, mainBot, reloadBots, changeSchedule, directory, timetable } = useBots(refresh);
-  const { overview, reloadOverview } = useOverview(refresh, directory);
   // The chats, each with what its browser waits on the user for (#809): a
   // chat out of view whose page needs the user is marked Needs you; the
   // panel stays with the chat in view. A working chat whose tab the user
@@ -213,7 +212,7 @@ export function App() {
   });
   const dialog = dialogPage(page, requests.botFocus);
   const showChat = page === 'chat' || dialog;
-  const atHome = showChat && !summary?.botId && chat?.entries.length === 0;
+  const atHome = Boolean(showChat && summary && !summary.botId && chat?.hydrated && chatActivity(chat, summary).empty);
   const unfinished = useMemo(() => atHome ? welcomeWork(list, directory.profiles, selectedId, waiting, handlers.savedDraft) : null,
     [atHome, list, directory.profiles, selectedId, waiting, handlers.savedDraft]);
   useEffect(() => {
@@ -234,25 +233,33 @@ export function App() {
 
   useChatEvents(dispatch, setToast);
   useSnapshots(store, dispatch);
+  // Report a restored whole-window panel before ready() selects a chat.
+  useEffect(() => { api.chats.inView?.(page === 'chat' && !solo)?.catch?.(() => {}); }, [page, solo]);
   const start = useCallback(async () => {
     const { activeChatId, restore: handed } = await api.ready();
     const view = await api.chats.list();
     dispatch({ type: 'events', events: [{ type: 'chats:status', ...view }], now: Date.now() });
     dispatch({ type: 'select', chatId: activeChatId });
-    // A restart into an update (#736): the chat that was open, with the
-    // text that was in its message box, as main handed it over (#998).
+    // Restore the open chat and its unsent message after an update.
     const restore = restoreToApply(handed);
     if (restore && view.chats?.some(item => item?.id === restore.chatId)) {
       if (restore.chatId !== activeChatId) layout.select(restore.chatId);
-      if (restore.text) handlers.restoreUnsent(restore.chatId, restore.text);
+      if (restore.text || restore.review) handlers.restoreUnsent(restore);
     }
   }, []);
   // Keep only the committed draft, without an invitation or dictation preview.
   const prepareRestart = useCallback(() => {
     const chatId = storeRef.current.selectedChatId;
-    const text = handlers.savedDraft(chatId)?.text ?? '';
-    return saveRestartRestore({ chatId, text });
+    if (!handlers.canRestart(chatId)) throw new Error('Wait for chats and files to finish loading. Resolve unsent messages and drafts in other chats before restarting.');
+    return saveRestartRestore({ ...handlers.savedDraft(chatId), chatId });
   }, []);
+  useEffect(() => {
+    if (!launched) return;
+    return api.chats.onEvent(event => {
+      if (event?.type !== 'tray-restart' || !handlers.canRestart()) return;
+      api.updates.allowTrayRestart(event.request).catch(() => { /* the host checks again */ });
+    });
+  }, [launched, handlers.canRestart]);
   const [pendingUpdate, setPendingUpdate] = useState(null);
   const [updateActions] = useState(() => createUpdateActions(api, {
     current: () => storeRef.current.updateStatus, beforeRestart: prepareRestart, onPending: setPendingUpdate, onError: report,
@@ -277,7 +284,10 @@ export function App() {
   const offerTour = useCallback(() => setTourOffered(true), []);
   // What's new after an update (#736): dismissing it, or finishing its tour, records the release as seen.
   const [whatsNewCard, setWhatsNewCard] = useState(null);
-  useStartupNotice(splashGone && page === 'chat' && Boolean(summary?.ready) && !chat?.prompt && !store.setupRequired, offerTour, setWhatsNewCard);
+  // After a reload the chat can already be ready in main. Its snapshot
+  // tells us whether a question is still waiting for the user.
+  const noticeReady = splashGone && page === 'chat' && summary?.ready && chat?.hydrated && !chat.prompt && !store.setupRequired;
+  useStartupNotice(noticeReady, offerTour, setWhatsNewCard);
   const whatsNew = useMemo(() => (whatsNewCard ? {
     card: whatsNewCard,
     onDismiss: () => { setWhatsNewCard(null); api.tour.markSeen().catch(() => { /* shown again next launch */ }); },
@@ -324,8 +334,6 @@ export function App() {
   });
   // Gizmo marked a chat Done: the notice offers Undo (#748).
   useEffect(() => { if (store.doneByOrion) handlers.showDoneByOrion(store.doneByOrion); }, [store.doneByOrion]);
-  // Leaving the chat for a page (Settings, Usage, ...) counts as leaving it.
-  useEffect(() => { api.chats.inView?.(page === 'chat')?.catch?.(() => {}); }, [page]);
   const activity = useMemo(() => {
     const own = (chat?.activity ?? []).filter(entry => chat?.reasoning || entry.role !== 'THINKING');
     return [...store.globalActivity, ...own].sort((a, b) => a.at - b.at);
@@ -367,6 +375,8 @@ export function App() {
   // waiting requests inside it, or above a full-width native panel.
   const detailsDialog = detail.open;
   const covered = dialog || detailsDialog || Boolean(groupEditor);
+  const showCounts = atHome && !covered && !browserSolo && !firstRun.shown && !handlers.removingBot;
+  const { policy, overview, reloadOverview } = useOverview(refresh, directory, showCounts);
   const hiddenRequest = useMemo(() => browserSolo || covered ? awaitingUserNotice(list, selectedId, sidebarBots) : null,
     [browserSolo, covered, list, selectedId, sidebarBots]);
   // The sidebar overlay makes the workspace inert. Keep errors such as
@@ -426,7 +436,7 @@ export function App() {
     </ErrorBoundary>
     {sidebarOverlay && <button type="button" className="sidebar-scrim" onClick={layout.hideSidebar} aria-label="Dismiss sidebar" tabIndex={-1} />}
     <div className="workspace" inert={sidebarOverlay}>
-      <ManagedNotice policy={overview?.policy} />
+      <ManagedNotice policy={policy} />
       {!covered && browserSolo && notices}
       <div className="workspace-body">
         <div className="main-pane">
@@ -442,7 +452,7 @@ export function App() {
               unfinished={unfinished} onResumeWork={openWaiting}
               setupRequired={store.setupRequired} onGuidedSetup={firstRun.resumeGuided} tourOffer={tourOffer} activityOpen={store.drawerOpen} browserOpen={browserShown} artifactOpen={filesShown}
               detailsOpen={detail.open} onDetails={detail.toggle} covered={covered || browserSolo || Boolean(handlers.removingBot)}
-              savedDraft={handlers.savedDraft(chat.id)} savedScroll={handlers.savedScroll(chat.id)}
+              savedDraft={handlers.composerDraft(chat.id)} savedScroll={handlers.savedScroll(chat.id)}
               composeRequest={requests.composeRequest?.chatId === chat.id ? requests.composeRequest : null} attachRequest={requests.attachRequest?.chatId === chat.id ? requests.attachRequest.nonce : 0} /></ErrorBoundary>
             : <main className="chat chat-loading workspace-empty" aria-busy={!launched}>
               {launched

@@ -6,7 +6,7 @@ import { botAccent, botAccentStyle, botLook, BOT_PALETTE, COLORS, SHAPES, MAIN_B
 import { contrast, themeTokens } from "../scripts/check-contrast.js";
 import { shapeSettings, faceShape, SHAPE_CONTROLS } from "../src/desktop/renderer/bot-shape.js";
 import { BOT_STARTERS, DEFAULT_MISSION, briefingTask, editorForm, randomLook, specialtyPreview } from "../src/desktop/renderer/bot-editor.js";
-import { botChatStarters, botForShortcut, botForSummary, botPresence, botRoster, findBots, libraryOwnerProps, mainConversation, orion, filterEntries, sidebarRoster, upcomingDays } from "../src/desktop/renderer/bots-view.js";
+import { botChatStarters, botForShortcut, botForSummary, botPresence, botRoster, findBots, libraryOwnerProps, mainConversation, orion, sidebarRoster, welcomeSchedule } from "../src/desktop/renderer/bots-view.js";
 import { scheduleFrom } from "../src/desktop/renderer/schedule-view.js";
 import { toggleBotPin } from "../src/desktop/renderer/bot-pins.js";
 import { panelLayout, sidebarForPanel } from "../src/desktop/renderer/panel-view.js";
@@ -76,7 +76,7 @@ test("specialists named Gizmo or Orion keep their names and distinct handles", (
   }
 });
 
-test("the roster, task search, runs and Upcoming agree on ownership during a refresh", () => {
+test("the roster, runs and welcome screen agree on task ownership during a refresh", () => {
   const first = { id: "a1234567", name: "Compare suppliers", botId: scout.id, enabled: true, lastStatus: "running", nextRunAt: "2026-10-21T16:30:00.000Z" };
   const main = { id: "b1234567", name: "Check mail", newResults: 2, recentRuns: [{ started: "2026-12-18" }, { started: "2026-12-17" }] };
   const other = { id: "c1234567", name: "Scan calendar", recentRuns: [{ started: "2026-12-19" }] };
@@ -84,6 +84,7 @@ test("the roster, task search, runs and Upcoming agree on ownership during a ref
   const loading = botRoster(null, jobs);
   assert.equal(loading.bots, null);
   assert.equal(loading.entries[0].owner, undefined);
+  assert.equal(welcomeSchedule(loading).next, null, "a missing specialist’s task never falls back to Gizmo");
   assert.deepEqual(loading.mainBot.tasks, [main, other]);
   const roster = botRoster({ bots, workspace: "/team" }, [...jobs, { id: scout.id, name: "An older copy of Scout" }]);
   assert.equal(roster.profiles.length, 3);
@@ -95,19 +96,16 @@ test("the roster, task search, runs and Upcoming agree on ownership during a ref
   assert.equal(main.recentRuns[0].taskId, undefined, "row data stays unchanged");
   assert.equal(scout.tasks, undefined, "the saved profile stays unchanged");
   assert.equal(botPresence(roster.bots[0], specialist).state, "working");
-  assert.deepEqual(filterEntries(roster.entries, "scout suppliers").map(row => row.id), [first.id]);
-  assert.equal(upcomingDays(roster.entries, 1)[0].entries[0].kind, "Scout");
-  assert.equal(upcomingDays(roster.entries, 1)[0].entries[0].owner, roster.bots[0]);
-  const otherScout = { ...scout, id: "0000aaaa" };
+  assert.equal(roster.entries.find(entry => entry.id === first.id).owner, roster.bots[0]);
+  assert.deepEqual(welcomeSchedule(roster).next, { name: first.name, at: first.nextRunAt, bot: true, id: scout.id });
+  const otherScout = { ...scout, id: "0000aaaa", mission: `Ask @Scout~${scout.id} for quotes` };
   const copies = botRoster({ bots: [scout, otherScout] }, [first]);
   assert.deepEqual(copies.bots.map(bot => bot.qualifiedName), [`Scout (@Scout~${scout.id})`, "Scout (@Scout~0000aaaa)"]);
-  assert.equal(upcomingDays(copies.entries, 1)[0].entries[0].kind, copies.bots[0].qualifiedName);
-  const tagged = { ...first, id: "fa234567", botId: otherScout.id, prompt: "Ask @" + copies.bots[0].handle };
-  const owned = botRoster({ bots: [scout, otherScout] }, [first, tagged, main]).entries;
-  const find = text => filterEntries(owned, text).map(row => row.id);
-  assert.deepEqual(find(" @" + copies.bots[0].handle + " suppliers"), [first.id], "match only the owner, even if another prompt mentions it");
-  assert.deepEqual(find("@SCOUT~0000AAAA"), [otherScout.id, tagged.id]);
-  assert.deepEqual(find("@gizmo mail"), [main.id]);
+  assert.equal(copies.entries.find(entry => entry.id === first.id).owner.qualifiedName, copies.bots[0].qualifiedName);
+  assert.equal(welcomeSchedule(copies).next.id, scout.id);
+  const find = text => findBots(copies.mainBot, copies.bots, text).map(bot => bot.id);
+  assert.deepEqual(find(" @" + copies.bots[0].handle + " quotes"), [scout.id], "a leading handle selects only its owner");
+  assert.deepEqual(find("@SCOUT~0000AAAA"), [otherScout.id]);
 });
 
 test("number keys and cycling visit the same bots in roster order without stopping on older work", () => {

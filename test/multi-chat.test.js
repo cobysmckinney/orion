@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { removeTreeSync } from "../src/core/remove-tree.js";
 import { join } from "node:path";
+import { serialize } from "node:v8";
 import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
 
 const { root: fixture } = agentFixture("multi-chat");
@@ -130,11 +131,44 @@ test("two chats run at once with independent conversations, events and recovery 
   assert.ok(!chatEvents(events, first).some((event) => event.type === "message" && event.entry.text.includes("beta")));
   // The first chat finished while not shown: done (unseen) until shown.
   assert.equal(statusOf(manager, first), "done");
-  const snapshot = manager.activate(first);
+  assert.deepEqual(manager.activate(first), { chatId: first });
   assert.equal(statusOf(manager, first), "idle");
+  const snapshot = manager.snapshot(first);
   assert.equal(snapshot.seq, chatEvents(events, first).at(-1).seq);
   assert.ok(snapshot.events.some((event) => event.type === "message" && event.entry.text.includes("alpha task")));
   await manager.quitAll({ timeoutMs: 2000 });
+});
+
+test("switching between hydrated chats neither builds nor requests another replay", async t => {
+  const { createStore, receiveEvents, hydrate, selectChat, chatsNeedingSnapshot } = await import("../src/desktop/renderer/chat-store.js");
+  const { manager, events, first } = await managerWith(() => final("Unused"));
+  t.after(() => manager.quitAll());
+  const ids = [first, await newChat(manager)];
+  const views = [];
+  for (const id of ids) {
+    const { ui, replay } = manager.get(id);
+    for (let i = 0; i < 80; i++) ui.message("HISTORY", "x".repeat(40_000));
+    views.push(t.mock.method(replay, "view"));
+  }
+  let store = receiveEvents(createStore(), events.splice(0));
+  for (const id of ids) {
+    const snapshot = manager.snapshot(id);
+    assert.ok(serialize(snapshot).byteLength > 2_000_000, "a large replay is available");
+    store = hydrate(store, id, snapshot);
+  }
+  let bytes = 0;
+  for (let i = 0; i < 10; i++) {
+    const id = ids[i % 2];
+    store = selectChat(store, id);
+    bytes += serialize(manager.activate(id)).byteLength;
+    store = receiveEvents(store, events.splice(0));
+    assert.equal(store.selectedChatId, id);
+    assert.deepEqual(chatsNeedingSnapshot(store), []);
+  }
+  const counts = views.map(view => view.mock.callCount());
+  t.diagnostic(`Ten activations returned ${bytes} serialized bytes and built ${counts[0] + counts[1] - 2} extra snapshots`);
+  assert.ok(bytes < 1000, "activation replies stay small");
+  assert.deepEqual(counts, [1, 1], "just the two initial snapshots");
 });
 
 test("a lead bot can propose an @ invitation in an ordinary desktop chat before anyone else is on the board", async t => {

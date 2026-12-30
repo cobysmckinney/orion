@@ -69,39 +69,70 @@ async function openMicrophone(deviceId, signal) {
   catch (error) { throw new Error(microphoneProblem(error)); }
 }
 
-// Starts recording. onAudio(samples) for each chunk; onLevel(loudness) with
-// each chunk's RMS; onLimit() once maxSeconds is reached (the caller then
-// stops). Resolves { stop(): Promise (after the last chunk was delivered),
-// cancel(), fellBack }.
+// onAudio(samples) and onLevel(loudness) receive each chunk and its RMS.
+// onLimit() tells the composer to finish the text after an automatic stop
+// (the time limit or an interrupted input). stop() waits for the last chunk.
 export async function startRecording({ deviceId = null, maxSeconds, signal, onAudio = () => {}, onLevel = () => {}, onLimit = () => {} }) {
   const maxSamples = Math.round(maxSeconds * DICTATION_SAMPLE_RATE);
   const { stream, fellBack } = await openMicrophone(deviceId, signal);
-  let context, released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    for (const track of stream.getTracks()) track.stop();
-    context?.close().catch(() => {});
-  };
-  try {
-    // A microphone permission or worklet load can outlive the composer.
-    signal?.throwIfAborted();
-    signal?.addEventListener('abort', release, { once: true });
-    context = new AudioContext({ sampleRate: DICTATION_SAMPLE_RATE });
-    await context.audioWorklet.addModule(new URL('./pcm-capture-worklet.js', import.meta.url));
-    signal?.throwIfAborted();
-    const source = context.createMediaStreamSource(stream);
-    const capture = new AudioWorkletNode(context, 'edith-pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' });
-    const stopped = Promise.withResolvers();
-    let recorded = 0, live = true, timer = null;
-    const finish = () => {
-      if (!live) return;
-      live = false;
-      clearTimeout(timer);
+  const tracks = stream.getTracks();
+  const stopped = Promise.withResolvers();
+  let context, capture, recorded = 0, live = true, deadline = null, flushTimer = null;
+
+  function finish() {
+    if (!live) return;
+    live = false;
+    clearTimeout(deadline);
+    clearTimeout(flushTimer);
+    signal?.removeEventListener('abort', finish);
+    if (capture) {
+      capture.removeEventListener('processorerror', interrupted);
       capture.port.onmessage = null;
-      release();
-      stopped.resolve();
-    };
+    }
+    for (const track of tracks) {
+      track.removeEventListener('ended', interrupted);
+      track.stop();
+    }
+    context?.close().catch(() => {});
+    stopped.resolve();
+  }
+  function stop() {
+    if (live && flushTimer === null) {
+      clearTimeout(deadline);
+      // A suspended audio thread never answers and a disconnected port
+      // can throw. In either case release the mic and keep what arrived.
+      flushTimer = setTimeout(finish, 1000);
+      try { capture.port.postMessage('flush'); } catch { finish(); }
+    }
+    return stopped.promise;
+  }
+  function limit() {
+    if (!live || flushTimer !== null) return;
+    if (!capture) { finish(); return; } // still loading
+    stop();
+    onLimit();
+  }
+  function interrupted() {
+    // No more audio can arrive. A manual stop may already be waiting.
+    const notify = live && capture && flushTimer === null;
+    finish();
+    if (notify) onLimit();
+  }
+
+  try {
+    // Start the deadline when the microphone opens. The worklet may
+    // never finish loading, or it may stop posting samples at any time.
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', finish, { once: true });
+    for (const track of tracks) track.addEventListener('ended', interrupted);
+    deadline = setTimeout(limit, maxSeconds * 1000);
+    context = new AudioContext({ sampleRate: DICTATION_SAMPLE_RATE });
+    await Promise.race([context.audioWorklet.addModule(new URL('./pcm-capture-worklet.js', import.meta.url)), stopped.promise]);
+    signal?.throwIfAborted();
+    if (!live || tracks.some(track => track.readyState === 'ended')) throw new Error('The microphone stopped before dictation could start. Try again.');
+    const source = context.createMediaStreamSource(stream);
+    capture = new AudioWorkletNode(context, 'edith-pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' });
+    capture.addEventListener('processorerror', interrupted);
     capture.port.onmessage = ({ data }) => {
       if (!live) return;
       const room = maxSamples - recorded;
@@ -110,29 +141,15 @@ export async function startRecording({ deviceId = null, maxSeconds, signal, onAu
         recorded += samples.length;
         onAudio(samples);
         onLevel(data.level);
-        if (recorded >= maxSamples) onLimit();
+        if (recorded >= maxSamples) limit();
       }
       if (data.flushed) finish();
     };
     // The node's output is silence; connecting it keeps the graph running.
     source.connect(capture).connect(context.destination);
-    return {
-      fellBack,
-      stop() {
-        if (live && timer === null) {
-          // A suspended audio thread never answers and a disconnected port
-          // can throw. In either case release the mic and keep what arrived.
-          timer = setTimeout(finish, 1000);
-          try { capture.port.postMessage('flush'); } catch { finish(); }
-        }
-        return stopped.promise;
-      },
-      cancel: finish,
-    };
+    return { fellBack, stop, cancel: finish };
   } catch (error) {
-    release();
+    finish();
     throw error;
-  } finally {
-    signal?.removeEventListener('abort', release);
   }
 }

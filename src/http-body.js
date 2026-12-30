@@ -1,5 +1,5 @@
 // Reading a fetch answer within a limit, and saying why a request failed.
-// Shared by the web tools (src/web.js) and Microsoft Graph (src/graph/).
+// Shared by the web tools, Microsoft Graph and Gizmo feedback.
 
 // At most `limit` bytes of the body; truncated says more was there, and the
 // rest is not read.
@@ -29,4 +29,10 @@ export async function readLimited(response, limit) {
 export function networkReason(error) {
   const code = error?.cause?.code ?? (typeof error?.code === "string" ? error.code : undefined);
   return String(code ?? error?.name ?? "network error").slice(0, 80);
+}
+
+// Only for a failed connection. A timeout, reset or failure reading a
+// response cannot tell us whether a write took effect.
+export function failedBeforeSend(reason) {
+  return /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|CERT|SELF_SIGNED|UNABLE_TO_|ERR_TLS/.test(reason);
 }

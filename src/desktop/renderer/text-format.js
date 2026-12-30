@@ -18,5 +18,10 @@ export function byteLabel(bytes) {
 // "1 time", "3 times".
 export const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-// A string field from an event, at most limit characters; '' for anything else.
-export const boundedText = (value, limit) => (typeof value === 'string' ? value.slice(0, limit) : '');
+// Length and selection offsets count UTF-16 units. Never cut between the
+// two halves of a supplementary character at the boundary.
+export function boundedText(value, limit) {
+  if (typeof value !== 'string' || limit <= 0) return '';
+  if (value.length <= limit) return value;
+  return value.slice(0, value.codePointAt(limit - 1) > 0xffff ? limit - 1 : limit);
+}

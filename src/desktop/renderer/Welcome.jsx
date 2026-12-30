@@ -6,6 +6,7 @@ import { connectionState } from './connections-view.js';
 import { botChatStarters, latestReport, upcomingDayLabel, waitingReportsText } from './bots-view.js';
 import { RunItem } from './ScheduleParts.jsx';
 import { formatTime } from './date-format.js';
+import { MAIN_BOT } from './bot-appearance.js';
 import { BRAND } from './brand.js';
 import { skillsBriefText } from './learning-view.js';
 
@@ -19,7 +20,7 @@ function nextRunLabel(iso, now) {
 // Starters fill the composer; they never send on their own.
 export function everydayStarters(microsoft, google) {
   const permissions = connectionState(microsoft) === 'connected' ? microsoft.account.permissions ?? [] : [];
-  const grants = google && !google.removing ? google.granted ?? [] : [];
+  const grants = google && !google.removing && (!google.botIds || google.botIds.includes(MAIN_BOT)) ? google.granted ?? [] : [];
   const calendar = permissions.some(name => /^Calendars\.Read(Write)?(\.Shared)?$/i.test(name)) ? 'Outlook Calendar'
     : grants.includes('calendar') ? 'Google Calendar' : '';
   const mail = permissions.some(name => /^Mail\.Read(Write)?(\.Shared)?$/i.test(name)) ? 'Outlook' : grants.includes('gmail') ? 'Gmail' : '';

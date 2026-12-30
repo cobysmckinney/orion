@@ -1091,7 +1091,7 @@ test("desktop data layer validates writes from the renderer for memory, schedule
   assert.equal((await data.removePermissionFromDesktop(0, permissions.details[0].id)).rules.length, 0);
 
   assert.ok(data.skillsView().some((skill) => skill.name === "ask_bot" && skill.builtIn));
-  assert.equal(typeof data.overviewView().memories, "number");
+  assert.equal(typeof (await data.libraryCounts()).memories, "number");
   assert.equal(data.usageView({ requests: 0 }).session.requests, 0);
 });
 

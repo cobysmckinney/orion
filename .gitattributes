@@ -35,3 +35,5 @@ site/demo-inputs.json linguist-generated -diff
 /site/public/media export-ignore
 # Only Cloudflare runs the website Worker.
 /site/worker export-ignore
+# The issue relay runs on Cloudflare only. Gizmo ships the shared report schema.
+/site/feedback export-ignore

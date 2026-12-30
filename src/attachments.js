@@ -11,9 +11,9 @@ import { ATTACHMENTS_DIR } from "./constants.js";
 import { inspectImage, MAX_IMAGE_BYTES } from "./image-format.js";
 import { isProbablyBinaryFile, readTextFile } from "./binary.js";
 import { resolveAbsPath, isPrivateConfigFile } from "./paths.js";
+import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, assertAttachmentRoom, assertPastedSize } from "./attachment-limits.js";
 
-export const MAX_ATTACHMENT_BYTES = 25_000_000;
-export const MAX_ATTACHMENTS = 10;
+export { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS };
 const INLINE_TEXT_CHARS = 20_000;
 const RETENTION_DAYS = 90;
 // Formats extract_document reads (document-extraction.js).
@@ -97,7 +97,6 @@ function discardCopy(path) {
 // Create exclusively. A collision belongs to another message, while a
 // partial write or an unreadable new copy belongs to this attempt.
 function storeCopy(name, source) {
-  pruneAttachments();
   const path = join(prepareDirectory(), `${randomUUID().slice(0, 8)}-${storedName(name)}`);
   let created = false;
   try {
@@ -117,18 +116,20 @@ function storeCopy(name, source) {
   }
 }
 
-export function storeAttachmentFromPath(sourcePath) {
+export function storeAttachmentFromPath(sourcePath, { prune = true } = {}) {
   const source = resolveAbsPath(sourcePath);
   if (isPrivateConfigFile(source)) throw new Error("Gizmo private configuration cannot be attached.");
   const stats = statSync(source);
   if (!stats.isFile()) throw new Error(`${basename(source)} is not a file.`);
   if (stats.size > MAX_ATTACHMENT_BYTES) throw new Error(`${basename(source)} is larger than ${MAX_ATTACHMENT_BYTES / 1_000_000} MB.`);
+  if (prune) pruneAttachments();
   return storeCopy(displayName(source), source);
 }
 
 export function storeAttachmentFromBytes(name, bytes) {
   const buffer = Buffer.from(bytes);
-  if (!buffer.length || buffer.length > MAX_ATTACHMENT_BYTES) throw new Error(`Attachments must be 1 byte to ${MAX_ATTACHMENT_BYTES / 1_000_000} MB.`);
+  assertPastedSize(buffer.length);
+  pruneAttachments();
   return storeCopy(displayName(name), buffer);
 }
 
@@ -173,20 +174,19 @@ export async function queuedAttachment(file) {
   return { name: file.name, path, ...classify(path, file.name) };
 }
 
-function assertRoom(staged, count) {
-  if (staged.size + count <= MAX_ATTACHMENTS) return;
-  throw new Error(`At most ${MAX_ATTACHMENTS} attachments per message.${staged.size ? ` ${staged.size} ${staged.size === 1 ? "is" : "are"} attached already.` : ""}`);
-}
-
 // Stores and stages the files together or not at all, and returns them. The
 // count is checked before anything is copied, and a file that cannot be
 // attached (too large, a folder, unreadable) removes the copies made before
 // it: a failed call must not leave attachments the user never sees.
-export function stageAttachmentsFromPaths(staged, paths) {
-  assertRoom(staged, paths.length);
+export function stageAttachmentsFromPaths(staged, paths, check = () => {}) {
+  assertAttachmentRoom(staged.size, paths.length);
   const stored = [];
   try {
-    for (const path of paths) stored.push(storeAttachmentFromPath(path));
+    for (const path of paths) {
+      check();
+      stored.push(storeAttachmentFromPath(path, { prune: !stored.length }));
+    }
+    check();
   } catch (error) {
     for (const attachment of stored) discardCopy(attachment.path);
     throw error;
@@ -197,7 +197,7 @@ export function stageAttachmentsFromPaths(staged, paths) {
 
 // One pasted or dropped file, given as bytes.
 export function stageAttachmentFromBytes(staged, name, bytes) {
-  assertRoom(staged, 1);
+  assertAttachmentRoom(staged.size, 1);
   const attachment = storeAttachmentFromBytes(name, bytes);
   staged.set(attachment.id, attachment);
   return attachment;

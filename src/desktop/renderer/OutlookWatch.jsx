@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { localWatchTime, WATCH_MINUTES, watchDeadline, watchTiming } from '../../outlook-watch.js';
+import { resumeHint } from './schedule-view.js';
 import { MAIN_BOT } from './bot-appearance.js';
 import { EditorDialog, EditorForm } from './EditorForm.jsx';
 import { Field, Button, SearchField, SettingsLink, useLoader, useMinute, Select } from './ui.jsx';
@@ -46,8 +47,10 @@ export function ReplyWatch({ owner, onSave, onCancel, context, scheduler }) {
   const now = useMinute();
   const api = window.orion;
   const hint = !query && provider === origin.provider ? origin.hint : '';
-  const threads = useLoader(() => provider === 'gmail' ? api.gmail.threads(query, hint) : api.outlook.threads(query, hint),
-    null, JSON.stringify([provider, query, hint]));
+  const botId = owner.id === MAIN_BOT ? null : owner.id;
+  const threads = useLoader(() => provider === 'gmail' ? api.gmail.threads(query, hint, botId) : api.outlook.threads(query, hint),
+    null, JSON.stringify([provider, query, hint, botId]));
+  const mailboxStatus = threads.data?.needsSignIn || (!threads.data && !query) || (provider === 'gmail' && threads.error);
   const chosen = choice ?? threads.data?.suggested ?? '';
   const selected = !threads.error && threads.data?.rows.find(row => row.choice === chosen);
   const deadline = watchDeadline(until);
@@ -68,7 +71,7 @@ export function ReplyWatch({ owner, onSave, onCancel, context, scheduler }) {
   async function save() {
     if (!selected || search.trim() !== query) throw new Error('Choose a conversation to watch.');
     if (problem) throw new Error(problem);
-    const args = [chosen, owner.id === MAIN_BOT ? null : owner.id, mode, minutes, deadline];
+    const args = [chosen, botId, mode, minutes, deadline];
     const view = await (provider === 'gmail' ? api.gmail.watch(...args) : api.outlook.watch(...args));
     onSave(view);
   }
@@ -81,16 +84,17 @@ export function ReplyWatch({ owner, onSave, onCancel, context, scheduler }) {
         <button type="button" aria-pressed={provider === 'outlook'} onClick={() => switchMailbox('outlook')}>Outlook</button>
         <button type="button" aria-pressed={provider === 'gmail'} onClick={() => switchMailbox('gmail')}>Gmail</button>
       </div>
-      {threads.data?.needsSignIn || (!threads.data && !query) ? <MailboxStatus threads={threads} label={label} /> : <div className="bot-fields watch-fields">
+      {mailboxStatus ? <MailboxStatus threads={threads} label={label} /> : <div className="bot-fields watch-fields">
         <p className="subtext">{owner.name} · {threads.data?.account || label}</p>
         <div className="watch-search">
           <SearchField label={`Find a subject in ${label}`} placeholder="Find a subject"
             value={search} maxLength={120} onChange={setSearch}
-            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); find(); } }} />
+            onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); find(); } }} />
           <Button onClick={find}>Search</Button>
         </div>
+        {threads.data?.warning && <p className="page-warning" role="status">{threads.data.warning}</p>}
         {threads.error ? <WatchProblem message={threads.error} /> : !threads.data ? <p role="status">Checking {label}…</p> :
-          !threads.data.rows.length ? <p role="status">No conversations found. Try another subject.</p> :
+          !threads.data.rows.length ? !threads.data.warning && <p role="status">No conversations found. Try another subject.</p> :
           <Field label="Conversation" hint={selected && `${selected.title.length > 40 ? selected.title + ' · ' : ''}${selected.from} · ${when(Date.parse(selected.received))}`}>
             <Select required value={chosen} onChange={event => setChoice(event.target.value)}>
               <option value="">Choose a thread…</option>
@@ -126,6 +130,7 @@ export function WatchDetails({ watch, checks }) {
   return <div className="row-text">
     <p>{watch.account} · {watch.mode === 'both' ? 'Reply or deadline' : watch.mode === 'reply' ? 'Reply received' : 'Still waiting at deadline'}</p>
     <p>Last checked {when(watch.checked)} · Deadline {when(watch.deadline)}</p>
+    {!watch.closed && <p className="subtext">{resumeHint({ watch })}</p>}
     {checks > 0 && <p className="subtext">{checks} scheduled {checks === 1 ? 'check' : 'checks'}</p>}
     {watch.gap && <p className="page-warning">{watch.gap}</p>}
     {watch.link && <Button small onClick={() => window.orion.openExternal(watch.link)}>Open {watch.provider ?? 'Outlook'} thread</Button>}

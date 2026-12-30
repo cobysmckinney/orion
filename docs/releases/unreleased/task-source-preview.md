@@ -1,0 +1,1 @@
+The schedule editor now shows which sources a task can use in chat or on schedule and which need setup. Check a specific mailbox, calendar, browser or folder, then review an account without losing your draft.

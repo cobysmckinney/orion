@@ -960,7 +960,11 @@ export function botChatBrief(bot) {
     botBrowserLine(bot),
     botStateLine(bot, tasks.length > 0),
     ...(tasks.length ? [`YOUR SCHEDULED TASKS (${tasks.length}, use list_scheduled_tasks for details)`,
-      ...tasks.slice(0, 12).map(task => `- ${task.id} ${clipLine(task.name, 80)} (${isEventTask(task) ? eventLabel(task.event) : task.schedule}${task.enabled ? "" : ", paused"})`)] : []),
+      ...tasks.slice(0, 12).map(task => {
+        const when = isEventTask(task) ? eventLabel(task.event) : task.schedule;
+        const state = task.disabled_reason === "ended" ? ", ended" : task.enabled ? "" : ", paused";
+        return `- ${task.id} ${clipLine(task.name, 80)} (${when}${task.last_day ? " through " + task.last_day : ""}${state})`;
+      })] : []),
     "",
     "MISSION (set by the user)",
     bot.prompt,
@@ -978,7 +982,7 @@ export function botChatBrief(bot) {
       `teaches you something that should hold for future runs, save it before you reply: bot_notebook with id "${bot.id}" and the complete ` +
       "updated notebook (keep what is still true). Gizmo also reviews this chat into the notebook later, but saving it yourself is what makes it " +
       "certain. Change the mission or its schedule with bot_update only when the user asks for that.",
-    "- Use watch_event for new files, inbox mail or task results. Use schedule_task for timed work and update_scheduled_task to keep its history.",
+    "- Use watch_event for new files, inbox mail, Linear status changes or task results. Use schedule_task for timed work and update_scheduled_task to keep its history.",
     "- Asked to do the task now: do the mission here, with the user watching. Unlike an unattended run you may ask questions and request " +
       "approvals. Finish by updating the notebook. Use bot_run only when the user wants an unattended run in the background.",
     "- Anything else the user asks: help as usual with every tool you have.",

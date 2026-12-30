@@ -4,8 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLoader } from './ui.jsx';
 import { botRoster, welcomeSchedule } from './bots-view.js';
 import { scheduleLoadError } from './schedule-view.js';
+import { eligibleStart } from '../../schedule-spec.js';
 import { receiveEvents, hydrate, selectChat, localError, setReasoning, chatsNeedingSnapshot, snapshotTargets, markLearnedUndone, dismissSide, inputRestored, unsentInput,
-  errorNeedsToast, failedSend, resolveFailedSend } from './chat-store.js';
+  errorNeedsToast, failedSend, resolveFailedSend, draftAnswer } from './chat-store.js';
 
 const api = window.orion;
 const TOAST_MS = 6000;
@@ -15,14 +16,15 @@ export function storeReducer(store, action) {
     case 'events': return receiveEvents(store, action.events, action.now);
     case 'hydrate': return hydrate(store, action.chatId, action.snapshot, action.now);
     case 'select': return selectChat(store, action.chatId);
+    case 'draft-answer': return draftAnswer(store, action.chatId, action.id, action.text);
     case 'error': return localError(store, action.chatId, action.text, action.now);
     case 'reasoning': return setReasoning(store, action.chatId, action.visible);
     case 'drawer': return { ...store, drawerOpen: action.open ?? !store.drawerOpen };
     case 'setup-done': return store.setupRequest === action.request ? { ...store, setupRequired: false } : store;
     case 'learned-undone': return markLearnedUndone(store, action.chatId, action.entryId);
     case 'side-dismiss': return dismissSide(store, action.chatId, action.id);
-    case 'input-restored': return inputRestored(store, action.chatId, action.nonce);
-    case 'restore-unsent': return unsentInput(store, action.chatId, action.text, action.nonce, action.attachments);
+    case 'input-restored': return inputRestored(store, action.chatId, action.nonce, action.occupied);
+    case 'restore-unsent': return unsentInput(store, action.chatId, action.text, action.nonce, action.attachments, action);
     case 'send-failed': return failedSend(store, action.chatId, action.payload);
     case 'resolve-send': return resolveFailedSend(store, action.chatId, action.id, action.state);
     default: return store;
@@ -117,11 +119,13 @@ export function useProblems(storeRef, dispatch) {
   return { toast: shown.text, toastKind: shown.kind, setToast, dismissToast, report, shownRef };
 }
 
-// Only upcoming work belongs here. Reports are read in the task panel.
-export function useOverview(refresh, { entries }) {
-  const { data, reload } = useLoader(api.overview, refresh);
-  const overview = useMemo(() => data && { ...data, ...welcomeSchedule({ entries }) }, [data, entries]);
-  return { overview, reloadOverview: reload };
+// Policy belongs to the whole window. Upcoming work comes directly from the
+// directory, even when the library is slow or a count request failed.
+export function useOverview(refresh, { entries }, showCounts) {
+  const { data: windowView } = useLoader(api.overview, refresh);
+  const { data, reload } = useLoader(() => showCounts ? api.libraryCounts() : null, refresh, showCounts);
+  const overview = useMemo(() => ({ ...data, ...welcomeSchedule({ entries }) }), [data, entries]);
+  return { policy: windowView?.policy, overview, reloadOverview: reload };
 }
 
 // A locked schedule returns empty lists with an error. A failed read must
@@ -149,6 +153,21 @@ export function useBots(refresh) {
   const { data, reload } = directory;
   const { data: schedule, reload: reloadSchedule } = timetable;
   const tasks = Array.isArray(schedule?.jobs) ? schedule.jobs : null;
+  // An expired slot produces no run event. Refresh an open Activity view
+  // on the first minute of the next day, even if scheduling is turned off
+  // or another process holds the scheduler lease.
+  useEffect(() => {
+    const active = tasks?.filter(task => task.lastDay && !task.ended);
+    if (!active?.length) return;
+    const offset = new Date().getTimezoneOffset();
+    const check = () => {
+      const now = Date.now();
+      if (new Date(now).getTimezoneOffset() !== offset || active.some(task => !eligibleStart(task.lastDay, now, now))) reloadSchedule();
+    };
+    const timer = setInterval(check, 60_000);
+    window.addEventListener('focus', check);
+    return () => { clearInterval(timer); window.removeEventListener('focus', check); };
+  }, [tasks, reloadSchedule]);
   const members = useMemo(() => botRoster(data, tasks), [data, tasks]);
   const roster = useMemo(() => ({ ...directory, ...members }), [directory, members]);
   const reloadBots = useCallback(() => Promise.all([reload(), reloadSchedule()]), [reload, reloadSchedule]);
