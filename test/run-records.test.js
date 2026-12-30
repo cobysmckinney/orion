@@ -257,6 +257,20 @@ test("unrelated files cannot suppress a crash report or displace a retained run"
   assert.equal(records.listRuns(job.id).at(-1).report, "Run 0");
 });
 
+test("a saved report reference must name a valid record in its own task folder", () => {
+  const job = { id: "abc12345", name: "Inbox" };
+  const started = new Date(Date.now() - 1000).toISOString();
+  const path = records.writeRunRecord(job, { started, finished: started, outcome: "Failed", reply: "Failed import." });
+  assert.equal(records.runRecordStem(job.id, path), stem(started));
+  rmSync(path);
+  const recovered = records.recordedResultSince(job.id, started);
+  assert.equal(records.runRecordStem(job.id, recovered.runRecord), stem(started));
+  assert.equal(records.runRecordStem("other", path), undefined);
+  for (const invalid of [null, {}, stem(started), path + ".tmp", join(SCHEDULE_RUNS_DIR, job.id, "2026-02-30T12-00-00-000Z.md")]) {
+    assert.equal(records.runRecordStem(job.id, invalid), undefined);
+  }
+});
+
 test("ids that cannot be a job read as no runs and are never written", () => {
   for (const id of ["../escape", "", null, "a/b"]) {
     assert.deepEqual(records.listRunStems(id), []);

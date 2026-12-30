@@ -16,7 +16,7 @@ const { addJob, updateJobs, findJob, queueJobRun, setJobEnabled, setJobEnabledAs
   readJobs, listScheduledTasksTool, jobRunMode } = await import("../src/schedule.js");
 const { createBot, deleteBot } = await import("../src/bots.js");
 const { startScheduler, runJobHere } = await import("../src/scheduler.js");
-const { writeRunRecord, listRuns, lastRun } = await import("../src/run-records.js");
+const { writeRunRecord, listRuns, lastRun, runStem } = await import("../src/run-records.js");
 const { addApprovalRule } = await import("../src/approvals.js");
 const { createAgent } = await import("../src/agent.js");
 const { recordingProvider, callsWith, final } = await import("./helpers/model-replies.js");
@@ -98,6 +98,7 @@ test("the real scheduler wakes early for a folder change, stays quiet on rescans
     assert.equal(notices.length, 1, JSON.stringify(events.map(e => e.result?.outcome)));
     assert.equal(notices[0].job.id, job.id);
     assert.equal(findJob(job.id).runs, 1);
+    assert.equal(findJob(job.id).last_run_stem, runStem(lastRun(job.id).started));
     assert.match(lastRun(job.id).report, /delivery.pdf/);
     assert.equal(events.length, 1);
     assert.equal(refreshes, 0);
@@ -111,6 +112,7 @@ test("the real scheduler wakes early for a folder change, stays quiet on rescans
     assert.equal(notices.length, 1);
     assert.equal(findJob(job.id).runs, 1);
     assert.equal(listRuns(job.id).length, 1);
+    assert.equal(findJob(job.id).last_run_stem, runStem(lastRun(job.id).started));
   } finally { await stop(restarted); }
 });
 

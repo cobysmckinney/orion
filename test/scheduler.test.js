@@ -17,7 +17,7 @@ const { CONFIG_DIR, SCHEDULE_PATH } = await import('../src/constants.js');
 const schedule = await import('../src/schedule.js');
 const scheduler = await import('../src/scheduler.js');
 const { trackChild } = await import('../src/scheduler-child.js');
-const { listRuns, writeRunRecord } = await import('../src/run-records.js');
+const { listRuns, runStem, writeRunRecord } = await import('../src/run-records.js');
 fs.mkdirSync(CONFIG_DIR, { recursive: true });
 const job = (id, overrides = {}) => ({ id, name: `Job ${id}`, schedule: 'every 1h', prompt: 'read only', enabled: true,
   next_run_at: new Date(Date.now() - 60_000).toISOString(), last_run_at: null, last_status: null, runs: 0, ...overrides });
@@ -452,8 +452,9 @@ test('a missing scheduler lock cannot make a live child look interrupted', async
 });
 
 test('a released lock with an unfinished claim recovers the saved result or records an interruption once', async () => {
-  const started = new Date(Date.now() - 60_000).toISOString();
-  const pending = id => job(id, { last_run_at: started, last_status: 'running', last_session: 'older',
+  const claimed = new Date(Date.now() - 60_000).toISOString();
+  const started = new Date(Date.parse(claimed) + 1).toISOString();
+  const pending = id => job(id, { last_run_at: claimed, last_status: 'running', last_session: 'older',
     next_run_at: null, enabled: false, disabled_reason: 'completed', schedule: 'at 2021-01-01 12:00' });
   const saved = pending('saved-claim'), lost = pending('lost-claim');
   schedule.updateJobs(() => [saved, lost]);
@@ -468,6 +469,8 @@ test('a released lock with an unfinished claim recovers the saved result or reco
   assert.deepEqual(runs, []);
   assert.deepEqual(schedule.readJobs().map(entry => [entry.last_status, entry.last_session, entry.runs]),
     [['Partial', 'new-session', 1], ['Interrupted', null, 0]]);
+  assert.equal(schedule.findJob(saved.id).last_run_at, claimed);
+  assert.equal(schedule.findJob(saved.id).last_run_stem, runStem(started));
   assert.deepEqual(notices, [lost.id]);
   assert.deepEqual(listRuns(saved.id).map(run => run.report), ['Saved result.']);
   assert.deepEqual(listRuns(lost.id).map(run => run.outcome), ['Interrupted']);

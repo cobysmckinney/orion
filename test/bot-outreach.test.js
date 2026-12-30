@@ -21,7 +21,8 @@ const { createBotOutreach } = await import("../src/desktop/outreach.js");
 const { actionAvailable, claimAction, claimOpportunity, finishOpportunity, outreachStore, withinLimits } = await import("../src/desktop/outreach-state.js");
 const { fingerprint } = await import("../src/desktop/outreach-sources.js");
 const { reviewed, reviewId } = await import("../src/run-issues.js");
-const { addJob, readJobs, updateJobs } = await import("../src/schedule.js");
+const { addJob, queueJobRun, readJobs, updateJobs } = await import("../src/schedule.js");
+const { recoverInterruptedJobs } = await import("../src/scheduler-lock.js");
 const { runStem, writeRunRecord } = await import("../src/run-records.js");
 const { machinePolicy } = await import("../src/machine-policy.js");
 const { saveConfig, saveConfigAsync } = await import("../src/config.js");
@@ -782,15 +783,17 @@ test("a deferred file check confirms the same batch and never sends file content
 function issue(bot, name = "Nightly import") {
   const job = addJob({ botId: bot.id, name, prompt: "Do not copy the task instructions.", schedule: "0 9 * * 1" });
   const started = new Date().toISOString();
+  const claimed = new Date(Date.parse(started) - 1).toISOString();
   writeRunRecord(job, { started, finished: started, outcome: "Failed", reply: "Untrusted saved report", errors: ["Detailed error"] });
-  updateJobs(jobs => jobs.map(row => row.id === job.id ? { ...row, last_status: "Failed", last_run_at: started, runs: 1 } : row));
+  updateJobs(jobs => jobs.map(row => row.id === job.id ? { ...row, last_status: "running", last_run_at: claimed } : row));
+  recoverInterruptedJobs(readJobs());
   return { job, started };
 }
 
 test("only an unread unresolved task can prompt its owner, and Activity keeps the report", async t => {
   const bot = make("Ops", DEFAULT_MISSION);
   const other = make("Billing", DEFAULT_MISSION);
-  const { job } = issue(bot);
+  const { job, started } = issue(bot);
   const seen = issue(other, "Seen invoice"), done = issue(other, "Reviewed expense");
   await markResultsSeen(seen.job.id);
   reviewed.update(current => ({ ...current, ids: [reviewId(done.job, runStem(done.started))] }));
@@ -798,6 +801,8 @@ test("only an unread unresolved task can prompt its owner, and Activity keeps th
   await tick(15);
   assert.equal(calls.length, 0);
   await tick(48);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].input.observed, started);
   assert.equal(notices[0].title, bot.name);
   assert.match(calls[0].input.evidence, /Nightly import.*Failed/);
   assert.doesNotMatch(JSON.stringify(calls[0].messages), /Untrusted|Detailed error|task instructions|Billing/);
@@ -805,6 +810,62 @@ test("only an unread unresolved task can prompt its owner, and Activity keeps th
   await markResultsSeen(job.id);
   await tick(90);
   assert.equal(calls.length, 1);
+});
+
+test("a delayed worker's failed report qualifies once and a newer success cancels its pending follow-up", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const bot = make("Ops", DEFAULT_MISSION);
+  const job = addJob({ botId: bot.id, name: "Nightly import", prompt: "Check the import.", schedule: "every 3h" });
+  const { startScheduler } = await import("../src/scheduler.js");
+  const stored = () => readJobs().find(row => row.id === job.id);
+  const claims = [], reports = [];
+  const scheduler = startScheduler({ intervalMs: 3_600_000, runJob: async entry => {
+    claims.push(stored());
+    t.mock.timers.tick(60);
+    const started = new Date().toISOString();
+    reports.push(started);
+    const outcome = claims.length === 1 ? "Failed" : "Finished";
+    return { outcome, runRecord: writeRunRecord(entry, { started, finished: started, outcome, reply: "Private report" }) };
+  } });
+  t.after(async () => { scheduler.stop(); await scheduler.idle(); });
+  queueJobRun(job.id);
+  await scheduler.tick();
+  assert.equal(stored().last_run_at, claims[0].last_run_at);
+  assert.equal(Date.parse(reports[0]) - Date.parse(stored().last_run_at), 60);
+  assert.equal(stored().last_run_stem, runStem(reports[0]));
+  const { tick, calls, notices, chats } = await desktop(t, async () => {
+    t.mock.timers.tick(62 * MINUTE);
+    queueJobRun(job.id);
+    await scheduler.tick();
+    return answer("Nightly import", "Should we check the import?");
+  });
+  await tick(62);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].input.observed, reports[0]);
+  assert.equal(claims[1].last_run_stem, undefined);
+  assert.equal(stored().last_run_stem, runStem(reports[1]));
+  assert.equal(stored().last_status, "Finished");
+  await tick(90);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(notices, []);
+  assert.deepEqual(followUps(chats.historyChats(bot.id)[0]), []);
+});
+
+test("legacy tasks still require an exact report and a newer saved result supersedes a failure", async t => {
+  const bot = make("Ops", DEFAULT_MISSION);
+  const { job, started } = issue(bot);
+  const { tick, calls, notices } = await desktop(t, () => {
+    const next = new Date(Date.parse(started) + MINUTE).toISOString();
+    writeRunRecord(job, { started: next, finished: next, outcome: "Finished", reply: "Import complete." });
+    return answer("Nightly import", "Should we check the import?");
+  });
+  updateJobs(jobs => jobs.map(row => row.id === job.id ? { ...row, last_run_stem: undefined } : row));
+  await tick(62);
+  assert.equal(calls.length, 0);
+  updateJobs(jobs => jobs.map(row => row.id === job.id ? { ...row, last_run_at: started } : row));
+  await tick(1);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(notices, []);
 });
 
 test("reading a report while a bot considers it suppresses its follow-up", async t => {

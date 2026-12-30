@@ -11,7 +11,7 @@ import { readFileSync, readdirSync, rmSync, existsSync, lstatSync } from "node:f
 import { readFile } from "node:fs/promises";
 import { removeTreeSync } from "./core/remove-tree.js";
 import { writeWholeFile } from "./core/store.js";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { SCHEDULE_RUNS_DIR } from "./constants.js";
 import { JOB_APPROVAL_MODES, refusedStepsLine } from "./approval-wording.js";
 import { archiveIssue, forgetIssues } from "./run-issues.js";
@@ -37,6 +37,14 @@ export function runStartedOf(stem) {
   if (!STARTED_STEM.test(stem)) return null;
   const started = stem.replace(STARTED_STEM, "$1:$2:$3.$4Z");
   return isRunStart(started) ? started : null;
+}
+
+// A worker returns the path of its report. Keep only the identity of a
+// record in this job's own folder, including a JSON-only recovered run.
+export function runRecordStem(id, path) {
+  if (!validJobId(id) || typeof path !== "string") return;
+  const match = RECORD_FILE.exec(basename(path));
+  if (match && runStartedOf(match[1]) && path === join(runsDirectory(id), match[0])) return match[1];
 }
 
 // The names (without extension) of a job's run records, newest first.

@@ -17,7 +17,7 @@ import { mayStartMission, missionArgument, parseMissionArgument, prepareAutomati
 import { botComputer, checkBotFolder, isManagedFolder } from "./bot-computer.js";
 import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, isBotJob, isRunNow, jobRunMode } from "./schedule.js";
 import { slotAfterStart } from "./schedule-spec.js";
-import { writeRunRecord, recordedResultSince, removeRunRecords } from "./run-records.js";
+import { writeRunRecord, recordedResultSince, removeRunRecords, runRecordStem } from "./run-records.js";
 import { reportExcerpt } from "./run-report-text.js";
 import { isSuccess, isCompleted } from "./outcomes.js";
 import { executionOutcome } from "./run-outcome.js";
@@ -303,7 +303,7 @@ function markStarted(job, now, signals, automatic, policy) {
     // pause_after_run: a paused bot queued with Run now (queueBotRun) runs
     // this once and stays paused. The slot's Run now and network-wait marks
     // end with it.
-    const { last_error: _earlierError, pause_after_run: pauseAfterRun, run_now_at: _runNow,
+    const { last_error: _earlierError, last_run_stem: previousStem, pause_after_run: pauseAfterRun, run_now_at: _runNow,
       waiting_for_network: _waited, disabled_reason: stoppedFor, ...rest } = entry;
     // Next run counts from now, so a job missed while Gizmo was closed runs
     // once on catch-up rather than once per missed slot.
@@ -318,7 +318,7 @@ function markStarted(job, now, signals, automatic, policy) {
     const paused = pauseAfterRun && stoppedFor !== "completed";
     const started = new Date(now).toISOString();
     return { ...withoutChild(rest), last_run_at: started, last_status: "running",
-      ...(isEventTask(entry) && { event_check: { started, last: entry.last_run_at, status: entry.last_status } }),
+      ...(isEventTask(entry) && { event_check: { started, last: entry.last_run_at, status: entry.last_status, stem: previousStem } }),
       next_run_at: next, enabled, ...(!enabled && !isBotJob(entry) && { disabled_reason: paused ? "paused" : "completed" }) };
   }));
   if (unreadable) recordDiagnostic("scheduled_job_schedule_unreadable", { job: job.id, phase: "scheduler" });
@@ -346,6 +346,7 @@ function markFinished(job, result, kept = {}) {
     ? { ...(stopping && entry.child_pid === stopping.pid ? entry : withoutChild(entry)),
       last_status: quiet ? job.last_status : result.outcome, runs: (entry.runs ?? 0) + (quiet ? 0 : 1),
       last_session: quiet ? entry.last_session : result.sessionId ?? null,
+      last_run_stem: quiet ? job.last_run_stem : runRecordStem(job.id, result.runRecord),
       ...(quiet && { last_run_at: job.last_run_at }),
       ...(interrupted && { enabled: false, next_run_at: null, disabled_reason: "paused", watch_revision: randomUUID() }),
       ...kept } : entry));
