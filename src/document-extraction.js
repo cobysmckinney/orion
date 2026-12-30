@@ -30,7 +30,7 @@ const MAX_HANDLES = 32;
 const TIME_MS = 5_000;
 const workerPage = createWorkerQueue(new URL('./document-worker.js', import.meta.url),
   { label: 'Extraction', timeoutMs: TIME_MS, timeoutIncludesWait: false });
-// Includes worker startup and loading pdf.js, not only parsing.
+// Reading and parsing. Starting the worker has its own limit (pdf-extraction.js).
 const PDF_TIME_MS = 15_000;
 const MAX_PARSED_CACHE = 6;
 const handles = new Map();
@@ -45,7 +45,7 @@ const methods = { text: 'utf8-lines', csv: 'utf8-rfc4180', tsv: 'utf8-rfc4180', 
 export function isBinaryDocument(path) {
   return ['pdf', 'docx', 'xlsx', 'pptx'].includes(formats.get(extname(path).toLowerCase()));
 }
-function cachedParse(sha, format, signal, parseNow) {
+function cachedParse(sha, format, signal, parseNow, onStart) {
   const key = cacheKey(sha, format);
   const cached = parsedCache.get(key);
   if (cached) {
@@ -57,13 +57,17 @@ function cachedParse(sha, format, signal, parseNow) {
   // finishes. Only share within the same cancellation scope. Every caller
   // still checks its own file, deadline and handle.
   const pending = pendingPdfs.get(key);
-  if (pending && pending.signal === signal) return pending.promise;
-  const result = parseNow();
+  if (pending && pending.signal === signal) {
+    pending.starts.push(onStart);
+    return pending.promise;
+  }
+  const starts = [onStart];
+  const result = parseNow(() => { for (const started of starts) started(); });
   if (result && typeof result.then === 'function') {
     const promise = result.then(parsed => remember(key, parsed)).finally(() => {
       if (pendingPdfs.get(key)?.promise === promise) pendingPdfs.delete(key);
     });
-    pendingPdfs.set(key, { signal, promise });
+    pendingPdfs.set(key, { signal, promise, starts });
     return promise;
   }
   return remember(key, result);
@@ -234,8 +238,8 @@ function sheetRows(parsed) {
   return { ...parsed, items: rows };
 }
 // A PDF is parsed in a worker: its result is a promise.
-function parse(bytes, format, signal, deadline) {
-  if (format === 'pdf') return parsePdf(bytes, () => check(signal, deadline), signal, deadline);
+function parse(bytes, format, signal, deadline, onStart) {
+  if (format === 'pdf') return parsePdf(bytes, () => check(signal, deadline), signal, deadline, onStart);
   if (format === 'docx') return parseDocx(bytes, () => check(signal, deadline));
   if (format === 'xlsx') return sheetRows(parseXlsx(bytes, () => check(signal, deadline)));
   if (format === 'pptx') return parsePptx(bytes, () => check(signal, deadline));
@@ -461,7 +465,7 @@ export function readDocumentPage({ document, args, excerpt, start, count }) {
 }
 function readSource(document, args, signal, excerpt, start, count) {
   const { path, format } = document;
-  const deadline = Date.now() + (format === 'pdf' ? PDF_TIME_MS : TIME_MS);
+  let deadline = Date.now() + (format === 'pdf' ? PDF_TIME_MS : TIME_MS);
   const extract = ({ bytes, sha, cached }) => {
     if (excerpt && sha !== document.sha) throw new Error('Source changed since extraction; extract again.');
     const finish = parsed => {
@@ -470,7 +474,11 @@ function readSource(document, args, signal, excerpt, start, count) {
       return excerpt ? laterPage(args.handle, path, sha, format, parsed, start, count, itemOffset(args.offset))
         : openedResult(args, path, sha, format, parsed, signal, deadline);
     };
-    const parsed = cachedParse(sha, format, signal, () => cached ?? parse(bytes, format, signal, deadline));
+    // Waiting for the PDF reader to start does not count as reading, also
+    // for a query that shares another's parse.
+    const asked = Date.now();
+    const onStart = () => { deadline += Date.now() - asked; };
+    const parsed = cachedParse(sha, format, signal, started => cached ?? parse(bytes, format, signal, deadline, started), onStart);
     return typeof parsed?.then === 'function' ? parsed.then(finish) : finish(parsed);
   };
   return format === 'pdf' ? loadPdf(document, signal, deadline).then(extract) : extract(load(path, signal, deadline));

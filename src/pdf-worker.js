@@ -139,3 +139,5 @@ parentPort.on('message', async ({ job, bytes, checkPages }) => {
     parentPort.postMessage({ job, error: error.message });
   }
 });
+// PDF.js is loaded. The host starts a document's time limit from here.
+parentPort.postMessage({ ready: true });

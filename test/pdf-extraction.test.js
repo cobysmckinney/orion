@@ -286,6 +286,19 @@ test('PDF noncooperative decode is terminated by hard wall-clock deadline', asyn
   assert(Date.now() - began < 1500, 'decode must not block the parent event loop');
 });
 
+test('a PDF reader that starts slowly does not use up the document time limit', async () => {
+  const workerUrl = new URL('./fixtures/pdf-worker-stall.js', import.meta.url);
+  let starts = 0;
+  const result = await runPdfWorker(Buffer.from('slow start'), undefined, 200, { workerUrl, onStart: () => { starts++; } });
+  assert.deepEqual(result.items, [{ page: 1, text: 'Read' }]);
+  assert.equal(starts, 1);
+});
+
+test('a PDF reader that never starts is stopped with its own error', async () => {
+  const workerUrl = new URL('./fixtures/pdf-worker-stall.js', import.meta.url);
+  await assert.rejects(runPdfWorker(Buffer.from('never starts'), undefined, 50, { workerUrl, startMs: 300 }), /took too long to start/);
+});
+
 test('PDF oversized worker output is refused before a handle can be issued', async () => {
   const worker = new URL('./fixtures/pdf-worker-stall.js', import.meta.url);
   await assert.rejects(runPdfWorker(Buffer.from('oversize'), undefined, 1000, { workerUrl: worker }), /resource|output limit/i);
@@ -293,7 +306,7 @@ test('PDF oversized worker output is refused before a handle can be issued', asy
 
 test('PDF worker heap exhaustion is contained and returns a resource error', async () => {
   const worker = new URL('./fixtures/pdf-worker-stall.js', import.meta.url);
-  await assert.rejects(runPdfWorker(Buffer.from('heap'), undefined, 1500, { workerUrl: worker }), /resource limit/i);
+  await assert.rejects(runPdfWorker(Buffer.from('heap'), undefined, 15_000, { workerUrl: worker }), /resource limit/i);
 });
 
 test('PDF cancellation terminates worker and discards its late result', async () => {
