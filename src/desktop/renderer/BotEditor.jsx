@@ -1,10 +1,11 @@
-import React, { useLayoutEffect, useMemo, useState } from 'react';
+import React, { useId, useLayoutEffect, useMemo, useState } from 'react';
 import { Button, Select, Field, Toggle, useMinute, usePreferences } from './ui.jsx';
 import { EditorDialog, EditorForm, useFields } from './EditorForm.jsx';
 import { BOT_PALETTE, colorHex, SHAPES } from './bot-appearance.js';
 import { taskCountText } from './bots-view.js';
 import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor, AvatarPicker } from './AvatarPicker.jsx';
+import { InstructionHistory } from './InstructionHistory.jsx';
 import { WhenFields } from './ScheduleParts.jsx';
 import { LastSkippedStep } from './RunReport.jsx';
 import { BriefSources, useBriefAccounts } from './SchedulePreview.jsx';
@@ -13,9 +14,11 @@ import { MorningPreview, StarterChoice } from './MorningBriefing.jsx';
 import { briefFields, FOLLOW_UP_SCOPE, isBriefFollowUp, isDailyBrief, MAIL_ONLY, requiredBriefSources } from '../../daily-brief.js';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
-import { templateSpecialty, MAX_SPECIALTY_CHARS } from '../../bot-profile.js';
+import { templateSpecialty, MAX_SPECIALTY_CHARS, CONTRIBUTION_FIELDS } from '../../bot-profile.js';
 import { DEFAULT_WHEN, describeSchedule, isHealthJob, scheduleFrom, taskSpecialistDraft } from './schedule-view.js';
 import { BOT_STARTERS, chooseTemplate, DEFAULT_MISSION, editorForm, includeCalendar, specialtyPreview, suggestedBriefAccount } from './bot-editor.js';
+
+const api = window.orion;
 
 // Templates are instruction drafts. Switching presets must keep the
 // identity the user chose and restore any edits when they switch back.
@@ -60,19 +63,21 @@ function FaceChoice({ look, onChange }) {
 
 // A profile edit never rewrites a task or reschedules the original mission,
 // even when another process changed it.
-export function BotEditor({ entry, draft, specialist, duplicate, profiles, limits, onBrief, onOpen, onSave, onCancel, onDuplicate, onRemove }) {
+export function BotEditor({ entry, draft, specialist, duplicate, profiles, limits, onBrief, onOpen, onSave, onCancel, onDuplicate, onRemove, onInstructionsChanged }) {
   const { lookFor } = useBotProfiles();
-  const [initial] = useState(() => {
+  const [initial, setInitial] = useState(() => {
     const base = editorForm(entry, lookFor, duplicate, profiles);
     return specialist && !entry ? { ...base, name: specialist.name, instructions: specialist.instructions, label: 'Custom' } : base;
   });
   const [restored, setRestored] = useState(() => draft?.current?.form);
   const { values: form, setValues: setForm, input } = useFields(restored ?? initial);
   const [saved, setSaved] = useState(null);
+  const [suggestFor, setSuggestFor] = useState(null);
   useLayoutEffect(() => {
     if (draft) draft.current = form === initial ? null : { form };
   }, [draft, form]);
   const [expanded, setExpanded] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const creating = !entry || duplicate;
   const morning = !entry && !specialist && Boolean(form.starter);
   const template = form.label ?? BOT_STARTERS.find(item => item.instructions === initial.instructions)?.label ?? 'Custom';
@@ -80,28 +85,59 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
   const closePreview = () => setExpanded(false);
   const cancel = () => { if (draft) draft.current = null; onCancel(); };
   const mission = form.instructions.trim() || DEFAULT_MISSION;
-  const noSuggestion = duplicate || entry?.item?.quiet || entry?.item?.starter || form.workMode === 'manual';
-  const automatic = noSuggestion ? templateSpecialty(mission) || '' : specialtyPreview(mission, creating ? null : entry.item);
-  const specialtyHint = noSuggestion ? 'All bots see this label. AI suggestions are off.' : form.specialty.trim()
-    ? 'All bots see this label. Clear it for automatic suggestions.'
-    : templateSpecialty(mission) ? 'All bots see this label. Enter your own to replace it.'
-      : 'Your AI provider reads saved instructions. All bots see the label.';
+  const replaceInstructions = instructions => {
+    // Keep unsaved name, appearance and specialty changes in this editor.
+    const replace = values => ({ ...values, instructions, label: BOT_STARTERS.find(item => item.instructions === instructions)?.label ?? 'Custom' });
+    const next = replace(form);
+    setInitial(form === initial || form === saved ? next : replace(saved ?? initial));
+    setForm(next);
+    setRestored(null);
+    setSaved(null);
+    setSuggestFor(null);
+    onInstructionsChanged();
+  };
+  const profile = creating ? null : entry.item;
+  const automatic = specialtyPreview(mission, profile);
+  const canSuggest = !form.specialty.trim() && !templateSpecialty(mission) &&
+    (profile?.mission !== mission || (!profile.specialtyPending && profile.inferredSpecialty === undefined));
+  const suggestSpecialty = canSuggest && suggestFor === mission;
   const nameField = <Field label="Bot name">
     <input {...input('name')} maxLength={MAX_NAME_CHARS} required pattern=".*\S.*"
       autoFocus={creating} autoComplete="off" placeholder="Name your bot" />
   </Field>;
-  const specialtyField = <Field label="Specialty (optional)" hint={specialtyHint}>
-    <input {...input('specialty')} name="specialty" maxLength={MAX_SPECIALTY_CHARS} autoComplete="off"
-      placeholder={automatic} />
-    <span className="sr-only" aria-live="polite">{!form.specialty.trim() && automatic}</span>
-  </Field>;
-  const instructionsField = <Field label={specialist ? 'Workflow instructions' : morning || duplicate ? 'Instructions' : 'Instructions (optional)'}>
-    <textarea rows={specialist ? 8 : creating ? 3 : 5} {...input('instructions')} required={Boolean(morning || specialist)} maxLength={limits?.mission ?? MAX_PROMPT_CHARS}
+  const specialtyField = <div className="vstack">
+    <Field label="Specialty (optional)" hint="All bots see this label. Leave out private details.">
+      <input {...input('specialty')} name="specialty" maxLength={MAX_SPECIALTY_CHARS} autoComplete="off"
+        placeholder={automatic} />
+      <span className="sr-only" aria-live="polite">{!form.specialty.trim() && automatic}</span>
+    </Field>
+    {canSuggest && <Toggle id="suggest-specialty" label="Suggest a specialty on this save"
+      description="Your AI provider reads the instructions to generate a public label."
+      checked={suggestSpecialty} onChange={checked => setSuggestFor(checked ? mission : null)} />}
+  </div>;
+  const publicFields = <details className="public-contributions">
+    <summary>What this bot can contribute</summary>
+    <p className="caption">Shared with other bots for relevant work. The specialty describes what this bot covers. Keep names, account details and private instructions out. This grants no access.</p>
+    {Object.entries(CONTRIBUTION_FIELDS).map(([key, label]) => <Field key={key} label={label}>
+      <input name={key} autoComplete="off" maxLength={MAX_SPECIALTY_CHARS}
+        value={form.contributions?.[key] ?? ''}
+        onChange={event => change({ contributions: { ...form.contributions, [key]: event.target.value } })} />
+    </Field>)}
+  </details>;
+  const instructionId = useId();
+  const instructionsField = <div className="field">
+    <span className="spread wrap-row">
+      <label htmlFor={instructionId}>{specialist ? 'Workflow instructions' : morning || duplicate ? 'Instructions' : 'Instructions (optional)'}</label>
+      {!creating && <Button className="show-instructions" variant="text" small icon="history" onClick={() => setHistoryOpen(true)}>
+        Instruction history
+      </Button>}
+    </span>
+    <textarea id={instructionId} rows={specialist ? 8 : creating ? 3 : 5} {...input('instructions')} required={Boolean(morning || specialist)} maxLength={limits?.mission ?? MAX_PROMPT_CHARS}
       placeholder={creating ? 'e.g. Compare supplier quotes and flag price changes.' : DEFAULT_MISSION} />
-  </Field>;
+  </div>;
   const templates = <div className="profile-templates vstack">
     <span>Instruction template</span>
-    <Starters form={form} selected={template} onChoose={setForm} />
+    <Starters form={form} selected={template} onChoose={next => { setSuggestFor(null); setForm(next); }} />
   </div>;
   const submit = async () => {
     setSaved(null);
@@ -110,7 +146,8 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
     const pending = {};
     if (draft) draft.current = pending;
     try {
-      await onSave(form);
+      setSuggestFor(null);
+      await onSave({ ...form, suggestSpecialty });
       setRestored(null);
       if (!creating) setSaved(form);
     } catch (error) {
@@ -119,7 +156,9 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
     }
   };
   return <>
-    <EditorForm className="bot-editor" onSubmit={submit} submitDisabled={!form.name.trim() || ((morning || specialist) && !form.instructions.trim())}
+    <EditorForm className="bot-editor" onSubmit={submit}
+      onChange={event => { if (event.target.name === 'specialty' || event.target.tagName === 'TEXTAREA') setSuggestFor(null); }}
+      submitDisabled={!form.name.trim() || ((morning || specialist) && !form.instructions.trim())}
       onCancel={cancel} cancelLabel={saved === form ? 'Done' : 'Cancel'} submitLabel={morning ? 'Create paused briefing' : duplicate ? 'Create quiet bot' : creating ? 'Create bot' : 'Save changes'}
       actions={!creating && <>
         <Button variant="text" className="duplicate" icon="copy" iconSize={16} onClick={onDuplicate}>Use as a template</Button>
@@ -131,7 +170,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
       </div>}
       {duplicate && <div className="template-note">
         <p><strong>On demand · Ask</strong> · Automatic follow-ups and actions start off. You can turn them on separately in this bot’s Activity.</p>
-        <p>Review the instructions for private details. The new bot gets its own folder and browser profile. Messages, files, notebook, skills, memory, schedules and personal permissions stay with the original.</p>
+        <p>Review the instructions for private details. The new bot gets its own folder and browser profile. Messages, files, notebook, skills, memory, trackers, schedules and personal permissions stay with the original.</p>
       </div>}
       <div className="bot-form">
         <div className="bot-fields">
@@ -160,10 +199,13 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
               <Button className="profile-brief" small icon="clock" onClick={() => onBrief(template === 'Briefing')}>Check my inbox</Button>
             </div>}
           </>}
+          {publicFields}
         </div>
       </div>
       {saved === form && <p role="status" className="page-note">Profile saved.</p>}
     </EditorForm>
+    {historyOpen && <InstructionHistory api={api} id={entry.item.id} dirty={mission !== ((saved ?? initial).instructions.trim() || DEFAULT_MISSION)}
+      onRestored={replaceInstructions} onClose={() => setHistoryOpen(false)} />}
     {expanded && <EditorDialog className="avatar-dialog" label="Bot appearance" onCancel={closePreview}>
       <AvatarEditor name={form.name} initial={form.look} onCancel={closePreview} onSave={look => { change({ look }); closePreview(); }} />
     </EditorDialog>}
@@ -191,7 +233,7 @@ export function DeleteBotDialog({ bot, onDelete, onCancel }) {
     <EditorForm className="delete-bot" onCancel={onCancel} submitVariant="danger" submitLabel="Delete bot" savingLabel="Deleting…"
       onSubmit={remove} submitDisabled={!onDelete} cancelLabel={onDelete ? 'Cancel' : 'Close'}>
       <div className="profile-header"><h2><BotAvatar id={bot.id} size={36} />{label}</h2></div>
-      <p className="row-text">This stops work in progress and deletes {tasks.length ? `${taskCountText(bot)}, the notebook, skills, memory and reports` : 'the notebook, skills, memory and reports'}.</p>
+      <p className="row-text">This stops work in progress and deletes {tasks.length ? `${taskCountText(bot)}, ` : ''}the notebook, skills, memory, trackers and reports.</p>
       <p className="row-text">Saved messages, files and shared sign-ins stay on this computer.</p>
       {onDelete && bot.hasPrivateBrowser && <Toggle id="delete-bot-browser" label="Clear this bot’s separate browser" checked={clear} onChange={setClear}
         description="Sign out of websites and clear site data, cache and browsing history for this bot only." />}

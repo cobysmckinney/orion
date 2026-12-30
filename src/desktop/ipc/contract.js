@@ -44,6 +44,7 @@ export const BOUNDS_KEYS = ['x', 'y', 'width', 'height'];
 export const MAX_BOUNDS = 20000;
 // The fields a bookmark's editor sets, with their longest length.
 export const BOOKMARK_FIELDS = Object.freeze({ title: 200, note: 300, folder: 60 });
+export const TEACHING_LIMITS = Object.freeze({ name: 64, purpose: 240, steps: 24, text: 140, input: 32 });
 export const RENDERER_ERROR_KINDS = ['component', 'script', 'rejection'];
 export const SIGN_IN_CLOUDS = ['Global', 'USGov', 'USGovDedicated', 'USGovDoD'];
 export const SIGN_IN_METHODS = ['browser', 'device_code'];
@@ -68,6 +69,16 @@ export function restartRestoreOf(value) {
 // An error report's frame names: at most 25, each at most 200 characters.
 const validFrames = list => Array.isArray(list) && list.length <= 25 && list.every(frame => typeof frame === 'string' && frame.length <= 200);
 
+// No page, value, selector, coordinates or approval fields. Sign-in has
+// exactly one meaning and no text. Inputs are names, never sample values.
+function teachingStep(step) {
+  if (!isPlainObject(step) || Object.keys(step).length !== 2 || !Object.hasOwn(step, 'kind') ||
+      !Object.hasOwn(step, 'text') || typeof step.text !== 'string') return false;
+  if (step.kind === 'signin') return step.text === '';
+  if (step.kind === 'input') return step.text.length <= TEACHING_LIMITS.input && /^[a-z][a-z0-9_]*$/.test(step.text);
+  return ['step', 'check'].includes(step.kind) && step.text.length <= TEACHING_LIMITS.text && !!step.text.trim();
+}
+
 // check name -> (value, options) => boolean
 export const CHECKS = Object.freeze({
   fileNote: (value, limits) => {
@@ -90,6 +101,13 @@ export const CHECKS = Object.freeze({
     CHECKS.string(value.key, { pattern: 'REPLY_ID' }) && Array.isArray(value.ids) && value.ids.length > 0 &&
     value.ids.length <= max && new Set(value.ids).size === value.ids.length &&
     [...value.ids].every(id => CHECKS.string(id, { pattern: 'REPLY_ID' })),
+  teachingStep,
+  teachingDraft: value => isPlainObject(value) && Object.keys(value).length === 3 &&
+    ['name', 'purpose'].every(key => Object.hasOwn(value, key) && typeof value[key] === 'string' &&
+      value[key].length <= TEACHING_LIMITS[key] && !!value[key].trim()) &&
+    Object.hasOwn(value, 'steps') && Array.isArray(value.steps) && value.steps.length > 0 &&
+    value.steps.length <= TEACHING_LIMITS.steps && Object.keys(value.steps).length === value.steps.length &&
+    Array.from(value.steps).every(teachingStep),
   reviewEdit: value => isPlainObject(value) && typeof value.name === 'string' && value.name.trim().length > 0 &&
     value.name.length <= 100 && !/[\\/:\0]/.test(value.name) && Object.keys(value).every(key => key === 'name' || key === 'text') &&
     (!Object.hasOwn(value, 'text') || typeof value.text === 'string' && value.text.length <= 700 && !!value.text.trim()),
@@ -137,7 +155,17 @@ export const CHECKS = Object.freeze({
     value.text.isWellFormed(),
   botInvites: (ids, max) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length
     && ids.every(id => id === 'main' || (typeof id === 'string' && BOT_ID.test(id))),
-  botHandoff: (value, max) => value === 'solo' || (isPlainObject(value) &&
+  botDuties: (value, { max, length }) => isPlainObject(value) &&
+    Object.keys(value).every(key => key === 'duties' || key === 'savedId' || key === 'independent') &&
+    (value.independent === undefined || value.independent === true && value.duties?.length > 1) &&
+    (value.savedId === undefined || CHECKS.string(value.savedId, { pattern: 'REPLY_ID' })) &&
+    Array.isArray(value.duties) && value.duties.length > 0 && value.duties.length <= max &&
+    [...value.duties].every(row => isPlainObject(row) && Object.keys(row).length === 3 &&
+      typeof row.groupId === 'string' && /^group-[a-f0-9]{8}$/.test(row.groupId) &&
+      (row.botId === 'main' || CHECKS.string(row.botId, { pattern: 'BOT_ID' })) &&
+      CHECKS.string(row.duty, { nonBlank: true, max: length }) && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(row.duty)) &&
+    new Set(value.duties.map(row => row.botId)).size === value.duties.length,
+  botHandoff: (value, max) => value === 'solo' || value === 'named' || (isPlainObject(value) &&
     Object.keys(value).every(key => ['chatId', 'replyId', 'botIds'].includes(key)) &&
     CHECKS.string(value.chatId, { pattern: 'CHAT_ID' }) && CHECKS.string(value.replyId, { pattern: 'REPLY_ID' }) &&
     CHECKS.botInvites(value.botIds, max) && value.botIds.length > 0),

@@ -1,14 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icons.jsx';
 import { LogoMark } from './Logo.jsx';
-import { inputsFor, useSubmission } from './EditorForm.jsx';
-import { Button, FormError, CopyButton, Field, Select } from './ui.jsx';
-import { CheckResult, ModelPicker, ClaudeCodeNote, ProviderAddress, ServiceChoice, useModelQuery, useProviderCheck } from './ProvidersSettings.jsx';
-import { presetModel, findPreset, hasResource, isOtherService, editConnection } from '../../provider-presets.js';
-import {
-  FIRST_RUN_SERVICES, BLANK_CONNECTION, serviceOf, missingForCheck, checkFields, saveFields, checkPassed, connectionAddress, modelQueryReady,
-  NO_KEY_REQUEST, KEY_STORAGE_HINT, connectionDraft, checkFailed,
-} from './first-run-view.js';
+import { Button, FormError, CopyButton } from './ui.jsx';
+import { ProviderEditor } from './ProvidersSettings.jsx';
+import { findPreset, isOtherService, OTHER_PRESET } from '../../provider-presets.js';
+import { FIRST_RUN_SERVICES, BLANK_CONNECTION, NO_KEY_REQUEST, connectionDraft, setupConnection } from './first-run-view.js';
 
 const api = window.orion;
 
@@ -42,123 +38,63 @@ function WelcomeScreen({ onNext, onImport }) {
   </>;
 }
 
-// Connect: a service, its key (and address or resource where it needs one),
-// Test, a model. Continue saves the provider with what the check found
+// Continue saves the provider with what the check found
 // (tool mode, system messages; #791) and makes it the default. savedId: the
 // provider an earlier Continue saved (null: none yet), and onSaved(id) when
 // one is: Back and Continue again edit it instead of adding a second one.
 // FirstRun keeps it and the non-secret fields when leaving this screen.
-function ConnectScreen({ initial, claudeCode, savedId, onSaved, onConnected, onLeave, onSettings }) {
-  const [values, setValues] = useState(initial);
-  const { check, checking, models, resetCheck, testConnection } = useProviderCheck();
-  const service = serviceOf(values.service);
-  const preset = service.kind === 'api' ? findPreset(service.id) : null;
-
-  const foundry = service.id === 'palantir' || service.id === 'envision-google';
-
-  // Another service starts from nothing, so a key is never sent where it was
-  // not typed for. Another API format for the same "Other" server keeps it.
-  const chooseService = id => {
-    resetCheck();
-    setValues(previous => isOtherService(id) && isOtherService(previous.service) ? { ...previous, service: id }
-      : { ...BLANK_CONNECTION, service: id, model: presetModel(findPreset(id)) });
-    setError('');
-  };
-  // The models are listed as soon as the connection is complete.
-  const cancelListing = useModelQuery(modelQueryReady(values), JSON.stringify([values.service, connectionAddress(values), values.apiKey]),
-    () => testConnection(() => checkFields(values, ''), 'Listing the models…'));
-  const changeField = (key, value) => {
-    resetCheck(key);
-    setError('');
-    setValues(previous => editConnection(previous, key, value));
-  };
-  const connection = inputsFor(values, changeField);
-  const changeModel = model => changeField('model', model);
-
-  // Test the entered ID even when the service has no discovery endpoint.
-  const runCheck = (model = values.model.trim()) => {
-    cancelListing();
-    setError('');
-    return testConnection(() => checkFields(values, model), model ? `Checking the connection with ${model}…` : 'Checking the connection…', missingForCheck(values));
-  };
-  const pickModel = model => {
-    changeModel(model);
-    if (model) runCheck(model);
-  };
-
-  const rejected = Boolean(check?.model && check.model === values.model.trim() && checkFailed(check));
-  const { submit, error, setError, saving } = useSubmission(async () => {
-    const model = values.model.trim();
-    if (checking || rejected) return;
-    if (!model) throw new Error(foundry ? 'Enter the full Foundry model RID.' : 'Choose a model or enter its ID.');
-    let checked = check?.model === model && checkPassed(check) ? check : null;
-    if (!checked) {
-      checked = await runCheck(model);
-      if (!checkPassed(checked)) return;
-    }
-    const fields = saveFields(values, checked);
+function ConnectScreen({ initial, shortcut, claudeCode, savedId, onSaved, onConnected, onLeave, onSettings }) {
+  const save = async fields => {
     if (savedId) fields.id = savedId;
     const saved = await api.saveProvider(fields);
     const provider = savedId ? saved.providers.find(entry => entry.id === savedId) : saved.providers.at(-1);
     if (!provider) throw new Error('The provider was not saved. Try again.');
     onSaved(provider.id);
-    onConnected(await api.useModel(provider.id, model));
-  });
-
-  return <form onSubmit={submit} aria-labelledby="first-run-title" aria-busy={saving}>
-    <Heading>Connect a model</Heading>
-    <fieldset disabled={saving}>
-      <ServiceChoice id="first-run-service" formatId="first-run-format" label="AI service" hint={preset?.keyHint}
-        options={FIRST_RUN_SERVICES} service={values.service} onChoose={chooseService} />
-      {service.kind === 'codex' && <p className="first-run-hint">Install Codex and run codex login on this computer. Gizmo uses that sign-in. Test lists the available models.</p>}
-      {service.kind === 'claude' && <div className="first-run-hint"><ClaudeCodeNote status={claudeCode} /></div>}
-      <div className="first-run-fields">
-        {hasResource(preset) && <Field label="Resource name" hint={`The name in your endpoint address, ${preset.apiUrl.replace('{resource}', 'name')}.`}>
-          <input id="first-run-resource" {...connection('resource')} placeholder="my-resource" autoComplete="off" spellCheck={false} />
-        </Field>}
-        {service.kind === 'api' && <ProviderAddress setup preset={preset} id="first-run-url" {...connection('apiUrl')} />}
-        {service.kind === 'api' && !preset?.keyless && <Field label={foundry ? 'Foundry token' : 'Key'} hint={KEY_STORAGE_HINT}>
-          <input id="first-run-key" type="password" {...connection('apiKey')} autoComplete="off" placeholder={foundry ? 'Paste the token' : 'Paste the key'} />
-        </Field>}
-      </div>
-      <div className="check-row wrap-row first-run-check">
-        <Button id="first-run-test" disabled={checking} onClick={() => runCheck()}>{checking ? 'Testing…' : checkFailed(check) ? 'Test again' : 'Test'}</Button>
-        <CheckResult check={check} setup hasKey={service.kind === 'api' && !preset?.keyless} />
-      </div>
-      <div className="field first-run-model"><label htmlFor="first-run-model">Model</label>
-        {preset?.models ? <>
-          <Select id="first-run-model" {...connection('model')}>
-            {preset.models.map(model => <option key={model}>{model}</option>)}
-          </Select>
-          <small>Text only. Tools use the text bridge. Test sends “Reply with OK” to this model.</small>
-        </> : <>
-        <ModelPicker id="first-run-model" models={models} value={values.model} querying={checking}
-          placeholder={foundry ? 'Model RID' : 'Model ID'} onPick={pickModel} onChange={changeModel} />
-        <small>{foundry ? 'Test checks streamed text and a simulated tool exchange for this RID.'
-          : service.kind !== 'api' ? 'Choose a model or enter its ID. Gizmo checks it with a short test message.'
-          : 'Choose a model or enter its ID. Gizmo checks its reply and tests tools with a simulated file listing.'}</small></>}
-      </div>
-      <FormError>{error}</FormError>
-      <div className="first-run-actions">
-        <Button id="first-run-continue" type="submit" variant="primary" disabled={saving || checking || rejected}>{saving ? 'Connecting…' : 'Continue'}</Button>
-        <Button onClick={() => onLeave('welcome', values)}>Back</Button>
-        {service.kind === 'api' && !preset?.keyless && <Button id="first-run-no-key" variant="text" onClick={() => onLeave('no-key', values)}>I don't have a key</Button>}
-      </div>
-      <p className="first-run-foot"><Button id="first-run-settings" variant="text" small onClick={onSettings}>Set up in Settings instead</Button></p>
-    </fieldset>
-  </form>;
+    onConnected(await api.useModel(provider.id, fields.model));
+  };
+  const actions = (values, needsKey) => <>
+    <Button id="first-run-back" onClick={() => onLeave(shortcut ? 'no-key' : 'welcome', shortcut && !needsKey ? null : values)}>Back</Button>
+    {!shortcut && <Button id={needsKey ? 'first-run-no-key' : 'first-run-options'} variant="text" onClick={() => onLeave('no-key', values)}>
+      {needsKey ? "I don't have a key" : 'Other setup options'}
+    </Button>}
+    <p className="first-run-foot"><Button id="first-run-settings" variant="text" small onClick={onSettings}>Set up in Settings instead</Button></p>
+  </>;
+  return <ProviderEditor useAfterSave claudeCode={claudeCode} setup={{
+    initial: setupConnection(shortcut || initial.service, initial), heading: <Heading>Connect a model</Heading>, save, actions,
+  }} />;
 }
 
-// "I don't have a key": what to ask whoever runs the model server for.
-function NoKeyScreen({ onBack }) {
+// Show possible routes, without probing a client or server until chosen.
+function NoKeyScreen({ onBack, onChoose, manual }) {
+  const buttons = services => <div className="wrap-row">
+    {services.map(({ id, name }) => <Button key={id} id={`first-run-${id}`} onClick={() => onChoose(id)}>{name}</Button>)}
+  </div>;
   return <>
-    <Heading>Ask for access</Heading>
-    <p className="first-run-lead">Gizmo needs an AI model service. If someone runs one for you, send them this:</p>
-    <pre id="first-run-request" className="first-run-copy">{NO_KEY_REQUEST}</pre>
-    <p className="first-run-hint">When you have the address and the key, go back and choose your service, or Other server.</p>
+    <Heading>Ways to connect</Heading>
+    <section className="first-run-option">
+      <h2>Use an existing sign-in</h2>
+      <p>Choose a client if you’ve installed it and signed in on this computer.</p>
+      {buttons(FIRST_RUN_SERVICES.filter(service => service.kind !== 'api'))}
+    </section>
+    <section className="first-run-option">
+      <h2>Connect a local server</h2>
+      <p>Start the server and load a model on this computer first.</p>
+      {buttons(FIRST_RUN_SERVICES.filter(service => findPreset(service.id)?.keyless))}
+    </section>
+    <section className="first-run-option">
+      <h2>Request access</h2>
+      <p>Ask whoever runs your service for the address, key and model to use.</p>
+      <div className="wrap-row">
+        <CopyButton text={NO_KEY_REQUEST} label="Copy request" className="outline-button first-run-copy-button" />
+        <details>
+          <summary>Read request</summary>
+          <pre id="first-run-request" className="first-run-copy">{NO_KEY_REQUEST}</pre>
+        </details>
+      </div>
+    </section>
     <div className="first-run-actions">
-      <CopyButton text={NO_KEY_REQUEST} label="Copy" className="primary-button first-run-copy-button" />
-      <Button onClick={onBack}>Back</Button>
+      <Button id="first-run-back" onClick={onBack}>Back</Button>
+      <Button id="first-run-manual" variant="text" onClick={() => onChoose(manual)}>Enter a server manually</Button>
     </div>
   </>;
 }
@@ -172,8 +108,7 @@ function ReadyScreen({ onFinish }) {
   };
   return <>
     <Heading>Ready to start</Heading>
-    <p className="first-run-lead">Gizmo works on its own and asks before sensitive actions. You can stop a task at any time.</p>
-    <p className="first-run-hint">Right-click a bot to manage its tasks, skills and memory.</p>
+    <p className="first-run-lead">Gizmo works on its own and asks before sensitive actions.</p>
     <FormError>{error}</FormError>
     <div className="first-run-actions">
       <Button id="first-run-finish" variant="primary" disabled={finishing} onClick={finish}>{finishing ? 'Starting…' : 'Start using Gizmo'}</Button>
@@ -190,15 +125,24 @@ export function FirstRun({ providers, onProvidersChanged, onFinish, onUseSetting
   const step = screen === 'welcome' ? 1 : screen === 'ready' ? 3 : 2;
   const [savedId, setSavedId] = useState(null);
   const [draft, setDraft] = useState(BLANK_CONNECTION);
-  const leave = (next, values) => { setDraft(connectionDraft(values)); setScreen(next); };
+  const [shortcut, setShortcut] = useState('');
+  const leave = (next, values) => {
+    // Back from a local connection returns to the choices without overwriting
+    // the original managed server's address and model.
+    if (values) setDraft(connectionDraft(values));
+    setShortcut('');
+    setScreen(next);
+  };
+  const connect = service => { setShortcut(service); setScreen('connect'); };
   const connected = view => { onProvidersChanged(view); setScreen('ready'); };
   return <main className="first-run" aria-labelledby="first-run-title" data-screen={screen}>
     <div className="first-run-card">
       <div className="first-run-steps spread subtext"><LogoMark size={36} />Step {step} of 3</div>
       {screen === 'welcome' && <WelcomeScreen onNext={() => setScreen('connect')} onImport={() => onUseSettings('system')} />}
-      {screen === 'connect' && <ConnectScreen initial={draft} claudeCode={providers?.claudeCode} savedId={savedId} onSaved={setSavedId} onConnected={connected}
+      {screen === 'connect' && <ConnectScreen initial={draft} shortcut={shortcut} claudeCode={providers?.claudeCode} savedId={savedId} onSaved={setSavedId} onConnected={connected}
         onLeave={leave} onSettings={() => onUseSettings('models')} />}
-      {screen === 'no-key' && <NoKeyScreen onBack={() => setScreen('connect')} />}
+      {screen === 'no-key' && <NoKeyScreen onBack={() => connect('')} onChoose={connect}
+        manual={isOtherService(draft.service) ? draft.service : OTHER_PRESET} />}
       {screen === 'ready' && <ReadyScreen onFinish={onFinish} />}
     </div>
   </main>;

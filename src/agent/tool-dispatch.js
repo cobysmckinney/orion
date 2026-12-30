@@ -585,9 +585,10 @@ export function installToolDispatch(ctx) {
         // The watchdog names the tool running during a stall (src/watchdog.js).
         const finished = toolStarted(tool.name);
         try {
+          const extras = root?.policy?.toolContext?.(root, tool);
           // A handler can take effect before it even returns a promise.
           onDispatch();
-          const call = Promise.resolve(handler(args, context)).finally(finished);
+          const call = Promise.resolve(handler(args, extras ? { ...context, ...extras } : context)).finally(finished);
           // A stop or the deadline gives up on the call, not the tool: until
           // it returns, its change counts as running (src/task-evidence.js).
           const actionId = actionIds.get(tool);

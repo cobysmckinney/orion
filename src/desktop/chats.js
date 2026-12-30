@@ -128,7 +128,6 @@ export function createChatManager(options) {
     waitForDownloads = () => {}, downloading = () => false,
   } = options;
   const routeSession = loadSession === loadSavedSession ? prepareResume : loadSession;
-  const { teamChats } = agentDependencies;
   const chats = new Map();
   // An empty chat has no session file. End session must not bring back an
   // older task, even if the most recently cleared one has since been deleted.
@@ -363,8 +362,6 @@ export function createChatManager(options) {
       // Saved now, so a chat whose first task is cut short (Gizmo killed,
       // a power cut) still opens again with what the task did (#774).
       case "run-start":
-        // An automatic continuation starts on the agent, outside run().
-        if (!chat.submitting) teamChats?.pause();
         chat.finishedQueueTurn = false;
         chat.unseen = false;
         chat.lastOutcome = null;
@@ -377,7 +374,7 @@ export function createChatManager(options) {
         chat.lastOutcome = event.outcome;
         chat.finishedQueueTurn = true;
         // Automatic continuations do not come through run().
-        if (!chat.submitting) queueMicrotask(() => afterRun(chat));
+        if (!chat.submitting) queueMicrotask(() => taskQueues.finished(chat));
         chat.unseen = chat.id !== visibleChatId();
         // No suggestion for a chat finishing after the window has closed.
         modelDoneRule.finished(chat, event.done === true && !handoffs.drainingChat(chat.id));
@@ -493,6 +490,7 @@ export function createChatManager(options) {
       // follows the chat, through /new and /resume.
       chatId: id,
       persistFirstMessage: true,
+      disputeGroupWork: bots?.disputeGroupWork,
       onReopenSessionChanged: () => handoffs.reopenSessionChanged(chat), onSessionsDeleted: forgetDeletedPreviews,
       otherWorkActive: () => othersWorking(chat), onSettingsChanged: () => syncSettings(chat),
       // mark_done (src/agent/mark-done.js): never in a bot's chat, nor with
@@ -890,14 +888,14 @@ export function createChatManager(options) {
 
   // A command can reject its arguments after looking up a workflow. Keep
   // the staged files until a turn accepts them, without waiting for a reply.
-  async function submitDraft(chatId, text, attachmentIds = [], invitees, handoff, quote) {
+  async function submitDraft(chatId, text, attachmentIds = [], invitees, handoff, quote, assignments) {
     const chat = getForInput(chatId);
     const claim = chat.draftFiles.reserve(attachmentIds);
-    try { return await sendDraft(chat, text, claim, invitees, handoff, quote); }
+    try { return await sendDraft(chat, text, claim, invitees, handoff, quote, assignments); }
     finally { claim?.release(); }
   }
 
-  async function sendDraft(chat, text, claim, invitees, handoff, quote) {
+  async function sendDraft(chat, text, claim, invitees, handoff, quote, assignments) {
     const chatId = chat.id;
     await whenStarted(chatId);
     if (getForInput(chatId) !== chat) throw new Error("That conversation is closed.");
@@ -906,7 +904,7 @@ export function createChatManager(options) {
     if (quote && (!text.trim() || parseInput(text.trim()).isCommand)) {
       throw new Error("Write a message with the quote, or remove it to send a command.");
     }
-    const board = draftBoard(chats, bots, chat, text, invitees, handoff, Boolean(claim));
+    const board = draftBoard(chats, bots, chat, text, invitees, handoff, Boolean(claim), assignments);
     if (!claim && !quote) {
       if (!text.trim()) throw new Error("Enter a message.");
       const { command, argument } = parseInput(text.trim());
@@ -961,6 +959,17 @@ export function createChatManager(options) {
     // be used over an existing draft, and browser notes stay in their queue.
     const draft = independent || text === "/continue" ? "" : text;
     return { done: run(chat, () => chat.agent.submit(message, { draft, attachments, onMessageAccepted, plainText: independent || Boolean(notes), ...(independent && { independent }), ...(board && { board }), ...(quote && { quote }) })) };
+  }
+
+  // A user-initiated trial runs like an independent queued task. It still
+  // goes through normal submission and approvals. Leave the user's notes,
+  // staged files and any unfinished work alone.
+  function startIndependentTask(chatId, text) {
+    const chat = getForInput(chatId);
+    if (hasQueue(chat) || chat.agent.sessionSnapshot().openTask) {
+      throw new Error("Finish this bot’s open or queued tasks before trying the skill.");
+    }
+    submit(chatId, text, [], null, null, true);
   }
 
   // --- Hand-back notes (#848) ------------------------------------------------
@@ -1162,13 +1171,7 @@ export function createChatManager(options) {
     return done;
   }
 
-  function afterRun(chat) {
-    taskQueues.finished(chat);
-    if (!quitting && !anyWorking()) teamChats?.resume();
-  }
-
   async function run(chat, work) {
-    teamChats?.pause();
     chat.submitting = true;
     chat.lastActivity = now();
     emitStatus();
@@ -1184,7 +1187,7 @@ export function createChatManager(options) {
       nameConversation(chat);
       persistList();
       emitStatus();
-      afterRun(chat);
+      taskQueues.finished(chat);
     }
   }
 
@@ -1351,7 +1354,6 @@ export function createChatManager(options) {
     // that must not read as /exit.
     chat.closing = true;
     chat.attachmentController.abort();
-    teamChats?.cancel(chatId);
     // The next chat is chosen now: stopping a working chat can take seconds,
     // and until then the window would fall back to the oldest chat.
     if (activeChatId === chat.id) {
@@ -1895,7 +1897,6 @@ export function createChatManager(options) {
     quitting = true;
     // File copies stop only now. A refused close keeps them running.
     for (const chat of chats.values()) chat.attachmentController.abort();
-    teamChats?.cancel();
     handoffs.stopWatching();
     return savedBeforeQuit;
   }
@@ -1943,7 +1944,7 @@ export function createChatManager(options) {
     historyChats: botId => [...chats.values()].filter(chat => !chat.closing && chat.botId === botId),
     browserTabsChanged() { if (!quitting) emitStatus(); },
     outreachReady, prepareOutreach, postFollowUp,
-    pickAttachments, stageAttachments, copyForDraft: (chatId, load) => copyForDraft(get(chatId), load), removeAttachment, submitDraft, setDraft, taskQueues, freshConversation, closeIdle, reviewAction, runComparison,
+    pickAttachments, stageAttachments, copyForDraft: (chatId, load) => copyForDraft(get(chatId), load), removeAttachment, submitDraft, setDraft, taskQueues, freshConversation, closeIdle, reviewAction, startIndependentTask, runComparison,
     listSides: chatId => sideChat(chatId).agent.listSides(),
     openSide: (chatId, threadId) => sideChat(chatId).agent.openSide(threadId),
     keepSide: (chatId, id) => sideChat(chatId).agent.keepSide(id),

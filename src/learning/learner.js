@@ -6,7 +6,7 @@
 import { setImmediate as yieldToHost } from "node:timers/promises";
 import { recordDiagnostic } from "../diagnostics.js";
 import { botKnowledge } from "../bot-knowledge.js";
-import { readLearningConfig, reflectionSlotAvailable, takeReflectionSlot, lastCurated } from "./state.js";
+import { readLearningConfig, reflectionSlotAvailable, takeReflectionSlot, lastCurated, learningGuard, learningMode } from "./state.js";
 import { qualifyTurn, buildDigest, resolvedFailures, workCalls, MAX_REVIEW_MEMORIES } from "./digest.js";
 import { reflectionPrompt, parseReflection, reviewChars, configuredReviewBudget } from "./reflect.js";
 import { applyProposal } from "./apply.js";
@@ -14,6 +14,7 @@ import { recordSkillUse } from "./skill-store.js";
 import { runCurator } from "./curator.js";
 import { memoryView, prepareMemorySearch } from "../memory.js";
 import { isCompleted, isFailure } from "../outcomes.js";
+import { addsTaskProgress } from "../task-notes.js";
 
 export const REFLECTION_MAX_TOKENS = 2_000;
 const WEEK_MS = 7 * 86_400_000;
@@ -59,21 +60,16 @@ function recordUsage(info) {
 function activeMemories(priorMemoryNames) {
   try {
     const { memories, generation } = memoryView({ reserveNames: priorMemoryNames });
-    return { memories: memories.filter(memory => memory.status === "active"), generation };
+    return { memories, generation };
   } catch (error) { recordDiagnostic("learning_memories_failed", { error }); return { memories: [] }; }
 }
 
 // A cancelled command may only show "cancelled", and the weekly pass
-// otherwise has no reply. Keep each committed version available for Undo.
+// otherwise has no reply. Say what is already waiting for review.
 function reportPartialCuration(event, result) {
   if (!event.notify) return event.activity(result.text);
-  for (const { name, version, text } of result.updates ?? []) {
-    event.notify({ kind: "skill", status: "applied", action: "updated", name, version,
-      text: `The skill review stopped after ${result.requests} model requests. Undo restores ${name}. Restore archived skills separately on the Skills page. ${text}` });
-  }
-  if (result.archived.length || result.suggested) {
-    event.notify({ kind: "curator", status: result.archived.length ? "applied" : "queued", action: "curated",
-      name: "", version: null, text: result.text });
+  if (result.suggested) {
+    event.notify({ kind: "curator", status: "queued", action: "curated", name: "", version: null, text: result.text });
   } else if (result.deferred || result.duplicates) event.activity?.(result.text);
 }
 
@@ -157,14 +153,16 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       if (!reply) return null;
       if (event.canLearn?.() === false) return { status: "skipped", reasons: ["user_review"] };
       const proposal = parseReflection(reply?.text);
+      if (info.headless && addsTaskProgress(proposal.memory?.content)) return { status: "skipped", reasons: ["task_progress"] };
       // Like curation, a review may lose permission while it runs, never gain it.
-      const latest = readConfig().mode;
-      if (latest === "off") return { status: "skipped", reasons: ["off"] };
       const replaces = proposal.memory?.replaces;
       // The digest shows the index, never the complete memory. Even an
       // update under a new name would retire facts the reviewer could not see.
-      const mode = replaces || initialMode === "suggest" ? "suggest" : latest;
-      const result = applyProposal(proposal, { mode, sessionId: event.conversationId ?? "", skills: event.skills ?? [],
+      const readMode = learningGuard({ initial: replaces || proposal.memory?.valid_through ? "suggest" : initialMode, readConfig, scheduled: info.headless,
+        eligible: () => !state.closed && !controller.signal.aborted && event.canLearn?.() !== false });
+      const mode = readMode();
+      if (mode === "off") return { status: "skipped", reasons: ["off"] };
+      const result = applyProposal(proposal, { mode, readMode, policy: event.policy, sessionId: event.conversationId ?? "", skills: event.skills ?? [],
         priorMemoryNames, reviewedMemories, seenSkills });
       recordDiagnostic("learning_reflection", { kind: reason, action: proposal.action, outcome: result.status, mode,
         tool_calls: workCalls(info.toolLog).length, duration_ms: Date.now() - started });
@@ -201,7 +199,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
         onPartial: event.notify || event.activity ? result => reportPartialCuration(event, result) : undefined,
         readMode: () => {
           const latest = readConfig();
-          if (weekly && (!latest.curateWeekly || (event.headless && !latest.scheduled))) return "off";
+          if (weekly && !latest.curateWeekly || event.headless && !latest.scheduled) return "off";
           return event.canLearn?.() === false ? "off" : latest.mode;
         },
         callModel: (prompt, signal) => event.callModel(prompt, signal, { maxTokens: REFLECTION_MAX_TOKENS * 2 }) });
@@ -210,24 +208,22 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
         if (weekly) return null;
         throw new Error(`Today's learning limit (${config.dailyLimit} reviews, LEARNING_DAILY_LIMIT) is reached. Try again tomorrow.`);
       }
-      recordDiagnostic("learning_curator", { mode: config.mode, rounds: result.requests, count: result.merged.length, items: result.archived.length });
+      recordDiagnostic("learning_curator", { mode: config.mode, rounds: result.requests, count: result.suggested, items: result.unused.length });
       return result;
     } finally { curating.delete(owner); }
   }
 
   async function maybeCurate(event, config) {
-    if (!config.curateWeekly || config.mode === "off" || Date.now() - lastCurated() < WEEK_MS) return null;
+    if (!config.curateWeekly || config.mode === "off" || (event.headless && !config.scheduled) || Date.now() - lastCurated() < WEEK_MS) return null;
     const controller = new AbortController();
     state.controller = controller;
     try {
       const result = await curate(event, config, controller.signal, true);
-      // onPartial already reported the changes saved before permission was withdrawn.
+      // onPartial already reported what was queued before permission was withdrawn.
       if (result?.interrupted) return result;
-      if (result && (result.merged.length || result.archived.length || result.suggested)) {
-        // A merge based on partial text can only be queued, even in automatic mode.
-        const applied = result.merged.length || result.archived.length;
-        event.notify?.({ kind: "curator", status: applied ? "applied" : "queued", action: "curated",
-          name: "", version: null, text: result.text });
+      if (result?.suggested) {
+        // Even automatic mode only proposes merges and archives.
+        event.notify?.({ kind: "curator", status: "queued", action: "curated", name: "", version: null, text: result.text });
       } else if (result?.deferred) event.activity?.(QUEUE_FULL);
       return result;
     } catch (error) {
@@ -246,7 +242,9 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     if ((info.toolLog ?? []).some((call) => call.name === "memory_save" && !call.failed)) { state.turnsSinceMemory = 0; state.nudged = false; }
     else state.turnsSinceMemory++;
     const config = readConfig();
-    if (config.mode === "off") return { started: false, reason: "off" };
+    const initial = learningMode(event.initialMode ?? "auto", config.mode);
+    if (initial === "off") return { started: false, reason: "off" };
+    if (info.headless && event.scheduledAtStart === false) return { started: false, reason: "scheduled" };
     if (info.feedback) {
       try { recordSkillUse(info.feedback.name, false, { correct: info.feedback.replyId }); }
       catch (error) { recordDiagnostic("learning_stats_failed", { error }); }
@@ -265,7 +263,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     const unwatch = event.watchReview?.();
     const run = (async () => {
       try {
-        const review = await reflect(event, info, reason, config.mode);
+        const review = await reflect(event, info, reason, initial);
         if (review && !state.closed && event.canLearn?.() !== false) await maybeCurate(event, readConfig());
       } finally {
         state.running = null;

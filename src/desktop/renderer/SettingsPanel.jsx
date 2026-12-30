@@ -15,7 +15,7 @@ import { ScopedPermissions } from './ScopedPermissions.jsx';
 import { DataTransferSettings } from './DataTransferSettings.jsx';
 import { LEARNING_MODE_LABELS } from './learning-view.js';
 import { AutomaticWorkSettings } from './AutomaticWork.jsx';
-import { TeamworkSettings } from './TeamworkSettings.jsx';
+import { EarlierAgreements } from './EarlierAgreements.jsx';
 import { SETTINGS_TABS, settingsTab, tabAfterKey, findSettings } from './settings-tabs.js';
 import { byteLabel } from './text-format.js';
 import { IS_MAC } from './app-shortcuts.js';
@@ -149,8 +149,6 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
       }
     </SettingsGroup>
     <LearningSettings values={values} commit={commit} />
-    <TeamworkSettings api={api} learningMode={values.learningMode}
-      privateWork={!values.runsDisabled && values.schedulerEnabled && preferences?.automaticFollowUps && preferences?.automaticActions} />
   </>;
 }
 
@@ -169,9 +167,9 @@ function WindowSettings({ values, commit }) {
 
 // Advanced, Behavior: whether Gizmo learns from finished work.
 function LearningSettings({ values, commit }) {
-  return <SettingsGroup id="settings-learning" title="Learning" description="Right-click a bot to review its skills and memory.">
+  return <SettingsGroup id="settings-learning" title="Learning" description="Right-click a bot and choose Skills to review all its suggestions.">
     {values.learningMode && <SettingSelect setting="LEARNING" label="Learn from my work"
-      description="Choose how bots remember useful facts and procedures after a task."
+      description="Control what bots infer from your work. Standing instructions from chats await review unless you explicitly select automatic learning. You can still save a workflow yourself with learning off."
       value={values.learningMode} onChange={learningMode => commit({ learningMode })} choices={Object.entries(LEARNING_MODE_LABELS)} />}
   </SettingsGroup>;
 }
@@ -479,7 +477,7 @@ export const SettingsPanel = memo(function SettingsPanel({ loads, target, onTab,
         {id === 'updates' && <UpdatesSettings target={target} {...update} onStartTour={onStartTour} />}
         {id === 'subagents' && <><SubagentsSettings providers={providers} onError={onError} /><CustomToolsSettings onError={onError} /></>}
         {id === 'permissions' && <Permissions onError={onError} />}
-        {id === 'system' && <><DataTransferSettings onError={onError} /><Storage onError={onError} /></>}
+        {id === 'system' && <><DataTransferSettings onError={onError} /><Storage onError={onError} /><EarlierAgreements api={api} /></>}
         {needsValues && !settingsReady && !loads.config.error && <p className="page-note">Loading settings…</p>}
         {needsValues && settingsReady && <>
           {id === 'general' && values.onClose !== undefined && <WindowSettings values={values} commit={commit} />}

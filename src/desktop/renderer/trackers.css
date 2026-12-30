@@ -1,0 +1,38 @@
+.trackers, .tracker-dialog { overflow-wrap: anywhere; }
+.tracker-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.tracker-dialog .editor { padding: 0; margin: 0; background: none; }
+.tracker-types { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); gap: 12px; align-items: end; }
+.tracker-column { display: grid; grid-template-columns: minmax(0, 1fr) minmax(116px, auto) auto; gap: 8px; align-items: end; }
+.tracker-filters, .tracker-tools, .tracker-pages, .tracker-pages label, .tracker-pager { gap: 8px; }
+.tracker-filters { align-items: end; border-top: 1px solid var(--line); padding-top: 14px; }
+.tracker-filters .field { flex: 1 1 118px; }
+.tracker-pages { justify-content: space-between; }
+.tracker-pages label { white-space: nowrap; }
+.tracker-pages select { width: auto; }
+.tracker-total { font-size: var(--t-ui); font-weight: 600; }
+.tracker-scroll {
+  overflow: auto; max-height: 42dvh; border: 1px solid var(--line);
+  border-radius: var(--radius); background: var(--ground); font-size: var(--t-ui); font-variant-numeric: tabular-nums;
+}
+.tracker-scroll table { width: 100%; border-spacing: 0; text-align: left; }
+.tracker-scroll :is(th, td, caption) { padding: 9px 12px; min-width: 6em; max-width: 24em; white-space: pre-wrap; }
+.tracker-scroll thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); }
+.tracker-scroll th { font-weight: 600; }
+.tracker-scroll tbody :is(th, td) { border-top: 1px solid var(--line); }
+.tracker-scroll tr:hover { background: var(--hover); }
+.tracker-scroll tbody th .caption { font-weight: 400; }
+.tracker-row-label { gap: 5px 10px; white-space: nowrap; }
+.tracker-rows th:first-child { position: sticky; left: 0; }
+.tracker-rows thead th:first-child { z-index: 2; }
+.tracker-rows tbody th { background: var(--ground); }
+.tracker-rows tr:hover th { background: var(--hover); }
+.tracker-scroll caption { text-align: left; color: var(--muted); }
+.tracker-dialog .tracker-scroll { max-height: 28dvh; }
+@container (max-width: 600px) {
+  .tracker-rows :is(th, td) { min-width: 4.2em; padding: 7px; }
+  .tracker-row-label { max-width: 6em; }
+}
+@container (max-width: 380px) {
+  .tracker-column { grid-template-columns: minmax(0, 1fr) minmax(98px, auto); }
+  .tracker-column button.text-button { grid-column: 1 / -1; justify-self: end; }
+}

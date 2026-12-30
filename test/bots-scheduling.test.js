@@ -74,7 +74,7 @@ test("after five runs the notebook as it was before run 2 can be viewed and rest
   // Each run carries the version it wrote.
   const runs = bots.recentRuns(bot.id);
   assert.deepEqual(runs.map((run) => run.notebookVersion), [5, 4, 3, 2, 1]);
-  assert.match(bots.runReportPost(runs[0]).text, /Notebook changed \(version 5\).*Notebook → Versions/);
+  assert.match(bots.runReportPost(runs[0]).text, /Notebook changed \(version 5\).*Memory → Standing instructions → Versions/);
   assert.doesNotMatch(bots.runReportPost({ outcome: "Finished", report: "x" }).text, /Notebook changed/);
   // Restore version 1 from the Bots page: a new version of its own.
   const restored = await botsData.botActionFromDesktop(bot.id, "restore-notebook-version", 1);
@@ -129,7 +129,7 @@ test("a run does not overwrite a correction saved while it was working", async (
   assert.match(seen[0].current_notebook, /NEVER email the vendor/);
   assert.equal(bots.readNotebook(bot.id), "- Vendor list is in the shared sheet.\n- NEVER email the vendor.\n- Checked through today.");
   assert.equal(bots.notebookHistory(bot.id)[0].by, "run");
-  assert.deepEqual(bots.pendingChat(bot.id), [], "the merged save takes in what the chat said");
+  assert.deepEqual(bots.pendingChat(bot.id).map(entry => entry.user), ["Weekly is enough."], "only a review settles the chat");
 });
 
 test("a refused run save that is not made again keeps the chat queued", async () => {
@@ -191,6 +191,128 @@ test("history keeps the newest 30 versions, records a notebook from before it ex
   assert.equal(history.at(-1).diff, null, "the oldest kept version's predecessor is gone");
   bots.deleteBot(bot.id);
   assert.equal(existsSync(join(BOTS_DIR, `${bot.id}.history`)), false);
+});
+
+test("instruction history checks the preview across edits, restores and undoes only instructions", async () => {
+  const name = "Briefing";
+  const { created: id } = await botsData.createBotFromDesktop({ name, mission: "Three bullets", schedule: null,
+    computer: { ownFolder: true, ownBrowser: true }, specialty: "Morning report" }, fixture);
+  const review = () => botsData.instructionHistoryView(id);
+  const restore = (version, { revision }, undo = false) => botsData.restoreInstructionsFromDesktop(id, version, revision, undo);
+  const edit = mission => botsData.botActionFromDesktop(id, "profile", { name, mission, specialty: "Morning report" });
+  await edit("One paragraph");
+  const before = review();
+  await edit("  One paragraph  ");
+  assert.deepEqual(review(), before, "resaving trimmed text does not create a revision");
+  assert.deepEqual(before.versions.map(({ version, by, text }) => [version, by, text]),
+    [[2, "profile", "One paragraph"], [1, "profile", "Three bullets"]]);
+  assert.ok(before.versions.every(item => Number.isFinite(Date.parse(item.at))));
+  const tool = botsFeature.handlers.bot_update({ id, mission: "Include links" }, {});
+  assert.equal(tool.action, "bot_updated");
+  assert.doesNotMatch(JSON.stringify(tool), /Three bullets|One paragraph/);
+  await edit("One paragraph");
+  await assert.rejects(restore(1, before), /changed.*[Cc]ompare/);
+  const preview = review();
+  assert.equal(preview.versions[0].version, 4);
+  assert.equal(preview.versions[1].by, "tool");
+  assert.equal(preview.versions[0].text, "One paragraph");
+  const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+  const { saveMemory, readMemory } = await import("../src/memory.js");
+  const { saveSkillText, readSkillFile } = await import("../src/learning/skill-store.js");
+  withBotKnowledge(id, () => {
+    saveMemory({ name: "meeting", description: "Weekly meeting", content: "Tuesdays." });
+    saveSkillText({ name: "briefing", description: "Check sources", body: "Include the author.", mode: "create" });
+  });
+  bots.writeNotebook(id, "Keep Tuesday’s update.", { by: "user" });
+  bots.updateBot(id, { name: "Morning", schedule: "0 8 * * *", approvalMode: "ask" });
+  const task = schedule.addJob({ name: "Other task", prompt: "Keep this task", schedule: "every 1d", botId: id });
+  bots.queueBotRun(id);
+  const unchanged = () => {
+    // Changed instructions start a new history, so old progress can't apply.
+    const { prompt, mission_updated_at, history_generation, ...rest } = JSON.parse(JSON.stringify(bots.findBot(id)));
+    return withBotKnowledge(id, () => ({ rest, notebook: bots.notebookInfo(id), task: schedule.findJob(task.id),
+      memory: readMemory("meeting").content, skill: readSkillFile("briefing").raw }));
+  };
+  const original = unchanged();
+  assert.ok(original.rest.run_now_at);
+  assert.equal(original.rest.schedule, "0 8 * * *");
+  const generation = bots.findBot(id).history_generation;
+  const restored = await restore(1, preview);
+  assert.deepEqual(unchanged(), original);
+  assert.notEqual(bots.findBot(id).history_generation, generation);
+  assert.deepEqual(restored, review());
+  const { version, text, by, from } = restored.versions[0];
+  assert.deepEqual([version, text, by, from], [5, "Three bullets", "restore", 1]);
+  assert.equal(bots.findBot(id).prompt, text);
+  await assert.rejects(restore(2, restored, true), /[Uu]ndo/);
+  await assert.rejects(restore(1, preview), /changed.*[Cc]ompare/);
+  const undone = await restore(4, restored, true);
+  assert.deepEqual(unchanged(), original);
+  assert.equal(undone.versions[0].version, 6);
+  assert.equal(undone.versions[0].by, "undo");
+  assert.equal(bots.findBot(id).prompt, "One paragraph");
+  await assert.rejects(restore(4, restored, true), /changed.*[Cc]ompare/);
+  assert.doesNotMatch(JSON.stringify([botsData.botsView(), botsFeature.handlers.bot_get({ id }, {}), schedule.readJobs()]), /Three bullets|Include links/);
+  const { buildDebugPack } = await import("../src/debug.js");
+  assert.doesNotMatch(JSON.stringify(buildDebugPack()), /Three bullets|Include links|One paragraph/);
+});
+
+test("two instruction restores of the same preview can commit only once", async () => {
+  const { id } = bots.createBot({ name: "Owner", mission: "First" });
+  bots.updateBot(id, { mission: "Second" });
+  bots.updateBot(id, { mission: "Third" });
+  const { revision } = botsData.instructionHistoryView(id);
+  const attempts = await Promise.allSettled([1, 2].map(version => botsData.restoreInstructionsFromDesktop(id, version, revision, false)));
+  assert.equal(attempts.filter(result => result.status === "fulfilled").length, 1);
+  assert.match(attempts.find(result => result.status === "rejected").reason.message, /changed.*Compare/);
+  assert.equal(botsData.instructionHistoryView(id).versions[0].version, 4);
+});
+
+test("instruction history is bounded, survives restart, belongs to one bot and follows its deletion", async () => {
+  const { id } = bots.createBot({ name: "Owner", mission: "Original briefing" });
+  const other = bots.createBot({ name: "Other", mission: "Unrelated" });
+  const at = Date.now();
+  for (let n = 1; n <= 35; n++) bots.updateBot(id, { mission: "Edition " + n }, at);
+  const preview = botsData.instructionHistoryView(id);
+  assert.equal(preview.versions.length, 30);
+  assert.equal(preview.versions.at(-1).version, 7);
+  assert.equal(preview.versions[0].version, 36);
+  const url = new URL("../src/desktop/bots-data.js", import.meta.url).href;
+  const restarted = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `import { instructionHistoryView } from "${url}"; process.stdout.write(JSON.stringify(instructionHistoryView("${id}")));`], { encoding: "utf8" });
+  assert.equal(restarted.status, 0, restarted.stderr);
+  assert.deepEqual(JSON.parse(restarted.stdout), preview);
+  await assert.rejects(botsData.restoreInstructionsFromDesktop(id, 1, preview.revision, false), /no longer/);
+  await assert.rejects(botsData.restoreInstructionsFromDesktop(other.id, 7, preview.revision, false), /changed/);
+  await assert.rejects(botsData.restoreInstructionsFromDesktop(id, 7, "", false), /Invalid/);
+  assert.equal(botsData.instructionHistoryView(other.id).versions.length, 1);
+  bots.deleteBot(id);
+  assert.throws(() => botsData.instructionHistoryView(id), /no longer/);
+  await assert.rejects(botsData.restoreInstructionsFromDesktop(id, 7, preview.revision, false), /no longer/);
+  assert.doesNotMatch(readFileSync(join(CONFIG_DIR, "schedule.json"), "utf8"), /Edition/);
+  assert.doesNotMatch(readFileSync(join(CONFIG_DIR, "schedule.json.bak"), "utf8"), /Edition/);
+});
+
+test("old profiles need no migration and credentials never enter instruction history", async () => {
+  const { id } = schedule.addJob({ kind: "bot", name: "Earlier", prompt: "Before history" });
+  const read = () => botsData.instructionHistoryView(id);
+  const path = join(CONFIG_DIR, "schedule.json");
+  const old = readFileSync(path, "utf8");
+  assert.equal(read().versions[0].by, "earlier");
+  assert.equal(readFileSync(path, "utf8"), old, "browsing leaves the profile alone");
+  bots.updateBot(id, { mission: "Current briefing" });
+  assert.equal(read().versions[1].text, "Before history");
+  const restored = await botsData.restoreInstructionsFromDesktop(id, 1, read().revision, false);
+  // A previous release leaves the unknown history field on its profile.
+  schedule.updateJobs(jobs => jobs.map(job => ({ ...job, prompt: "Earlier editor. Password: fixture-value-577." })));
+  assert.equal(read().versions[0].by, "earlier");
+  assert.equal(read().versions[0].text, null);
+  await assert.rejects(botsData.restoreInstructionsFromDesktop(id, 2, restored.revision, true), /changed/);
+  bots.updateBot(id, { mission: "Clean copy" });
+  assert.doesNotMatch(readFileSync(path, "utf8"), /fixture-value/);
+  const latest = read();
+  assert.equal(latest.versions[1].text, null);
+  await assert.rejects(botsData.restoreInstructionsFromDesktop(id, latest.versions[1].version, latest.revision, false), /no longer/);
 });
 
 test("the Bots page labels who wrote a version and counts its changes", () => {

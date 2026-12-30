@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState, memo } from 'react';
-import { BotNotebook } from './BotNotebook.jsx';
 import { inboxDraft, saveBotProfile } from './bot-editor.js';
 import { MORNING_BRIEFING } from '../../daily-brief.js';
 import { MorningSetup } from './MorningBriefing.jsx';
@@ -9,6 +8,7 @@ import { AvatarEditor } from './AvatarPicker.jsx';
 import { BotEditor, DeleteBotDialog, TaskEditor } from './BotEditor.jsx';
 import { FolderSettings } from './FolderSettings.jsx';
 import { MemoryPage } from './MemoryPage.jsx';
+import { Trackers } from './Trackers.jsx';
 import { SkillsPage } from './SkillsPage.jsx';
 import { EditorDialog } from './EditorForm.jsx';
 import { SchedulerLine, ScheduleFileNotice } from './ScheduleParts.jsx';
@@ -21,12 +21,11 @@ import { orion, botChatAfterSave, FOLDER_SETTINGS, libraryOwnerProps } from './b
 
 const api = window.orion;
 
-function BotDetails({ bot, section, profile, notebook, skills, memory, onComputer, onEditTask, children }) {
+function BotDetails({ bot, section, profile, skills, memory, trackers, onComputer, onEditTask, children }) {
   const [tab, setTab] = useState(section);
   const [visited, setVisited] = useState([section]);
   const primary = bot.id === orion.id;
-  const sections = { profile: 'Profile', tasks: 'Tasks', ...(!primary && { notebook: 'Notebook' }),
-    skills: 'Skills', memory: 'Memory', computer: FOLDER_SETTINGS };
+  const sections = { profile: 'Profile', tasks: 'Tasks', memory: 'Memory', skills: 'Skills', trackers: 'Trackers', computer: FOLDER_SETTINGS };
   function select(next) {
     setTab(next);
     if (!visited.includes(next)) setVisited([...visited, next]);
@@ -44,10 +43,10 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
     </div>
     {/* Keep each editor and any pending save with this bot across tabs. */}
     <div hidden={tab !== 'profile'}>{profile}</div>
-    <div hidden={tab !== 'notebook'}>{notebook}</div>
     {/* Fetch each library only on its first visit, then keep its drafts and pending saves. */}
     {visited.includes('skills') && <div hidden={tab !== 'skills'}>{skills}</div>}
     {visited.includes('memory') && <div hidden={tab !== 'memory'}>{memory}</div>}
+    {visited.includes('trackers') && <div hidden={tab !== 'trackers'}>{trackers}</div>}
     <div hidden={tab !== 'computer'}><FolderSettings api={api} bot={bot} active={tab === 'computer'} onSave={onComputer} /></div>
     {tab === 'tasks' && <>
       {children}
@@ -161,7 +160,6 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
       if (action === 'computer') await tasks.reload();
     } catch (problem) {
       if (action === 'computer') await Promise.all([bots.reload(), tasks.reload()]);
-      else if (action.includes('notebook')) bots.reload();
       else onError(problem);
       throw problem;
     }
@@ -189,13 +187,13 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
     const form = main || section === 'appearance'
       ? <AvatarEditor initial={lookFor(target)} name={profile.name} onSave={saveAppearance} onCancel={onCancel} />
       : <BotEditor entry={entry} draft={focus.draft} specialist={focus.specialist} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} onBrief={profile?.runsDisabled || briefing ? null : startBrief} onOpen={onEdit} onSave={save} onCancel={onCancel}
-          onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => onEdit(target, 'delete')} />;
+          onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => onEdit(target, 'delete')} onInstructionsChanged={bots.reload} />;
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
     return <BotDetails key={profile.id} bot={profile} section={section} profile={form} onComputer={act} onEditTask={editTask}
       skills={<SkillsPage embedded owner={profile} {...library} refresh={refresh} onError={onError} onCompose={onCompose} />}
-      memory={<MemoryPage embedded {...library} refresh={refresh} onError={onError} onOpenSession={onOpenSession} />}
-      notebook={!main && <BotNotebook bot={profile} limit={limits?.notebook} onAction={act} />}>
+      memory={<MemoryPage embedded {...library} directory={bots} refresh={refresh} onError={onError} onOpenSession={onOpenSession} />}
+      trackers={<Trackers api={api} botId={library.botId} refresh={refresh} />}>
       {profile.starter === MORNING_BRIEFING && tasks.data &&
         <MorningSetup key={briefing?.id + ':' + briefing?.briefSource} bot={profile} task={briefing} scheduler={data?.scheduler}
           onRetry={() => act(profile.id, 'briefing-skill')}

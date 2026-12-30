@@ -15,12 +15,12 @@ const { createBot, deleteBot, notebookHistory, pendingChat, updateBot, writeNote
 const { reviewBotChat } = await import("../src/bot-chat-review.js");
 const { DEFAULT_MISSION } = await import("../src/bot-tasks.js");
 const { createChatManager, createChatListStore } = await import("../src/desktop/chats.js");
-const { botChatDirectory, createBotFromDesktop, botActionFromDesktop } = await import("../src/desktop/bots-data.js");
+const { botChatDirectory, createBotFromDesktop, botActionFromDesktop, instructionHistoryView, restoreInstructionsFromDesktop } = await import("../src/desktop/bots-data.js");
 const { editorForm, saveBotProfile } = await import("../src/desktop/renderer/bot-editor.js");
 const { forBot } = await import("../src/desktop/data.js");
 const { suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
 const { actionsEnabled } = await import("../src/automatic-work.js");
-const { needsSpecialty } = await import("../src/bot-specialty.js");
+const { inferredSpecialty } = await import("../src/bot-specialty.js");
 const { automaticOptions, setAutomaticFolder } = await import("../src/desktop/automatic-settings.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
 const { createBotOutreach } = await import("../src/desktop/outreach.js");
@@ -142,7 +142,6 @@ test("a new paused Morning briefing cannot trigger an assignment or an automatic
       enabled: false, scope: "daily-brief-read-only", briefSource: "microsoft" },
   }, workspace);
   queue.saved(created);
-  queue.start();
   await queue.idle();
   await tick(6);
   assert.deepEqual(calls, []);
@@ -259,6 +258,26 @@ test("an existing bot notices changed instructions once, even after earlier work
   assert.equal(calls.length, 1);
 });
 
+test("restoring instructions and undoing stay quiet, then an ordinary edit triggers once", async t => {
+  const bot = make("Coordinator", "Write three bullets.");
+  const { tick, calls, now } = await desktop(t, () => quiet);
+  updateBot(bot.id, { mission: "Write one paragraph." }, now());
+  const preview = instructionHistoryView(bot.id);
+  const restored = await restoreInstructionsFromDesktop(bot.id, 1, preview.revision, false);
+  await tick(6);
+  assert.deepEqual(calls, []);
+  assert.equal(restored.versions[0].text, "Write three bullets.");
+  await restoreInstructionsFromDesktop(bot.id, 2, restored.revision, true);
+  updateBot(bot.id, { name: "Revised name", mission: "Write one paragraph." }, now());
+  await tick(6);
+  assert.deepEqual(calls, []);
+  updateBot(bot.id, { mission }, now());
+  await tick(6);
+  assert.deepEqual(calls.map(call => call.input.evidence), [mission]);
+  await tick(30);
+  assert.equal(calls.length, 1);
+});
+
 test("a new notebook commitment can start a conversation without a previous message, even after restarting", async t => {
   const bot = make("Planning", DEFAULT_MISSION);
   writeNotebook(bot.id, "The printing deadline for the venue map is Thursday.");
@@ -332,6 +351,8 @@ test("an exchange and the accompanying notebook change prompt just one check", a
 for (const source of ["chat", "review", "suggestion"]) {
   test(`a notebook saved by a delayed ${source} shares the turn's follow-up and promised revisit`, async t => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    // Only an explicit choice of automatic learning lets a review save (#1346).
+    saveConfig({ LEARNING: "auto" });
     const bot = make("Support", DEFAULT_MISSION);
     const note = "Ticket due tomorrow.";
     const chatReply = async () => {
@@ -378,6 +399,7 @@ for (const source of ["chat", "review", "suggestion"]) {
 }
 
 test("a late notebook review after the first check does not reopen it on restart", async t => {
+  saveConfig({ LEARNING: "auto" });
   const bot = make("Support", DEFAULT_MISSION);
   const before = await desktop(t, () => later("ticket", before.now() + 60 * MINUTE));
   const { id } = before.chats.openBot(bot.id);
@@ -434,6 +456,8 @@ test("provider failures back off once, while rejected decisions never prompt mor
   assert.equal(calls.length, 2);
   assert.deepEqual(notices, []);
   assert.doesNotMatch(JSON.stringify(store.read()), /private provider|quote not present/);
+  assert.equal(store.read().checks[0].failed, true);
+  assert.equal(store.read().checks[1].failed, undefined, "rejected output is a quiet decision");
 });
 
 test("a deferred review survives a restart, including in a restored, unselected conversation", async t => {
@@ -834,7 +858,7 @@ for (const source of ["restricted", "muted", "ordinary", "scheduled"]) {
     const copy = () => readJobs().find(bot => bot.id === created);
     await tick(6);
     assert.deepEqual(calls.map(call => call.input.source), [], "a copied assignment should never prompt the model");
-    assert.equal(needsSpecialty(copy()), false);
+    assert.equal(inferredSpecialty(copy()), undefined);
     assert.equal(actionsEnabled(copy(), prefs), false);
     assert.equal(copy().approval_mode, "ask");
     assert.equal(copy().enabled, false);
@@ -895,7 +919,7 @@ test("a new bot’s work choice is enforced on the first desktop save, independe
   assert.deepEqual(jobs.map(job => [job.id, job.schedule, job.next_run_at, job.enabled, job.approval_mode, actionsEnabled(job, preferences.read())]), [
     [manual, null, null, false, "ask", false], [messages, null, null, true, "ask", false], [automatic, null, null, true, "auto", true],
   ]);
-  assert.equal(needsSpecialty(jobs[0]), false);
+  assert.equal(inferredSpecialty(jobs[0]), undefined);
   await tick(6);
   assert.deepEqual(calls.map(({ input }) => input.source), ["new assignment"]);
   assert.ok(calls[0].input.actions.includes("mission"));
@@ -1373,9 +1397,12 @@ test("a bot can finish a private draft as its first contact, with a saved file a
 });
 
 test("Gizmo can turn a conversation into a checklist after the user leaves it idle", async t => {
-  const { chats, first, tick, notices } = await desktop(t, () => checklist("agenda"));
+  const { botActionFromDesktop } = await import("../src/desktop/bots-data.js");
+  await botActionFromDesktop("main", "notebook", { text: "Omit financial matters.", revision: 0 });
+  const { chats, first, tick, notices, calls } = await desktop(t, () => checklist("agenda"));
   await chats.submit(first, "We still need the agenda for the launch meeting.").done;
   await tick(6);
+  assert.equal(calls[0].input.notebook, "Omit financial matters.");
   assert.equal(notices[0].chatId, first);
   const [name] = readdirSync(ARTIFACTS_DIR);
   const html = readFileSync(join(ARTIFACTS_DIR, name), "utf8");
@@ -1562,8 +1589,93 @@ test("an action spends its slot before writing, cannot repeat, and counts agains
   assert.equal(actionAvailable(checks, fingerprint("A"), time + DAY + 1), true);
 });
 
+function earlierNotebook(bot) {
+  const rule = "Omit canceled items from forecasts.";
+  writeNotebook(bot.id, rule);
+  // The notebook itself is too old to invite a separate follow-up.
+  const earlier = new Date(Date.now() - 20 * DAY);
+  utimesSync(join(BOTS_DIR, bot.id + ".md"), earlier, earlier);
+  return rule;
+}
+
+test("restoring the same notebook text during a deferred decision invalidates the offered assignment", async t => {
+  const bot = make("Launch planner", mission, true);
+  const rule = earlierNotebook(bot);
+  const started = Promise.withResolvers(), decision = Promise.withResolvers();
+  let launches = 0;
+  const { calls, tick } = await desktop(t, async () => { started.resolve(); return decision.promise; }, {
+    async runMission(owner, task, reserve) { if (await reserve()) launches++; return true; },
+  });
+  const pending = tick(6);
+  await Promise.race([pending, started.promise]);
+  writeNotebook(bot.id, "Include canceled items.");
+  writeNotebook(bot.id, rule);
+  decision.resolve(doMission());
+  await pending;
+  assert.equal(calls[0].input.notebook, rule);
+  assert.ok(calls[0].input.actions.includes("mission"));
+  assert.equal(launches, 0);
+});
+
+const exclusion = "For North Star Ledger, skip canceled rows.";
+for (const [scenario, assignment, recall] of [
+  ["relevant", "Report the invoice prefix for North Star Ledger.", true],
+  ["long notebook", "Report the invoice prefix.", false],
+  ["missing project and app", "Report the invoice prefix.", false],
+  ["missing project", "Report the invoice prefix for Ledger.", false],
+  ["missing app", "Report the invoice prefix for North Star.", false],
+  ["unrelated topic", "Report lunch orders for North Star Ledger.", false],
+  ["second bot", "Report the invoice prefix for North Star Ledger.", false],
+  ["edited rule", "Report the invoice prefix for North Star Ledger.", false],
+]) test("the automatic decision and worker share standing instructions without borrowing scope · " + scenario, async t => {
+  const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+  const { saveMemory } = await import("../src/memory.js");
+  const { startScheduler, runJobHere } = await import("../src/scheduler.js");
+  const { recordingProvider } = await import("./helpers/model-replies.js");
+  const owner = make("Accounts", DEFAULT_MISSION, true);
+  const rule = scenario === "long notebook" ? "Older guidance. ".repeat(490) + exclusion : exclusion;
+  writeNotebook(owner.id, rule, { by: "user" });
+  withBotKnowledge(owner.id, () => saveMemory({ name: "billing", description: "Invoice prefix",
+    content: "Invoice prefix is amber.", project: "north-star", application: "ledger" }));
+  const other = scenario === "second bot";
+  const selected = other ? make("Other", DEFAULT_MISSION, true) : owner;
+  if (other) writeNotebook(selected.id, "Use the other format.", { by: "user" });
+  const backend = recordingProvider(final("No changes needed."));
+  const launches = [];
+  const scheduler = startScheduler({ intervalMs: 3600000, runJob(job, { automatic }) {
+    launches.push(job.id);
+    return runJobHere(job.id, { automatic, createAgent: (ui, deps) => createAgent(ui,
+      { ...deps, processHooks: false, executeLlmCall: backend.api }) });
+  } });
+  t.after(async () => { scheduler.stop(); await scheduler.idle(); });
+  const { tick, calls, store, now } = await desktop(t, () => {
+    if (scenario === "edited rule") writeNotebook(selected.id, "Skip canceled and disputed rows.", { by: "user" });
+    return { ...doMission(assignment), instruction: assignment };
+  }, { runMission: scheduler.startMission });
+  if (other) updateBot(owner.id, { enabled: false });
+  updateBot(selected.id, { mission: assignment }, now() + MINUTE);
+  await tick(7);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].input.source, "new assignment");
+  assert.ok(calls[0].input.actions.includes("mission"));
+  const expected = other ? "Use the other format." : rule;
+  assert.equal(calls[0].input.notebook, expected);
+  if (scenario === "edited rule") {
+    assert.deepEqual(launches, []);
+    assert.equal(store.read().checks.some(entry => entry.action), false);
+    return;
+  }
+  assert.deepEqual(launches, [selected.id]);
+  const first = JSON.stringify(backend.sent[0].messages);
+  assert.ok(first.includes(expected));
+  if (other) assert.ok(!first.includes(exclusion));
+  assert.equal(first.includes("Invoice prefix is amber."), recall);
+  assert.doesNotMatch(JSON.stringify(store.read()), /amber|skip canceled/);
+});
+
 test("an existing specialist independently selects work when a document arrives and never processes its own output", async t => {
   const bot = make("Launch planner", mission, true);
+  const rule = earlierNotebook(bot);
   updateJobs(jobs => jobs.map(row => ({ ...row, created_at: new Date(Date.now() - 10 * DAY).toISOString() })));
   const { startScheduler, runJobHere } = await import("../src/scheduler.js");
   const { recordingProvider, callsWith } = await import("./helpers/model-replies.js");
@@ -1600,12 +1712,14 @@ test("an existing specialist independently selects work when a document arrives 
   assert.equal(calls[0].input.evidence, "May forecast.txt");
   assert.deepEqual(calls[0].input.actions, ["mission"]);
   assert.doesNotMatch(JSON.stringify(calls[0].messages), /Private input|registered\.txt/);
+  assert.equal(calls[0].input.notebook, rule);
+  assert.ok(JSON.stringify(backend.sent[0].messages).includes(rule));
   assert.match(JSON.stringify(backend.sent.at(-1).messages), /Private input for the selected assignment/);
   assert.doesNotMatch(JSON.stringify(backend.sent.at(-1).messages), /desktop\.ini|photo\.jpg|Part of the file/);
   assert.equal(readFileSync(join(bot.workspace, "Work", "Outline.md"), "utf8"), "1. Forecast for May");
   assert.equal(lastRun(bot.id).outcome, "Finished");
   assert.equal(store.read().checks[0].action, true);
-  assert.doesNotMatch(JSON.stringify(store.read()), /forecast|Outline|Launch planner/);
+  assert.doesNotMatch(JSON.stringify(store.read()), /forecast|Outline|Launch planner|Omit canceled/);
   assert.equal(chats.activeChatId, first);
   const [chat] = chats.historyChats(bot.id);
   assert.equal(chat.unseen, true);
@@ -2534,4 +2648,152 @@ test("Quiet leaves an explicit timer and file trigger runnable in the same sched
   t.after(async () => { scheduler.stop(); await scheduler.idle(); });
   await scheduler.tick();
   assert.deepEqual(started.sort(), [timer.id, trigger.id].sort());
+});
+
+// Use the same provider slot as a second chat's automatic review. No
+// alternative model client or provisional follow-up row in this fixture.
+async function holdProvider(t) {
+  const { installContextBudget } = await import("../src/agent/context-budget.js");
+  const { backgroundRoute, withBackgroundModel } = await import("../src/agent/background-model.js");
+  const ctx = { currentModel: () => process.env.MODEL };
+  Object.assign(ctx, installContextBudget(ctx));
+  const route = backgroundRoute(ctx);
+  const gate = Promise.withResolvers();
+  const review = work => withBackgroundModel(ctx, route, new AbortController().signal, work);
+  const holding = review(() => gate.promise);
+  const release = () => { gate.resolve(); return holding; };
+  t.after(release);
+  return { review, release };
+}
+
+async function venueHold(t) {
+  const request = "Our venue hold expires tomorrow and the guest count is still uncertain.";
+  const specialist = make("Research", DEFAULT_MISSION);
+  const env = await desktop(t, input => {
+    if (!input.evidence.includes("venue hold")) return quiet;
+    return input.reconsidering ? answer("venue hold", "Is the guest count ready for the venue hold?")
+      : later("venue hold", env.now() + 10 * MINUTE);
+  });
+  const { chats, first, tick, store, now } = env;
+  const at = now() - 60 * MINUTE;
+  await store.updateAsync(state => ({ ...state, checks: Array.from({ length: 14 }, (_, i) => ({
+    at, observed: at, owner: fingerprint("prior"), key: fingerprint("earlier", i), chat: fingerprint(i), context: fingerprint(i),
+  })) }));
+  await chats.submit(first, request).done;
+  await tick(6);
+  assert.equal(store.read().checks.length, 15);
+  assert.equal(store.read().checks.at(-1).next, now() + 10 * MINUTE);
+  await tick(8.5);
+  const { id } = chats.create();
+  await chats.whenStarted(id);
+  await chats.submitDraft(id, "Check a delivery with @Research", [], [specialist.id]);
+  await t.waitFor(() => assert.equal(chats.anyWorking(), false), { interval: 5 });
+  return env;
+}
+
+test("a busy provider leaves the venue revisit and slot 16 intact, then delivers once through restart", async t => {
+  const env = await venueHold(t);
+  const { calls, chats, first, tick, notices, store, service } = env;
+  const { release, review } = await holdProvider(t);
+  const before = store.read().checks;
+  await tick(1.5);
+  assert.equal(calls.length, 1, "a busy slot receives no request");
+  assert.equal(store.read().checks.length, 15, "even a pending claim would block the last slot");
+  assert.deepEqual(store.read().checks, before);
+  const order = [];
+  const queued = review(() => order.push(calls.length));
+  await release();
+  await queued;
+  await t.waitFor(() => assert.equal(notices.length, 1), { interval: 5 });
+  assert.deepEqual(order, [2], "the due check has priority over the next optional review");
+  assert.equal(calls[1].input.reconsidering, true);
+  assert.equal(store.read().checks.length, 16);
+  assert.ok(store.read().checks.at(-1).sent);
+  const posted = () => followUps(chats.get(first)).filter(text => text.includes("guest count ready"));
+  assert.equal(posted().length, 1);
+  await tick(45);
+  await tick(60);
+  assert.equal(calls.length, 2);
+  assert.equal(posted().length, 1);
+  service.close();
+  await chats.quitAll();
+  const after = await desktop(t, () => quiet);
+  await after.tick(1450);
+  assert.equal(after.calls.filter(call => call.input.evidence.includes("venue hold")).length, 0);
+  assert.deepEqual(after.notices, []);
+  assert.equal(after.store.read().checks.filter(item => item.sent).length, 1);
+});
+
+for (const interrupt of ["resolved", "muted", "closed"]) {
+  test(`a promised check revalidates after waiting for capacity when ${interrupt}`, async t => {
+    const { calls, chats, first, tick, notices, preferences, store, service } = await venueHold(t);
+    const { release } = await holdProvider(t);
+    await tick(1.5);
+    assert.equal(store.read().checks.length, 15);
+    if (interrupt === "resolved") await chats.submit(first, "The guest count is final. The venue is confirmed.").done;
+    if (interrupt === "muted") await preferences.set({ automaticFollowUps: false });
+    if (interrupt === "closed") service.close();
+    await release();
+    await tick(45);
+    assert.equal(calls.filter(call => call.input.evidence.includes("venue hold")).length, 1);
+    assert.deepEqual(notices, []);
+    assert.ok(!store.read().checks.some(item => item.sent || item.pending));
+  });
+}
+
+test("a cancellation just after the claim and before dispatch gives back the unspent slot", async t => {
+  const actual = outreachStore();
+  let cancelled = false;
+  const store = { ...actual, async updateAsync(change, options) {
+    const result = await actual.updateAsync(change, options);
+    if (!cancelled && actual.read().checks.at(-1)?.pending) {
+      cancelled = true;
+      env.service.cancel();
+    }
+    return result;
+  } };
+  make();
+  const env = await desktop(t, () => answer(), { store });
+  await env.tick(6);
+  assert.ok(cancelled);
+  assert.equal(env.calls.length, 0);
+  assert.equal(actual.read().checks.length, 0);
+  await env.tick();
+  assert.equal(env.calls.length, 1);
+  assert.equal(actual.read().checks.length, 1);
+  assert.equal(env.notices.length, 1);
+});
+
+test("outreach checks prompt size and provider availability before asking to spend a request", async t => {
+  const { chats, first, calls } = await desktop(t, () => quiet);
+  const agent = chats.get(first).agent;
+  let claims = 0;
+  const call = prompt => agent.considerOutreach(prompt, new AbortController().signal, false, async () => {
+    claims++;
+    return null;
+  });
+  const { release } = await holdProvider(t);
+  await call("A due follow-up");
+  assert.equal(claims, 0);
+  await release();
+  saveConfig({ MAX_CONTEXT_CHARS: "60000" });
+  await call("A".repeat(100_000));
+  assert.equal(claims, 0);
+  await call("A due follow-up");
+  assert.equal(claims, 1);
+  assert.deepEqual(calls, []);
+});
+
+test("capacity restored before the venue revisit uses the remaining check without a second decision", async t => {
+  const { tick, calls, notices, store } = await venueHold(t);
+  const { release } = await holdProvider(t);
+  await release();
+  await tick(1.5);
+  assert.equal(calls.length, 2);
+  assert.equal(calls.at(-1).input.reconsidering, true);
+  assert.equal(notices.length, 1);
+  assert.equal(store.read().checks.length, 16);
+  await tick(10);
+  assert.equal(calls.length, 2);
+  assert.equal(notices.length, 1);
 });

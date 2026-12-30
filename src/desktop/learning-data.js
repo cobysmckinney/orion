@@ -1,14 +1,16 @@
-// Learning-loop data and actions for the desktop Skills page and the chat's
+// Learning-loop data and actions for Skills, Memory and the chat's
 // "learned" notices. Every argument from the renderer is validated here.
 import { readUserSkillFiles, skillLoadFailuresView } from '../extensions.js';
 import { readLearningConfig, listSuggestions } from '../learning/state.js';
 import { skillHistory, undoSkillChange, restoreSkillVersion, listArchivedSkills, restoreArchivedSkill, archiveSkill, SKILL_FILE_NAME, ARCHIVED_SKILL_ID } from '../learning/skill-store.js';
-import { approveSuggestion, rejectSuggestion } from '../learning/apply.js';
+import { approveSuggestion, rejectSuggestion, curationInputs } from '../learning/apply.js';
 import { renderSkillBody } from '../learning/skill-file.js';
+import { boundedDiff } from '../core/line-diff.js';
 import { skillSource, editSkill, suggestionProposal, approveEditedSuggestion } from '../learning/skill-edit.js';
 import { recordDiagnostic } from '../diagnostics.js';
-import { findBot } from '../bots.js';
-import { listMemories, memoryRevision } from '../memory.js';
+import { findBot, notebookInfo } from '../bots.js';
+import { botKnowledge } from '../bot-knowledge.js';
+import { inheritedLastDay, listMemories, memoryRevision } from '../memory.js';
 
 const checkName = name => {
   if (typeof name !== 'string' || !SKILL_FILE_NAME.test(name)) throw new Error('Invalid skill name.');
@@ -36,13 +38,52 @@ function proposalFields(item) {
   return proposal ? { preview: proposal.text, diff: proposal.diff, revision: proposal.revision, editable: true } : {};
 }
 
+const memoryScope = memory => ({
+  ...(memory?.project && { project: memory.project }),
+  ...(memory?.application && { application: memory.application }),
+});
+
+// Keep the tail of long procedures visible. Show both versions in full if
+// finding an exact match for every line would require too large a table.
+function comparisonDiff(before, after) {
+  const lines = text => text ? text.split(/\r?\n/) : [];
+  return boundedDiff(lines(before), lines(after), 600 * 600, { showReplacement: true })
+    .map(step => step.join(' ')).join('\n');
+}
+
+function curationView(item, base) {
+  const merge = item.kind === 'merge';
+  const name = merge ? item.into : item.name;
+  const title = merge ? `Merge into ${name} and archive ${item.from.join(', ')}` : `Archive ${name}`;
+  const proposal = { ...base, name, title };
+  let files;
+  try { files = curationInputs(item); } catch { /* An unreadable original also blocks approval. */ }
+  if (!files) return { ...proposal, stale: true };
+  const preview = merge ? renderSkillBody({ ...item.skill, name }) : files[0].body;
+  const inputs = files.map(({ name, body, meta }, index) => ({
+    name, uses: meta.uses, lastUsed: meta.last_used, updated: meta.updated || meta.created,
+    ...(merge && index > 0 && { diff: comparisonDiff(body, preview) }),
+  }));
+  return { ...proposal, inputs, preview, ...(merge && {
+    editable: true, revision: item.expected[name].revision, diff: comparisonDiff(files[0].body, preview),
+  }) };
+}
+
 function suggestionView(item, memories) {
   const base = { id: item.id, kind: item.kind, createdAt: item.createdAt, reason: String(item.reason ?? '').slice(0, 300) };
-  if (item.kind === 'notebook') return { ...base, name: findBot(item.botId)?.name ?? 'Notebook',
-    title: 'Replace this bot’s notebook with the proposed notes.', preview: item.notebook };
+  if (item.kind === 'notebook') {
+    const bot = item.botId && item.botId === botKnowledge().id && findBot(item.botId);
+    const proposal = { ...base, name: bot?.name ?? 'Notebook', title: 'Replace this bot’s notebook with the proposed standing instructions.',
+      preview: item.notebook, notebookRevision: item.expectedNotebookRevision };
+    const original = bot && notebookInfo(bot.id);
+    if (!original || original.revision !== item.expectedNotebookRevision || typeof item.notebook !== 'string') {
+      return { ...proposal, stale: true };
+    }
+    return { ...proposal, diff: comparisonDiff(original.text, item.notebook) };
+  }
   if (item.kind === 'memory') {
-    const { name = '', description: title = '', content: preview = '', replaces } = item.memory ?? {};
-    const proposal = { ...base, name, title, preview };
+    const { name = '', description: title = '', content: preview = '', replaces, valid_through: validThrough } = item.memory ?? {};
+    const proposal = { ...base, name, title, preview, ...memoryScope(item.memory), ...(validThrough !== undefined && { validThrough }) };
     if (!replaces) return proposal;
     const original = memories.get(replaces);
     const revision = original && memoryRevision(original);
@@ -51,12 +92,17 @@ function suggestionView(item, memories) {
     }
     // Read the full comparison from this bot's library. Never copy the
     // original into the queue or substitute a later edit into the preview.
-    return { ...proposal, replaces, revision,
-      previous: { description: original.description, content: original.content } };
+    const prior = { ...memoryScope(original), ...(original.valid_through !== undefined && { validThrough: original.valid_through }) };
+    const kept = inheritedLastDay(original, preview);
+    const inherited = { ...memoryScope(original), ...(kept !== undefined && { validThrough: kept }) };
+    return { ...(replaces === name && inherited), ...proposal, replaces, revision,
+      previous: { description: original.description, content: original.content, ...prior } };
   }
-  if (item.kind === 'archive') return { ...base, name: item.name, title: `Archive ${item.name}`, preview: '' };
-  if (item.kind === 'merge') return { ...base, name: item.into, title: `Merge ${item.from.join(', ')} into ${item.into}`, preview: renderSkillBody({ ...item.skill, name: item.into }), ...proposalFields(item) };
-  return { ...base, mode: item.mode, name: item.skill?.name ?? '', title: item.skill?.description ?? '', preview: item.skill ? renderSkillBody(item.skill) : '', ...proposalFields(item) };
+  if (item.kind === 'archive' || item.kind === 'merge') return curationView(item, base);
+  const fields = proposalFields(item);
+  const stale = item.expectedSkillRevision !== undefined && fields.revision !== item.expectedSkillRevision;
+  return { ...base, mode: item.mode, name: item.skill?.name ?? '', title: item.skill?.description ?? '',
+    ...fields, ...(stale && { stale: true }) };
 }
 
 // The queue as the Learning pages show it. A damaged queue was set aside by
@@ -68,14 +114,15 @@ function viewedSuggestions() {
 
 export function learningView() {
   const config = readLearningConfig();
-  const queued = viewedSuggestions();
-  const proposals = queued.filter(item => item.kind === 'memory');
-  const memories = proposals.some(item => item.memory?.replaces) ? new Map(listMemories().map(item => [item.name, item])) : null;
+  // Another bot’s notebook never belongs in this queue. Leave it out.
+  const queued = viewedSuggestions().filter(item => item.kind !== 'notebook' || (item.botId && item.botId === botKnowledge().id));
+  const memories = queued.some(item => item.kind === 'memory' && item.memory?.replaces)
+    ? new Map(listMemories().map(item => [item.name, item])) : null;
+  const suggestions = queued.map(item => suggestionView(item, memories));
   return {
     mode: config.mode, dailyLimit: config.dailyLimit,
-    // Suggested memories are reviewed on the Memory page, the rest on Skills.
-    suggestions: queued.filter(item => item.kind !== 'memory').map(suggestionView),
-    memorySuggestions: proposals.map(item => suggestionView(item, memories)),
+    // One queue per owner. Memory keeps its filtered view of the same decisions.
+    suggestions, memorySuggestions: suggestions.filter(item => item.kind === 'memory'),
     // One row per archived copy. name is the copy's id ("<skill>" or "<skill>.<number>"): what unarchive takes.
     archived: listArchivedSkills().map(({ id, description }) => ({ name: id, description })),
     // Files in the skills folder that did not load: { file, reason }, never their text.
@@ -124,11 +171,12 @@ export function unarchiveFromDesktop(id) {
 }
 
 // text: the suggested skill as the user edited it ("Edit, then approve").
-export function suggestionFromDesktop(id, decision, text = null, revision) {
+export function suggestionFromDesktop(id, decision, text = null, revision, validThrough) {
   if (typeof id !== 'string' || !SUGGESTION_ID.test(id)) throw new Error('Invalid suggestion.');
+  if (validThrough !== undefined && (decision !== 'approve' || text !== null)) throw new Error('Invalid suggestion.');
   if (decision === 'reject') { rejectSuggestion(id); return learningView(); }
   if (decision !== 'approve') throw new Error('Choose approve or reject.');
-  const result = text === null ? approveSuggestion(id, revision) : approveEditedSuggestion(id, checkText(text), revision);
+  const result = text === null ? approveSuggestion(id, revision, validThrough) : approveEditedSuggestion(id, checkText(text), revision);
   recordDiagnostic('learning_suggestion', { decision: text === null ? decision : 'approve_edited', outcome: result.status });
   // Not applied: the suggestion is kept, so say what stands in the way.
   if (result.status !== 'applied') {

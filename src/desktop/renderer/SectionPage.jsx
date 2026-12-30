@@ -24,7 +24,7 @@ function placeContent({ page, review, chatId, list, owner, refresh, requests, ha
   switch (page) {
     case 'apps': return <AppsPage owner={owner} refresh={refresh} profiles={directory.profiles} onSelect={requests.showBots}
       onCompose={handlers.composeForBot} onError={onError} onChanged={onLibraryChanged} />;
-    case 'memory': return <MemoryPage key={owner.id} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} focus={requests.memoryFocus} onError={onError} onOpenSession={handlers.openSession} />;
+    case 'memory': return <MemoryPage key={owner.id} {...libraryOwnerProps(owner.id, onLibraryChanged)} directory={directory} refresh={refresh} focus={requests.memoryFocus} onError={onError} onOpenSession={handlers.openSession} />;
     case 'bots': return <BotsPage key={requests.botFocus?.nonce} bots={directory} tasks={timetable} focus={requests.botFocus}
       refresh={refresh} onLibraryChanged={onLibraryChanged} onCompose={handlers.composeForBot}
       onEdit={handlers.manageBot} onSpecialist={handlers.chatActions.specialistDraft} onCancel={onBack} onError={onError} onChat={handlers.openBot} onOpenSession={handlers.openSession} />;

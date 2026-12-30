@@ -1,0 +1,1 @@
+Set a Valid through date when reviewing or editing a memory. After that local day, Gizmo leaves the fact out of recall, including scheduled work. You can still inspect it in Memory and edit the date to renew it.

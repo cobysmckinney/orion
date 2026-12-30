@@ -1,0 +1,1 @@
+Weekly reviews and `/skills curate` now ask before merging or archiving skills, even in Auto. Check the dates and compare each procedure on the Skills page. Undoing a merge also brings back the copies it archived.

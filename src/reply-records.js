@@ -111,6 +111,9 @@ export function savedReplies(value) {
       ...((raw.comparisonOwner === null || isBotId(raw.comparisonOwner)) &&
         typeof raw.comparisonConversationId === "string" && SESSION_ID_PATTERN.test(raw.comparisonConversationId) &&
         { comparisonOwner: raw.comparisonOwner, comparisonConversationId: raw.comparisonConversationId }),
+      ...(raw.groupWork === true && { groupWork: true }),
+      ...(validId(raw.planId) && { planId: raw.planId }),
+      ...(typeof raw.checkedHandoff === "string" && /^[a-f0-9]{64}$/.test(raw.checkedHandoff) && { checkedHandoff: raw.checkedHandoff }),
       ...(date(raw.correctedAt) && { correctedAt: raw.correctedAt }),
       ...(validId(raw.corrects) && { corrects: raw.corrects }),
       ...(raw.correction === "offered" || raw.correction === "saved" || raw.correction === "dismissed" ? { correction: raw.correction } : {}),

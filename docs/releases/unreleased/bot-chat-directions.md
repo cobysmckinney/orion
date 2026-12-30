@@ -1,0 +1,1 @@
+A specialist considers every standing rule you add during a successful chat. A correction replaces only the rule it changes. Stopping or pausing a task leaves earlier messages out of review. One-time requests never become standing instructions.

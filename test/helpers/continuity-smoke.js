@@ -189,6 +189,7 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
     assert.equal(await js('document.querySelectorAll(".workflow-form input, .workflow-form textarea").length'), 0);
     assert.deepEqual(await js('[...document.querySelectorAll(".workflow-destination button")].map(button => button.textContent.trim())'),
       ['Save as skill', 'Schedule', 'Create a specialist']);
+    assert.equal(await js('document.querySelector(".workflow-destination button[aria-pressed=true]").textContent.trim()'), 'Save as skill');
   };
   const noOverflow = () => js('document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll("dialog[open], #composer")].every(el => el.scrollWidth <= el.clientWidth + 1)');
   const capture = async label => {

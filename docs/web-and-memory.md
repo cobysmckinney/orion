@@ -12,7 +12,9 @@ Sites that need a sign-in or interaction go to Gizmo's own browser (the `browser
 
 ## Memory
 
-Memory lives in `~/.orion/memory` as private Markdown, one file per memory. Gizmo includes names and summaries of active general memories in the conversation index. It lists scoped memories by project or application and count. Use `memory_search` for details, `memory_save` to add or edit and `memory_delete` to remove. Gizmo refuses text that matches known credential patterns.
+Right-click a bot and open **Memory**. Use **Standing instructions** for lasting preferences and exclusions, **Relevant facts** for details to recall by topic, and **Pending changes** to review suggestions. [How the notebook works](bots-and-schedules.md#mission-and-notebook).
+
+Gizmo keeps its facts in `~/.orion/memory` as private Markdown, one file per fact. Each specialist has its own memory folder. Gizmo includes names and summaries of active general memories in the conversation index. It lists scoped memories by project or application and count. Use `memory_search` for details, `memory_save` to add or edit and `memory_delete` to remove. Gizmo refuses text that matches known credential patterns.
 
 When you ask a question, Gizmo can bring up to three relevant excerpts into the turn. For example, one memory might say that the Harbor office uses printer PRN01. Another might say that PRN01 takes violet toner. Asking “Which toner do we use at Harbor?” can bring back both. Each must match part of the question and share a distinctive identifier or two-word name in the same scope. A shared name is a clue, not proof. Gizmo looks for the matching passage even in a long note.
 
@@ -30,7 +32,7 @@ A memory can replace another: an entry stays hidden while the one that replaced 
 
 The desktop Memory page marks each memory "You told Gizmo" or "Gizmo inferred", shows the project or application it applies to, and keeps replaced memories in a folded list. A memory the learning loop saved records the conversation it came from (`learned_from` in its file), which the page can open, and its chat notice has Undo. What you type or edit on the page is saved as your own statement.
 
-When automatic learning suggests replacing a memory, compare the full current and proposed text under **Suggested** on the Memory page. Choose **Replace memory** or **Reject**. Even in automatic mode, the original stays active until you approve. If it changed in the meantime, Gizmo leaves the newer copy alone.
+When Gizmo suggests replacing a memory, compare the full current and proposed text under **Pending changes** on **Memory** or on the bot’s **Skills** page. Choose **Replace memory** or **Reject**. Even in Auto, the original stays active until you approve. The replacement keeps the project and application limits of the original. If it changed in the meantime, Gizmo leaves the newer copy alone.
 
 Open the updated memory and choose **Undo memory update** to restore the previous version while the update is still current. An update under the same name keeps one prior copy in the file’s header, outside recall. Editing or forgetting the memory removes that copy. A replacement under a new name leaves the original in the replaced list.
 

@@ -174,6 +174,7 @@ function AppContents({ app, directory, run, busy, onError }) {
 
 function AppRow({ app, expanded, onSelect, demo, directory, children }) {
   const { id, name, connected, account, problem, waiting } = app;
+  const showScope = id === 'slack' || id === 'dropbox';
   const status = waiting ? 'Connecting…' : problem ? 'Check access' : connected ? 'Connected'
     : demo ? '' : 'Set up';
   const ids = app.connection?.botIds;
@@ -181,7 +182,10 @@ function AppRow({ app, expanded, onSelect, demo, directory, children }) {
   return <li id={'settings-connection-' + id}>
     <button type="button" className="app-row" aria-expanded={expanded} onClick={onSelect}>
       <AppMark id={id} />
-      <span className="app-identity"><strong>{name}</strong><small>{account || app.description}{connected && <> · {scope}</>}</small></span>
+      <span className="app-identity"><strong>{name}</strong>
+        {(account || connected) && <small>{account}{connected && <>{account && ' · '}{scope}</>}</small>}
+        {(!account || showScope) && <small>{app.description}</small>}
+      </span>
       {status && <span className={'app-state' + (problem ? ' app-issue' : connected ? ' app-connected' : '')}>{status}</span>}
       <Icon name="chevron" size={15} />
     </button>

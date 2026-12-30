@@ -46,6 +46,24 @@ function beforeNextSave(t, change) {
   t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
 }
 
+for (const change of ["off", "suggest"]) {
+  test(`an inferred skill edit checks ${change} under lock before writing history (#1346)`, async t => {
+    const { applyProposal } = await import("../src/learning/apply.js");
+    const { readUserSkills } = await import("../src/extensions.js");
+    create("1. original");
+    let mode = "auto";
+    beforeNextSave(t, () => { mode = change; });
+    const result = applyProposal({ action: "update_skill", skill: skill("1. new procedure") }, {
+      mode, readMode: () => mode, skills: readUserSkills(), seenSkills: ["demo"],
+    });
+    assert.equal(result.status, change === "off" ? "skipped" : "queued");
+    assert.equal(readSkillFile("demo").meta.version, 1);
+    assert.match(readSkillFile("demo").body, /original/);
+    assert.deepEqual(historyVersions("demo"), []);
+    assert.equal(learningView().suggestions.length, change === "off" ? 0 : 1);
+  });
+}
+
 test("two overlapping skill saves keep both texts and allocate distinct versions", (t) => {
   create("1. original");
   beforeNextSave(t, () => update("1. from the other window"));
@@ -62,6 +80,21 @@ test("an undo overtaken by an edit checks the notice's version again under the l
   assert.throws(() => undoSkillChange("demo", 2), /changed since/);
   assert.match(readSkillFile("demo").body, /newer edit/);
   assert.match(historyText("demo", 2), /second/);
+});
+
+test("a merge checks the other original again when the target becomes writable (#1364)", async (t) => {
+  const { applyMerge } = await import("../src/learning/apply.js");
+  const { curationSnapshot } = await import("../src/learning/skill-store.js");
+  create("1. original");
+  create("1. alternate", "alternate");
+  const expected = Object.fromEntries(["demo", "alternate"].map(name => [name, curationSnapshot(readSkillFile(name))]));
+  beforeNextSave(t, () => update("1. more recent correction", "alternate"));
+  const result = applyMerge({ into: "demo", from: ["alternate"], skill: skill("1. Combined."), expected });
+  assert.deepEqual(result.reasons, ["stale"]);
+  assert.match(readSkillFile("alternate").body, /recent correction/);
+  assert.match(readSkillFile("demo").body, /original/);
+  assert.deepEqual(historyVersions("demo"), []);
+  assert.deepEqual(listArchivedSkills(), []);
 });
 
 test("an edit checks its expected version again when the skill becomes writable", (t) => {

@@ -1,1 +1,1 @@
-Type **@All** in a message or choose **All** from the **@** menu to invite every other bot, even if you have more than four. Check the names above the message before sending. The bot you started with brings their replies together in one answer.
+Choose **Invite everyone** from the **@** menu to invite every other bot, even if you have more than four. Check the names above the message before sending. The bot you started with brings their replies together in one answer.

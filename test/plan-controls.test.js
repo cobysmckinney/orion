@@ -9,6 +9,7 @@ import { recordingUi } from "./helpers/agent-ui.js";
 
 const { workspace } = agentFixture("plan-controls");
 const { createAgent } = await import("../src/agent.js");
+const { createBot, pendingChat, recordChatExchange, botRunPrompt } = await import("../src/bots.js");
 const { APPROVALS_PATH, CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { callsWith, final } = await import("./helpers/model-replies.js");
 const { finishReply } = await import("../src/api.js");
@@ -44,6 +45,18 @@ async function setup(t, api, options = {}) {
 }
 const plan = () => callsWith("update_plan", { items: steps });
 const rejected = (run, pattern) => assert.rejects(async () => run(), pattern);
+
+function bindWithPreference(agent) {
+  const bot = createBot({ name: "Reports", mission: "Prepare a monthly summary." });
+  agent.featureAction("bindBotChat", bot.id);
+  const queue = recordChatExchange(bot.id, { user: "Keep totals in dollars." });
+  return () => {
+    assert.deepEqual(pendingChat(bot.id), queue);
+    const prompt = botRunPrompt(bot);
+    // Only a review of the queue can change what runs are given (#1346).
+    assert.doesNotMatch(prompt, /Keep totals in dollars|Work through the plan|pause before step|Run the checks|Preserve this instruction/);
+  };
+}
 
 test("privacy instructions and the applied update share the same recovery checkpoint, including plan controls", async t => {
   const { listMemories, deleteMemory } = await import("../src/memory.js");
@@ -326,6 +339,7 @@ test("pause invalidates a pending approval and stops before the next action. An 
   await askBefore("make_directory");
   const gate = Promise.withResolvers(), asking = Promise.withResolvers();
   const f = await setup(t, n => n === 1 ? plan() : n === 2 ? callsWith("make_directory", { path: "superseded-plan" }) : final());
+  const checkQueue = bindWithPreference(f.agent);
   f.ui.confirmTool = async () => { asking.resolve(); return gate.promise; };
   const run = f.agent.submit("Work through the plan");
   await asking.promise;
@@ -341,6 +355,7 @@ test("pause invalidates a pending approval and stops before the next action. An 
   const state = f.agent.sessionSnapshot();
   assert.deepEqual(state.openTask, { taskId, outcome: "Paused" });
   assert.equal(state.taskUpdate.status, "applied");
+  checkQueue();
   assert.ok(f.ui.events.some(([kind, title, text]) => kind === "message" && title === "SYSTEM" && /Task paused/.test(text)));
   assert.doesNotMatch(JSON.stringify([state, f.ui.events]), /paus\w* before step/i);
   assert.equal(state.taskUpdate.text, TASK_PAUSE_TEXT);
@@ -367,6 +382,7 @@ test("failed saves, stale plan revisions and cancellation keep the prior update 
     waiting.resolve();
     return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
   }, { saveRecovery(...args) { if (refuse) throw new Error("busy"); return saveRecovery(...args); } });
+  const checkQueue = bindWithPreference(f.agent);
   const run = f.agent.submit("Run the checks");
   await waiting.promise;
   await f.agent.submit("/update Preserve this instruction.");
@@ -382,6 +398,7 @@ test("failed saves, stale plan revisions and cancellation keep the prior update 
   f.agent.cancel();
   await run;
   assert.deepEqual(f.outcomes, ["Stopped"]);
+  checkQueue();
   assert.equal(f.sent.length, 2);
   await rejected(() => f.agent.controlPlan(revision, 3, "up"), /ended/);
 });

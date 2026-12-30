@@ -117,7 +117,10 @@ function briefing(profile, brief, { mode }) {
   ].join("\n");
 }
 
-function stopOnUpdate(turn) {
+function stopOnUpdate(turn, dispatch = false) {
+  if (turn.boardCurrent && !turn.boardCurrent(dispatch)) {
+    throw Object.assign(new Error("This invitation changed. Stopping before the next step."), { subagentStop: true });
+  }
   if (turn.current.pendingUpdate) {
     throw Object.assign(new Error("A task update arrived for Gizmo, so this subagent stopped before its next step."), { subagentStop: true });
   }
@@ -258,7 +261,8 @@ export function installSubagents(ctx) {
       },
       // An update that arrived while the child's tools ran stops it here,
       // before it sends a request whose reply would only be discarded.
-      afterTools: stopOnUpdate,
+      afterTools: turn => stopOnUpdate(turn),
+      beforeRequest: turn => stopOnUpdate(turn, true),
       onFinal(turn, reply, round) {
         if (ctx.clarifyLocalAccess(turn, reply, round)) return { continue: true };
         if (!turn.askedForReport && round < turn.maxRounds()) {
@@ -297,6 +301,9 @@ export function installSubagents(ctx) {
   // budget are refused outright.
   function childAdmission(child) {
     return (tool) => {
+      if (child.boardCurrent && !child.boardCurrent(true)) {
+        return { error: "This invitation changed.", not_executed: true, denied: true };
+      }
       const { agent } = child;
       if (agent.readOnly && !isReadOnlyTool(tool.name, child.toolset.definitions, tool.args)) {
         return { error: `Not executed: the ${agent.label} subagent is read-only. Report what needs changing as a gap instead.`, not_executed: true, denied: true };
@@ -326,7 +333,7 @@ export function installSubagents(ctx) {
       agent: { name: profile.name, label, readOnly: profile.readOnly, maxRounds: profile.maxRounds, maxToolCalls: profile.maxToolCalls },
       history: [{ role: "user", content: boardMessage ? boardMessage() : briefing(profile, brief, { mode }), sent_at: new Date().toISOString() }],
       // Invited bots get their own brief without global feature details.
-      ...(boardMessage && { featureContext: {} }),
+      ...(boardMessage && { featureContext: {}, boardCurrent: parent.boardCurrent }),
       mode,
       signal,
       // A subagent on its own model gets that model's budget (runSubagent).

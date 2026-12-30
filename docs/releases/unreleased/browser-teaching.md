@@ -1,0 +1,1 @@
+Teach a bot a browser task by taking over a tab and confirming short steps, input names and checks. Edit and preview the instructions before saving a skill. **Try it** starts a separate task with the usual approvals.

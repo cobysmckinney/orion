@@ -151,12 +151,15 @@ function actionState(tool, result, failed, readOnly) {
   // A stopped helper is incomplete, not failed, whatever it left undone.
   if (result.action === "agent_report" && result.status === "stopped") return "partial";
   if (failed || result.status === "failed") return "failed";
-  if (result.action === "unchanged") return "unchanged";
+  if (["unchanged", "notebook_unchanged", "skill_unchanged", "memory_unchanged"].includes(result.action)) return "unchanged";
   if (result.status === "partial" || result.status === "blocked") return "partial";
   return readOnly ? "completed" : "submitted";
 }
 
 function actionLabel({ name, args = {} }, result) {
+  if (name === "memory_save" && result.action === "memory_suggested") return "Suggest a memory";
+  if (name === "bot_notebook" && result.action === "notebook_suggested") return "Suggest a notebook change";
+  if (name === "update_skill" && result.action === "skill_suggested") return "Suggest a skill change";
   if (name === "browser") return "Browser · " + (/^[a-z_]{1,32}$/.test(args.operation) ? args.operation.replaceAll("_", " ") : "action");
   const label = result.action === "file_created" ? "Create file" : namedActions[name] ?? name.replaceAll("_", " ").replace(/^./, c => c.toUpperCase());
   // A connector or custom tool can call any returned value “path” or
@@ -191,7 +194,8 @@ export function observeCall(ctx, turn, tool, result, failed, readOnly) {
   if (!readOnly || failed || ["delegate_task", "browser", "save_skill"].includes(tool.name) || result.saved_path) {
     const wroteSkill = tool.name === "save_skill" && result.action === "skill_saved" ||
       tool.name === "update_skill" && result.action === "skill_updated";
-    const recorded = wroteSkill || ["memory_created", "memory_updated", "memory_deleted"].includes(result.action);
+    const recorded = wroteSkill || ["memory_created", "memory_updated", "memory_deleted", "memory_suggested",
+      "notebook_suggested", "skill_suggested"].includes(result.action);
     let state = actionState(tool, result, failed, readOnly || recorded || tool.name === "delegate_task");
     const format = documentFormat(tool.name, result.format ?? result.type);
     // Only the built-in writers' own read-back checks can attest to a

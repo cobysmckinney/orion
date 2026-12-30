@@ -14,9 +14,10 @@ const { SKILL_FIELD_LIMITS, REQUIRED_SKILL_FIELDS, MAX_SKILL_CHARS, bodyDescript
 const { checkSkillSafety, checkSkillText, safetyReasonText } = await import("../src/learning/safety.js");
 const { parseReflection } = await import("../src/learning/reflect.js");
 const { parseMergeReply } = await import("../src/learning/curator.js");
-const { applyProposal } = await import("../src/learning/apply.js");
+const { applyProposal, approveSuggestion } = await import("../src/learning/apply.js");
+const { parseMachinePolicy } = await import("../src/machine-policy.js");
 const { listSuggestions, queueSuggestion } = await import("../src/learning/state.js");
-const { readSkillFile, skillHistory, undoSkillChange, HISTORY_DIR, ARCHIVE_DIR } = await import("../src/learning/skill-store.js");
+const { readSkillFile, skillHistory, skillSnapshot, undoSkillChange, HISTORY_DIR, ARCHIVE_DIR } = await import("../src/learning/skill-store.js");
 const { skillSource, editSkill, approveEditedSuggestion, SkillEditError } = await import("../src/learning/skill-edit.js");
 const { learningView, sourceFromDesktop, editFromDesktop, suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
 const { default: skillEditFeature } = await import("../src/features/skill-edit.js");
@@ -301,7 +302,8 @@ test("edit, then approve also covers new skills and merges, but not memories or 
 
   learn({ name: "mail-invoice", description: "Mail the invoice PDF to accounting." });
   const merged = { description: "Export and send the monthly invoice.", steps: "1. Export\n2. Send" };
-  const merge = queueSuggestion({ kind: "merge", into: "send-invoice", from: ["mail-invoice"], skill: merged, reason: "same procedure" });
+  const expected = Object.fromEntries(["send-invoice", "mail-invoice"].map(name => [name, skillSnapshot(readSkillFile(name))]));
+  const merge = queueSuggestion({ kind: "merge", into: "send-invoice", from: ["mail-invoice"], skill: merged, expected, reason: "same procedure" });
   const mergeView = learningView().suggestions.find((item) => item.id === merge.id);
   assert.equal(mergeView.editable, true);
   assert.match(mergeView.diff, /^\+ 1\. Export$/m);
@@ -433,8 +435,9 @@ const final = (text = "Done.") => finishReply({ role: "assistant", content: text
 const toolResults = (messages) => messages.filter((message) => message.role === "tool").map((message) => JSON.parse(message.content));
 
 // The model reads the skill, then sends the corrected text with the version it read.
-async function correctInChat({ decision, dependencies = {}, ask = true, beforeUpdate, duringApproval }) {
-  writeFileSync(CONFIG_PATH, baseConfig);
+async function correctInChat({ decision, dependencies = {}, ask = true, beforeUpdate, duringApproval, mode = "off",
+  request = "Change step 3 of my send-invoice skill: also copy the manager." }) {
+  writeFileSync(CONFIG_PATH, baseConfig.replace("LEARNING=off", "LEARNING=" + mode));
   await askBefore();
   const requests = [];
   const api = async (messages) => {
@@ -455,10 +458,46 @@ async function correctInChat({ decision, dependencies = {}, ask = true, beforeUp
   };
   const agent = createAgent(ui, { executeLlmCall: api, loadCustomTools: async () => [], ...dependencies });
   await agent.start();
-  await agent.submit("Change step 3 of my send-invoice skill: also copy the manager.");
+  await agent.submit(request);
   await agent.quit();
   return { approvals, results: toolResults(requests.at(-1)) };
 }
+
+test("an unsolicited Markdown correction waits for review, with its exact text and version (#1346)", async () => {
+  learn();
+  const { results, approvals } = await correctInChat({ ask: false, mode: "suggest", request: "Check the invoice.",
+    beforeUpdate: () => writeFileSync(CONFIG_PATH, baseConfig.replace("LEARNING=off", "LEARNING=auto")) });
+  assert.deepEqual(approvals, []);
+  assert.equal(results.at(-1).action, "skill_suggested");
+  const [item] = learningView().suggestions;
+  assert.equal(item.preview, corrected(results[0].content));
+  assert.equal(readSkillFile("send-invoice").meta.version, 1);
+  const policy = parseMachinePolicy({ version: 1, disabledTools: ["update_skill"] });
+  assert.throws(() => approveSuggestion(item.id, item.revision, undefined, policy), /administrator/);
+  assert.throws(() => approveEditedSuggestion(item.id, item.preview, item.revision, policy), /administrator/);
+  assert.equal(listSuggestions().length, 1);
+  writeFileSync(CONFIG_PATH, baseConfig);
+  suggestionFromDesktop(item.id, "approve", null, item.revision);
+  assert.equal(readSkillFile("send-invoice").body, item.preview);
+  undoSkillChange("send-invoice", 2);
+  assert.equal(readSkillFile("send-invoice").body, results[0].content);
+});
+
+test("an unsolicited correction leaves nothing when learning turns off, or a stale draft when its target changes", async () => {
+  learn();
+  const request = "Check the invoice.";
+  const { results } = await correctInChat({ ask: false, mode: "auto", request, beforeUpdate: () => writeFileSync(CONFIG_PATH, baseConfig) });
+  assert.equal(results.at(-1).action, "skill_unchanged");
+  assert.equal(readSkillFile("send-invoice").meta.version, 1);
+  assert.deepEqual(listSuggestions(), []);
+  await correctInChat({ ask: false, mode: "suggest", request });
+  const changed = results[0].content.replace("billing export", "billing system");
+  editSkill({ name: "send-invoice", text: changed });
+  const [item] = learningView().suggestions;
+  assert.equal(item.stale, true);
+  assert.throws(() => suggestionFromDesktop(item.id, "approve", null, item.revision), /stale/);
+  assert.equal(readSkillFile("send-invoice").body, changed);
+});
 
 test("in a chat the correction asks once, with the changed lines, and saves a version on approval", async () => {
   learn();

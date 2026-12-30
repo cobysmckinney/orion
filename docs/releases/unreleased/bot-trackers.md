@@ -1,0 +1,1 @@
+Keep a local table with a bot across chats. In Bot settings, open Trackers to start blank or copy a CSV, edit rows, undo changes and export a new CSV. You can ask the bot for totals across all matching rows and review its proposed changes before saving.

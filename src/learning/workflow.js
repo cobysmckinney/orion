@@ -146,6 +146,8 @@ export function draftWorkflow(current, memories = [], skillPreference, source = 
   const material = files ? "Current files, reporting period and scope. Confirm the correct copies each time." :
     accounts.length ? "Account, date range and scope for this run." : "Subject, date range and the material to review.";
   const rules = [];
+  // A reusable procedure must not outlive a temporary preference.
+  memories = memories.filter(memory => memory.valid_through === undefined);
   for (const item of related) {
     if (item.feedback || item.correction !== "saved" || !isSuccess(item.outcome)) continue;
     const saved = item.actions.findLast(action => action.library === "memory" && action.corrective && !action.undoneAt);

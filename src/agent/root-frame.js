@@ -10,14 +10,18 @@
 // final reply's warnings.
 import { randomUUID } from "node:crypto";
 import { isReadOnlyTool } from "../tool-definitions.js";
-import { noteDirection } from "../learning/corrections.js";
+import { noteDirection, userRequestedToolSave } from "../learning/corrections.js";
+import { quotesRequest, takeSaveRequest } from "../learning/save-request.js";
+import { learningGuard, readLearningConfig } from "../learning/state.js";
+import { followUpDirections } from "../message-input.js";
+import { readMemory } from "../memory.js";
 import { startReply, observeRequest } from "./reply-record.js";
 import { CONFIG_PATH, MAX_SESSION_BYTES, MAX_SESSION_MESSAGES } from "../constants.js";
 import { CLIENT_NOTE_PREFIX } from "../context.js";
 import { looksLikeDetachedToolRefusal, stripStoredReasoning } from "../protocol.js";
 import { createResponseView, createThinkingView } from "../ui-helpers.js";
 import { hostLine, isHostRequestStart, unwrapInlineCode } from "../host-requests.js";
-import { createTaskEvidence, denialKey, taskOutcome, isKnowledgeWrite, holdKnowledge, releaseKnowledge, reviewKey, isVerifiable, openActions, describeActions } from "../task-evidence.js";
+import { createTaskEvidence, denialKey, taskOutcome, isKnowledgeWrite, holdKnowledge, releaseKnowledge, reviewKey, temporaryKey, uneditableKey, isVerifiable, openActions, describeActions } from "../task-evidence.js";
 import { attachmentRecord, imagePartsFor } from "../attachments.js";
 import { userMessageView } from "./history-view.js";
 import { applyFeatureMessage, featureRequiredGroups, restoreFeatureSessionFields } from "../features/index.js";
@@ -186,6 +190,7 @@ export function installRootFrame(ctx) {
       // and which tools ran, kept in memory for this request only. Subagent
       // calls are recorded here too: they are part of what the task did.
       userText: text,
+      learning: readLearningConfig(),
       toolLog: [],
       selectedSkills: new Set(),
     });
@@ -258,12 +263,46 @@ export function installRootFrame(ctx) {
     ctx.checkCurrent(turn.current);
   }
 
+  // Everything the user typed for this turn. A follow-up about something else
+  // does not withdraw an earlier request; one that does is held by its own
+  // direction (admitProposal).
+  const typedMessages = turn => [turn.userText, ...(turn.appliedUpdates ?? []).map(update => followUpDirections(update.text))];
+  const requested = (turn, tool) => !ctx.isHeadless() && (turn.reviewedDirection?.requestedTool === tool.name ||
+    typedMessages(turn).some(message => userRequestedToolSave(tool.name, message)));
+
+  // A request in words the host does not know, which the model quoted from
+  // this turn. It never saves by itself: the user confirms the exact draft.
+  const declared = (turn, tool) => turn.saveRequests?.has(tool) && !turn.reviewedSaves?.has(tool) && !requested(turn, tool);
+
+  function proposalInference(turn, tool) {
+    if (tool.name === "save_skill" || turn.reviewedSaves?.has(tool) || requested(turn, tool)) return;
+    // The same proposal crosses preflight, asynchronous approval rules
+    // and dispatch. Keep every restriction observed along the way.
+    const guards = turn.inferences ??= new WeakMap();
+    if (!guards.has(tool)) guards.set(tool, learningGuard({ initial: turn.learning?.mode, tool: tool.name,
+      policy: ctx.dependencies.machinePolicy, eligible: () => !turn.signal.aborted && !ctx.closed && !ctx.dependencies.disableLearning &&
+        ctx.dependencies.learningEligible?.() !== false }));
+    return guards.get(tool);
+  }
+
   // The conversation's decision points: task updates, the bridge access
   // clarification, the verification follow-up and the final reply's warnings.
   const rootPolicy = {
+    // Host-only permission for a model-initiated change. A deliberate save
+    // and an approval of this exact draft retain the usual tool checks.
+    toolContext(turn, tool) {
+      if (knowledgeChange(turn, tool)) return { inference: proposalInference(turn, tool), headless: () => ctx.isHeadless() };
+    },
     // Resolve host-provided input names before preflight, evidence and
     // approval checks, including for a call whose group is still unloaded.
-    prepareCalls(_turn, tools) {
+    prepareCalls(turn, tools) {
+      for (const tool of tools) {
+        const words = takeSaveRequest(tool);
+        const { name, description, content, notebook } = tool.args ?? {};
+        if (words && !ctx.isHeadless() && quotesRequest(words, typedMessages(turn), [name, description, content, notebook].join(" "))) {
+          (turn.saveRequests ??= new WeakSet()).add(tool);
+        }
+      }
       ctx.dependencies.inputAliases?.prepareCalls(tools);
     },
     // Run before another frame can take the prompt. The permission was
@@ -293,6 +332,7 @@ export function installRootFrame(ctx) {
     // user chooses to save it. This covers nested calls in the same task.
     admitProposal(turn, tool) {
       if (!knowledgeChange(turn, tool)) return null;
+      proposalInference(turn, tool)?.();
       const direction = turn.reviewedDirection;
       if (!direction && !ctx.knowledgeHolds.length) return null;
       // An explicit authoring command can request a new skill. It cannot
@@ -313,13 +353,21 @@ export function installRootFrame(ctx) {
         return { error: "The user declined saving this knowledge. Do not retry without new direction.",
           denied: true, not_executed: true, approval_status: "denied" };
       }
-      return { error: "This knowledge change wasn’t requested. Leave it unsaved. The user can ask for a specific save or skill update.", not_executed: true, blocked_by_update: true };
+      // A hold from an earlier turn does not cover a new request. One for
+      // this turn does: private or one-off wording, or an offered correction.
+      const heldNow = [temporaryKey, uneditableKey].some(key => ctx.knowledgeHolds.includes(key(turn.replyRecord.id)));
+      if (declared(turn, tool) && !heldNow && !direction?.private && !direction?.direction && !direction?.requestedTool) return null;
+      return { error: "This knowledge change wasn’t requested. Leave it unsaved and say so. The user can ask for a specific save or skill update.", not_executed: true, blocked_by_update: true };
     },
     confirmProposal(turn, tool) {
       // A separate request to save knowledge alongside a correction may
       // need a fresh review of the exact proposal, even under an allow rule.
       const direction = turn.reviewedDirection;
-      return knowledgeChange(turn, tool) && (ctx.knowledgeHolds.length > 0 ||
+      // Automatic learning may add a memory anyway. It asks before a change
+      // to one that exists, as it does for a notebook or a skill.
+      const asks = () => declared(turn, tool) && !(tool.name === "memory_save" && !tool.args.replaces &&
+        proposalInference(turn, tool)() === "auto" && !readMemory(tool.args.name));
+      return knowledgeChange(turn, tool) && (ctx.knowledgeHolds.length > 0 || asks() ||
         Boolean(direction?.confirm && tool.name === direction.requestedTool));
     },
     interrupt: applyRoundUpdate,
@@ -406,9 +454,12 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
       throw new Error('Task update application was not saved. No revised proposal was requested; restore recovery storage before continuing.');
     }
     update.status = 'applied';
+    // Only checkpointed updates count. A follow-up can add to an earlier
+    // one, and a notebook save before this point cannot cover this one.
     current.lastUpdate = update;
     // Prepare recall for the new message even when no saved memory changed.
     turn.memoryGeneration = null;
+    (turn.appliedUpdates ??= []).push({ text: update.text, afterTools: turn.toolLog.length });
     turn.replyRecord?.updates.push(message.sent_at);
     // A saved user revision supersedes the previous answer, its read-only
     // check and any repetition stop from the old instructions. Keep the

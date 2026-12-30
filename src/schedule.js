@@ -14,7 +14,8 @@ import { readTunables } from "./config.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { defineStore, formatJson } from "./core/store.js";
 import { MAX_BOTS, isBotJob, isBotId, ownerOf, scheduledEntries, storedProfiles } from "./bot-tasks.js";
-import { checkSpecialty } from "./bot-profile.js";
+import { packInstructions, recordInstructions, unpackInstructions } from "./bot-instructions.js";
+import { checkSpecialty, checkContributions } from "./bot-profile.js";
 import { BRIEF_SCOPE, MAIL_AND_CALENDAR, MORNING_BRIEFING, briefFields, isBriefFollowUp, requiredBriefSources, withBriefScope } from "./daily-brief.js";
 import { WATCH_KINDS, isReplyWatch } from "./outlook-watch.js";
 import { isEventTask, eventLabel, checkEventOptions } from "./event-task.js";
@@ -127,7 +128,7 @@ function parseScheduleFile(text) {
   // Bind legacy starters before an edit can replace their old prompt. The
   // next ordinary store update persists the scope without a migration write.
   const refs = new Map();
-  const jobs = scheduledEntries(profiles.map(job => profileWithoutRef(job, refs))).map(withBriefScope);
+  const jobs = scheduledEntries(profiles.map(job => profileWithoutRef(job, refs))).map(unpackInstructions).map(withBriefScope);
   if (jobs.some(bounded)) throw new Error("A task with a last day must be stored separately.");
   // Earlier readers ignore the sibling lists. They must never interpret
   // a watch as an agent task or run a follow-up without its read-only guard.
@@ -182,7 +183,7 @@ function parseScheduleFile(text) {
 
 function formatSchedule(data) {
   const ordinary = data.jobs.filter(job => !supplemental(job));
-  const stored = { ...data, jobs: storedProfiles(ordinary.map(storedJobTime)) };
+  const stored = { ...data, jobs: storedProfiles(ordinary.map(storedJobTime)).map(packInstructions) };
   const limited = data.jobs.filter(bounded);
   if (limited.length) stored.boundedTasks = limited.map(storedJobTime);
   const followUps = data.jobs.filter(isBriefFollowUp);
@@ -462,6 +463,7 @@ function createJob(fields, now = Date.now()) {
   const title = checkJobName(name);
   const instruction = checkJobPrompt(prompt);
   const specialty = kind === "bot" && fields.specialty !== undefined ? checkSpecialty(fields.specialty) : "";
+  const contributions = kind === "bot" && fields.contributions !== undefined ? checkContributions(fields.contributions) : undefined;
   if (kind !== undefined && (typeof kind !== "string" || !JOB_KIND.test(kind) || JOB_FIELDS.has(kind))) throw new Error(`Unknown job kind ${kind}.`);
   const options = isDirectKind(kind) || isEventTask(fields) ? fields[kind] : undefined;
   if (isDirectKind(kind) && (!options || typeof options !== "object" || Array.isArray(options))) throw new Error(`Jobs of kind ${kind} need their options.`);
@@ -492,7 +494,7 @@ function createJob(fields, now = Date.now()) {
   return withBriefScope({
     id: randomUUID().slice(0, 8), name: title, ...(kind ? { kind } : {}), ...(options ? { [kind]: options } : {}),
     ...(isEventTask(fields) && { watch_revision: randomUUID() }),
-    ...(specialty && { specialty }),
+    ...(specialty && { specialty }), ...(contributions && { contributions }),
     ...(brief && { scope: brief.scope, briefSource: brief.briefSource, requiredSources: brief.requiredSources }),
     ...(followUp && { scope: fields.scope }),
     ...(fields.notificationMode !== undefined && { notification_mode: checkNotificationMode(fields.notificationMode) }),
@@ -509,7 +511,7 @@ function createJob(fields, now = Date.now()) {
 // A job kind: "bot", "event" or a feature's direct job kind. Its options
 // are stored under its name, so it is never one of a job's own fields.
 const JOB_KIND = /^[a-z][a-z0-9-]{0,31}$/;
-const JOB_FIELDS = new Set(["id", "name", "kind", "schedule", "prompt", "specialty", "scope", "workspace", "enabled", "runs", "continuity"]);
+const JOB_FIELDS = new Set(["id", "name", "kind", "schedule", "prompt", "specialty", "contributions", "scope", "workspace", "enabled", "runs", "continuity"]);
 const isDirectKind = (kind) => kind !== undefined && kind !== "bot" && kind !== "event";
 
 // No schedule: a bot that runs only when asked.
@@ -570,6 +572,7 @@ function addJobPlan(fields, check) {
       if (job.id === task?.id || jobs.some(item => item.id === job.id || item.id === task?.id)) throw new Error("Could not assign a unique task id. Try again.");
       if (isBotJob(job)) {
         checkBotLimit(jobs);
+        if (fields.instructionSource) recordInstructions(job, null, fields.instructionSource);
         if (fields.computer !== undefined) Object.assign(job, withComputer(job, fields.computer));
         if (task) return [...jobs, job, { ...task, ownerBotId: job.id, workspace: job.workspace }];
       }

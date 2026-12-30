@@ -1,15 +1,18 @@
 import React, { memo, useContext, useState } from 'react';
 import { MAIN_BOT } from './bot-appearance.js';
+import { GroupWorkflows } from './GroupWorkflows.jsx';
 import { Markdown } from './Markdown.jsx';
+import { SuggestedMemory } from './MemoryPage.jsx';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
 import { DirectoryPicker } from './DirectoryPicker.jsx';
 import { OptionalSkillRow } from './OptionalSkillRow.jsx';
 import { useChatActions } from './chat-actions.js';
 import { inboxDraft } from './bot-editor.js';
+import { readMailAccess } from './app-directory.js';
 import { skillCategories, skillLibrary } from './skill-library.js';
 import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, NavigationContext, SearchField, SettingsLink, useLoader, LineDiff, Select, MenuItem, onMenuKeys, useMenu } from './ui.jsx';
-import { skillBadge, skillStatsText, skillSourceText, canEditSkill, suggestionChanges, skippedSkillFiles, LEARNING_MODE_LABELS,
+import { skillBadge, skillStatsText, skillSourceText, canEditSkill, suggestionChanges, curationActivity, skippedSkillFiles, LEARNING_MODE_LABELS,
   skillTitle, skillIdText, skillSummaryText } from './learning-view.js';
 
 const api = window.orion;
@@ -95,32 +98,52 @@ function SkillRow({ botId, skill, onUse, onChanged, onError, focused }) {
   </ExpandableRow>;
 }
 
-// A queued suggestion. An update or merge shows the lines it adds and removes
-// against the current skill; a suggested skill can be edited before approval.
+function CurationDetails({ item }) {
+  const merge = item.kind === 'merge';
+  return <>
+    {merge && <p className="page-note">Compare the proposed skill with each original. Undo on {item.name} also restores the copies archived by this merge.</p>}
+    {item.inputs.map(input => <React.Fragment key={input.name}>
+      <p className="page-note"><strong>{merge && input.name === item.name ? 'Update' : 'Archive'} {input.name}</strong> · {curationActivity(input)}</p>
+      {merge && <LineDiff diff={input.diff ?? item.diff} label={`Proposed merge compared with ${input.name}`} />}
+    </React.Fragment>)}
+    {!merge && <pre className="skill-diff">{item.preview}</pre>}
+  </>;
+}
+
+// A suggested skill can be edited before approval. A merge compares the
+// replacement against every input, including the ones that will be archived.
 function Suggestion({ item, onDecide, onError }) {
   // Keep the revision the editor opened, even if the list reloads while
   // the user is correcting the suggested procedure.
   const [editing, setEditing] = useState(null);
-  const changes = suggestionChanges(item);
-  const decide = decision => onDecide(item, decision).catch(onError);
+  const changes = item.inputs ? null : suggestionChanges(item);
+  const { run: decide, saving } = useSubmission((decision, validThrough) => onDecide(item, decision, null, validThrough), onError);
+  if (item.kind === 'memory') return <SuggestedMemory item={item} pending={saving} onDecide={(_, decision, _revision, validThrough) => decide(decision, validThrough)} />;
   return <ExpandableRow
     title={<><span>{item.name}</span><span className="tag tag-brass">{item.kind === 'skill' ? (item.mode === 'update' ? 'Update' : 'New skill') : item.kind}</span></>}
     sub={<>
       <div className="row-sub">{item.title}</div>
       {item.reason && <div className="row-sub">{item.reason}</div>}
     </>}
-    footer={editing
+    footer={editing && !item.stale
       ? <SkillTextEditor initial={editing.preview} label={`Edit the suggestion for ${item.name}`} saveLabel="Approve edited"
         note="Your text is saved instead of the suggested one."
         onSave={text => onDecide(editing, 'approve', text)} onCancel={() => setEditing(null)} />
-      : <div className="row-actions">
-        <Button variant="primary" small onClick={() => decide('approve')}>Approve</Button>
-        {item.editable && <Button small onClick={() => setEditing(item)}>Edit, then approve</Button>}
-        <Button variant="text" small onClick={() => decide('reject')}>Reject</Button>
-      </div>}>
-    {!editing && changes.text && (changes.isDiff
+      : <>
+        {item.stale && <p className="form-error">{item.kind === 'notebook'
+          ? 'This notebook has changed. Reject this suggestion to keep the latest notes.'
+          : item.kind === 'skill' ? 'This skill has changed. Reject the suggestion to keep the latest version.'
+          : 'This suggestion is out of date. Reject it and run /skills curate again to compare the current skills.'}</p>}
+        <div className="row-actions">
+          {!item.stale && <Button variant="primary" small disabled={saving} aria-label={`Approve ${item.title}`} onClick={() => decide('approve')}>Approve</Button>}
+          {item.editable && !item.stale && <Button small disabled={saving} onClick={() => setEditing(item)}>Edit, then approve</Button>}
+          <Button variant="text" small disabled={saving} aria-label={`Reject ${item.title}`} onClick={() => decide('reject')}>Reject</Button>
+        </div>
+      </>}>
+    {!editing && item.inputs && <CurationDetails item={item} />}
+    {!editing && changes?.text && (changes.isDiff
       ? <>
-        <p className="page-note">Against the current skill: {changes.added} added, {changes.removed} removed.</p>
+        <p className="page-note">Compared with the current {item.kind === 'notebook' ? 'notebook' : 'skill'} · {changes.added} added, {changes.removed} removed.</p>
         <LineDiff diff={changes.text} label={`Changes suggested for ${item.name}`} />
       </>
       : <pre className="skill-diff">{changes.text}</pre>)}
@@ -138,15 +161,15 @@ function LearningMode({ mode }) {
 // Learning's suggestions waiting for a decision, and the archived skills.
 function Learning({ botId, view, onChanged, onError }) {
   // Resolves when the decision was applied; the caller shows a refusal.
-  const decide = async (item, decision, text = null) => {
-    const result = await api.learning.decide(botId, item.id, decision, text, item.revision);
+  const decide = async (item, decision, text = null, validThrough) => {
+    const result = await api.learning.decide(botId, item.id, decision, text, item.revision, validThrough);
     onChanged();
     if (result.warning) onError(new Error(result.warning));
   };
   const unarchive = name => api.learning.unarchive(botId, name).then(onChanged).catch(onError);
   if (!view.suggestions.length && !view.archived.length) return null;
   return <>
-    <h2 className="section-title">Learning</h2>
+    <h2 className="section-title">Learning{view.suggestions.length ? ` · ${view.suggestions.length} to review` : ''}</h2>
     {view.suggestions.length > 0 && <div className="rows">{view.suggestions.map(item => <Suggestion key={item.id} item={item} onDecide={decide} onError={onError} />)}</div>}
     {view.archived.length > 0 && <details className="archived-skills subtext">
       <summary>Archived skills ({view.archived.length})</summary>
@@ -265,9 +288,10 @@ export const SkillsPage = memo(function SkillsPage({ owner, botId, refresh, onEr
   ];
   const searching = Boolean(query.trim() || filter);
   const actions = useChatActions();
-  const compose = (text, options) => onCompose(botId ?? MAIN_BOT, text, options);
+  const ownerId = botId ?? MAIN_BOT;
+  const compose = (text, options) => onCompose(ownerId, text, options);
   const library = {
-    disabled: saving || !optional.data, demo: optional.data?.demo, name: owner.qualifiedName ?? owner.name,
+    disabled: saving || !optional.data, demo: optional.data?.demo, owner: ownerId, mailAccess: apps => readMailAccess(api, ownerId, apps), name: owner.qualifiedName ?? owner.name,
     toggle: run, compose: (skill, example = '') => compose(`/skills run ${skill.name} ${example}`),
     inbox: !owner.runsDisabled && !optional.data?.demo && (() => actions.taskDraft(owner.id, inboxDraft())),
   };
@@ -301,6 +325,7 @@ export const SkillsPage = memo(function SkillsPage({ owner, botId, refresh, onEr
           <LearningMode mode={learning.mode} />
           <Learning botId={botId} view={learning} onChanged={changed} onError={onError} />
         </>}
+        {!filter && <GroupWorkflows key={ownerId} botId={botId} refresh={revision} query={query} />}
         {data && searching && !personal.length && !builtIn.length && !options.length && <Empty title="Nothing matches">Try other words or choose All categories.</Empty>}
         {data && (!searching || personal.length > 0) && <>
           <h2 className="section-title">Yours</h2>

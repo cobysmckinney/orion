@@ -14,6 +14,7 @@ import { agentFixture, spyOnFs } from "./helpers/fixture-home.js";
 agentFixture("bots-schedule");
 
 const { CONFIG_DIR, CONFIG_PATH, SCHEDULE_RUNS_DIR, BOTS_DIR } = await import("../src/constants.js");
+const { saveConfig } = await import("../src/config.js");
 const schedule = await import("../src/schedule.js");
 const runRecordStore = await import("../src/run-records.js");
 const bots = await import("../src/bots.js");
@@ -953,6 +954,7 @@ test("a chat that is only read keeps its newest unanswered reports instead of gr
 // A bot's chat in which the user said something, reviewed into the notebook
 // with `reply` as the reviewing model's answer. Resolves the notice the chat shows.
 async function reviewedChat(bot, reply) {
+  saveConfig({ LEARNING: "auto" });
   const state = botsFeature.createState();
   botsFeature.actions.bindBotChat(state, bot.id);
   const notices = [];
@@ -1074,7 +1076,7 @@ test("an unrelated notebook edit cannot settle the chat on behalf of a run that 
   assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), ["Skip newsletters."]);
 });
 
-test("a run settles exactly the chat in its prompt, including messages received during startup", async () => {
+test("a scheduled run neither replays nor consumes pending chat, including messages received during startup", async () => {
   const { id } = bots.createBot({ name: "Inbox", mission: "Sort mail." });
   const say = user => bots.recordChatExchange(id, { user });
   say("Sort by date.");
@@ -1090,13 +1092,12 @@ test("a run settles exactly the chat in its prompt, including messages received 
     async quit() {},
   }) });
   assert.equal(result.outcome, "Finished");
-  assert.match(prompt, /Skip newsletters\./);
-  assert.doesNotMatch(prompt, /New after the prompt/);
-  assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), ["New after the prompt."]);
+  assert.doesNotMatch(prompt, /Sort by date|Skip newsletters|New after the prompt/);
+  assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), ["Sort by date.", "Skip newsletters.", "New after the prompt."]);
 });
 
 for (const edit of ["none", "before submission", "after submission"]) {
-  test(`a run that submits unchanged notes settles its prompt only if accepted and still current (edit: ${edit})`, async () => {
+  test(`a run that submits unchanged notes leaves its chat for review and never replaces a newer notebook (edit: ${edit})`, async () => {
     const bot = bots.createBot({ name: "Inbox", mission: "Sort mail." });
     const { id } = bot;
     const notes = "Skip newsletters.";
@@ -1117,14 +1118,14 @@ for (const edit of ["none", "before submission", "after submission"]) {
       async quit() {},
     }) });
     assert.equal(result.outcome, "Finished");
-    assert.match(prompt, /USER: Check March once\./);
-    assert.doesNotMatch(prompt, /New after the prompt/);
+    assert.match(prompt, /Skip newsletters\./);
+    assert.doesNotMatch(prompt, /Check March once|New after the prompt/);
     assert.equal(submission.changed, false);
     assert.equal(submission.conflict, edit === "before submission" ? "" : undefined);
     if (edit === "none") assert.deepEqual(bots.notebookHistory(id), history);
-    const expected = edit === "none" ? ["New after the prompt."] : ["Check March once.", "New after the prompt."];
-    assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), expected);
-    assert.equal(bots.botRunPrompt(bot).includes("USER: Check March once."), edit !== "none");
+    assert.equal(bots.readNotebook(id), { none: notes, "before submission": "", "after submission": "Include newsletters." }[edit]);
+    assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), ["Check March once.", "New after the prompt."]);
+    assert.doesNotMatch(bots.botRunPrompt(bot), /Check March once/);
   });
 }
 
@@ -1172,7 +1173,25 @@ test("polling a bot with no reports to show skips its notebook history", t => {
   } finally { restore(); }
 });
 
+for (const change of ["suggest", "off"]) {
+  test(`a change from Auto to ${change} as the reviewer gets the notebook lock takes effect (#1346)`, async t => {
+    saveConfig({ LEARNING: "auto" });
+    const { learningView } = await import("../src/desktop/learning-data.js");
+    const { id } = bots.createBot({ name: "Shared", mission: "Sort mail." });
+    bots.recordChatExchange(id, { user: "Skip newsletters" });
+    let mode = "auto";
+    beforeNotebookLock(t, id, () => { mode = change; });
+    const result = await reviewBotChat(id, { readConfig: () => ({ mode, dailyLimit: 1 }),
+      callModel: async () => ({ text: "NOTEBOOK:\nSkip newsletters." }) });
+    assert.equal(result.status, change === "off" ? "off" : "queued");
+    assert.equal(bots.readNotebook(id), "");
+    assert.deepEqual(bots.notebookHistory(id), []);
+    assert.equal(data.forBot(learningView)(id).suggestions.length, change === "off" ? 0 : 1);
+  });
+}
+
 test("a chat review keeps the queued exchange if another writer wins the notebook lock", async (t) => {
+  saveConfig({ LEARNING: "auto" });
   const { id } = bots.createBot({ name: "Shared", mission: "Sort mail." });
   bots.recordChatExchange(id, { user: "Skip newsletters", reply: "Yes" });
   beforeNotebookLock(t, id, () => bots.writeNotebook(id, "From user"));

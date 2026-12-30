@@ -8,18 +8,18 @@ Use for corrections meant to carry into a specialist’s future work. Keep direc
 
 ## Before starting
 
-Use the current bot id or resolve the named specialist with bot_list in the bots group. Check the exact id with bot_get. Gizmo itself has memory and personal skills, but no specialist notebook. If several bots match, clarify the target before writing.
+Use the current bot id or resolve the named specialist with bot_list in the bots group. Check the exact id with bot_get. Only the user can edit Gizmo’s own standing instructions in Memory. If several bots match, clarify the target before writing.
 
 ## Procedure
 
-1. Decide where the instruction belongs. A new role, name or standing limit changes the profile. A working convention, checked location or lesson from a run belongs in the notebook. Keep a reusable multi-step procedure in that bot’s skills.
-2. For a requested profile change, call bot_update with the id and only the fields to change. The mission field replaces the full text. Merge the edit into the current mission and keep unrelated constraints and timing intact. Omit specialty so AI suggestions follow the mission and custom labels stay put. Only change this public label on request. An empty string restores automatic naming.
-3. For a lesson, use bot_notebook with the complete updated notebook. Keep still-valid notes and omit secrets, raw messages and temporary guesses. On a conflict, merge with current_notebook before resubmitting. If the two edits conflict in meaning, ask.
+1. Keep the job in the profile, reusable procedures in Skills and progress in task history. Save a requested standing preference or exclusion in the specialist’s notebook. Use memory_save for a scoped or dated fact.
+2. For a requested profile change, call bot_update with the id and only the fields to change. The mission field replaces the full text. Merge the edit into the current mission and keep unrelated constraints and timing intact. Only change the public specialty on request. An empty string clears a manual label. Use suggest_specialty only if the user asks AI to generate a missing label.
+3. For a standing instruction, use bot_notebook with the complete updated notebook. Keep still-valid notes and omit secrets, raw messages and temporary guesses. On a conflict, merge with current_notebook before resubmitting. If the two edits conflict in meaning, ask.
 4. Check the result and read the bot back. Confirm the correction appears once and unrelated instructions survived.
 
 ## Pitfalls
 
-A chat reply alone cannot guarantee what a future run will know. Unattended runs can write only their own permitted notebook. Never change a mission or start a run as a side effect of teaching.
+A past chat alone is no instruction to save a rule. Automatic missions can only read standing instructions. Never change a mission or start a run as a side effect of teaching.
 
 ## Report
 

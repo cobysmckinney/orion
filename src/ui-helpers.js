@@ -142,7 +142,7 @@ function formatMemoryApproval(tool, color) {
   const { name, content, ...fields } = tool.args ?? {};
   if (!tool.effect?.where || !name || typeof content !== "string") return formatGenericApproval(tool, color);
   const labels = { description: "Summary", type: "Type", project: "Project", application: "Application",
-    provenance: "Source label", observed_at: "Observation date", replaces: "Replaces" };
+    provenance: "Source label", observed_at: "Observation date", valid_through: "Valid through (local day)", replaces: "Replaces" };
   const lines = [color.bold(`${tool.effect.where} · ${name}`)];
   for (const [key, value] of Object.entries(fields)) {
     if (value !== undefined) lines.push(`${Object.hasOwn(labels, key) ? labels[key] : key} · ${formatArgValue(value)}`);

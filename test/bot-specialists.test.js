@@ -26,6 +26,29 @@ test("the local model recognizes a paraphrase without copying anything out of th
   assert.deepEqual(await match("When will my parcel arrive?"), [{ id: "orders", topics: [] }]);
 });
 
+test("swapping only Cedar and Maple's public specialties moves the recommendation and keeps the user's words", async () => {
+  const message = "What are the payment terms for the supplier invoice?";
+  const invoices = "Supplier invoices and payment terms";
+  const calendar = "Calendars and appointments";
+  const cedar = roles.find(bot => bot.name === "Cedar");
+  const maple = roles.find(bot => bot.name === "Maple");
+  const roster = (first, second) => [{ ...cedar, specialty: first }, { ...maple, specialty: second }];
+  const expected = id => [{ id, topics: ["payment", "terms", "supplier"] }];
+  assert.deepEqual(await match(message, roster(calendar, invoices)), expected(maple.id));
+  assert.deepEqual(await match(message, roster(invoices, calendar)), expected(cedar.id));
+  assert.deepEqual(await match(message, roster(calendar, calendar)), []);
+  assert.deepEqual(await match(message, roster(calendar, "  ")), expected(maple.id));
+});
+
+test("a public role also controls paraphrases and writer detection", async () => {
+  const roles = [
+    { id: "one", name: "Fern", prompt: "Write emails and reports.", specialty: "Network connectivity, routers and Wi-Fi configuration" },
+    { id: "two", name: "Ash", prompt: "Diagnose network connectivity and routers.", specialty: "Writing and editing emails and reports" },
+  ];
+  assert.deepEqual(await match("How do I connect to wireless internet?", roles), [{ id: "one", topics: [] }]);
+  assert.equal((await match("Write an email to Maya.", roles))[0]?.id, "two");
+});
+
 test("a question about a free time can find an unnamed calendar, without routing free products to it", async () => {
   const bots = [
     { id: "calendar", name: "Fern", prompt: "Manage the meeting calendar and look for scheduling conflicts." },
@@ -83,4 +106,30 @@ test("an ordinary action alone does not turn a reporting bot into a poetry speci
 
 test("a stopped request cannot return a recommendation", async () => {
   await assert.rejects(matchSpecialists("Check supplier invoices.", roles, AbortSignal.abort()), { name: "AbortError" });
+});
+
+test("combined jobs surface both current public owners despite swapped names and old missions", async () => {
+  const items = [
+    ["research", "Source research"], ["drafts", "Response drafts"],
+    ["calendar", "Shared calendar"], ["tickets", "Urgent tickets"],
+    ["statistics", "Weekly statistics"], ["briefing", "Executive briefing"],
+    ["diagnostics", "Router diagnostics"], ["rollout", "Rollout sequence"],
+    ["quotes", "Supplier quotes"], ["delivery", "Delivery fees"],
+    ["contracts", "Contract clauses"], ["translation", "Japanese translation"],
+  ];
+  const bots = items.map(([id, label], i) => ({
+    id, name: items[items.length - 1 - i][1], prompt: "Old role " + items[(i + 1) % items.length][1],
+    specialty: "Operations", contributions: { [["inputs", "outputs", "checks"][i % 3]]: label, limits: "No calendar checks" },
+  }));
+  for (let i = 0; i < items.length; i += 2) {
+    const text = "Check the " + items[i][1] + " and the " + items[i + 1][1] + ".";
+    const expect = [items[i][0], items[i + 1][0]].sort();
+    assert.deepEqual((await match(text, bots)).map(bot => bot.id).sort(), expect, text);
+    assert.deepEqual((await match(text, bots.map(bot => ({ ...bot, name: "Maple" })))).map(bot => bot.id).sort(), expect, text);
+  }
+  const text = "Check the shared calendar.";
+  const swap = bots.map((bot, i) => ({ ...bot, contributions: bots[i ^ 1].contributions }));
+  assert.deepEqual((await match(text, swap)).map(bot => bot.id), ["tickets"]);
+  swap[3].folderUnavailable = true;
+  assert.deepEqual(await match(text, swap), []);
 });

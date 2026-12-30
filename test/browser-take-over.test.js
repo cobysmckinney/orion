@@ -37,6 +37,91 @@ async function settled(promise) {
 }
 const NOTE = "Book the afternoon instead, the morning is taken";
 
+function teachingSession(t, name) {
+  const posted = [];
+  const conversation = { agent: { ready: true, conversationId: "local-conversation" } };
+  const browser = manager(name, { onHandBackNote: note => posted.push(note),
+    chats: { activeChatId: chat.chat, get: () => conversation } });
+  t.after(() => browser.dispose());
+  const control = tab => tabOf(browser, tab).takenOver;
+  function take(tab) {
+    assert.equal(browser.user.takeOver(tab), true);
+    return browser.user.startTeaching(tab, control(tab).id);
+  }
+  return { browser, user: browser.user, take, control, posted };
+}
+
+const chooseExport = { kind: "step", text: "Choose Export" };
+for (const end of ["hand back and retake", "close", "continue without window", "discard"]) {
+  test(`a late teaching confirmation after ${end} cannot reach a new draft, a tool or the chat`, { skip }, async t => {
+    const { browser, user, take, control, posted } = teachingSession(t, "teach-" + end);
+    const { tab } = await browser.run("open", { url: "https://reports.example/" }, chat);
+    const original = take(tab);
+    const originalControl = control(tab).id;
+    const pending = Promise.withResolvers();
+    const late = pending.promise.then(step => user.confirmTeachingStep(tab, original, 0, step));
+    const waiting = browser.run("scroll", { tab, delta_y: 20 }, chat);
+    assert.equal(await settled(waiting), false);
+    let fresh;
+    if (end === "hand back and retake") {
+      user.handBack(tab);
+      fresh = take(tab);
+      assert.notEqual(control(tab).id, originalControl);
+    } else if (end === "close") user.close(tab);
+    else if (end === "continue without window") browser.continueWithoutWindow();
+    else {
+      user.teachingAction(tab, original, "discard");
+      assert.equal(control(tab).id, originalControl);
+      assert.equal(await settled(waiting), false);
+      fresh = user.startTeaching(tab, originalControl);
+    }
+    pending.resolve(chooseExport);
+    await assert.rejects(late, /Teaching changed|not open|take over/i);
+    if (fresh) {
+      assert.notEqual(fresh, original);
+      assert.deepEqual(control(tab).teaching, { id: fresh, phase: "teaching", count: 0 });
+      user.handBack(tab);
+    }
+    const result = await waiting;
+    assert.equal(result.taken_over?.note, undefined);
+    assert.deepEqual(posted, []);
+    assert.doesNotMatch(JSON.stringify([result, diagnosticEvents()]), /Choose Export/);
+  });
+}
+
+test("only the selected tab can add a confirmed, editable step and discard it without handing back or posting", { skip }, async t => {
+  const { browser, user, take, control, posted } = teachingSession(t, "teach-one");
+  const { tab } = await browser.run("open", { url: "https://reports.example/" }, chat);
+  assert.throws(() => user.startTeaching(tab, "no-control"), /take over/);
+  const session = take(tab);
+  const confirm = () => user.confirmTeachingStep(tab, session, 0, chooseExport);
+  const other = await browser.run("open", { url: "https://other.example/" }, chat);
+  user.activate(other.tab);
+  assert.throws(confirm, /Select the tab/);
+  user.takeOver(other.tab);
+  assert.throws(() => user.startTeaching(other.tab, control(other.tab).id), /other tab/);
+  assert.throws(() => user.confirmTeachingStep(other.tab, session, 0, chooseExport), /Teaching changed/);
+  browser.showChat("chat-b");
+  assert.throws(confirm, /not open/);
+  browser.showChat("chat-a");
+  user.activate(tab);
+  assert.equal(await Promise.resolve().then(confirm), 1);
+  assert.throws(confirm, /Teaching changed/);
+  assert.doesNotMatch(JSON.stringify(browser.view()), /Choose Export/);
+  const draft = user.teachingAction(tab, session, "review");
+  assert.deepEqual(draft.steps, [chooseExport]);
+  assert.throws(() => user.confirmTeachingStep(tab, session, 1, chooseExport), /Teaching changed/);
+  draft.steps[0].text = "Choose Export CSV";
+  const preview = user.previewTeaching(tab, session, { ...draft, name: "Weekly export", purpose: "Export a report" });
+  assert.match(preview.instructions, /Choose Export CSV/);
+  user.teachingAction(tab, session, "discard");
+  assert.equal(control(tab).teaching, null);
+  assert.deepEqual(posted, []);
+  user.handBack(tab);
+  assert.deepEqual(posted, []);
+  assert.doesNotMatch(JSON.stringify(diagnosticEvents()), /Choose Export/);
+});
+
 // A two-field form and Save. Hold a DevTools reply after the page received
 // the command, so Take over can land between any two input events (#1096).
 async function pauseInput(browser, operation, args, pauseAt) {
@@ -72,6 +157,30 @@ async function pauseInput(browser, operation, args, pauseAt) {
   assert.equal(early, undefined, `Did not reach ${pauseAt}: ${JSON.stringify(early)}`);
   return { tab, page, input, action, resume: resume.resolve };
 }
+
+test("teaching during a pending browser action starts empty, and only the user's separate hand-back note can reach a waiter", { skip }, async t => {
+  const { browser, user, take, control, posted } = teachingSession(t, "teach-pending");
+  const { tab, action, resume } = await pauseInput(browser, "click", { ref: "e1" }, "mousePressed");
+  const session = take(tab);
+  const oldControl = control(tab).id;
+  resume();
+  assert.equal((await action).outcome_unknown, true);
+  assert.equal(control(tab).teaching.count, 0);
+  const waiting = browser.run("scroll", { tab, delta_y: 15 }, chat);
+  assert.equal(await settled(waiting), false);
+  user.confirmTeachingStep(tab, session, 0, chooseExport);
+  user.handBack(tab, NOTE);
+  const result = await waiting;
+  assert.equal(result.taken_over.note, NOTE);
+  assert.doesNotMatch(JSON.stringify(result), /Choose Export/);
+  assert.deepEqual(posted, []);
+  user.takeOver(tab);
+  assert.throws(() => user.startTeaching(tab, oldControl), /Teaching changed/);
+  const next = user.startTeaching(tab, control(tab).id);
+  user.confirmTeachingStep(tab, next, 0, chooseExport);
+  await user.handBack(tab, NOTE);
+  assert.deepEqual(posted, [{ chat: chat.chat, tab, note: NOTE }]);
+});
 
 for (const handBack of [false, true]) {
   test(`Take over after typing blocks Enter and leaves new popups with the user${handBack ? " even after an immediate hand-back" : ""}`, { skip }, async t => {

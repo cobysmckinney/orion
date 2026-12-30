@@ -1,15 +1,12 @@
-// A desktop launch or profile save can queue work, never a roster read.
-// Process existing profiles one at a time after the model is ready.
+// A one-time request belongs to the saved instructions. Opening the app,
+// reading the roster or saving another edit never grants another request.
 import { sideRequest } from '../agent/side-request.js';
-import { accessRevision, backgroundAllowed, readAutomaticAccess, subscribed } from '../automatic-access.js';
 import { needsSpecialty, suggestSpecialty } from '../bot-specialty.js';
-import { findBot, isBotId, listBots } from '../bots.js';
-import { machinePolicy } from '../machine-policy.js';
+import { findBot, isBotId } from '../bots.js';
 
 export function createSpecialtyQueue({ callModel = sideRequest, changed = () => {} } = {}) {
   const pending = new Map();
   let tail = Promise.resolve();
-  let started = false;
   let closed = false;
 
   function cancel(id) {
@@ -17,55 +14,32 @@ export function createSpecialtyQueue({ callModel = sideRequest, changed = () => 
     pending.delete(id);
   }
 
-  function enqueue(bot, { automatic = false } = {}) {
-    if (closed || !bot || !isBotId(bot.id)) return;
-    const { id, prompt, created_at: createdAt } = bot;
+  function saved(id, fields) {
+    if (closed || !isBotId(id)) return;
     const previous = pending.get(id);
-    const same = previous && previous.prompt === prompt && previous.createdAt === createdAt;
-    // If startup and a save overlap, the explicit retry wins in either order.
-    if (same) automatic = automatic && previous.automatic;
-    if (!needsSpecialty(bot, { automatic })) return cancel(id);
-    if (same) {
-      previous.automatic = automatic;
-      return;
-    }
+    const requested = fields?.suggestSpecialty === true;
+    if (!requested && !previous) return;
+    let bot;
+    try { bot = findBot(id); } catch { return cancel(id); }
+    if (!bot || !needsSpecialty(bot)) return cancel(id);
+    const { prompt, created_at: createdAt } = bot;
+    if (previous?.prompt === prompt && previous.createdAt === createdAt) return;
     cancel(id);
-    const job = { prompt, createdAt, automatic, controller: new AbortController() };
-    // A profile the user just saved can still request its own label.
-    // Filling in old profiles at launch requires permission for idle work.
-    const revision = automatic && accessRevision(bot);
-    function allowed(current) {
-      if (!job.automatic) return true;
-      const access = readAutomaticAccess();
-      return subscribed(current, access) && backgroundAllowed(access, machinePolicy()) && accessRevision(current, access) === revision;
-    }
-    if (!allowed(bot)) return;
+    if (!requested || fields.mission?.trim() !== prompt) return;
+    const job = { prompt, createdAt, controller: new AbortController() };
     pending.set(id, job);
     tail = tail.then(async () => {
       if (pending.get(id) !== job) return;
       // A different window or chat may have changed this bot while it waited.
       const current = findBot(id);
-      if (current?.prompt === prompt && current.created_at === createdAt && allowed(current)) {
-        await suggestSpecialty(current, callModel, job.controller.signal, { automatic: job.automatic, allowed });
+      if (current?.prompt === prompt && current.created_at === createdAt) {
+        await suggestSpecialty(current, callModel, job.controller.signal);
       }
     }).finally(() => {
       if (pending.get(id) !== job) return;
       pending.delete(id);
       changed();
     }).catch(() => { /* A failed refresh must not block the remaining profiles. */ });
-  }
-
-  function start() {
-    if (started || closed) return;
-    started = true;
-    try { for (const bot of listBots()) enqueue(bot, { automatic: true }); }
-    catch { /* The directory reports schedule errors. */ }
-    if (pending.size) changed();
-  }
-
-  function saved(id) {
-    if (!isBotId(id) || closed) return;
-    try { enqueue(findBot(id)); } catch { /* The profile save itself succeeded. */ }
   }
 
   function view(directory) {
@@ -80,5 +54,5 @@ export function createSpecialtyQueue({ callModel = sideRequest, changed = () => 
     for (const id of pending.keys()) cancel(id);
   }
 
-  return { start, saved, view, cancel, close, idle: () => tail };
+  return { saved, view, cancel, close, idle: () => tail };
 }

@@ -14,6 +14,16 @@ Switching between **Save as skill**, **Schedule** and **Create a specialist** ke
 
 Use **Original request only** for a simpler draft based on your message. This option also works when no reliable task record is available. Review anything missing or private before continuing. **Draft skill** prepares an unsent message for the current bot. **Cancel** discards the draft.
 
+If you [assigned duties to a group](../bots-and-schedules.md#assign-duties-to-a-group), you can also save just the split while the successful reply is current. Choose **Group duties** and check each assignment before saving. You can reuse the split when you next invite that group.
+
+### Reuse a group’s checks
+
+To keep the method too, choose **Group workflow** on a successful reply from a named group. Check each owner and the phrase, inputs, steps, expected result, verification and fallback. Choose **Preview procedure** to see your changes. Only **Approve and save** keeps it. **Undo** removes the new plan.
+
+When two separate jobs with the same duties passed matching checks, **Reuse this task** can explain what you could reuse and show when you did it before. Choose **Dismiss suggestion** to skip it or **Stop suggestions for this bot** to pause these reminders. You can still save a workflow yourself. Use **Skills → Group workflows** for the same bot to resume suggestions, edit or forget plans, or draft a scheduled task.
+
+To [repeat the workflow](../bots-and-schedules.md#repeat-a-group-workflow), include the saved phrase and ask to work as before. Invitations and actions need their usual permissions. Turning learning off prevents saving or using a plan. It leaves one-time duties, live questions and forgetting available.
+
 ## Teach a correction
 
 Correct Gizmo in a message or update the running task. For example, “Actually, always exclude cancelled orders from these reports.” If Gizmo offers to remember it, choose **Just this time**, **Remember for this bot** or, when available, **Update the relevant skill**. Check the exact wording and edit it before saving. You can undo an eligible change under that reply in **Action history**.

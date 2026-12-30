@@ -10,6 +10,7 @@ import { botKnowledge, withBotKnowledge } from "../bot-knowledge.js";
 import { oneLine } from "../plain-text.js";
 import { libraryStore } from "./library-store.js";
 import { jsonObjectParser } from "../core/store.js";
+import { machinePolicy, toolDisabled } from "../machine-policy.js";
 
 export { LEARNING_MODES };
 export const MAX_SUGGESTIONS = 50;
@@ -28,6 +29,43 @@ export function readLearningConfig(config = readSavedConfig()) {
     nudgeEvery: readSetting("LEARNING_NUDGE_EVERY", config),
     curateWeekly: readSetting("LEARNING_CURATE_WEEKLY", config),
   };
+}
+
+// A conversation alone is not a standing instruction. Keep an explicit
+// choice of automatic learning, but otherwise a change that a chat review
+// proposes to a notebook needs a decision.
+export function readNotebookLearning(settings = readSavedConfig()) {
+  const learning = readLearningConfig(settings);
+  return learning.mode === "auto" && String(settings.LEARNING).trim().toLowerCase() !== "auto"
+    ? { ...learning, mode: "suggest" } : learning;
+}
+
+// An inference can lose permission while the model or a file lock is
+// outstanding. A later, more permissive setting only applies to new work.
+// Explicit saves go through their own validation and approval instead.
+export function learningMode(...modes) {
+  if (modes.some(mode => mode !== "auto" && mode !== "suggest")) return "off";
+  return modes.includes("suggest") ? "suggest" : "auto";
+}
+
+export function learningGuard({ initial = "auto", readConfig = readLearningConfig, scheduled = false,
+  policy = machinePolicy(), eligible, tool } = {}) {
+  let allowed = initial;
+  return () => {
+    if (allowed === "off") return allowed;
+    const config = readConfig();
+    if ((scheduled && !config.scheduled) || eligible?.() === false || (tool && toolDisabled(tool, policy))) allowed = "off";
+    else allowed = learningMode(allowed, config.mode, tool && policy.requireApproval.includes(tool) ? "suggest" : "auto");
+    return allowed;
+  };
+}
+
+// Approving an existing item is deliberate even when learning has since
+// been turned off. A restriction on this machine still applies.
+export function checkSuggestionPolicy(item, policy = machinePolicy()) {
+  const tool = item.kind === "memory" ? "memory_save" : item.kind === "notebook" ? "bot_notebook" :
+    item.kind === "skill" && item.mode !== "update" ? "save_skill" : "update_skill";
+  if (toolDisabled(tool, policy)) throw new Error("Your administrator has disabled this change. Nothing was saved.");
 }
 
 // Both files on the store layer (src/core/store.js), written as 6.4 reads
@@ -57,11 +95,11 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 // Curation and suggestions belong to the bot. The daily review
 // limit belongs to the app, including its unattended work.
-function countReflections(state, limit, slots) {
+function countReflections(state, limit) {
   const day = today();
   const count = state.day === day ? Number(state.reflections) || 0 : 0;
-  if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(count) || count < 0 || count + slots > limit) return undefined;
-  return { ...state, day, reflections: count + slots };
+  if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(count) || count < 0 || count + 1 > limit) return undefined;
+  return { ...state, day, reflections: count + 1 };
 }
 
 // Avoid preparing or queuing a review when the allowance is already spent.
@@ -71,13 +109,7 @@ export function reflectionSlotAvailable(limit) {
 }
 
 export function takeReflectionSlot(limit) {
-  return withBotKnowledge(null, () => !!stateStore().update(state => countReflections(state, limit, 1)));
-}
-
-// Both speakers must fit before the first starts. Never hold a file
-// lock while waiting on a provider, or wait on the desktop thread.
-export async function reserveTeamDialogue(limit) {
-  return withBotKnowledge(null, async () => !!await stateStore().updateAsync(state => countReflections(state, limit, 2)));
+  return withBotKnowledge(null, () => !!stateStore().update(state => countReflections(state, limit)));
 }
 
 // A state file that cannot be read now counts as no curation yet.
@@ -95,7 +127,7 @@ export function lastCurated() {
 // the app-wide slot. For the main bot these are the same file.
 export function reserveCuration(limit = readLearningConfig().dailyLimit) {
   return !!stateStore().update(state => {
-    if (botKnowledge().id === null) state = countReflections(state, limit, 1);
+    if (botKnowledge().id === null) state = countReflections(state, limit);
     else if (!takeReflectionSlot(limit)) return;
     if (state) return { ...state, lastCurateAttempt: new Date().toISOString() };
   });
@@ -149,17 +181,21 @@ function orderedSources(from) {
 
 function sameReview(item, entry) {
   if (item.kind !== entry.kind) return false;
-  if (entry.kind === "skill") return item.mode === entry.mode && item.expected?.revision === entry.expected?.revision &&
+  if (entry.kind === "skill") return Boolean(item.markdown) === Boolean(entry.markdown) && item.mode === entry.mode &&
+    item.expected?.revision === entry.expected?.revision && item.expectedSkillRevision === entry.expectedSkillRevision &&
     isDeepStrictEqual(item.skill, entry.skill);
+  if (entry.kind === "notebook") return item.botId === entry.botId && item.notebook === entry.notebook &&
+    item.expectedNotebookRevision === entry.expectedNotebookRevision;
   if (entry.kind === "memory") {
     const a = item.memory, b = entry.memory;
     if (item.expectedMemoryRevision !== entry.expectedMemoryRevision) return false;
     if (!a?.name || !b?.name) return isDeepStrictEqual(a, b);
     // A replacement names its target. Rewriting in place and retiring
     // the old name under a new one are different decisions.
-    return a.replaces === b.replaces && rewritesInPlace(a) === rewritesInPlace(b) && sameMemoryFact(a, b);
+    // So are two different last days for the same fact.
+    return a.replaces === b.replaces && rewritesInPlace(a) === rewritesInPlace(b) && a.valid_through === b.valid_through && sameMemoryFact(a, b);
   }
-  if (entry.kind === "archive") return item.name === entry.name && item.expected?.revision === entry.expected?.revision &&
+  if (entry.kind === "archive") return item.name === entry.name && isDeepStrictEqual(item.expected, entry.expected) &&
     item.lastUsed === entry.lastUsed && item.lastActivity === entry.lastActivity;
   return entry.kind === "merge" && item.into === entry.into &&
     isDeepStrictEqual(orderedSources(item.from), orderedSources(entry.from)) &&
@@ -168,10 +204,14 @@ function sameReview(item, entry) {
 
 // Decide under the queue lock so two chats cannot claim the last slot.
 // Even at capacity, an already pending decision is not deferred work.
-export function queueSuggestion(suggestion) {
+// when() rechecks there that the change still applies and is still allowed.
+// A queued or duplicate decision comes with its id.
+export function queueSuggestion(suggestion, { when } = {}) {
   let result;
   changeSuggestions((queue) => {
-    if (queue.some(item => sameReview(item, suggestion))) { result = { status: "duplicate" }; return; }
+    if (when && !when()) { result = { status: "outdated" }; return; }
+    const pending = queue.find(item => sameReview(item, suggestion));
+    if (pending) { result = { status: "duplicate", id: pending.id }; return; }
     if (queue.length >= MAX_SUGGESTIONS) { result = { status: "deferred" }; return; }
     const entry = { id: `s-${randomUUID().slice(0, 12)}`, createdAt: new Date().toISOString(), ...suggestion };
     result = { status: "queued", id: entry.id };

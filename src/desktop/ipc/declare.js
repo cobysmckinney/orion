@@ -15,6 +15,8 @@ export const v = Object.freeze({
   plainObject: () => ['plainObject'],
   bounds: () => ['bounds'],
   bookmarkFields: () => ['bookmarkFields'],
+  teachingStep: () => ['teachingStep'],
+  teachingDraft: () => ['teachingDraft'],
   signIn: () => ['signIn'],
   attachmentIds: () => ['attachmentIds'],
   fileNote: limits => ['fileNote', limits],
@@ -27,6 +29,7 @@ export const v = Object.freeze({
   dictationOptions: () => ['dictationOptions'],
   replyQuote: () => ['replyQuote'],
   botInvites: max => ['botInvites', max],
+  botDuties: (max, length) => ['botDuties', { max, length }],
   botHandoff: max => ['botHandoff', max],
   restartRestore: () => ['restartRestore'],
 });

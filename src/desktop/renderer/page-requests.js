@@ -125,6 +125,7 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
   const requestAttach = useCallback(chatId => setAttachRequest({ chatId, nonce: Date.now() }), []);
 
   const showBots = useStableCallback((target, section = 'profile', item = null, taskDraft = null, specialist = null) => {
+    if (section === 'notebook') section = 'memory';
     closeSidebarIfNarrow();
     if (target === 'new' && page === 'bots' && botFocus?.target === target) return;
     // A workflow draft never replaces a different, unfinished New bot form.

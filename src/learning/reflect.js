@@ -5,6 +5,7 @@ import { measureRequest } from "../context.js";
 import { readTunables } from "../config.js";
 import { redactText } from "./redact.js";
 import { MEMORY_TYPES } from "../memory.js";
+import { validMemoryDate } from "../memory-validity.js";
 import { LEARNED_NAME } from "./safety.js";
 import { SKILL_FIELD_LIMITS, REQUIRED_SKILL_FIELDS } from "./skill-file.js";
 
@@ -23,6 +24,7 @@ export const REFLECTION_SCHEMA = `{"action":"none"|"create_skill"|"update_skill"
           "pitfalls":"Markdown bullets: what failed and the fix","verification":"how to confirm it worked"},
  "patch_reason":"update_skill only: what changed and why",
  "memory":{"name":"kebab-case","description":"one line","type":"${MEMORY_TYPES.join("|")}","content":"the fact",
+           "valid_through":"optional YYYY-MM-DD only for an explicit last local day, never based on age",
            "replaces":"optional: an EXISTING MEMORIES name this supersedes (its own name to rewrite it in place)",
            "project":"optional project slug","application":"optional application slug"}}`;
 
@@ -39,10 +41,10 @@ export function reflectionPrompt(digest, { focus = [] } = {}) {
     "  pitfall (errors that were then fixed, or a correction from the user). Return the complete improved skill under",
     "  the same name and explain the change in patch_reason.",
     "- save_memory: no procedure worth keeping, but a durable fact about the user, their environment or their",
-    "  preferences came up.",
+    "  preferences came up. For a time-limited fact, include its explicit last day or choose none if uncertain.",
     "  Check EXISTING MEMORIES first: never reuse a listed name unless the new fact supersedes that memory, and then",
-  "  set replaces to it. Set project or application (a short slug) only for a fact that holds just there.",
-  "- none: nothing durable. Prefer none for one-off questions, trivial tasks, or whenever you are unsure.",
+    "  set replaces to it. Set project or application (a short slug) only for a fact that holds just there.",
+    "- none: nothing durable. Prefer none for one-off questions, trivial tasks, or whenever you are unsure.",
     "",
     "Rules: never include passwords, tokens, keys, connection strings, personal data or copied page/file content.",
     "Never tell Gizmo to skip approvals or confirmations, change its own settings or permissions, or bypass safety",
@@ -97,6 +99,10 @@ function validMemory(value) {
   if (typeof name !== "string" || !MEMORY_NAME.test(name) || typeof description !== "string" || !description.trim() ||
       description.length > 200 || !MEMORY_TYPES.includes(type) || typeof content !== "string" || !content.trim() || content.length > 2_000) return null;
   const memory = { name, description: description.trim(), type, content: content.trim() };
+  if (value.valid_through !== undefined) {
+    if (!validMemoryDate(value.valid_through)) return null;
+    memory.valid_through = value.valid_through;
+  }
   for (const field of ["replaces", "project", "application"]) {
     const slug = optionalSlug(value[field]);
     if (!slug.ok) return null;

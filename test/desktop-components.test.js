@@ -525,6 +525,31 @@ test("file copies and restored chips never choose a destination for a correction
   assert.doesNotMatch(queued, /Send correction now|Choose where to send/);
 });
 
+test("a follow-up shows the lead separately from the two writers, with a single recipient menu", () => {
+  const { profiles } = botRoster({ bots: ["Writer", "Editor", "Calendar"].map((name, i) => ({
+    id: String(i + 1).padStart(8, "0"), name,
+  })) }, []);
+  const members = profiles.filter(bot => bot.id !== "main");
+  const authorIds = members.filter(bot => bot.name !== "Calendar").map(bot => bot.id);
+  const handoff = { replyId: "r", members, authorIds };
+  const show = roster => markup(Composer, { chatId: "chat-a", commands: [], profiles: roster,
+    chats: [{ id: "chat-a", handoff }], saved: { text: "Make it shorter." } });
+  // An unclear reference offers the choice without claiming the lead works alone.
+  const unclear = markup(Composer, { chatId: "chat-a", commands: [], profiles, chats: [{ id: "chat-a", handoff }], saved: { text: "Use the previous one." } });
+  assert.match(unclear, /aria-label="Choose a contributor" aria-haspopup="menu"/);
+  assert.match(unclear, /Choose a previous contribution to use it here/);
+  assert.doesNotMatch(unclear, /Gizmo only|No other bots will be invited/);
+  const ready = show(profiles);
+  assert.match(ready, /aria-label="With Writer, Editor" aria-haspopup="menu"/);
+  assert.match(ready, /Lead · Gizmo\..*Sharing with Writer, Editor\./);
+  assert.match(ready, /aria-describedby="follow-up-scope"/);
+  assert.doesNotMatch(ready, /Calendar|id="invite-bot"|id="send"[^>]* disabled=""/);
+  const missing = show(profiles.filter(bot => bot.name !== "Editor"));
+  assert.match(missing, /Choose again/);
+  assert.match(missing, /id="send"[^>]* disabled=""/);
+  assert.doesNotMatch(missing, /Sharing with Writer/);
+});
+
 test("All previews every recipient before sending and keeps the finished board compact", () => {
   const { profiles } = botRoster({ bots: Array.from({ length: 7 }, (_, index) => ({
     id: String(index).padStart(8, "0"), name: "Bot" + index,
@@ -535,7 +560,7 @@ test("All previews every recipient before sending and keeps the finished board c
   assert.match(ready, /aria-label="Remove @All"/);
   assert.match(ready, /Sharing with Bot0, Bot1, Bot2, Bot3, Bot4, Bot5, Bot6\./);
   assert.match(ready, /7 bots see this message and board posts\. They won’t receive attachments\./);
-  assert.match(ready, /id="invite-bot"[^>]* disabled=""/);
+  assert.match(ready, /id="invite-bot"[^>]* aria-label="Choose recipients" aria-haspopup="menu"/);
   assert.doesNotMatch(ready, /id="send"[^>]* disabled=""/);
   assert.doesNotMatch(draft("@Bot0 @Bot1 @Bot2 @Bot3"), /id="invite-bot"[^>]* disabled=""/);
   assert.doesNotMatch(draft("Check with @All", true), /class="invitation-bar"/);

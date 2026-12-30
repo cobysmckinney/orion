@@ -38,7 +38,7 @@ export const TOUR_STEPS = [
   { id: 'composer', since: BASELINE, area: 'chat', target: '#composer', title: 'Tell your bot what you need',
     body: 'Try “What needs my attention today?” Use + to attach a file, type @ to invite another bot or type / for commands.' },
   { id: 'conversation', since: BASELINE, area: 'chat', target: '#conversation', title: 'Follow the work',
-    body: 'Watch the steps in each reply. Open Browser to see a page or take over. When the work is done, expand the summary to review it.' },
+    body: 'Watch each step or open Browser to take over a page. You can stop a task at any time. Expand the summary to review finished work.' },
   { id: 'answer', since: BASELINE, area: 'chat', target: '#mode-chip', title: 'Review rules',
     body: 'Open Rules to see which actions are allowed or blocked. Requests for your approval appear above the message box.' },
   { id: 'sidebar', since: BASELINE, area: 'sidebar', target: '#sidebar', title: 'Pick up where you left off',

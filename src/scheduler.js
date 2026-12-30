@@ -25,9 +25,8 @@ import { isReplyWatch } from "./outlook-watch.js";
 import { isEventTask } from "./event-task.js";
 import { folderSignals } from "./event-files.js";
 import { eventReady, checkEventTask } from "./event-triggers.js";
-import { recurringTask } from "./task-notifications.js";
 import { observeTask } from "./task-observations.js";
-import { saveTaskRun, taskContext } from "./task-continuity.js";
+import { saveTaskRun, taskContext, keepsTaskHistory } from "./task-continuity.js";
 import { readTunables } from "./config.js";
 import { DEFAULT_REQUEST_DEADLINE_MS } from "./settings-registry.js";
 import { DEADLINE_GRACE_MS } from "./agent/request.js";
@@ -833,11 +832,11 @@ function desktopControlNote(job) {
     : "";
 }
 
-function runPrompt(job, bots, exchanges) {
+function runPrompt(job, bots) {
   if (bots) {
     const bot = isBotJob(job) ? job : bots.findBot(job.ownerBotId);
     if (!bot) throw new Error("The bot for this task no longer exists.");
-    return bots.botRunPrompt(bot, new Date(), job, exchanges);
+    return bots.botRunPrompt(bot, new Date(), job);
   }
   return `SCHEDULED TASK "${job.name}" (id ${job.id}), started by Gizmo's scheduler at ${new Date().toLocaleString()}.\n` +
     "Nobody is watching this run. Do not ask questions or wait for replies; operations that need approval are denied. " +
@@ -1026,7 +1025,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
       const { createPreferences } = await import("./desktop/preferences.js");
       work = await prepareAutomaticWork(job, automatic, policy, createPreferences());
     } catch {
-      return { outcome: "Blocked", error: "Automatic work stopped because its assignment, files or permissions could not be verified." };
+      return { outcome: "Blocked", error: "Automatic work stopped because its assignment, notebook, files or permissions could not be verified." };
     }
   }
   if (isDirectJob(job)) return runDirectJobHere(job, { notify });
@@ -1041,7 +1040,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const { createHeadlessUI } = await import("./headless-ui.js");
   const started = new Date(startedAt).toISOString();
   const requiredSources = isDailyBrief(job) ? requiredBriefSources(job) : null;
-  const observations = recurringTask(job) ? observeTask(startedAt, requiredSources) : null;
+  const observations = keepsTaskHistory(job) ? observeTask(startedAt, requiredSources) : null;
   const brief = requiredSources ? (await import("./briefing-run.js")).createBriefingRun(job, { onItems: observations?.briefItems }) : null;
   const ui = createHeadlessUI({ job, started, onToolFinished(tool, result) {
     const pageFailures = brief?.observe(tool, result);
@@ -1051,7 +1050,14 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   } });
   // Nobody is at the computer during a run: it never gets the clipboard.
   createAgent ??= (await import("./agent.js")).createAgent;
-  const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job),
+  // A provider reply can arrive after a task was removed, reassigned or
+  // edited. Never teach either bot from the superseded instructions.
+  const learningEligible = () => {
+    const current = findJob(job.id);
+    return Boolean(current && current.created_at === job.created_at && ownerOf(current) === ownerOf(job) &&
+      current.workspace === job.workspace && current.prompt === job.prompt && current.history_generation === job.history_generation);
+  };
+  const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job), scheduledPrompt: job.prompt, machinePolicy: policy, learningEligible,
     scheduledApprovalMode: jobRunMode(job), excludeTools: CLIPBOARD_TOOL_NAMES,
     ...((brief || isBriefFollowUp(job)) && { readOnly: true, admitTool: brief?.admit }),
     ...work?.dependencies });
@@ -1073,17 +1079,13 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   // Acting on an assignment must not consume a queued conversation or
   // update the notebook used by later follow-up decisions.
   const bots = owner && !work ? await import("./bots.js") : null;
-  bots?.setActiveBotRun(owner, { started });
-  let chatTakenIn;
+  bots?.setActiveBotRun(owner, { started, policy });
   try {
     // The launcher can start at home when a drive is offline. If it has
     // reconnected, work in the saved folder just as a normal launch would.
     if (job.workspace && job.workspace !== process.cwd()) agent.setDirectory(job.workspace);
     await agent.start();
-    // Use one snapshot for the prompt and the cutoff for clearing it.
-    const exchanges = bots?.pendingChat(owner);
-    chatTakenIn = bots?.handOffPendingChat(owner, exchanges);
-    const prompt = work?.prompt ?? (desktopControlNote(job) + runPrompt(job, bots, exchanges) + taskContext(job, brief?.accountKey) +
+    const prompt = work?.prompt ?? (desktopControlNote(job) + runPrompt(job, bots) + taskContext(job, brief?.accountKey) +
       (brief ? `\n\n${brief.instruction}` : "") + (event?.context ?? ""));
     const remaining = limitMs - RESULT_MARGIN_MS - (Date.now() - startedAt);
     if (remaining <= 0) {
@@ -1127,7 +1129,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     } catch (error) {
       recordDiagnostic("scheduled_job_quit_failed", { job: job.id, phase: "run-job", error });
       errors.push("The run could not finish closing its resources.");
-    } finally { chatTakenIn?.(); bots?.setActiveBotRun(null); }
+    } finally { bots?.setActiveBotRun(null); }
     if (sessionId) await discardRunCheckpoint(checkpoint, job);
   }
   if (!jobExists(job.id)) return removedRunResult(sessionId);
@@ -1135,11 +1137,21 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   // The request's own outcome, as the terminal and the desktop chat show it
   // (src/agent/request.js); a helper's partial report is already in it. Only
   // a run that never reported one is judged from its session.
-  const reported = stoppedAtLimit ? "Timed out" : ui.outcome ?? (errors.length ? "Needs attention" : coverage?.partial ? "Partial" : "Finished");
+  let reported = stoppedAtLimit ? "Timed out" : ui.outcome ?? (errors.length ? "Needs attention" : coverage?.partial ? "Partial" : "Finished");
   const sources = brief?.report();
   // Filter the complete text before an excerpt can split a page reference.
   const reportText = brief?.reportText ?? (text => text);
-  const answer = reportText(ui.finalReply ?? "");
+  let answer = reportText(ui.finalReply ?? "");
+  // A final reply has no tool dispatch to recheck the assignment. Keep
+  // the host's receipt for any files already created, but not stale advice.
+  // A run that already stopped for this reason can still hold that reply.
+  if (work) {
+    try { work.verify(); }
+    catch {
+      if (isCompleted(reported)) reported = "Needs attention";
+      answer = "The assignment, notebook, files or permissions changed during automatic work. Check any files already saved before using them.";
+    }
+  }
   const report = [work?.report(), sources?.text, answer, event?.report].filter(Boolean).join("\n\n");
   const reportErrors = [...errors, ...ui.errors].map(reportText);
   // The mode the run worked in and how many steps it refused (counts only).

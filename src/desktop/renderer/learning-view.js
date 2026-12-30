@@ -39,6 +39,15 @@ export function suggestionChanges(item) {
   return { text: item.diff, isDiff: true, ...diffCounts(item.diff) };
 }
 
+// Seasonal skills may have gone a year between uses, so include the year.
+export function curationActivity({ uses, lastUsed, updated }, locale) {
+  const date = value => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleDateString(locale,
+    { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+  const use = date(lastUsed);
+  const change = date(updated);
+  return [use ? `Last used ${use}` : uses ? 'Last use unknown' : 'Not used yet', change && `Updated ${change}`].filter(Boolean).join(' · ');
+}
+
 // How many lines a diff adds and removes.
 export function diffCounts(diff) {
   const lines = diffLines(diff);

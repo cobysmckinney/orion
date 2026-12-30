@@ -1,0 +1,1 @@
+Check who will receive “Make it shorter” before sending. One menu lets you continue with the writers, invite someone or keep the edit with the current bot. If a writer becomes unavailable, you can recover your message and choose again.

@@ -3,10 +3,11 @@
 // the same provider and model, and the notice path back to the chat.
 import { changeReply, learnedAction } from "./reply-record.js";
 import { releasedReplyWriter } from "../sessions.js";
-import { notifyRequestFinished } from "../features/index.js";
+import { notifyRequestFinished, runFeatureAction } from "../features/index.js";
 import { isRoutineReply, looksLikeCorrection } from "../learning/digest.js";
-import { isCompleted } from "../outcomes.js";
+import { notebookDirectionsOnly } from "../learning/corrections.js";
 import { readTunables } from "../config.js";
+import { isKnowledgeWrite } from "../task-evidence.js";
 import { sideRequest } from "./side-request.js";
 import { backgroundRoute, withBackgroundModel } from "./background-model.js";
 
@@ -27,6 +28,10 @@ export function installLearningHook(ctx) {
   // memory only; the learning digest redacts them before any model call).
   function recordToolCall(turn, tool, result, failed, summary) {
     if (!turn || turn.toolLog.length >= MAX_TOOL_LOG) return;
+    // A tool already left this lesson for review. Don't ask a background
+    // reviewer to suggest the same change a second time.
+    if (!failed && isKnowledgeWrite(tool.name) &&
+        ["memory_suggested", "notebook_suggested", "skill_suggested"].includes(result?.action)) turn.suggested = true;
     turn.toolLog.push({ name: tool.name, args: tool.args, failed, error: failed ? String(summary ?? "").slice(0, 400) : "" });
   }
 
@@ -53,9 +58,13 @@ export function installLearningHook(ctx) {
       .map((name) => find(name)?.name).filter(Boolean))];
     // Found by identity: a compaction during the turn moves every index.
     const start = turn.history.indexOf(turn.userMessage);
+    const botChat = runFeatureAction(ctx.featureStates, "currentBotId");
     return { userText: turn.userText, toolLog: turn.toolLog, corrections, usedSkills,
+      // The digest's correction cues can include the original request
+      // out of order. Preserve the applied sequence for specialist chats.
+      ...(botChat && { appliedUpdates: turn.appliedUpdates, notebookDirectionsOnly: notebookDirectionsOnly(ctx, turn) }),
       replyId: turn.replyRecord?.id, feedback: turn.feedback,
-      reviewCorrection: !!turn.reviewedDirection || !!current.knowledgeDeclined || ctx.knowledgeHolds.length > 0,
+      reviewCorrection: !!turn.reviewedDirection || !!turn.suggested || !!current.knowledgeDeclined || ctx.knowledgeHolds.length > 0,
       finalText: finalReply(turn.history, Math.max(0, start)) };
   }
 
@@ -63,23 +72,6 @@ export function installLearningHook(ctx) {
     return { conversationId: ctx.conversationId, skills: ctx.userSkills, headless: ctx.isHeadless(),
       reviewBudget: () => ctx.applyContextBudget(readTunables().tunables).chars,
       callModel, notify, activity: (text, level) => { if (!ctx.closed) ui.activity(text, level); } };
-  }
-
-  // This side request gets its own two short prompts. Do not retain the
-  // turn, transcript, task digest or board posts in the idle timer.
-  function offerTeamChat(board, replyId) {
-    const { chatId, conversationId } = ctx;
-    const route = backgroundRoute(ctx);
-    // A new foreground request preempts the idle exchange. It does not
-    // invalidate the previous reply while its counts wait for the lock.
-    const canRecord = () => !ctx.closed && ctx.conversationId === conversationId &&
-      !ctx.knowledgeHolds.length && ctx.replyRecords.some(reply => reply.id === replyId && !reply.feedback) &&
-      backgroundRoute(ctx).identity === route.identity;
-    ctx.dependencies.teamChats.offer({
-      chatId, board, policy: ctx.dependencies.machinePolicy, canRecord,
-      current: () => !ctx.operation && canRecord(),
-      withModel: (signal, run) => withBackgroundModel(ctx, route, signal, () => run(callModel)),
-    });
   }
 
   function requestFinished(request, current, outcome) {
@@ -103,7 +95,7 @@ export function installLearningHook(ctx) {
     const sameChat = () => event.conversationId === ctx.conversationId;
     let recordReleased;
     const canLearn = () => {
-      if (ctx.closed || ctx.learningReview !== review) return false;
+      if (ctx.closed || ctx.learningReview !== review || ctx.dependencies.learningEligible?.() === false) return false;
       if (sameChat()) return !ctx.knowledgeHolds.length && !ctx.operation?.turn?.reviewedDirection &&
         !ctx.replyRecords.some(reply => reply.id === info.replyId && reply.feedback);
       // /new released the original chat. Verify it still exists and is
@@ -125,16 +117,20 @@ export function installLearningHook(ctx) {
       if (action) changeReply(ctx, info.replyId, { action });
       notify(notice);
     };
-    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, watchReview, canLearn, notify: recordNotice, kind: request.kind, outcome, info,
+    // A specialist's idle timer outlives the foreground review. It must
+    // not take that review's slot or follow the agent to another chat.
+    // A hold that let the user's own directions into the queue does not stop
+    // their review. Any hold added since then does.
+    const allowed = info.notebookDirectionsOnly ? ctx.knowledgeHolds : [];
+    const canReviewChat = () => !ctx.closed && sameChat() && ctx.knowledgeHolds.every(key => allowed.includes(key)) &&
+      !ctx.replyRecords.some(reply => reply.id === info.replyId && reply.feedback);
+    const initial = current.turn.learning;
+    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, watchReview, canLearn, canReviewChat,
+      initialMode: initial?.mode, scheduledAtStart: initial?.scheduled, policy: ctx.dependencies.machinePolicy,
+      notify: recordNotice, kind: request.kind, outcome, info,
       // Perform the review's final checks and accounting inside the slot.
       // A manual curator pass and all foreground requests bypass this queue.
       withModel: (signal, run) => withBackgroundModel(ctx, backgroundRoute(ctx), signal, run) });
-    const { turn } = current;
-    if (ctx.dependencies.teamChats && ctx.chatId && request.userMessage && !event.headless && !turn.independent &&
-        !current.lastUpdate && !info.reviewCorrection && !info.feedback && isCompleted(outcome) &&
-        (!turn.boardNote || turn.teamTask)) {
-      offerTeamChat(turn.teamTask, info.replyId);
-    }
   }
 
   return { requestFinished, recordToolCall, learningEvent: baseEvent };

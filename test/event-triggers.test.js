@@ -16,7 +16,7 @@ const { armEventTask, checkEventTask, eventDefinition, eventReady, resumeEventTa
 const { checkEventOptions } = await import("../src/event-task.js");
 const { addJob, updateJobs, findJob, queueJobRun, setJobEnabled, setJobEnabledAsync, updateJob, removeJob,
   readJobs, listScheduledTasksTool, jobRunMode } = await import("../src/schedule.js");
-const { createBot, deleteBot } = await import("../src/bots.js");
+const { createBot, deleteBot, recordChatExchange, pendingChat, writeNotebook } = await import("../src/bots.js");
 const { startScheduler, runJobHere } = await import("../src/scheduler.js");
 const { writeRunRecord, listRuns, lastRun, runStem } = await import("../src/run-records.js");
 const { addApprovalRule } = await import("../src/approvals.js");
@@ -553,6 +553,148 @@ test("an event runs in the right bot with untrusted metadata, never on old files
   assert.doesNotMatch(received[0].message, /Private|ignore/);
   assert.equal((await run()).quiet, true);
   assert.equal(received.length, 1);
+});
+
+// The prompts of a scheduled run and of a run started by a new file.
+async function unattendedPrompts(owner, scheduled, file) {
+  const watch = await trigger({ action: "run", prompt: "Prepare the delivery log." }, { botId: owner.id });
+  const provider = recordingProvider(final("Reviewed."));
+  const options = { createAgent: (ui, deps) => createAgent(ui, { ...deps, processHooks: false,
+    executeLlmCall: provider.api, loadCustomTools: async () => [] }), notify: () => {} };
+  assert.equal((await runJobHere(scheduled.id, options)).outcome, "Finished");
+  write(file);
+  assert.equal((await runJobHere(watch.id, options)).quiet, true);
+  assert.equal((await runJobHere(watch.id, options)).outcome, "Finished");
+  assert.equal(provider.sent.length, 2);
+  return provider.sent.map(request => JSON.stringify(request.messages));
+}
+
+// Neither unattended run receives the queue or changes it. Once a review
+// puts the rules in the notebook, both follow them, even with learning off.
+async function checkUnattended(owner, scheduled, rules, never) {
+  saveConfig({ LEARNING: "off" });
+  const queued = pendingChat(owner.id);
+  for (const prompt of await unattendedPrompts(owner, scheduled, "new-delivery.pdf")) {
+    for (const rule of rules) assert.ok(!prompt.includes(rule), rule);
+    assert.doesNotMatch(prompt, never);
+  }
+  assert.deepEqual(pendingChat(owner.id), queued);
+  writeNotebook(owner.id, queued.filter(entry => !entry.reviewOnly).map(entry => entry.user).join("\n"));
+  for (const prompt of await unattendedPrompts(owner, scheduled, "later-delivery.pdf")) {
+    for (const rule of rules) assert.ok(prompt.includes(rule), rule);
+    assert.doesNotMatch(prompt, never);
+  }
+}
+
+test("only the final applied preference waits for review. Scheduled and triggered runs get it from the notebook, even with learning off", async t => {
+  saveConfig({ LEARNING: "suggest" });
+  const owner = bot("Deliveries");
+  const existing = recordChatExchange(owner.id, { user: "Sort delivery dates newest first." });
+  const scheduled = addJob({ botId: owner.id, name: "Daily list", prompt: "List deliveries.", schedule: "every 1d", workspace });
+  const started = Promise.withResolvers(), response = Promise.withResolvers();
+  const outcomes = [];
+  let round = 0;
+  const chat = createAgent(recordingUi({ endRun: outcome => outcomes.push(outcome) }), {
+    processHooks: false, loadCustomTools: async () => [],
+    executeLlmCall: async () => {
+      switch (++round) {
+        case 1: started.resolve(); return response.promise;
+        case 2: return final("Replaced the orange cover with green.");
+        case 3: chat.cancel(); return final("Interrupted.");
+        default: return final("Done.");
+      }
+    },
+  });
+  t.after(() => chat.quit());
+  await chat.start();
+  chat.featureAction("bindBotChat", owner.id);
+  const run = chat.submit("Actually, always use an orange cover for delivery logs.");
+  await started.promise;
+  await chat.submit("/update Always use a green cover for delivery logs.");
+  response.resolve(final("Old orange answer."));
+  await run;
+  assert.equal(chat.sessionSnapshot().taskUpdate.status, "applied");
+  assert.deepEqual(pendingChat(owner.id).map(entry => entry.user), [existing[0].user, "Always use a green cover for delivery logs."]);
+  const corrected = pendingChat(owner.id);
+  await chat.submit("Use a purple cover for all reports.");
+  assert.deepEqual(outcomes, ["Finished", "Stopped"]);
+  assert.deepEqual(pendingChat(owner.id), corrected);
+  await chat.submit("/task new");
+  await chat.submit("Send a copy to the warehouse.");
+  await chat.submit("Only this time, use a yellow cover.");
+  assert.deepEqual(outcomes, ["Finished", "Stopped", "Finished", "Finished"]);
+
+  const queued = pendingChat(owner.id);
+  assert.doesNotMatch(JSON.stringify(queued), /orange cover|purple cover|yellow cover/i);
+  saveConfig({ LEARNING: "off" });
+  await chat.submit("Always use a silver cover.");
+  assert.deepEqual(pendingChat(owner.id), queued, "nothing is recorded while learning is off");
+  await checkUnattended(owner, scheduled, ["Sort delivery dates newest first", "Always use a green cover"],
+    /orange cover|purple cover|yellow cover|silver cover|copy to the warehouse/i);
+});
+
+test("the review keeps additive rules across applied updates, and both unattended runs follow them once saved", async t => {
+  saveConfig({ LEARNING: "suggest" });
+  const owner = bot("Delivery preferences");
+  const scheduled = addJob({ botId: owner.id, name: "Daily list", prompt: "List deliveries.", schedule: "every 1d", workspace });
+  const gates = [0, 1].map(() => ({ started: Promise.withResolvers(), reply: Promise.withResolvers() }));
+  let round = 0;
+  const chat = createAgent(recordingUi(), {
+    processHooks: false, loadCustomTools: async () => [],
+    executeLlmCall: async () => {
+      const gate = gates[round++];
+      if (!gate) return final("I included the Q3 figures.");
+      gate.started.resolve();
+      return gate.reply.promise;
+    },
+  });
+  t.after(() => chat.quit());
+  await chat.start();
+  chat.featureAction("bindBotChat", owner.id);
+  const run = chat.submit("Always skip newsletters.");
+  const updates = ["also sort by date", "Also group by carrier.\n\nAlways flag late mail."];
+  for (const [index, gate] of gates.entries()) {
+    await gate.started.promise;
+    await chat.submit("/update " + updates[index]);
+    assert.deepEqual(pendingChat(owner.id), [], "a pending reply has no effect");
+    gate.reply.resolve(final("Discarded reply."));
+  }
+  await run;
+  assert.equal(chat.sessionSnapshot().taskUpdate.status, "applied");
+  assert.equal(chat.sessionSnapshot().replyRecords.at(-1).correction, undefined);
+  await chat.submit("Don't include receipts.");
+  await chat.submit("Stop including offers.");
+  const requests = ["Use the file I just sent.", "Include the Q3 figures.", "Keep going."];
+  for (const text of requests) await chat.submit(text);
+  assert.deepEqual(pendingChat(owner.id).filter(entry => entry.reviewOnly).map(entry => entry.user), requests);
+
+  await checkUnattended(owner, scheduled, ["Always skip newsletters", "also sort by date", "Also group by carrier", "Always flag late mail",
+    "Don't include receipts", "Stop including offers"], /file I just sent|Q3 figures|Keep going|Discarded reply/);
+});
+
+test("rules added mid-task without \"also\" all reach the review, and requests for one document stay apart", async t => {
+  saveConfig({ LEARNING: "suggest" });
+  const owner = bot("Delivery rules");
+  const scheduled = addJob({ botId: owner.id, name: "Daily list", prompt: "List deliveries.", schedule: "every 1d", workspace });
+  const updates = ["Never include promotions.", "Omit the appendix.\n\nThen sort by date."];
+  let round = 0;
+  const chat = createAgent(recordingUi(), {
+    processHooks: false, loadCustomTools: async () => [],
+    executeLlmCall: async () => {
+      const update = updates[round++];
+      if (update) await chat.submit("/update " + update);
+      return final("Checked.");
+    },
+  });
+  t.after(() => chat.quit());
+  await chat.start();
+  chat.featureAction("bindBotChat", owner.id);
+  await chat.submit("Always skip newsletters.");
+  assert.equal(round, 3);
+  const [rules, request, last] = pendingChat(owner.id);
+  assert.match(rules.user, /Always skip newsletters[\s\S]*Never include promotions/);
+  assert.deepEqual([request.user, request.reviewOnly, last.user], ["Omit the appendix.", true, "Then sort by date."]);
+  await checkUnattended(owner, scheduled, ["Always skip newsletters", "Never include promotions", "Then sort by date"], /appendix/);
 });
 
 test("actions wait for a stable file across checks, even after a restart or a rename during a copy", async () => {

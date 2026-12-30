@@ -4,6 +4,8 @@
 import { randomUUID } from "node:crypto";
 import { findJob, intactJobs, updateJobsAsync } from "./schedule.js";
 import { notificationMode, recurringTask, taskNotice } from "./task-notifications.js";
+import { isBotJob } from "./bot-tasks.js";
+import { progressNote } from "./task-notes.js";
 import { compareChecks, describeCheck, fingerprint, MAX_CHECKS } from "./task-observations.js";
 import { needsReview } from "./run-outcome.js";
 import { isSuccess, partialOutcome } from "./outcomes.js";
@@ -19,6 +21,10 @@ const notesOf = history => Object.fromEntries(Object.entries(LIMITS).map(([key, 
 // Preserve the scope of existing two-source briefs.
 const scope = job => fingerprint([job.id, job.ownerBotId, job.created_at, job.workspace, job.prompt, job.scope, job.briefSource,
   job.history_generation, ...(requiredBriefSources(job) === MAIL_ONLY ? MAIL_ONLY : [])]);
+
+// A repeating mission has its own job id and progress, just like a
+// specialist's other recurring tasks. Leave notification defaults alone.
+export const keepsTaskHistory = job => recurringTask(isBotJob(job) ? { schedule: job.schedule } : job);
 
 function currentHistory(job, accountKey) {
   const history = job.continuity;
@@ -69,7 +75,7 @@ function includeDigest(decision, previous, last) {
 
 export function taskHistory(id) {
   const job = findJob(id);
-  if (!recurringTask(job)) throw new Error("Choose an existing recurring task.");
+  if (!keepsTaskHistory(job)) throw new Error("Choose an existing recurring task.");
   const history = currentHistory(job);
   if (!history) return { revision: null };
   const { verified, successes, last, revision } = history;
@@ -87,7 +93,7 @@ export async function resetTaskHistory(id, revision) {
   let reset = false;
   await updateJobsAsync(jobs => jobs.map(job => {
     if (job.id !== id) return job;
-    if (!recurringTask(job) || !revision || currentHistory(job)?.revision !== revision) {
+    if (!keepsTaskHistory(job) || !revision || currentHistory(job)?.revision !== revision) {
       throw new Error("The task history has changed. Review the latest check before resetting it.");
     }
     reset = true;
@@ -99,7 +105,7 @@ export async function resetTaskHistory(id, revision) {
 }
 
 export function taskContext(job, accountKey) {
-  if (!recurringTask(job)) return "";
+  if (!keepsTaskHistory(job)) return "";
   const history = currentHistory(job, accountKey);
   const prior = history && compactContext(history);
   return [
@@ -138,7 +144,7 @@ function progress(previous, notes) {
   const result = notesOf(previous);
   const added = {};
   for (const note of Array.isArray(notes) ? notes.slice(-30) : []) {
-    const match = /^(Processed|Observation|Outstanding|Marker):\s*(.+)$/i.exec(line(note?.text, 500));
+    const match = progressNote(line(note?.text, 500));
     if (!match) continue;
     const key = { processed: "processed", observation: "observations", outstanding: "outstanding", marker: "markers" }[match[1].toLowerCase()];
     (added[key] ??= []).push(line(match[2]));
@@ -239,7 +245,7 @@ function advance(job, record, observed, notes, accountKey) {
 // task stays gone. A late result still has a report but cannot re-seed a
 // reset history or overwrite a newer success. Persist the report first.
 export async function saveTaskRun(job, record, observed, notes, write, accountKey) {
-  if (!recurringTask(job)) return { record, runRecord: write(job, record), notify: true };
+  if (!keepsTaskHistory(job)) return { record, runRecord: write(job, record), notify: true };
   let saved;
   let writing = false;
   try {
@@ -249,7 +255,7 @@ export async function saveTaskRun(job, record, observed, notes, write, accountKe
       // task's report, even if an imported schedule reused its short id.
       if (current.created_at !== job.created_at || current.ownerBotId !== job.ownerBotId || current.kind !== job.kind) return current;
       const earlier = currentHistory(current)?.last?.at;
-      const stale = !recurringTask(current) || scope(job) !== scope(current) ||
+      const stale = !keepsTaskHistory(current) || scope(job) !== scope(current) ||
         job.continuity?.revision !== current.continuity?.revision || current.last_run_at !== job.last_run_at ||
         Date.parse(earlier) > Date.parse(record.started) || Date.parse(record.finished) < Date.parse(record.started);
       const next = stale ? {

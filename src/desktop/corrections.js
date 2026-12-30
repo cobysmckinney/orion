@@ -2,7 +2,7 @@
 // cannot choose a bot, a source-protected skill or an arbitrary memory to
 // replace. Authority comes from the user's review, never a saved transcript.
 import { correctionText, correctionTarget, relevantSkills, replyMessage, safeDirection } from "../learning/corrections.js";
-import { readLearningConfig } from "../learning/state.js";
+import { readLearningConfig, checkSuggestionPolicy } from "../learning/state.js";
 import { planSkillEdit, skillSource } from "../learning/skill-edit.js";
 import { checkMemorySafety, safetyReasonText } from "../learning/safety.js";
 import { readSkillFile, saveSkillTextAsync, undoReplySkill } from "../learning/skill-store.js";
@@ -61,7 +61,7 @@ async function savePreference(id, text, conversationId, check) {
   return { name: saved.name, version, action: "created" };
 }
 
-export function correctionActions(lookup) {
+export function correctionActions(lookup, readPolicy) {
   const saving = new Set();
   async function decide(chatId, id, kind, edit) {
     validateEdit(kind, edit);
@@ -74,19 +74,21 @@ export function correctionActions(lookup) {
     const conversationId = agent.conversationId;
     const check = () => {
       checkLearning();
+      checkSuggestionPolicy({ kind, mode: "update" }, readPolicy?.());
       const latest = lookup(chatId, id);
       if (latest.agent !== agent || latest.owner !== owner || agent.conversationId !== conversationId ||
           latest.reply.correction !== "offered" || correctionText(latest.reply, latest.state.messages) !== view.text) {
         throw new Error("This conversation changed. Review the correction again.");
       }
     };
+    check();
     saving.add(id);
     try {
       const saved = await forBot(async () => {
         if (kind === "memory") return savePreference(id, edit.text, conversationId, check);
         if (!view.skills.some(item => item.name === edit.name)) throw new Error("This skill is no longer eligible for corrections.");
         const plan = planSkillEdit(edit);
-        return saveSkillTextAsync({ name: plan.name, body: plan.text, description: plan.description, mode: "update", sessionId: conversationId,
+        return saveSkillTextAsync({ name: plan.name, body: plan.text, description: plan.description, mode: "update", authored: true, sessionId: conversationId,
           expected: { version: plan.version, revision: plan.revision, source: "" } }, check);
       })(owner);
       const learned = { ...saved, kind, status: "applied" };
