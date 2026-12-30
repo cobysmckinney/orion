@@ -3,17 +3,18 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { renameSync, symlinkSync, unlinkSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { agentFixture, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 
 const { workspace } = agentFixture("bot-roster");
-const { CONFIG_DIR } = await import("../src/constants.js");
+const { BOTS_DIR, CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { createBotFromDesktop, botActionFromDesktop, botsView, invitedBots, botChatDirectory } = await import("../src/desktop/bots-data.js");
 const { createBot, findBot, updateBot, deleteBot, writeNotebook } = await import("../src/bots.js");
 const { withComputer } = await import("../src/bot-computer.js");
 const { addJob, updateJobs } = await import("../src/schedule.js");
+const { writeRunRecord } = await import("../src/run-records.js");
 const { BOT_TEMPLATES, DEFAULT_MISSION, MAX_SPECIALTY_CHARS, templateSpecialty } = await import("../src/bot-profile.js");
 const { default: feature } = await import("../src/features/bots.js");
 const { final } = await import("./helpers/model-replies.js");
@@ -28,6 +29,19 @@ function observedPaths(t, method, run) {
     const result = run();
     return { result, paths: spy.mock.calls.map(call => call.arguments[0]) };
   } finally { restore(); }
+}
+
+// Count the current files, independently of backup checks and run history.
+function profileReads(t, run) {
+  const { result, paths } = observedPaths(t, "readFileSync", run);
+  const files = paths.filter(path => path === SCHEDULE_PATH || (dirname(path) === BOTS_DIR && path.endsWith(".md")));
+  return { result, files };
+}
+
+function lookupOnce(t, id) {
+  const { result, files } = profileReads(t, () => handlers.bot_get({ id }));
+  assert.deepEqual(files, [SCHEDULE_PATH, join(BOTS_DIR, id + ".md")]);
+  return result;
 }
 
 beforeEach(() => {
@@ -139,13 +153,20 @@ test("the picker, roster and bot tools agree on duplicate handles and paused mis
     handlers.bot_create({ name: "Mail", mission: "Private two.", specialty: "Draft replies" }));
   assert.ok(!created.includes(one.workspace));
   const other = createBot({ name: "Gizmo", mission: "Private three." });
+  const receiptNotes = "Keep receipts.", draftNotes = "Use short paragraphs for drafts.";
+  writeNotebook(one.id, receiptNotes);
+  writeNotebook(two.id, draftNotes);
   addJob({ name: "Task only", prompt: "Personal reminder", schedule: "every 1d" });
   const { count, main, bots } = handlers.bot_list();
   assert.equal(count, 3);
+  assert.deepEqual(bots.map(bot => bot.notebook_chars), [receiptNotes.length, draftNotes.length, 0]);
+  assert.ok(bots.every(bot => !("notebook" in bot)));
   assert.equal(main.handle, "@Gizmo");
   assert.equal(two.handle, "@Mail~" + two.id);
-  const { result: selected, paths } = observedPaths(t, "lstatSync", () => handlers.bot_get({ id: two.id }));
+  const { result: selected, paths } = observedPaths(t, "lstatSync", () => lookupOnce(t, two.id));
   assert.equal(selected.handle, two.handle);
+  assert.equal(selected.notebook, draftNotes);
+  assert.equal(selected.notebook_chars, draftNotes.length);
   assert.ok(paths.includes(selected.workspace));
   assert.ok(!paths.includes(one.workspace));
   for (const edit of [{ enabled: false }, { mission: "Private revision." }]) {
@@ -166,25 +187,51 @@ test("the picker, roster and bot tools agree on duplicate handles and paused mis
   const moved = selected.workspace + "-moved";
   renameSync(selected.workspace, moved);
   try {
-    const missing = handlers.bot_get({ id: two.id });
+    const missing = lookupOnce(t, two.id);
     assert.equal(missing.handle, two.handle);
     assert.equal(missing.available, false);
     assert.throws(() => board.approvedMember(board.members[0]), /folder is unavailable/);
   } finally { renameSync(moved, selected.workspace); }
   deleteBot(one.id);
-  assert.equal(handlers.bot_get({ id: two.id }).handle, "@Mail");
+  writeNotebook(two.id, "Ask before sending.");
+  const remaining = lookupOnce(t, two.id);
+  assert.equal(remaining.handle, "@Mail");
+  assert.equal(remaining.notebook, "Ask before sending.");
+  assert.equal(remaining.notebook_chars, remaining.notebook.length);
+});
+
+test("a bot lookup reports zero characters for an empty notebook and picks up later notes, tasks and reports", () => {
+  const { id } = createBot({ name: "Research", mission: "Track new papers." });
+  const empty = handlers.bot_get({ id });
+  assert.equal(empty.notebook, "(empty)");
+  assert.equal(empty.notebook_chars, 0);
+  assert.equal(empty.task_count, 0);
+  assert.deepEqual(empty.recent_runs, []);
+
+  const task = addJob({ botId: id, name: "Digest", prompt: "Review articles.", schedule: "every 1d" });
+  const started = "2026-03-12T09:00:00.000Z";
+  writeRunRecord(task, { started, finished: started, outcome: "Finished", reply: "Three articles." });
+  writeNotebook(id, "Check references.");
+  const current = handlers.bot_get({ id });
+  assert.equal(current.task_count, 1);
+  assert.deepEqual(current.tasks.map(item => item.id), [task.id]);
+  assert.deepEqual(current.recent_runs, [{ started, outcome: "Finished", task: task.name, report: "Three articles." }]);
+  assert.equal(current.notebook, "Check references.");
+  assert.equal(current.notebook_chars, current.notebook.length);
 });
 
 for (const count of [1, 10, 40]) test(`a roster of ${count} managed bots checks common folders once and a lookup checks just its target`, t => {
   const bots = Array.from({ length: count }, (_, index) => createBot({ name: "Desk " + index, mission: "Check receipts.", computer }));
   const selected = bots.at(-1);
+  writeNotebook(selected.id, "Check the date.");
   const parent = dirname(selected.workspace), root = dirname(parent);
   const managed = [root, parent, ...bots.map(bot => bot.workspace)];
   function checks(run) {
     const { paths } = observedPaths(t, "lstatSync", run);
     return paths.filter(path => managed.includes(path));
   }
-  assert.deepEqual(checks(() => handlers.bot_get({ id: selected.id })), [root, parent, selected.workspace]);
+  assert.deepEqual(checks(() => lookupOnce(t, selected.id)), [root, parent, selected.workspace]);
+  assert.deepEqual(profileReads(t, () => feature.context()).files, [SCHEDULE_PATH]);
   assert.deepEqual(checks(() => feature.context()), managed);
   assert.deepEqual(checks(() => handlers.bot_list()), managed);
   assert.deepEqual(checks(() => botsView()), managed);

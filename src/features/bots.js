@@ -165,8 +165,7 @@ function roster(jobs) {
   return { main: { name: main.name, handle: "@" + main.handle, specialty: main.specialty, available: true }, specialists };
 }
 
-function botSummary({ bot, tasks, handle, specialty, available }) {
-  const notebook = readNotebook(bot.id);
+function botSummary({ bot, tasks, handle, specialty, available }, notebook = readNotebook(bot.id)) {
   return {
     id: bot.id, name: bot.name, handle, specialty, available, schedule: bot.schedule ?? "manual", enabled: bot.enabled,
     next_run_at: bot.next_run_at, last_run_at: bot.last_run_at, last_status: bot.last_status, runs: bot.runs ?? 0,
@@ -175,8 +174,7 @@ function botSummary({ bot, tasks, handle, specialty, available }) {
   };
 }
 
-function rosterEntry(id) {
-  const jobs = readJobs();
+function rosterEntry(id, jobs = readJobs()) {
   const { profiles, members } = rosterProfiles(jobs);
   const index = profiles.findIndex(bot => bot.id === id);
   if (index < 0) throw new Error(`No bot with id ${id}. Use bot_list.`);
@@ -229,16 +227,18 @@ const handlers = {
   }),
   bot_list: guarded(() => {
     const { main, specialists } = roster(readJobs());
-    return { main, count: specialists.length, bots: specialists.map(botSummary) };
+    return { main, count: specialists.length, bots: specialists.map(entry => botSummary(entry)) };
   }),
   bot_get: guarded((args) => {
     if (!isBotId(args.id)) throw new Error("Invalid bot id.");
-    const entry = rosterEntry(args.id);
+    const jobs = readJobs();
+    const entry = rosterEntry(args.id, jobs);
     const { bot, tasks } = entry;
-    return { ...botSummary(entry), mission: bot.prompt, workspace: bot.workspace, notebook: readNotebook(bot.id) || "(empty)",
+    const notebook = readNotebook(bot.id);
+    return { ...botSummary(entry, notebook), mission: bot.prompt, workspace: bot.workspace, notebook: notebook || "(empty)",
       tasks: tasks.map(task => ({ id: task.id, name: task.name, schedule: task.schedule, enabled: task.enabled, next_run_at: task.next_run_at,
         ...(isEventTask(task) && { event: eventLabel(task.event), response: task.event.action }) })),
-      recent_runs: recentRuns(bot.id, 5, undefined, 600).map(({ started, outcome, report, truncated, taskName }) => ({ started, outcome,
+      recent_runs: recentRuns(bot.id, 5, jobs, 600).map(({ started, outcome, report, truncated, taskName }) => ({ started, outcome,
         ...(taskName ? { task: taskName } : {}), report, ...(truncated && { truncated }) })) };
   }),
   bot_update: guarded((args, context) => {
