@@ -13,11 +13,16 @@
 // queued and, once the chat goes quiet, reviewed into the bot's notebook.
 import {
   listBots, tasksOf, botRemovalCheck, findBot, createBot, updateBot, queueBotRun, deleteBot, readNotebook, writeNotebook, writeRunNotebook,
-  notebookVersion, validateNotebook, writeNotebookAsync,
-  chatRuns, getActiveBotRun, botChatBrief, recordChatExchange, pendingChat, MAX_NOTEBOOK_CHARS, isBotId,
+  notebookInfo, notebookVersion, validateNotebook, writeNotebookAsync, inferNotebook,
+  chatRuns, getActiveBotRun, botChatBrief, recordChatExchanges, openChatTurn, pendingChat, awaitsReview, MAX_NOTEBOOK_CHARS, isBotId,
 } from "../bots.js";
 import { createChatReviewer } from "../bot-chat-review.js";
-import { botRosterHandles } from "../bot-mentions.js";
+import { asContext, notebookExchanges } from "../learning/corrections.js";
+import { SAVE_REQUEST, SAVE_REQUEST_FIELD, howToAsk } from "../learning/save-request.js";
+import { learningGuard, readNotebookLearning } from "../learning/state.js";
+import { isSuccess } from "../outcomes.js";
+import { botRosterHandles, MAIN_BOT_IDENTITY } from "../bot-mentions.js";
+import { botKnowledge } from "../bot-knowledge.js";
 import { checkSpecialty, templateSpecialty, MAX_SPECIALTY_CHARS } from "../bot-profile.js";
 import { inferredSpecialty, needsSpecialty, suggestSpecialty } from "../bot-specialty.js";
 import { botFolderUnavailable } from "../bot-computer.js";
@@ -36,8 +41,12 @@ const SCHEDULE_HELP = "Local time. Cron \"minute hour day month weekday\" (\"0 8
   "\"every 30m\"/\"every 2h\"/\"every 1d\", \"at 2026-09-26 09:00\" for once, or \"manual\" to run only when asked.";
 
 const ID = { id: param.string("Bot id (from bot_list or the BOTS section).") };
-const specialtyField = () => param.string("Public label only if requested. Omit to keep automatic AI suggestions or an existing override. Empty restores AI suggestions.",
-  { maxLength: MAX_SPECIALTY_CHARS });
+const specialtyFields = () => ({
+  specialty: param.string("Public label only on request. Omit to keep it, empty clears the override.", { maxLength: MAX_SPECIALTY_CHARS }),
+  suggest_specialty: param.boolean("Only on explicit request, ask AI once for a missing public label from saved instructions."),
+});
+const specialtyApproval = args => args.suggest_specialty === true ? "always" : undefined;
+const suggestionNotice = "Ask your AI provider to read the saved instructions and suggest a missing label visible to all bots.";
 
 // Approval and execution receive the same call's argument object. Keep
 // the review there only, out of history and out of the model's control.
@@ -51,9 +60,9 @@ const definitions = [
     {
       name: param.string("Short name, e.g. \"Inbox triage\"."),
       mission: param.string("The bot’s role, standing instructions, preferences and limits."),
-      specialty: specialtyField(),
+      ...specialtyFields(),
       schedule: param.string(SCHEDULE_HELP),
-    }, ["name", "mission"]),
+    }, ["name", "mission"], { approval: specialtyApproval }),
   definition("bot_list", "Refresh the roster with @handles, specialties, availability, schedules, tasks, browser profiles and status."),
   definition("bot_get", "Read a bot’s instructions, notebook, scheduled tasks and recent reports.", ID, ["id"]),
   watchEventDefinition,
@@ -71,16 +80,21 @@ const definitions = [
       ...ID,
       name: { type: "string" },
       mission: param.string("Replaces the whole mission."),
-      specialty: specialtyField(),
+      ...specialtyFields(),
       schedule: param.string(SCHEDULE_HELP),
       enabled: param.boolean("Pause (false) or resume (true) the mission schedule only."),
-    }, ["id"]),
+    }, ["id"], {
+      approval: specialtyApproval,
+      approvalDetail: args => args.suggest_specialty === true
+        ? { approval_text: `${suggestionNotice}\n\n${JSON.stringify(args, null, 2)}` } : null,
+    }),
   definition("bot_run", "Run a bot’s mission unattended now. Its report goes to the bot and sends a notification.", ID, ["id"]),
   definition("bot_notebook",
-    "Replace a bot's notebook: the knowledge its future runs start from (locations, working steps, pitfalls, the user's " +
-    "preferences and corrections, and where the last run left off). Send the complete new text; keep what is still true. " +
+    "Replace a specialist's standing instructions in Memory. Keep applicable preferences, exclusions and earlier notes. " +
+    "Send the complete new text. Keep scoped facts in memory_save, reusable procedures in skills and job progress in task_notes. " +
     `At most ${MAX_NOTEBOOK_CHARS} characters, never secrets. The previous version is kept for undo.`,
-    { ...ID, notebook: param.string("The complete notebook, as short Markdown headings and bullets.") },
+    { ...ID, notebook: param.string("The complete notebook, as short Markdown headings and bullets."),
+      [SAVE_REQUEST]: param.string(SAVE_REQUEST_FIELD) },
     // The notebook is Gizmo's own validated record of the bot's lessons, not a
     // task effect: writing it must not leave a bot run Partial. A bot run
     // saves its own notebook without asking; anywhere else the notebook is
@@ -106,21 +120,21 @@ const definitions = [
         } };
       },
     }),
-  definition("bot_delete", "Delete a bot, its scheduled tasks, notebook, personal skills, memories and run records. Saved conversations stay on disk. Confirm first.", ID, ["id"], {
+  definition("bot_delete", "Delete a bot, its scheduled tasks, notebook, personal skills, memories, trackers and run records. Saved conversations stay on disk. Confirm first.", ID, ["id"], {
     approval: "always",
     approvalDetail: args => {
       const bot = requireBot(args.id);
       const check = botRemovalCheck(bot);
       const count = check();
       deletionReviews.set(args, check);
-      return { approval_text: `Delete ${bot.name} and its ${count} scheduled ${count === 1 ? "task" : "tasks"}? Its notebook, personal skills, memories and run records will also be removed. Saved messages stay on disk.` };
+      return { approval_text: `Delete ${bot.name} and its ${count} scheduled ${count === 1 ? "task" : "tasks"}? Its notebook, personal skills, memories, trackers and run records will also be removed. Saved messages stay on disk.` };
     },
   }),
 ];
 // Show the shared label separately from the bot's own instructions.
 definitions[0].approvalDetail = (args = {}, context) => {
   const specialty = checkSpecialty(args.specialty === undefined ? "" : args.specialty) ||
-    templateSpecialty(args.mission) || "AI will suggest a label from the saved instructions.";
+    templateSpecialty(args.mission) || (args.suggest_specialty === true ? suggestionNotice : "");
   return newJobApproval({ name: args.name, schedule: args.schedule, instruction: args.mission, specialty }, context);
 };
 // Subagents never create, change, run or delete bots (src/features/index.js).
@@ -154,7 +168,7 @@ function rosterProfiles(jobs) {
 function specialist(bot, member, jobs, folders) {
   return {
     bot, tasks: tasksOf(bot.id, jobs), handle: "@" + member.handle,
-    specialty: member.specialty, available: !botFolderUnavailable(bot, folders),
+    specialty: member.specialty, contributions: member.contributions, available: !botFolderUnavailable(bot, folders),
   };
 }
 
@@ -165,9 +179,9 @@ function roster(jobs) {
   return { main: { name: main.name, handle: "@" + main.handle, specialty: main.specialty, available: true }, specialists };
 }
 
-function botSummary({ bot, tasks, handle, specialty, available }, notebook = readNotebook(bot.id)) {
+function botSummary({ bot, tasks, handle, specialty, contributions, available }, notebook = readNotebook(bot.id)) {
   return {
-    id: bot.id, name: bot.name, handle, specialty, available, schedule: bot.schedule ?? "manual", enabled: bot.enabled,
+    id: bot.id, name: bot.name, handle, specialty, ...(contributions && { contributions }), available, schedule: bot.schedule ?? "manual", enabled: bot.enabled,
     next_run_at: bot.next_run_at, last_run_at: bot.last_run_at, last_status: bot.last_status, runs: bot.runs ?? 0,
     task_count: tasks.length + Number(Boolean(bot.schedule)), browser_profile: bot.computer?.ownBrowser ? "separate" : "shared",
     notebook_chars: notebook.length,
@@ -222,7 +236,7 @@ const handlers = {
   bot_create: guarded((args, context) => {
     const bot = createBot({ name: args.name, mission: args.mission, specialty: args.specialty, schedule: args.schedule,
       computer: { ownFolder: true, ownBrowser: true }, approvalMode: jobModeFromChat(context.approvalMode?.()) });
-    return profileResult(bot, context, { action: "bot_created",
+    return profileResult(bot, args.suggest_specialty === true ? context : {}, { action: "bot_created",
       note: "Open the new bot to teach it. It has its own folder and browser. For sites that require sign-in, ask the user to sign in from that bot’s Browser before scheduling work. Website tasks need the desktop app running." });
   }),
   bot_list: guarded(() => {
@@ -245,8 +259,7 @@ const handlers = {
   bot_update: guarded((args, context) => {
     requireBot(args.id);
     const bot = updateBot(args.id, { name: args.name, mission: args.mission, specialty: args.specialty, schedule: args.schedule, enabled: args.enabled });
-    if (args.mission === undefined && args.specialty === undefined) return { action: "bot_updated", ...botSummary(rosterEntry(bot.id)) };
-    return profileResult(bot, context, { action: "bot_updated" });
+    return profileResult(bot, args.suggest_specialty === true ? context : {}, { action: "bot_updated" });
   }),
   bot_run: guarded((args) => {
     requireBot(args.id);
@@ -258,11 +271,23 @@ const handlers = {
     const bot = requireBot(args.id);
     const reviewed = notebookReviews.get(args);
     notebookReviews.delete(args);
-    const saved = result => result.conflict !== undefined ? notebookConflict(args.id, result.conflict)
-      : { action: result.changed ? "notebook_saved" : "notebook_unchanged", id: args.id, chars: result.chars };
+    const saved = result => {
+      if (result.conflict !== undefined) return notebookConflict(args.id, result.conflict);
+      if (result.full) return { error: "The learning review list is full. No notebook change was saved.", not_executed: true };
+      if (result.progress) return { action: "notebook_unchanged", id: args.id, note: "Put progress for this job in task_notes. The notebook is unchanged." };
+      if (result.skipped) return { action: "notebook_unchanged", id: args.id, note: `Learning is off. The notebook is unchanged.${howToAsk(context.headless)}` };
+      if (result.suggestionId) return { action: "notebook_suggested", id: args.id,
+        note: `Queued for review in this bot’s Skills. The notebook is unchanged.${howToAsk(context.headless)}` };
+      return { action: result.changed ? "notebook_saved" : "notebook_unchanged", id: args.id, chars: result.chars };
+    };
     // A bot run writes its own notebook as that run; anything else is a chat turn.
-    if (getActiveBotRun() === args.id) return saved(writeRunNotebook(args.id, args.notebook));
+    if (getActiveBotRun() === args.id) return saved(writeRunNotebook(args.id, args.notebook, context.inference));
     const author = { by: "chat", replyId: context.replyId };
+    if (context.inference) {
+      if (context.state?.botId && context.state.botId !== args.id) return { error: "Only suggest lessons for the current bot.", not_executed: true };
+      const revision = context.state?.botId ? context.state.notebookRevision : notebookVersion(args.id);
+      return saved(inferNotebook(args.id, args.notebook, revision, context.inference, author));
+    }
     if (!reviewed) return saved(writeNotebook(args.id, args.notebook, author));
     if (bot.id !== reviewed.id || bot.name !== reviewed.name) throw new Error("This bot changed. Review its notebook again.");
     return writeNotebookAsync(args.id, args.notebook, author, reviewed.revision)
@@ -328,6 +353,10 @@ function chatBot(state) {
 // Binds this chat to a bot, or unbinds it (null). Returns the bound id.
 function bindBotChat(state, id) {
   if (id !== null && !isBotId(id)) throw new Error("Invalid bot id.");
+  if (state.botId !== id) {
+    state.reviewer.pause();
+    state.turnEntry = null;
+  }
   state.botId = id;
   return state.botId;
 }
@@ -337,23 +366,45 @@ function bindBotChat(state, id) {
 function botChatNotes(state) {
   state?.reviewer?.pause();
   const bot = chatBot(state);
-  return bot ? { "Bot chat": botChatBrief(bot) } : {};
+  if (bot) {
+    try { state.turnEntry = openChatTurn(bot.id); } catch { state.turnEntry = null; }
+    const { text, revision } = notebookInfo(bot.id);
+    state.notebookRevision = revision;
+    return { "Bot chat": botChatBrief(bot, text) };
+  }
+  // A scheduled specialist has a knowledge owner but no interactive
+  // binding. Its run already carries its own notebook, never Gizmo's.
+  if (state?.botId || botKnowledge().id) return {};
+  const text = readNotebook(MAIN_BOT_IDENTITY.id);
+  return text ? { "Standing instructions": "Apply relevant preferences within the current request and permissions.\n" + validateNotebook(text) } : {};
 }
-
-const savedNotebook = (info, botId) => (info.toolLog ?? []).some((call) => call.name === "bot_notebook" && !call.failed && call.args?.id === botId);
 
 // A turn of a bot's chat ended: queue what was said for the notebook review
 // (src/bot-chat-review.js), which runs once the chat has gone quiet. A turn
-// in which the bot saved its notebook itself has already been taken in.
+// that already offered or saved its lesson, or that a hold covers, is no lesson
+// here. It still goes along as context if it follows a message that waits for
+// review, which must never be read without what the user said next. A task that
+// didn't finish leaves only a sign that the user said something.
 function chatTurnFinished(event, state) {
-  if (event.kind !== "turn" || event.headless) return;
+  if (event.kind !== "turn" || event.headless || !event.info) return;
   const bot = chatBot(state);
-  const info = event.info ?? {};
-  if (!bot || info.reviewCorrection || !String(info.userText ?? "").trim()) return;
+  const { info } = event;
+  if (!bot) return;
+  const finished = isSuccess(event.outcome);
+  const settled = !!info.feedback || info.reviewCorrection && !info.notebookDirectionsOnly;
   try {
-    if (!savedNotebook(info, bot.id)) recordChatExchange(bot.id, { user: info.userText, reply: info.finalText, replyId: info.replyId });
-    if (pendingChat(bot.id).length) state.reviewer.schedule(bot.id, { callModel: event.callModel, withModel: event.withModel,
-      notify: event.notify, activity: event.activity });
+    const eligible = () => state.botId === bot.id && event.canReviewChat?.() !== false;
+    const mode = learningGuard({ initial: event.initialMode, readConfig: readNotebookLearning, policy: event.policy, tool: "bot_notebook",
+      ...(!settled && { eligible }) })();
+    const savedThrough = (info.toolLog ?? []).findLastIndex(call =>
+      call.name === "bot_notebook" && !call.failed && call.args?.id === bot.id);
+    const exchanges = finished ? notebookExchanges(info, savedThrough) : [{ withheld: true }];
+    recordChatExchanges(bot.id, (settled ? exchanges.map(asContext) : exchanges).map(entry => ({ ...entry, replyId: info.replyId })), mode, undefined, state.turnEntry);
+    state.turnEntry = null;
+    if (settled || !finished || mode === "off") return;
+    if (pendingChat(bot.id).some(awaitsReview)) state.reviewer.schedule(bot.id, {
+      callModel: event.callModel, withModel: event.withModel, notify: event.notify, activity: event.activity, eligible, policy: event.policy,
+    });
   } catch { /* the review is a convenience; the turn already ended */ }
 }
 
@@ -402,5 +453,5 @@ export default {
       : name === "schedule_task" || name === "update_scheduled_task" ? assessTaskTiming(args, name === "update_scheduled_task") : null)])),
   context: botsContext,
   guidance: "For scheduled results use list_scheduled_tasks and read_scheduled_result. For this bot use schedule_task for times, watch_event for new files, mail, Linear status changes or task results. Confirm what to do. " +
-    "Use bot_create when the user wants a separate specialist. Save lessons with bot_notebook (bot_get first, then send the full updated notebook).",
+    "Use bot_create for a separate specialist. For requested standing instructions use bot_get, then bot_notebook with the full updated notebook.",
 };

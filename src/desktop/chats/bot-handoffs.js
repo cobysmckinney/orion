@@ -15,9 +15,9 @@ function available(chat) {
 export function handoffSummary(chat) {
   const handoff = available(chat);
   if (!handoff) return {};
-  const { replyId, authorId, direct, members, team } = handoff;
+  const { replyId, authorId, authorIds, direct, members, team } = handoff;
   const retryIds = retryMembers(handoff).map(member => member.id);
-  return { handoff: { replyId, authorId, direct, team,
+  return { handoff: { replyId, authorId, authorIds, direct, team,
     ...(retryIds.length && { retryIds }),
     members: members.map(({ id, name, handle }) => ({ id, name, handle })) } };
 }
@@ -45,7 +45,7 @@ function retryBoard(chat, bots) {
   const board = previous.length ? bots.continuingBots(text, chat.botId, previous) : bots.invitationOptions(text, chat.botId);
   if (!board) return null;
   const candidates = previous.length ? [] : board.candidates.filter(bot => last.members.some(member =>
-    member.id === bot.id && member.name === bot.name && member.handle === bot.handle));
+    member.id === bot.id && member.name === bot.name && member.handle === bot.handle && (!member.revision || member.revision === bot.revision)));
   if (!last.direct && !previous.length && !candidates.length) return null;
   return { ...board, candidates, retryHandoff: last, resume: true, ...(!previous.length && { lastContributors: last }) };
 }
@@ -53,10 +53,11 @@ function retryBoard(chat, bots) {
 // Only opaque ids can cross the bridge. Resolve them here, before
 // accepting the draft or consuming its files. A stale selection cannot
 // silently switch to the latest reply, a namesake or the lead alone.
-export function draftBoard(chats, bots, chat, text, invitees, selection, attached = false) {
+export function draftBoard(chats, bots, chat, text, invitees, selection, attached = false, assignments) {
   const ids = invitees ?? [];
+  if (assignments !== undefined && !ids.length) throw new Error("Invite a group before assigning duties.");
   if (selection === undefined) {
-    if (ids.length) return bots.invitedBots(text, chat.botId, ids);
+    if (ids.length) return bots.invitedBots(text, chat.botId, ids, assignments);
     if (!attached && text.trim() === "/continue") return retryBoard(chat, bots);
     const board = bots?.invitationOptions?.(text, chat.botId);
     const last = board && available(chat);
@@ -66,7 +67,19 @@ export function draftBoard(chats, bots, chat, text, invitees, selection, attache
     if (last) board.lastContributors = last;
     return board;
   }
-  if (selection === "solo" && !ids.length && !text.trimStart().startsWith("/")) return null;
+  if (selection === "solo" && !ids.length && !text.trimStart().startsWith("/")) {
+    // A private edit in the writer's own chat can still be retried.
+    const last = available(chat);
+    const board = last?.direct && bots.invitationOptions(text, chat.botId, true);
+    return board ? { ...board, candidates: [], lastContributors: last } : null;
+  }
+  if (selection === "named" && ids.length) {
+    // A renamed author no longer matches the draft it wrote, so it starts
+    // fresh. Say so instead of letting it revise something it never saw.
+    const board = bots.invitedBots(text, chat.botId, ids, assignments);
+    const authors = available(chat)?.members ?? [];
+    return { ...board, candidates: [], withoutWork: board.members.filter(({ id }) => authors.some(author => author.id === id)).map(member => member.handle) };
+  }
   if (!text.trim() || text.trimStart().startsWith("/") ||
       (ids.length && (selection?.chatId !== chat.id || !selection.botIds?.every(id => ids.includes(id))))) {
     throw new Error("Check the bot invitations in this message.");
@@ -82,10 +95,10 @@ export function draftBoard(chats, bots, chat, text, invitees, selection, attache
   if (ids.length) {
     // Explicit mentions still decide the entire guest list. Reuse only
     // the contributions marked in the composer for this same chat.
-    const board = bots.invitedBots(text, chat.botId, ids);
+    const board = bots.invitedBots(text, chat.botId, ids, assignments);
     if (previous.some(prior => !board.members.some(member => member.id === prior.id &&
-      member.handle === prior.handle && member.name === prior.name))) throw changed();
-    return { ...board, previous, retryHandoff: handoff };
+      member.handle === prior.handle && member.name === prior.name && (!prior.revision || prior.revision === member.revision)))) throw changed();
+    return { ...board, candidates: [], previous, retryHandoff: handoff };
   }
   if (handoff.direct) {
     const answer = directAnswer(source.agent.conversation, handoff.sentAt);
@@ -97,7 +110,10 @@ export function draftBoard(chats, bots, chat, text, invitees, selection, attache
   if (source === chat) board.retryHandoff = handoff;
   else {
     const resolve = board.approvedMember;
-    board.approvedMember = target => chats.get(source.id) === source && available(source) === handoff ? resolve(target) : null;
+    const stillAvailable = () => chats.get(source.id) === source && available(source) === handoff;
+    const current = board.memberCurrent;
+    board.approvedMember = target => stillAvailable() ? resolve(target) : null;
+    board.memberCurrent = target => stillAvailable() && (!current || current(target));
   }
   return board;
 }

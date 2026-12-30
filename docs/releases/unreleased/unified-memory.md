@@ -1,0 +1,1 @@
+Open a bot’s Memory to edit standing instructions, review proposed changes and see when facts can be recalled. Automatic missions read the rules that informed the decision to start. A project or app mentioned only in those rules can’t bring an unrelated fact into a task.

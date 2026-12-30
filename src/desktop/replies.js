@@ -9,13 +9,15 @@ import { attachmentName } from "../agent/history-view.js";
 import { readBundledSkills } from "../extensions.js";
 import { availableMemoryUndos } from "../learning/memory-undo.js";
 import { readSkillFile, skillMatches, saveSkillTextAsync } from "../learning/skill-store.js";
-import { readLearningConfig } from "../learning/state.js";
+import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { correctionActions, correctionView } from "./corrections.js";
 import { openWorkActions } from "./open-work.js";
 import { savedAttachmentPath } from "../attachment-path.js";
 import { requireArtifactFile } from "./artifact-files.js";
+import { reviewDuties, keepDuties, reviewProcedure, decideProcedure } from "./group-duties.js";
 import { forBot } from "./data.js";
 import { listMemories, memoryRevision } from "../memory.js";
+import { memoryExpired } from "../memory-validity.js";
 
 // shown: false is for work that already started there and can go on while
 // the user looks at another conversation.
@@ -78,7 +80,7 @@ function details(current) {
       const memory = memories.get(source.label);
       const { stamp, ...row } = source;
       if (preference(row.label)) row.title = "Saved preference";
-      if (memory?.status !== "active") return row;
+      if (memory?.status !== "active" || memoryExpired(memory.valid_through)) return row;
       const revision = memoryRevision(memory);
       const excluded = memory.auto_recall === "off";
       // Resolve an unchanged, short preference on demand. Never keep a
@@ -104,13 +106,15 @@ function details(current) {
   return { id: reply.id, owner, sources, actions, more: !!reply.more, ...(review && { learningPaused: true }) };
 }
 
-export function installReplyHandlers({ handle, chats, reveal }) {
+export function installReplyHandlers({ handle, chats, reveal, readPolicy = machinePolicy }) {
+  // This is a deliberate save of the exact draft the user reviewed.
+  const canSaveSkill = () => !toolDisabled("save_skill", readPolicy());
   const work = openWorkActions(chats, activeReply);
   handle('chats:open-work', work.list);
   handle('chats:work-suggestions', work.suggestions);
   handle('chats:add-work', work.add);
   handle('chats:change-work', work.change);
-  const corrections = correctionActions((chatId, id) => activeReply(chats, chatId, id));
+  const corrections = correctionActions((chatId, id) => activeReply(chats, chatId, id), readPolicy);
   handle('chats:correction', (chatId, id) => correctionView(activeReply(chats, chatId, id)));
   handle('chats:decide-correction', corrections.decide);
   handle('chats:undo-learning', corrections.undo);
@@ -119,20 +123,41 @@ export function installReplyHandlers({ handle, chats, reveal }) {
     const source = workflowSource(current);
     const files = source.message?.attachments ?? [];
     const original = repeatDraft({ text: source.message?.content, attachmentNames: files.map(attachmentName), attached: files.length > 0 });
-    return forBot(() => ({ fields: draftWorkflow(current, listMemories(), currentSkillPreference, source), owner: current.owner,
-      original, canLearn: readLearningConfig().mode !== "off" }))(current.owner);
+    return forBot(() => {
+      const fields = draftWorkflow(current, listMemories(), currentSkillPreference, source);
+      const procedure = reviewProcedure(current, fields);
+      return { fields, owner: current.owner, original, canSaveSkill: canSaveSkill(), duties: reviewDuties(current),
+        ...(procedure && { procedure }) };
+    })(current.owner);
   });
   handle('chats:prepare-workflow', async (chatId, id, destination, fields) => {
     const current = activeReply(chats, chatId, id);
     const { agent, owner } = current;
     const { conversationId } = agent;
+    if (["duties", "procedure", "dismiss-procedure", "suppress-procedures"].includes(destination)) {
+      const workflow = destination !== "duties";
+      const field = workflow ? "procedurePlan" : "assignments";
+      const source = agent.botHandoff?.[field];
+      return forBot(() => {
+        draftWorkflow(current);
+        const recheck = () => {
+          const latest = activeReply(chats, chatId, id);
+          if (latest.agent !== agent || agent.conversationId !== conversationId || latest.owner !== owner ||
+              agent.botHandoff?.[field] !== source || !reviewDuties(latest, workflow)) {
+            throw new Error("This group or reply changed. Check the completed work again.");
+          }
+        };
+        recheck();
+        return workflow ? decideProcedure(destination, fields, current, recheck) : keepDuties(fields, source, recheck, current.reply);
+      })(owner);
+    }
     const creating = destination === "skill";
     const draft = prepareWorkflow(fields, creating ? readBundledSkills().map(skill => skill.name) : []);
     const check = () => {
       const latest = activeReply(chats, chatId, id);
       if (latest.agent !== agent || agent.conversationId !== conversationId || latest.owner !== owner ||
           latest.reply.feedback || latest.reply.outcome !== current.reply.outcome) throw new Error("This conversation changed. Reopen the workflow.");
-      if (creating && readLearningConfig().mode === "off") throw new Error("Learning is off. The skill was not saved.");
+      if (creating && !canSaveSkill()) throw new Error("Your administrator has disabled skill saving.");
     };
     // Recheck eligibility even for direct IPC calls. Never regenerate the
     // reviewed instructions from a later snapshot or another bot's library.
@@ -140,7 +165,7 @@ export function installReplyHandlers({ handle, chats, reveal }) {
     check();
     if (!creating) return { ...draft, owner, saved: false };
     const saved = await forBot(() => saveSkillTextAsync({ name: draft.slug, description: draft.description,
-      body: draft.instructions, sessionId: conversationId, mode: "create" }, check))(owner);
+      body: draft.instructions, sessionId: conversationId, mode: "create", authored: true }, check))(owner);
     const recorded = agent.conversationId === conversationId && agent.changeReply(id, {
       learned: { ...saved, status: "applied", kind: "skill" },
     });

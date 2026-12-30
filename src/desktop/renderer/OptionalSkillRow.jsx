@@ -1,9 +1,28 @@
 import React, { useLayoutEffect, useRef } from 'react';
 import { Markdown } from './Markdown.jsx';
 import { skillStatsText } from './learning-view.js';
-import { Button, Toggle } from './ui.jsx';
+import { Button, Toggle, useLoader } from './ui.jsx';
 import { Icon } from './Icons.jsx';
 import { AppMark } from './AppMarks.jsx';
+import { readsMail, relatedApps } from './app-directory.js';
+
+// Accounts stay in Settings. Opening a mail skill reads only whether this bot
+// can read message text there, and shows no account.
+function RelatedApps({ skill, library, onOpenApp }) {
+  const { name: skillName, apps } = skill;
+  const mail = readsMail(skill);
+  const access = useLoader(() => mail ? library.mailAccess(apps) : null, null, `${library.owner}:${skillName}`);
+  const known = mail ? access.data : apps;
+  const related = known ? relatedApps({ name: skillName, apps: apps.map(app => app.id) }, known) : [];
+  if (!related.length) return null;
+  return <div className="related-apps wrap-row">
+    <span>Optional apps in Accounts</span>
+    {related.map(({ app: { id, name }, label }) => <button key={id} className="inline-row" type="button"
+      aria-label={label === name ? 'View ' + name + ' in Accounts' : label + '. View in Accounts'} onClick={() => onOpenApp(id)}>
+      <AppMark id={id} />{label}
+    </button>)}
+  </div>;
+}
 
 export function OptionalSkillRow({ skill, library, expanded, onExpand, onOpenApp, focused }) {
   const { name, title, icon, summary, example, enabled, conflict } = skill;
@@ -28,10 +47,13 @@ export function OptionalSkillRow({ skill, library, expanded, onExpand, onOpenApp
     </div>
     {expanded && <div className="app-details skill-details">
       <div>
+        {skill.fileHint && <p>{skill.fileHint}</p>}
         <p>{example}</p>
         {stats && <p className="subtext">{stats}</p>}
         {enabled && !conflict && !library.demo && <div className="wrap-row">
-          <Button small icon="chat" disabled={library.disabled} onClick={() => library.compose(skill, example)}>Try in chat</Button>
+          <Button small icon="chat" disabled={library.disabled} onClick={() => library.compose(skill, example)}>
+            {skill.fileHint ? 'Start in chat' : 'Try in chat'}
+          </Button>
           <Button small disabled={library.disabled} onClick={() => library.compose(skill)}>Use skill</Button>
         </div>}
         {name === 'mail-digest' && !conflict && library.inbox && <>
@@ -43,12 +65,7 @@ export function OptionalSkillRow({ skill, library, expanded, onExpand, onOpenApp
         <summary>Read instructions</summary>
         <div className="report"><Markdown text={skill.content} /></div>
       </details>}
-      {skill.apps.length > 0 && <div className="related-apps wrap-row">
-        <span>Optional apps in Accounts</span>
-        {skill.apps.map(app => <button key={app.id} className="inline-row" type="button" aria-label={'View ' + app.name + ' in Accounts'} onClick={() => onOpenApp(app.id)}>
-          <AppMark id={app.id} />{app.name}
-        </button>)}
-      </div>}
+      {skill.apps.length > 0 && <RelatedApps skill={skill} library={library} onOpenApp={onOpenApp} />}
     </div>}
   </li>;
 }

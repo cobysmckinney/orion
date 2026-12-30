@@ -46,7 +46,7 @@ const destinations = [
   ['behavior', 'suggest-finish-setting', 'Suggest Finish after a reply', 'done mark complete suggestions conversation'],
   ['behavior', 'idle-cleanup', 'Move idle conversations to Done', 'automatic cleanup inactive chats tabs finish days never'],
   ['behavior', 'show-usage', 'Show usage under replies', 'cost display totals conversation menu messages'],
-  ['models', 'providers', 'AI model and providers', 'add edit api key token model server connect endpoint api url codex claude openai routing load balance balancing across provider quota fallback'],
+  ['models', 'providers', 'AI model and providers', 'add edit api key token model server connect endpoint api url codex claude openai routing load balance balancing across provider quota fallback troubleshooting check connection test capabilities tool mode native function calling text bridge protocol model profile'],
   ['models', 'context-window', 'Context window', 'context window tokens size'],
   ['connections', '', 'Microsoft 365 and GitHub', 'github gh accounts login sign in sign out graph outlook mail calendar organization tenant connection connections cloud only permissions already approved'],
   ['connections', 'apps', 'Connect an app', 'app connections gmail calendar drive docs sheets slides tasks tokens ' +
@@ -67,7 +67,7 @@ const destinations = [
   ['system', 'transfer', 'Import and export', 'export import data backup restore transfer migrate include api keys'],
   ['subagents', 'custom-tools', 'Custom tools', 'personal extensions'],
   ['behavior', 'learning', 'Learning', 'learn memory skills auto suggest work mistakes stop'],
-  ['behavior', 'teamwork', 'Teamwork', 'bots pairs relationships background conversations chat collaborate shared tasks roles handoffs'],
+  ['system', 'legacy-roles', 'Earlier bot agreements', 'teamwork pairs roles history review forget'],
 ];
 
 // Treat common phrases and configuration keys alike. Use the original

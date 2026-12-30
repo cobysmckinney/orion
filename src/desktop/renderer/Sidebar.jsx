@@ -106,7 +106,6 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, 
         ['tasks', 'clock', 'Scheduled tasks'],
         ['skills', 'layers', 'Skills'],
         ['memory', 'memory', 'Memory'],
-        ...(!main ? [['notebook', 'library', 'Notebook']] : []),
         ['computer', 'folder', FOLDER_SETTINGS],
         ...(!main ? [['duplicate', 'copy', 'Use as a template']] : []),
       ].map(([section, icon, text], index) => <MenuItem key={section} autoFocus={!index} onClick={act(() => onManage(bot.id, section))}>

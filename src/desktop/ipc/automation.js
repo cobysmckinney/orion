@@ -88,10 +88,19 @@ export default [
     params: [arg('id', v.string()), arg('action', v.string()), arg('payload', null, { default: null })],
     invalid: 'Invalid bot action.',
   }),
-  // The bot's notebook versions, newest first, with diffs.
+  // The bot's notebook versions, newest first, with diffs. Explicit null for Gizmo.
   method('bots.notebookHistory', 'bot-notebook-history', {
+    params: [arg('id', v.nullOr(v.string({ pattern: 'BOT_ID' })))],
+    invalid: 'Invalid bot.',
+  }),
+  method('bots.instructionHistory', 'bot-instruction-history', {
     params: [arg('id', v.string({ pattern: 'BOT_ID' }))],
     invalid: 'Invalid bot.',
+  }),
+  method('bots.restoreInstructions', 'bot-restore-instructions', {
+    params: [arg('id', v.string({ pattern: 'BOT_ID' })), arg('version', v.integer({ min: 1 })),
+      arg('revision', v.string({ max: 64, nonBlank: true })), arg('undo', v.boolean())],
+    invalid: 'Invalid instruction revision.',
   }),
   // Shows the chat with a bot; resolves its ChatSummary.
   method('bots.chat', 'bot-chat', {

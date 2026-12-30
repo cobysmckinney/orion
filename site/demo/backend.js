@@ -533,22 +533,29 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     checkProvider: refuse,
     useModel: guarded(useModel),
     memories: guarded(botId => botId ? [] : data.memories),
+    trackers: { list: value(() => []) },
     relatedMemories: guarded(() => []), // The demo has no local embedding model.
     schedule: value(() => ({ ...data.schedule, background })),
     taskHistory: { view: value(() => ({ revision: null })), reset: refuse },
     brief: { status: guarded(briefStatus), change: guarded(changeBrief) },
-    bots: { view: value(() => ({ ...data.bots, background })), create: refuse, openFolder: refuse, action: refuse,
+    bots: { view: value(() => ({ mainNotebook: { notebook: '', notebookRevision: 0 }, ...data.bots, background })), create: refuse, openFolder: refuse, action: refuse,
       taskSources: guarded((botId, taskId, includeFolder) => {
         const folder = data.schedule.jobs?.find(job => job.id === taskId)?.workspace ??
           (botId ? data.bots.bots.find(bot => bot.id === botId)?.workspace : data.bots.workspace);
         return { limits: {}, ...(includeFolder && { folder, unavailable: !folder }) };
       }),
-      chat: guarded(openBotChat), notebookHistory: value(() => []) },
+      chat: guarded(openBotChat), notebookHistory: value(() => []),
+      instructionHistory: guarded(id => {
+        const bot = data.bots?.bots.find(bot => bot.id === id);
+        if (!bot) throw new Error('That bot is unavailable.');
+        return { versions: [{ version: 1, at: bot.createdAt, by: 'earlier', text: bot.mission }] };
+      }), restoreInstructions: refuse },
     skills: guarded(skills),
     optionalSkills: guarded(optionalSkills),
     setOptionalSkill: guarded(setOptionalSkill),
     learning: { view: guarded(botId => botId ? { ...data.learning, suggestions: [], memorySuggestions: [], archived: [], skillWarnings: [] } : data.learning),
-      history: value(() => []), teamwork: value(() => ({ scope: 'shared', pairs: [] })) },
+      history: value(() => []), legacyRoles: value(() => []), groupDuties: value(() => []),
+      workflowSettings: value(() => ({ plans: [], suppressed: false })) },
     usageReport: guarded(period => data[`usage-${period}`] ?? data['usage-7d']),
     tour: { status: value(() => ({ version, seenVersion: version, notes: '' })), markSeen: value(() => ({ version, seenVersion: version, notes: '' })) },
     updates: {
@@ -614,13 +621,15 @@ export const DEMO_REFUSES = Object.freeze([
   'chats.workSuggestions', 'chats.addWork', 'chats.changeWork',
   ...['open', 'navigate', 'back', 'forward', 'reload', 'stop', 'close', 'activate', 'reloadFresh', 'zoom', 'historyMenu', 'tabMenu',
     'reopen', 'find', 'stopFind', 'answerDialog', 'chooseCertificate', 'handoff', 'takeOver', 'handBack', 'clearData', 'showDownload',
+    'startTeaching', 'confirmTeachingStep', 'teachingAction', 'previewTeaching', 'saveTeaching', 'tryTeaching',
     'cancelDownload', 'addBookmark', 'updateBookmark', 'importBookmarks', 'removeBookmark', 'openBookmark'].map(name => `browser.${name}`),
   ...['show', 'reload', 'review', 'stage', 'saveComparison', 'refreshComparison', 'saveAs', 'open', 'reveal'].map(name => `artifacts.${name}`),
   'saveSettings', 'saveProvider', 'deleteProvider', 'enableProvider', 'setModelWindow', 'setBalancing', 'setQuotaFallback', 'refreshProviderCatalogs',
   'addPermission', 'removePermission', 'removeScopedPermission', 'movePermission', 'subagents.save', 'subagents.create', 'subagents.remove',
   'saveMemory', 'deleteMemory', 'undoMemory', 'setMemoryRecall',
+  ...['read', 'choose', 'create', 'change', 'exportCsv'].map(name => `trackers.${name}`),
   ...['undo', 'restore', 'archive', 'unarchive', 'decide', 'source', 'edit', 'pstackCatalog', 'pstackPreview', 'pstackInstall',
-    'setTeamScope', 'decideTeamwork'].map(name => `learning.${name}`),
+    'forgetLegacyRoles', 'forgetGroupDuties', 'manageProcedure'].map(name => `learning.${name}`),
   'createScheduledTask', 'scheduleAction', 'events.source', 'events.linearStatuses', 'events.create',
   'outlook.threads', 'outlook.watch', 'gmail.threads', 'gmail.watch', 'debug', 'openFolder',
   ...['setChannel', 'install', 'turnOnAutomatic', 'restart', 'allowTrayRestart', 'retry', 'dismissFallback'].map(name => `updates.${name}`),

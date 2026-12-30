@@ -170,7 +170,17 @@ export function installTurnLoop(ctx) {
           policy.interrupt?.(turn, round);
           continue;
         }
-        view.finish(reply.text, tools.length > 0);
+        // A policy can add a note after a final answer. The answer itself, and
+        // a completion signal that came with it, stay as the model gave them.
+        const noted = policy.noteAnswer?.(turn, reply, tools);
+        view.finish(noted ? noted.answer : reply.text, tools.length > 0, Boolean(noted));
+        if (noted) {
+          const note = "\n\n" + noted.note;
+          view.append(note);
+          const rest = reply.text.startsWith(noted.answer) ? reply.text.slice(noted.answer.length) : null;
+          const content = rest === null ? reply.text + note : noted.answer + note + rest;
+          reply = { ...reply, text: content, message: { ...reply.message, content } };
+        }
         turn.history.push(storableAssistantMessage(reply.message));
         committed = true;
         if (tools.some((tool) => tool.invalid)) {
@@ -287,6 +297,7 @@ export function installTurnLoop(ctx) {
       warned = true;
     };
     checkTurn(turn);
+    turn.policy.beforeRequest?.(turn);
     const pending = callApi(messages, (delta) => {
       if (accept(delta, "Streaming")) {
         timing.firstTextMs ??= Date.now() - timing.requestedAt;

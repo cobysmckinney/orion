@@ -1,6 +1,5 @@
 import React, { memo, useCallback, useLayoutEffect, useState } from 'react';
 import { BotAvatar } from './BotAvatar.jsx';
-import { MAIN_BOT } from './bot-appearance.js';
 import { FOLDER_SETTINGS } from './bots-view.js';
 import { useChatActions } from './chat-actions.js';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
@@ -125,8 +124,8 @@ function BotLibrary({ bot, onManage, onOpenPanel }) {
   return <>
     <h3>Knowledge</h3>
     <div className="bot-panel-group">
-      {bot.id !== MAIN_BOT && <Destination icon="library" label="Notebook" onClick={() => onManage('notebook')} />}
-      <Destination icon="memory" label="Memory" onClick={() => onManage('memory')} />
+      <Destination icon="memory" label="Memory" detail="Standing instructions and relevant facts" onClick={() => onManage('memory')} />
+      <Destination icon="table" label="Trackers" onClick={() => onManage('trackers')} />
       <Destination icon="layers" label="Skills" onClick={() => onManage('skills')} />
     </div>
     <h3>Workspace</h3>

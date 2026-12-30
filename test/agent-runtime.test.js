@@ -80,8 +80,20 @@ for (const mode of ['native', 'bridge']) test(`${mode} memory tools retain scope
   const { agent } = await agentWith(async () => requests.length ? call(...requests.shift()) : final());
   await agent.submit('Keep a scoped selector, do not trust model verification');
   assert.equal(memorySearchTool({ name }).memories[0].provenance, 'inferred');
+  // A proposed successor cannot promote itself to a user instruction or
+  // retire the original. Approve the exact scoped comparison first.
+  const { learningView, suggestionFromDesktop } = await import('../src/desktop/learning-data.js');
+  const [proposal] = learningView().memorySuggestions.filter(item => item.replaces === name);
+  assert.equal(proposal.name, `successor-${mode}`);
+  assert.equal(proposal.previous.content, '#old');
+  assert.equal(proposal.preview, '#new');
+  assert.deepEqual([proposal.project, proposal.application], ['alpha', 'portal']);
+  assert.equal(memorySearchTool({ name }).memories[0].status, 'active');
+  assert.equal(memorySearchTool({ name: proposal.name }).count, 0);
+  suggestionFromDesktop(proposal.id, 'approve', null, proposal.revision);
   assert.equal(memorySearchTool({ name }).memories[0].replaced_by, `successor-${mode}`);
   assert.equal(memorySearchTool({ name: `successor-${mode}` }).memories[0].replaces, name);
+  assert.equal(memorySearchTool({ name: `successor-${mode}` }).memories[0].provenance, 'inferred');
   assert.equal(memorySearchTool({ name: `invalid-${mode}` }).count, 0);
   assert.equal(memorySearchTool({ query: name, project: 'beta', application: 'portal' }).count, 0);
   assert.doesNotMatch(memoryIndexText(), new RegExp(name));
@@ -1020,6 +1032,7 @@ test("an /author-skill save passes the learning safety checks and is kept in the
   assert.equal(saved.action, "skill_saved");
   assert.equal(saved.version, 1);
   const file = readSkillFile("deploy-site");
+  assert.equal(file.meta.authored, true);
   assert.equal(file.meta.description, "Build and publish the site.");
   assert.equal(file.meta.learned_from, "conv-411");
   assert.match(file.body, /1\. Run the build\./);

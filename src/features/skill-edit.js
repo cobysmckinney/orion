@@ -5,6 +5,7 @@
 // the approval rules, shows the changed lines in the approval, and is
 // refused in unattended runs, where nobody could review it.
 import { skillSource, planSkillEdit, editSkill } from "../learning/skill-edit.js";
+import { SAVE_REQUEST, SAVE_REQUEST_FIELD, howToAsk } from "../learning/save-request.js";
 import { skillHasSource } from "../learning/skill-store.js";
 import { changedLines } from "../learning/skill-file.js";
 import { commonTarget } from "../tool-presentation.js";
@@ -64,6 +65,7 @@ const definition = {
         name: { type: "string", description: "The personal skill's name, as in the skill index." },
         content: { type: "string", description: "The complete corrected Markdown. Omit to read the skill." },
         version: { type: "integer", minimum: 1, description: "Required with content: the version you read." },
+        [SAVE_REQUEST]: { type: "string", description: SAVE_REQUEST_FIELD },
       },
       required: ["name"],
       additionalProperties: false,
@@ -91,7 +93,9 @@ function updateSkill(args = {}, context = {}) {
     if (context.headless?.() === true) return UNATTENDED;
     const options = editOptions(args, context);
     if (reviewed.has(args)) options.revision = reviewed.get(args);
-    const saved = editSkill({ ...options, requireNoSource: !reviewed.has(args) });
+    const saved = editSkill({ ...options, requireNoSource: !reviewed.has(args),
+      ...(context.inference && { inference: context.inference, sessionId: context.conversationId, ask: howToAsk(context.headless) }) });
+    if (saved.action !== "updated") return saved;
     return { action: "skill_updated", name: saved.name, version: saved.version, previous_version: saved.previousVersion,
       note: "Saved as a new version. The user can undo it or compare versions on the Skills page." };
   } catch (error) { return { error: error.message }; }

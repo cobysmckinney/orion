@@ -421,6 +421,18 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .workflow-preview :last-child { margin-bottom: 0; }
 .workflow-preview :is(h3, h4) + pre { margin-top: 0; }
 .workflow-preview pre { white-space: pre-wrap; font: var(--t-ui)/1.55 var(--sans); overflow-wrap: anywhere; }
+.teaching-review h3 { margin: 18px 0 5px; font-size: var(--t-body); }
+.teaching-review p { margin: 0 0 6px; }
+.teaching-review .wrap-row, .browser-teaching .wrap-row { gap: 6px; }
+.teaching-review .editor-actions > :first-child { margin-right: auto; }
+.teaching-steps { list-style: none; margin: 8px 0; padding: 0; }
+.teaching-steps li { border-top: 1px solid var(--line); padding: 8px 0; }
+.teaching-number { width: 2ch; font-variant-numeric: tabular-nums; color: var(--muted); }
+.teaching-fields select { width: 132px; }
+.teaching-fields input, .teaching-pause { flex: 1 1 160px; min-width: 0; }
+.teaching-pause { color: var(--muted); font-size: var(--t-ui); }
+.teaching-fields .hstack { margin-left: auto; }
+.teaching-up svg { transform: rotate(180deg); }
 .message-actions:has(dialog[open]) { opacity: 1; }
 .reply-tabs, .reply-item { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; }
 .reply-tabs .small-button { color: var(--muted); padding: 0 4px; }
@@ -785,7 +797,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
   .composer-tools:not(:has([data-long],.folder-chip,.recording)) {
     flex-wrap: nowrap;
     reading-flow: flex-visual;
-    & > .tool-menu-root { order: -1; }
+    & > .tool-menu-root:has(#attach) { order: -1; }
     & #input { flex: 1; width: 0; padding-inline: 5px; }
     & .composer-actions { flex: none; }
   }
@@ -864,10 +876,31 @@ button.reference-chip:hover, #input .reference-chip:hover { background: color-mi
 #suggestions.bot-options strong:not(:has(+ .main-label)) { flex: none; max-width: 46%; }
 #suggestions.bot-options span { width: auto; min-width: 0; font-size: var(--t-small); }
 .invitation-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
-.invitation-bar p { margin: 0; color: var(--muted); flex: 1 1 236px; }
+.invitation-bar p { margin: 0; color: var(--muted); flex: 1 1 236px; overflow-wrap: anywhere; }
 .invited-bots { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; overflow: auto; max-height: 96px; padding: 2px; margin: 0; }
 .invited-bots li { flex: none; max-width: 100%; padding: 1px 1px 1px 5px; gap: 5px; border-radius: 16px; background: var(--hover); font-size: var(--t-small); }
 .invited-bots .icon-button { width: 24px; height: 24px; border-radius: 50%; }
+.public-contributions { font-size: var(--t-ui); }
+.public-contributions summary { cursor: pointer; color: var(--accent-ink); font-weight: 560; }
+.public-contributions > :not(summary) { margin-top: 10px; }
+.group-dialog .duty-editor { padding: clamp(14px, min(4vw, 3dvh), 24px); margin: 0; background: var(--ground); }
+.duty-editor > fieldset { display: grid; gap: 12px; }
+.duty-editor .field input { background: var(--panel); }
+.duty-editor .editor-actions { align-items: center; flex-wrap: wrap; }
+.duty-fields { gap: 12px; }
+.duty-editor :is(summary, .field > span) { overflow-wrap: anywhere; }
+.saved-duties { font-size: var(--t-ui); }
+.saved-duties summary { cursor: pointer; color: var(--accent-ink); }
+.duty-option { padding-block: 6px; gap: 6px; }
+.duty-option strong { flex: 1 1 120px; overflow-wrap: anywhere; }
+.duty-option p { flex-basis: 100%; }
+.duty-checklist { flex-basis: 100%; min-width: 0; }
+.procedure-review { gap: 10px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.procedure-review del { display: block; color: var(--muted); }
+.procedure-editor .independent-checks { margin-top: 12px; }
+.procedure-editor .caption { margin-block: 12px; }
+.procedure-editor .page-note { margin-bottom: 10px; }
+.workflow-duties { display: grid; gap: 8px; overflow-wrap: anywhere; }
 .follow-up-chip { min-width: 0; max-width: 100%; gap: 0; padding: 2px; border-radius: 16px; background: var(--hover); }
 .follow-up-chip .icon-button { flex: none; width: 24px; height: 24px; border-radius: 50%; }
 .follow-up-menu { min-width: 0; }
@@ -876,7 +909,7 @@ button.reference-chip:hover, #input .reference-chip:hover { background: color-mi
 .follow-up-choice svg, .follow-up-menu .bot-avatar { flex: none; }
 .follow-up-menu .tool-menu { max-height: min(350px, 42vh); overflow-wrap: anywhere; }
 .follow-up-menu [aria-checked=true] { background: var(--hover); color: var(--accent-ink); }
-.follow-up-bar p { overflow-wrap: anywhere; }
+.follow-up-choice span { text-align: left; overflow-wrap: anywhere; }
 .follow-up-bar .tool-menu { max-width: min(100vw - 38px, 100cqi - 48px); }
 #suggestions { position: absolute; bottom: calc(100% + 8px); left: 0; right: 0; max-height: 260px; overflow: auto; padding: 5px; border: 1px solid var(--line-strong); border-radius: 16px; background: var(--picker-surface); box-shadow: var(--picker-shadow); z-index: 3; }
 #suggestions button { width: 100%; display: flex; gap: 16px; padding: 8px 10px; border-radius: 10px; text-align: left; font-size: var(--t-ui); }
@@ -1086,7 +1119,13 @@ dialog .toast { max-height: 20dvh; }
 .row-facts dt { color: var(--faint); }
 .row-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
 .row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.memory-heading { color: var(--ink); font-size: var(--t-body); }
+.page > .bot-notebook .memory-heading { margin-top: 0; }
 .memory-comparison .row-body { padding-top: 12px; }
+.memory-review { display: flex; flex-wrap: wrap; gap: 12px 20px; margin-top: 12px; align-items: center; }
+.memory-review .row-actions { margin-top: 0; }
+.memory-review .field { flex: 1 1 220px; }
+.memory-review input[type=date] { max-width: 190px; }
 .memory-comparison .memory-proposed { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
 .report { margin-top: 12px; padding: 12px 14px; border-left: 2px solid var(--success); background: var(--panel); border-radius: 0 4px 4px 0; }
 .report .message-content { font-size: var(--t-ui); }
@@ -1181,6 +1220,16 @@ dialog .toast { max-height: 20dvh; }
 .briefing-sample :is(h2, h3) { font-size: var(--t-ui); font-weight: 600; }
 .briefing-setup { margin-bottom: 16px; justify-items: start; }
 .briefing-setup .row-actions { margin-top: 4px; }
+.task-dialog.instruction-history { width: min(800px, 95vw); }
+.instruction-history .editor { padding: 0; margin: 0; background: transparent; }
+.instruction-history .editor > fieldset { display: grid; gap: 16px; }
+.instruction-history :is(h2, h3, .editor-actions, .page-note, .row-sub) { margin: 0; }
+.instruction-history select { width: 100%; text-overflow: ellipsis; }
+.instruction-comparison { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 286px), 1fr)); }
+.instruction-comparison section { border-top: 1px solid var(--line); padding-top: 12px; min-width: 0; }
+.instruction-comparison h3 { font-size: var(--t-ui); }
+.instruction-comparison .row-sub { white-space: normal; margin: 4px 0 10px; }
+.instruction-comparison .row-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 34dvh; overflow-y: auto; }
 .bot-identity-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
 .bot-fields .page-note, .bot-fields .page-warning { margin-top: -8px; }
 .bot-editor > fieldset > .page-note:first-child { margin: -10px 0 20px; }
@@ -1364,6 +1413,10 @@ dialog .toast { max-height: 20dvh; }
 .check-row .check-result { flex: 1 1 260px; margin: 0; color: var(--faint); font-size: var(--t-ui); line-height: 1.45; }
 .check-row .check-result.form-ok { color: var(--success); }
 .check-row .check-result.form-error { color: var(--danger); }
+.provider-troubleshooting { min-width: 0; border-top: 1px solid var(--line); padding-top: 12px; }
+.provider-troubleshooting summary { width: fit-content; cursor: pointer; color: var(--muted); font-size: var(--t-ui); font-weight: 600; }
+.provider-troubleshooting .editor-grid { margin-top: 12px; }
+.provider-troubleshooting .check-detail { overflow-wrap: anywhere; color: var(--muted); font-size: var(--t-ui); }
 .setting-toggle { position: relative; gap: 18px; cursor: pointer; }
 .toggle-copy strong { display: block; font-size: var(--t-ui); font-weight: 600; }
 .toggle-copy small { display: block; margin-top: 2px; color: var(--faint); font-size: var(--t-small); }
@@ -1901,6 +1954,18 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 /* The user took the tab over: the line turns grey, with Hand back. */
 .browser-status.yours { background: var(--raised); color: var(--ink); }
 .browser-status.yours > svg { flex: none; }
+.browser-status.yours .browser-status-host { flex-shrink: 1; }
+.browser-status #browser-start-teaching + button { margin-left: 0; }
+/* Teaching stays beside the selected page. The native page shrinks to
+   make room, so it cannot cover the controls or the persistent status. */
+.browser-teaching { flex: none; padding: 7px 12px 9px; border-top: 2px solid var(--accent); background: var(--panel); font-size: var(--t-ui); }
+.browser-teaching strong { margin-right: auto; overflow-wrap: anywhere; }
+.browser-teaching p { margin: 5px 0 0; }
+.browser-teaching > .wrap-row + .wrap-row { margin-top: 6px; }
+.browser-teaching .teaching-fields { margin: 6px 0 0; padding: 0; border: 0; min-width: 0; }
+.browser-teaching .teaching-fields :is(input, select) { font-size: var(--t-ui); min-height: 32px; padding-block: 4px; }
+.browser-teaching .teaching-fields > button { margin-left: auto; }
+.browser-hand-back > .caption { flex-basis: 100%; }
 /* Hand back with a note: a strip in the line's place, never over the page. */
 .browser-hand-back { flex: none; gap: 8px 10px; padding: 8px 10px 8px 12px; border-top: 1px solid var(--line); background: var(--raised); font-size: var(--t-ui); }
 .browser-hand-back-label { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; font-weight: 600; color: var(--ink); }
@@ -2161,16 +2226,20 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 .first-run-card h1 { margin: 16px 0 10px; font: 600 34px/1.1 var(--display); letter-spacing: -.03em; }
 .first-run-card h1:focus { outline: 0; }
 .first-run-lead { color: var(--muted); font-size: var(--t-body); }
-.first-run-hint { margin-top: 10px; color: var(--muted); font-size: var(--t-ui); }
-.first-run-hint .wide { margin: 0; }
+.first-run-option { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.first-run-option h2 { font-size: var(--t-body); font-weight: 600; }
+.first-run-option p, .first-run-fields > p.wide { margin-top: 4px; color: var(--muted); font-size: var(--t-ui); }
+.first-run .provider-troubleshooting .editor-grid { grid-template-columns: 1fr; }
+.first-run-option .wrap-row { gap: 8px 12px; margin-top: 10px; }
+.first-run-option summary { cursor: pointer; font-size: var(--t-ui); }
 .first-run-list { margin: 20px 0 0; padding: 0; list-style: none; }
 .first-run-list li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); font-size: var(--t-ui); }
 .first-run-list svg { flex: none; color: var(--muted); }
 .first-run-fields { display: grid; gap: 12px; margin-top: 14px; }
-.first-run-fields input, .first-run-model input { width: 100%; }
-.first-run-check, .first-run-model { margin-top: 14px; }
-.first-run-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 24px; }
-.first-run-foot { margin-top: 8px; margin-left: -10px; }
+.first-run .editor { margin: 0; padding: 0; background: transparent; }
+.first-run-fields input { width: 100%; }
+.first-run-actions, .first-run .editor-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px; margin-top: 24px; }
+.first-run-foot { flex-basis: 100%; margin-left: -10px; }
 .first-run-steps { padding-bottom: 10px; }
 .first-run-copy { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--well); color: var(--ink); font: var(--t-ui)/1.5 var(--sans); white-space: pre-wrap; }
 
@@ -2222,9 +2291,9 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
   .memory-notice, .memory-inline-editor { border: 1px solid CanvasText; }
 }
 
-/* Settings, Behavior. A pair can have both current and suggested roles. */
-#settings-teamwork .rows { padding-block: 0; }
-#settings-teamwork .row-body { padding-inline: 12px; font-size: var(--t-ui); overflow-wrap: anywhere; }
-#settings-teamwork .row-body > strong { display: block; color: var(--muted); margin-bottom: 5px; }
-#settings-teamwork .row-body > :not(:first-child):is(strong, .caption) { margin-top: 12px; }
-#settings-teamwork .team-role { line-height: 1.6; }
+/* Settings, Data and transfer. Earlier role agreements are display only. */
+#settings-legacy-roles .rows { padding-block: 0; }
+#settings-legacy-roles .row-body { padding-inline: 12px; font-size: var(--t-ui); overflow-wrap: anywhere; }
+#settings-legacy-roles .row-body > strong { display: block; color: var(--muted); margin-bottom: 5px; }
+#settings-legacy-roles .row-body > :not(:first-child):is(strong, .caption) { margin-top: 12px; }
+#settings-legacy-roles .team-role { line-height: 1.6; }

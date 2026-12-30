@@ -1,0 +1,1 @@
+Autocomplete no longer suggests a broadcast. At four guests, use **@** to replace a name or switch to a saved group. Gizmo checks that the replies will fit before starting with the same four guests, however you selected them.

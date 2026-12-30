@@ -347,11 +347,11 @@ test("specialties are searchable and the editor keeps overrides separate from au
   const [billing] = custom.bots;
   assert.equal(billing.rosterSpecialty, "Invoices and payments");
   assert.equal(specialtyPreview(billing.mission, billing), billing.rosterSpecialty);
-  assert.equal(specialtyPreview("An unsaved change.", billing), "AI suggests on save");
-  assert.equal(specialtyPreview(billing.mission, null), "AI suggests on save");
+  assert.equal(specialtyPreview("An unsaved change.", billing), "e.g. Supplier invoices and payments");
+  assert.equal(specialtyPreview(billing.mission, null), "e.g. Supplier invoices and payments");
   assert.equal(specialtyPreview(mission, null), writer.rosterSpecialty);
   assert.equal(specialtyPreview("Custom", { mission: "Custom", specialtyPending: true }), "Asking AI…");
-  assert.equal(specialtyPreview("Custom", { mission: "Custom" }), "Save to retry AI suggestion");
+  assert.equal(specialtyPreview("Custom", { mission: "Custom" }), "e.g. Supplier invoices and payments");
   assert.equal(specialtyPreview("Custom", { mission: "Custom", inferredSpecialty: "" }), "No specialty suggested");
   assert.deepEqual(findBots(custom.mainBot, custom.bots, "payments"), [billing]);
   for (const duplicate of [false, true]) {
@@ -424,13 +424,13 @@ test("saving a fresh Briefing template has no task, and editing a scheduled prof
   assert.equal(form.instructions, "Lead with deadlines.");
   assert.deepEqual(form.look, look);
   await saveBotProfile(api, "new", "profile", form);
-  assert.deepEqual(calls, [["create", { name: "Daybreak", mission: form.instructions, specialty: "", approvalMode: "ask",
+  assert.deepEqual(calls, [["create", { name: "Daybreak", mission: form.instructions, specialty: "", suggestSpecialty: false, contributions: undefined, approvalMode: "ask",
     workMode: "manual", schedule: null, firstTask: null, computer: { ownFolder: true, ownBrowser: true } }]]);
   for (const mode of ["ask", "auto"]) {
     const item = { ...scout, schedule: "10 9 * * 1-5", approvalMode: mode };
     const existing = editorForm({ type: "bot", item }, botLook);
     calls.length = 0;
     await saveBotProfile(api, item.id, "profile", { ...existing, label: "Briefing", instructions: "Check it.", daily: true });
-    assert.deepEqual(calls, [[item.id, "profile", { name: item.name, mission: "Check it.", specialty: "", approvalMode: mode }]]);
+    assert.deepEqual(calls, [[item.id, "profile", { name: item.name, mission: "Check it.", specialty: "", suggestSpecialty: false, contributions: undefined, approvalMode: mode }]]);
   }
 });

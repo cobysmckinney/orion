@@ -15,7 +15,7 @@ const { MEMORY_DIR, MIN_CONTEXT_CHARS } = await import("../src/constants.js");
 const { measureRequest } = await import("../src/context.js");
 assert.equal(MEMORY_DIR, join(home, "data", "memory"));
 const { saveMemory, deleteMemory, memorySearchTool, rankMemories, listMemories, relatedMemories, memoryRevision,
-  prepareMemorySearch, setMemoryRecall } = await import("../src/memory.js");
+  prepareMemorySearch, memorySaveTool, memoryView, memoryIndexText, memorySnapshot, memorySnapshotHolds, setMemoryRecall } = await import("../src/memory.js");
 const { embed, similarity, loadEmbeddings } = await import("../src/memory-embedding.js");
 const { recallTerms } = await import("../src/memory-recall.js");
 const { recalledMemoriesNote: recall } = await import("../src/learning/memory-note.js");
@@ -211,6 +211,171 @@ test("semantic evidence stays inside scopes and follows replacements and edits",
   assert.deepEqual(await relatedMemories(query), []);
   await assert.rejects(relatedMemories(" "), /Invalid memory query/);
   await assert.rejects(relatedMemories("w".repeat(513)), /Invalid memory query/);
+});
+
+test("a cached scoped fact expires by local day without rewriting it or changing replacement links", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2027, 2, 12, 23, 59).getTime() });
+  const scope = { project: "north-star", application: "ledger" };
+  const query = "When is the garbage collected?";
+  save("north", "Pickup at North Gate.", scope);
+  save("middle", "Pickup at West Gate.", { ...scope, replaces: "north" });
+  const saved = save("south", "Waste removal happens every Wednesday.", {
+    ...scope, replaces: "middle", description: "Trash pickup", valid_through: "2027-03-12",
+  });
+  save("van", "Blue van.", { observed_at: "1990-01-01T00:00:00.000Z" });
+  const before = readFileSync(saved.path, "utf8");
+  // Older readers know only "replaced" and can reactivate a stale backlink.
+  assert.match(before, /^status: replaced$/m);
+  assert.doesNotMatch(before, /^replaced_by:|^auto_recall: excluded$/m);
+  const snapshot = memorySnapshot(), view = memoryView();
+  assert.match(snapshot.text, /1 memory for project=north-star, application=ledger/);
+  assert.deepEqual(search(query), ["south"]);
+  assert.deepEqual(search("pickup", scope), ["south"]);
+  assert.deepEqual(search("", scope), ["south", "van"]);
+  assert.match(recall("North Star Ledger, when is the garbage collected?"), /Waste removal.*valid through 2027-03-12/);
+  assert.equal(recall("North Star, when is the garbage collected?"), "");
+  assert.deepEqual((await relatedMemories(query)).map(item => item.name), ["south"]);
+  t.mock.timers.tick(120_000);
+  const writes = spyOnFs(t, "writeFileSync");
+  try {
+    assert.equal(memorySnapshotHolds(snapshot), false);
+    assert.notEqual(memoryView().generation, view.generation);
+    assert.equal(memoryView().generation, memoryView().generation);
+    assert.deepEqual(memoryView().memories.map(item => item.name), ["van"]);
+    assert.doesNotMatch(memoryIndexText(), /project=|pickup|south/i);
+    assert.doesNotMatch(memoryIndexText(view.memories, scope), /pickup|south/i);
+    assert.deepEqual(rankMemories(query, view.memories), []);
+    assert.deepEqual(search(query), []);
+    assert.deepEqual(search("pickup"), []);
+    assert.deepEqual(search("pickup", scope), []);
+    assert.deepEqual(search("", scope), ["van"]);
+    assert.equal(memorySearchTool({ name: "south" }).count, 0);
+    assert.deepEqual(await relatedMemories(query), []);
+    assert.equal(recall("North Star Ledger, when is the garbage collected?", view.memories), "");
+    assert.deepEqual(listMemories().map(m => [m.name, m.status, m.replaced_by]), [
+      ["middle", "replaced", "south"], ["north", "replaced", "middle"], ["south", "active", undefined], ["van", "active", undefined],
+    ]);
+    assert.equal(writes.spy.mock.calls.length, 0);
+    assert.equal(readFileSync(saved.path, "utf8"), before);
+  } finally { writes.restore(); }
+  // A fresh reader starts with no parsed files, snapshots or cached vectors.
+  const restarted = await import("../src/memory.js?cold-start");
+  assert.deepEqual(restarted.searchMemories("pickup"), []);
+  assert.match(restarted.memoryIndexText(), /van/);
+  assert.doesNotMatch(restarted.memoryIndexText(), /north-star/);
+  deleteMemory("middle");
+  assert.equal(listMemories().find(m => m.name === "north").replaced_by, "south");
+  assert.deepEqual(search("pickup"), []);
+});
+
+test("the editor can renew or clear a last day, but cannot undo a separate exclusion or another edit", async t => {
+  const { memoriesView, saveMemoryFromDesktop } = await import("../src/desktop/data.js");
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2027, 2, 13, 0, 1).getTime() });
+  const input = record("address", "Pickup at South Gate.");
+  const [dated] = await saveMemoryFromDesktop({ ...input, create: true, validThrough: "2027-03-12" });
+  assert.equal(dated.expired, true);
+  assert.equal(dated.validThrough, "2027-03-12");
+  const [renewed] = await saveMemoryFromDesktop({ ...input, revision: dated.revision, validThrough: "2028-02-29" });
+  assert.equal(renewed.expired, false);
+  assert.notEqual(renewed.revision, dated.revision, "date alone changes the revision at the same timestamp");
+  await assert.rejects(saveMemoryFromDesktop({ ...input, revision: dated.revision, validThrough: "" }), /changed elsewhere/);
+  assert.deepEqual(search("pickup"), ["address"]);
+  await setMemoryRecall(input.name, renewed.revision, false);
+  const [edited] = await saveMemoryFromDesktop({ ...input, content: "Pickup after four." });
+  assert.equal(edited.validThrough, "2028-02-29");
+  assert.ok(edited.excluded);
+  t.mock.timers.tick(370 * 86400_000);
+  assert.equal(memoriesView()[0].expired, true);
+  const [extended] = await saveMemoryFromDesktop({ ...input, revision: edited.revision, validThrough: "2030-12-31" });
+  assert.equal(extended.expired, false);
+  assert.ok(extended.excluded);
+  assert.deepEqual(search("pickup"), []);
+  const [cleared] = await saveMemoryFromDesktop({ ...input, revision: extended.revision, validThrough: "" });
+  assert.ok(cleared.excluded);
+  assert.equal(cleared.validThrough, undefined);
+  assert.deepEqual(search("pickup"), []);
+  await setMemoryRecall(input.name, cleared.revision, true);
+  const after = readFileSync(listMemories()[0].path, "utf8");
+  assert.doesNotMatch(after, /^valid_through:|^auto_recall:/m);
+  assert.deepEqual(search("pickup"), ["address"]);
+});
+
+test("malformed dates never turn temporary facts into permanent memories", async () => {
+  const { saveMemoryFromDesktop } = await import("../src/desktop/data.js");
+  for (const invalid of ["2027-02-29", "0000-01-01", "2027-11-31", "2027-02-28T00:00:00Z", "next week", null, 1, ["2027-03-12"]]) {
+    assert.throws(() => save("pickup", "Temporary", { valid_through: invalid }), /Valid through/);
+    await assert.rejects(saveMemoryFromDesktop({ ...record("pickup", "Temporary"), validThrough: invalid }), /Valid through/);
+  }
+  assert.deepEqual(listMemories(), []);
+  const { path } = save("pickup", "Temporary", { valid_through: "2099-03-12" });
+  const original = readFileSync(path, "utf8");
+  for (const replacement of ["valid_through: 2099-02-30\n", ""]) {
+    writeFileSync(path, original.replace("valid_through: 2099-03-12\n", replacement));
+    assert.equal(listMemories()[0].valid_through, null);
+    assert.deepEqual(search("Temporary"), []);
+  }
+});
+
+// Saved valid through the first date, then saved again on 3 March 2027.
+const PASSED = "2027-02-28", AHEAD = "2027-03-31";
+const resaved = [
+  { what: "a correction after the day passed", content: "The pickup address is 12 Main St.", was: PASSED, day: undefined, note: /2027-02-28, had passed and was removed/ },
+  { what: "a correction from the last day before", content: "Use the side door.", was: "2027-03-02", day: undefined, note: /had passed/ },
+  { what: "a correction on the last day itself", content: "Use the side door.", was: "2027-03-03", day: "2027-03-03", note: /keeps its last day, 2027-03-03/ },
+  { what: "a correction while the day is ahead", content: "Use the side door.", was: AHEAD, day: AHEAD, note: /keeps its last day/ },
+  { what: "a new day with new text", content: "Use the side door.", was: PASSED, given: "2027-04-30", day: "2027-04-30" },
+  { what: "a new day for the same text", content: "The pickup address is 3 Elm St.", was: PASSED, given: "2027-04-30", day: "2027-04-30" },
+  { what: "an explicit past day", content: "Use the side door.", was: undefined, given: "2027-03-01", day: "2027-03-01" },
+  { what: "the same text without a day", content: "The pickup address is 3 Elm St.\n", was: PASSED, day: PASSED, note: /expired after 2027-02-28 and is still not used/ },
+  { what: "none after the day passed", content: "The pickup address is 3 Elm St.", was: PASSED, given: "none", day: undefined },
+  { what: "none while the day is ahead", content: "The pickup address is 3 Elm St.", was: AHEAD, given: "none", day: undefined },
+  { what: "none with new text", content: "Use the side door.", was: AHEAD, given: "none", day: undefined },
+  { what: "none where there was no day", content: "Use the side door.", was: undefined, given: "none", day: undefined },
+  { what: "text without any day", content: "Use the side door.", was: undefined, day: undefined },
+];
+for (const { what, content, was, given, day, note } of resaved) test(`the last day after ${what}`, t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2027, 1, 20, 9).getTime() });
+  const args = (text, valid_through) => record("pickup-address", text,
+    { description: "Pickup address", provenance: "user-explicit", ...(valid_through && { valid_through }) });
+  assert.equal(memorySaveTool(args("The pickup address is 3 Elm St.", was)).action, "memory_created");
+  t.mock.timers.setTime(new Date(2027, 2, 3, 9).getTime());
+  const result = memorySaveTool(args(content, given));
+  assert.equal(result.action, "memory_updated", result.error);
+  assert.equal(result.valid_through, day);
+  if (note) assert.match(result.note, note); else assert.equal(result.note, undefined);
+  const [stored] = listMemories();
+  assert.deepEqual([stored.content, stored.valid_through], [content.trim(), day]);
+  const current = !day || day >= "2027-03-03";
+  assert.equal(memorySearchTool({ name: "pickup-address" }).count, current ? 1 : 0);
+  assert.deepEqual(search("pickup"), current ? ["pickup-address"] : []);
+  assert.equal(memoryIndexText().includes("Pickup address"), current);
+  if (!day) assert.doesNotMatch(readFileSync(stored.path, "utf8"), /^valid_through:/m);
+});
+
+test("the editor, a review and an inference never save new wording as already expired", async () => {
+  const { saveMemoryFromDesktop } = await import("../src/desktop/data.js");
+  const { learningView, suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
+  const old = { description: "Pickup address", valid_through: "2001-02-28" };
+  save("pickup", "3 Elm St.", old);
+  const [edited] = await saveMemoryFromDesktop({ ...record("pickup", "12 Main St."), description: "Pickup address" });
+  assert.equal(edited.validThrough, undefined);
+  for (const queue of [
+    memory => applyProposal({ action: "save_memory", memory: { ...memory, replaces: memory.name } }, { mode: "suggest" }),
+    memory => memorySaveTool(memory, { inference: () => "suggest" }),
+  ]) {
+    removeTreeSync(MEMORY_DIR);
+    save("pickup", "3 Elm St.", old);
+    queue({ ...record("pickup", "12 Main St."), description: "Pickup address" });
+    const [review] = learningView().memorySuggestions;
+    assert.equal(review.previous.validThrough, "2001-02-28");
+    assert.equal(review.validThrough, undefined, "the review shows what will be saved");
+    suggestionFromDesktop(review.id, "approve", null, review.revision);
+    assert.deepEqual(listMemories().map(item => [item.content, item.valid_through]), [["12 Main St.", undefined]]);
+  }
+  // Only a confirmed call removes a day that still applies.
+  save("pickup", "12 Main St.", { ...old, valid_through: "2099-02-28" });
+  assert.match(memorySaveTool({ ...record("pickup", "9 Oak St."), valid_through: "none" }, { inference: () => "auto" }).error, /Only the user can remove/);
+  assert.equal(listMemories()[0].valid_through, "2099-02-28");
 });
 
 test("a named project and application permit a paraphrase but provide no topic evidence", () => {

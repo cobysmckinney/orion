@@ -20,6 +20,23 @@ For a sign-in, one-time code or CAPTCHA, the bot waits until you choose **Done, 
 
 A site that asks for a smart card or another client certificate waits for you to choose it in the Browser panel. Gizmo never chooses one for you, and the card's PIN is asked by the operating system, not by Gizmo.
 
+## Teach a browser skill
+
+Open the site in the browser of the bot that should learn the skill. Choose **Take over to teach** (or **Take over** if the bot is working), then **Start teaching**.
+
+As you work through the page, describe each action and choose **Confirm step**. Teaching keeps only the descriptions you confirm. It does not record clicks, keystrokes, page contents or screenshots.
+
+- For a weekly export, add an **Action** such as “Choose Weekly activity”.
+- Choose **Input name** and enter `report_week`. Leave out the actual week and any private details.
+- Add a **Check** such as “The displayed period matches the requested week”.
+- If the site asks you to sign in, confirm a **Sign-in pause**. Sign in on the site, then choose **Resume teaching**. The step just tells the bot to wait for you.
+
+Choose **Stop and review** to change the steps, reorder them or add checks. **Preview instructions** shows the complete skill before **Save skill** adds it to this bot’s library. Use a new name for each skill.
+
+**Discard** drops the draft and leaves you in control. Closing the tab or handing it back also drops an unsaved draft. No steps go into a hand-back note.
+
+After saving, **Try it** starts a separate task with the usual approvals. You keep control of the original tab.
+
 ## Sign in for this bot
 
 Select the bot that will use the site, then open **Browser** and sign in yourself. The bot can work with pages in that account while the sign-in lasts. Its scheduled tasks use the same sign-in, with fresh tabs that close at the end of each run.

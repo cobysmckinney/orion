@@ -6,9 +6,19 @@ const learning = methodsFor('learning');
 // Explicit null for the main Gizmo bot. An omitted owner is a stale or
 // incomplete request and must never save a different bot's knowledge.
 const bot = arg('botId', v.nullOr(v.string({ pattern: 'BOT_ID' })), { message: 'Invalid bot.' });
+const trackerFields = [bot, arg('fields', v.plainObject())];
 
 export default [
   method('libraryCounts', 'library-counts'),
+  method('trackers.list', 'trackers:list', { params: [bot] }),
+  method('trackers.read', 'trackers:read', { params: trackerFields, invalid: 'Invalid tracker query.' }),
+  method('trackers.choose', 'trackers:choose', { params: [bot] }),
+  method('trackers.create', 'trackers:create', { params: trackerFields, invalid: 'Invalid tracker.' }),
+  method('trackers.change', 'trackers:change', { params: trackerFields, invalid: 'Invalid row change.' }),
+  method('trackers.exportCsv', 'trackers:export', {
+    params: [bot, arg('id', v.string({ pattern: 'REPLY_ID' })), arg('revision', v.integer({ min: 1 }))],
+    invalid: 'Invalid tracker export.',
+  }),
   method('memories', 'memories', { params: [bot] }),
   method('relatedMemories', 'memory-related', {
     params: [bot, arg('query', v.string({ nonBlank: true, max: 512 }))],
@@ -56,20 +66,30 @@ export default [
   learning('view', 'learning', {
     params: [bot],
     returns: '`{ mode, dailyLimit, suggestions, memorySuggestions, archived, skillWarnings }`',
-    notes: '`mode`: `auto`, `suggest` or `off` (`LEARNING` in `{dataDir}/config`). `suggestions` are for the Skills page; suggested memories are in `memorySuggestions` (`{ id, kind: \'memory\', createdAt, reason, name, title, preview }`), reviewed on the Memory page with `decide`. A proposed replacement includes `replaces` plus either `previous` (description and content) and `revision`, or `stale: true`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot\'s skills folder that did not load (too long, a malformed metadata block, unreadable): the file\'s name and the reason, never its text. The same lines go to Activity once per change; the Skills page does not show them yet.',
+    notes: '`mode`: `auto`, `suggest` or `off` (`LEARNING` in `{dataDir}/config`). The Memory page reviews notebook entries in `suggestions` and facts in `memorySuggestions` (`{ id, kind: \'memory\', createdAt, reason, name, title, preview, project?, application?, validThrough? }`). Other suggestions stay on Skills. A proposed replacement includes `replaces` plus either `previous` (description, content and optional last day) and `revision`, or `stale: true`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot\'s skills folder that did not load (too long, a malformed metadata block, unreadable): the file\'s name and the reason, never its text. The same lines go to Activity once per change.',
   }),
-  learning('teamwork', 'teamwork', {
-    returns: '`{ scope, pairs }`',
-    notes: 'Shared task counts and agreed or suggested roles for each pair of current bots. No transcripts. The pair id changes on every edit.',
+  learning('groupDuties', 'group-duties', {
+    params: [bot], returns: 'Saved group duties for this lead',
+    notes: 'For review in the invitation. The user must choose a plan each time.',
   }),
-  learning('setTeamScope', 'teamwork-scope', {
-    params: [arg('scope', v.oneOf('shared', 'all', 'off'))], invalid: 'Invalid teamwork setting.',
-    returns: 'teamwork view', notes: 'After shared tasks, allow introductions after solo tasks too, or pause background conversations and role hints.',
+  learning('forgetGroupDuties', 'forget-group-duties', {
+    params: [bot, arg('id', v.string({ pattern: 'REPLY_ID' }))], invalid: 'Invalid group duties.',
+    returns: 'Remaining group duties', notes: 'Forget one saved plan by revision.',
   }),
-  learning('decideTeamwork', 'teamwork-decide', {
-    params: [arg('id', v.string({ pattern: 'REPLY_ID' })), arg('decision', v.oneOf('approve', 'dismiss', 'undo', 'forget'))],
-    invalid: 'Invalid teamwork decision.', returns: 'teamwork view',
-    notes: 'Approve or dismiss a suggestion, undo the last role change, or forget the pair. A stale id is refused.',
+  learning('workflowSettings', 'group-workflows', {
+    params: [bot], returns: 'Saved plans and suggestion preference for this lead',
+  }),
+  learning('manageProcedure', 'manage-procedure', {
+    params: [bot, arg('action', v.oneOf('edit', 'resume', 'task')), arg('fields', v.plainObject())],
+    invalid: 'Invalid group workflow.', notes: 'Review an edited plan, re-enable suggestions or draft a checklist for the schedule editor. No tasks or invitations start here.',
+  }),
+  learning('legacyRoles', 'legacy-roles', {
+    returns: 'Earlier pairs and role labels',
+    notes: 'For inspection only. No dialogue, approvals or recommendations.',
+  }),
+  learning('forgetLegacyRoles', 'forget-legacy-roles', {
+    params: [arg('id', v.string({ pattern: 'REPLY_ID' }))], invalid: 'Invalid pair.',
+    returns: 'Remaining pairs', notes: 'Forget only this pair. Refuse a stale revision.',
   }),
   learning('history', 'learning-history', {
     params: [bot, arg('name', v.string())],
@@ -104,12 +124,12 @@ export default [
   // text: a suggested skill as the user edited it before approving.
   learning('decide', 'learning-suggestion', {
     params: [bot, arg('suggestionId', v.string()), arg('decision', v.oneOf('approve', 'reject')), arg('text', v.nullOr(v.string()), { default: null }),
-      arg('revision', v.string({ min: 64, max: 64 }), { optional: true })],
+      arg('revision', v.string({ min: 64, max: 64 }), { optional: true }), arg('validThrough', v.string({ max: 10 }), { optional: true })],
     invalid: 'Invalid suggestion.',
     rules: [['nullUnless', 'text', 'decision', 'approve']],
     returns: 'view',
-    notes: 'Use `approve` or `reject` for a queued suggestion. With `approve`, pass the `revision` from the skill or memory comparison. If the original changed, approval is refused and stays pending. An optional `text` for an editable suggestion replaces the proposal after the usual checks. Check `warning` in the returned view for an incomplete archive.',
-    signature: 'decide(botId, suggestionId, decision, text?, revision?)',
+    notes: 'Use `approve` or `reject` for a queued suggestion. With `approve`, pass the `revision` from the skill or memory comparison. If the original changed, approval is refused and stays pending. A memory approval can set `validThrough` (YYYY-MM-DD, empty to clear). An optional `text` for an editable skill replaces the proposal after the usual checks. Check `warning` in the returned view for an incomplete archive.',
+    signature: 'decide(botId, suggestionId, decision, text?, revision?, validThrough?)',
   }),
   // A personal skill's Markdown for the editor, and saving an edit of it as a new version.
   learning('source', 'learning-source', {

@@ -1,0 +1,1 @@
+Open **Instruction history** in a specialist’s profile to compare earlier instructions, restore a version or undo a restore. Your notebook, schedule and permissions stay in place. Restoring won’t start work.

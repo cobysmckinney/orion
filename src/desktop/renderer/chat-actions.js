@@ -503,7 +503,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
       const botId = Object.hasOwn(entry.learned, 'botId') ? entry.learned.botId : chat.botId ?? null;
       const owner = botId ?? MAIN_BOT;
       if (action === 'view') {
-        if (notebook) showBots(entry.learned.name, entry.learned.status === 'queued' ? 'skills' : 'notebook');
+        if (notebook) showBots(entry.learned.name, 'memory');
         else if (memory) showMemory(owner, entry.learned.name);
         else showBots(owner, 'skills');
         return;

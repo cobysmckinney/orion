@@ -1,5 +1,6 @@
 // Only public catalog information belongs in the library. No accounts are
 // loaded here, even when a bot has enabled a skill that can use an app.
+// An open mail skill checks access by itself (OptionalSkillRow.jsx).
 import { APP_INFO } from '../../apps/directory.js';
 import { OPTIONAL_SKILLS } from '../../optional-skills/catalog.js';
 import { matchingApps } from './app-directory.js';

@@ -1,13 +1,11 @@
 // The curator: a consolidation pass over learned skills. One model call
 // finds groups of near-duplicates from the start of each skill; one call per
 // group then writes the merged skill from the skills' full text. Skills
-// unused for 60 days are flagged. In auto mode merges and archival are
-// applied (history kept, nothing deleted); in suggest mode they are queued
-// for review.
+// unused for 60 days are flagged. A reply save and an inferred skill can
+// have the same provenance. Every merge and archive needs its own decision.
 import { setImmediate as yieldToHost } from "node:timers/promises";
-import { archiveSkill, readSkillFile, skillMatches, skillSnapshot, lastActivity, SKILL_FILE_NAME } from "./skill-store.js";
+import { canCurateSkill, readSkillFile, matchesCuratedSkill, curationSnapshot, lastActivity, SKILL_FILE_NAME } from "./skill-store.js";
 import { extractJson, configuredReviewBudget, reviewChars } from "./reflect.js";
-import { applyMerge } from "./apply.js";
 import { curatorOffset, reserveCuration, markCurated, queueSuggestion } from "./state.js";
 import { redactText } from "./redact.js";
 import { LEARNED_NAME, checkSkillSafety } from "./safety.js";
@@ -22,8 +20,7 @@ const SKIPPED = Symbol("review request skipped");
 const EXCERPT_CHARS = 1_200;
 // The most skill text one merge call is sent: four skills of the largest size
 // a learned skill may have. A group that fits is sent whole. A longer one is
-// merged from the start of each skill, and that merge is only ever queued for
-// review, never applied.
+// merged from the start of each skill, with a warning on the proposal.
 export const MAX_MERGE_SOURCE_CHARS = 4 * MAX_SKILL_CHARS;
 const CUT_NOTE = "[cut: the rest of this skill is not shown]";
 const PARTIAL_REASON = "Written from the first part of each skill (together they are too long to merge in one pass): check that nothing is missing.";
@@ -37,8 +34,9 @@ export function learnedSkillRecords(skills) {
   // into another skill or archived for being unused.
   return skills.filter((skill) => !skill.builtIn && SKILL_FILE_NAME.test(skill.name)).map((skill) => {
     const file = readSkillFile(skill.name);
-    return file?.meta?.origin === "learned" && !file.meta.source
-      ? { name: skill.name, description: file.meta.description, meta: file.meta, body: file.body, path: file.path } : null;
+    return canCurateSkill(file)
+      ? { name: skill.name, description: file.meta.description, meta: file.meta, body: file.body, path: file.path,
+        expected: curationSnapshot(file) } : null;
   }).filter(Boolean);
 }
 
@@ -63,10 +61,6 @@ function mergeCandidates(records, limit) {
 export function unusedSkills(records, now = Date.now()) {
   const cutoff = now - UNUSED_DAYS * 86_400_000;
   return records.filter((record) => lastActivity(record.meta, record.path) < cutoff).map((record) => record.name);
-}
-
-function sameProcedure(before, current) {
-  return current?.meta?.origin === "learned" && !current.meta.source && skillMatches(current, skillSnapshot(before));
 }
 
 function comparisonEntry(record) {
@@ -123,7 +117,7 @@ const mergeFiles = ({ into, from }) => [into, ...from].map((name) => readSkillFi
 // null when one is gone, or was learned from a source (/learn) since the
 // group was found: such a skill is never merged, and its text is not sent.
 export function mergeSources(group, files = mergeFiles(group), limit = configuredReviewBudget()) {
-  if (!files.length || files.some((file) => file?.meta?.origin !== "learned" || file.meta.source)) return null;
+  if (!files.length || files.some(file => !canCurateSkill(file))) return null;
   const skills = files.map(file => ({ name: file.name, text: redactText(file.body).trim() }));
   const whole = { complete: true, skills };
   const fits = candidate => reviewChars(mergePrompt(group, candidate)) <= limit;
@@ -178,11 +172,14 @@ function invalidReply() {
   throw new Error("The skill curator returned an invalid reply. Try again.");
 }
 
-// Has the model write one group's merge. Returns { held, merge?, complete? }:
+// Has the model write one group's merge. Returns { held, merge? }:
 // held is false when no merge came of it, so the group's skills are judged
 // on their own (an unused one may still be archived).
-async function writeMerge(group, callModel, signal, limit) {
+async function writeMerge(group, callModel, signal, limit, byName) {
   const files = mergeFiles(group);
+  // The grouping itself can be out of date. Never send a replacement
+  // procedure for a merge that was inferred from the old one.
+  if (files.some(file => !file || !matchesCuratedSkill(file, byName.get(file.name)?.expected))) return { held: true };
   const sources = mergeSources(group, files, limit);
   if (!sources) return { held: true };
   const reply = await callModel(mergePrompt(group, sources), signal);
@@ -192,20 +189,22 @@ async function writeMerge(group, callModel, signal, limit) {
   if (!skill) return { held: false };
   // The model can have missed a correction to either the skill it would
   // replace or one of those it would archive.
-  if (files.some((file) => !sameProcedure(file, readSkillFile(file.name)))) return { held: true };
-  const reason = sources.complete ? group.reason : `${PARTIAL_REASON} ${group.reason}`.trim();
-  // Both immediate merges and ones approved days later must refer to the
-  // exact procedures the model read. Never store their text in the queue.
-  const expected = Object.fromEntries(files.map(file => [file.name, skillSnapshot(file)]));
-  return { held: true, complete: sources.complete, merge: { into: group.into, from: group.from, skill, reason, expected } };
+  if (files.some(file => !matchesCuratedSkill(readSkillFile(file.name), byName.get(file.name).expected))) return { held: true };
+  const why = group.reason || "These skills appear to describe the same procedure.";
+  const reason = sources.complete ? why : `${PARTIAL_REASON} ${why}`;
+  // Only store revisions of the originals. Read their text at review time.
+  const expected = Object.fromEntries(files.map(file => [file.name, byName.get(file.name).expected]));
+  return { held: true, merge: { into: group.into, from: group.from, skill, reason, expected } };
 }
 
+// Merges and archives are only ever proposed, so what matters is whether
+// the pass left a decision waiting or had to put one off.
 function hasReviewOutcome(results) {
-  return Boolean(results.merged.length || results.archived.length || results.suggested || results.duplicates || results.deferred);
+  return Boolean(results.suggested || results.duplicates || results.deferred);
 }
 
-// Each group commits independently. A later failure must still report
-// pending and deferred decisions, even if this pass saved nothing.
+// Each proposal is queued on its own. A later failure must still report
+// pending and deferred decisions, even if this pass queued nothing new.
 export async function runCurator(options) {
   const results = { merged: [], archived: [], suggested: 0, rejected: 0, unused: [], requests: 0 };
   let outcome;
@@ -214,7 +213,7 @@ export async function runCurator(options) {
   } catch (error) {
     if (!hasReviewOutcome(results)) throw error;
     results.text = changeSummary(results, "The skill review stopped early.");
-    // Live callers can show both the saved changes and the original error.
+    // Live callers can show both the queued changes and the original error.
     // Preserve provider failures and the caller's cancellation unchanged.
     if (options.onPartial) {
       options.onPartial(results);
@@ -223,9 +222,8 @@ export async function runCurator(options) {
     if (options.signal?.aborted || error?.name === "AbortError") throw error;
     throw new Error(results.text, { cause: error });
   }
-  // Withdrawing permission stops the pass without throwing. A merge that
-  // already committed still needs its own versioned Undo notice, and pending
-  // or deferred decisions are reported as they are after a failure.
+  // Withdrawing permission stops the pass without throwing. Pending and
+  // deferred decisions are reported as they are after a failure.
   if (outcome?.interrupted && hasReviewOutcome(outcome)) options.onPartial?.(outcome);
   return outcome;
 }
@@ -246,10 +244,11 @@ async function curate({ skills, callModel, signal, mode = "auto", readMode = () 
     if (latest !== "auto") permitted = latest === "suggest" ? "suggest" : "off";
     return permitted;
   }
-  function suggest(change) {
-    const { status } = queueSuggestion(change);
+  function suggest(change, eligible) {
+    const { status } = queueSuggestion(change, { when: () => currentMode() !== "off" && eligible() });
     if (status === "queued") results.suggested++;
     else if (status === "duplicate") results.duplicates = (results.duplicates ?? 0) + 1;
+    else if (status === "outdated") results.rejected++;
     else results.deferred = (results.deferred ?? 0) + 1;
   }
   // A different chat may own the provider. Reserve only when admitted,
@@ -285,42 +284,30 @@ async function curate({ skills, callModel, signal, mode = "auto", readMode = () 
   const held = new Set();
   for (const group of groups) {
     if (currentMode() === "off") break;
-    const written = await writeMerge(group, request, signal, reviewBudget());
-    const permission = currentMode();
-    if (permission === "off") break;
+    const written = await writeMerge(group, request, signal, reviewBudget(), byName);
+    if (currentMode() === "off") break;
     if (!written.held) continue;
     [group.into, ...group.from].forEach((name) => held.add(name));
-    if (!written.merge) { results.rejected++; continue; }
-    // A merge written from part of the text is the user's to check.
-    if (permission === "suggest" || !written.complete) {
-      if (checkSkillSafety(written.merge.skill).ok) suggest({ kind: "merge", ...written.merge });
-      else results.rejected++;
-      continue;
-    }
-    const result = applyMerge(written.merge);
-    if (result.status === "applied") {
-      results.merged.push(`${group.from.join(", ")} -> ${group.into}`);
-      (results.updates ??= []).push({ name: result.name, version: result.version, text: result.text });
-      if (result.warning) (results.warnings ??= []).push(result.warning);
-    } else results.rejected++;
+    if (!written.merge || !checkSkillSafety(written.merge.skill).ok) { results.rejected++; continue; }
+    suggest({ kind: "merge", ...written.merge }, () =>
+      [group.into, ...group.from].every(name => matchesCuratedSkill(readSkillFile(name), written.merge.expected[name])));
   }
   for (const name of unused) {
     if (held.has(name)) continue;
     // Let a Stop reach us even when every step of this pass uses local files.
     await yieldToHost();
-    const permission = currentMode();
-    if (permission === "off") break;
+    if (currentMode() === "off") break;
     const before = byName.get(name);
-    const stillUnused = (current) => sameProcedure(before, current) && unusedSkills([current], now).length > 0;
-    if (!stillUnused(readSkillFile(name))) continue;
+    const activity = lastActivity(before.meta, before.path);
+    const stillUnused = () => {
+      const current = readSkillFile(name);
+      return matchesCuratedSkill(current, before.expected) && before.meta.last_used === current.meta.last_used &&
+        lastActivity(current.meta, current.path) === activity && unusedSkills([current], now).length > 0;
+    };
+    if (!stillUnused()) continue;
     results.unused.push(name);
-    if (permission === "suggest") {
-      suggest({ kind: "archive", name, expected: skillSnapshot(before), lastUsed: before.meta.last_used ?? "",
-        lastActivity: lastActivity(before.meta, before.path),
-        reason: `Not used for ${UNUSED_DAYS} days.` });
-      continue;
-    }
-    if (archiveSkill(name, { when: file => stillUnused(file) && currentMode() === "auto" }).action === "archived") results.archived.push(name);
+    suggest({ kind: "archive", name, expected: before.expected, lastUsed: before.meta.last_used ?? "",
+      lastActivity: activity, reason: `No use or changes for over ${UNUSED_DAYS} days.` }, stillUnused);
   }
   // Even a local inactivity check covers the week. Otherwise rejecting an
   // archive for the only skill would bring it back on the next turn.
@@ -340,9 +327,7 @@ function curatorSummary(results, total, mode) {
   }
   const parts = [changeSummary(results, intro)];
   if (mode === "off") parts.push("Learning is off.");
-  else if (!hasReviewOutcome(results)) {
-    parts.push(results.unused.length ? `Unused: ${results.unused.join(", ")}.` : "Nothing to change.");
-  }
+  else if (!hasReviewOutcome(results) && !results.rejected) parts.push("Nothing to change.");
   return parts.join(" ");
 }
 
@@ -351,13 +336,10 @@ function changeSummary(results, intro) {
     ? `Used 1 review for ${results.requests} model ${results.requests === 1 ? "request" : "requests"} (up to ${1 + MAX_MERGES} per review).`
     : "No model requests needed."];
   // The desktop shows only the first 300 characters. Keep pending decisions
-  // visible even when the lists of completed changes are long.
+  // visible even when the rest of the summary is long.
   if (results.suggested) parts.unshift(`${results.suggested} ${results.suggested === 1 ? "change" : "changes"} queued for review on the Skills page.`);
   if (results.duplicates) parts.push(`${results.duplicates} ${results.duplicates === 1 ? "suggestion is" : "suggestions are"} already pending.`);
   if (results.deferred) parts.push(`The suggestion queue is full. Deferred ${results.deferred} more.`);
-  if (results.merged.length) parts.push(`Merged: ${results.merged.join("; ")}.`);
-  if (results.warnings) parts.push(...results.warnings);
-  if (results.archived.length) parts.push(`Archived (unused ${UNUSED_DAYS} days): ${results.archived.join(", ")}.`);
-  if (results.rejected) parts.push(`${results.rejected} proposed ${results.rejected === 1 ? "merge was" : "merges were"} rejected by the safety checks.`);
+  if (results.rejected) parts.push(`Skipped ${results.rejected} unsafe or outdated ${results.rejected === 1 ? "change" : "changes"}.`);
   return parts.join(" ");
 }

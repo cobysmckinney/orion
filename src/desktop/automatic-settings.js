@@ -6,8 +6,6 @@ import { actionsEnabled, assignmentBlock, assignmentFolder, watchKey, watchedFol
 import { MAIN_BOT_IDENTITY } from "../bot-mentions.js";
 import { isBotId } from "../bot-tasks.js";
 import { findBot, listBots } from "../bots.js";
-import { teamLearningAllowed } from "../learning/team-chats.js";
-import { teamScope } from "../learning/teamwork.js";
 import { machinePolicy } from "../machine-policy.js";
 import { jobRunMode, readJobs } from "../schedule.js";
 import { canDraft } from "./outreach-drafts.js";
@@ -26,17 +24,14 @@ function folderOption(bot, saved, policy) {
 }
 
 export function automaticOptions(policy = machinePolicy()) {
-  const { folders, mutedFollowUps, mutedActions } = readAutomaticAccess();
+  const { folders } = readAutomaticAccess();
   const drafts = canDraft(policy);
   const bots = [MAIN_BOT_IDENTITY, ...listBots().filter(bot => isBotId(bot.id))];
-  const partners = bots.filter(bot => bot.enabled && bot.outreach_since !== null && jobRunMode(bot) === "auto" &&
-    !mutedFollowUps?.includes(bot.id) && !mutedActions?.includes(bot.id));
-  const teamwork = partners.length > 1 && teamLearningAllowed(policy) && teamScope() !== "off";
   return bots.map(bot => {
     const folder = folderOption(bot, folders?.[bot.id], policy);
     const block = assignmentBlock(bot, policy) ?? (!folder?.key ? "unavailable" : null);
     return { id: bot.id, name: bot.name, enabled: bot.enabled === true, running: bot.last_status === "running",
-      restricted: jobRunMode(bot) !== "auto", drafts, teamwork: teamwork && partners.includes(bot),
+      restricted: jobRunMode(bot) !== "auto", drafts,
       assignment: !block, assignmentBlock: block,
       ...(bot.outreach_since === null && { quiet: true }), ...(bot.starter && { starter: true }),
       ...(folder && { folder: { path: folder.path, scope: folder.scope, changed: folder.changed, revision: folder.revision } }) };

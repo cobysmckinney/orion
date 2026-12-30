@@ -2,6 +2,10 @@
 // from, where it applies, filtering/sorting, validation and replacement links.
 
 import { filterByWords } from './search-view.js';
+import { validMemoryDate } from '../../memory-validity.js';
+
+const fullDay = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeZone: 'UTC' });
+export const memoryDayLabel = value => validMemoryDate(value) ? fullDay.format(new Date(value)) : 'Invalid date';
 
 export const MEMORY_SOURCES = [
   ['inferred', 'Gizmo inferred'],
@@ -42,6 +46,15 @@ export function memorySourceOf(memory) {
 // "Project alpha", "App portal": where a scoped memory applies.
 export function scopeTags(memory) {
   return [memory?.project && `Project ${memory.project}`, memory?.application && `App ${memory.application}`].filter(Boolean);
+}
+
+export function recallDescription(memory) {
+  if (memory.status === 'replaced') return 'Replaced. Kept for review.';
+  if (memory.expired) return 'Expired. Automatic recall has stopped.';
+  if (memory.excluded) return 'Excluded from automatic recall.';
+  const scope = [memory.project && `project “${memory.project}”`, memory.application && `app “${memory.application}”`].filter(Boolean);
+  return scope.length ? `For this topic, the request must also name ${scope.join(' and ')}.` :
+    'This bot can recall the details when the topic matches.';
 }
 
 // Filter keys for a memory's scope: global when unscoped, else project:/app: keys.
@@ -121,6 +134,8 @@ export function memoryFacts(memory, memories = [], when = value => value) {
     facts.push(['Learned in', memory.learnedFrom.sessionId ? memory.learnedFrom.title || 'A saved conversation' : 'A conversation that is no longer saved']);
   }
   if (memory.observedAt) facts.push(['Observed', when(memory.observedAt)]);
+  if (memory.validThrough !== undefined) facts.push(['Valid through', memoryDayLabel(memory.validThrough) +
+    (memory.expired ? '. Expired. Edit the last day to renew it.' : ' (local time).')]);
   if (memory.replacedBy) facts.push(['Replaced by', `${summaryOf(list, memory.replacedBy)}. Gizmo no longer uses this one.`]);
   else if (memory.replaces && list.some(item => item.name === memory.replaces && item.replacedBy === memory.name)) {
     facts.push(['Replaces', `${summaryOf(list, memory.replaces)}. Forgetting this memory makes that one current again.`]);
@@ -151,7 +166,7 @@ export function visibleMemories(memories, { query = '', type = 'all', source = '
 // process. Never show a changed note under an earlier version's match.
 export function relatedRows(memories, hits, filters) {
   const { current } = visibleMemories(memories, filters);
-  const eligible = new Map(current.map(memory => [memory.name, memory.revision]));
+  const eligible = new Map(current.filter(memory => !memory.expired).map(memory => [memory.name, memory.revision]));
   const best = hits.filter(hit => hit.revision && eligible.get(hit.name) === hit.revision).slice(0, 3);
   return current.filter(memory => best.some(hit => hit.name === memory.name));
 }
@@ -218,5 +233,16 @@ export function prepareMemorySave(fields, { editing = false, existingMemories = 
   if (!editing && listOf(existingMemories).some(memory => memory.name === name)) {
     return { error: `A memory named ${name} already exists. Edit it, or choose another short name.`, duplicateName: name };
   }
-  return { payload: { name, description, type, content, create: !editing } };
+  const { validThrough } = fields;
+  if (validThrough !== undefined && validThrough !== '' && !validMemoryDate(validThrough)) return { error: 'Choose a valid last day.' };
+  const scope = {};
+  if (!editing) {
+    for (const key of ['project', 'application']) {
+      const value = (fields[key] ?? '').trim().toLowerCase().replace(/\s+/g, '-');
+      if (!value) continue;
+      if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(value)) return { error: 'Use a short project or app name with letters, numbers, spaces or dashes.' };
+      scope[key] = value;
+    }
+  }
+  return { payload: { name, description, type, content, create: !editing, ...scope, ...(validThrough !== undefined && { validThrough }) } };
 }

@@ -8,14 +8,14 @@ Use when the user asks what this bot remembers, changes a standing preference or
 
 ## Before starting
 
-Identify the fact, the bot and the narrowest useful scope. Check whether the request applies just this time. Keep credentials, private paths and temporary task state out of memory.
+Identify the bot and narrowest useful scope. Check whether the request applies just this time. For a specialist’s standing instructions use teach_bot. Only the user can edit Gizmo’s own standing instructions in Memory. Keep credentials, private paths and temporary task state out of memory.
 
 ## Procedure
 
-1. Use memory_search with a few distinctive words. Check matching names and their project or application. Read a specific record by name before changing it. Resolve conflicting scopes with the user if the choice matters.
-2. If the user asks to save or correct a durable fact, call memory_save with a short name, description, type and concise content. Use the same name to correct it. Keep applicable scope and distinguish a user statement from an inference. Use replaces only to retire a different obsolete entry.
-3. To forget a fact, target the exact record with memory_delete. Check whether an earlier record became active again. Address only the requested fact and avoid quoting deleted details back to the user.
-4. Check the result and search active memories again in the relevant scope. A replaced record can still be found by exact name.
+1. Use memory_search. Check names, project and app. Clarify conflicting scopes and read the exact record before editing.
+2. If the user asks to save or correct a durable fact, call memory_save with name, description, type and concise content. For “through Friday”, set valid_through to the last local day (YYYY-MM-DD), or none to remove it. Ask if unclear. Never infer expiry from age. Preserve scope and distinguish statements from inferences. Correct under the same name. Use replaces only to retire a different fact.
+3. Use memory_delete only on the requested record. Check if an earlier fact became active. Avoid quoting deleted details.
+4. Verify the result by searching the relevant scope. Replaced records remain available by exact name.
 
 ## Pitfalls
 

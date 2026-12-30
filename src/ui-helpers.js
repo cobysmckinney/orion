@@ -142,7 +142,7 @@ function formatMemoryApproval(tool, color) {
   const { name, content, ...fields } = tool.args ?? {};
   if (!tool.effect?.where || !name || typeof content !== "string") return formatGenericApproval(tool, color);
   const labels = { description: "Summary", type: "Type", project: "Project", application: "Application",
-    provenance: "Source label", observed_at: "Observation date", replaces: "Replaces" };
+    provenance: "Source label", observed_at: "Observation date", valid_through: "Valid through (local day)", replaces: "Replaces" };
   const lines = [color.bold(`${tool.effect.where} · ${name}`)];
   for (const [key, value] of Object.entries(fields)) {
     if (value !== undefined) lines.push(`${Object.hasOwn(labels, key) ? labels[key] : key} · ${formatArgValue(value)}`);
@@ -261,12 +261,16 @@ export function createResponseView(ui, hideHostRequests = true) {
         }
       }
     },
-    finish(content, hasTools) {
-      if (hasTools || hiding) return;
+    // answered: the reply is an answer even though it holds a request, the
+    // completion signal. That line stays hidden like any other request.
+    finish(content, hasTools, answered = false) {
+      if (hiding || hasTools && (entry || !answered)) return;
       if (!entry) return show(content);
       showProse(line);
       line = "";
     },
+    // The host's own words, after a finished reply.
+    append(text) { show(text); },
     discard() {
       if (entry) ui.append(entry, "\n[INCOMPLETE - not saved to model history]");
     },

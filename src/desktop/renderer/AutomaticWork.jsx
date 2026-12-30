@@ -53,12 +53,11 @@ export function botChoice(bot, preferences, pause) {
   const messagesOnly = preferences.automaticActions !== true ? 'Private work is off for all bots.'
     : preferences.mutedActions?.includes(bot.id) ? 'Private work is muted in Activity.'
     : bot.restricted ? 'This bot needs your approval for actions.'
-    : !bot.drafts && !bot.assignment && !bot.teamwork ? 'Private work is unavailable under the current permissions.' : '';
+    : !bot.drafts && !bot.assignment ? 'Private work is unavailable under the current permissions.' : '';
   const assignment = !messagesOnly && bot.assignment;
   let why = messagesOnly || [
     bot.drafts && 'Can save drafts and checklists in Files.',
     assignment && 'Can run its saved assignment and create files in Work.',
-    bot.teamwork && 'Can discuss roles under Teamwork settings.',
     assignmentReasons[bot.assignmentBlock],
   ].filter(Boolean).join(' ');
   if (bot.running) why += ' Waiting for this bot’s current run to finish.';
@@ -71,7 +70,7 @@ export function botChoice(bot, preferences, pause) {
 function AutomaticBots({ preferences, pause }) {
   const request = useLoader(api.automaticOptions, Math.floor(useMinute() / 60_000));
   useEffect(() => api.chats.onEvent(event => {
-    if (event.type === 'teamwork-changed' || event.type === 'schedule-changed') request.reload();
+    if (event.type === 'schedule-changed') request.reload();
   }), [request.reload]);
   const { saving, error, run } = useSubmission(async (bot, scope) => {
     request.setData(await api.setAutomaticFolder(bot.id, bot.folder.revision, scope));
@@ -123,7 +122,7 @@ export function AutomaticWorkSettings({ preferences, values, onPreferences }) {
         </label>)}
       </div>
       <div className="automatic-cost subtext">
-        <p id="idle-cost">Across all bots, up to 16 checks, four follow-ups and two private actions in 24 hours, with one action per bot. Missing specialty labels at startup, specialist runs and Teamwork conversations can use additional requests.</p>
+        <p id="idle-cost">Across all bots, up to 16 checks, four follow-ups and two private actions in 24 hours, with one action per bot. Specialist runs can use additional requests.</p>
         <p id="idle-documents">A watched folder can send new filenames to your provider. Choose <strong>Names and documents</strong> to also allow text from up to 20 new text, Markdown, CSV, TSV, Word, Excel, PowerPoint or PDF files per run, each up to 16 MiB.</p>
         <p>Private work cannot replace or delete files, run commands, use connected accounts or send messages to others.</p>
       </div>

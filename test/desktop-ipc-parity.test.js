@@ -155,10 +155,19 @@ test("main checks every call with the same table before its handler runs", () =>
   assert.throws(check("browser:navigate", "t1", 5), /Invalid address\./);
   assert.throws(check("artifacts:show", "chat-x", "x1"), /Invalid artifact\./);
   assert.throws(check("learning-suggestion", null, "s1", "reject", "edited"), /Invalid suggestion\./);
-  assert.throws(check("teamwork-scope", "always"), /Invalid teamwork setting/);
-  assert.throws(check("teamwork-decide", "../other", "approve"), /Invalid teamwork decision/);
-  assert.throws(check("teamwork-decide", "01234567-abcd-0000-aaaa-000000000000", "edit"), /Invalid teamwork decision/);
-  for (const channel of ["memories", "skills", "learning", "memory-save", "memory-recall", "memory-delete", "memory-undo", "learning-edit", "learning-source"]) {
+  for (const name of ["teamwork", "teamwork-scope", "teamwork-decide"]) assert.throws(check(name), /No IPC declaration/);
+  assert.throws(check("forget-legacy-roles", "../other"), /Invalid pair/);
+  assert.throws(check("forget-group-duties", null, "../other"), /Invalid group duties/);
+  const duty = { groupId: "group-01234567", botId: "12345678", duty: "Compare delivery terms" };
+  const submit = plan => check("chats:submit", "chat-0123456789ab", "@Sales", [], [duty.botId], undefined, undefined, plan);
+  assert.doesNotThrow(submit({ duties: [duty] }));
+  for (const plan of [null, {}, { duties: [] }, { duties: [duty, duty] }, { duties: Array(1) },
+    { duties: [duty], savedId: "../bad" }, { duties: [duty], other: "bad" },
+    ...[{ duty: " " }, { duty: "x".repeat(181) }, { duty: "X\nY" }, { groupId: "group-all" },
+      { botId: "../../file" }, { note: "bad" }].map(item => ({ duties: [{ ...duty, ...item }] }))]) {
+    assert.throws(submit(plan), /Check the group duties/);
+  }
+  for (const channel of ["bot-notebook-history", "memories", "skills", "learning", "memory-save", "memory-recall", "memory-delete", "memory-undo", "learning-edit", "learning-source"]) {
     assert.throws(check(channel), /Invalid bot\./);
     assert.throws(check(channel, "../other"), /Invalid bot\./);
   }
@@ -229,6 +238,23 @@ test("dictation sends a checked recording id for a decode and its cancellation, 
   }
 });
 
+test("teaching accepts only scoped confirmations, plain drafts and the latest preview's id on Save", () => {
+  const check = (name, ...args) => contract.checkArguments(methodForChannel("browser:" + name), args);
+  const id = "01234567-8901-2345-6789-abcdef012345";
+  const step = { kind: "input", text: "report_week" };
+  const draft = { name: "Weekly activity", purpose: "Export the report", steps: [step] };
+  assert.deepEqual(check("confirm-teaching-step", "t1", id, 0, step), ["t1", id, 0, step]);
+  assert.deepEqual(check("preview-teaching", "t1", id, draft), ["t1", id, draft]);
+  for (const [operation, ...args] of [
+    ["start-teaching", "t1", "old"], ["confirm-teaching-step", "t1", id, -1, step],
+    ["confirm-teaching-step", "t1", id, 0, { ...step, value: "example" }],
+    ["confirm-teaching-step", "t1", id, 0, { kind: "signin", text: "example" }],
+    ["teaching-action", "t1", id, "run"], ["preview-teaching", "t1", id, { ...draft, botId: null }],
+    ["preview-teaching", "t1", id, { ...draft, steps: [{ ...step, selector: "button" }] }],
+    ["save-teaching", "t1", id, draft], ["try-teaching", "t1", null],
+  ]) assert.throws(() => check(operation, ...args), undefined, operation);
+});
+
 test("the desktop bridge exposes no script library or recorded change methods", () => {
   for (const channel of ["script", "scripts", "script-import", "script-export", "script-delete", "script-restore", "script-import-choose", "change", "changes", "change-folder"]) {
     assert.throws(() => methodForChannel(channel), /No IPC declaration/, channel);
@@ -248,6 +274,10 @@ test("checks fill defaults, send copies and leave out an optional argument not g
   assert.deepEqual(check("use-model", "openai", "gpt", "chat-0123456789ab"), ["openai", "gpt", "chat-0123456789ab"]);
   assert.deepEqual(check("learning-suggestion", "ab112233", "s1", "approve", "edited"), ["ab112233", "s1", "approve", "edited"]);
   assert.deepEqual(check("memories", null), [null]);
+  assert.deepEqual(check("bot-notebook-history", null), [null]);
+  assert.deepEqual(check("bot-notebook-history", "ab112233"), ["ab112233"]);
+  assert.throws(() => check("bot-notebook-history", "main"), /Invalid bot/);
+  assert.throws(() => check("bot-instruction-history", null), /Invalid bot/);
 });
 
 test("every window.orion method is described in PROTOCOL.md", () => {

@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { diffCountText, notebookAuthorText } from './bots-view.js';
+import { MAIN_BOT } from './bot-appearance.js';
 import { useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
 import { Markdown } from './Markdown.jsx';
@@ -19,10 +20,10 @@ function NotebookHistory({ bot, onRestore, saving }) {
   // A change can be saved even if its history entry could not be written.
   const latest = versions?.[0];
   const current = latest?.text === bot.notebook ? latest : null;
-  return <section className="bot-notebook-history" aria-label="Notebook versions">
-    <h2 className="section-title">Notebook versions</h2>
+  return <section className="bot-notebook-history" aria-label="Standing instruction versions">
+    <h3 className="section-title">Standing instruction versions</h3>
     <LoadError request={request} label="notebook versions" loading />
-    {versions?.length === 0 && <Empty title="No versions yet">Changes to the notebook will appear here.</Empty>}
+    {versions?.length === 0 && <Empty title="No versions yet">Changes to these instructions will appear here.</Empty>}
     <div className="rows">{versions?.map(entry => <ExpandableRow key={entry.version}
       title={<><span>Version {entry.version}</span>{entry === current && <span className="tag">Current</span>}</>}
       sub={<div className="row-sub">{notebookAuthorText(entry, whenLabel)} · {entry.at
@@ -38,16 +39,16 @@ function NotebookHistory({ bot, onRestore, saving }) {
 
 function NotebookReview({ text, onReviewed }) {
   return <div className="notebook-review">
-    <p role="status">The notebook changed while you were editing. Review the latest notes below. Your draft is still here.</p>
-    {text ? <Markdown className="notebook-notes" text={text} /> : <p>The notebook is now empty.</p>}
+    <p role="status">The instructions changed while you were editing. Review the latest version below. Your draft is still here.</p>
+    {text ? <Markdown className="notebook-notes" text={text} /> : <p>The saved instructions are now empty.</p>}
     <Button small onClick={onReviewed}>Keep editing my draft</Button>
   </div>;
 }
 
 function NotebookText({ text, preview }) {
   if (text) return <Markdown className="notebook-notes" text={text} />;
-  if (preview) return <p className="subtext">Saving this draft will leave the notebook empty.</p>;
-  return <Empty title="No notes yet">Add a preference or a step you want this bot to remember. You can also teach it by sending a message.</Empty>;
+  if (preview) return <p className="subtext">Saving this draft will clear the standing instructions.</p>;
+  return <p className="subtext">No instructions yet. Add a lasting preference or an exclusion here.</p>;
 }
 
 export function BotNotebook({ bot, limit = 8000, onAction }) {
@@ -87,10 +88,13 @@ export function BotNotebook({ bot, limit = 8000, onAction }) {
     notice.current?.scrollIntoView({ block: 'nearest' });
   });
 
-  return <section className="bot-notebook" aria-label="Notebook" aria-busy={saving}>
-    <PageHeader description="This bot reads these notes before each run.">
+  return <section className="bot-notebook" aria-label="Standing instructions" aria-busy={saving}>
+    <h2 className="section-title memory-heading">Standing instructions</h2>
+    <PageHeader description={bot.id === MAIN_BOT
+      ? 'Gizmo can use these instructions in its own chats and scheduled tasks. Only you can edit them here.'
+      : 'This bot can use these instructions in its chats and tasks. Automatic missions can read them but cannot change them.'}>
       {draft
-        ? <div className="segmented" role="group" aria-label="Notebook editor">
+        ? <div className="segmented" role="group" aria-label="Standing instruction editor">
           <button type="button" aria-pressed={!preview} onClick={() => setPreview(false)}>Write</button>
           <button type="button" aria-pressed={preview} onClick={() => setPreview(true)}>Preview</button>
         </div>
@@ -98,7 +102,7 @@ export function BotNotebook({ bot, limit = 8000, onAction }) {
           <Button icon="history" iconSize={15} aria-expanded={history} disabled={saving}
             onClick={() => setHistory(!history)}>{history ? 'Close versions' : 'Versions'}</Button>
           <Button ref={editButton} variant="primary" icon="pencil" iconSize={16} disabled={saving}
-            onClick={() => edit(bot.notebook)}>Edit notebook</Button>
+            onClick={() => edit(bot.notebook)}>Edit instructions</Button>
         </>}
     </PageHeader>
     {(changed || error) && <div ref={notice} tabIndex={-1} className="notebook-notice">
@@ -107,24 +111,24 @@ export function BotNotebook({ bot, limit = 8000, onAction }) {
     {!draft && history && <>
       <NotebookHistory bot={bot} saving={saving}
         onRestore={(button, version) => run(button, 'restore-notebook-version', { version, revision })} />
-      <h2 className="section-title">Current notes</h2>
+      <h3 className="section-title">Current instructions</h3>
     </>}
     <div className="notebook-content">
-      {draft && <textarea ref={editor} hidden={preview} aria-label="Notebook" aria-describedby="notebook-hint notebook-count"
+      {draft && <textarea ref={editor} hidden={preview} aria-label="Standing instructions" aria-describedby="notebook-hint notebook-count"
         className="bot-notebook-editor" rows={12} value={draft.text} maxLength={limit}
-        placeholder="Add notes, headings or a list…" disabled={saving}
+        placeholder="For North Star Ledger, skip canceled rows." disabled={saving}
         onChange={event => { setDraft({ ...draft, text: event.target.value }); setError(''); }} />}
       {(!draft || preview) && <NotebookText text={draft ? draft.text.trim() : bot.notebook} preview={Boolean(draft)} />}
     </div>
     {draft ? <>
       <div className="notebook-hints spread caption">
-        <span id="notebook-hint">Saving replaces the current notes.</span>
+        <span id="notebook-hint">Saving replaces the current instructions. Keep reusable steps in Skills and progress in task history.</span>
         <span id="notebook-count">{draft.text.length.toLocaleString()} of {limit.toLocaleString()} characters</span>
       </div>
       <div className="editor-actions">
         {draft.text !== bot.notebook && <span className="subtext">Unsaved changes</span>}
         <Button variant="text" disabled={saving} onClick={() => { setDraft(null); setError(''); }}>Cancel</Button>
-        <Button variant="primary" disabled={saving || changed} onClick={event => run(event.currentTarget, 'notebook', draft)}>{saving ? 'Saving…' : 'Save notebook'}</Button>
+        <Button variant="primary" disabled={saving || changed} onClick={event => run(event.currentTarget, 'notebook', draft)}>{saving ? 'Saving…' : 'Save instructions'}</Button>
       </div>
     </> : (bot.notebookUpdated || bot.notebookHasPrevious) && <footer className="notebook-footer wrap-row caption">
       {bot.notebookUpdated && <Updated at={bot.notebookUpdated} />}

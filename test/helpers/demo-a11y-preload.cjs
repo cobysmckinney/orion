@@ -20,7 +20,13 @@ function wrap(value) {
     const off = onEvent(callback);
     return () => { listeners.delete(callback); off(); };
   };
-  value.saveProvider = async (fields) => ({ providers: [{ id: 'a11y-check', name: fields.name, kind: fields.kind, models: [fields.model] }] });
+  value.saveProvider = async fields => {
+    const { id, name, kind, model, toolMode } = fields;
+    window.a11yDemo.providerSaves.push({ id, kind, model, toolMode, hasUrl: 'apiUrl' in fields, hasKey: 'apiKey' in fields });
+    const view = await value.providers();
+    const saved = { id: id ?? 'a11y-check', name, kind, models: [model], toolMode, apiUrl: fields.apiUrl, keyConfigured: kind === 'api' };
+    return { ...view, providers: [...view.providers.filter(entry => entry.id !== saved.id), saved] };
+  };
   const profiles = value.bots.view;
   value.bots.view = async () => {
     const data = await profiles();
@@ -54,6 +60,7 @@ Object.defineProperty(window, 'orion', {
 });
 
 window.a11yDemo = {
+  providerSaves: [],
   deliver: (event) => { for (const listener of [...listeners]) listener(event); },
   // Deliver the activation now, but hold the reply until another bot is selected.
   holdBotOpen() {

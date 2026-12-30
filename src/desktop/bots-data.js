@@ -2,22 +2,26 @@
 // tested directly. Every write validates its input here; the renderer is
 // never trusted.
 import { isRecord as record } from '../is-record.js';
+import { instructionHistory } from '../bot-instructions.js';
 import {
   listBots, botRemovalCheck, findBot, createBotAsync, updateBotAsync, allowBotWork, changeBotComputer, queueBotRunAsync, deleteBotAsync, writeNotebookAsync, restorePreviousNotebookAsync, restoreNotebookVersionAsync, notebookHistory,
   readNotebook, notebookInfo, recentRuns, botTeachPrompt, unreportedRuns, unreportedRunCount, markRunsReportedAsync, runReportPost,
-  MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId,
+  MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId, restoreInstructionsAsync,
 } from '../bots.js';
 import { missionDelivery, missionDeliveries } from '../automatic-work.js';
 import { intactJobs, jobWorkspaceMissing, readJobs } from '../schedule.js';
 import { taskSourceLimits } from './task-source-limits.js';
 import { grantOwner } from '../grant-owner.js';
 import { hasTaskThread, MAX_BOTS, ownerOf } from '../bot-tasks.js';
-import { MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
+import { MAIN_BOT_IDENTITY, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
+import { workAlone } from '../bot-intent.js';
 import { matchSpecialists } from '../bot-specialists.js';
+import { resolveDuties, preferredProcedure, disputeGroupWork } from './group-duties.js';
+import { boardDirectory, invitationCheck, sameMember } from './board-directory.js';
 import { groupRoster } from '../bot-groups.js';
 import { createPreferences } from './preferences.js';
 import { botComputer, botFolderUnavailable, checkBotFolder, computerLocations, computerSettings, checkProfileKey } from '../bot-computer.js';
-import { savedSpecialty } from '../bot-profile.js';
+import { savedSpecialty, savedContributions } from '../bot-profile.js';
 import { inferredSpecialty } from '../bot-specialty.js';
 import { hasBotProfile } from './browser-profiles.js';
 import { listSessions } from '../sessions.js';
@@ -83,44 +87,48 @@ export function botChatSession(id, clearedThrough = null) {
   } catch { return null; }
 }
 
-function boardMember({ id, name, handle, specialty }, bots) {
-  if (id === MAIN_BOT_IDENTITY.id) return { id, name, handle, specialty };
+function boardMember({ id, name, handle, specialty, contributions, revision }, bots) {
+  if (id === MAIN_BOT_IDENTITY.id) return { id, name, handle, specialty, revision };
   const profile = bots.find(bot => bot.id === id);
   let directory;
   try { directory = defaultFolder(profile) ?? profile.workspace; }
   catch { throw new Error('A mentioned bot’s folder is unavailable. Right-click the bot and choose Folder and browser profile.'); }
-  return { id, name, handle, specialty, directory, mission: profile.prompt, notebook: readNotebook(id) };
+  return { id, name, handle, specialty, revision, ...(contributions && { contributions }), directory, mission: profile.prompt, notebook: readNotebook(id) };
 }
 
 // Keep just the identities of potential guests. After approval, a renamed
 // bot or a replacement with the same handle must not inherit the invitation.
 function approvedMember(target) {
-  const jobs = intactJobs();
-  if (!jobs) return null;
-  const bots = listBots(jobs);
-  const match = botRosterHandles(bots, inferredSpecialty).find(bot => bot.id === target.id);
-  if (!match || match.handle !== target.handle || match.name !== target.name) return null;
+  const { bots, roster } = boardDirectory();
+  const match = roster.find(bot => bot.id === target.id);
+  if (!sameMember(match, target)) return null;
   return boardMember(match, bots);
 }
 
-function boardFor(text, lead, roster, bots, members = []) {
+function boardFor(text, lead, roster, bots, members = [], invited = []) {
   const seated = new Set([lead.id, ...members.map(member => member.id)]);
-  // An unavailable guest must not claim a topic before a working alternative
-  // can match it. Keep the lead and seated guests in the ranking.
-  const unavailable = new Set(bots.filter(bot => !seated.has(bot.id) && botFolderUnavailable(bot)).map(bot => bot.id));
-  const candidates = roster.filter(bot => !seated.has(bot.id) && !unavailable.has(bot.id));
+  // Resolve handles and public roles before filtering. A missing folder must
+  // not let an unavailable profile hide another match for the same topic.
+  const profiles = new Map(bots.map(bot => [bot.id, bot]));
+  const candidates = roster.filter(({ id, revision }) => revision && !seated.has(id));
   // Match locally only if this turn allows new guests. Never pass other
   // bots' instructions, notebooks or scheduled tasks to the deciding bot.
   return { lead, members, text: text.trim(), candidates, approvedMember,
-    specialists: signal => matchSpecialists(text, bots.filter(bot => !unavailable.has(bot.id)), signal) };
+    memberCurrent: invitationCheck(lead, invited),
+    findProcedure: guests => preferredProcedure(text, lead, guests),
+    specialists(signal) {
+      // A tie belongs to someone already doing the work.
+      const roles = [lead, ...members, ...candidates].filter(bot => profiles.has(bot.id)).map(({ id, name, specialty, contributions }) =>
+        ({ id, name, specialty, contributions, prompt: specialty || contributions ? undefined : profiles.get(id).prompt }));
+      return matchSpecialists(text, roles, signal);
+    } };
 }
 
 // The composer authorizes only the selected ids. Resolve them from one
 // current directory snapshot. Bot-initiated invitations check their own rule.
-export function invitedBots(text, sender, ids) {
+export function invitedBots(text, sender, ids, assignments) {
   if (!Array.isArray(ids) || !ids.length || ids.length > MAX_BOTS) throw new Error('Check the bots mentioned in your message.');
-  const bots = listBots(intactJobs() ?? []);
-  const roster = botRosterHandles(bots, inferredSpecialty);
+  const { bots, roster } = boardDirectory();
   const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
   const groups = groupRoster(createPreferences().read().botGroups, roster);
   const peers = invitationPeers(roster, groups, lead?.id);
@@ -130,21 +138,22 @@ export function invitedBots(text, sender, ids) {
       recipients.length !== ids.length || recipients.some(({ id }, index) => id !== ids[index])) {
     throw new Error('The bot list changed. Check your @mentions and try again.');
   }
+  const duties = resolveDuties(assignments, mentions, lead, bots, roster, groups);
   const members = recipients.map(bot => boardMember(bot, bots));
-  return { ...boardFor(text, lead, roster, bots, members), inviteAll: mentions.inviteAll };
+  return { ...boardFor(text, lead, roster, bots, members, mentions.invited), inviteAll: mentions.inviteAll, ...duties };
 }
 
 // A follow-up is a new invitation to a subset of the last contributors.
 // Resolve their public identities first. The engine gets their current
 // private briefs only after checking the policy for this request.
 function continuingBots(text, sender, previous) {
-  const bots = listBots(intactJobs() ?? []);
-  const roster = botRosterHandles(bots, inferredSpecialty);
+  const { bots, roster } = boardDirectory();
   const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
   const members = previous.map(item => roster.find(bot =>
-    bot.id === item.id && bot.id !== lead?.id && bot.name === item.name && bot.handle === item.handle));
+    bot.id !== lead?.id && sameMember(bot, item)));
   if (!lead || members.some(member => !member)) throw new Error('The bot list changed. Check who should continue this work.');
-  return { ...boardFor(text, lead, roster, bots, members), previous };
+  // The preview fixes the whole audience, even with automatic invitations.
+  return { lead, members, text: text.trim(), previous, approvedMember, memberCurrent: invitationCheck(lead, []), candidates: [] };
 }
 
 // What the chat manager (chats.js) needs for a bot's chat: the bot's name,
@@ -152,14 +161,15 @@ function continuingBots(text, sender, previous) {
 export const botChatDirectory = Object.freeze({
   invitedBots,
   continuingBots,
+  disputeGroupWork,
   // Ordinary drafts only. Browser notes and attachment descriptions are
   // added to the lead's input later, never to the shareable message.
-  invitationOptions(text, sender) {
-    if (!text.trim() || text.trimStart().startsWith('/')) return null;
-    const bots = listBots(intactJobs() ?? []);
-    const roster = botRosterHandles(bots, inferredSpecialty);
+  // A private edit in the author's own chat still needs its board to retry.
+  invitationOptions(text, sender, alone = false) {
+    if (!text.trim() || text.trimStart().startsWith('/') || (!alone && workAlone(text))) return null;
+    const { bots, roster } = boardDirectory();
     const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
-    if (!lead || roster.length < 2) return null;
+    if (!lead?.revision) return null;
     const board = boardFor(text, lead, roster, bots);
     return board.candidates.length ? board : null;
   },
@@ -232,11 +242,16 @@ export function recentBotReports(id, jobs = readJobs(), history) {
   return recentRuns(id, RECENT_REPORTS, jobs, undefined, history, missionDeliveries(bot));
 }
 
+function notebookView(id) {
+  const info = notebookInfo(id);
+  return { notebook: info.text, notebookRevision: info.revision, notebookUpdated: info.updated, notebookHasPrevious: info.hasPrevious };
+}
+
 function botView(bot, jobs, history, folders) {
-  const notebook = notebookInfo(bot.id);
   const mission = missionResults(bot, history);
   const unreadReports = jobs.reduce((n, job) => n + (job.ownerBotId === bot.id ? history.get(job.id).newResults : 0), mission.newResults);
   const specialty = savedSpecialty(bot.specialty);
+  const contributions = savedContributions(bot.contributions);
   const suggestion = inferredSpecialty(bot);
   const folderUnavailable = botFolderUnavailable(bot, folders);
   let locations;
@@ -246,13 +261,13 @@ function botView(bot, jobs, history, folders) {
     id: bot.id, name: bot.name, mission: bot.prompt, schedule: bot.schedule ?? null, workspace: bot.workspace,
     ...(bot.starter === MORNING_BRIEFING && { briefingSkill: hasBriefingSkill(bot.id) }),
     ...(bot.outreach_since !== undefined && { quiet: bot.outreach_since === null }),
-    ...(specialty && { specialty }),
+    ...(specialty && { specialty }), ...(contributions && { contributions }),
     ...(suggestion !== undefined && { inferredSpecialty: suggestion }),
     ...jobTimingView(bot), computer: computerSettings(bot), locations, ...(folderUnavailable && { folderUnavailable }),
     lastStatus: bot.last_status, lastError: typeof bot.last_error === 'string' ? bot.last_error : null,
     lastSession: history.get(bot.id).lastSession, runs: bot.runs ?? 0, createdAt: bot.created_at ?? null, ...jobModeView(bot),
     ...(hasBotProfile(bot.computer?.key) ? { hasPrivateBrowser: true } : {}),
-    notebook: notebook.text, notebookRevision: notebook.revision, notebookUpdated: notebook.updated, notebookHasPrevious: notebook.hasPrevious,
+    ...notebookView(bot.id),
     recentRuns: recentBotReports(bot.id, jobs, history), teachPrompt: botTeachPrompt(),
     ...mission, unreadReports,
   };
@@ -267,7 +282,7 @@ export function botsView(prepared) {
     const jobs = readJobs();
     const history = reportHistory(jobs.filter(ownerOf), prepared);
     const folders = new Map();
-    bots = { bots: listBots(jobs).map(bot => botView(bot, jobs, history, folders)) };
+    bots = { bots: listBots(jobs).map(bot => botView(bot, jobs, history, folders)), mainNotebook: notebookView(MAIN_BOT_IDENTITY.id) };
   }
   catch (error) { bots = { bots: [], error: error.message }; }
   return { scheduler: schedulerView(), ...bots, limits, workspace: process.cwd() };
@@ -277,6 +292,7 @@ export const botsViewAsync = () => reportView(botsView, true);
 
 function checkFields(fields) {
   if (!record(fields) || !shortText(fields.name, 200) || !shortText(fields.mission, MAX_MISSION_CHARS) ||
+      (fields.suggestSpecialty !== undefined && typeof fields.suggestSpecialty !== 'boolean') ||
       !(fields.schedule === null || shortText(fields.schedule, 200))) {
     throw new Error('Invalid bot.');
   }
@@ -302,7 +318,7 @@ export async function createBotFromDesktop(fields, workspace) {
   checkFields(fields);
   const firstTask = fields.firstTask == null ? null : desktopTask(fields.firstTask);
   if (firstTask && (fields.firstTask.botId != null || fields.schedule !== null)) throw new Error('Invalid starter task.');
-  const bot = await createBotAsync({ name: fields.name, mission: fields.mission, specialty: fields.specialty, schedule: fields.schedule, workspace,
+  const bot = await createBotAsync({ name: fields.name, mission: fields.mission, specialty: fields.specialty, contributions: fields.contributions, schedule: fields.schedule, workspace,
     firstTask, ...creationOptions(fields, firstTask) });
   if (bot.starter === MORNING_BRIEFING) {
     try { await addBriefingSkill(bot); }
@@ -348,7 +364,8 @@ function notebookRevision(payload) {
 }
 
 export async function botActionFromDesktop(id, action, payload, { checkIdle, waitForDownloads, computerChanged, closeBot, clearBotProfile } = {}) {
-  const bot = validBotId(id) && findBot(id);
+  const mainNotes = id === MAIN_BOT_IDENTITY.id && ['notebook', 'restore-notebook', 'restore-notebook-version'].includes(action);
+  const bot = mainNotes ? MAIN_BOT_IDENTITY : validBotId(id) && findBot(id);
   if (!bot) throw new Error('That bot no longer exists.');
   if (action === 'run') await queueBotRunAsync(id);
   else if (action === 'allow-follow-ups' || action === 'allow-actions') await allowBotWork(id, action === 'allow-actions');
@@ -367,10 +384,10 @@ export async function botActionFromDesktop(id, action, payload, { checkIdle, wai
     await updateBotAsync(id, { schedule: payload });
   } else if (action === 'profile') {
     checkFields({ ...payload, schedule: null });
-    await updateBotAsync(id, { name: payload.name, mission: payload.mission, specialty: payload.specialty });
+    await updateBotAsync(id, { name: payload.name, mission: payload.mission, specialty: payload.specialty, contributions: payload.contributions });
   } else if (action === 'edit') {
     checkFields(payload);
-    await updateBotAsync(id, { name: payload.name, mission: payload.mission, specialty: payload.specialty, schedule: payload.schedule });
+    await updateBotAsync(id, { name: payload.name, mission: payload.mission, specialty: payload.specialty, contributions: payload.contributions, schedule: payload.schedule });
   } else if (action === 'notebook') {
     const text = record(payload) ? payload.text : payload;
     if (!shortText(text, MAX_NOTEBOOK_CHARS + 1_000)) throw new Error('Invalid notebook.');
@@ -386,11 +403,27 @@ export async function botActionFromDesktop(id, action, payload, { checkIdle, wai
   return botsViewAsync();
 }
 
+// History is loaded for one comparison only, never sent with the roster.
+export function instructionHistoryView(id) {
+  const bot = validBotId(id) && findBot(id);
+  if (!bot) throw new Error('That bot no longer exists.');
+  return instructionHistory(bot);
+}
+
+export async function restoreInstructionsFromDesktop(id, version, revision, undo) {
+  if (!validBotId(id) || !Number.isSafeInteger(version) || version < 1 ||
+      typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision) || typeof undo !== 'boolean') {
+    throw new Error('Invalid instruction revision.');
+  }
+  if (!findBot(id)) throw new Error('That bot no longer exists.');
+  return instructionHistory(await restoreInstructionsAsync(id, { version, revision, undo }));
+}
+
 // The notebook history of one bot, newest first (notebookHistory in
 // src/bots.js): who wrote each version and when, its text, and the line diff
 // from the version before it.
 export function notebookHistoryView(id) {
-  if (!validBotId(id) || !findBot(id)) throw new Error('That bot no longer exists.');
-  return notebookHistory(id).map(({ version, at, by, run, from, chars, diff, text }) =>
+  if (id !== null && (!validBotId(id) || !findBot(id))) throw new Error('That bot no longer exists.');
+  return notebookHistory(id === null ? MAIN_BOT_IDENTITY.id : id).map(({ version, at, by, run, from, chars, diff, text }) =>
     ({ version, at, by, run: run ?? null, from: from ?? null, chars, diff, text }));
 }

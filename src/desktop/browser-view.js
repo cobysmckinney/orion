@@ -26,6 +26,7 @@
 // rendering and answering input, a view in a hidden window does not.
 import { app, BrowserWindow, WebContentsView, dialog, session, shell } from "electron";
 import { once } from "node:events";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { canGoBack, createPageDriver, PageRefusal } from "./browser-driver.js";
@@ -48,6 +49,7 @@ import { createBookmarkStore, MAX_LISTED_BOOKMARKS } from "../browser/bookmarks.
 import { filterBookmarks } from "../browser/bookmark-search.js";
 import { activityOf, targetName } from "../browser/activity.js";
 import { createBrowserProfiles } from "./browser-profiles.js";
+import { createBrowserTeaching, teachingView } from "./browser-teaching.js";
 import { BLANK, createPageRestoration, createTabLifecycle, detachView } from "./browser-tab-lifecycle.js";
 import { createVisitStore, visitUrl, MAX_LISTED_VISITS } from "../browser/visits.js";
 import { writeOutputFile } from "../output-files.js";
@@ -118,7 +120,7 @@ const scopeKey = ({ run = null, chat = null } = {}) => (run ? `run:${run}` : typ
 // then the user's message in that chat (src/desktop/chats.js handBackNote).
 export function createBrowserManager({ profilePath, send = () => {}, screenshots = createScreenshotStore(), onHandoff = () => {}, handoffLimitMs = HANDOFF_LIMIT_MS,
   bookmarks = createBookmarkStore(), chatWorking = () => false, maxChatTabs = MAX_CHAT_TABS, maxLoadedTabs = MAX_LOADED_TABS, restoreTimeoutMs, visits = createVisitStore(),
-  onHandBackNote = () => {}, computerForChat = () => null, onTabsChanged = () => {} } = {}) {
+  onHandBackNote = () => {}, computerForChat = () => null, onTabsChanged = () => {}, chats } = {}) {
   const tabs = new Map();
   const downloads = [];
   let nextFinishOrder = 1;
@@ -369,9 +371,10 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       // Gizmo handed this tab to the user: { reason, waiting } (waiting: it
       // holds its work until they hand it back), or null.
       handoff: tab.handoff ? { reason: tab.handoff.reason, waiting: tab.handoff.waiting, ...(tab.handoff.since ? { since: tab.handoff.since } : {}) } : null,
-      // The user took this tab over: { since, waiting } (waiting: an
-      // operation of Gizmo's waits for them to hand it back), or null.
-      takenOver: tab.takenOver ? { since: tab.takenOver.since, waiting: tab.takenOver.waiting > 0 } : null,
+      // Only control identity and teaching status travel with tab updates.
+      // The draft itself is available only on explicit review.
+      takenOver: tab.takenOver ? { id: tab.takenOver.id, since: tab.takenOver.since, waiting: tab.takenOver.waiting > 0,
+        teaching: teachingView(tab.takenOver.teaching) } : null,
     };
   }
 
@@ -833,6 +836,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     onPage("page-title-updated", () => { retitled(tab); publishSoon(); });
     onPage("render-process-gone", (_event, details) => {
       if (details.reason === "clean-exit") return;
+      if (tab.takenOver) tab.takenOver.teaching = null;
       tab.crashed = true;
       tab.opening = false;
       tab.loadStage = null;
@@ -1098,7 +1102,23 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     return load ? useTab(tab) : tab;
   }
 
+  // Teaching follows one selected tab, even if the user opens a sign-in
+  // popup. No other tab can add steps or take the place of the original.
+  function teachingControl(id, { starting = false, discarding = false } = {}) {
+    const tab = userTab(id, { wake: false });
+    const control = tab.takenOver;
+    if (!chatInView || windowless || !mainWindow || (!discarding && activeIn(tab.scope) !== id) || !livePage(tab) || tab.crashed ||
+        !control || control.posting || tab.running || tab.handoff?.waiting) {
+      throw new Error("Select the tab and take over before teaching.");
+    }
+    if (starting && [...tabs.values()].some(other => other.scope === tab.scope && other.takenOver?.teaching)) {
+      throw new Error("Finish teaching in the other tab first.");
+    }
+    return { control, chatId: chatInView };
+  }
+
   const user = {
+    ...createBrowserTeaching({ controlFor: teachingControl, publish, chats }),
     state: view,
     open(address, chatId) {
       const url = address === undefined || address === "" ? BLANK : addressToUrl(address);
@@ -1200,7 +1220,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     takeOver(id) {
       const tab = userTab(id);
       if (tab.takenOver || tab.handoff?.waiting) return false;
-      tab.takenOver = { since: Date.now(), waiting: 0, waiters: new Set() };
+      tab.takenOver = { id: randomUUID(), since: Date.now(), waiting: 0, waiters: new Set() };
       giveControlToUser(tab);
       recordDiagnostic("browser_take_over", { kind: "taken" });
       publish();
@@ -1466,6 +1486,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   function endTakeOver(tab, outcome, note = "") {
     const takeOver = tab.takenOver;
     if (!takeOver) return;
+    // Invalidate pending confirmations and saves before any waiter wakes.
+    takeOver.teaching = null;
     tab.takenOver = null;
     recordDiagnostic("browser_take_over", { kind: outcome, count: takeOver.waiters.size });
     if (takeOver.waiters.size) for (const waiter of takeOver.waiters) waiter(outcome, note);

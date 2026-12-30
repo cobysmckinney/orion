@@ -15,7 +15,7 @@ const {
 
 const {
   MEMORY_TYPES, MemoryPage, MemoryEditor, MemoryDetails, MemoryRow,
-  MemoryNotice, MemoryFilters, SuggestedMemory,
+  MemoryNotice, MemoryFilters, SuggestedMemory, SuggestedInstructions,
 } = await import("../src/desktop/renderer/MemoryPage.jsx");
 
 const NOOP = () => {};
@@ -171,6 +171,44 @@ test("memory-view: save validation rejects blank/unsluggable inputs and detects 
   });
 });
 
+test("new facts use named project and app scopes, while edits cannot change them", () => {
+  const fields = { description: "Invoice prefix", type: "fact", content: "Amber.", project: "North Star", application: "Ledger" };
+  const { payload } = prepareMemorySave(fields);
+  assert.deepEqual([payload.project, payload.application], ["north-star", "ledger"]);
+  for (const project of ["../../", "资料", "-ledger", "a".repeat(65)]) {
+    assert.match(prepareMemorySave({ ...fields, project }).error, /project or app/);
+  }
+  const edit = prepareMemorySave({ ...fields, name: "billing" }, { editing: true });
+  assert.ok(!("project" in edit.payload) && !("application" in edit.payload));
+  assert.match(markup(MemoryDetails, { memory: fields, memories: [] }), /project “North Star” and app “Ledger”/);
+  assert.match(markup(MemoryDetails, { memory: { ...fields, excluded: true }, memories: [] }), /Excluded from automatic recall/);
+});
+
+test("pending standing instructions show the entire proposal as text and prevent stale approval", () => {
+  const bot = { notebook: "Current rule.", notebookRevision: 7 };
+  const item = { id: "s-2", preview: "<b>Proposed</b>\nSkip canceled rows.", notebookRevision: 7 };
+  const html = markup(SuggestedInstructions, { bot, item, onDecide: NOOP });
+  assert.match(html, /Current rule\.[\s\S]*&lt;b&gt;Proposed&lt;\/b&gt;\nSkip canceled rows\./);
+  assert.doesNotMatch(html, /<b>|disabled=""/);
+  const stale = markup(SuggestedInstructions, { bot: { ...bot, notebookRevision: 8 }, item, onDecide: NOOP });
+  assert.match(stale, /out of date[\s\S]*disabled="">Replace instructions/);
+  assert.doesNotMatch(stale, /disabled="">Reject/);
+});
+
+test("the last day is editable during review and expiry stays distinct from exclusion and replacement", () => {
+  const item = { id: "s-1", title: "Temporary", preview: "Pickup", validThrough: "2099-03-12" };
+  const html = markup(SuggestedMemory, { item, onDecide: NOOP });
+  assert.match(html, /type="date" aria-label="Valid through"[^>]*value="2099-03-12"/);
+  assert.match(html, /last local day for recall.*2099/);
+  const memory = { ...FIXTURES[1], expired: true, excluded: true, validThrough: "2001-03-12" };
+  assert.match(markup(MemoryRow, { memory }), /Expired[\s\S]*Recall off/);
+  assert.match(markup(MemoryDetails, { memory, memories: [memory] }), /Expired.*Edit the last day/);
+  assert.match(markup(MemoryEditor, { memory }), /value="2001-03-12"[\s\S]*Automatic recall will stay off/);
+  assert.equal(prepareMemorySave(memory, { editing: true }).payload.validThrough, memory.validThrough);
+  assert.equal(prepareMemorySave({ ...memory, validThrough: "" }, { editing: true }).payload.validThrough, "");
+  assert.match(prepareMemorySave({ ...memory, validThrough: "2027-02-29" }, { editing: true }).error, /valid last day/);
+});
+
 test("memory-view: confirming inferred memories and replacement/reactivation tracking", () => {
   assert.equal(canConfirmMemory(FIXTURES[1]), true, "active inferred memory can be confirmed");
   assert.equal(canConfirmMemory(FIXTURES[0]), false, "legacy memory is not inferred");
@@ -287,20 +325,25 @@ test("MemoryDetails, MemoryEditor, MemoryNotice, MemoryFilters and SuggestedMemo
     item: { id: "s-1", name: "prefers-tea", title: "Prefers green tea", preview: "Green tea.", createdAt: "2026-09-20T09:00:00.000Z" },
     pending: true, onDecide: NOOP,
   });
-  assert.match(pendingSuggestion, /disabled="">Remember this<\/button>/);
-  assert.match(pendingSuggestion, /disabled="">Reject<\/button>/);
+  assert.match(pendingSuggestion, /<button[^>]* disabled=""[^>]*>Remember this<\/button>/);
+  assert.match(pendingSuggestion, /<button[^>]* disabled=""[^>]*>Reject<\/button>/);
+  assert.match(pendingSuggestion, /aria-label="Remember this · Prefers green tea"/);
+  assert.match(pendingSuggestion, /aria-label="Reject suggested memory prefers-tea"/);
 
   const replacement = { id: "s-2", name: "new-deadline", title: "New deadline", preview: "Wednesday",
+    project: "supply", application: "calendar",
     replaces: "reports", previous: { description: "Reporting rules", content: "Tuesday\nKeep receipts.\n<img src=x>" } };
   const comparison = markup(SuggestedMemory, { item: replacement, onDecide: NOOP });
   assert.match(comparison, /class="row-body"/);
   assert.doesNotMatch(comparison, /aria-expanded|hidden=""/);
+  assert.match(comparison, /project “supply” and app “calendar”/);
+  assert.match(comparison, /aria-label="Replace memory reports"/);
   assert.match(comparison, /Current memory[\s\S]*reports[\s\S]*Reporting rules[\s\S]*Tuesday\nKeep receipts\.\n&lt;img src=x&gt;/);
   assert.match(comparison, /Proposed replacement[\s\S]*new-deadline[\s\S]*Wednesday[\s\S]*Replace memory/);
   assert.doesNotMatch(comparison, /<img|disabled=""/);
   const stale = markup(SuggestedMemory, { item: { ...replacement, previous: undefined, stale: true }, onDecide: NOOP });
-  assert.match(stale, /out of date[\s\S]*disabled="">Replace memory<\/button>/);
-  assert.doesNotMatch(stale, /disabled="">Reject|Keep receipts/);
+  assert.match(stale, /out of date[\s\S]*<button[^>]* disabled=""[^>]*>Replace memory<\/button>/);
+  assert.doesNotMatch(stale, /<button[^>]* disabled=""[^>]*>Reject|Keep receipts/);
   assert.match(markup(MemoryDetails, { memory: { ...FIXTURES[0], undoVersion: 1 }, memories: FIXTURES, onUndo: NOOP }), /Undo memory update/);
   assert.doesNotMatch(markup(MemoryDetails, { memory: FIXTURES[0], memories: FIXTURES, onUndo: NOOP }), /Undo memory update/);
 

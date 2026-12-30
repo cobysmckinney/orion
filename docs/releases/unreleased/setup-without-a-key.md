@@ -1,0 +1,1 @@
+In first-run setup, choose **I don't have a key** to try a signed-in Codex or Claude Code client, connect a local Ollama or LM Studio server, or copy a request for access. You can return to your server address and model without keeping a typed key.

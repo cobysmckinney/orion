@@ -1,0 +1,1 @@
+When you invite a group, choose **Assign duties** to divide the work. Save a successful split from **Reuse this task** on the reply and choose it again when you need it. Bots no longer discuss roles while idle. You can inspect or forget earlier agreements in **Settings → Data and transfer**.

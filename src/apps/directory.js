@@ -26,7 +26,7 @@ const apps = [
   },
   {
     id: "slack", name: "Slack", category: "Communication",
-    description: "Recent messages in public channels the bot has joined",
+    description: "Catch up on recent messages only in public channels the bot has joined",
     reads: ["Names of public channels the Slack bot has joined", "Recent messages, authors, timestamps and reply counts in those channels"],
   },
   {
@@ -61,7 +61,7 @@ const apps = [
   },
   {
     id: "dropbox", name: "Dropbox", category: "Files",
-    description: "File search and folder listings",
+    description: "Find files by name and list folders. File contents stay in Dropbox.",
     reads: ["File and folder names and paths", "File sizes and modification dates. File contents stay in Dropbox."],
   },
   {

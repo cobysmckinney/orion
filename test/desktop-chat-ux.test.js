@@ -53,12 +53,14 @@ test("the desktop command list has every command, everyday ones first, terminal-
   assert.ok(DESKTOP_COMMAND_DETAILS.every((item) => typeof item.usage === "string"));
 });
 
-test("typing / lists every desktop command, and more text finds commands by prefix, then by name or description", () => {
-  const all = commandSuggestions("/", DESKTOP_COMMAND_DETAILS, false);
+test("a bare slash offers common actions and typing searches every desktop command by prefix, name or description", () => {
+  const shortlist = names(commandSuggestions("/", DESKTOP_COMMAND_DETAILS, false));
+  assert.deepEqual(shortlist, ["/task", "/continue", "/schedule", "/skills", "/model", "/help"]);
   const topLevel = COMMANDS.filter((entry) => entry.description && entry.desktop !== false).map((entry) => entry.name);
-  assert.deepEqual(names(all).sort(), topLevel.sort(), "every desktop command, no cap and no subcommands");
-  for (const hidden of ["/exit", "/update", "/attach"]) assert(!names(all).includes(hidden), hidden);
-  for (const everyday of ["/skills", "/model", "/schedule", "/usage", "/context"]) assert(names(all).slice(0, 12).includes(everyday), `${everyday} is near the top`);
+  for (const command of topLevel) assert(names(commandSuggestions(command, DESKTOP_COMMAND_DETAILS, false)).includes(command), command);
+  assert.equal(names(commandSuggestions("/deb", DESKTOP_COMMAND_DETAILS, false))[0], "/debug");
+  assert.equal(names(commandSuggestions("/too", DESKTOP_COMMAND_DETAILS, false))[0], "/tools");
+  assert.equal(names(commandSuggestions("/conf", DESKTOP_COMMAND_DETAILS, false))[0], "/config");
   assert.equal(names(commandSuggestions("/sch", DESKTOP_COMMAND_DETAILS, false))[0], "/schedule");
   assert.equal(names(commandSuggestions("/usage", DESKTOP_COMMAND_DETAILS, false))[0], "/usage");
   assert(names(commandSuggestions("/token", DESKTOP_COMMAND_DETAILS, false)).includes("/usage"), "found by its description");

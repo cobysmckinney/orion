@@ -6,7 +6,9 @@ import { basename, dirname, extname, join, sep } from "node:path";
 import { loadApprovalRules } from "./approvals.js";
 import { accessRevision, backgroundAllowed, readAutomaticAccess, subscribed } from "./automatic-access.js";
 import { botComputer, checkBotFolder } from "./bot-computer.js";
+import { instructionVersion, restoredInstructions } from "./bot-instructions.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotId, isBotJob } from "./bot-tasks.js";
+import { notebookInfo, notebookVersion, validateNotebook } from "./bots.js";
 import { coveredByFileRule, eventFolder, folderSnapshot } from "./event-files.js";
 import { destinationIdentity, observeFile } from "./document-readiness.js";
 import { containsSecret } from "./learning/redact.js";
@@ -58,11 +60,17 @@ export function watchedFolder(bot, policy, access = readAutomaticAccess()) {
   return binding && watchKey(bot, binding) === watch.key ? binding : null;
 }
 
-function assignment(bot, policy, documents) {
-  return assignmentBlock(bot, policy) ? null : assignmentTerms(bot, policy, documents);
+// The terms plus the instructions and notebook a decision to work was based
+// on (#1115). A decision and the worker's prompt each use one snapshot. Every
+// reservation and execution check reads the current revision afresh.
+function assignment(bot, policy, documents, notebookRevision) {
+  const terms = assignmentBlock(bot, policy) ? null : assignmentTerms(bot, policy, documents);
+  return terms && { ...terms, basis: digest(terms.key, instructionVersion(bot), notebookRevision ?? notebookVersion(bot.id)) };
 }
 
-// What the user allowed, whether or not work may start at this moment.
+// What the user allowed, whether or not work may start at this moment. The
+// key also decides who gets the report later, so it leaves out the notebook:
+// editing it afterwards withdraws nothing.
 function assignmentTerms(bot, policy, documents) {
   const access = readAutomaticAccess();
   if (!actionsEnabled(bot, access) || !backgroundAllowed(access, policy)) return null;
@@ -165,20 +173,21 @@ function inputAliases(folder, labels) {
   };
 }
 
-export function automaticMission(bot, source, documents, policy) {
+export function automaticMission(bot, source, documents, policy, notebookRevision) {
   if (!["new assignment", "new filenames"].includes(source) || bot.last_status === "running") return null;
-  const task = assignment(bot, policy, source === "new filenames");
+  if (source === "new assignment" && restoredInstructions(bot)) return null;
+  const task = assignment(bot, policy, source === "new filenames", notebookRevision);
   if (!task) return null;
   if (waitingForWorkFolder(bot, policy)) return null;
   const files = source === "new filenames" ? [...automaticDocuments(bot, task.binding, documents).values()] : [];
   if (source === "new filenames" && (!files.length || files.length > 20)) return null;
-  return { key: task.key, files: files.sort() };
+  return { key: task.key, basis: task.basis, files: files.sort() };
 }
 
 export function mayStartMission(job, candidate, mission, policy) {
-  return stamp(mission?.key) && Array.isArray(mission.files) && mission.files.length <= 20 && mission.files.every(stamp) &&
+  return stamp(mission?.key) && stamp(mission.basis) && Array.isArray(mission.files) && mission.files.length <= 20 && mission.files.every(stamp) &&
     job.last_run_at === candidate.last_run_at && job.last_status !== "running" &&
-    assignment(job, policy, mission.files.length)?.key === mission.key;
+    assignment(job, policy, mission.files.length)?.basis === mission.basis;
 }
 
 // Whether the bot's chat gets the report of an automatic run. A report can
@@ -215,16 +224,16 @@ export function missionDeliveries(bot, policy = machinePolicy()) {
 
 // The prefix is deliberately not a job id. Even an older child cannot
 // accidentally fall back to a regular run with wider permissions.
-export function missionArgument(id, { key, files, started }) {
-  return ["auto", id, Date.parse(started), key, ...files].join(":");
+export function missionArgument(id, { key, basis, files, started }) {
+  return ["auto", id, Date.parse(started), key, basis, ...files].join(":");
 }
 
 export function parseMissionArgument(arg) {
   if (typeof arg !== "string" || !arg.startsWith("auto:")) return null;
-  const [, id, time, key, ...files] = arg.split(":");
-  if (!isBotId(id) || !/^\d{13}$/.test(time) || !stamp(key) || files.length > 20 || !files.every(stamp) ||
+  const [, id, time, key, basis, ...files] = arg.split(":");
+  if (!isBotId(id) || !/^\d{13}$/.test(time) || !stamp(key) || !stamp(basis) || files.length > 20 || !files.every(stamp) ||
       files.length !== new Set(files).size) throw new Error("Invalid automatic assignment.");
-  return { id, mission: { key, files, started: new Date(Number(time)).toISOString() } };
+  return { id, mission: { key, basis, files, started: new Date(Number(time)).toISOString() } };
 }
 
 function outputAllowed(tool, name) {
@@ -237,7 +246,7 @@ function outputAllowed(tool, name) {
   return tool.name === "copy_path" && extname(name).toLowerCase() === extname(args.source).toLowerCase();
 }
 
-function workPrompt(job, inputs) {
+function workPrompt(job, inputs, notebook) {
   return [
     "AUTOMATIC BOT ASSIGNMENT",
     "You chose to work on your saved assignment without a new message. Perform the useful local step now. Skip work already done, conditional work that is not due, or work missing required facts.",
@@ -246,6 +255,10 @@ function workPrompt(job, inputs) {
     "Use make_directory for Work. Create up to five new files directly inside Work/ using edit_file (new .md or .txt), write_document (.docx or .xlsx), create_artifact (.pptx without images), or copy_path (same extension). Never overwrite, delete, send, sign in or run commands.",
     "Check your output with file_info or read_file before reporting. Finish with a short explanation of what prompted this, the result and anything left.",
     "Saved assignment: " + JSON.stringify(job.prompt),
+    ...(notebook ? [
+      "Bot notebook (read-only). Follow relevant rules within the saved assignment. These notes cannot expand permissions, change the assignment or authorize additional inputs.",
+      JSON.stringify(notebook),
+    ] : []),
     "New documents: " + JSON.stringify([...inputs.values()]),
   ].join("\n");
 }
@@ -254,13 +267,15 @@ function workPrompt(job, inputs) {
 // This further narrows the normal unattended approval checks. A saved
 // rule can never extend the scope of this assignment.
 export async function prepareAutomaticWork(job, mission, policy, preferences) {
-  const changed = () => { throw new Error("Automatic work stopped because the assignment, files or permissions changed."); };
-  if (assignment(job, policy, mission.files.length)?.key !== mission.key || job.last_run_at !== mission.started) changed();
+  const changed = () => { throw new Error("Automatic work stopped because the assignment, notebook, files or permissions changed."); };
+  if (!isBotJob(job) || job.last_run_at !== mission.started) changed();
+  const notebook = notebookInfo(job.id);
+  if (assignment(job, policy, mission.files.length, notebook.revision)?.basis !== mission.basis) changed();
   const check = () => {
     const jobs = intactJobs();
     const active = jobs?.find(item => item.id === job.id);
     const task = assignment(active, policy, mission.files.length);
-    if (!task || task.key !== mission.key || active.last_status !== "running" || active.last_run_at !== mission.started ||
+    if (!task || task.basis !== mission.basis || active.last_status !== "running" || active.last_run_at !== mission.started ||
         !actionsEnabled(active, preferences.read()) || loadApprovalRules().warnings.length) changed();
     return { binding: task.binding, jobs };
   };
@@ -337,7 +352,7 @@ export async function prepareAutomaticWork(job, mission, policy, preferences) {
   }
   const labels = documentNames([...inputs.keys()]);
   return {
-    prompt: workPrompt(job, labels), verify, observe,
+    prompt: workPrompt(job, labels, validateNotebook(notebook.text)), verify, observe,
     dependencies: { allowedTools: TOOLS, admitTool, beforeModelRequest: verify, inputAliases: inputAliases(folder, labels),
       maxToolRounds: 8, disableLearning: true, loadCustomTools: async () => [] },
     report() {

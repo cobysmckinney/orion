@@ -51,6 +51,9 @@ export function installRequestBuilder(ctx) {
   const { ui, callApi, activeSkills, telemetry } = ctx;
   const warnedImages = new WeakSet();
   const background = createBackgroundCompaction(ctx);
+  // A scheduled request shows the model more than the task. Only the
+  // assignment itself can supply a project's name, an app or a topic.
+  const memoryQuery = turn => turn.current?.lastUpdate?.text ?? ctx.dependencies?.scheduledPrompt ?? turn.userText ?? "";
 
   // The memory index for this conversation's request prefix, taken once and
   // kept until the prefix changes anyway: a new or resumed conversation (a
@@ -83,7 +86,7 @@ export function installRequestBuilder(ctx) {
     // Preserve one-shot reminders while refreshing only the recall notes.
     if (turn.memoryGeneration !== memory.generation) {
       turn.sentMemories = new Map();
-      turn.memoryNotes = featureMemoryNotes(ctx.featureStates, { userText, skills: ctx.userSkills, memories: memory.memories,
+      turn.memoryNotes = featureMemoryNotes(ctx.featureStates, { userText: memoryQuery(turn), skills: ctx.userSkills, memories: memory.memories,
         onRecall: (name, stamp) => turn.sentMemories.set(name, stamp) });
       turn.memoryGeneration = memory.generation;
     }
@@ -174,7 +177,7 @@ export function installRequestBuilder(ctx) {
   }
 
   async function prepareRequestMemory(turn) {
-    await prepareMemorySearch(latestUserText(turn), turn.signal);
+    await prepareMemorySearch(memoryQuery(turn), turn.signal);
     ctx.checkTurn(turn);
   }
 

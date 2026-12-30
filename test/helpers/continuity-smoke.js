@@ -189,6 +189,7 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
     assert.equal(await js('document.querySelectorAll(".workflow-form input, .workflow-form textarea").length'), 0);
     assert.deepEqual(await js('[...document.querySelectorAll(".workflow-destination button")].map(button => button.textContent.trim())'),
       ['Save as skill', 'Schedule', 'Create a specialist']);
+    assert.equal(await js('document.querySelector(".workflow-destination button[aria-pressed=true]").textContent.trim()'), 'Save as skill');
   };
   const noOverflow = () => js('document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll("dialog[open], #composer")].every(el => el.scrollWidth <= el.clientWidth + 1)');
   const capture = async label => {
@@ -276,21 +277,17 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   await capture('workflow-original');
   await click('.workflow-editor button', 'Cancel');
   await until('!document.querySelector(".workflow-editor")');
-  // With learning off a skill cannot be saved, but a message can be drafted.
+  // A requested save stays available with learning off (#1346). The original
+  // request alone can still become a message that asks for a skill.
   const { saveConfig } = await import('../../src/config.js');
   const { readLearningConfig } = await import('../../src/learning/state.js');
   const { mode } = readLearningConfig();
   saveConfig({ LEARNING: 'off' });
   await openWorkflow();
   const skill = '.workflow-destination button:first-child';
-  assert.ok(await js(`document.querySelector('${skill}').disabled`));
-  await has('.workflow-destination', 'unavailable while learning is off');
-  await click('.workflow-source button', 'Original request only');
-  await until(`document.querySelector('${skill}')?.disabled === false`);
-  assert.equal(await js('document.querySelector(".workflow-destination").textContent.includes("learning is off")'), false);
-  await click(skill, 'Draft skill');
-  await click('.workflow-source button', 'Reviewed instructions');
-  await until(`document.querySelector('${skill}').disabled && document.querySelector('${skill}').getAttribute('aria-pressed') === 'false'`);
+  assert.equal(await js(`document.querySelector('${skill}').disabled`), false);
+  await has(skill, 'Save as skill');
+  assert.equal(await js('document.querySelector(".workflow-editor").textContent.includes("disabled skill saving")'), false);
   await click('.workflow-source button', 'Original request only');
   await click(skill, 'Draft skill');
   await click('.workflow-editor button', 'Review message');

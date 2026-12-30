@@ -1,0 +1,1 @@
+Gizmo suggests specialists by the public role in the roster and can show which words matched. For a blank role it checks instructions locally. Choose **Suggest a specialty on this save** or ask in chat for a public label. Opening Gizmo and ordinary saves no longer request one.

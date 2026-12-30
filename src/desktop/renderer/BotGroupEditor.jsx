@@ -49,7 +49,7 @@ export function BotGroupEditor({ group, groups, profiles, notices, onSave, onClo
             required autoComplete="off" placeholder="Admin Team" aria-describedby="group-handle" />
         </Field>
         <p id="group-handle" className="subtext" role="status">
-          {!trimmed ? 'Type @ in a message to invite the group.' : problem || <>Invite everyone with <strong>@{handle}</strong></>}
+          {!trimmed ? 'Type @ in a message to invite the group.' : problem || <>Invite this group with <strong>@{handle}</strong></>}
         </p>
         <div className="spread group-members-title"><strong>Bots</strong><span className="caption">{members.length} of {MAX_INVITES} selected</span></div>
         <div className="group-members vstack" role="group" aria-label="Bots in this group">

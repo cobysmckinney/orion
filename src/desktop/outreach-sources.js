@@ -1,6 +1,7 @@
 // Local evidence a bot can consider without a user-created trigger. The
 // host chooses its scope. No model-supplied paths, searches or accounts.
 import { describeArrival, documentNames, watchedFolder } from "../automatic-work.js";
+import { restoredInstructions } from "../bot-instructions.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotJob, ownerOf } from "../bot-tasks.js";
 import { notebookAuthor, notebookUpdatedAt, readNotebook } from "../bots.js";
 import { checkEventRead, checkFolder, coveredByFileRule, folderSnapshot } from "../event-files.js";
@@ -35,7 +36,7 @@ export function assignmentReason(bot, now, chat) {
   // The person approved future follow-ups. A draft or edits made before
   // that choice do not become a new assignment when outreach resumes.
   if (bot.outreach_since === null || observed <= Date.parse(bot.outreach_since)) return null;
-  if (!isBotJob(bot) || !Number.isFinite(observed) || now - observed < IDLE_MS ||
+  if (!isBotJob(bot) || restoredInstructions(bot) || !Number.isFinite(observed) || now - observed < IDLE_MS ||
       bot.prompt === DEFAULT_MISSION || bot.schedule || Date.parse(bot.last_run_at) >= observed ||
       (chat && recentExchange(chat.agent.conversation)?.at >= observed) || !excerpt(bot.prompt)) return null;
   return { source: "new assignment", owner: ownerKey(bot), observed, evidence: excerpt(bot.prompt, 1200),

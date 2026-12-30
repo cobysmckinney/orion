@@ -1,0 +1,1 @@
+Describe what each bot can supply and ask two reviewers to check a claim independently. Save the steps and checks from a successful group reply, then ask the same lead to work as before. A due follow-up now waits for a busy model without spending a check.

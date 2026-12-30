@@ -5,6 +5,7 @@ import { lstatSync, opendirSync } from 'node:fs';
 import { join } from 'node:path';
 import { botKnowledge, knowledgeDirectory, withBotKnowledge } from '../bot-knowledge.js';
 import { listMemories } from '../memory.js';
+import { memoryExpired } from '../memory-validity.js';
 import { readUserSkillFiles } from '../extensions.js';
 import { skillDisplay } from '../skill-display.js';
 
@@ -65,7 +66,7 @@ export function libraryRecord({ library, path, at }) {
   const { type } = library;
   if (type === 'memory') {
     const title = (record.description || name).slice(0, 200);
-    const status = record.status === 'replaced' ? 'Replaced' : record.type;
+    const status = record.status === 'replaced' ? 'Replaced' : memoryExpired(record.valid_through) ? 'Expired' : record.type;
     return { item: { type, name, title, status, at: Date.parse(record.updated) || at },
       body: [content, record.project, record.application].filter(Boolean).join('\n'), preview: content };
   }

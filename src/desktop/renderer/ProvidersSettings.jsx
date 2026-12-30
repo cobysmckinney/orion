@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { latestOnly } from './latest-only.js';
-import { checkFailed, checkPassed, KEY_STORAGE_HINT } from './first-run-view.js';
+import {
+  FIRST_RUN_SERVICES, setupConnection, checkFields, saveFields, missingForCheck, modelQueryReady, connectionToolMode,
+  checkFailed, checkPassed, KEY_STORAGE_HINT,
+} from './first-run-view.js';
 import { EditorForm, inputsFor, useFields, useSubmission } from './EditorForm.jsx';
 import { Button, FormError, Field, ConfirmButton, Toggle, SettingsGroup, SettingRow, MODE_LABEL, providerOff, offUntilLabel, savedWindow, Select } from './ui.jsx';
-import { PALANTIR_HINT, presetConnection, ENVISION_TIMEOUT_SECONDS, ENVISION_ADDED_MODELS, isEnvisionModelName, OFFERED_PRESETS, OTHER_PRESET, DEFAULT_TOOL_MODE, formKey, presetModel, findPreset, presetForProvider, hasResource, presetAddress, resourceOf, needsModelCheck,
+import { PALANTIR_HINT, presetConnection, ENVISION_TIMEOUT_SECONDS, ENVISION_ADDED_MODELS, isEnvisionModelName, OFFERED_PRESETS, OTHER_PRESET, formKey, presetModel, findPreset, presetForProvider, hasResource, presetAddress, resourceOf, needsModelCheck,
   serviceMenu, serviceMenuValue, isOtherService, otherService, canQueryModels, sameAddress, editConnection, compatibleBackup } from '../../provider-presets.js';
 import { profileView } from '../../model-profiles.js';
 
@@ -13,7 +16,7 @@ const FIRST_PRESET = findPreset(OFFERED_PRESETS[0]);
 // before it lists the models on its own.
 const QUERY_DELAY_MS = 700;
 const MANUAL_MODEL = '\u0000manual';
-const BLANK = { timeoutSeconds: String(ENVISION_TIMEOUT_SECONDS), envisionModels: [], kind: 'api', service: FIRST_PRESET.id, name: '', apiUrl: FIRST_PRESET.apiUrl, resource: '', apiKey: '', toolMode: FIRST_PRESET.toolMode, model: '', contextTokens: '', profile: '' };
+const BLANK = { timeoutSeconds: String(ENVISION_TIMEOUT_SECONDS), envisionModels: [], kind: 'api', service: FIRST_PRESET.id, name: '', apiUrl: FIRST_PRESET.apiUrl, resource: '', apiKey: '', toolMode: '', model: '', contextTokens: '', profile: '' };
 
 // The form's values for a saved provider, or a new one.
 function initialValues(provider) {
@@ -112,9 +115,8 @@ export function CheckResult({ check, setup = false, hasKey = true }) {
   const editModel = check.kind === 'model_not_found' || (check.model && check.reachable === true &&
     ['bad_request', 'permission_denied', 'malformed_stream', 'other'].includes(check.kind));
   const field = editModel ? 'model' : editKey ? 'key' : 'service';
-  const message = setup && check.kind === 'model_not_found'
-    ? 'This model is unavailable. Choose another.'
-    : check.error || check.message;
+  const message = setup && check.kind === 'model_not_found' ? 'This model is unavailable. Choose another.'
+    : checkPassed(check) && !check.probe ? 'The model replied.' : check.error || check.message;
   const edit = () => {
     const address = field === 'service' && document.getElementById(`${prefix}-url`);
     const target = address || document.getElementById(`${prefix}-${field}`) || document.getElementById(`${prefix}-service`) || document.getElementById('provider-kind');
@@ -192,7 +194,7 @@ export function ClaudeCodeNote({ status }) {
     <p className="form-error">{status.problem}</p>
     {status.setupUrl && <Button small onClick={() => api.openExternal(status.setupUrl).catch(() => {})}>How to install Claude Code</Button>}
   </div>;
-  return <p className="wide">Gizmo uses your own Claude Code{status?.path ? <> ({status.path})</> : null} and its sign-in on this computer. Check the connection to list the available models. Gizmo handles tool actions and permissions.</p>;
+  return <p className="wide">Sign in to Claude Code{status?.path ? <> ({status.path})</> : null} on this computer. Gizmo checks which models you can use and handles tool actions and permissions.</p>;
 }
 
 // Setup and Settings use the same address for the selected service.
@@ -212,11 +214,59 @@ export function ProviderAddress({ preset, setup, ...input }) {
   return setup ? field : <div className="wide">{field}</div>;
 }
 
-function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode }) {
-  const { values, setValues, change, input } = useFields(() => initialValues(provider));
+// The ordinary form lists and verifies models automatically. Keep manual
+// probes, the full reply to a successful probe and overrides together.
+function ProviderTroubleshooting({ prefix, setup, values, preset, input, connection, check, checking, onCheck }) {
+  const apiService = values.kind === 'api';
+  const envision = preset?.dialect === 'envision';
+  const detailed = checkPassed(check) || (setup && check?.kind === 'model_not_found');
+  const checkedMode = checkPassed(check) && MODE_LABEL[check.toolMode];
+  const profiles = profileView({ kind: values.kind, dialect: preset?.dialect, apiUrl: values.apiUrl, profile: values.profile || null });
+  return <details className="wide provider-troubleshooting">
+    <summary id={`${prefix}-troubleshooting`}>Troubleshooting</summary>
+    <div className="editor-grid">
+      <div className="wide check-row wrap-row">
+        <Button id={`${prefix}-test`} disabled={checking} onClick={() => onCheck()}>{checking ? 'Checking…' : checkFailed(check) ? 'Check again' : 'Check connection'}</Button>
+        {envision && <Button disabled={checking} onClick={() => onCheck(values.model, true)}>Test capabilities</Button>}
+      </div>
+      {apiService && <small className="wide">{envision
+        ? 'Check connection sends “Reply with OK”. Test capabilities sends up to three prompts with a simulated file listing. It reads no files.'
+        : 'With a model selected, the check tests tool calls with a simulated file listing. It reads no files.'}</small>}
+      {check?.probe ? <div className="wide check-row wrap-row"><CheckResult check={check} /></div>
+        : detailed && check.message && <p className="wide check-detail">{check.message}</p>}
+      {apiService && !envision && <Field label="Tool mode" hint={checkedMode
+        ? `The check suggests ${checkedMode}. A mode you choose here takes priority.`
+        : 'Use the check result unless your service requires a specific mode. Later checks keep your saved mode.'}>
+        <Select id={`${prefix}-tool-mode`} {...input('toolMode')}>
+          <option value="">Use connection check</option>
+          <option value="native">Native function calling</option><option value="bridge">Text bridge</option>
+        </Select>
+      </Field>}
+      {!setup && apiService && <>
+        {envision && <Field label="Query timeout (seconds)" hint="Allow 1 to 300 seconds for a complete reply. A shorter global request timeout still applies.">
+          <input type="number" min="1" max="300" required {...connection('timeoutSeconds')} />
+        </Field>}
+        <Field label="Context window" hint={envision ? 'Tokens this model takes. Blank: Envision’s 256 KiB request limit decides.' : 'Tokens this model takes. Blank: what the server reports, else 32,000 assumed.'}>
+          <input inputMode="numeric" {...input('contextTokens')} placeholder="Detected" aria-label="Context window in tokens" />
+        </Field>
+        {!envision && <Field label="Model profile" hint={`${profiles.description} It decides how Gizmo lays out requests for this provider.`}>
+          <Select id="provider-profile" {...input('profile')}>
+            <option value="">Detected: {profiles.detectedLabel}</option>
+            {profiles.choices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
+          </Select>
+        </Field>}
+      </>}
+    </div>
+  </details>;
+}
+
+// One connection form for Setup and Settings. Setup supplies the initial
+// service, navigation and save-and-activate step. Settings can also edit
+// saved credentials, model profiles and advanced connection options.
+export function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode, setup }) {
+  const { values, setValues, change, input } = useFields(() => setup ? { ...BLANK, ...setup.initial } : initialValues(provider));
+  const prefix = setup ? 'first-run' : 'provider';
   const { check, checking, models, resetCheck, testConnection } = useProviderCheck();
-  // A manual choice of tool mode survives a check of the model.
-  const [modeChosen, setModeChosen] = useState(false);
   const preset = values.kind === 'api' ? findPreset(values.service) : null;
   const envision = preset?.dialect === 'envision';
   const foundry = preset?.id === 'palantir' || preset?.id === 'envision-google';
@@ -224,7 +274,6 @@ function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode 
   const changeConnection = (key, value) => {
     resetCheck(key);
     setValues(previous => editConnection(previous, key, value));
-    if (foundry && !modeChosen) change('toolMode', preset.toolMode);
   };
   const connection = inputsFor(values, changeConnection);
   // An Azure resource's name is part of its address.
@@ -234,6 +283,10 @@ function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode 
   };
   const chooseService = service => {
     resetCheck();
+    if (setup) {
+      setValues(previous => ({ ...BLANK, ...setupConnection(service, previous) }));
+      return;
+    }
     const next = findPreset(service);
     // A typed address stays while the choice is still one for a typed address.
     const typed = id => !findPreset(id) || findPreset(id).customAddress;
@@ -241,61 +294,63 @@ function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode 
       // Another format for the same "Other" server keeps its key and model.
       const sameServer = isOtherService(service) && isOtherService(previous.service);
       return { ...previous, service, apiUrl: !typed(service) ? presetAddress(next, previous.resource) : typed(previous.service) ? previous.apiUrl : '',
-        toolMode: next ? next.toolMode : DEFAULT_TOOL_MODE, model: sameServer ? previous.model : presetModel(next), apiKey: sameServer ? previous.apiKey : '',
+        toolMode: sameServer ? previous.toolMode : '', model: sameServer ? previous.model : presetModel(next), apiKey: sameServer ? previous.apiKey : '',
         profile: '', contextTokens: sameServer ? previous.contextTokens : '', envisionModels: provider?.addedModels ?? [] };
     });
-    setModeChosen(false);
   };
   // The models are listed as soon as the connection is complete: a local
   // sign-in at once, an API service once it has an address and a key.
   const [savedService] = useState(() => provider && (provider.kind ?? 'api') === 'api' ? presetForProvider(provider) : '');
   const keySaved = Boolean(provider?.keyConfigured) && sameAddress(provider.apiUrl, values.apiUrl);
-  const queryReady = values.kind !== 'api' || canQueryModels({ preset, apiUrl: values.apiUrl, apiKey: values.apiKey, keySaved });
+  const queryReady = setup ? modelQueryReady(values) : values.kind !== 'api' || canQueryModels({ preset, apiUrl: values.apiUrl, apiKey: values.apiKey, keySaved });
   const cancelListing = useModelQuery(queryReady, JSON.stringify([values.kind, values.service, values.apiUrl, values.apiKey]),
     () => testConnection(() => connectionFields(''), 'Listing the models…'));
   const chooseKind = kind => {
     resetCheck();
-    setValues(previous => ({ ...previous, kind, model: kind === 'api' ? presetModel(findPreset(previous.service)) : '', apiKey: '', contextTokens: '', profile: '', toolMode: kind === 'api' ? (findPreset(previous.service)?.toolMode ?? DEFAULT_TOOL_MODE) : 'bridge' }));
-    setModeChosen(false);
+    setValues(previous => ({ ...previous, kind, model: kind === 'api' ? presetModel(findPreset(previous.service)) : '', apiKey: '', contextTokens: '', profile: '', toolMode: '' }));
   };
   // A keyless local server is sent a placeholder; a saved key is kept by
   // leaving it blank, while the address is still the one it was saved for.
   const keyToSend = () => formKey(values.apiKey, { preset, provider, apiUrl: values.apiUrl });
   const connectionFields = model => {
+    if (setup) return checkFields(values, model);
     const fields = { kind: values.kind, name: values.name || preset?.name || '', model: model ?? '' };
     if (values.kind === 'api') Object.assign(fields, presetConnection(preset, values.apiUrl), { apiKey: keyToSend() });
     if (envision) fields.timeoutSeconds = values.timeoutSeconds;
     if (provider) fields.id = provider.id;
     return fields;
   };
-  const runCheck = async (model = values.model.trim(), capabilities = false) => {
+  const runCheck = (model = values.model.trim(), capabilities = false) => {
     cancelListing();
     const running = capabilities ? 'Testing system instructions and a simulated tool exchange…'
-      : !envision && model && values.kind === 'api' ? `Checking the connection and tool calls with ${model}…` : 'Checking the connection…';
-    const result = await testConnection(() => ({ ...connectionFields(model), ...(capabilities && { probe: 'capabilities' }) }), running);
-    if (result?.toolMode && !modeChosen && checkPassed(result)) change('toolMode', result.toolMode);
-    return result;
+      : model ? `Checking the connection with ${model}…` : 'Checking the connection…';
+    return testConnection(() => ({ ...connectionFields(model), ...(capabilities && { probe: 'capabilities' }) }), running,
+      setup ? missingForCheck(values) : '');
   };
   const pickModel = model => {
     setValues(previous => ({ ...previous, model, contextTokens: windowOf(provider, model) }));
     resetCheck('model');
     if (model) runCheck(model);
   };
-  const rejected = check?.probe !== 'capabilities' && check?.model === values.model.trim() && checkFailed(check);
+  const rejected = (!setup || Boolean(check?.model)) && check?.probe !== 'capabilities' && check?.model === values.model.trim() && checkFailed(check);
   const submit = async () => {
     if (checking || rejected) return;
     const model = values.model.trim();
-    if (useAfterSave && !model) throw new Error('Choose a model or enter its ID.');
-    let toolMode = values.toolMode;
+    if (useAfterSave && !model) throw new Error(foundry ? 'Enter the full Foundry model RID.' : 'Choose a model or enter its ID.');
+    // Choosing the check again for an existing model needs an answer
+    // even when its address and credentials have not changed.
+    const detect = provider?.toolMode && model && values.kind === 'api' && !envision && !values.toolMode;
     // What the newest check of this model found about system messages
     // goes with the save (#791).
     let checked = check?.model === model && check?.probe !== 'capabilities' && checkPassed(check) ? check : null;
-    if (!checked && (useAfterSave || needsModelCheck(provider, values))) {
+    if (!checked && (useAfterSave || detect || needsModelCheck(provider, values))) {
       checked = await runCheck(model);
       if (!checkPassed(checked)) return;
-      if (!modeChosen) toolMode = checked.toolMode ?? toolMode;
     }
-    if (toolMode === 'native' && checked?.nativeTools === 'fail') throw new Error('This model did not complete the native tool check. Choose Text bridge or check the connection again.');
+    // Checks never write into the choice, even if it changed during a probe.
+    const toolMode = connectionToolMode(values, checked);
+    if (toolMode === 'native' && checked?.nativeTools === 'fail') throw new Error('This model did not complete the native tool check. Open Troubleshooting to choose Text bridge or check again.');
+    if (setup) return setup.save(saveFields(values, checked));
     const fields = { ...connectionFields(values.model.trim()), toolMode };
     if (values.kind === 'api') fields.dialect ??= 'openai';
     if (envision) fields.envisionModels = values.envisionModels.join('\n');
@@ -306,46 +361,43 @@ function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode 
     const saved = provider ? view.providers.find(entry => entry.id === provider.id) : view.providers.at(-1);
     await onSaved(view, useAfterSave && saved && fields.model ? { id: saved.id, model: fields.model } : null);
   };
-  // The model profile (src/model-profiles.js): detected from the address
-  // as typed, unless one is chosen.
-  const profiles = profileView({ kind: values.kind, dialect: preset?.dialect, apiUrl: values.apiUrl, profile: values.profile || null });
+  const needsKey = values.kind === 'api' && !preset?.keyless;
   const keyHint = preset?.keyless ? '' : KEY_STORAGE_HINT + (isOtherService(values.service) ? ' If the server needs no key, enter any placeholder.' : '');
-  const nativeNote = check?.nativeTools === 'pass' ? 'The check found native tool calls work.' : check?.nativeTools === 'fail' ? 'The check found native tool calls do not get through.' : '';
-  return <EditorForm onSubmit={submit} onCancel={onCancel} aria-label={provider ? `Edit ${provider.name}` : 'Add a provider'}
-    savingLabel="Saving…" submitDisabled={checking || rejected} submitLabel={useAfterSave ? 'Save and use' : 'Save provider'}>
-    <h2>{provider ? `Edit ${provider.name}` : 'Add a provider'}</h2>
-    <div className="editor-grid">
-      <Field label="Connection">
+  const form = setup ? {
+    'aria-labelledby': 'first-run-title', submitId: 'first-run-continue', submitLabel: 'Continue', savingLabel: 'Connecting…',
+    afterSubmit: setup.actions(values, needsKey),
+  } : {
+    'aria-label': provider ? `Edit ${provider.name}` : 'Add a provider', onCancel,
+    submitLabel: useAfterSave ? 'Save and use' : 'Save provider', savingLabel: 'Saving…',
+  };
+  return <EditorForm onSubmit={submit} submitDisabled={checking || rejected} clearErrorOnChange {...form}>
+    {setup ? setup.heading : <h2>{provider ? `Edit ${provider.name}` : 'Add a provider'}</h2>}
+    <div className={setup ? 'first-run-fields' : 'editor-grid'}>
+      {!setup && <Field label="Connection">
         <Select id="provider-kind" value={values.kind} onChange={event => chooseKind(event.target.value)}>
           <option value="api">API endpoint and key</option><option value="codex">Codex — local ChatGPT sign-in</option><option value="claude">Claude Code — local sign-in</option>
         </Select>
-      </Field>
-      {values.kind === 'api' && <ServiceChoice id="provider-service" formatId="provider-service-format" label="Service"
-        hint={preset ? preset.keyHint : 'Any OpenAI-compatible server: enter its address and key.'}
-        options={serviceMenu(savedService)} service={values.service} onChoose={chooseService} />}
-      {values.kind === 'codex' && <p className="wide">Install Codex and run codex login on this computer. Gizmo uses that local sign-in and lists its models. Gizmo handles tool actions and permissions.</p>}
+      </Field>}
+      {(setup || values.kind === 'api') && <ServiceChoice id={`${prefix}-service`} formatId={setup ? 'first-run-format' : 'provider-service-format'}
+        label={setup ? 'AI service' : 'Service'} hint={preset?.keyHint ?? (setup ? '' : 'Any OpenAI-compatible server: enter its address and key.')}
+        options={setup ? FIRST_RUN_SERVICES : serviceMenu(savedService)} service={values.service} onChoose={chooseService} />}
+      {values.kind === 'codex' && <p className="wide">Gizmo checks your Codex sign-in on this computer. If needed, install Codex and run codex login. Gizmo handles tool actions and permissions.</p>}
       {values.kind === 'claude' && <ClaudeCodeNote status={claudeCode} />}
-      <Field label="Name" hint="How it appears in the model picker.">
+      {!setup && <Field label="Name" hint="How it appears in the model picker.">
         <input {...input('name')} placeholder={preset?.name ?? (values.kind === 'api' ? 'My server' : '')} />
-      </Field>
+      </Field>}
       {values.kind === 'api' && <>
-      <ProviderAddress preset={preset} id="provider-url" {...connection('apiUrl')} />
+      <ProviderAddress preset={preset} setup={Boolean(setup)} id={`${prefix}-url`} {...connection('apiUrl')} />
       {hasResource(preset) && <div className="wide"><Field label="Resource name" hint={values.apiUrl ? `Endpoint: ${values.apiUrl}` : `The name in your endpoint address, ${preset.apiUrl.replace('{resource}', 'name')}.`}>
-        <input value={values.resource} onChange={event => changeResource(event.target.value)} placeholder="my-resource" autoComplete="off" spellCheck={false}
-          pattern="[A-Za-z0-9][A-Za-z0-9\-]{0,62}[A-Za-z0-9]" title="2 to 64 letters, digits and hyphens, starting and ending with a letter or digit." required />
+        <input id={`${prefix}-resource`} value={values.resource} onChange={event => changeResource(event.target.value)} placeholder="my-resource" autoComplete="off" spellCheck={false}
+          pattern="[A-Za-z0-9][A-Za-z0-9\-]{0,62}[A-Za-z0-9]" title="2 to 64 letters, digits and hyphens, starting and ending with a letter or digit." required={!setup} />
       </Field></div>}
-      <div className="wide"><Field label={foundry ? 'Foundry token' : envision ? 'Bearer token' : preset?.keyless ? 'API key (optional)' : 'API key'} hint={keyHint}>
-        <input id="provider-key" type="password" {...connection('apiKey')} autoComplete="off"
-          placeholder={provider?.keyConfigured && provider.apiUrl === values.apiUrl ? 'Saved. Leave blank to keep it.' : envision || foundry ? 'Paste the token' : preset?.keyless ? 'Not needed' : 'Paste the API key'} required={!keySaved && !preset?.keyless} />
-      </Field></div>
+      {(!setup || needsKey) && <div className="wide"><Field label={foundry ? 'Foundry token' : envision ? 'Bearer token' : preset?.keyless ? 'API key (optional)' : setup ? 'Key' : 'API key'} hint={keyHint}>
+        <input id={`${prefix}-key`} type="password" {...connection('apiKey')} autoComplete="off"
+          placeholder={keySaved ? 'Saved. Leave blank to keep it.' : envision || foundry ? 'Paste the token' : preset?.keyless ? 'Not needed' : 'Paste the API key'} required={!setup && !keySaved && needsKey} />
+      </Field></div>}
       </>}
-      <div className="wide check-row wrap-row">
-        <Button disabled={checking} onClick={() => runCheck()}>{checking ? 'Checking…' : checkFailed(check) ? 'Check again' : 'Check connection'}</Button>
-        {envision && <Button disabled={checking} onClick={() => runCheck(values.model, true)}>Test capabilities</Button>}
-        <CheckResult check={check} hasKey={values.kind === 'api'} />
-      </div>
-      {envision && <small className="wide">Check connection sends “Reply with OK”. Test capabilities sends up to three prompts with a simulated file listing. It reads no files.</small>}
-      <div className="field wide"><label htmlFor="provider-model">Model</label>
+      <div className="field wide"><label htmlFor={`${prefix}-model`}>Model</label>
         {envision ? <EnvisionModels preset={preset} values={values} provider={provider} checking={checking}
           onCheck={model => runCheck(model)}
           onChange={(changes, checked = false) => {
@@ -354,31 +406,16 @@ function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode 
             setValues(previous => ({ ...previous, ...changes }));
           }} />
         : <>
-        <ModelPicker id="provider-model" models={models} value={values.model} querying={checking} required={foundry}
+        <ModelPicker key={`${values.kind}-${values.service}`} id={`${prefix}-model`} models={models} value={values.model} querying={checking} required={!setup && foundry}
           placeholder={foundry ? 'Model RID' : 'Model ID'} onPick={pickModel}
           onChange={model => { changeConnection('model', model); change('contextTokens', windowOf(provider, model)); }} />
-        <small>{foundry ? 'Check connection tests streamed text and a simulated tool exchange for this RID.'
-          : values.kind !== 'api' ? 'Choose a model or enter its ID. Gizmo checks it with a short test message.'
-          : 'Choose a model or enter its ID. Gizmo checks its reply and tests tools with a simulated file listing.'}</small></>}
+        <small>{foundry ? 'Enter the full model RID.' : 'Choose a model or enter its ID.'} Gizmo checks it with a short test message.</small></>}
       </div>
-      {values.kind === 'api' && <>
-      {envision ? <Field label="Query timeout (seconds)" hint="Allow 1 to 300 seconds for a complete reply. A shorter global request timeout still applies.">
-        <input type="number" min="1" max="300" required {...connection('timeoutSeconds')} />
-      </Field> : <Field label="Tool mode" hint={nativeNote || 'Text bridge works through any gateway; native function calling is faster where it gets through.'}>
-        <Select value={values.toolMode} onChange={event => { change('toolMode', event.target.value); setModeChosen(true); }}>
-          <option value="native">Native function calling</option><option value="bridge">Text bridge</option>
-        </Select>
-      </Field>}
-      <Field label="Context window" hint={envision ? 'Tokens this model takes. Blank: Envision’s 256 KiB request limit decides.' : 'Tokens this model takes. Blank: what the server reports, else 32,000 assumed.'}>
-        <input inputMode="numeric" {...input('contextTokens')} placeholder="Detected" aria-label="Context window in tokens" />
-      </Field>
-      {!envision && <Field label="Model profile" hint={`${profiles.description} It decides how Gizmo lays out requests for this provider.`}>
-        <Select id="provider-profile" {...input('profile')}>
-          <option value="">Detected: {profiles.detectedLabel}</option>
-          {profiles.choices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
-        </Select>
-      </Field>}
-      </>}
+      {check && !check.probe && <div className="wide check-row wrap-row">
+        <CheckResult check={check} setup={Boolean(setup)} hasKey={needsKey || (!setup && values.kind === 'api')} />
+      </div>}
+      <ProviderTroubleshooting prefix={prefix} setup={Boolean(setup)} values={values} preset={preset} input={input} connection={connection}
+        check={check} checking={checking} onCheck={runCheck} />
     </div>
   </EditorForm>;
 }

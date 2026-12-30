@@ -4,6 +4,15 @@ export const MAX_TASK_NOTES = 30;
 export const MAX_NOTE_TEXT = 500;
 const MAX_NOTE_SOURCE = 300;
 
+// The scheduler recognizes these notes as progress for this job alone.
+export const progressNote = text => /^(Processed|Observation|Outstanding|Marker):\s*(.+)$/i.exec(text);
+
+export function addsTaskProgress(text, current = "") {
+  const previous = new Set(current.split(/\r?\n/).map(line => line.trim()));
+  return typeof text === "string" && text.split(/\r?\n/).some(line =>
+    !previous.has(line.trim()) && progressNote(line.trim().replace(/^[-*]\s+/, "")));
+}
+
 // Notes saved with a session or sent by the model, bounded and cleaned.
 export function normalizeTaskNotes(notes) {
   if (!Array.isArray(notes)) return [];

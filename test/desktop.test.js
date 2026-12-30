@@ -381,15 +381,17 @@ test('desktop streams the agent response without exposing bridge tool requests',
 });
 
 test('bridge replies stream a leading note and hide the requests, fenced or not', () => {
-  const shown = (chunks, hasTools) => {
+  const shown = (chunks, hasTools, answered) => {
     let text = '';
     const view = createResponseView({ message: () => ({}), append: (_, part) => { text += part; } });
     for (const chunk of chunks) view.write(chunk);
-    view.finish(chunks.join(''), hasTools);
+    view.finish(answered ?? chunks.join(''), hasTools, answered !== undefined);
     return text;
   };
   assert.equal(shown(['Let me ', 'check.\n', '\n```\nedi', 'th: read_file({"filename":"a"})\n```'], true), 'Let me check.\n');
   assert.equal(shown(['Checking.\nEDITH: list_files({})'], true), 'Checking.\n');
+  assert.equal(shown(['All done.\n', 'gizmo: mark_done({})'], true, 'All done.'), 'All done.\n', 'an answer with a completion signal');
+  assert.equal(shown([], true, 'All done.'), 'All done.', 'an answer that did not stream');
   assert.equal(shown(['Here:\n', '```js\n', 'let x = 1;\n', '```'], false), 'Here:\n```js\nlet x = 1;\n```');
   assert.equal(shown(['Here:\n```js\nx\n```\n'], false), 'Here:\n```js\nx\n```\n');
   assert.equal(shown(['tool: hammer\nok'], false), 'tool: hammer\nok');

@@ -6,6 +6,7 @@ import { readdirSync } from 'node:fs';
 import { writeWholeFile } from '../core/store.js';
 import { createWorkerQueue } from '../worker-queue.js';
 import { listMemories, memoryRevision, setMemoryRecall, saveMemoryAsync, deleteMemoryAsync, MEMORY_TYPES } from '../memory.js';
+import { memoryExpired } from '../memory-validity.js';
 import { isBotId } from '../bot-tasks.js';
 import { isEventTask } from '../event-task.js';
 import { eventView, resumeEventTask } from '../event-triggers.js';
@@ -95,6 +96,7 @@ export function memoriesView(sessions) {
     provenance: memory.provenance, project: memory.project ?? null, application: memory.application ?? null,
     observedAt: memory.observed_at ?? null, status: memory.status, replaces: memory.replaces ?? null, replacedBy: memory.replaced_by ?? null,
     learnedFrom: learnedFromView(memory.learned_from, sources), revision: memoryRevision(memory),
+    ...(memory.valid_through !== undefined && { validThrough: memory.valid_through, expired: memoryExpired(memory.valid_through) }),
     ...(memory.status === 'active' && (memory.replaces || memory.restoreVersion) && undos?.has(memory.name) &&
       { undoVersion: undos.get(memory.name) }),
     ...(memory.auto_recall === "off" && { excluded: true }),
@@ -127,8 +129,10 @@ export async function saveMemoryFromDesktop(fields, sessions) {
   }
   // What the user types or corrects on the Memory page is their own statement:
   // it may edit a memory they stated, and a later inference cannot overwrite it.
-  await saveMemoryAsync({ name, description: fields.description, type: fields.type, content: fields.content, provenance: 'user-explicit' },
-    { expectedRevision: fields.create ? null : fields.revision });
+  const clearValidThrough = fields.validThrough === '';
+  await saveMemoryAsync({ name, description: fields.description, type: fields.type, content: fields.content, provenance: 'user-explicit',
+    ...(fields.create && { project: fields.project, application: fields.application }),
+    valid_through: clearValidThrough ? undefined : fields.validThrough }, { expectedRevision: fields.create ? null : fields.revision, clearValidThrough });
   return memoriesView(sessions);
 }
 

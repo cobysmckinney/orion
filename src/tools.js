@@ -311,7 +311,7 @@ function saveAuthoredSkill(name, content, conversationId = "") {
   if (!checked.ok) return { name, error: `Not saved: ${safetyReasonText(checked.reasons)}. Nothing changed.`, not_executed: true };
   try {
     if (readSkillFile(name)) return { name, error: "A skill with this name already exists; choose another name." };
-    const saved = saveSkillText({ name, description: bodyDescription(text) || name, body: text, sessionId: conversationId ?? "", mode: "create" });
+    const saved = saveSkillText({ name, description: bodyDescription(text) || name, body: text, sessionId: conversationId ?? "", mode: "create", authored: true });
     return { action: "skill_saved", name, path: skillPath(name), version: saved.version, bytes_written: Buffer.byteLength(text, "utf8") };
   } catch (error) {
     return { name, error: `Not saved: ${error.message}` };

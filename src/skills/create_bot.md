@@ -14,7 +14,7 @@ Agree on the role. Reuse the details the user gave. If they asked for a design o
 
 1. Load the bots group if needed. Check bot_list for an existing specialist with the same job or name. Use bot_get to resolve a likely match. If the choice matters, ask whether to reuse it or create a distinct bot.
 2. Write a short mission in the user’s terms. Include the inputs, desired result, what the bot may change and when to stop for review. Make it usable without this conversation. Leave out credentials and one-time details.
-3. Call bot_create with name and mission. Gizmo uses AI to suggest a shared specialty from custom instructions after saving. Only set specialty if the user asks for a specific public label. Leave out private details. Include schedule only for an agreed schedule for the whole mission. Check for bot_created and keep the returned id.
+3. Call bot_create with name and mission. Set specialty only for a requested public label. Use suggest_specialty only if the user asks AI to generate one. Leave out private details. Include schedule only for an agreed schedule for the whole mission. Check for bot_created and keep the returned id.
 4. Read that id with bot_get. Check the name, mission, working folder, browser profile and timing. After an uncertain result, check bot_list before considering another creation.
 
 ## Pitfalls

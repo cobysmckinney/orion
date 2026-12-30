@@ -138,6 +138,7 @@ test("Azure presets build the address from the resource name and recognise it ag
 
 test("the editor verifies a new destination or model but can edit a saved provider offline", async () => {
   const { needsModelCheck } = await import("../src/provider-presets.js");
+  const { connectionToolMode } = await import("../src/desktop/renderer/first-run-view.js");
   const ollama = findPreset("ollama");
   const saved = { kind: "api", apiUrl: ollama.apiUrl, keyConfigured: true, models: ["llama3"] };
   const values = { kind: "api", service: "ollama", apiUrl: ollama.apiUrl, apiKey: "", model: " llama3 " };
@@ -150,7 +151,7 @@ test("the editor verifies a new destination or model but can edit a saved provid
   assert.equal(needsModelCheck(saved, { ...values, name: "Edited", contextTokens: "8000" }), false);
   const form = readFileSync(new URL("../src/desktop/renderer/ProvidersSettings.jsx", import.meta.url), "utf8");
   assert.ok(form.includes("if (!checkPassed(checked)) return;"));
-  assert.ok(form.includes("if (!modeChosen) toolMode = checked.toolMode ?? toolMode;"));
+  assert.ok(form.includes("const toolMode = connectionToolMode(values, checked);"));
   // So does what it found about system messages (#791).
   assert.match(form, /if \(values\.kind === 'api' && typeof checked\?\.instructionRole === 'string'\) fields\.instructionRole = checked\.instructionRole;/);
   assert.match(form, /apiKey: keyToSend\(\)/);
@@ -160,16 +161,27 @@ test("the editor verifies a new destination or model but can edit a saved provid
     listModels: async () => ["llama3"],
     callModel: async (_history, _onText, _signal, options) => (!nativeOk ? final("I have no tools.") : options.toolChoice === "none" ? final("Listed.") : listingCall()),
   });
-  assert.equal((await checked(true)).toolMode, "native");
-  assert.equal((await checked(false)).toolMode, "bridge");
+  const native = await checked(true), bridge = await checked(false);
+  assert.equal(native.toolMode, "native");
+  assert.equal(bridge.toolMode, "bridge");
+  assert.equal(connectionToolMode(values, native), "native");
+  assert.equal(connectionToolMode(values, bridge), "bridge");
+  assert.equal(connectionToolMode({ ...values, toolMode: "bridge" }, native), "bridge", "managed choice survives a successful native probe");
+  assert.equal(connectionToolMode({ ...values, toolMode: "native" }, bridge), "native", "the editor can report an incompatible override without silently replacing it");
+  assert.equal(connectionToolMode({ ...values, toolMode: "" }, native), "native", "the user can return to the check result");
 });
 
-test("desktop and terminal agree on the tool mode when no check ran", () => {
+test("desktop and terminal agree on the tool mode when no check ran", async () => {
+  const { connectionToolMode } = await import("../src/desktop/renderer/first-run-view.js");
   const saved = addProvider({ name: "Plain", apiUrl: "https://plain.invalid/v1", toolMode: undefined, model: "m" });
   assert.equal(saved.toolMode, DEFAULT_TOOL_MODE);
-  const source = readFileSync(new URL("../src/desktop/renderer/ProvidersSettings.jsx", import.meta.url), "utf8");
-  assert.match(source, /DEFAULT_TOOL_MODE/);
-  assert.doesNotMatch(source, /toolMode: 'native', model: ''/);
+  assert.equal(connectionToolMode({ kind: "api", service: OTHER_PRESET, toolMode: "" }, null), saved.toolMode);
+  for (const preset of PROVIDER_PRESETS) {
+    assert.equal(connectionToolMode({ kind: "api", service: preset.id, toolMode: "" }, null), preset.toolMode, preset.id);
+  }
+  for (const kind of ["claude", "codex"]) {
+    assert.equal(connectionToolMode({ kind, service: "openai", toolMode: "native" }, null), "bridge", kind);
+  }
 });
 
 // #672b: the form says "leave it blank" for a keyless local server, so a blank key must save.

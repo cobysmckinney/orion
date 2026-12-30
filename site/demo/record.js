@@ -208,6 +208,10 @@ try {
     throw new Error(`Timed out: ${code}`);
   }
   await until("window.orion.chats.list().then(view => view.chats.some(chat => chat.ready))");
+  await js(`window.orion.bots.view().then(({ bots }) => {
+    const { id, name, mission } = bots.find(bot => bot.id === 'b1b1b1b1');
+    return window.orion.bots.action(id, 'profile', { name, mission, suggestSpecialty: true });
+  })`);
   await until("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b1b1b1b1')?.inferredSpecialty === 'Order tracking')");
   await js(`window.__events = [];
     window.orion.chats.onEvent(event => window.__events.push({ at: performance.now(), event }));

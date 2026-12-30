@@ -19,9 +19,8 @@ export function specialtyPreview(mission, profile) {
   if (profile?.mission === mission) {
     if (profile.inferredSpecialty !== undefined) return profile.inferredSpecialty || 'No specialty suggested';
     if (profile.specialtyPending) return 'Asking AI…';
-    if (!profile.specialty) return 'Save to retry AI suggestion';
   }
-  return 'AI suggests on save';
+  return 'e.g. Supplier invoices and payments';
 }
 
 // Alternate warm and cool colors for new faces. Black, white and gray
@@ -104,7 +103,8 @@ export function chooseTemplate(form, selected, starter) {
 // Send only the visible profile fields. Drafts of other templates, looks,
 // timing controls and previous conversations never enter this request.
 export function saveBotProfile(api, target, section, form) {
-  const fields = { name: form.name.trim(), specialty: form.specialty.trim(), mission: form.instructions.trim() || DEFAULT_MISSION };
+  const fields = { name: form.name.trim(), specialty: form.specialty.trim(), suggestSpecialty: form.suggestSpecialty === true,
+    contributions: form.contributions, mission: form.instructions.trim() || DEFAULT_MISSION };
   const duplicate = section === 'duplicate';
   if (target !== 'new' && !duplicate) return api.bots.action(target, 'profile', { ...fields, approvalMode: form.approvalMode });
   const firstTask = duplicate ? null : morningTask(form);
@@ -172,7 +172,7 @@ export function editorForm(entry, lookFor, duplicate = false, profiles = []) {
   if (duplicate) return { ...base, look, specialty, name: item.name.slice(0, MAX_NAME_CHARS - ' copy'.length).toWellFormed() + ' copy',
     instructions: item.mission, approvalMode: 'ask', quiet: true };
   const bot = entry.type === 'bot';
-  return { ...whenFromSchedule(item.schedule), look, name: item.name, ...(bot && { specialty }),
+  return { ...whenFromSchedule(item.schedule), look, name: item.name, ...(bot && { specialty }), ...(bot && item.contributions && { contributions: item.contributions }),
     ...(item.briefSource && { briefSource: item.briefSource, requiredSources: requiredBriefSources(item) }),
     instructions: (bot ? item.mission : item.prompt) ?? '',
     approvalMode: JOB_APPROVAL_MODES.includes(item.approvalMode) ? item.approvalMode : base.approvalMode };

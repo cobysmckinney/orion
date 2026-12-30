@@ -120,7 +120,7 @@ function useMicrosoftApp(onError) {
     {view && <FormError>{view.error}</FormError>}
   </SettingsGroup>;
   return { id: 'microsoft', name: 'Microsoft 365', category: 'Productivity', description: 'Mail, calendar, contacts, To Do and OneDrive',
-    aliases: 'Outlook SharePoint Teams Graph', account: view?.account && accountLabel(view.account),
+    aliases: 'Outlook SharePoint Teams Graph', account: view?.account && accountLabel(view.account), permissions: view?.account?.permissions,
     connected: state === 'connected', waiting: state === 'waiting', problem: state === 'expired' || view?.error, panel };
 }
 

@@ -68,15 +68,16 @@ export const COMMANDS = [
     "Choose extra workflows for each bot in Skills. /skills path shows\n" +
     "this bot's skills folder.\n" +
     "Gizmo also learns skills from finished multi-step tasks (LEARNING=auto|suggest|off\n" +
-    `in ${DATA_DIR_LABEL}/config). /skills undo <name> restores a skill's previous version;\n` +
-    "/skills curate merges near-duplicate learned skills and archives unused ones.\n" +
+    `in ${DATA_DIR_LABEL}/config). /skills undo <name> restores a skill's previous version\n` +
+    "and any originals archived by that merge. /skills curate suggests merges\n" +
+    "and archives for your review on the Skills page, even in Auto.\n" +
     "Comparing skills uses one daily review for up to 6 model requests.",
   picker: [
     { command: "/skills list", description: "List available workflows" },
     { command: "/skills show", description: "Read a workflow", usage: "<name>" },
     { command: "/skills run", description: "Start a workflow", usage: "<name> <task>" },
     { command: "/skills undo", description: "Undo the last learned change to a skill", usage: "<name>" },
-    { command: "/skills curate", description: "Merge and tidy learned skills" },
+    { command: "/skills curate", description: "Suggest merges and archives for review" },
   ] },
   { name: "/author-skill", description: "Create a reusable workflow", usage: "<name> [description]", help:
     "Teach Gizmo a new reusable skill by describing the task in conversation\n" +
@@ -225,6 +226,10 @@ const HELP_REFERENCE = `DOCUMENTS AND BATCHES
   batch_link ties one edit_file (exact file destination), browser or
   graph_request call to a proposed row under normal approval; proposals are
   not writes. batch_export writes the results as a CSV file.
+  tracker_read lists this bot's local tables and totals all matching rows.
+  tracker_create starts blank or copies a reviewed CSV. tracker_change adds,
+  edits or undoes one row. tracker_export saves all rows to a new CSV.
+  Each tracker write needs your approval.
 
 KEYS
 

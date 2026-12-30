@@ -61,7 +61,7 @@ export function knowledgeDirectory(path) {
   const { root = CONFIG_DIR } = botKnowledge();
   if (!path.startsWith(root + sep) || resolve(path) !== path) throw new Error("Invalid bot library path.");
   const parts = path.slice(root.length + 1).split(sep);
-  if (!["memory", "skills", "learning"].includes(parts[0])) throw new Error("Invalid bot library path.");
+  if (!["memory", "skills", "learning", "trackers"].includes(parts[0])) throw new Error("Invalid bot library path.");
   if (root !== CONFIG_DIR && (!regularDirectory(BOTS_DIR) || !regularDirectory(root))) return path;
   let parent = root;
   for (const part of parts) {

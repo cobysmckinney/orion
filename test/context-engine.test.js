@@ -306,6 +306,62 @@ test("semantic recall reaches the agent and its search tool without exposing vec
   }
 });
 
+test("local midnight retires the cached prefix, semantic excerpt and search result in the same turn", async t => {
+  const { saveMemory, deleteMemory } = await import("../src/memory.js");
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2027, 2, 12, 23, 59).getTime() });
+  saveMemory({ name: "weekly", description: "Trash pickup", content: "Waste removal happens every Wednesday.", valid_through: "2027-03-12" });
+  saveMemory({ name: "van", description: "Blue van", content: "The van is blue." });
+  const query = "When is the garbage collected?";
+  const sent = [];
+  const agent = createAgent(mockUi(), { loadCustomTools: async () => [], executeLlmCall: async messages => {
+    sent.push(messages);
+    if (sent.length === 1) {
+      t.mock.timers.tick(120_000);
+      return calls("memory_search", { query });
+    }
+    return final("What is the current schedule?");
+  } });
+  try {
+    await agent.start();
+    await agent.submit(query);
+    assert.match(JSON.stringify(sent[0][0]), /Trash pickup/);
+    assert.match(JSON.stringify(sent[0].at(-1)), /Waste removal.*similar meaning/);
+    assert.match(JSON.stringify(sent[1][0]), /Blue van/);
+    assert.doesNotMatch(JSON.stringify(sent[1]), /Trash pickup|Waste removal|weekly/);
+    assert.match(sent[1].find(message => message.role === "tool").content, /"count":\s*0/);
+  } finally {
+    await agent.quit();
+    deleteMemory("weekly");
+    deleteMemory("van");
+  }
+});
+
+test("a temporary chat save shows its exact last day before writing, even with automatic approvals", async () => {
+  const { readMemory, deleteMemory } = await import("../src/memory.js");
+  const { formatToolApproval } = await import("../src/ui-helpers.js");
+  const args = { name: "pickup-location", description: "Pickup address", type: "fact", content: "South Gate", valid_through: "2099-03-12" };
+  for (const allow of [false, true]) {
+    const ui = mockUi(), prompts = [];
+    ui.confirmTool = async (request, options) => {
+      prompts.push([formatToolApproval(request), options.allowAlways]);
+      return allow;
+    };
+    const replies = [calls("memory_save", args), final("Checked.")];
+    const agent = createAgent(ui, { loadCustomTools: async () => [], executeLlmCall: async () => replies.shift() });
+    try {
+      await agent.start();
+      await agent.submit("Remember the South Gate pickup through March 12, 2099.");
+      assert.equal(prompts.length, 1);
+      assert.match(prompts[0][0], /Valid through.*2099-03-12/);
+      assert.equal(prompts[0][1], false);
+      assert.equal(readMemory(args.name)?.valid_through, allow ? args.valid_through : undefined);
+    } finally {
+      await agent.quit();
+      if (readMemory(args.name)) deleteMemory(args.name);
+    }
+  }
+});
+
 test("a linked excerpt disappears in the next tool round after forgetting either end", async () => {
   const { saveMemory, deleteMemory } = await import("../src/memory.js");
   saveMemory({ name: "office", description: "Assigned device", content: "Harbor uses PRN01." });

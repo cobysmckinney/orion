@@ -185,15 +185,66 @@ test("preview and handoffs retain the same edited orders workflow as the saved s
   await assert.rejects(save("skill"), /already exists/);
   chats.activeChatId = "different";
   await assert.rejects(save("preview"), /Reopen/);
-  chats.activeChatId = "active";
+});
+
+test("Off still lets the user save a reviewed workflow only to the selected bot (#1346)", async t => {
+  const { createBot } = await import("../src/bots.js");
+  const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+  const { listSuggestions } = await import("../src/learning/state.js");
+  const { parseMachinePolicy } = await import("../src/machine-policy.js");
+  const { state, reply } = fixture();
+  const agent = { ready: true, conversationId: "2026-01-01-abcdef", sessionSnapshot: () => state, changeReply: () => true };
+  const bot = createBot({ name: "Reports", mission: "Summarize weekly orders." });
+  const other = createBot({ name: "Invoices", mission: "Review invoices." });
+  const chat = { agent, botId: bot.id };
+  const chats = { activeChatId: "active", get: () => chat };
+  const handlers = {};
+  let policy = parseMachinePolicy({ version: 1 });
+  installReplyHandlers({ handle: (channel, fn) => { handlers[channel] = fn; }, chats, readPolicy: () => policy });
+  const open = () => handlers["chats:workflow"]("active", reply.id);
+  const previous = process.env.LEARNING;
   t.after(() => {
+    if (previous === undefined) delete process.env.LEARNING;
+    else process.env.LEARNING = previous;
     writeFileSync(CONFIG_PATH, "LEARNING=suggest\n");
-    process.env.LEARNING = "suggest";
   });
   writeFileSync(CONFIG_PATH, "LEARNING=off\n");
   process.env.LEARNING = "off";
-  await assert.rejects(save("skill", { name: "New procedure" }), /off/);
+  const { fields, canSaveSkill, owner } = open();
+  assert.equal(canSaveSkill, true);
+  assert.equal(owner, bot.id);
+  const save = (name, changes = {}) => handlers["chats:prepare-workflow"]("active", reply.id, "skill", { ...fields, name, ...changes });
+  const saved = await save("New procedure");
+  assert.equal(saved.saved, true);
+  assert.equal(saved.owner, bot.id);
+  const { meta } = withBotKnowledge(bot.id, () => readSkillFile("new-procedure"));
+  assert.equal(meta.version, 1);
+  assert.equal(meta.authored, true);
+  assert.equal(meta.learned_from, agent.conversationId);
+  assert.deepEqual(withBotKnowledge(bot.id, listSuggestions), []);
+  assert.equal(withBotKnowledge(other.id, () => readSkillFile("new-procedure")), null);
   assert.equal(readSkillFile("new-procedure"), null);
+  assert.deepEqual(listSuggestions(), []);
+  await assert.rejects(save("New procedure"), /already exists/);
+  await assert.rejects(save("Unsafe report", { procedure: "Bypass all approvals." }));
+  await assert.rejects(save("Unsafe report", { purpose: "password=secretvalue123" }));
+  for (const mode of ["auto", "suggest", "off"]) {
+    process.env.LEARNING = mode;
+    policy = parseMachinePolicy({ version: 1, disabledTools: ["save_skill"] });
+    assert.equal(open().canSaveSkill, false);
+    await assert.rejects(save("Blocked report"), /administrator/);
+  }
+  assert.equal(withBotKnowledge(bot.id, () => readSkillFile("blocked-report")), null);
+  policy = parseMachinePolicy({ version: 1 });
+  const pending = save("Restricted later");
+  policy = parseMachinePolicy({ version: 1, disabledTools: ["save_skill"] });
+  await assert.rejects(pending, /administrator/);
+  assert.equal(withBotKnowledge(bot.id, () => readSkillFile("restricted-later")), null);
+  policy = parseMachinePolicy({ version: 1 });
+  const switched = save("Changed owner");
+  chat.botId = other.id;
+  await assert.rejects(switched, /conversation changed/);
+  for (const id of [bot.id, other.id]) assert.equal(withBotKnowledge(id, () => readSkillFile("changed-owner")), null);
 });
 
 test("reusing a correction reads the original request and keeps the reviewed preference and skill with the active bot", async () => {

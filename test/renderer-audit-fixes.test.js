@@ -24,7 +24,7 @@ function byId(node, id) {
 }
 
 test("the highlighted command stays inside a list that shrank when a task started", () => {
-  const commands = ["/help", "/new", "/model", "/stop", "/btw"].map(command => ({ command, description: command }));
+  const commands = ["/help", "/task", "/schedule", "/skills", "/model", "/stop", "/btw"].map(command => ({ command, description: command }));
   const fourth = 3;
   assert.equal(commandSuggestions("/", commands, false).length, 5);
   const busy = commandSuggestions("/", commands, true);

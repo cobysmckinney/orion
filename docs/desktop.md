@@ -4,7 +4,9 @@ Open the Gizmo shortcut, or run `npm start desktop` from a checkout. The desktop
 
 On first launch, choose a [model service](providers.md). Enter the address and key if your service needs them. Choose from the available models or type a model ID when the service can’t list them. You can also use a local Codex or Claude Code sign-in.
 
-**I don't have a key** offers a request you can send to whoever runs the service. **Set up in Settings instead** opens AI model in Settings. The banner there offers **Set up step by step** to return.
+Choose **I don't have a key** to try a signed-in Codex or Claude Code client, or a local model running in Ollama or LM Studio. Gizmo checks the service you select. You can also copy a request for whoever manages your service or enter a server manually. **Back** restores your address and model with the key blank.
+
+**Import setup** on the welcome screen lets you bring a setup from another computer. **Set up in Settings instead** opens AI model in Settings. The banner there offers **Set up step by step** to return.
 
 ## The window
 
@@ -16,7 +18,7 @@ Start by messaging **Gizmo**. You can use this one bot for everything. If you wa
 - Open **⋯** on a bot and choose **Pin bot** to keep it at the top of the sidebar. You can pin up to three bots, including Gizmo. They stay in the order you pin them. Choose **Unpin bot** to put one back in the list. A pinned bot stays in its group for invitations. Pinning or unpinning a bot leaves its conversations unchanged.
 - An unavailable bot keeps its pin. If all three spots are taken and you pin another bot, it replaces the last unavailable pin. If all three pinned bots are visible, unpin one first.
 - Ctrl+1 through Ctrl+9 switch to bots in sidebar order, starting with your pins. Ctrl+Tab and Ctrl+Shift+Tab move forward and back. **Compact bot list** leaves just the avatars.
-- Right-click a bot or point to it and select **⋯**. Open **Bot settings**, **Scheduled tasks**, [Skills](skills-and-subagents.md), [Memory](web-and-memory.md) or **Folder and browser profile** for that bot. Specialists also have **Notebook**, **Use as a template** and **Delete**.
+- Right-click a bot or point to it and select **⋯**. Open **Bot settings**, **Scheduled tasks**, [Skills](skills-and-subagents.md), [Memory](web-and-memory.md) or **Folder and browser profile** for that bot. Memory includes the bot’s standing instructions. Specialists also have **Use as a template** and **Delete**.
 - Choose **Usage** in the sidebar to review tokens and cost across conversations, helpers and scheduled tasks. To find earlier work, choose **History** in the bot’s header.
 - Choose **Skills** in the sidebar to search a bot’s [installed and available skills](skills-and-subagents.md#optional-skills). Choose **Add skill** to teach or import one. Manage [shared accounts](connected-apps.md) and scheduled access in **Settings → Accounts**.
 - **Help** and **Settings** sit above the update notice. Use the back arrow, Escape or Ctrl+W to return.
@@ -102,7 +104,7 @@ In Settings, General, **Appearance**, choose System, Light or Dark, change text 
 
 ## Writing a message
 
-After the first message, the composer stays at the bottom. Enter sends, Shift+Enter adds a line. Type `/` for the [commands](commands.md), everyday ones first, each with what it takes; typing narrows them ("/sch", or a word from a description), arrows select, Tab or Enter inserts. Up in an empty message box brings back the message you last sent to that bot. Down goes forward.
+After the first message, the composer stays at the bottom. Enter sends and Shift+Enter adds a line. Type `/` for common actions. Keep typing to search all desktop commands by name or description. For example, `/deb` finds `/debug`. Use the arrow keys to select and Tab or Enter to insert. Open **Help → Commands** or type `/help` for the [full command reference](commands.md). Up in an empty message box brings back the message you last sent to that bot. Down goes forward.
 
 To switch models, select the bot’s name above the conversation, then select the current model. Choose a recent model, load a provider’s full list or type a model ID. The picker is hidden when your only provider’s full list has just one model. Your choice applies to this session and becomes the default for new ones. Other open sessions keep their models.
 
@@ -131,7 +133,7 @@ Each reply shows the work as it happens: one row per tool call with its status, 
 Choose where a message goes while the bot works.
 
 - **Update current task** sends instructions before the next action. Unread updates are combined. An update the task never read goes back to the composer.
-- **Queue next task** keeps a separate request and its files with this conversation. Open **Task queue** to edit, replace attachments, move or remove pending tasks. **Pause queue** keeps later requests from starting and lets the current task finish. Queued work starts in order after successful completion, when a worker is available.
+- **Queue next task** keeps a separate request and its files with this conversation. Commands are unavailable in the queue. Switch back to **Update current task** for `/stop` and `/btw`, or **Send now** once the task has finished. Open **Task queue** to edit, replace attachments, move or remove pending tasks. **Pause queue** keeps later requests from starting and lets the current task finish. Queued work starts in order after successful completion, when a worker is available.
 - **Ask a side question** opens a separate answer without adding it to the conversation. Escape closes the answer and cancels an unfinished question. If there’s no conversation yet, the question stays above the message box. Choose **Send normally** to start the conversation with just the question, or **Edit as message** to change it first. Files already in the box stay there.
 
 If you attach a file while writing a correction, **Send correction now** sends only your text and leaves the file in the message box. To send both as a separate request, choose **Move text and file to queue**, then **Queue**. If the original task ends while the file is being added, choose a destination before sending.
@@ -175,6 +177,7 @@ Open **Browser** in the selected bot’s header to browse beside your messages. 
 - **Find a page.** Enter a URL or a web search. Suggestions include the bot’s open tabs, shared bookmarks and pages visited in this profile. Choose **Ask** to put your words in the message box for review.
 - **Work on a page.** Choose **Ask about this page** below an idle page, finish your request and send it. The draft references the tab without copying its URL or text. Keep the tab open until the bot finishes.
 - **Take over.** Click or type in the page yourself. Use **Take over** to pause the bot on that tab, then **Hand back** with an optional note. When the bot asks you to sign in, select **Done, continue** or **I can’t do this**. A banner links to a request in another tab. Only you can choose a client certificate. For a smart card, the operating system asks for the PIN.
+- **[Teach a browser skill](guide/use-a-website.md#teach-a-browser-skill).** Take over a tab and choose **Start teaching**. Confirm short descriptions, input names and checks as you go. Review and edit the instructions before saving them to this bot’s skills.
 - **Manage sign-ins.** Click the bot’s name at the top of Browser. New specialists start with separate profiles. **Folder and browser profile** lets a specialist use the shared profile instead. **Clear browsing data** signs out of sites and clears history for every bot using the selected profile.
 - **Save a page.** Press the star to bookmark the current page or edit its name, note and folder. A new tab shows the four most recently saved pages. Search all bookmarks in the address bar or choose **Bookmarks** to filter by folder or by **Saved by a bot**. **Library** also holds tabs, history and downloads. The **Bot** label marks bookmarks saved by a bot. Check the site beneath each title. Bookmarks survive clearing a profile. A bot with its own folder keeps downloads in its Downloads subfolder. Other downloads go to your usual Downloads folder.
 

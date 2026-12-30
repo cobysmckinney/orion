@@ -159,20 +159,11 @@ export function inferredSpecialty(bot) {
   return validLabel(record.label, bot.prompt);
 }
 
-// Only automatic launches wait. An explicit profile save can retry now.
-const REJECTION_COOLDOWN_MS = 24 * 60 * 60 * 1000;
-function recentlyRejected(bot) {
-  const record = bot.specialty_rejection;
-  if (!Number.isSafeInteger(record?.at)) return false;
-  const age = Date.now() - record.at;
-  return age >= 0 && age < REJECTION_COOLDOWN_MS && record.source === source(bot.prompt);
-}
-
-export function needsSpecialty(bot, { automatic = false } = {}) {
-  if ((bot?.starter && !bot.enabled) || bot?.outreach_since === null) return false;
+// Only a person's own request reaches this (#1359), so a bot that stays quiet
+// or a paused starter can have a label as well.
+export function needsSpecialty(bot) {
   return isBotJob(bot) && typeof bot.prompt === "string" && bot.prompt.length <= MAX_PROMPT_CHARS && !!bot.prompt.trim()
-    && !savedSpecialty(bot.specialty) && !templateSpecialty(bot.prompt) && inferredSpecialty(bot) === undefined
-    && !(automatic && recentlyRejected(bot));
+    && !savedSpecialty(bot.specialty) && !templateSpecialty(bot.prompt) && inferredSpecialty(bot) === undefined;
 }
 
 function replyLabel(reply, mission) {
@@ -189,24 +180,23 @@ function replyLabel(reply, mission) {
 
 // The profile save has already succeeded. An interrupted request, a bad
 // answer or a busy store must leave it usable. Never hold a lock over AI.
-export async function suggestSpecialty(bot, callModel, signal, { automatic = false, allowed = () => true } = {}) {
-  if (!needsSpecialty(bot, { automatic }) || !callModel || signal?.aborted) return false;
+export async function suggestSpecialty(bot, callModel, signal) {
+  if (!needsSpecialty(bot) || !callModel || signal?.aborted) return false;
   const timeout = AbortSignal.timeout(25_000);
   const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
     const reply = await awaitWithSignal(callModel(promptFor(bot.prompt), stop, { maxTokens: 256, retries: 0 }), stop);
-    // A missing provider, an error or an interrupted reply can retry on launch.
+    // Nothing is kept from an interrupted or rejected reply: the user can ask again.
     if (stop.aborted || reply?.finishReason !== "stop") return false;
     const label = replyLabel(reply, bot.prompt);
+    if (label === undefined) return false;
     let accepted = false;
     await updateJobsAsync(jobs => jobs.map(current => {
       if (stop.aborted || current.id !== bot.id || current.created_at !== bot.created_at ||
-          current.prompt !== bot.prompt || !needsSpecialty(current) || !allowed(current)) return current;
-      // Keep no part of a rejected reply. A valid abstention is a saved
-      // empty label and needs no further automatic requests.
-      const digest = source(current.prompt);
-      if (label === undefined) return { ...current, specialty_rejection: { source: digest, at: Date.now() } };
-      const next = { ...current, specialty_ai: { source: digest, label } };
+          current.prompt !== bot.prompt || !needsSpecialty(current)) return current;
+      // A valid abstention is a saved empty label. Drop the wait an earlier
+      // release kept after a rejected automatic reply.
+      const next = { ...current, specialty_ai: { source: source(current.prompt), label } };
       delete next.specialty_rejection;
       accepted = true;
       return next;

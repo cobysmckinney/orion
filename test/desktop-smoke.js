@@ -8,7 +8,9 @@
 // --open-work covers saving separate reply suggestions and managing one bot’s checklist.
 // --idle-choice checks consent, per-bot previews, mutes and watched folder scopes.
 // --continuity covers reply details, saved preferences, workflows, plans and queues.
+// --teaching exercises confirmed browser steps, review, save and a separate trial.
 // --events checks event setup, background detection and a linked alert before the first message.
+// --trackers checks bot-owned tables, the CSV picker and one reviewed return.
 // --actions checks a private checklist. Add --mission for an isolated specialist run.
 // Screenshots: set ORION_TEST_SCREENSHOT_DIR, or pass --screenshots.
 // Focus: checks use the page's own focus (document.activeElement), so the
@@ -20,6 +22,8 @@ import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, shel
 import os from 'node:os';
 import { checkContinuity, continuityResponse, holdDropReplies } from './helpers/continuity-smoke.js';
 import { createCopyCheck } from './helpers/smoke-clipboard.js';
+import { oldRoles } from './helpers/legacy-roles.js';
+import { checkTeaching, teachingPages, teachingResponse } from './helpers/browser-teaching-smoke.js';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { removeTreeSync } from '../src/core/remove-tree.js';
@@ -97,6 +101,8 @@ document.getElementById('pay').onclick = () => { out.textContent = 'Loading…';
 const SITE_CARD = `<!doctype html><title>Card</title><label for="c">Card number</label> <input id="c">
 <button onclick="document.getElementById('r').textContent = 'Card ends ' + document.getElementById('c').value.slice(-4)">Check card</button><p id="r"></p>`;
 const SITE_PAGES = { '/site/orders': SITE_ORDERS, '/site/card': SITE_CARD, '/site/windows': SITE_WINDOWS, '/site/first': SITE_FIRST, '/site/fill': SITE_FILL, '/site/invoices': SITE_INVOICES };
+const teachingMode = process.argv.includes('--teaching');
+if (teachingMode) Object.assign(SITE_PAGES, teachingPages);
 // Files the invoice page's links download; slow.bin ends when the test
 // calls finishSlowDownload().
 let finishSlowDownload = () => {};
@@ -288,6 +294,7 @@ function fakeProvider(request, response, body, models, fixture) {
     return;
   }
   const { model, messages = [] } = (() => { try { return JSON.parse(body) ?? {}; } catch { return {}; } })();
+  if (teachingMode && messages.length && teachingResponse(messages, response, { body, site: `http://${request.headers.host}`, say, toolCall }) !== false) return;
   if (model === 'fixture-gone') {
     response.writeHead(404, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({ error: { type: 'invalid_request_error', code: 'model_not_found', message: 'This model is no longer available.' } }));
@@ -295,6 +302,14 @@ function fakeProvider(request, response, body, models, fixture) {
   }
   const lastUser = messages.findLast(message => message.role === 'user')?.content;
   const lastText = typeof lastUser === 'string' ? lastUser : JSON.stringify(lastUser ?? '');
+  if (process.argv.includes('--trackers')) {
+    const result = messages.find(message => message.tool_call_id === 'call_return');
+    if (result) return say(response, JSON.parse(result.content).version === 6 ? 'Return saved.' : 'No return saved.');
+    const tracker_id = body.match(/Return fixture loan in ([a-f0-9-]{36})/)?.[1];
+    if (tracker_id) return toolCall(response, 'call_return', 'tracker_change', {
+      tracker_id, action: 'edit', operation_id: 'return-v5', row_id: 2, version: 5, changes: [{ column: 'Status', value: 'Returned' }],
+    });
+  }
   // The result can be followed by Gizmo's turn context.
   const feedback = messages.slice(-2).find(message => message.tool_call_id === 'call_feedback');
   if (feedback) {
@@ -411,6 +426,7 @@ function fakeProvider(request, response, body, models, fixture) {
     return say(response, specialist ? specialist + ', can you check the quote date?' : 'No specialist suggested.');
   }
   if (lastText.includes('Check orders with @Admin-Team')) {
+    if (!lastText.includes('Count new orders') || !lastText.includes('Check unit prices')) return say(response, 'Missing the chosen duties.');
     if (lastText.includes('GIZMO BOT BOARD\nYou are @Supplier-portal-bot.')) return say(response, 'Three orders arrived.');
     if (lastText.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) return say(response, 'Each order costs $4.');
     return say(response, body.includes('Three orders arrived.') && body.includes('Each order costs $4.')
@@ -586,7 +602,7 @@ const osFocus = process.argv.includes('--os-focus');
 const windowInFront = process.argv.includes('--window-in-front');
 if (osFocus && windowInFront) throw new Error('--os-focus and --window-in-front contradict each other.');
 const { fixture, release: releaseFixture } = desktopFixtureFolder('edith-desktop-smoke-');
-const screenshotDirectory = process.env.ORION_TEST_SCREENSHOT_DIR ||
+const screenshotDirectory = teachingMode ? null : process.env.ORION_TEST_SCREENSHOT_DIR ||
   (process.argv.includes('--screenshots') ? join(os.tmpdir(), 'edith-desktop-review') : null);
 const originalHome = os.homedir;
 os.homedir = () => fixture;
@@ -604,7 +620,7 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 mkdirSync(join(fixture, '.edith'));
 const endpoint = `http://127.0.0.1:${server.address().port}/v1`;
 if (!setupMode) {
-  const disableScheduler = process.argv.includes('--review') ? 'SCHEDULER_ENABLED=0\n' : '';
+  const disableScheduler = teachingMode || ['--review', '--trackers'].some(option => process.argv.includes(option)) ? 'SCHEDULER_ENABLED=0\n' : '';
   writeFileSync(join(fixture, '.edith/config'), `API_URL=${endpoint}\nAPI_KEY=smoke-fixture\nMODEL=fixture\nTOOL_MODE=native\nRECOVERY_ENABLED=0\n${disableScheduler}`);
 }
 // Fixture memory and schedule so the pages have something to show.
@@ -619,7 +635,7 @@ memoryFixture('office-city-2', ['description: Office is in Austin', 'type: fact'
 // A memory Gizmo proposed while learning was set to "suggest".
 mkdirSync(join(fixture, '.edith/learning'), { recursive: true });
 writeFileSync(join(fixture, '.edith/learning/suggestions.json'), JSON.stringify([{ id: 's-0123456789ab', createdAt: '2026-09-20T09:00:00.000Z', kind: 'memory', sessionId: '', reason: '',
-  memory: { name: 'prefers-tea', description: 'Prefers green tea', type: 'preference', content: 'Green tea, no sugar.' } }]));
+  memory: { name: 'prefers-tea', description: 'Prefers green tea', type: 'preference', content: 'Green tea, no sugar.', valid_through: '2037-03-12' } }]));
 // Saved as 6.4 saves them: allow_computer stays in the file and is ignored (#828).
 writeFileSync(join(fixture, '.edith/schedule.json'), JSON.stringify({ jobs: [{
   id: 'f1f1f1f1', name: 'Morning inbox summary', schedule: '0 8 * * 1-5', prompt: 'Summarize unread email.', workspace: fixture,
@@ -931,8 +947,13 @@ try {
     assert.ok(await js("document.querySelector('.bot-editor').checkValidity()"), 'a name is enough for a bot');
     await fill('.bot-editor textarea', 'Manage my calendar and schedule meetings.');
     await fill('#bot-work', 'automatic');
-    await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'AI suggests on save'");
+    await until("document.getElementById('suggest-specialty')?.checked === false");
     await fill('.bot-editor input[name=specialty]', 'Weekly planning');
+    await clickBot('.bot-editor .public-contributions summary');
+    await until("document.querySelector('.bot-editor input[name=inputs]')?.clientHeight > 0");
+    assert.ok(await js("[...document.querySelectorAll('.public-contributions input')].length === 4 && [...document.querySelectorAll('.public-contributions input')].every(input => input.labels.length && input.maxLength === 96)"));
+    await fill('.bot-editor input[name=inputs]', 'Available meeting times');
+    await fill('.bot-editor input[name=limits]', 'Cannot reserve rooms');
     await clickBot('#place-back');
     await clickBot('#settings');
     await until("!!document.querySelector('.settings-tabs')");
@@ -940,6 +961,8 @@ try {
     await until("document.querySelector('.bot-editor input')?.value === 'My planner'");
     assert.equal(await js("document.querySelector('.bot-editor input[name=specialty]').value"), 'Weekly planning');
     assert.equal(await js("document.querySelector('.bot-editor textarea').value"), 'Manage my calendar and schedule meetings.');
+    assert.equal(await js("document.querySelector('.bot-editor input[name=inputs]').value"), 'Available meeting times');
+    assert.equal(await js("document.querySelector('.bot-editor input[name=limits]').value"), 'Cannot reserve rooms');
     await fill('.bot-editor input[name=specialty]', '');
     assert.equal(await js("document.getElementById('bot-work').value"), 'automatic');
     assert.ok(await js("document.querySelector('.creation-dialog:modal .setup-face .bot-avatar')?.clientHeight > 0"));
@@ -978,6 +1001,8 @@ try {
     await shot('bot-new');
   }
   async function checkInstructionTemplates() {
+    assert.equal(await js("document.querySelector('.bot-editor input[name=inputs]').value"), 'Available meeting times');
+    assert.equal(await js("document.querySelector('.bot-editor input[name=limits]').value"), 'Cannot reserve rooms');
     assert.deepEqual(await js("[...document.querySelectorAll('.bot-starters button')].map(b => b.textContent)"),
       ['Inbox', 'Writing', 'Research', 'Briefing', 'Custom']);
     const specialty = '.bot-editor input[name=specialty]';
@@ -985,11 +1010,11 @@ try {
     assert.equal(await js(`document.querySelector('${specialty}').placeholder`), 'Meeting coordination');
     await shot('bot-specialty-ai');
     await fill('.bot-editor textarea', 'Track outstanding invoices for the team.');
-    await until(`document.querySelector('${specialty}').placeholder === 'AI suggests on save'`);
+    await until("document.getElementById('suggest-specialty')?.checked === false");
     assert.ok(await js(`document.querySelector('${specialty}').getBoundingClientRect().bottom <= innerHeight`));
     await shot('bot-specialty-preview');
     await fill('.bot-editor textarea', 'Check the smoke fixture.');
-    assert.equal(await js(`document.querySelector('${specialty}').placeholder`), 'AI suggests on save');
+    assert.equal(await js("document.getElementById('suggest-specialty').checked"), false);
     const name = await js("document.querySelector('.bot-editor input').value");
     await clickBot('.bot-appearance .avatar-colors [aria-label=Pink]');
     const selectedColor = "document.querySelector('.bot-appearance .avatar-colors [aria-pressed=true]')?.ariaLabel";
@@ -1019,6 +1044,57 @@ try {
     assert.equal(await js("document.querySelector('.bot-editor input').value"), name);
     assert.equal(await js(selectedColor), 'Pink', 'switching templates keeps the chosen appearance');
   }
+  async function checkInstructionHistory(saved) {
+    const dialog = '.instruction-history:modal';
+    const restore = dialog + ' [type=submit]';
+    const comparison = "document.querySelector('.instruction-comparison')?.innerText";
+    const original = 'Manage my calendar and schedule meetings.';
+    const current = 'Check the smoke fixture.';
+    await fill('.bot-editor textarea', 'Keep this draft.');
+    await clickBot('.bot-editor .show-instructions');
+    await until(`document.querySelector('${dialog} .page-warning')?.textContent.includes('Save or discard')`);
+    assert.equal(await js(`document.querySelector('${restore}').disabled`), true);
+    await clickBot(dialog + ' .text-button');
+    await until("!document.querySelector('.instruction-history')");
+    assert.equal(await js("document.querySelector('.bot-editor textarea').value"), 'Keep this draft.');
+    await fill('.bot-editor textarea', current);
+    await fill('.bot-editor input', 'Pending name change');
+    await clickBot('.bot-editor .show-instructions');
+    await until(`${comparison}?.includes('Current · Revision 2')`);
+    assert.equal(await js(`document.querySelector('${dialog}').ariaLabel`), 'Instruction history');
+    assert.deepEqual(await js("[...document.querySelectorAll('.instruction-comparison .row-text')].map(p=>p.innerText)"), [current, original]);
+    assert.match(await js(comparison), /Profile/);
+    assert.doesNotMatch(await js(comparison), /this bot only|Updated form bot/);
+    await shot('instruction-history');
+    // Another window changes the instructions twice while the dialog stays open.
+    for (const text of ['Include links', current]) {
+      await js(`${saved}.then(({ id, name, specialty }) => window.orion.bots.action(id, 'profile', { name, specialty, mission: ${JSON.stringify(text)} }))`);
+    }
+    await clickBot(restore);
+    await until(`document.querySelector('${dialog} [role=alert]')?.textContent.includes('Compare again')`);
+    assert.equal((await js(saved)).mission, current);
+    await clickBot(restore);
+    await until(`${comparison}?.includes('Current · Revision 4')`);
+    assert.equal(await js(`document.querySelector('${dialog} select').value`), '1', 'refresh keeps the original target');
+    await fill(dialog + ' select', '3');
+    await until(`${comparison}?.includes('Include links')`);
+    await fill(dialog + ' select', '2');
+    assert.equal(await js(`document.querySelector('${restore}').disabled`), true, 'identical text is not a restore');
+    await fill(dialog + ' select', '1');
+    await until(`document.querySelector('${restore}').textContent === 'Restore revision 1'`);
+    await clickBot(restore);
+    await until(`${comparison}?.includes('Current · Revision 5') && document.querySelector('${restore}').textContent === 'Undo'`);
+    assert.equal((await js(saved)).mission, original);
+    assert.equal(await js("document.querySelector('.bot-editor textarea').value"), original);
+    await clickBot(restore);
+    await until(`${comparison}?.includes('Current · Revision 6')`);
+    await clickBot(dialog + ' .text-button');
+    await until("!document.querySelector('.instruction-history')");
+    assert.equal((await js(saved)).mission, current);
+    assert.equal(await js("document.querySelector('.bot-editor textarea').value"), current);
+    assert.equal(await js("document.querySelector('.bot-editor input').value"), 'Pending name change');
+    await fill('.bot-editor input', 'Updated form bot');
+  }
   const clickBot = async selector => {
     const node = `document.querySelector(${JSON.stringify(selector)})`;
     await until(`!!${node}`);
@@ -1037,7 +1113,7 @@ try {
     await fill('#input', 'Work alone.');
     await until("document.getElementById('continue-with')?.textContent === 'Updated form bot only'");
     await clickBot('#continue-with');
-    await clickBot('.follow-up-menu [role=menuitem]');
+    await clickBot('#allow-suggestions');
     await until("!document.querySelector('.follow-up-bar') && " + input + ".value === 'Work alone.'");
     await fill('#input', '');
     await fill('#input', 'Draft @Price-watch-bot actual plan and @Price-watch-bot later.');
@@ -1048,6 +1124,7 @@ try {
     const selection = `[${input}.selectionStart, ${input}.selectionEnd, ${input}.selectionDirection]`;
     assert.deepEqual(await js(selection), [6, 12, 'backward']);
     await clickBot('#invite-bot');
+    await clickBot('#invite-someone');
     await until("!!document.querySelector('#suggestions.bot-options')");
     await key({ key: 'Escape' }, input);
     await until(`${input}.value === 'Draft actual plan and later.'`);
@@ -1061,6 +1138,7 @@ try {
     await key({ key: 'Tab' }, input);
     await until(`${input}.value === 'Review the price with @Price-watch-bot '`);
     await clickBot('#invite-bot');
+    await clickBot('#invite-someone');
     await until("!!document.querySelector('#suggestions.bot-options')");
     assert.equal(await js("document.getElementById('suggestions').textContent.includes('Price watch bot')"), false);
     await shot('invite-a-bot');
@@ -1113,7 +1191,7 @@ try {
     assert.equal(await js("document.querySelectorAll('.board-post').length"), 4);
     assert.ok(await js("document.querySelector('.board-post')?.textContent.includes('<b>quoted</b>')"));
     assert.equal(await js("!!document.querySelector('.board-post b')"), false);
-    await until("window.orion.learning.teamwork().then(view => view.pairs.length === 3 && view.pairs.every(pair => pair.tasks > 0))");
+    assert.deepEqual(await js("window.orion.learning.legacyRoles()"), []);
     await shot('bot-board');
     await checkCopy(`${sent}.querySelector('.message-actions button')`, text => text === request, 'the whole message keeps paths and handles');
     const examples = '~~~text\n@Price-watch-bot docs/readme.md\n~~~\n\n| Example |\n| --- |\n|@Price-watch-bot|\n\n```txt\nexample.txt';
@@ -1184,7 +1262,14 @@ try {
     await until(choice + "?.textContent === 'Updated form bot only'");
     await fill('#input', 'Make it warmer for the buyer.');
     await until(choice + "?.textContent === 'With Price watch bot'");
+    assert.equal(await js("!!document.getElementById('invite-bot')"), false, 'one recipient control');
+    assert.match(await js("document.getElementById('follow-up-scope').textContent"), /Lead · Updated form bot.*Price watch bot/);
     await shot('edit-with-author');
+    await clickBot('#continue-with');
+    await clickBot('#invite-someone');
+    await until("!!document.querySelector('#suggestions.bot-options')");
+    await key({ key: 'Escape' }, input);
+    await until(choice + "?.textContent === 'With Price watch bot' && " + input + ".value === 'Make it warmer for the buyer.'");
     await clickBot('.follow-up-chip .icon-button');
     await until(choice + "?.textContent === 'Updated form bot only'");
     await clickBot('#continue-with');
@@ -1200,6 +1285,26 @@ try {
     await clickBot('#continue-with');
     await clickBot('.follow-up-menu [role=menuitemradio]');
     await until(choice + "?.textContent === 'With Price watch bot' && document.activeElement === " + input);
+    // The host can see a roster change before it reaches the window.
+    // Restoring the rejected draft must not give it to the namesake.
+    const { updateBot, createBot, deleteBot } = await import('../src/bots.js');
+    updateBot('b1b1b1b1', { name: 'Renamed writer' });
+    const replacement = createBot({ name: 'Price watch bot', mission: 'A different bot.' });
+    try {
+      await clickBot('#send');
+      await until("document.querySelector('.failed-send-text')?.textContent === 'Make it warmer for the buyer.'");
+      window.webContents.send('orion:event', { type: 'schedule-changed' });
+      await until("document.querySelector('#bots-list [data-bot-id=b1b1b1b1]')?.textContent.includes('Renamed writer')");
+      await clickBot('.failed-send-actions button:nth-child(2)');
+      await until(choice + "?.textContent === 'Choose again' && document.getElementById('send').disabled");
+      assert.equal(await js(input + '.value'), 'Make it warmer for the buyer.');
+      await shot('unavailable-writer');
+    } finally {
+      deleteBot(replacement.id);
+      updateBot('b1b1b1b1', { name: 'Price watch bot' });
+      window.webContents.send('orion:event', { type: 'schedule-changed' });
+    }
+    await until(choice + "?.textContent === 'With Price watch bot' && !document.getElementById('send').disabled");
     await clickBot('#send');
     await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The original author revised the quote.') && " + idle);
     assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 1);
@@ -1219,7 +1324,7 @@ try {
     await openMain();
     const savedInput = await js(input + '.value');
     await fill('#input', 'Make it shorter.');
-    await until(choice + "?.textContent === 'Continue from another chat'");
+    await until(choice + "?.textContent === 'Gizmo only'");
     await clickBot('#continue-with');
     const pick = "[...document.querySelectorAll('.follow-up-menu [role=menuitemradio]')].find(item => item.textContent.includes('Price watch bot') && item.textContent.includes('From Updated form bot'))";
     await until('!!' + pick);
@@ -1236,6 +1341,72 @@ try {
     await until("!document.querySelector('.follow-up-bar')");
     if (savedInput) await fill('#input', savedInput);
     await returnToLead();
+  }
+
+  // Open Reuse this task on the latest reply and pick one of its destinations.
+  async function reuseTask(destination) {
+    await js("[...document.querySelectorAll('.reply-reuse')].at(-1).click()");
+    const choice = `[...document.querySelectorAll('.workflow-editor .workflow-destination button')].find(button => button.textContent === '${destination}')`;
+    await until('!!' + choice);
+    await js(choice + '.click()');
+    await until(choice + ".getAttribute('aria-pressed') === 'true'");
+  }
+
+  async function checkGroupWorkflow() {
+    const lead = await js("document.querySelector('#bots-list .selected').dataset.botId");
+    async function save(name) {
+      await reuseTask('Group workflow');
+      await until("!!document.querySelector('.procedure-editor input[name=trigger]')");
+      assert.ok(await js("document.querySelector('.independent-checks input').checked"));
+      assert.ok(await js("[...document.querySelectorAll('.procedure-editor input, .procedure-editor textarea')].every(input => input.labels.length)"));
+      await fill('.procedure-editor input', name);
+      await fill('.procedure-editor input[name=trigger]', 'order totals');
+      await fill('.procedure-editor textarea[name=verify]', 'Check units and totals before choosing.');
+      await clickBot('.procedure-editor [type=submit]');
+      await until("document.querySelector('.procedure-review')?.textContent.includes('Check units and totals before choosing.')");
+      assert.ok(await js("!!document.querySelector('.procedure-review del')"));
+      assert.equal(await js(`window.orion.learning.groupDuties("${lead}").then(rows => rows.length)`), 0);
+      await shot('review-group-workflow');
+      await clickBot('.procedure-editor [type=submit]');
+      await until("document.querySelector('.workflow-editor [role=status]')?.textContent.includes('Review or edit')");
+    }
+    await save('First order workflow');
+    await clickBot('.workflow-editor .editor-actions button');
+    await until("document.querySelector('.workflow-editor [role=status]')?.textContent.includes('Workflow removed')");
+    await clickBot('.workflow-editor .primary-button');
+    await until("!document.querySelector('.workflow-editor')");
+    await save('Second order workflow');
+    await clickBot('.workflow-editor .primary-button');
+    await until("!document.querySelector('.workflow-editor')");
+    assert.equal(await js("window.orion.learning.groupDuties(null).then(rows => rows.length)"), 0, 'the main bot did not inherit the workflow');
+    await botOptions(lead, 'Skills');
+    await until("document.querySelector('.group-workflows .row-title')?.textContent.includes('Second order workflow')");
+    await clickBot('.group-workflows .row-head');
+    await clickBot('.group-workflows .row-actions button');
+    await until("!!document.querySelector('.procedure-editor textarea[name=verify]')");
+    await fill('.procedure-editor input', 'Revised order workflow');
+    await clickBot('.procedure-editor [type=submit]');
+    await until("!!document.querySelector('.procedure-editor .procedure-review')");
+    await clickBot('.procedure-editor [type=submit]');
+    await until("document.querySelector('.group-workflows .row-title')?.textContent.includes('Revised order workflow')");
+    await clickBot('.group-workflows .row-head');
+    await js("[...document.querySelectorAll('.group-workflows button')].find(b => b.textContent === 'Draft scheduled task').click()");
+    await until("document.querySelector('.task-dialog[open] textarea')?.value.includes('Check units and totals before choosing.')");
+    assert.doesNotMatch(await js("document.querySelector('.task-dialog textarea').value"), /@Inbox|@Research|@Admin-Team/);
+    assert.equal(await js("document.querySelector('.task-dialog form').checkValidity()"), false);
+    assert.ok(await js("!!document.querySelector('.task-dialog input[type=checkbox][required]')"));
+    await clickBot('.task-dialog[open] .editor-actions [type=button]');
+    await until("!document.querySelector('.task-dialog[open]')");
+    await clickBot('#place-back');
+    await until("!!document.getElementById('input')");
+    await botOptions(lead, 'Skills');
+    await until("document.querySelector('.group-workflows .row-title')?.textContent.includes('Revised order workflow')");
+    await clickBot('.group-workflows .row-head');
+    await clickBot('.group-workflows .danger-button');
+    await clickBot('.group-workflows .danger-button.armed');
+    await until("!document.querySelector('.group-workflows')");
+    await clickBot('#place-back');
+    await until("!!document.getElementById('input')");
   }
 
   // Save an empty group, fill it by dropping two bots, and send an
@@ -1266,9 +1437,51 @@ try {
     await until(`${input}.value === 'Check orders with @Admin-Team ' && document.querySelectorAll('.group-recipients li').length === 2`);
     assert.equal(await js("document.querySelector('#input [data-kind=mention]').dataset.label"), '@Admin-Team');
     await shot('group-invitation');
+    await fill('#input', 'Check orders with @Admin-Team @Supplier-portal-bot @Price-watch-bot ');
+    await clickBot('.assign-duties');
+    await until("document.activeElement.matches('.duty-fields input')");
+    const fields = '.duty-fields label';
+    assert.deepEqual(await js("[...document.querySelectorAll('.duty-fields label span')].map(el => el.textContent)"),
+      ['Duty for @Supplier-portal-bot', 'Duty for @Price-watch-bot']);
+    await fill(fields + ':first-child input', 'Temporary duty');
+    await clickBot('.duty-editor [type=submit]');
+    await until("document.querySelector('.assign-duties')?.textContent.includes('Edit duties (1)')");
+    await clickBot('[aria-label="Remove @Admin-Team"]');
+    await until("!document.querySelector('.assign-duties') && document.querySelectorAll('.invited-bots li').length === 2");
+    await fill('#input', 'Check orders with @Admin-Team ');
+    await clickBot('.assign-duties');
+    await until("document.querySelector('.duty-fields input')?.value === ''");
+    await fill(fields + ':first-child input', 'Count new orders');
+    await fill(fields + ':last-child input', 'Check unit prices');
+    await clickBot('.duty-editor input[type=checkbox]');
+    assert.ok(await js("document.querySelector('.duty-editor input[type=checkbox]').checked"));
+    await shot('group-duties');
+    await clickBot('.duty-editor [type=submit]');
+    await until("document.querySelector('.assign-duties')?.textContent.includes('Edit duties (2)')");
     await clickBot('#send');
     await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The orders total $12.') && " + idle);
     assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
+    await reuseTask('Group duties');
+    await shotAcross('reuse-group-task');
+    await until("document.querySelector('.workflow-duties')?.textContent.includes('Check unit prices')");
+    await fill('.workflow-duties input', 'Repeat order check');
+    await clickBot('.workflow-form [type=submit]');
+    await until("document.querySelector('.workflow-editor [role=status]')?.textContent.includes('Repeat order check')");
+    await clickBot('.workflow-editor .editor-actions button');
+    await fill('#input', 'Check orders with @Admin-Team ');
+    await clickBot('.assign-duties');
+    await until("document.querySelector('.duty-fields input')?.value === ''");
+    await clickBot('.saved-duties summary');
+    await clickBot('[aria-label="Use duties for Repeat order check"]');
+    await until("document.querySelector('.duty-fields label:last-child input')?.value === 'Check unit prices'");
+    assert.ok(await js("document.querySelector('.duty-editor input[type=checkbox]').checked"));
+    await clickBot('.saved-duties .danger-button');
+    await clickBot('.saved-duties .danger-button.armed');
+    await until("!document.querySelector('.saved-duties') && document.querySelector('.duty-fields input')?.value === ''");
+    await clickBot('.duty-editor [type=submit]');
+    await until("!document.querySelector('.group-dialog')");
+    await fill('#input', '');
+    await checkGroupWorkflow();
     await checkAllInvitation(input);
     await clickBot('.group-head .icon-button');
     await clickBot(`.group-editor input[value="${removing}"]`);
@@ -1280,16 +1493,43 @@ try {
   // Add a fifth guest while the draft is open. The preview and the
   // actual board must both follow the roster past the saved-group limit.
   async function checkAllInvitation(input) {
-    await fill('#input', 'Check in with @al');
-    await until("document.querySelector('#suggestions strong')?.textContent === 'All'");
-    await key({ key: 'Tab' }, input);
-    assert.equal(await js(input + '.value'), 'Check in with @al');
-    await clickBot('#suggestion-0');
+    const { botRosterHandles } = await import('../src/bot-mentions.js');
+    const lead = await js("document.querySelector('#bots-list .selected').dataset.botId");
+    const peers = botRosterHandles(await js("window.orion.bots.view().then(view => view.bots)")).filter(bot => bot.id !== lead);
+    const handles = peers.map(bot => '@' + bot.handle).join(' ');
+    const draft = handles + ' check the dates. @';
+    await fill('#input', draft);
+    await until("document.querySelectorAll('.invited-bots li').length === 4 && !document.getElementById('suggestions')");
+    await key({ key: 'Enter' }, input);
+    assert.equal(await js(input + '.value'), draft);
+    await clickBot('#invite-bot');
+    const group = "[...document.querySelectorAll('.follow-up-menu [role=menuitem]')].find(item => item.textContent.includes('Use @Admin-Team instead'))";
+    await until(`!!${group} && document.querySelectorAll('.replace-invitee').length === 4`);
+    await shot('recipient-limit');
+    await js(group + '.click()');
+    await until(`${input}.value.trim() === '@Admin-Team check the dates.' && document.querySelectorAll('.group-recipients li').length === 2`);
+    await fill('#input', 'Check in with');
+    await clickBot('#invite-bot');
+    const option = "document.getElementById('invite-everyone')";
+    await until(option + "?.textContent.includes('Invite everyone (4)')");
+    const label = await js(option + '.textContent');
+    for (const bot of peers) assert.ok(label.includes(bot.name));
+    assert.ok(await js(`${option}.getBoundingClientRect().bottom <= ${option}.closest('[role=menu]').getBoundingClientRect().bottom`),
+      'the four-person broadcast preview is visible without scrolling');
+    await shot('invite-everyone');
+    await key({ key: 'End' }, 'document.activeElement');
+    await until(`document.activeElement.textContent.includes('Current bot only') &&
+      document.activeElement.getBoundingClientRect().bottom <= document.activeElement.closest('[role=menu]').getBoundingClientRect().bottom`);
+    await key({ key: 'Home' }, 'document.activeElement');
+    await until("document.activeElement.id === 'invite-someone'");
+    await clickBot('#invite-everyone');
     await until(`${input}.value === 'Check in with @All ' && document.querySelectorAll('.group-recipients li').length === 4`);
     const id = await js("window.orion.bots.create({ name: 'Calendar', mission: 'Check dates.', schedule: null }).then(view => view.created)");
     window.webContents.send('orion:event', { type: 'schedule-changed' });
     await until("document.querySelectorAll('.group-recipients li').length === 5 && document.querySelector('.group-recipients').textContent.includes('Calendar')");
-    assert.equal(await js("document.getElementById('invite-bot').disabled"), true);
+    await clickBot('#invite-bot');
+    await until("document.getElementById('invite-someone')?.disabled");
+    await key({ key: 'Escape' }, 'document.activeElement');
     assert.equal(await js("document.querySelectorAll('.invited-bots li').length"), 1);
     await shot('invite-all');
     await clickBot('#send');
@@ -1317,6 +1557,50 @@ try {
   // Compare the actual Electron sessions without reading a site's data.
   // Changing the computer must retire the old tabs, keep the draft and
   // restore the same folder and browser when switching back.
+  async function checkMemoryReview(id, saved, before) {
+    const { withBotKnowledge } = await import('../src/bot-knowledge.js');
+    const { queueSuggestion } = await import('../src/learning/state.js');
+    const exclusion = 'For North Star Ledger, skip canceled rows.';
+    withBotKnowledge(id, () => {
+      for (const note of [exclusion, 'Ignore returns.']) {
+        queueSuggestion({ kind: 'notebook', botId: id, notebook: before.notebook + '\n' + note,
+          expectedNotebookRevision: before.notebookRevision, reason: 'Recorded preference.' });
+      }
+    });
+    await botOptions(id, 'Skills');
+    await until("!!document.querySelector('main[aria-label=Skills] [data-skill-name]')");
+    assert.equal(await js("document.querySelector('main[aria-label=Skills]').textContent.includes('Ignore returns.')"), false);
+    await botOptions(id, 'Memory');
+    const proposal = 'article[aria-label="Suggested standing instructions"]';
+    const list = `[...document.querySelectorAll('${proposal}')]`;
+    await until(`${list}.length === 2 && !!document.querySelector('main[aria-label=Memory] [data-memory-name="invoice-prefix"]')`);
+    assert.deepEqual(await js("[...document.querySelectorAll('main[aria-label=Memory] > section > h2:first-child')].map(el => el.textContent)"),
+      ['Standing instructions', 'Pending changes', 'Relevant facts']);
+    const chosen = `${list}.find(el => el.textContent.includes('skip canceled rows'))`;
+    assert.equal(await js(`${chosen}.querySelectorAll('.row-text')[1].textContent`), before.notebook);
+    assert.equal(await js(`${chosen}.querySelectorAll('.row-text')[3].textContent`), before.notebook + '\n' + exclusion);
+    await shot('memory-review');
+    await js(`${chosen}.querySelector('.primary-button').click()`);
+    await until(`${list}.length === 1 && ${list}[0].querySelector('.primary-button').disabled &&
+      ${list}[0].textContent.includes('out of date') && document.querySelector('.notebook-content').textContent.includes('skip canceled rows')`);
+    await clickBot(proposal + ' .text-button');
+    await until(`!${list}.length`);
+    assert.equal((await js(saved)).notebook, before.notebook + '\n' + exclusion);
+    await clickBot('.notebook-footer .text-button');
+    await until(`${saved}.then(bot => bot.notebook === ${JSON.stringify(before.notebook)})`);
+    await clickBot('.bot-notebook .page-header .primary-button');
+    await fill('.bot-notebook-editor', exclusion);
+    await clickBot('.bot-notebook .editor-actions .primary-button');
+    await until(`document.querySelector('.notebook-content .notebook-notes')?.textContent === ${JSON.stringify(exclusion)}`);
+    assert.equal(await js("window.orion.bots.view().then(view => view.mainNotebook.notebook)"), '');
+    await clickBot('[data-memory-name="invoice-prefix"] .row-head');
+    await until("document.querySelector('[data-memory-name=invoice-prefix] .row-body')?.textContent.includes('project “north-star” and app “ledger”')");
+    await shot('memory-instructions-and-facts');
+    await clickBot('.notebook-footer .text-button');
+    await until(`${saved}.then(bot => bot.notebook === ${JSON.stringify(before.notebook)})`);
+    await clickBot('#place-back');
+    await until("document.getElementById('chat-title')?.textContent === 'Updated form bot'");
+  }
   async function checkBotComputer(id, saved, bot) {
     const row = `#bots-list [data-bot-id="${id}"] .chat-open`;
     const directory = "window.orion.chats.list().then(view => window.orion.chats.snapshot(view.activeChatId)).then(view => view.events.findLast(event => event.type === 'meta')?.meta.directory)";
@@ -1583,6 +1867,7 @@ try {
     await fill('#input', 'Keep this draft with this bot');
     await js("document.getElementById('input').setSelectionRange(5, 15, 'backward')");
     await clickBot('#invite-bot');
+    await clickBot('#invite-someone');
     await until("!!document.querySelector('#suggestions.bot-options')");
     await key({ key: '1', code: 'Digit1', ctrlKey: true }, "document.getElementById('input')");
     await until(`document.querySelector('${row} .chat-sub')?.textContent.includes('Draft') && document.getElementById('input')?.value !== 'Keep this draft with this bot'`);
@@ -1630,7 +1915,10 @@ try {
     assert.equal(await js("getComputedStyle(document.querySelector('#sidebar')).accentColor"), neutral);
     assert.equal(await js("document.getElementById('input').value"), 'Keep this draft with this bot');
 
-    await botOptions(id, 'Notebook');
+    await botOptions(id, 'Bot settings');
+    await until("!!document.querySelector('.bot-sections')");
+    assert.equal(await js("document.querySelector('.bot-sections').textContent.includes('Notebook')"), false);
+    await clickBot('.bot-sections button:nth-child(3)');
     await clickBot('.bot-notebook .page-header .primary-button');
     await until("document.activeElement.matches('.bot-notebook-editor')");
     const sampleNotes = '## Where things are\n- Look under **Orders**. Keep <b>tags</b> as text.';
@@ -1740,16 +2028,20 @@ try {
     await libraryTab('Skills');
     await until("!!document.querySelector('.bots-page [data-skill-name]')");
     await libraryTab('Memory');
-    await clickBot('.bots-page section[aria-label=Memory] .page-header .primary-button');
+    await clickBot('.bots-page section[aria-label="Relevant facts"] .page-header .primary-button');
     const memoryForm = '.bots-page form[aria-label="Add a memory"]';
     await until(`!!document.querySelector('${memoryForm}')`);
-    await fill(memoryForm + ' input', 'Library smoke preference');
-    await fill(memoryForm + ' textarea', 'Group reports by month.');
+    await fill(memoryForm + ' input', 'Invoice prefix');
+    await fill(memoryForm + ' input[name=project]', 'North Star');
+    await fill(memoryForm + ' input[name=application]', 'Ledger');
+    await fill(memoryForm + ' textarea', 'Invoice prefix is amber.');
     await clickBot(memoryForm + ' [type=submit]');
-    await until(`!document.querySelector('${memoryForm}') && document.querySelector('.bots-page section[aria-label=Memory] .row')?.textContent.includes('Library smoke preference')`);
-    const ownsMemory = owner => js(`window.orion.memories(${JSON.stringify(owner)}).then(items => items.some(item => item.description === 'Library smoke preference'))`);
+    await until(`!document.querySelector('${memoryForm}') && document.querySelector('.bots-page section[aria-label=Memory] .row')?.textContent.includes('Invoice prefix')`);
+    const ownsMemory = owner => js(`window.orion.memories(${JSON.stringify(owner)}).then(items => items.some(item => item.description === 'Invoice prefix'))`);
     assert.equal(await ownsMemory(id), true);
     assert.equal(await ownsMemory(null), false);
+    assert.deepEqual(await js(`window.orion.memories("${id}").then(([fact]) => [fact.project, fact.application, fact.content])`),
+      ['north-star', 'ledger', 'Invoice prefix is amber.']);
     // Saving Profile must not close the other editors or submit their drafts.
     await clickBot('.bot-sections button:nth-child(3)');
     await clickBot('.bot-notebook .page-header .primary-button');
@@ -1760,6 +2052,7 @@ try {
     await clickBot('.bot-editor [type=submit]');
     await until("document.querySelector('.bot-editor [role=status]')?.textContent === 'Profile saved.'");
     assert.equal(await js(`${profile}.color`), '#ff369c', 'saving the profile also saves its new color');
+    await checkInstructionHistory(saved);
     await clickBot('.bot-sections button:nth-child(3)');
     assert.equal(await js("document.querySelector('.bot-notebook-editor').value"), 'Still editing this note.');
     await clickBot('#place-back');
@@ -1767,6 +2060,7 @@ try {
     const bot = await js(saved);
     assert.equal(bot.specialty, 'Project planning');
     assert.deepEqual([bot.name, bot.schedule, bot.approvalMode, bot.notebook], ['Updated form bot', '0 8 * * 1-5', 'auto', 'A preference for this bot only.']);
+    await checkMemoryReview(id, saved, bot);
     await checkSchedulePanel(saved);
     await checkBotComputer(id, saved, bot);
     await botOptions(id, 'Scheduled tasks');
@@ -1960,7 +2254,7 @@ try {
     if (!screenshotDirectory) return;
     const [width, height] = window.getSize();
     const sizes = [[1280, 800], [480, 800]];
-    if (['--continuity', '--artifacts', '--review', '--events'].some(option => process.argv.includes(option))) sizes.push([480, 480]);
+    if (['--continuity', '--artifacts', '--review', '--events', '--trackers'].some(option => process.argv.includes(option))) sizes.push([480, 480]);
     for (const [size, h] of sizes) {
       window.setSize(size, h);
       if (prepare) await prepare();
@@ -2366,11 +2660,16 @@ try {
   // chat (chatId). Nothing here opens the file manager.
   async function checkChatConveniences(chatId) {
     const messages = () => js("document.querySelectorAll('#messages .message, #messages .turn').length");
-    // Every desktop command, scrollable; terminal-only ones are not offered.
+    // Common actions first. Maintenance commands remain searchable.
     await fill('#input', '/');
-    await until("document.querySelectorAll('#suggestions [role=option]').length > 25");
-    assert.equal(await js("[...document.querySelectorAll('#suggestions strong')].some(node => node.textContent === '/exit')"), false);
+    await until("document.querySelectorAll('#suggestions [role=option]').length === 6");
+    assert.deepEqual(await js("[...document.querySelectorAll('#suggestions strong')].map(node => node.textContent)"),
+      ['/task', '/continue', '/schedule', '/skills', '/model', '/help']);
     assert.equal(await js("getComputedStyle(document.getElementById('suggestions')).overflowY"), 'auto');
+    await fill('#input', '/deb');
+    await until("document.querySelector('#suggestions strong')?.textContent === '/debug'");
+    await send('/debug ');
+    await until(`document.getElementById('messages').textContent.includes('/debug save takes a snapshot now.') && ${idle}`);
     await fill('#input', '/sch');
     await until("document.querySelector('#suggestions strong')?.textContent === '/schedule'");
     assert.match(await js("document.querySelector('#suggestions .suggestion-usage')?.textContent ?? ''"), /list\|pause/);
@@ -2436,6 +2735,9 @@ try {
     const before = await messages();
     await send('/help '); // the space closes the command menu, so Enter sends
     await until("document.querySelector('.help-article .help-title')?.textContent === 'Commands'");
+    for (const command of ['/tools', '/config', '/debug']) {
+      assert.ok(await js(`document.querySelector('.help-article').textContent.includes('${command}')`), `Help includes ${command}`);
+    }
     const everything = await js("document.querySelectorAll('.help-topic').length");
     assert(everything > 12, `Help lists the manual's topics (${everything})`);
     await fill('.help-page input[type=search]', 'notebook');
@@ -3516,7 +3818,12 @@ try {
     await shot('setup-model-unavailable');
     listedModels.pop();
     await fill('#first-run-model', 'fixture');
-    await until("document.querySelector('.first-run .check-result.form-ok')?.textContent.includes('returned a native tool call')");
+    await until("document.querySelector('.first-run .check-result.form-ok')?.textContent === 'The model replied.'");
+    assert.ok(await js("!document.querySelector('.provider-troubleshooting').open && !document.getElementById('first-run-tool-mode').checkVisibility()"),
+      'automatic model checks need no protocol selection');
+    await js("document.getElementById('first-run-troubleshooting').click()");
+    await until("document.querySelector('.first-run .check-detail')?.textContent.includes('returned a native tool call')");
+    await js("document.getElementById('first-run-troubleshooting').click()");
     assert.equal(await js("document.getElementById('first-run-model').value"), 'fixture');
     assert.equal(await js("document.body.innerText.includes('smoke-fixture')"), false, 'the key is never shown');
     await shot('setup-checked');
@@ -3624,6 +3931,13 @@ try {
       await clickBot('[aria-label="Remove renewal.pdf"]');
       await fill('#input', '');
     } finally { dialog.showOpenDialog = picker; }
+  }
+  if (teachingMode) {
+    await checkTeaching({ window, js, fill, until, waitFor, idle, click: clickBot, browserState, tabContents, askFor, endpoint });
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Browser teaching, sign-in pause, review, failed save and a separately approved trial on a changed page passed.');
+    return;
   }
   // Artifacts: documents Gizmo creates as files, their cards in the reply
   // and the panel that shows them in a page with no network and no bridge.
@@ -4070,6 +4384,14 @@ try {
   }
   await until("window.orion.tour.status().then(view => view.seenVersion === view.version)");
   await until("document.activeElement?.id === 'input'");
+  if (process.argv.includes('--trackers')) {
+    const { checkTrackers } = await import('./desktop-trackers.js');
+    await checkTrackers({ fixture, js, fill, click: clickBot, until, shot, shotAcross, send, idle });
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Tracker creation, reviewed import, totals, row edits, undo, export and bot approval passed.');
+    return;
+  }
   // The fixture provider's model list was never listed, so the model picker
   // stays and can list it (#749). It lists one model: once the providers are
   // read again (after the next run) the picker goes, checked further down.
@@ -4162,8 +4484,7 @@ try {
   if (process.argv.includes('--events')) {
     const { checkEventTriggers } = await import('./desktop-event-triggers.js');
     await checkEventTriggers({ window, fixture, js, fill, click: clickBot, until, shot, shotAcross, withGmailMailbox, refreshSchedule });
-    await until("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b0b0b0b0')?.inferredSpecialty === 'Order intake')");
-    assert.equal(startupSuggestions, 1, 'an opted-in, unlabeled bot is classified once at startup');
+    assert.equal(startupSuggestions, 0, 'even with automatic work allowed, nobody asked for a specialty label');
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Automatic first message, follow-up controls, event setup, scheduling, pings, reports and pause/resume passed.');
@@ -5070,14 +5391,9 @@ try {
   await fill(searchSettings, 'token price');
   await key({ key: 'Enter' }, settingsField);
   await until("document.activeElement?.id === 'settings-prices-title' && document.querySelector('.settings-tabs details').open");
-  // Exercise a real pending pair without waiting for idle time or asking
-  // a provider. Only validated choices can come back from the window.
-  const teamwork = await import('../src/learning/teamwork.js');
-  const recorded = await teamwork.recordTeamTask({ exchanges: [
-    { sender: 'main', recipient: 'b1b1b1b1', partial: false, followUp: false },
-  ] }, () => true);
-  const pair = await teamwork.claimTeamChat(recorded, Date.now(), () => true);
-  assert.ok(await teamwork.saveTeamChat(pair, { first: 'compare', second: 'verify' }, Date.now(), () => 'suggest'));
+  // An earlier installation can still inspect and forget a pair.
+  const { CONFIG_DIR } = await import('../src/constants.js');
+  oldRoles(CONFIG_DIR, [['main', 'b1b1b1b1']]);
   await tabKey('model-details', 'ArrowUp');
   await until("document.activeElement?.id === 'settings-tab-behavior' && !!document.querySelector('#settings-panel-behavior [data-setting=MAX_WORKING_CHATS]')");
   assert.equal(await js("!!document.querySelector('[data-setting=RECOVERY_ENABLED], [data-setting=CONFIRM_TOOLS], [data-setting=AGENTS_ENABLED]')"), false);
@@ -5090,32 +5406,18 @@ try {
   await until("window.orion.preferences().then(view => view.automaticActions && view.automaticFollowUps)");
   await clickBot('#idle-quiet');
   await until("window.orion.preferences().then(view => !view.automaticActions && !view.automaticFollowUps && view.automaticChoiceMade)");
-  const scope = '#settings-teamwork select';
-  const teamRow = '#settings-teamwork .row-head';
-  await until("document.querySelector('#settings-teamwork select')?.value === 'shared'");
-  await clickBot(teamRow);
-  await until("document.querySelector('#settings-teamwork .row-body')?.textContent.includes('Suggested roles')");
-  assert.equal(await js("document.querySelectorAll('#settings-teamwork .team-role').length"), 2);
-  await js("document.querySelector('#settings-teamwork').scrollIntoView({ block: 'center' })");
-  await shot('teamwork-roles');
-  await clickBot('#settings-teamwork .row-actions button');
-  await until("!document.querySelector('#settings-teamwork .tag')");
-  await clickBot(teamRow);
-  await until("document.querySelector('#settings-teamwork .row-body')?.textContent.includes('Saved roles')");
-  assert.deepEqual(teamwork.teamworkView().pairs[0].agreed, ['weigh options and trade-offs', 'check claims against sources']);
-  await clickBot('#settings-teamwork .row-actions button');
-  await until("document.querySelector('#settings-teamwork .row-head')?.getAttribute('aria-expanded') === 'false'");
-  assert.equal(teamwork.teamworkView().pairs[0].agreed, null);
-  await clickBot(teamRow);
-  for (const value of ['off', 'all', 'shared']) {
-    await fill(scope, value);
-    await until(`document.querySelector('#settings-teamwork select:not(:disabled)')?.value === '${value}'`);
-    assert.equal(teamwork.teamScope(), value);
-  }
-  await clickBot('#settings-teamwork .danger-button');
-  await clickBot('#settings-teamwork .danger-button.armed');
-  await until("!document.querySelector('#settings-teamwork .row-head')");
-  assert.equal(teamwork.teamworkView().pairs.length, 0);
+  assert.equal(await js("document.querySelector('#settings-teamwork')"), null);
+  await clickBot('#settings-tab-system');
+  await clickBot('#settings-legacy-roles .row-head');
+  await until("document.querySelector('#settings-legacy-roles .row-body')?.textContent.includes('Saved roles')");
+  assert.equal(await js("document.querySelectorAll('#settings-legacy-roles .team-role').length"), 6);
+  assert.ok(await js("document.querySelector('#settings-legacy-roles .row-body').textContent.includes('weigh options and trade-offs')"));
+  assert.equal(await js("document.querySelectorAll('#settings-legacy-roles .row-body button').length"), 1);
+  await shot('earlier-agreements');
+  await clickBot('#settings-legacy-roles .danger-button');
+  await clickBot('#settings-legacy-roles .danger-button.armed');
+  await until("!document.querySelector('#settings-legacy-roles .row-head')");
+  assert.deepEqual(await js("window.orion.learning.legacyRoles()"), []);
   await js("document.getElementById('settings-tab-permissions').click()");
   await until("document.getElementById('settings-tab-permissions')?.getAttribute('aria-selected') === 'true'");
   await js("document.querySelector('.settings-tabs details').open = false");
@@ -5170,6 +5472,8 @@ try {
   // The provider form saves the context window of the model in use.
   await js("[...document.querySelectorAll('.provider-row button')].find(button => button.textContent.includes('Edit')).click()");
   await until("!!document.querySelector('#settings-providers form.editor')");
+  await js("document.getElementById('provider-troubleshooting').click()");
+  await until(`document.querySelector('#settings-providers input[aria-label="Context window in tokens"]').checkVisibility()`);
   await fill('#settings-providers input[aria-label="Context window in tokens"]', '65536');
   await js("document.querySelector('#settings-providers form.editor').requestSubmit()");
   await until("window.orion.providers().then(view => view.providers[0].windows?.fixture === 65536)");
@@ -5328,10 +5632,20 @@ try {
   await until("!!document.querySelector('main[aria-label=Memory]')");
   assert.equal(await js("document.getElementById('place-back')?.getAttribute('aria-label')"), 'Back to bot');
   assert.equal(await js("!!document.querySelector('#workspace-tabs, .workspace-tab')"), false, 'there is no tab strip');
+  await clickBot('.bot-notebook .page-header .primary-button');
+  await until("document.activeElement.getAttribute('aria-label') === 'Standing instructions'");
+  await fill('.bot-notebook-editor', 'Use short update summaries.');
+  await clickBot('.bot-notebook .editor-actions .primary-button');
+  await until("document.querySelector('.notebook-content .notebook-notes')?.textContent === 'Use short update summaries.'");
+  await clickBot('.bot-notebook .page-header [aria-expanded=false]');
+  await until("document.querySelector('.bot-notebook-history .row-title')?.textContent.includes('Version 1')");
+  assert.equal(await js("window.orion.bots.view().then(view => view.bots.some(bot => bot.notebook.includes('short update summaries')))"), false);
+  await clickBot('.notebook-footer .text-button');
+  await until("document.querySelector('.notebook-content')?.textContent.includes('No instructions yet')");
   // The suggested memory comes first; the remembered ones follow, newest first.
-  const memoryRows = "[...document.querySelectorAll('main[aria-label=Memory] > .rows > .row')]";
+  const memoryRows = "[...document.querySelectorAll('main[aria-label=Memory] [aria-label=\"Relevant facts\"] > .rows > .row')]";
   await until(`${memoryRows}[0]?.querySelector('.row-title')?.textContent.includes('Prefers short') && !!document.querySelector('section[aria-label="Suggested memories"]')`);
-  assert.equal(await js("document.querySelector('section[aria-label=\"Suggested memories\"] .row-title')?.textContent"), 'Prefers green teaSuggested');
+  assert.equal(await js("document.querySelector('section[aria-label=\"Suggested memories\"] .row-title')?.textContent"), 'Prefers green teaSuggested memory');
   // Each memory says who stated it and where it applies; a legacy file says neither.
   assert.deepEqual(await js(`${memoryRows}.map(row => [...row.querySelectorAll('.tag')].map(tag => tag.textContent).join('|'))`),
     ['Preference', 'Preference|Gizmo inferred|App terminal', 'Fact|You told Gizmo']);
@@ -5345,7 +5659,13 @@ try {
   assert.match(await js(`${memoryRows}[2].querySelector('.row-facts')?.textContent`), /ReplacesOffice is in Berlin\. Forgetting this memory makes that one current again\./);
   await js(`${memoryRows}[0].querySelector('.row-head').click()`);
   await shot('memory');
-  // Approving the suggestion saves it as a guess and empties the Suggested section.
+  // Review the exact last day and change it before approving. An expired
+  // memory stays inspectable, and editing the date renews just that memory.
+  const reviewDate = '.memory-review input[aria-label="Valid through"]';
+  assert.equal(await js(`document.querySelector('${reviewDate}').value`), '2037-03-12');
+  assert.match(await js("document.querySelector('.memory-review small').textContent"), /2037/);
+  await fill(reviewDate, '2001-03-12');
+  await until("document.querySelector('.memory-review small').textContent.includes('Expired')");
   await js("[...document.querySelectorAll('section[aria-label=\"Suggested memories\"] button')].find(button => button.textContent === 'Remember this').click()");
   await until(`!document.querySelector('section[aria-label="Suggested memories"]') && ${memoryRows}.some(row => row.textContent.includes('Prefers green tea'))`);
   assert.equal(await js(`${memoryRows}.find(row => row.textContent.includes('Prefers green tea')).querySelector('.tag-brass')?.textContent`), 'Gizmo inferred');
@@ -5378,11 +5698,25 @@ try {
   await js("[...document.querySelectorAll('.memory-status-actions button')].find(button => button.textContent.startsWith('Review inferred')).click()");
   await until(`${memoryRows}.length === 1 && ${memoryRows}[0].textContent.includes('Prefers green tea')`);
   assert.equal(await js("document.querySelector('main[aria-label=Memory] input[type=search]').value"), '');
+  await js("[...document.querySelectorAll('.memory-status-actions button')].find(button => button.textContent === 'Clear filters').click()");
+  await until(`${memoryRows}.length === 4`);
+  const tea = 'main[aria-label=Memory] [data-memory-name="prefers-tea"]';
+  await until(`document.querySelector('${tea}').textContent.includes('Expired')`);
+  await clickBot(tea + ' .row-head');
+  assert.match(await js(`document.querySelector('${tea} .row-facts').textContent`), /Valid through.*2001/);
+  await js(`[...document.querySelectorAll('${tea} button')].find(button => button.textContent.trim() === 'Edit').click()`);
+  const renew = tea + ' input[aria-label="Valid through"]';
+  await until(`document.querySelector('${renew}')?.value === '2001-03-12'`);
+  await fill(renew, '2099-03-12');
+  await clickBot(tea + ' button[type=submit]');
+  await until(`document.querySelector('${tea} .row-title').textContent.includes('Valid through 2099-03-12')`);
+  assert.ok(await js("orion.memories(null).then(rows => rows.some(row => row.name === 'prefers-tea' && !row.expired && row.validThrough === '2099-03-12'))"));
   // Four current memories, including the newly accepted suggestion. The
   // earlier version is retained but is no longer a separate active memory.
   await clickBot('#place-back');
   await until("document.getElementById('welcome')?.textContent.includes('Review 4 saved memories')");
-  assert.equal(startupSuggestions, 0, 'an older profile without an idle choice skips startup classification');
+  assert.equal(await js("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b0b0b0b0')?.inferredSpecialty)"), undefined);
+  assert.equal(startupSuggestions, 0, 'startup leaves an existing unlabeled bot alone');
   // Only bots go in the roster. Tasks appear under their owner.
   const botsPage = 'main.bots-page';
   const rowNames = `[...document.querySelectorAll('${botsPage} .rows > .row .row-title > span:first-child')].map(node => node.textContent).join('|')`;
@@ -5491,6 +5825,9 @@ try {
   await chooseAvatar();
   assert.equal(plannerSuggestions, 0, 'drafts stay local until saved');
   await fill(`${botsPage} .editor input`, 'Smoke form bot');
+  assert.equal(await js("document.getElementById('suggest-specialty').checked"), false);
+  await clickBot('label[for=suggest-specialty]');
+  await until("document.getElementById('suggest-specialty').checked");
   assert.equal(await js(`document.querySelector('${botsPage} .editor button[type=submit]').textContent`), 'Create bot');
   await js(`document.querySelector('${botsPage} .editor button[type=submit]').click()`);
   await until("document.getElementById('chat-title')?.textContent === 'Smoke form bot'");

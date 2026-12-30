@@ -1,0 +1,1 @@
+Type `/` for common actions or keep typing to find any desktop command. Open Help for the full list. Queued requests no longer offer commands they can’t run. Gizmo checks new model connections automatically and keeps your saved tool mode. Open **Troubleshooting** in setup or the provider editor to check again, see the details or choose a mode for your gateway.

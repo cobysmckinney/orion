@@ -214,14 +214,14 @@ test("an older empty batch cannot clear a newer file request or a draft edited d
   assert.deepEqual(savedDraft(id), { ...draft, staging: null });
 });
 
-test("View on a notebook suggestion opens the bot's Skills page until a change is applied", { skip }, async () => {
+test("View on a notebook suggestion or change opens the bot's Memory", { skip }, async () => {
   const pages = [];
   const { render } = windowWithChats((...args) => pages.push(args));
   const { learnedAction } = render().chatActions;
   for (const status of ["queued", "applied"]) {
     await learnedAction("chat-a", { learned: { kind: "notebook", status, name: "b0b0b0b0" } }, "view");
   }
-  assert.deepEqual(pages, [["b0b0b0b0", "skills"], ["b0b0b0b0", "notebook"]]);
+  assert.deepEqual(pages, [["b0b0b0b0", "memory"], ["b0b0b0b0", "memory"]]);
 });
 
 test("New checks every candidate, including a late failed attachment, before choosing a blank", { skip }, async () => {
