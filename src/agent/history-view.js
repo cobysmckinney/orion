@@ -4,7 +4,7 @@
 import { isHostResultMessage, isRealUserMessage, PROTOCOL_ERROR_PREFIX, RECOVERY_BOUNDARY, SUMMARY_PREFIX, startsWithMarker } from "../context.js";
 import { createResponseView } from "../ui-helpers.js";
 import { replySummary } from "../reply-records.js";
-import { postedLabel } from "./host-posts.js";
+import { postedArtifact, postedLabel } from "./host-posts.js";
 import { taskSource, taskSources } from "../task-sources.js";
 
 const SUMMARY_NOTE = "Earlier messages in this conversation were summarized to save space.";
@@ -83,7 +83,8 @@ export function historyEntries(conversation, { bridge = false, replies = [] } = 
     // Keep that evidence for the revised answer, as the live turn does.
     if (posted || isSummary(message) || (isRealUserMessage(message) && message.follow_up !== true)) finishExchange();
     if (posted) {
-      entries.push({ role: postedLabel(message), text: posted.content || "" });
+      const artifactId = postedArtifact(message);
+      entries.push({ role: postedLabel(message), text: posted.content || "", ...(artifactId && { artifactId }) });
       index++;
     } else if (isSummary(message)) {
       entries.push({ role: "SYSTEM", text: SUMMARY_NOTE }, { role: "TOOL HISTORY", text: content });
@@ -169,7 +170,7 @@ export function showHistory(ui, conversation, { bridge, replies, preview = false
   if (ui.restoreMessages) ui.restoreMessages(entries);
   else for (const entry of entries) {
     const { role, text, ...options } = entry;
-    ui.message(role, text, entry.sources || entry.receipt ? options : undefined);
+    ui.message(role, text, entry.sources || entry.receipt || entry.artifactId ? options : undefined);
   }
   const notice = resumeSummary({ ...settings, interrupted: interruptedOperations(conversation) });
   if (notice) ui.message("SESSION", notice);

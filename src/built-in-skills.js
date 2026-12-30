@@ -11,7 +11,7 @@ const workflows = [
     "Create a bot called Editor that checks my drafts for clarity and never publishes them."],
   ["teach_bot", "Use to change an existing bot’s mission or teach it a correction for future runs.",
     "Teach my Editor bot to keep product names exactly as I wrote them."],
-  ["schedule_work", "Use to set up, change or check a one-time or repeating task or a bot’s mission schedule.",
+  ["schedule_work", "Use for event alerts, one-time or repeating tasks and a bot’s mission schedule.",
     "Every Friday at 3 pm, have this bot list open questions in the project notes. Read only."],
   ["manage_skills", "Use to teach a procedure, fix a personal skill or choose optional skills for a bot.",
     "Turn the way we checked these invoices into a skill I can reuse with another folder."],

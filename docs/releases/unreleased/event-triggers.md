@@ -1,0 +1,1 @@
+Your bots can now ping you or run a task when a file arrives, an Outlook or Gmail message matches your filters, or another task succeeds or needs review. Choose New event trigger in the bot’s Tasks tab, or describe what to watch in chat and approve the trigger. Open the alert in the bot’s chat to see its report.

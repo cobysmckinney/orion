@@ -588,7 +588,7 @@ export const DEMO_REFUSES = Object.freeze([
   'saveMemory', 'deleteMemory', 'undoMemory', 'setMemoryRecall',
   ...['undo', 'restore', 'archive', 'unarchive', 'decide', 'source', 'edit', 'pstackCatalog', 'pstackPreview', 'pstackInstall',
     'setTeamScope', 'decideTeamwork'].map(name => `learning.${name}`),
-  'createScheduledTask', 'scheduleAction', 'outlook.threads', 'outlook.watch', 'gmail.threads', 'gmail.watch', 'debug', 'openFolder',
+  'createScheduledTask', 'scheduleAction', 'events.source', 'events.create', 'outlook.threads', 'outlook.watch', 'gmail.threads', 'gmail.watch', 'debug', 'openFolder',
   ...['setChannel', 'install', 'turnOnAutomatic', 'restart', 'retry', 'dismissFallback'].map(name => `updates.${name}`),
   ...['signIn', 'cancelSignIn', 'signOut', 'refresh'].map(name => `connections.${name}`),
   ...['signIn', 'cancelSignIn', 'switchAccount', 'signOut'].map(name => `connections.github.${name}`),

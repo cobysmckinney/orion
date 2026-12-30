@@ -23,7 +23,7 @@ import { buildRequestMessages } from "../protocol.js";
 import { collectDebugPack, saveDebugPack, listDebugPacks } from "../debug.js";
 import { formatUsage, usageReport, USAGE_PERIODS } from "../usage.js";
 import { SHELL_HEAD_CHARS, SHELL_TAIL_CHARS } from "../shell.js";
-import { readJobs, findJob, setJobEnabled, queueJobRun, isBotJob, describeJob, scheduleFileNotice } from "../schedule.js";
+import { readJobs, findJob, setJobEnabledAsync, queueJobRun, isBotJob, describeJob, scheduleFileNotice } from "../schedule.js";
 import { updateBot } from "../bots.js";
 import { ownerOf } from "../bot-tasks.js";
 import { botKnowledge, skillFolderLabel } from "../bot-knowledge.js";
@@ -154,7 +154,7 @@ export function installCommandHandlers(ctx) {
     try { jobs = readJobs().filter(job => owner === undefined || (ownerOf(job) === owner && (!isBotJob(job) || job.schedule))); }
     catch (err) { return `Scheduled tasks could not be read: ${err.message}\n\n${runner}`; }
     const listing = jobs.length ? jobs.map(describeJob).join("\n\n")
-      : "No scheduled tasks. Ask Gizmo to schedule one, e.g. \"every weekday at 8, summarize my unread email\".";
+      : 'No scheduled tasks. Try “Every weekday at 8, summarize my unread email” or “Ping me when a PDF arrives in this folder.”';
     return `${scheduleFileText()}${listing}\n\n${runner}\n/schedule pause|resume|run|remove <id>`;
   }
 
@@ -173,7 +173,7 @@ export function installCommandHandlers(ctx) {
 
   // In the desktop the selected bot owns this list, including Gizmo
   // (null). The standalone terminal can manage tasks across all bots.
-  function scheduleCommand(argument) {
+  async function scheduleCommand(argument) {
     const [action = "list", id] = argument.split(/\s+/).filter(Boolean);
     try {
       if (!argument.trim() && ui.openSchedule) return ui.openSchedule();
@@ -183,8 +183,8 @@ export function installCommandHandlers(ctx) {
       const job = findJob(id);
       if (!job || (owner !== undefined && ownerOf(job) !== owner)) throw new Error("No such task here. Use /schedule list to see task ids.");
       if (action === "remove") return display("Schedule", removeScheduled(job));
-      if (action === "pause") return display("Schedule", `Paused ${setJobEnabled(id, false).name}.`);
-      if (action === "resume") return display("Schedule", `Resumed ${setJobEnabled(id, true).name}.`);
+      if (action === "pause") return display("Schedule", `Paused ${(await setJobEnabledAsync(id, false)).name}.`);
+      if (action === "resume") return display("Schedule", `Resumed ${(await setJobEnabledAsync(id, true)).name}.`);
       if (action === "run") {
         const queued = queueJobRun(id);
         const status = schedulerStatus();

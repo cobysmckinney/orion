@@ -21,7 +21,7 @@ const namedActions = {
   edit_file: "Edit file", write_file: "Write file", move_path: "Move file", copy_path: "Copy file", delete_path: "Delete file",
   write_document: "Create document", create_artifact: "Create document", save_artifact: "Save document",
   memory_save: "Save memory", memory_delete: "Delete memory", save_skill: "Save skill", update_skill: "Update skill",
-  schedule_task: "Schedule task", update_scheduled_task: "Update scheduled task", cancel_scheduled_task: "Cancel scheduled task",
+  schedule_task: "Schedule task", watch_event: "Create event trigger", update_scheduled_task: "Update scheduled task", cancel_scheduled_task: "Cancel scheduled task",
   delegate_task: "Delegate to a helper", graph_request: "Microsoft 365 change", notify: "Send notification", run_shell: "Run command",
 };
 

@@ -66,7 +66,8 @@ export function installSettings(ctx) {
     const definitions = [
       ...definitionsForSkills(skills).map((definition) => definition.function.name === delegate.function.name ? delegate : definition),
       ...customToolDefinitions(ctx.userTools),
-    ].filter(({ function: fn }) => !excluded.has(fn.name) && !toolDisabled(fn.name, managed));
+    ].filter(({ function: fn }) => !excluded.has(fn.name) && !toolDisabled(fn.name, managed) &&
+      (!dependencies.allowedTools || dependencies.allowedTools.has(fn.name)));
     // Mixed tools can offer a narrower schema. Their effect is checked
     // again at dispatch, before any saved approval rule can allow a change.
     ctx.combinedToolDefinitions = dependencies.readOnly ? definitions
@@ -123,7 +124,7 @@ export function installSettings(ctx) {
     const warnings = [];
     let saved;
     try { saved = readSavedConfig().MAX_TOOL_ROUNDS; } catch (err) { warnings.push(err.message); }
-    ctx.maxToolRounds = parseSetting("MAX_TOOL_ROUNDS", saved, { warnings });
+    ctx.maxToolRounds = Math.min(parseSetting("MAX_TOOL_ROUNDS", saved, { warnings }), dependencies.maxToolRounds ?? Infinity);
     return warnings[0] ?? "";
   }
 

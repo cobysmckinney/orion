@@ -249,7 +249,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     if (event?.type !== 'open-run') return;
     if (event.thread) {
       const owner = event.botId ?? MAIN_BOT;
-      openBot(owner).then(chatId => { if (chatId) openResult({ owner, taskId: event.jobId }, null, chatId); });
+      openBot(owner).then(chatId => { if (chatId) openResult({ owner, taskId: event.jobId, started: event.started }, null, chatId); });
     } else openRun({ bot: event.botId, jobId: event.botId || event.jobId, session: event.sessionId });
   }), []);
   // The shown chat's controls (ChatView), through ChatActionsContext.

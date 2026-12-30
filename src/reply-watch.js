@@ -9,6 +9,10 @@ export const messageStamp = id => createHash('sha256').update(id).digest('base64
 export const headerText = value => typeof value === 'string'
   ? value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 160).toWellFormed() : '';
 
+// An unavailable inbox can be checked again at the next normal interval.
+// A changed grant, an incomplete result or a policy denial cannot.
+export class InboxUnavailable extends Error {}
+
 // Keep the existing mode readable across channel switches. The additional
 // deadline alert augments a reply watch and never changes mailbox access.
 export const watchAlerts = mode => mode === 'both' ? { mode: 'reply', alsoDeadline: true } : { mode };
