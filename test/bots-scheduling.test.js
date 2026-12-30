@@ -362,6 +362,19 @@ test("a run that ends Needs attention says why in its notification, not 'inspect
   assert.deepEqual(result.notice, { message: notifications[0].message });
 });
 
+test("a scheduled run and its notification agree when a helper returns a blank report", async () => {
+  const task = schedule.addJob({ name: "Launch", schedule: "every 4h", prompt: "Check the launch date." });
+  const notifications = [];
+  const replies = [
+    call("delegate_task", { agent: "worker", task: "Find the launch date" }),
+    call("submit_report", { status: "complete", summary: " " }),
+    final("All done."),
+  ];
+  const result = await runScripted(task.id, async () => replies.shift(), notifications);
+  assert.equal(result.outcome, "Partial");
+  assert.equal(notifications[0].message, "Partial: All done. · Helpers partial (1 gap)");
+});
+
 test("notification text: the opening of the report, bounded, with helper coverage after it", () => {
   assert.equal(scheduler.runNoticeMessage("Finished", "Widgets cost $4."), "Widgets cost $4.");
   assert.equal(scheduler.runNoticeMessage("Failed", ""), "Failed.");

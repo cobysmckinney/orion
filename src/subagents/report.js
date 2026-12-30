@@ -158,8 +158,8 @@ export function buildReport(outcome, { profile, observed, changes, blockedRetrie
   if (blockedRetries > 0) {
     gaps.push(`${blockedRetries} change${blockedRetries === 1 ? " was" : "s were"} not run: a matching earlier change has an unknown effect. Inspect its target before retrying.`);
   }
-  if (status === "complete" && gaps.length) status = "partial";
   if (!summary && !findings.length && !gaps.length) gaps.push("No result returned.");
+  if (status === "complete" && gaps.length) status = "partial";
   return {
     action: "agent_report",
     agent: profile.name,
