@@ -9,6 +9,16 @@
 //   available(): optional. false leaves the feature out entirely, like an
 //                unsupported platform (the embedded browser exists only in the
 //                desktop app). Checked once, when the process starts.
+//   lab:         optional. The id of a Lab in src/labs/list.js: an experiment
+//                people turn on in Settings, Labs. While it is off the feature
+//                has no tools, group, guidance, context, notes, actions,
+//                request hooks or background work, and a call that was already
+//                on its way is refused. It is read again for every request, so
+//                nothing needs a restart. State and session hooks still run,
+//                so saved data survives. Scheduled jobs of its kinds are
+//                skipped without a report until it is on again, so give them a
+//                repeating schedule. A Lab cannot declare parameters or
+//                webRoute, and its tool group is its own.
 //   definitions: tool definitions ({ type: "function", function: {...} }), optional.
 //                Host-only fields beside `function` (never sent to the model):
 //                optionalSkills: offer only for bots with one of the named
@@ -256,6 +266,8 @@ import { declareToolWaits } from "../tool-results.js";
 import { declareApprovalFormats } from "../ui-helpers.js";
 import { declareCommandTools } from "../approvals.js";
 import { declareJobKinds } from "../schedule.js";
+import { findLab } from "../labs/rules.js";
+import { isLabOn, onLabsChanged } from "../labs/store.js";
 
 const admin = await loadWindowsAdminPack();
 
@@ -280,6 +292,33 @@ export function availableFeatures(features) {
 }
 
 const FEATURES = availableFeatures(featuresForPlatform(ALL_FEATURES));
+
+// --- Labs (see `lab` above) -------------------------------------------------
+
+export function checkLabFeatures(features) {
+  for (const feature of features) {
+    if (feature.lab === undefined) continue;
+    if (!findLab(feature.lab)) throw new Error(`Feature ${feature.name} names a Lab that is not in src/labs/list.js.`);
+    if (feature.parameters || feature.webRoute) throw new Error(`Feature ${feature.name} is a Lab, so it cannot change other tools or the web route.`);
+    if (feature.group && features.some((other) => other.group?.id === feature.group.id && other.lab !== feature.lab)) {
+      throw new Error(`Feature ${feature.name} is a Lab, so its tool group cannot be shared.`);
+    }
+  }
+}
+checkLabFeatures(ALL_FEATURES);
+
+const featureOn = (feature) => feature.lab === undefined || isLabOn(feature.lab);
+const activeFeatures = () => FEATURES.filter(featureOn);
+const FEATURE_OF_LAB_TOOL = new Map(FEATURES.filter((feature) => feature.lab !== undefined)
+  .flatMap((feature) => (feature.definitions ?? []).map((definition) => [definition.function.name, feature])));
+
+// A refusal for a tool whose Lab is off, or null.
+function labRefusal(name) {
+  const feature = FEATURE_OF_LAB_TOOL.get(name);
+  if (!feature || featureOn(feature)) return null;
+  return { error: `${findLab(feature.lab).name} is an experimental feature and it is off. The user can turn it on in Settings, Labs. Nothing ran.`,
+    not_executed: true, approval_status: "blocked" };
+}
 
 // For tests only: production code reaches features through the hooks below.
 export function featureList() { return FEATURES; }
@@ -307,7 +346,7 @@ for (const feature of FEATURES) declareJobKinds(feature.jobKinds);
 // Runs a feature action (see `actions` above) on this chat's state of the
 // feature that declares it; undefined when no loaded feature does.
 export function runFeatureAction(states = {}, action, ...args) {
-  for (const feature of FEATURES) {
+  for (const feature of activeFeatures()) {
     const run = feature.actions?.[action];
     if (typeof run === "function") return run(states[feature.name], ...args);
   }
@@ -319,34 +358,65 @@ export function featureJobKind(kind) {
   if (typeof kind !== "string") return null;
   for (const feature of FEATURES) {
     const definition = feature.jobKinds?.[kind];
-    if (definition && typeof definition.run === "function") return definition;
+    if (definition && typeof definition.run === "function") {
+      return featureOn(feature) ? definition : { ...definition, run: async () => ({ outcome: "Finished", quiet: true }) };
+    }
   }
   return null;
 }
 
+// Another process may have changed a Lab: how soon this one notices.
+const LAB_CHECK_MS = 15_000;
+
 // Starts every feature's background work (see `background` above). Returns a
 // function that stops it all. One feature failing to start or stop never
-// affects another, or the process that called this.
-export function startFeatureBackground(features = FEATURES) {
-  const stops = [];
-  for (const feature of features) {
-    if (typeof feature.background !== "function") continue;
-    try {
-      const stop = feature.background();
-      if (typeof stop === "function") stops.push(stop);
-    } catch { /* best effort */ }
+// affects another, or the process that called this. A Lab's work starts and
+// stops with its switch.
+export function startFeatureBackground(features = FEATURES, { checkMs = LAB_CHECK_MS } = {}) {
+  const working = features.filter((feature) => typeof feature.background === "function");
+  const stops = new Map();
+  const end = (feature) => {
+    const stop = stops.get(feature);
+    stops.delete(feature);
+    try { stop?.(); } catch { /* best effort */ }
+  };
+  const follow = (list) => {
+    for (const feature of list) {
+      const on = featureOn(feature);
+      if (!on) end(feature);
+      if (!on || stops.has(feature)) continue;
+      stops.set(feature, null);
+      try {
+        const stop = feature.background();
+        if (typeof stop === "function") stops.set(feature, stop);
+      } catch { /* best effort */ }
+    }
+  };
+  follow(working);
+  const labs = working.filter((feature) => feature.lab !== undefined);
+  let unsubscribe, timer;
+  if (labs.length) {
+    unsubscribe = onLabsChanged(() => follow(labs));
+    timer = setInterval(() => follow(labs), checkMs);
+    timer.unref?.();
   }
-  return () => { for (const stop of stops.splice(0)) { try { stop(); } catch { /* best effort */ } } };
+  return () => {
+    unsubscribe?.();
+    clearInterval(timer);
+    for (const feature of [...stops.keys()]) end(feature);
+  };
 }
 
-export const FEATURE_TOOL_DEFINITIONS = FEATURES.flatMap((feature) => feature.definitions ?? []);
+// Each definition of a Lab carries its id, so the standard list leaves it out.
+export const FEATURE_TOOL_DEFINITIONS = FEATURES.flatMap((feature) =>
+  (feature.definitions ?? []).map((definition) => feature.lab === undefined ? definition : { ...definition, lab: feature.lab }));
 export const FEATURE_READ_ONLY_TOOLS = FEATURES.flatMap((feature) => feature.readOnly ?? []);
 // Names of feature tools declared with `evidence: false` (see `definitions` above).
 export const unrecordedTools = (features) => new Set(features.flatMap((feature) => feature.definitions ?? [])
   .filter((definition) => definition.evidence === false).map((definition) => definition.function.name));
 export const FEATURE_UNRECORDED_TOOLS = unrecordedTools(FEATURES);
 // Guidance of features whose tools are always sent.
-export const FEATURE_CORE_GUIDANCE = FEATURES.filter((feature) => !feature.group).map((feature) => feature.guidance).filter(Boolean);
+export const featureCoreGuidance = () => activeFeatures().filter((feature) => !feature.group).map((feature) => feature.guidance).filter(Boolean);
 
 const GROUP_ID = /^[a-z][a-z0-9-]{0,31}$/;
 const text = (value) => typeof value === "string" && value.trim() ? value.trim() : "";
@@ -354,7 +424,7 @@ const text = (value) => typeof value === "string" && value.trim() ? value.trim()
 function addFeatureToGroup(groups, feature) {
   const { id, title, summary } = feature.group;
   if (typeof id !== "string" || !GROUP_ID.test(id)) throw new Error(`Feature ${feature.name} has an invalid tool group id.`);
-  const group = groups.get(id) ?? { id, title: "", summary: "", tools: [], guidance: [] };
+  const group = groups.get(id) ?? { id, title: "", summary: "", tools: [], guidance: [], ...(feature.lab === undefined ? {} : { lab: feature.lab }) };
   group.title ||= text(title);
   group.summary ||= text(summary);
   group.tools.push(...(feature.definitions ?? []).map((definition) => definition.function.name));
@@ -362,7 +432,7 @@ function addFeatureToGroup(groups, feature) {
   groups.set(id, group);
 }
 
-// On-demand tool groups declared by features: { id, title, summary, tools, guidance }.
+// On-demand tool groups declared by features: { id, title, summary, tools, guidance, lab? }.
 export function collectFeatureGroups(features = FEATURES) {
   const groups = new Map();
   for (const feature of features) if (feature.group) addFeatureToGroup(groups, feature);
@@ -404,7 +474,7 @@ export function notifyConversationRestored(states = {}) {
 
 // A feature's failure never affects the request that just finished.
 export function notifyRequestFinished(states = {}, agentId, event) {
-  for (const feature of FEATURES) {
+  for (const feature of activeFeatures()) {
     if (typeof feature.onRequestFinished !== "function") continue;
     try { feature.onRequestFinished(event, { state: states[feature.name], agentId }); } catch { /* best effort */ }
   }
@@ -412,7 +482,7 @@ export function notifyRequestFinished(states = {}, agentId, event) {
 
 function collectNotes(hook, states, turn) {
   const notes = {};
-  for (const feature of FEATURES) {
+  for (const feature of activeFeatures()) {
     try { Object.assign(notes, feature[hook]?.(states[feature.name], turn) ?? {}); } catch { /* best effort */ }
   }
   return notes;
@@ -422,7 +492,7 @@ export const featureTurnNotes = (states = {}, turn = {}) => collectNotes("turnNo
 export const featureMemoryNotes = (states, turn) => collectNotes("memoryNotes", states, turn);
 
 // On-demand tool group ids the features need loaded for this chat's turns.
-export function featureRequiredGroups(states = {}, turn = {}, features = FEATURES) {
+export function featureRequiredGroups(states = {}, turn = {}, features = activeFeatures()) {
   const ids = [];
   for (const feature of features) {
     try { ids.push(...(feature.requiredGroups?.(states[feature.name], turn) ?? [])); } catch { /* best effort */ }
@@ -482,6 +552,8 @@ const hookContext = (states, feature, context) => ({ ...context, state: states[f
 
 // { claims } with each feature's claim by feature name, or { refused: result }.
 export function prepareFeatureCall(states = {}, tool, context = {}) {
+  const off = labRefusal(tool.name);
+  if (off) return { refused: off };
   const claims = {};
   for (const feature of FEATURES) {
     const outcome = feature.dispatch?.prepare?.(tool, hookContext(states, feature, context));
@@ -502,6 +574,9 @@ export function bindFeatureCall(states = {}, tool, claims = {}, action, context 
 
 // A refusal result, or null, immediately before the handler runs.
 export function checkFeatureCall(states = {}, tool, claims = {}, context = {}) {
+  // Its Lab may have been turned off while the approval waited.
+  const off = labRefusal(tool.name);
+  if (off) return off;
   for (const feature of FEATURES) {
     const outcome = feature.dispatch?.beforeRun?.(tool, claims[feature.name], hookContext(states, feature, context));
     if (outcome?.refuse) return outcome.refuse;
@@ -601,7 +676,7 @@ export function featureObservationKey(name, args, result) {
 // Context blocks from features ({ TITLE: text }), skipping empty ones.
 export function featureContextCategories(access = {}) {
   const categories = {};
-  for (const feature of FEATURES) {
+  for (const feature of activeFeatures()) {
     if (typeof feature.context !== "function") continue;
     try {
       const block = feature.context(access);

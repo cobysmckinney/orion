@@ -31,7 +31,7 @@ import { SETTINGS, settingDefinition } from "./settings-registry.js";
 import { parseConfig } from "./config.js";
 import { checkScheduleImport, detachScheduleProcesses } from "./schedule.js";
 import { MAX_SESSION_BYTES } from "./constants.js";
-import { parseApprovals, parseBookmarks, parseInventory, parseLedger } from "./store-formats.js";
+import { parseApprovals, parseBookmarks, parseInventory, parseLabs, parseLedger } from "./store-formats.js";
 import { parseProviders, providerKeyIds } from "./providers.js";
 import { keyStore } from "./key-store.js";
 import { sameAddress } from "./provider-presets.js";
@@ -137,6 +137,7 @@ export const CATEGORIES = Object.freeze([
   { id: "config", path: "config", label: "Settings", keys: stripConfigKeys, withKeys: configWithKeys, check: parseConfig },
   { id: "providers", path: "providers.json", label: "Model providers", keys: stripProviderKeys, withKeys: providersWithKeys, check: parseProviders },
   { id: "preferences", path: basename(PREFERENCES_PATH), label: "Desktop preferences", portable: portablePreferences, restore: restorePreferences },
+  { id: "labs", path: "labs.json", label: "Labs choices", check: parseLabs },
   // Addresses and titles only: never the browser profile (cookies, stored site data, passwords).
   { id: "browser-history", path: basename(VISITS_PATH), label: "Browser history", portable: portableVisits, restore: restoreVisits },
 ].map(Object.freeze));
@@ -170,7 +171,7 @@ function holdsData(path) {
 // Config stores have a recovery copy next to the main file. Keep the
 // destination's pair together when replacing a category. A record (such
 // as browser history) never creates or owns a file ending in .bak.
-const CONFIG_STORES = new Set(["schedule", "approvals", "hosts", "bookmarks", "config", "providers", "preferences"]);
+const CONFIG_STORES = new Set(["schedule", "approvals", "hosts", "bookmarks", "config", "providers", "preferences", "labs"]);
 function localPaths(category) {
   return CONFIG_STORES.has(category.id) ? [category.path, `${category.path}.bak`] : [category.path];
 }

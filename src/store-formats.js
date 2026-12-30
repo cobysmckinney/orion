@@ -23,3 +23,10 @@ export function parseLedger(text) {
   if (!ledger || !isRecord(ledger.days)) throw new Error("Not a usage ledger.");
   return { ...ledger, hours: isRecord(ledger.hours) ? ledger.hours : {} };
 }
+
+// Which Labs are on. Ids and fields this release does not know are kept.
+export function parseLabs(text) {
+  const data = JSON.parse(text);
+  if (!isRecord(data) || (data.choices !== undefined && !isRecord(data.choices))) throw new Error("Not a list of Labs choices.");
+  return data;
+}
