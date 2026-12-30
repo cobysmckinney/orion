@@ -801,13 +801,14 @@ test("an Envision task continues a bot setup once, with approvals only for accep
   const { createAgent } = await import("../src/agent.js");
   const { createDesktopUI } = await import("../src/desktop/ui.js");
   const { listBots } = await import("../src/bots.js");
+  const { inferredSpecialty } = await import("../src/bot-specialty.js");
   configureEnvisionTask("Bot setup fixture");
   const create = name => ({ name, mission: "Review drafts." });
   const call = (id, name, args) => ({ functionCall: { id, name, args }, thoughtSignature: "sig-" + id });
   // Each accepted creation asks for a specialty outside the chat. It must
   // not consume a chat reply or the retry for the rejected tool call.
   const requests = [], specialties = [];
-  serve(request => {
+  serve(async request => {
     const { contents } = request.body;
     if (contents.length === 1 && contents[0].parts[0].text?.startsWith("GIZMO BOT SPECIALTY")) {
       specialties.push(request.body);
@@ -818,7 +819,11 @@ test("an Envision task continues a bot setup once, with approvals only for accep
     if (n === 2) return sse([candidate([call("first", "bot_create", create("Editor"))], "STOP")]);
     if (n === 3) return sse([candidate([call("rejected", "bot_create", create("Unwanted"))]), candidate([], "MALFORMED_FUNCTION_CALL")]);
     if (n === 4) return sse([candidate([call("second", "bot_create", create("Reviewer"))], "STOP")]);
-    if (n === 5) return sse([candidate([call("check", "bot_list", {})], "STOP")]);
+    if (n === 5) {
+      // Creation no longer waits for a label. Ask for the enriched roster once both are ready.
+      await t.waitFor(() => assert.deepEqual(listBots().map(inferredSpecialty), ["Draft editing", "Draft editing"]), { interval: 5 });
+      return sse([candidate([call("check", "bot_list", {})], "STOP")]);
+    }
     return textReply("Both bots are ready.");
   });
   const events = [], approvals = [];

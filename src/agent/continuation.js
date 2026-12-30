@@ -17,6 +17,7 @@
 
 import { endsWithPost } from "./host-posts.js";
 import { forgetTaskPermissions } from "../approval-scopes.js";
+import { isRealUserMessage } from "../context.js";
 
 export const CONTINUABLE_OUTCOMES = new Set(["Stopped", "Needs attention", "Paused", "Partial", "Blocked", "Unknown"]);
 const MAX_OBJECTIVE_CHARS = 200;
@@ -26,6 +27,35 @@ export function validOpenTask(value, taskId) {
   if (!value || typeof value !== "object" || Array.isArray(value) || typeof taskId !== "string" || value.taskId !== taskId ||
       !CONTINUABLE_OUTCOMES.has(value.outcome)) return null;
   return { taskId: value.taskId, outcome: value.outcome };
+}
+
+const isTaskRequest = message => isRealUserMessage(message) && !message.follow_up;
+
+export function validTaskStart(value, taskId, messages) {
+  if (!taskId || value?.taskId !== taskId || !Number.isSafeInteger(value.fromEnd) ||
+      value.fromEnd < 1 || !isTaskRequest(messages.at(-value.fromEnd))) return null;
+  return { taskId, fromEnd: value.fromEnd };
+}
+
+function restoredTaskStart(saved, taskId, messages) {
+  if (!taskId) return null;
+  if (saved.taskStart) return messages.at(-saved.taskStart.fromEnd);
+  // Older saves have no boundary. Match the task's replies backwards so
+  // equal timestamps stay in order. Without receipts keep the last request.
+  const replies = saved.replyRecords ?? [];
+  let reply = replies.length - 1;
+  let start = null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (!isTaskRequest(message)) continue;
+    start ??= message;
+    if (replies[reply]?.taskId !== taskId) break;
+    if (replies[reply].sentAt === message.sent_at) {
+      start = message;
+      reply--;
+    }
+  }
+  return start;
 }
 
 const objectiveLine = (text) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_OBJECTIVE_CHARS);
@@ -69,7 +99,11 @@ export function installContinuation(ctx) {
   }
 
   function restoreOpenTask(saved = {}) {
-    ctx.openTask = validOpenTask(saved.openTask, ctx.activeTaskEvidence?.taskId);
+    const taskId = ctx.activeTaskEvidence?.taskId;
+    // Even a finished task can be continued explicitly. Use the actual
+    // restored message so the request builder can find it by identity.
+    ctx.taskStartMessage = restoredTaskStart(saved, taskId, ctx.conversation);
+    ctx.openTask = validOpenTask(saved.openTask, taskId);
     publishContinuation();
   }
 

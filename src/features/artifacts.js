@@ -148,7 +148,7 @@ export async function showArtifactTool(args = {}, context = {}) {
   catch (error) { return refusal(error); }
   const record = { ...registerArtifact(context.state, { kind: file.kind, title: file.title, path: file.path, bytes: file.bytes }) };
   const [preview, outline] = await Promise.all([
-    previewResult(announceArtifact(context.state, record), record, context), outlineOf(file, context.signal),
+    previewResult(announceArtifact(context.state, record), record, context), outlineOf(record, context.signal),
   ]);
   return { ...(preview.preview_status === "failed" ? { ok: false, error: "The file preview failed." } : { ok: true }),
     action: preview.shown_to_user ? "artifact_shown" : "artifact_listed", id: record.id, type: file.kind, title: record.title, path: file.path,
