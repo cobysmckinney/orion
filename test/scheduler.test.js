@@ -363,6 +363,7 @@ test('only one alert overlaps a task and Quit stops and accounts for both childr
   try {
     await entered.promise;
     assert.equal(loop.runCount, 2);
+    assert.equal(loop.activeTaskName, prompt.name);
     const shown = loop.runTokens;
     assert.equal(new Set(shown).size, 2);
     assert.deepEqual(started.slice().sort(), [ping.id, prompt.id]);
@@ -380,6 +381,7 @@ test('only one alert overlaps a task and Quit stops and accounts for both childr
     finishTask.resolve();
     assert.equal(await loop.idle({ timeoutMs: 20 }), false);
     assert.equal(loop.runInFlight, true);
+    assert.equal(loop.activeTaskName, '', 'the finished task no longer names the quiet check still ending');
     assert.equal(scheduler.schedulerStatus().self, true);
   } finally {
     loop.stop();
@@ -619,9 +621,11 @@ test('a plain stop() leaves the run in progress alone and releases the lock when
   loop.stop();
   assert.equal(await loop.idle({ timeoutMs: 20 }), false, 'still running');
   assert.equal(loop.runInFlight, true);
+  assert.equal(loop.activeTaskName, 'Job keep-run');
   endRun();
   await ticking;
   assert.equal(loop.runInFlight, false);
+  assert.equal(loop.activeTaskName, '');
   assert.deepEqual(killed, []);
   assert.equal(schedule.findJob('keep-run').last_status, 'Finished');
   assert.equal(scheduler.schedulerStatus().running, false);

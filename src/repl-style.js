@@ -15,10 +15,14 @@ export function completeCommand(line) {
   return [REPL_COMMANDS.filter((command) => command.startsWith(line)), line];
 }
 
+function cleanLine(value) {
+  return stripVTControlCharacters(String(value)).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
+}
+
 // Status must occupy one physical terminal row. Wide Unicode characters are
 // conservatively counted as two cells; combining marks consume none.
 export function compactLine(value, width = 80, { preserveSpacing = false } = {}) {
-  const clean = stripVTControlCharacters(String(value)).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
+  const clean = cleanLine(value);
   const text = preserveSpacing ? clean : clean.replace(/\s+/g, " ").trim();
   const limit = Math.max(1, width);
   let cells = 0;
@@ -46,14 +50,26 @@ export function describeTool(tool) {
   return target ? `${label} · ${compactLine(target, 65)}` : label;
 }
 
-export function welcomeLines({ model, workspace, toolMode, skillCount }, width = 80) {
+// Both terminals show the same banner. Ink fits it to the window itself.
+export function welcomeBanner({ model, workspace, toolMode, skillCount }) {
+  return {
+    heading: "G I Z M O",
+    modelLine: cleanLine(`${model || "Choose a model in /settings"} · ${toolMode} tools`),
+    workspace: cleanLine(workspace),
+    question: "What would you like to get done?",
+    skillCount,
+  };
+}
+
+export function welcomeLines(meta, width = 80) {
+  const { heading, modelLine, workspace, question, skillCount } = welcomeBanner(meta);
   return [
-    "O R I O N",
+    heading,
     "",
-    compactLine(`${model || "Choose a model in /settings"} · ${toolMode} tools`, width),
-    compactLine(workspace, width),
+    compactLine(modelLine, width),
+    compactLine(workspace, width, { preserveSpacing: true }),
     "",
-    "What would you like to get done?",
+    question,
     compactLine(`/skills  ${skillCount} workflows    /resume  continue work    /help  commands`, width),
     "Type / for commands · Ctrl+C stops work",
   ];

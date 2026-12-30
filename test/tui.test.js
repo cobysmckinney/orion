@@ -23,6 +23,24 @@ function harness() {
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
+test("Ink snapshots and new banners follow the conversation's latest working folder", () => {
+  const t = harness();
+  assert.equal(t.snapshot().meta.workspace, process.cwd());
+  t.ui.setMeta({ directory: "/fixture/first" });
+  t.ui.setMeta({ directory: "/fixture/resumed" });
+  t.ui.setMeta({ skillCount: 7 });
+  t.ui.reset();
+  const resumed = t.snapshot();
+  assert.equal(resumed.meta.workspace, "/fixture/resumed");
+  assert.equal(t.items().at(-1).workspace, resumed.meta.workspace);
+  t.ui.setMeta({ directory: null });
+  assert.equal(t.snapshot().meta.workspace, process.cwd());
+  assert.equal(resumed.meta.workspace, "/fixture/resumed", "earlier snapshots stay unchanged");
+  t.ui.setMeta({ directory: "/fixture/\x1b[2Jtwo\nlines" });
+  t.ui.showSplash();
+  assert.equal(t.items().at(-1).workspace, "/fixture/two lines", "a folder cannot control the terminal");
+});
+
 test("the line editor moves, deletes and keeps multi-line drafts", () => {
   let draft = editor.insertText(editor.emptyDraft(), "hello world");
   draft = editor.moveWordLeft(draft);
@@ -736,6 +754,8 @@ test("the Ink view draws the transcript, a prompt and the status bar", async () 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const ui = createTuiUI({ stdin, stdout });
   try {
+    ui.setMeta({ directory: "/fixture/resumed  folder", toolMode: "native" });
+    ui.setMeta({ skillCount: 7 });
     ui.showSplash();
     ui.beginRun();
     ui.setState("Reading", true);
@@ -751,7 +771,10 @@ test("the Ink view draws the transcript, a prompt and the status bar", async () 
     ui.setState("Ready", false);
     await wait(60);
     const text = stripVTControlCharacters(output);
-    for (const expected of ["O R I O N", "◆ Gizmo", "Done", "• one item", "Which file?", "2. b.txt", "✓ Finished", "Ready"]) {
+    assert.match(text, /^│ +◆ G I Z M O +│$/m, "the heading inside the banner");
+    assert.match(text, /^│ +\/fixture\/resumed  folder +│$/m);
+    assert.match(text, /^│ +\/skills 7 workflows/m);
+    for (const expected of ["◆ Gizmo", "Done", "• one item", "Which file?", "2. b.txt", "✓ Finished", "Ready"]) {
       assert(text.includes(expected), `missing ${expected}`);
     }
   } finally {

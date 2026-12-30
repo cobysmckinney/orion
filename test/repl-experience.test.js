@@ -27,6 +27,22 @@ function terminal(tty = false, columns = 80, rows) {
   return { ui, stdin, stdout, raw: () => output, text: () => stripVTControlCharacters(output) };
 }
 
+test("the plain Gizmo splash keeps the resumed folder across partial updates", () => {
+  const t = terminal(false, Math.max(80, process.cwd().length * 2 + 8));
+  try {
+    t.ui.setMeta({ directory: "/fixture/resumed  folder", toolMode: "native" });
+    t.ui.setMeta({ skillCount: 7 });
+    t.ui.showSplash();
+    const splash = t.text();
+    assert.match(splash, /^  G I Z M O$/m);
+    assert.match(splash, /native tools\n  \/fixture\/resumed  folder\n/);
+    assert.match(splash, /\/skills 7 workflows/);
+    t.ui.setMeta({ directory: null });
+    t.ui.reset();
+    assert.ok(t.text().slice(splash.length).includes("  " + process.cwd() + "\n"));
+  } finally { t.ui.close(); }
+});
+
 test("quiet mode retains diagnostic detail without routine tool or reasoning headers", () => {
   const t = terminal();
   try {

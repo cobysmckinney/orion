@@ -44,11 +44,11 @@ const PLAN_MARKS = {
 function Banner({ item }) {
   const { columns } = useWindowSize();
   return h(Box, { flexDirection: "column", borderStyle: "round", borderColor: "gray", paddingX: 2, marginTop: 1, width: Math.min(columns, 76) },
-    h(Text, null, h(Text, { color: ACCENT, bold: true }, "◆ "), h(Text, { bold: true }, "O R I O N")),
-    h(Text, { dimColor: true, wrap: "truncate-end" }, `${item.model || "Choose a model in /settings"} · ${item.toolMode} tools`),
+    h(Text, null, h(Text, { color: ACCENT, bold: true }, "◆ "), h(Text, { bold: true }, item.heading)),
+    h(Text, { dimColor: true, wrap: "truncate-end" }, item.modelLine),
     h(Text, { dimColor: true, wrap: "truncate-middle" }, item.workspace),
     h(Text, null, " "),
-    h(Text, null, "What would you like to get done?"),
+    h(Text, null, item.question),
     h(Text, { dimColor: true, wrap: "truncate-end" }, `/skills ${item.skillCount} workflows · /resume continue work · /help commands`));
 }
 

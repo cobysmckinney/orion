@@ -12,13 +12,13 @@ import { stripVTControlCharacters } from "node:util";
 import { recordDiagnostic } from "../diagnostics.js";
 import { terminalText, formatToolApproval, createColorizer } from "../ui-helpers.js";
 import { createMarkdownRenderer } from "../terminal-markdown.js";
-import { commandSuggestions, compactLine, describeTool } from "../repl-style.js";
+import { commandSuggestions, compactLine, describeTool, welcomeBanner } from "../repl-style.js";
 import { toolStepSummary } from "../tool-presentation.js";
 import { outcomeTone } from "../outcomes.js";
 import { isReplyRole } from "../ui-roles.js";
 import { appendTail } from "../desktop/step-progress.js";
 import {
-  APPROVAL_ARM_DELAY_MS, TOO_SOON_TEXT, isWarningActivity, busyCommand, runViewCommand, runDetails, statusText,
+  APPROVAL_ARM_DELAY_MS, TOO_SOON_TEXT, isWarningActivity, busyCommand, runViewCommand, runDetails, statusText, terminalMeta,
   toolFinishedOutput, showToolOutput, approvalText, optionAnswer, learnedText, continuationText, terminalLines, terminalPrompts, problemText,
 } from "../terminal-ui-shared.js";
 import * as editor from "./editor.js";
@@ -145,7 +145,7 @@ export function createTuiController({ now = Date.now } = {}) {
   let collapsed = true;
   let activityVisible = false;
   let viewMode = "splash";
-  const meta = { toolMode: "bridge", skillCount: 0 };
+  const { meta, setMeta } = terminalMeta(changed);
   let hint = "";
 
   // ---- input ------------------------------------------------------------
@@ -538,8 +538,7 @@ export function createTuiController({ now = Date.now } = {}) {
       },
       picker: pickerView(),
       hint: card?.finishingDraft ? "Finish your draft with Enter, then answer the question." : hint,
-      meta: { model: process.env.MODEL || "", toolMode: meta.toolMode, skillCount: meta.skillCount,
-        collapsed, activityVisible, workspace: process.cwd() },
+      meta: { ...meta, collapsed, activityVisible },
       viewMode,
     };
   }
@@ -557,11 +556,7 @@ export function createTuiController({ now = Date.now } = {}) {
     readLine,
     pendingInput() { return lineBuffer.length; },
 
-    setMeta(value = {}) {
-      if (value.toolMode) meta.toolMode = value.toolMode;
-      if (Number.isInteger(value.skillCount)) meta.skillCount = value.skillCount;
-      changed();
-    },
+    setMeta,
 
     setState(value, isBusy = false) {
       phase = String(value);
@@ -637,7 +632,7 @@ export function createTuiController({ now = Date.now } = {}) {
 
     showSplash() {
       sealStream();
-      commit({ kind: "banner", model: process.env.MODEL || "", workspace: process.cwd(), toolMode: meta.toolMode, skillCount: meta.skillCount });
+      commit({ kind: "banner", ...welcomeBanner(meta) });
       viewMode = "splash";
     },
 

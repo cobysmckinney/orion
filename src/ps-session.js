@@ -36,7 +36,7 @@ import { readSavedConfig } from "./config.js";
 import { DEFAULT_SHELL_IDLE_MINUTES, readSetting } from "./settings-registry.js";
 import {
   POWERSHELL_EXECUTABLE, POWERSHELL_PREAMBLE, STOPPED_EARLY_MESSAGE, createShellCapture, fullOutputHeader, normalizeShellTimeout,
-  liveShellOutput, resolveShellCwd, runShellTool, validateShellCommand,
+  liveShellOutput, markerTail, resolveShellCwd, runShellTool, validateShellCommand,
 } from "./shell.js";
 
 export const SESSION_STOP_GRACE_MS = 5_000;
@@ -403,8 +403,8 @@ function decodeCommandReply(payload, stopRequested) {
 // Splits one output stream of the host into per-request text. Text that
 // arrives while no request is waiting (late output from background
 // processes) is dropped and counted: the next result says that it arrived.
-// The last marker-length characters are held back so a marker split across
-// chunks is still recognised.
+// Only hold back a possible marker, so even short progress updates arrive
+// while the command is still running.
 export function createMarkerReader(stream) {
   const decoder = new StringDecoder("utf8");
   let carry = "";
@@ -418,12 +418,10 @@ export function createMarkerReader(stream) {
       const marker = `${END_MARKER}${target.id}:`;
       const at = rest.indexOf(marker);
       if (at < 0) {
-        let cut = Math.max(0, rest.length - (marker.length - 1));
-        // The spool encodes each chunk separately. A supplementary character
-        // straddling the retained suffix must reach it in one piece.
-        if (cut && rest.codePointAt(cut - 1) > 0xffff) cut--;
+        // A partial marker starts at a newline, never inside a surrogate pair.
+        carry = markerTail(rest, marker);
+        const cut = rest.length - carry.length;
         if (cut) target.onText(rest.slice(0, cut));
-        carry = rest.slice(cut);
         return;
       }
       if (at > 0) target.onText(rest.slice(0, at));

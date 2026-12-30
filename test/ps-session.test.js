@@ -58,6 +58,24 @@ afterEach(async () => {
 
 // ---- portable cases ------------------------------------------------------
 
+test("the marker reader streams short progress while a split reply is still pending", () => {
+  const stream = new PassThrough();
+  const reader = createMarkerReader(stream);
+  const id = "a".repeat(24);
+  const chunks = [], payloads = [];
+  reader.expect({ id, onText: text => chunks.push(text), onMarker: value => payloads.push(value) });
+  stream.write("working\n");
+  assert.deepEqual(chunks, ["working"], "only the newline could start a marker");
+  stream.write("\n");
+  assert.deepEqual(chunks, ["working", "\n"], "the marker's newline releases the line ending");
+  for (const char of "\u0001EDITH-END:" + id + ":PAYLOAD") stream.write(char);
+  assert.deepEqual(payloads, [], "the reply still needs its final newline");
+  stream.write("\n");
+  reader.release();
+  assert.deepEqual(chunks, ["working", "\n"]);
+  assert.deepEqual(payloads, ["PAYLOAD"]);
+});
+
 test("marker reader routes text per request and finds markers split across chunks", () => {
   const stream = new PassThrough();
   const reader = createMarkerReader(stream);
@@ -70,9 +88,12 @@ test("marker reader routes text per request and finds markers split across chunk
   // A forged marker with another id is ordinary output.
   let second = "";
   reader.expect({ id: "xyz", onText: (chunk) => { second += chunk; }, onMarker: () => {} });
-  stream.write("fake \n\u0001EDITH-END:abc:NOPE\nreal");
-  reader.release();
+  stream.write("fake \n\u0001EDITH-END:");
+  assert.equal(second, "fake ");
+  stream.write("abc:NOPE\nreal\n");
   assert.equal(second, "fake \n\u0001EDITH-END:abc:NOPE\nreal");
+  reader.release();
+  assert.equal(second, "fake \n\u0001EDITH-END:abc:NOPE\nreal\n");
 });
 
 test("the marker suffix preserves whole UTF-8 characters in memory, across the spill and on disk", () => {
@@ -85,11 +106,11 @@ test("the marker suffix preserves whole UTF-8 characters in memory, across the s
     reader.expect({ id: "a".repeat(24), onText(text) { chunks.push(text); capture.append("stdout", text); }, onMarker() {} });
     const prefix = "x".repeat(length);
     stream.write(Buffer.from(prefix));
-    const held = prefix.length - chunks.join("").length;
-    const bytes = Buffer.from(symbol + ".".repeat(held - 1));
+    assert.equal(chunks.join(""), prefix);
+    const bytes = Buffer.from(symbol + ".".repeat(35));
     stream.write(bytes.subarray(0, 2));
     stream.write(bytes.subarray(2));
-    const suffix = "-".repeat(held + 10);
+    const suffix = "-".repeat(46);
     stream.write(Buffer.from(suffix));
     reader.release();
     stream.end();

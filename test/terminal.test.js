@@ -412,6 +412,79 @@ test("the terminal's shutdown deadline covers a request that ignores cancellatio
   assert.equal(errors.mock.callCount(), 2);
 });
 
+for (const ending of ["SIGHUP", "EOF"]) {
+  test(`${ending} explains a scheduled run once before waiting, without cutting it short`, async ({ mock }) => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const errors = mock.method(console, "error", () => {});
+    const { ui, stdin, host } = terminal({ tty: ending !== "EOF", rows: 24 });
+    const submitted = Promise.withResolvers(), finish = Promise.withResolvers();
+    const agent = {
+      async start() {},
+      async submit() { submitted.resolve(); await finish.promise; },
+      async quit() { ui.close(); await finish.promise; },
+    };
+    const scheduler = {
+      running: true, runInFlight: true,
+      // A quiet event check has no announced task name.
+      activeTaskName: ending === "EOF" ? "" : "Daily\nreport",
+      stop: mock.fn(),
+    };
+    const session = runTerminalSession({ ui, agent, stdin, host, scheduler, stopBackground() {} });
+    try {
+      if (ending === "SIGHUP") {
+        stdin.write("task\r");
+        await submitted.promise;
+        host.emit("SIGHUP");
+      } else {
+        stdin.end();
+        await turn();
+      }
+      assert.equal(ui.closed, true);
+      assert.equal(errors.mock.callCount(), 1, "the notice precedes the wait for the agent");
+      const [notice] = errors.mock.calls[0].arguments;
+      assert.match(notice, /waiting for .*scheduled task .*to finish before exiting/i);
+      assert.match(notice, /no new tasks will start/i);
+      if (ending === "SIGHUP") assert.match(notice, /Daily report/);
+      else assert.match(notice, /a scheduled task to finish/);
+      assert.deepEqual(scheduler.stop.mock.calls.map(call => call.arguments), [[]], "stop taking work without ending the run");
+    } finally { finish.resolve(); await session; }
+    mock.timers.tick(5_000);
+    assert.deepEqual(host.exits, [], "the scheduled run has its own deadline");
+    assert.equal(errors.mock.callCount(), 1);
+    assert.equal(scheduler.stop.mock.callCount(), 1);
+    assert.deepEqual(host.eventNames(), []);
+  });
+}
+
+for (const [activeTaskName, runCount, expected] of [
+  ["Daily report", 2, "scheduled task “Daily report” and 1 other to finish"],
+  ["", 2, "2 scheduled tasks to finish"],
+  ["Daily report", 1, "scheduled task “Daily report” to finish"],
+]) {
+  test(`the shutdown notice covers ${runCount} active run(s), ${activeTaskName ? "named" : "unnamed"}`, async ({ mock }) => {
+    const { ui, stdin, host } = terminal({ tty: false });
+    const errors = mock.method(console, "error", () => {});
+    const agent = { async start() {}, async quit() { ui.close(); } };
+    const scheduler = { running: true, runInFlight: true, activeTaskName, runCount, stop() {} };
+    const session = runTerminalSession({ ui, agent, stdin, host, scheduler, stopBackground() {} });
+    stdin.end();
+    await session;
+    assert.equal(errors.mock.callCount(), 1);
+    assert.ok(errors.mock.calls[0].arguments[0].includes(`waiting for ${expected}`));
+  });
+}
+
+test("an idle scheduler check needs no terminal shutdown notice", async ({ mock }) => {
+  const { ui, stdin, host } = terminal({ tty: false });
+  const errors = mock.method(console, "error", () => {});
+  const agent = { async start() {}, async quit() { ui.close(); } };
+  const scheduler = { running: true, runInFlight: false, stop() {} };
+  const session = runTerminalSession({ ui, agent, stdin, host, scheduler, stopBackground() {} });
+  stdin.end();
+  await session;
+  assert.equal(errors.mock.callCount(), 0);
+});
+
 test("the exit hook restores once on exit and is removed by an orderly close", () => {
   const host = fakeHost();
   let restored = 0;
