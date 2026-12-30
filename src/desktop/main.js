@@ -876,9 +876,9 @@ function installConnectionHandlers() {
     },
   });
   onQuit(apps.dispose);
+  appService.removeRetired().catch(error => recordDiagnostic('retired_app_cleanup_failed', { error }));
   handle('apps-status', apps.view);
   handle('apps-connect', apps.token);
-  handle('apps-tanium', apps.tanium);
   handle('apps-google', apps.google);
   handle('apps-cancel', apps.cancel);
   handle('apps-refresh', apps.refresh);

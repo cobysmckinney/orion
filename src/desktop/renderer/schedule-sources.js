@@ -38,8 +38,7 @@ const namedApps = others.map(({ id, name }) => {
   // Avoid treating ordinary words in prose as brand names.
   if (name === 'Render') return [id, /\b(?:(?:check|review|in|on|from) Render|Render (?:services?|deployments?))\b/i];
   const flags = ['Box', 'Linear', 'Notion', 'Sentry'].includes(name) ? '' : 'i';
-  const brand = name === 'Tanium ARAD' ? 'Tanium' : name;
-  return [id, new RegExp('\\b' + RegExp.escape(brand) + '\\b', flags)];
+  return [id, new RegExp('\\b' + RegExp.escape(name) + '\\b', flags)];
 });
 
 export function suggestedSources(instructions = '') {

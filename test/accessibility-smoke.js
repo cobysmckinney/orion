@@ -3549,8 +3549,8 @@ async function checkSkillSources() {
 
 async function checkSignedInAccounts() {
   const rows = '#settings-apps .app-row';
-  await until(`document.querySelectorAll('${rows}').length === 39`, 'the demo loads the app directory');
-  for (const id of ['microsoft', 'github', 'slack', 'tanium', 'google']) {
+  await until(`document.querySelectorAll('${rows}').length === 38`, 'the demo loads the app directory');
+  for (const id of ['microsoft', 'github', 'slack', 'google']) {
     await click('#settings-connection-' + id + ' .app-row');
     await until(`!!document.querySelector('#settings-connection-${id} .app-details')`, id + ' preview');
     assert.ok(await js("!document.querySelector('.app-details :is(input, select, button, form, textarea)')"),
@@ -3581,7 +3581,7 @@ async function checkSignedInAccounts() {
     }
     await click('#settings-apps .category-trigger');
     await click('#settings-apps .category-picker [role=menuitemradio]:first-child');
-    await until(`document.querySelectorAll('${rows}').length === 39`, 'all apps can be explored');
+    await until(`document.querySelectorAll('${rows}').length === 38`, 'all apps can be explored');
     const row = '#settings-connection-google';
     await click(row + ' .app-row');
     await click(row + ' .account-access button');
@@ -4007,7 +4007,7 @@ async function run() {
     await until(`document.querySelector('.place')?.dataset.place === '${place}'`, `${id} opens`);
     if (id !== 'settings') {
       if (id === 'nav-apps') {
-        const choice = '[data-optional-skill=windows-client]';
+        const choice = '[data-optional-skill=windows-server]';
         await until(`document.querySelector('${choice} input')?.disabled === false`, 'optional skills load');
         await checkCategoryPicker();
         assert.equal(await js("document.querySelectorAll('.apps-page :is(#settings-apps, .account-access, .app-setup)').length"), 0);

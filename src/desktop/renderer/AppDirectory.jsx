@@ -23,87 +23,45 @@ function GooglePermissions({ scopes, selected, onChange }) {
 
 // The token only lives in the password input until submission. Never put
 // it in React state, preferences, error text, a task or the chat draft.
-function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi }) {
+function ConnectApp({ app, directory, run, busy, onError }) {
   const token = useRef(null);
-  const host = useRef(null);
-  const [remember, setRemember] = useState(Boolean(directory.storage) && app.id !== 'tanium');
+  const [remember, setRemember] = useState(Boolean(directory.storage));
   const [scheduled, setScheduled] = useState(false);
   const [botIds, setBotIds] = useState(app.botIds ?? null);
-  const [c2c, setC2c] = useState(false);
   const [selected, setSelected] = useState([]);
   const google = app.id === 'google';
-  const tanium = app.id === 'tanium';
-  const cac = tanium && taniumApi === 'gateway-cac';
-  function chooseTaniumApi(event) {
-    setC2c(false);
-    if (event.target.value === 'gateway-cac') {
-      setRemember(false);
-      setScheduled(false);
-    }
-    onTaniumApi(event.target.value);
-  }
   function connect(event) {
     event.preventDefault();
     if (busy || botIds?.length === 0) return;
     if (google) return run(() => api.connections.apps.google(selected, remember, scheduled, botIds));
     const value = token.current.value.trim();
     token.current.value = '';
-    if (tanium) {
-      const address = host.current.value.trim();
-      host.current.value = '';
-      return run(() => api.connections.apps.tanium(address, value, remember, scheduled, taniumApi, c2c, botIds));
-    }
     run(() => api.connections.apps.connect(app.id, value, remember, scheduled, botIds));
   }
   return <form className="app-setup" onSubmit={connect} autoComplete="off">
     <div>
       <p>{app.setup}</p>
       <Button small variant="text" icon="external" onClick={() => api.openExternal(app.help).catch(onError)}>
-        {google ? 'Set up a Google desktop client' : tanium ? 'Tanium API token setup' : 'Get a token for ' + app.name}
+        {google ? 'Set up a Google desktop client' : 'Get a token for ' + app.name}
       </Button>
     </div>
-    {tanium && <>
-      <label className="app-secret">Tanium API
-        <Select value={taniumApi} onChange={chooseTaniumApi}>
-          <option value="gateway">Tanium Gateway (GraphQL)</option>
-          <option value="gateway-cac" disabled={!directory.taniumCac}>Tanium Gateway (Windows CAC)</option>
-          <option value="server">Tanium Server (REST)</option>
-        </Select>
-        <small>{cac
-          ? 'Insert your CAC. Choose your authentication certificate in Windows and enter your PIN only if Windows asks.'
-          : taniumApi === 'server'
-          ? 'Summarize an existing question by ID without Gateway. Patch deployments and saved reports require Gateway.'
-          : 'Read patch deployments and saved reports. If your site needs a client certificate, choose Windows CAC.'}</small>
-      </label>
-      <label className="app-secret">Tanium API host
-        <input ref={host} type="text" autoComplete="off" spellCheck={false} autoCapitalize="none" minLength={4} maxLength={320}
-          placeholder="e.g. tanium.example.org" required />
-        <small>Enter the approved hostname only. Gizmo sends the key there over HTTPS.</small>
-      </label>
-    </>}
     {google
       ? <GooglePermissions scopes={directory.googleScopes} selected={selected} onChange={setSelected} />
-      : <label className="app-secret">{tanium ? 'API key' : 'Access token'}
+      : <label className="app-secret">Access token
         <input ref={token} type="password" autoComplete="off" spellCheck={false} minLength={6} maxLength={8192} required />
       </label>}
-    {cac
-      ? <>
-        <Toggle label="Allow cached C2C compliance counts" checked={c2c} onChange={setC2c}
-          description="Summarize up to 25 endpoints per request. No live scan or device details." />
-        <p className="subtext">The token and certificate choice last until you disconnect or close Gizmo. Scheduled reads are off.</p>
-      </>
-      : directory.storage
+    {directory.storage
       ? <Toggle label="Remember on this computer" description={'Stored ' + directory.storage + '.'}
           checked={remember} onChange={value => { setRemember(value); if (!value) setScheduled(false); }} />
       : <p className="subtext">Secure storage is unavailable. This connection ends when you close Gizmo.</p>}
     <AccountBots directory={directory} ids={botIds} onChange={setBotIds} disabled={busy} />
-    {!cac && remember && <Toggle label="Allow scheduled reads" description="Let the chosen bots read this account when you’re away."
+    {remember && <Toggle label="Allow scheduled reads" description="Let the chosen bots read this account when you’re away."
       checked={scheduled} onChange={setScheduled} />}
     {remember && scheduled && <AccountImpact directory={directory} app={app} before={[]} after={botIds} />}
     <p className="subtext">The chosen bots can read this account in chat. Results go to your model provider.</p>
     <div>
       <Button type="submit" variant="primary" disabled={busy || botIds?.length === 0 || (google && !selected.length)}>
-        {google ? 'Choose client file and sign in' : cac ? 'Choose certificate and connect' : 'Check and connect'}
+        {google ? 'Choose client file and sign in' : 'Check and connect'}
       </Button>
     </div>
   </form>;
@@ -132,16 +90,13 @@ function AppPreview({ app }) {
   if (app.id === 'microsoft') return <p>Sign in with Microsoft. Your organization controls which permissions are available.</p>;
   if (app.id === 'github') return <p>Gizmo uses GitHub CLI on your computer. You can switch accounts and review their permissions.</p>;
   return <div className="connection-options">
-    <p>{app.id === 'tanium' ? 'Choose Tanium Server (REST) or Gateway in the desktop app. Gateway also supports a CAC on Windows. Use your approved host and a read-only API token.'
-      : app.id === 'google' ? 'Set up a desktop client in Google Cloud, then choose which services Gizmo can read.'
+    <p>{app.id === 'google' ? 'Set up a desktop client in Google Cloud, then choose which services Gizmo can read.'
       : 'Read-only access with a token'}</p>
     <AppAccess app={app} />
   </div>;
 }
 
 function AppContents({ app, directory, run, busy, onError }) {
-  // Keep the selected API across a failed check. The host and token are cleared.
-  const [taniumApi, setTaniumApi] = useState('gateway');
   if (directory?.demo) return <AppPreview app={app} />;
   if (app.panel) return <>
     {app.account && <p className="subtext">Shared across all bots. {app.id === 'github'
@@ -156,18 +111,15 @@ function AppContents({ app, directory, run, busy, onError }) {
     {app.problem && <FormError>{app.problem}</FormError>}
     {pending ? <div className="spread" role="status">
       <span className="inline-row"><span className="spinner" />
-        {pending === 'certificate' ? 'Checking access. Look for the Windows certificate or PIN prompt.'
-          : pending === 'signing-in' ? 'Finish signing in with Google in your browser.' : pending === 'saving' ? 'Saving…' : 'Checking access…'}
+        {pending === 'signing-in' ? 'Finish signing in with Google in your browser.' : pending === 'saving' ? 'Saving…' : 'Checking access…'}
       </span>
       {pending !== 'saving' && <Button small onClick={() => run(() => api.connections.apps.cancel())}>Cancel</Button>}
     </div> : app.connection
       ? <ManageApp app={app} directory={directory} run={run} busy={busy} />
-      : <ConnectApp app={app} directory={directory} run={run} busy={busy} onError={onError}
-          taniumApi={taniumApi} onTaniumApi={setTaniumApi} />}
+      : <ConnectApp app={app} directory={directory} run={run} busy={busy} onError={onError} />}
     {!app.connection?.removing && (app.id !== 'google' || app.connection) && <details className="connection-options">
       <summary>What Gizmo can read</summary>
       <AppAccess app={app} />
-      {app.id === 'tanium' && <p>Device names and raw rows stay out of the results sent to the model.</p>}
     </details>}
   </>;
 }

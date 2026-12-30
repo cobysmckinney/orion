@@ -4,7 +4,7 @@
 import { readLimited } from "../http-body.js";
 import { MAX_INBOX_MESSAGES } from "../event-task.js";
 
-export const MAX_APP_RESPONSE = 4 * 1024 * 1024;
+const MAX_APP_RESPONSE = 4 * 1024 * 1024;
 const MAX_CALLS = 26;
 const SECRET_FIELD = /^(?:token|session|api_token|api_key|access_token|refresh_token|authorization|client_secret)$/i;
 const SAFE_HEADERS = new Set(["accept", "content-type", "notion-version", "intercom-version", "api-version", "x-api-version"]);
@@ -38,7 +38,6 @@ function authorization(kind, value) {
     case "private-token": return ["Private-Token", token];
     case "token": return ["Authorization", "Token " + token];
     case "pagerduty": return ["Authorization", "Token token=" + token];
-    case "tanium": return ["session", token];
     case "figma": return ["X-Figma-Token", token];
     case "basic-token": return ["Authorization", "Basic " + Buffer.from(token + ":api_token").toString("base64")];
     default: throw new AppProblem("This app needs a supported sign-in method.", "invalid");
@@ -54,28 +53,17 @@ function responseProblem(status) {
   return new AppProblem("The app could not answer. Try again later.");
 }
 
-export function appRequest(app, credential, { signal, fetchImpl = globalThis.fetch, timeout, gmailInbox = false } = {}) {
-  // A private server and its key are one credential. Its adapter builds
-  // the exact address from that binding. A read cannot supply a URL.
-  const binding = app.bindEndpoint?.(credential);
-  const endpoint = binding?.endpoint;
-  if (app.auth === "tanium" && !endpoint) throw new AppProblem("Choose a Tanium API host in Accounts.", "invalid");
-  // A certificate connection supplies its own HTTPS transport. It still
-  // goes through the same address, header, response and cancellation checks.
-  const send = binding?.send ?? fetchImpl;
+export function appRequest(app, credential, { signal, fetchImpl = globalThis.fetch, timeout = 30_000, gmailInbox = false } = {}) {
   const [key, value] = authorization(app.auth, credential.accessToken);
-  const deadline = AbortSignal.timeout(timeout ?? binding?.timeout ?? 30_000);
+  const deadline = AbortSignal.timeout(timeout);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   // Gmail inbox triggers list once and read every header before filtering.
   const maxCalls = app.id === "google" && gmailInbox === true ? 1 + MAX_INBOX_MESSAGES : MAX_CALLS;
   let calls = 0;
-  return async function request({ url, method = "GET", headers = {}, body, ...parameters }) {
+  return async function request({ url, method = "GET", headers = {}, body }) {
     combined.throwIfAborted();
-    const bound = endpoint?.({ ...parameters, method });
-    if (endpoint && (url !== undefined || !bound)) throw outside();
-    const address = new URL(bound ?? url);
-    const allowed = endpoint ? address.href === bound : app.hosts.includes(address.hostname);
-    if (++calls > maxCalls || !allowed || address.protocol !== "https:" ||
+    const address = new URL(url);
+    if (++calls > maxCalls || !app.hosts.includes(address.hostname) || address.protocol !== "https:" ||
         address.port || address.username || address.password || address.hash ||
         !["GET", "POST"].includes(method) || (method === "GET" && body !== undefined) ||
         Object.keys(headers).some(name => !SAFE_HEADERS.has(name.toLowerCase()))) {
@@ -87,7 +75,7 @@ export function appRequest(app, credential, { signal, fetchImpl = globalThis.fet
     if (body !== undefined) outgoing.set("Content-Type", "application/json");
     let response;
     try {
-      response = await send(address.href, {
+      response = await fetchImpl(address.href, {
         method, headers: outgoing, redirect: "error", credentials: "omit", signal: combined,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
@@ -113,7 +101,7 @@ export function appRequest(app, credential, { signal, fetchImpl = globalThis.fet
     } catch (error) {
       signal?.throwIfAborted();
       if (deadline.aborted) throw new AppProblem("The app took too long. Try again later.", "timeout");
-      throw app.requestProblem?.(error, response?.status, response?.redirected) ?? appProblem(error);
+      throw appProblem(error);
     }
   };
 }

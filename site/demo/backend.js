@@ -566,7 +566,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     connections: { status: value(() => ({ microsoft: { signedIn: false, account: null, problem: '', saved: true, phase: 'idle', method: null, code: null,
       error: '', refreshedAt: null, refreshHours: 4, refreshError: '', clouds: ['Global', 'USGov', 'USGovDedicated'], cloud: 'Global' } })),
       apps: { status: value(() => ({ apps: Object.values(APP_INFO).map(app => directoryEntry(app)),
-        googleScopes: GOOGLE_SCOPES, taniumCac: false, pending: null, storage: null, demo: true })) },
+        googleScopes: GOOGLE_SCOPES, pending: null, storage: null, demo: true })) },
       // No GitHub CLI runs in a web page.
       github: { status: value(() => ({ installed: false, accounts: [], problem: 'In the desktop app, connect with your own GitHub CLI installation.', phase: 'idle', code: null, url: null, error: '' })) } },
     getSettings: value(() => data.settings),
@@ -635,7 +635,7 @@ export const DEMO_REFUSES = Object.freeze([
   ...['setChannel', 'install', 'turnOnAutomatic', 'restart', 'allowTrayRestart', 'retry', 'dismissFallback'].map(name => `updates.${name}`),
   ...['signIn', 'cancelSignIn', 'signOut', 'refresh'].map(name => `connections.${name}`),
   ...['signIn', 'cancelSignIn', 'switchAccount', 'signOut'].map(name => `connections.github.${name}`),
-  ...['connect', 'google', 'tanium', 'cancel', 'refresh', 'disconnect', 'scheduled', 'botAccess'].map(name => `connections.apps.${name}`),
+  ...['connect', 'google', 'cancel', 'refresh', 'disconnect', 'scheduled', 'botAccess'].map(name => `connections.apps.${name}`),
   ...['download', 'cancel', 'remove', 'prepare', 'transcribe', 'cancelTranscription'].map(name => `dictation.${name}`),
 ]);
 

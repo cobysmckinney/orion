@@ -5,6 +5,8 @@ import { AppProblem, appProblem, appRequest, appToken } from "./request.js";
 import { directoryEntry } from "./directory.js";
 import { accessRoster, canUseAccount, selectBots } from "./access.js";
 
+// Apps that earlier releases could connect.
+const RETIRED_APPS = ["tanium"];
 const inputNames = ["query", "id", "parent"];
 const itemId = /^[a-zA-Z0-9_@.+:=-]{1,256}$/;
 const invalid = () => new AppProblem("Choose an available app and operation from apps_list.", "invalid");
@@ -39,15 +41,12 @@ function publicLabel(label) {
   return name.slice(0, 120);
 }
 
-// A connection made before an app offered multiple APIs has no saved
-// scopes. Keep exactly the operations that were available when it was made.
-function grantsFor(app, account) {
-  if (!account) return undefined;
-  return account.granted?.length ? account.granted : app.legacyGrants ?? [];
+function grantsFor(account) {
+  return account && (account.granted ?? []);
 }
 
 function availableActions(app, record) {
-  const granted = grantsFor(app, record);
+  const granted = grantsFor(record);
   return Object.entries(app.actions)
     .filter(([, action]) => !action.scope || granted.includes(action.scope))
     .map(([name, { description, required = [], optional = [] }]) => ({ name, description, required, optional }));
@@ -79,7 +78,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
       apps: catalog.map(app => {
         const record = records.get(app.id);
         return {
-          ...directoryEntry(app, grantsFor(app, record)), setup: app.setup, help: app.help,
+          ...directoryEntry(app, grantsFor(record)), setup: app.setup, help: app.help,
           ...(!record && choices.get(app.id) && { botIds: roster.selected(choices.get(app.id)) }),
           connection: record ? {
             account: publicLabel(record.account), checkedAt: record.checkedAt, removing: Boolean(record.removing),
@@ -106,10 +105,9 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     if (typeof remember !== "boolean" || typeof scheduled !== "boolean" || (!remember && scheduled)) throw invalid();
     if (accounts.current(id)) throw new AppProblem("Disconnect the existing account before connecting another.", "changed");
     const botAccess = botIds == null ? botIds : selectBots(botIds);
-    if (app.credential) credential = await app.credential(credential, { remember, scheduled, signal });
-    else if (id !== "google") credential = { accessToken: appToken(credential) };
+    if (id !== "google") credential = { accessToken: appToken(credential) };
     const request = appRequest(app, credential, { signal, fetchImpl });
-    const label = publicLabel(await app.check(request, grantsFor(app, credential)));
+    const label = publicLabel(await app.check(request, grantsFor(credential)));
     if (label.includes(credential.accessToken)) throw invalid();
     await accounts.connect(id, credential, label, { remember, scheduled, signal, botAccess });
   }
@@ -153,7 +151,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     const verify = () => {
       signal?.throwIfAborted();
       const current = checkCurrent(app.id, record.ref, access);
-      if (scope && !grantsFor(app, current).includes(scope)) {
+      if (scope && !grantsFor(current).includes(scope)) {
         throw new AppProblem("Review this app’s permissions in Settings, Accounts.", "permissions");
       }
       guard?.(current);
@@ -169,7 +167,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
       try { credential = await pending; }
       finally { if (refreshing === pending) refreshing = null; }
     } else credential = await accounts.load(record);
-    if (scope && !grantsFor(app, credential).includes(scope)) {
+    if (scope && !grantsFor(credential).includes(scope)) {
       throw new AppProblem("Review this app’s permissions in Settings, Accounts.", "permissions");
     }
     const request = appRequest(app, credential, { signal, fetchImpl, gmailInbox });
@@ -235,7 +233,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
   async function check(id, signal) {
     const app = find(id);
     return withConnection(app, { signal, settings: true }, async (request, record) => {
-      const label = publicLabel(await app.check(request, grantsFor(app, record)));
+      const label = publicLabel(await app.check(request, grantsFor(record)));
       signal?.throwIfAborted();
       await accounts.checked(record, label);
     });
@@ -249,7 +247,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
       const action = app.actions[args.action];
       const input = inputsFor(action, args);
       const record = checkCurrent(app.id, null, { unattended, botId });
-      if (action.scope && !grantsFor(app, record).includes(action.scope)) {
+      if (action.scope && !grantsFor(record).includes(action.scope)) {
         throw new AppProblem("This app does not have the requested access. Review its permissions in Settings, Accounts.", "permissions");
       }
       const data = await withConnection(app, { signal, unattended, botId, scope: action.scope }, request => action.run(input, request));
@@ -262,8 +260,15 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     }
   }
 
+  // An app Gizmo no longer offers has no row in Settings to disconnect it
+  // from. Remove its saved sign-in, or it stays in the keyring for good. If
+  // the keyring is locked, the account is disabled and the next start retries.
+  async function removeRetired(ids = RETIRED_APPS) {
+    for (const id of ids) if (!byId.has(id)) await accounts.disconnect(id);
+  }
+
   return {
-    directory, connected, connect, read, check, gmailAccount, gmailHeaders, linearAccount, linearIssue, setBotAccess,
+    directory, connected, removeRetired, connect, read, check, gmailAccount, gmailHeaders, linearAccount, linearIssue, setBotAccess,
     allowScheduled: (id, allow) => accounts.allowScheduled(find(id).id, allow),
     disconnect: id => accounts.disconnect(find(id).id),
   };
