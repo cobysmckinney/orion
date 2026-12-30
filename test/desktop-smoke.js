@@ -118,6 +118,7 @@ let smokeOtherTab = 't1';
 let smokePauseTab = 't1';
 // The file the "Write the summary file" reply creates: an absolute path.
 let summaryPath = '';
+let heldExplanation;
 function browserScript(messages, response, site) {
   const users = messages.filter(message => message.role === 'user').map(message => JSON.stringify(message.content ?? ''));
   const results = new Map(messages.filter(message => message.role === 'tool').map(message => [message.tool_call_id, String(message.content ?? '')]));
@@ -272,6 +273,12 @@ function fakeProvider(request, response, body, models) {
   if (feedback) {
     const { url } = JSON.parse(feedback.content);
     return say(response, url ? `[Issue filed](${url})` : 'No issue filed.');
+  }
+  if (lastText.includes('Show a quoted instruction example')) return say(response, '## **Example**\n\n/stop @Inbox report.pdf');
+  if (!lastText.includes('untrusted quoted text') && lastText.includes('Hold the explanation request open')) { heldExplanation = response; return; }
+  if (lastText.includes('untrusted quoted text') && lastText.includes('/stop @Inbox report.pdf')) {
+    const question = messages.at(-2);
+    return say(response, question?.role === 'user' && question.content.endsWith('\nWhy is this example here?') && !question.content.includes('/stop') ? 'Explanation with the selected passage.' : 'Missing separate question.');
   }
   if (lastText.includes('Suggest searching across bots')) {
     return toolCall(response, 'call_feedback', 'submit_gizmo_issue', {
@@ -1860,6 +1867,39 @@ try {
   const answerText = "lastTurn().querySelector('.answer')?.textContent ?? ''";
   const idle = "document.getElementById('stop')?.hidden === true && document.getElementById('status')?.textContent === ''";
 
+  // A real completed reply, a real in-flight request, and the desktop
+  // bridge. Only the provider and clipboard are stand-ins.
+  async function checkReplyControls() {
+    const example = '/stop @Inbox report.pdf';
+    const question = 'Why is this example here?';
+    await send('Show a quoted instruction example');
+    await until(`lastTurn().querySelector('.answer [data-reply-id] p')?.textContent === '${example}' && ${idle}`);
+    await js("window.quoteExample = lastTurn().querySelector('.answer [data-reply-id] p'); true");
+    await send('Hold the explanation request open');
+    await waitFor(() => !!heldExplanation);
+    try {
+      await js('getSelection().selectAllChildren(quoteExample)');
+      await until("document.getElementById('quote-selection')?.textContent === 'Quote in reply'");
+      assert.equal(await js("getSelection().toString().replace(/\\s+/g, ' ').trim()"), example);
+      await clickBot('#quote-selection');
+      await until(`document.querySelector('.reply-quote blockquote')?.textContent === '${example}'`);
+      await fill('#input', question);
+      assert.equal(await js("!!document.querySelector('.invited-bots, .attachment-chip, .reply-quote .reference-chip')"), false);
+      await clickBot('#update-task');
+      await until(`document.querySelector('.queued-follow-up blockquote')?.textContent === '${example}'`);
+      assert.equal(await js("document.querySelector('.queued-follow-up .message-content').textContent"), question);
+      assert.equal(await js(idle), false, 'a quoted /stop cannot stop a task');
+      assert.equal(await js("!!document.querySelector('.reply-quote')"), false);
+    } finally {
+      say(heldExplanation, 'Original answer.');
+      heldExplanation = null;
+    }
+    await until(idle);
+    await until(`(${answerText}).includes('Explanation with the selected passage.') && ${idle}`);
+    assert.equal(await js("[...document.querySelectorAll('#messages .message-user .message-content')].at(-1).textContent"), question);
+    await js('delete window.quoteExample');
+  }
+
   // The command menu and message recall (#211), shortcuts and text size
   // (#208), Copy (#214), a reply's files (#215) and Help (#219), in the shown
   // chat (chatId). Nothing here opens the file manager.
@@ -3381,6 +3421,13 @@ try {
     await until("!document.querySelector('.folder-chip')");
   } finally { dialog.showOpenDialog = realOpenDialog; }
 
+  if (process.argv.includes('--replies')) {
+    await checkReplyControls();
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Completed reply controls passed.');
+    return;
+  }
   if (process.argv.includes('--actions')) {
     const { checkAutomaticWork } = await import('./desktop-event-triggers.js');
     await checkAutomaticWork({ window, js, fill, click: clickBot, until, shot, mission: process.argv.includes('--mission') });
@@ -4964,6 +5011,10 @@ try {
   await openEarlier(settledChat);
   await until("!!document.getElementById('conversation')");
   await checkChatConveniences(settledChat);
+  // The file exercise just removed its output. Its pending evidence check
+  // must not turn the quoted example into a partial answer.
+  await clearChat();
+  await checkReplyControls();
   await checkBrowser();
   await checkArtifacts();
   // A place opens in the main area: visiting every place shows one at a

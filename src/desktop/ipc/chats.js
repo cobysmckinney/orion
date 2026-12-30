@@ -5,6 +5,7 @@ import { MAX_INVITES } from '../../bot-mentions.js';
 import { MAX_BOTS } from '../../bot-tasks.js';
 
 const chats = methodsFor('chats');
+const quote = arg('quote', v.replyQuote(), { optional: true, message: 'Select a passage of up to 4,000 characters in one completed reply.' });
 const replyId = arg('replyId', v.string({ min: 36, max: 36, pattern: 'REPLY_ID' }));
 
 export default [
@@ -137,9 +138,9 @@ export default [
   chats('submit', 'chats:submit', {
     params: [chat(), arg('text'), arg('attachmentIds', null, { default: [] }),
       arg('invitees', v.botInvites(MAX_BOTS), { optional: true, message: 'Check the bots mentioned in your message.' }),
-      arg('handoff', v.botHandoff(MAX_INVITES), { optional: true, message: 'Check who should continue this work.' })],
+      arg('handoff', v.botHandoff(MAX_INVITES), { optional: true, message: 'Check who should continue this work.' }), quote],
     returns: '`{ cleared: boolean }` for `/new` (false on Cancel), otherwise `undefined`',
-    notes: 'Starts a turn or slash command and resolves on acceptance. Watch events for completion. Optional invitees must match the @mentions in a plain message in order, expanding groups and skipping the lead and repeated bots. Only the built-in All group can exceed four invitees. The main process checks the full list against the current roster. The handoff is "solo" or {chatId, replyId, botIds} from an open chat’s latest handoff. With explicit mentions only a subset of those invitees from this chat may return. Main rechecks the selection and gives each returning bot only its own prior work and shared assignment. Manual `/continue` with no argument or files may resume a failed revision with only its existing contributors. The lead or a guest can propose another bot with a leading @handle. Main checks the invitation rule, asks when needed and rechecks the bot’s identity before sharing. An explicit Always allow saves the ask_bot invite operation only after a successful guest reply. Plain messages including queued browser notes allow 50,000 characters. Send attachment ids only with messages, `/continue`, `/learn`, `/skills run` or `/author-skill`. A refusal leaves files staged. Rejects when the chat is busy or awaiting an answer. The `maxWorking` limit allows `/new` to start fresh in the same chat. It saves the conversation in History and asks before discarding unsaved messages or queued browser notes.',
+    notes: 'Starts a turn or slash command and resolves on acceptance. A plain message may carry a separate quote (conversationId, replyId, digest, start, text). Main rechecks the completed answer and rendered passage before accepting files. Only the message is parsed for commands and invitations. Watch events for completion. Optional invitees must match the @mentions in a plain message in order, expanding groups and skipping the lead and repeated bots. Only the built-in All group can exceed four invitees. The main process checks the full list against the current roster. The handoff is "solo" or {chatId, replyId, botIds} from an open chat’s latest handoff. With explicit mentions only a subset of those invitees from this chat may return. Main rechecks the selection and gives each returning bot only its own prior work and shared assignment. Manual `/continue` with no argument or files may resume a failed revision with only its existing contributors. The lead or a guest can propose another bot with a leading @handle. Main checks the invitation rule, asks when needed and rechecks the bot’s identity before sharing. An explicit Always allow saves the ask_bot invite operation only after a successful guest reply. Plain messages including queued browser notes allow 50,000 characters. Send attachment ids only with messages, `/continue`, `/learn`, `/skills run` or `/author-skill`. A refusal leaves files staged. Rejects when the chat is busy or awaiting an answer. The `maxWorking` limit allows `/new` to start fresh in the same chat. It saves the conversation in History and asks before discarding unsaved messages or queued browser notes.',
   }),
   chats('cancel', 'chats:cancel', {
     params: [chat()],
@@ -210,9 +211,9 @@ export default [
     notes: 'Only pending steps in the displayed revision of the active task. A pause stops at the next safe boundary. Resume through the normal continuation.',
   }),
   chats('updateTask', 'chats:task-update', {
-    params: [chat(), arg('taskId'), arg('text')],
+    params: [chat(), arg('taskId'), arg('text'), quote],
     returns: '`boolean`',
-    notes: 'A follow-up for the running task (`/update`): text of at most 50,000 characters, no attachments. `true` once it is queued; the chat then gets `follow-up` events (see Events). The agent keeps one unread follow-up per task, so one sent while an earlier one is still unread is combined with it (earlier text, blank line, new text) and neither is lost.',
+    notes: 'A follow-up for the running task (`/update`): text of at most 50,000 characters, no attachments. A separate quote has the same checks as in submit. An unread follow-up can carry one quote. A second quoted message waits in the composer for correction or retry. `true` once it is queued; the chat then gets `follow-up` events (see Events). The agent keeps one unread follow-up per task, so one sent while an earlier one is still unread is combined with it (earlier text, blank line, new text) and neither is lost.',
   }),
   // A side question (/btw), answered in 'side' events while the task runs; dismissSide stops the
   // question whose panel was closed.

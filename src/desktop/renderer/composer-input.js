@@ -48,7 +48,7 @@ export const STAGED_ATTACHMENTS_NOTE = 'Only a new task can include these files.
 
 // An unfinished copy occupies its draft even before it has an attachment id.
 export const hasDraftFiles = draft => Boolean(draft?.staging || draft?.attachments?.length || draft?.review === 'files');
-export const hasUnsent = draft => Boolean(draft?.text || hasDraftFiles(draft) || draft?.failedCount || draft?.sending);
+export const hasUnsent = draft => Boolean(draft?.text || draft?.quote || hasDraftFiles(draft) || draft?.failedCount || draft?.sending);
 
 // Reserve the known file count immediately, even across rapid pastes. A
 // picker has no count yet. A failed read must not unlock the other files.

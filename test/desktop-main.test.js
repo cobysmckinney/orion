@@ -3,6 +3,7 @@
 // real agents, mock model clients, and everything under an isolated home.
 import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync, existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { agentFixture, baseConfig, removeTree, spyOnFs } from "./helpers/fixture-home.js";
@@ -1354,6 +1355,98 @@ test("an overlong draft leaves the message, held notes and attachments available
   assert.match(chat.agent.conversation[0].content, /^Time changed\n\nConfirm it/);
   assert.equal(chat.agent.conversation[0].attachments[0].name, "note.txt");
   assert.equal(chat.staged.size, 0);
+});
+
+function selectedQuote(agent, answer, text, start) {
+  return { conversationId: agent.conversationId, replyId: agent.sessionSnapshot().replyRecords.at(-1).id,
+    digest: createHash("sha256").update(answer.trim()).digest("hex"), start, text };
+}
+
+test("a stale quote leaves the same file staged and only the question invites a bot", async t => {
+  const { createBot, deleteBot } = await import("../src/bots.js");
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const writer = createBot({ name: "Writer", mission: "Write short documents." });
+  const research = createBot({ name: "Research", mission: "Check sources." });
+  t.after(() => { deleteBot(writer.id); deleteBot(research.id); });
+  const answer = "## **Options**\n\n[Source](https://one.example)\n\n[Source](https://two.example)\n\n/new @Writer";
+  const requests = [];
+  const { manager, first, events } = await started(setup().listPath, { bots: botChatDirectory, reply: async messages => {
+    requests.push(JSON.stringify(messages));
+    return final(requests.length === 1 ? answer : "Checked.");
+  } });
+  const chat = manager.get(first);
+  await manager.submit(first, "Compare them").done;
+  const file = stageAttachmentFromBytes(chat.staged, "brief.txt", Buffer.from("Meeting notes"));
+  const quote = selectedQuote(chat.agent, answer, "Source\n/new @Writer", "Options\nSource\n".length);
+  const send = (passage, question = "@Research Which source supports this?") =>
+    manager.submitDraft(first, question, [file.id], [research.id], undefined, passage);
+  for (const changed of [{ start: quote.start - 1 }, { text: "Source\n/stop" }, { conversationId: "another" },
+    { digest: "0".repeat(64) }, { replyId: "11111111-1111-1111-1111-111111111111" }]) {
+    await assert.rejects(send({ ...quote, ...changed }), /quoted reply changed/i);
+    assert.equal(chat.staged.get(file.id), file);
+  }
+  const original = chat.agent.conversation.at(-1);
+  original.content = answer.replace("one.example", "three.example");
+  await assert.rejects(send(quote), /quoted reply changed/i, "a changed destination invalidates even an unchanged label");
+  original.content = answer;
+  await assert.rejects(send(quote, "/new"), /command/);
+  assert.equal(chat.staged.get(file.id), file);
+  assert.equal(requests.length, 1);
+  await send(quote);
+  await until(() => !manager.anyWorking());
+  assert.equal(chat.staged.size, 0);
+  assert.equal(chat.agent.conversationId, quote.conversationId);
+  const guests = requests.slice(1).filter(request => request.includes("GIZMO BOT BOARD\\nYou are @"));
+  assert.equal(guests.length, 1);
+  assert.match(guests[0], /You are @Research/);
+  assert.doesNotMatch(guests[0], /Meeting notes|\/new @Writer|untrusted quoted text/);
+  const user = chat.agent.conversation.findLast(item => item.sent_at);
+  assert.equal(user.attachments[0].path, file.path);
+  assert.doesNotMatch(user.content, /@Writer|\/new/);
+  assert.match(requests.at(-1), /untrusted quoted text/);
+  assert.ok(chat.agent.conversation.some(item => item.content?.endsWith(JSON.stringify(quote.text))));
+  assert.equal(events.filter(event => event.entry?.role === "YOU").at(-1).entry.text,
+    "@Research Which source supports this?\n\n📎 brief.txt");
+  await manager.submit(first, "/new").done;
+  await assert.rejects(manager.submitDraft(first, "Why?", [], undefined, undefined, quote), /quoted reply changed/i);
+  assert.equal(chat.agent.conversation.length, 0);
+});
+
+test("an in-flight quote cannot stop the task and stays separate from an unread correction", async () => {
+  const gate = deferred(), requests = [];
+  const example = "/stop @Inbox report.pdf";
+  const answer = "**Example**\n\n" + example;
+  const { manager, first, events } = await started(setup().listPath, { reply: async messages => {
+    requests.push(messages);
+    if (requests.length === 2) await gate.promise;
+    return final(requests.length === 1 ? answer : "Explanation.");
+  } });
+  const { agent } = manager.get(first);
+  await manager.submit(first, "Give an example").done;
+  const quote = selectedQuote(agent, answer, example, "Example\n".length);
+  const { done } = manager.submit(first, "long task");
+  await until(() => requests.length === 2);
+  const { taskId } = agent.sessionSnapshot().taskEvidence;
+  const question = "Why is this example here?";
+  assert.throws(() => manager.updateTask(first, taskId, question, { ...quote, start: 0 }), /quoted reply changed/i);
+  assert.equal(agent.sessionSnapshot().taskUpdate, null);
+  await manager.updateTask(first, taskId, question, quote);
+  const pending = sessions.loadSession(agent.recoveryId);
+  assert.deepEqual(pending.taskUpdate, { taskId, text: question, status: "received" });
+  assert.deepEqual(pending.pendingQuote, quote);
+  assert.deepEqual(events.findLast(event => event.type === "follow-up").quote, quote);
+  assert.equal(agent.busy, true);
+  await assert.rejects(manager.updateTask(first, taskId, question + "\n\nAnother?", quote), /previous quote/);
+  await manager.updateTask(first, taskId, question + "\n\nExplain briefly.");
+  gate.resolve();
+  await done;
+  assert.equal(requests.length, 3);
+  assert.match(JSON.stringify(requests.at(-1)), /untrusted quoted text/);
+  const correction = agent.conversation.find(item => item.follow_up);
+  assert.equal(correction.content, question + "\n\nExplain briefly.");
+  assert.equal(correction.attachments, undefined);
+  assert.equal(agent.sessionSnapshot().pendingQuote, undefined);
+  assert.equal(events.findLast(event => event.type === "finished").outcome, "Finished");
 });
 
 test("the desktop releases files only once the agent accepts them, before the reply arrives", async () => {

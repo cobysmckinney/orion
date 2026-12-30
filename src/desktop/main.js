@@ -636,11 +636,11 @@ function installChatHandlers() {
     if (chats.activeChatId !== chatId || chats.draining) throw new Error('Open the active task to change its plan.');
     return chats.get(chatId).agent.controlPlan(...args);
   });
-  handle('chats:task-update', async (chatId, taskId, text) => {
+  handle('chats:task-update', async (chatId, taskId, text, quote) => {
     const { agent } = chats.get(chatId);
     const { taskEvidence, taskUpdate } = agent.sessionSnapshot();
     const correction = combineFollowUps(taskUpdate, taskId, validateTaskCorrection(taskId, text, taskEvidence?.taskId, agent.busy));
-    await chats.updateTask(chatId, taskId, correction);
+    await chats.updateTask(chatId, taskId, correction, quote);
     // Accepted only when this correction is the one on record: an earlier
     // one's status must not report a refused correction as received.
     const update = agent.sessionSnapshot().taskUpdate;

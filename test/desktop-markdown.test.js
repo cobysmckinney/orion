@@ -50,7 +50,7 @@ globalThis.document = {
   createTextNode: (text) => new FakeText(text),
 };
 
-const { renderMarkdown, createMarkdownView, safeLinkUrl } =await import("../src/desktop/markdown.js");
+const { renderMarkdown, createMarkdownView, renderedMarkdown, safeLinkUrl } =await import("../src/desktop/markdown.js");
 
 function fullRender(text) {
   const target = new FakeElement("div");
@@ -86,6 +86,18 @@ test("the streaming Markdown view matches a full render at every step", () => {
     }
   }
   assert(steps > 10_000);
+});
+
+test("quotes use the rendered heading, exact link occurrence, escaped cells and code, without markup or control labels", () => {
+  const text = [
+    "## **Options**", "", "1. [Source](https://one.example)", "2. [Source](https://two.example)",
+    "See [a.example](https://b.example) and [plain](file:///tmp).", "",
+    "| Name | Price |", "| --- | --- |", "| A \\| B | *2* | hidden |", "| C |",
+    "```text", "/stop @Inbox report.pdf", "", "format **this**", "```",
+  ].join("\r\n");
+  const visible = renderedMarkdown(text);
+  assert.equal(visible, "Options\nSource\nSource\nSee a.example (https://b.example) and plain.\nName\tPrice\nA | B\t2\nC\t\n/stop @Inbox report.pdf\n\nformat **this**");
+  assert.equal(visible.lastIndexOf("Source"), "Options\nSource\n".length);
 });
 
 test("reference positions survive streamed blocks, CRLF, emphasis and escaped table cells", () => {

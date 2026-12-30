@@ -49,6 +49,7 @@ export const SIGN_IN_METHODS = ['browser', 'device_code'];
 // What Restart hands the next window: the open chat and its message box's
 // text, at most this long (src/desktop/restart-restore-store.js).
 export const MAX_RESTORE_TEXT = 100_000;
+export const MAX_REPLY_QUOTE = 4000;
 
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -106,6 +107,13 @@ export const CHECKS = Object.freeze({
   errorReport: value => Boolean(value) && typeof value === 'object' && RENDERER_ERROR_KINDS.includes(value.kind)
     && typeof value.area === 'string' && ERROR_AREA.test(value.area)
     && typeof value.name === 'string' && value.name.length <= 40 && validFrames(value.frames) && validFrames(value.components),
+  replyQuote: value => isPlainObject(value) &&
+    Object.keys(value).every(key => ['conversationId', 'replyId', 'digest', 'start', 'text'].includes(key)) &&
+    CHECKS.string(value.conversationId, { nonBlank: true, max: 160 }) &&
+    CHECKS.string(value.replyId, { pattern: 'REPLY_ID' }) &&
+    typeof value.digest === 'string' && /^[0-9a-f]{64}$/.test(value.digest) &&
+    CHECKS.integer(value.start, { min: 0 }) && CHECKS.string(value.text, { nonBlank: true, max: MAX_REPLY_QUOTE }) &&
+    value.text.isWellFormed(),
   botInvites: (ids, max) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length
     && ids.every(id => id === 'main' || (typeof id === 'string' && BOT_ID.test(id))),
   botHandoff: (value, max) => value === 'solo' || (isPlainObject(value) &&

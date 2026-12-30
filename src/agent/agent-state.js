@@ -208,8 +208,8 @@ function installCoreHelpers(ctx) {
   // before its next step ("applied"), or "cancelled" when the task stops
   // first. A UI with a followUp method shows it in place; others get one
   // short line when it is queued.
-  function followUp(status, text) {
-    if (typeof ui.followUp === "function") return ui.followUp({ status, text });
+  function followUp(status, text, quote) {
+    if (typeof ui.followUp === "function") return ui.followUp({ status, text, ...(quote && { quote }) });
     if (status === "queued") return display("Task", "Follow-up queued. Gizmo reads it before its next step.");
     return undefined;
   }

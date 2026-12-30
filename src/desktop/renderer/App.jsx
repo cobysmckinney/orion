@@ -250,7 +250,7 @@ export function App() {
   // Keep only the committed draft, without an invitation or dictation preview.
   const prepareRestart = useCallback(() => {
     const chatId = storeRef.current.selectedChatId;
-    if (!handlers.canRestart(chatId)) throw new Error('Wait for chats and files to finish loading. Resolve unsent messages and drafts in other chats before restarting.');
+    if (!handlers.canRestart(chatId)) throw new Error('Wait for chats and files to finish loading. Send or remove a quoted reply, and resolve unsent messages and drafts in other chats, before restarting.');
     return saveRestartRestore({ ...handlers.savedDraft(chatId), chatId });
   }, []);
   useEffect(() => {

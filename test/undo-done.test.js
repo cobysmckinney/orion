@@ -147,6 +147,9 @@ test("a hidden restart leaves every draft alone, a requested one can restore the
     assert.equal(canRestart(selected), true);
     assert.equal(canRestart("chat-new"), false);
   }
+  chatActions.saveDraft(selected, { text: "Why?", quote: { text: "Because" } });
+  assert.equal(canRestart(), false);
+  assert.equal(canRestart(selected), false, "a restart would drop the quote and keep the question");
   chatActions.saveDraft(selected, { text: "" });
   chat.restoreInput = { text: "Still pending" };
   assert.equal(canRestart(), false);

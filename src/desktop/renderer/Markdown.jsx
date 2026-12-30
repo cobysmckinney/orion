@@ -4,6 +4,8 @@ import { botMentions } from '../../bot-mentions.js';
 import { sentMessageParts } from './composer-input.js';
 import { chipRanges, qualifyPaths, referenceRanges, replyFileId } from './references.js';
 import { copyText } from './clipboard.js';
+import { isCompleted } from '../../outcomes.js';
+import { moveInReply, registerReply } from './reply-quote.js';
 
 const api = window.orion;
 export const ChatReferences = createContext(null);
@@ -25,6 +27,7 @@ function referenceRenderer(peers, reply, submitted) {
     button.className = 'reference-chip';
     button.dataset.kind = kind;
     button.dataset.raw = raw;
+    button.dataset.quoteText = raw.startsWith('[') ? label : raw;
     const name = document.createElement('span');
     name.className = 'truncate';
     name.textContent = label;
@@ -160,7 +163,7 @@ function handleClick(event) {
 
 // One streaming view per message: finished blocks render once, and each
 // update only rebuilds the unfinished tail. Model text never becomes HTML.
-export function Markdown({ text, className = '', submitted = null }) {
+export function Markdown({ text, className = '', submitted = null, receipt }) {
   const target = useRef(null);
   const view = useRef(null);
   const peers = useContext(ChatReferences);
@@ -175,5 +178,11 @@ export function Markdown({ text, className = '', submitted = null }) {
     references?.finishMessage(target.current);
     addCopyButtons(target.current);
   }, [text, references]);
-  return <div className={`message-content ${className}`} ref={target} onClick={handleClick} />;
+  const replyId = isCompleted(receipt?.outcome) ? receipt.id : undefined;
+  useLayoutEffect(() => {
+    if (replyId) return registerReply(target.current, text);
+  }, [replyId, text, references]);
+  return <div className={`message-content ${className}`} ref={target} onClick={handleClick}
+    data-reply-id={replyId} tabIndex={replyId ? 0 : undefined} onKeyDown={replyId ? moveInReply : undefined}
+    aria-description={replyId ? 'Select text with Shift and the arrow keys. Press Tab to quote it.' : undefined} />;
 }

@@ -25,7 +25,7 @@ export function reusableChat({ chats, list, selectedChatId }, draft) {
 // Skills can use attachments. Keep the shortcut in the chat's unsent
 // messages until it can have the editor (and its own files) to itself.
 export function heldSkillCommand(text, conversation, draft) {
-  if (!draft?.text && !hasDraftFiles(draft) && !draft?.dictating) return null;
+  if (!draft?.text && !draft?.quote && !hasDraftFiles(draft) && !draft?.dictating) return null;
   return { kind: 'command', text, attachments: [], conversation };
 }
 

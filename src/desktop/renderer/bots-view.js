@@ -219,7 +219,7 @@ export function otherBotWork(list, bots, primary, savedDraft) {
   for (const chat of chatsWithoutBots(list, bots)) {
     if (chat.id === primary?.id) continue;
     const draft = savedDraft?.(chat.id);
-    const unsent = draft?.failedCount || draft?.text?.trim() || hasDraftFiles(draft);
+    const unsent = draft?.failedCount || draft?.text?.trim() || draft?.quote || hasDraftFiles(draft);
     if (chat.settled && !unsent) continue;
     const { status, label } = chatStatusView(chat);
     const rank = ['awaiting_approval', 'error', 'working', 'done'].indexOf(status);
@@ -243,7 +243,7 @@ export function welcomeWork(list, profiles, selected, waiting, savedDraft) {
   for (const chat of list) {
     if (chat.id === selected || work.has(chat.id)) continue;
     const draft = savedDraft(chat.id);
-    const text = draft?.text?.trim().slice(0, 100) || (hasDraftFiles(draft) ? 'Attachment' : '');
+    const text = draft?.text?.trim().slice(0, 100) || (draft?.quote ? 'Quoted reply' : hasDraftFiles(draft) ? 'Attachment' : '');
     const status = chatStatusView(chat);
     if (!text && (chat.settled || !['working', 'error'].includes(status.tone))) continue;
     const name = chat.botId && byName.get(chat.botId);
@@ -313,7 +313,7 @@ export function botPresence(bot, chat, when, draft) {
   if (tone === 'idle' && draft?.failedCount) {
     return { tone, state, sub: draft.failedCount === 1 ? 'Unsent message' : `${draft.failedCount} unsent messages`, draft: true };
   }
-  if (tone === 'idle' && (draft?.text?.trim() || hasDraftFiles(draft))) {
+  if (tone === 'idle' && (draft?.text?.trim() || draft?.quote || hasDraftFiles(draft))) {
     return { tone, state, sub: draft.text?.trim().slice(0, 100) || 'Attachment', draft: true };
   }
   if (tone !== 'idle') return { tone, state, sub };

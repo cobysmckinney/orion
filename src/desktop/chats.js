@@ -17,6 +17,7 @@ import { CHAT_LIMIT } from "./chat-capacity.js";
 import { createReplayBuffer, REPLAY_LIMITS } from "./chats/replay-buffer.js";
 import { createChatListStore, validSelection, MAX_OPEN_CHATS, MAX_SAVED_CHATS, MAX_TITLE_CHARS, NEW_CHAT_TITLE } from "./chats/chat-list-store.js";
 import { createBotReports } from "./chats/bot-reports.js";
+import { checkReplyQuote } from "./chats/reply-quote.js";
 import { draftBoard, handoffSummary } from "./chats/bot-handoffs.js";
 import { createBackgroundHandoff, BACKGROUND_NOTES } from "./chats/background-handoff.js";
 import { createTaskQueues } from "./chats/task-queue.js";
@@ -881,20 +882,24 @@ export function createChatManager(options) {
 
   // A command can reject its arguments after looking up a workflow. Keep
   // the staged files until a turn accepts them, without waiting for a reply.
-  async function submitDraft(chatId, text, attachmentIds = [], invitees, handoff) {
+  async function submitDraft(chatId, text, attachmentIds = [], invitees, handoff, quote) {
     const chat = getForInput(chatId);
     const claim = chat.draftFiles.reserve(attachmentIds);
-    try { return await sendDraft(chat, text, claim, invitees, handoff); }
+    try { return await sendDraft(chat, text, claim, invitees, handoff, quote); }
     finally { claim?.release(); }
   }
 
-  async function sendDraft(chat, text, claim, invitees, handoff) {
+  async function sendDraft(chat, text, claim, invitees, handoff, quote) {
     const chatId = chat.id;
     await whenStarted(chatId);
     if (getForInput(chatId) !== chat) throw new Error("That conversation is closed.");
     if (typeof text !== "string" || text.length > 100_000) throw new Error("Enter a message under 100,000 characters.");
+    checkReplyQuote(chat.agent, quote);
+    if (quote && (!text.trim() || parseInput(text.trim()).isCommand)) {
+      throw new Error("Write a message with the quote, or remove it to send a command.");
+    }
     const board = draftBoard(chats, bots, chat, text, invitees, handoff, Boolean(claim));
-    if (!claim) {
+    if (!claim && !quote) {
       if (!text.trim()) throw new Error("Enter a message.");
       const { command, argument } = parseInput(text.trim());
       if (command === "/new") {
@@ -914,17 +919,18 @@ export function createChatManager(options) {
     }
     if (!acceptsAttachments(text)) throw new Error("This command does not use attachments. The files are still in your draft.");
     const taken = Promise.withResolvers();
-    const { done } = submit(chatId, text, claim.files, () => {
-      claim.accept();
+    const { done } = submit(chatId, text, claim?.files ?? [], () => {
+      claim?.accept();
       taken.resolve(true);
-    }, board);
+    }, board, false, quote);
     done.then(() => taken.resolve(false), taken.reject);
-    if (!await taken.promise) throw new Error("The request did not start. The files are still attached.");
+    if (!await taken.promise) throw new Error(quote ? "The request did not start. Your quote and draft are still here." :
+      "The request did not start. The files are still attached.");
   }
 
   // Runs input in a chat. Validation errors throw at once; the returned
   // promise (done) settles when the request ends.
-  function submit(chatId, text, attachments = [], onAttachmentsTaken, board = null, independent = false) {
+  function submit(chatId, text, attachments = [], onAttachmentsTaken, board = null, independent = false, quote) {
     const chat = getForInput(chatId);
     if (!independent && (chat.claiming || chat.queuedRun)) throw new Error("A queued task is starting or finishing. Wait a moment, then try again.");
     assertCanSubmit(chat, !independent && text === "/new");
@@ -945,7 +951,7 @@ export function createChatManager(options) {
     // Return only the typed draft on cancellation. The Continue button can
     // be used over an existing draft, and browser notes stay in their queue.
     const draft = independent || text === "/continue" ? "" : text;
-    return { done: run(chat, () => chat.agent.submit(message, { draft, attachments, onMessageAccepted, plainText: independent || Boolean(notes), ...(independent && { independent }), ...(board && { board }) })) };
+    return { done: run(chat, () => chat.agent.submit(message, { draft, attachments, onMessageAccepted, plainText: independent || Boolean(notes), ...(independent && { independent }), ...(board && { board }), ...(quote && { quote }) })) };
   }
 
   // --- Hand-back notes (#848) ------------------------------------------------
@@ -1191,10 +1197,11 @@ export function createChatManager(options) {
   // The agent decides whether a task is running: one that continued by
   // itself after a usage-limit pause (src/agent/quota-pause.js) was not
   // started through run(), so `submitting` is false while it works.
-  function updateTask(chatId, taskId, text) {
+  function updateTask(chatId, taskId, text, quote) {
     const chat = getForInput(chatId);
     if (!chat.agent.busy) throw new Error("No in-flight task update is available.");
-    return chat.agent.submit(`/update ${taskId} ${text}`);
+    checkReplyQuote(chat.agent, quote);
+    return chat.agent.submit(`/update ${taskId} ${text}`, { quote });
   }
 
   // A side question (/btw): answered beside the conversation, whether or not

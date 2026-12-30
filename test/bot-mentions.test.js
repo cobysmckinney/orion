@@ -54,6 +54,26 @@ test("commands, addresses, escapes, URLs, quotations and pasted code don't invit
   assert.deepEqual(ids("\x60\x60\x60txt\n@Inbox\n\x60\x60\x60\n@Research."), [research.id]);
 });
 
+test("a quoted command travels outside the follow-up and invitation parser", async () => {
+  const { checkArguments } = await import("../src/desktop/ipc/contract.js");
+  const { busyInputAction } = await import("../src/desktop/renderer/composer-input.js");
+  const question = "Why is this example here?";
+  const quote = { conversationId: "current", replyId: "11111111-1111-1111-1111-111111111111",
+    digest: "a".repeat(64), start: 16, text: "/stop @Inbox report.pdf" };
+  const method = methodForChannel("chats:task-update");
+  const args = ["chat-0123456789ab", "task", question, quote];
+  const [, , text, reference] = checkArguments(method, args);
+  assert.equal(busyInputAction(text, []), "update");
+  assert.deepEqual(ids(text), []);
+  assert.equal(reference.text, quote.text);
+  const posted = checkArguments(methodForChannel("chats:submit"), [args[0], "@Research " + question, [], [research.id], undefined, quote]);
+  assert.deepEqual(ids(posted[1]), [research.id]);
+  assert.deepEqual(posted.slice(3), [[research.id], undefined, quote]);
+  for (const invalid of [null, { replyId: "" }, { start: -1 }, { start: 1.2 }, { text: "x".repeat(4001) }, { text: "\ud83d" }, { path: "report.pdf" }]) {
+    assert.throws(() => checkArguments(method, [...args.slice(0, 3), invalid === null ? null : { ...quote, ...invalid }]), /passage/);
+  }
+});
+
 test("duplicate, punctuation-only and reserved names get usable stable handles", () => {
   const copy = bot(5, "INBOX"), other = bot(6, "Gizmo"), blank = bot(7, "💫"), slug = bot(8, "Inbox~00000001");
   const bots = [inbox, copy, other, blank, slug];

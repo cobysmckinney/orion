@@ -180,6 +180,7 @@ function QueuedFollowUp({ followUp, reader = BRAND }) {
       {followUp.next
         ? <p className="queued-label hstack" role="status">Queued · {reader} reads this with your next message</p>
         : <p className="queued-label hstack" role="status"><Spinner />Queued · {reader} reads this before its next step</p>}
+      {followUp.quote && <blockquote className="quoted-passage">{followUp.quote.text}</blockquote>}
       {followUp.next ? <div className="message-content queued-note">{followUp.text}</div> : <Markdown text={followUp.text} />}
     </article>
   </div>;
@@ -575,7 +576,7 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
           onRestored={(nonce, occupied) => actions.inputRestored(chat.id, nonce, occupied)}
           onRules={() => actions.navigate('settings', 'permissions')}
           onDraft={value => actions.saveDraft(chat.id, value)} onSending={() => actions.sending(chat.id)}
-          onSubmit={submit} onUpdate={(text, turn) => actions.updateTask(chat.id, text, turn)}
+          onSubmit={submit} onUpdate={(text, turn, quote) => actions.updateTask(chat.id, text, turn, quote)}
           onSide={question => actions.sideQuestion(chat.id, question)} sideOpen={sideId !== null} onCloseSide={closeSide}
           onStop={() => actions.stop(chat.id)} onError={report} draft={draft} attachRequest={attachRequest} inputRef={input}
           recipient={bot?.qualifiedName ? `@${bot.handle}` : bot?.name} botId={summary?.botId} profiles={profiles} groups={botGroups} done={settled}

@@ -207,6 +207,19 @@ function validToolGroupIds(ids) {
   return Array.isArray(ids) ? [...new Set(ids.filter((id) => typeof id === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(id)))].slice(0, 32) : [];
 }
 
+function pendingReplyQuote(quote, update, conversationId) {
+  if (quote == null || update?.status !== "received") return {};
+  if (!record(quote) || quote.conversationId !== conversationId ||
+      typeof quote.replyId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(quote.replyId) ||
+      typeof quote.digest !== "string" || !/^[0-9a-f]{64}$/.test(quote.digest) ||
+      !Number.isSafeInteger(quote.start) || quote.start < 0 ||
+      typeof quote.text !== "string" || !quote.text.trim() || quote.text.length > 4000 || !quote.text.isWellFormed()) {
+    throw new Error("Invalid task update quote.");
+  }
+  const { replyId, digest, start, text } = quote;
+  return { pendingQuote: { conversationId, replyId, digest, start, text } };
+}
+
 function validTaskUpdate(update, taskEvidence) {
   if (update == null) return null;
   if (!record(update) || !taskEvidence || update.taskId !== taskEvidence.taskId ||
@@ -295,6 +308,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
     model, workspace, toolMode, summary, conversationId, plan: bound?.plan ?? (evidence ? [] : validPlan(plan)),
     activeSkills: bound ? bound.methods.map(method => method.name) : (evidence ? [] : validSkillNames(activeSkills)),
     taskEvidence: evidence, taskUpdate: validTaskUpdate(taskUpdate, evidence), taskWorkspace: bound, ...featureFields,
+    ...pendingReplyQuote(rest.pendingQuote, taskUpdate, conversationId),
     ...(validPostId(rest.lastPostId) ? { lastPostId: rest.lastPostId } : {}),
     // The unfinished task a plain message continues (src/agent/continuation.js).
     ...(validOpenTask(openTask, evidence?.taskId) ? { openTask: validOpenTask(openTask, evidence.taskId) } : {}),

@@ -35,7 +35,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const savedDraft = useCallback(chatId => {
     const draft = drafts.current.get(chatId);
     const chat = storeRef.current.chats[chatId];
-    const current = draft?.text || hasDraftFiles(draft) ? draft : chat?.restoreInput ?? draft;
+    const current = draft?.text || draft?.quote || hasDraftFiles(draft) ? draft : chat?.restoreInput ?? draft;
     // The roster can surface an unsent message without ever handing its
     // contents to another composer or the restart draft.
     const result = chat?.failedSends.length ? { ...current, failedCount: chat.failedSends.length } : current;
@@ -76,7 +76,9 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     const chat = storeRef.current.chats[id];
     if (chat?.hydrated === false || chat?.attachmentRequests?.length) return false;
     const draft = savedDraft(id);
-    return id === restoreId ? !draft?.failedCount : !hasUnsent(draft);
+    // A quote points at a reply in this window. The restored draft can't
+    // carry it, so the user sends or removes it first.
+    return id === restoreId ? !draft?.failedCount && !draft?.quote : !hasUnsent(draft);
   }), []);
   const restoreUnsent = useCallback(({ chatId, text, mode, review }) => {
     dispatch({ type: 'restore-unsent', chatId, text, mode, review, nonce: Date.now() });
@@ -352,9 +354,9 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
       } finally { recovering.current.delete(id); }
     },
     showHelp: topic => pages.showHelp(topic),
-    updateTask: async (chatId, text, turn) => {
+    updateTask: async (chatId, text, turn, quote) => {
       const state = await api.chats.taskState(chatId);
-      if (!turn || state.turn !== turn || !state.taskId || !(await api.chats.updateTask(chatId, state.taskId, text))) {
+      if (!turn || state.turn !== turn || !state.taskId || !(await api.chats.updateTask(chatId, state.taskId, text, quote))) {
         throw new Error('Your follow-up did not reach the task. It may have just finished.');
       }
     },

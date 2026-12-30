@@ -51,8 +51,12 @@ export function installRecovery(ctx) {
   // The one list of them: savedSessionState copies the same keys from a
   // saved session, so a field added here reaches both.
   function conversationFields() {
+    // Earlier readers reject extra fields inside taskUpdate. Keep the
+    // reference for an unread question beside it until it joins history.
+    const { quote, ...update } = ctx.latestTaskUpdate ?? {};
+    const pendingQuote = update.status === "received" ? quote : undefined;
     return { toolMode: ctx.toolMode, conversationId: ctx.conversationId, lastPostId: ctx.lastPostId, plan: ctx.plan, activeSkills: [...activeSkills],
-      taskEvidence: ctx.activeTaskEvidence?.snapshot() ?? null, taskUpdate: ctx.latestTaskUpdate, taskWorkspace: ctx.taskWorkspace, openTask: ctx.openTask,
+      taskEvidence: ctx.activeTaskEvidence?.snapshot() ?? null, taskUpdate: ctx.latestTaskUpdate ? update : null, pendingQuote, taskWorkspace: ctx.taskWorkspace, openTask: ctx.openTask,
       replyRecords: ctx.replyRecords, botHandoff: ctx.botHandoff, knowledgeHolds: [...ctx.knowledgeHolds],
       toolGroups: ctx.getActiveToolGroups(), taskNotes: ctx.taskNotes, directory: ctx.workspace.directory };
   }
@@ -97,7 +101,7 @@ export function installRecovery(ctx) {
     for (const name of ctx.taskWorkspace?.methods.map(method => method.name) ?? (ctx.activeTaskEvidence ? [] : (saved.activeSkills ?? []))) activeSkills.add(name);
     ctx.queuedImages = [];
     ctx.taskNotes = normalizeTaskNotes(saved.taskNotes);
-    ctx.latestTaskUpdate = saved.taskUpdate ?? null;
+    ctx.latestTaskUpdate = saved.pendingQuote ? { ...saved.taskUpdate, quote: saved.pendingQuote } : saved.taskUpdate ?? null;
     ctx.lastPostId = saved.lastPostId ?? null;
     // Loaded tool groups belong to the conversation: kept on resume, cleared on /new.
     ctx.setToolGroups(saved.toolGroups ?? []);

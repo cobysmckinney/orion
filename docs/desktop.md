@@ -138,6 +138,8 @@ If Gizmo needs information, it asks in the chat and marks the bot as waiting for
 
 Stop cancels a task. Cancelling does not undo an action already sent, or prove it did not happen: check uncertain effects.
 
+Select a passage in a completed answer, then choose **Quote in reply** above the message box. With the keyboard, focus the answer, select with Shift and the arrow keys, then press Tab and Enter. **Go to source** selects the same passage. **Remove quote** leaves your draft and files in place. Send a message or a follow-up with a quote of up to 4,000 characters. Invited bots receive the question without the quote. If the reply changed or the chat started a new conversation, remove the quote or select a passage again before sending.
+
 A reply whose tools created, changed, moved, copied or downloaded files lists them under the answer, with Show in folder, which selects the file in the file manager (it never opens it). Copy under a reply, a run report or your own message copies its Markdown. **⋯ → Copy messages** in the chat header copies the conversation as Markdown, leaving out work steps. Right-click in the window for Cut, Copy, Paste and Select all, spelling suggestions on a misspelled word in the message box, and Copy link address on a link.
 
 ## Activity and usage

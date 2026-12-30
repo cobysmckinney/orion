@@ -345,13 +345,13 @@ function finishTurn(chat, event, now) {
 function releaseFollowUp(chat, nonce, replay) {
   if (!chat.followUp || chat.followUp.next) return chat;
   const next = { ...chat, followUp: null };
-  return replay ? next : offerInput(next, { kind: 'update', text: chat.followUp.text, nonce, ifEmpty: true });
+  return replay ? next : offerInput(next, { kind: 'update', text: chat.followUp.text, ...(chat.followUp.quote && { quote: chat.followUp.quote }), nonce, ifEmpty: true });
 }
 
 // 'queued': waiting for Gizmo to read it. 'applied': it was read and follows
 // as the user's own message. 'cancelled': the task stopped first.
 function applyFollowUp(chat, event, now, replay) {
-  if (event.status === 'queued') return { ...chat, followUp: { text: String(event.text ?? ''), ...(event.next === true ? { next: true } : {}) } };
+  if (event.status === 'queued') return { ...chat, followUp: { text: String(event.text ?? ''), ...(event.quote && { quote: event.quote }), ...(event.next === true ? { next: true } : {}) } };
   if (event.status === 'applied') return chat.followUp ? { ...chat, followUp: null } : chat;
   if (event.status === 'cancelled') return releaseFollowUp(chat, event.seq ?? now, replay);
   return chat;
@@ -404,6 +404,7 @@ function setTurnUsage(chat, text) {
 function resetChat(chat) {
   return { ...createChat(chat.id), seq: chat.seq, hydrated: chat.hydrated, queue: chat.queue,
     failedSends: chat.failedSends, attachmentRequests: chat.attachmentRequests,
+    ...(chat.restoreInput?.quote && { restoreInput: chat.restoreInput }),
     groups: chat.groups === BUILDING ? BUILDING : [],
     commands: chat.commands, meta: chat.meta, model: chat.model, phase: chat.phase, phaseSince: chat.phaseSince,
     focusRequest: chat.focusRequest, followRequest: chat.followRequest + 1, conversation: chat.conversation + 1 };
@@ -696,6 +697,7 @@ function keepUnsent(chat, payload, id) {
 // A live event has a sequence unique in this chat, including when the
 // snapshot is still loading and there is no store revision for it yet.
 function keepReturned(chat, draft, id = `restore-${chat.id}-${draft.nonce}`) {
+  if (draft.quote) return keepUnsent(chat, { conversation: chat.conversation, ...draft }, id);
   return keepUnsent(chat, {
     kind: draft.kind ?? 'submit', text: draft.text, attachments: draft.attachments, conversation: chat.conversation,
   }, id);
@@ -705,7 +707,7 @@ function keepReturned(chat, draft, id = `restore-${chat.id}-${draft.nonce}`) {
 // precedence, and a displaced follow-up always remains recoverable.
 function offerInput(chat, draft) {
   const pending = chat.restoreInput;
-  if (pending?.text && pending.kind === 'update') return { ...keepReturned(chat, pending), restoreInput: draft };
+  if (pending?.text && (pending.kind === 'update' || pending.quote)) return { ...keepReturned(chat, pending), restoreInput: draft };
   if ((pending?.text || pending?.review) && draft.kind === 'update') return keepReturned(chat, draft);
   return { ...chat, restoreInput: withStagedFiles(pending, draft) };
 }
@@ -741,7 +743,13 @@ export function unsentInput(store, chatId, text, nonce, attachments = [], { mode
 // removal or close. A late failure must never recreate a closed chat.
 export function failedSend(store, chatId, payload) {
   if (!store.chats[chatId] || (!payload.text && !payload.attachments?.length)) return store;
-  return updateChat(store, chatId, chat => keepUnsent(chat, payload, store.draftRevision + 1));
+  return updateChat(store, chatId, chat => {
+    // Let the user correct a stale quote in place. If they already started
+    // another draft, the composer keeps this complete message in Unsent.
+    const nonce = store.draftRevision + 1;
+    if (payload.quote && !chat.restoreInput) return offerInput(chat, { ...payload, nonce, ifEmpty: true });
+    return keepUnsent(chat, payload, nonce);
+  });
 }
 
 // Retry and Discard can outlive the composer. Keep their pending state in

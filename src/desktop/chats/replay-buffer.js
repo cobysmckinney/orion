@@ -26,7 +26,7 @@ function eventSize(event) {
   if (event.type === "message") return entrySize(event.entry);
   if (event.type === "step-finish") return String(event.detail ?? "").length + String(event.summary ?? "").length + (event.source ? sourceChars([event.source]) : 0) + 64;
   if (event.type === "step-start") return String(event.target ?? "").length + 128;
-  return 128 + receiptSize(event) + (typeof event.text === "string" ? event.text.length : 0);
+  return 128 + receiptSize(event) + (event.quote ? JSON.stringify(event.quote).length : 0) + (typeof event.text === "string" ? event.text.length : 0);
 }
 
 // What the events trimmed from a replay buffer left in effect, so a trimmed

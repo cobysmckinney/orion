@@ -702,7 +702,12 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 
 #composer { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 8px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 24px; background: var(--panel); box-shadow: 0 3px 12px -6px var(--shadow); }
 #composer:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line-strong)); }
-#composer:has(.attachment-chips,.failed-sends,.invitation-bar) { padding: 10px 12px; border-radius: 18px; }
+#quote-selection { position: absolute; bottom: calc(100% + 5px); left: 8px; z-index: 4; padding: 6px 12px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--accent-ink); border-radius: var(--radius); box-shadow: 0 2px 8px var(--shadow); cursor: pointer; font-size: var(--t-ui); }
+#quote-selection:hover { background: var(--raised); }
+.reply-quote blockquote, .quoted-passage { margin: 0; padding: 3px 10px; border-left: 3px solid var(--accent); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--t-ui); color: var(--ink); max-height: 5em; overflow: auto; }
+.reply-quote .wrap-row { gap: 4px; }
+.reply-quote .caption { margin: 4px 0; color: var(--danger); }
+#composer:has(.attachment-chips,.failed-sends,.invitation-bar,.reply-quote) { padding: 10px 12px; border-radius: 18px; }
 #composer.dragging { border-color: var(--success); border-style: dashed; }
 /* While a question is open leave the space to the request and its choices.
    Keep drafts full size if a prompt arrived halfway through typing. */

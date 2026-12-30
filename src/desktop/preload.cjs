@@ -62,6 +62,7 @@ const SIGN_IN_METHODS = ['browser', 'device_code'];
 // What Restart hands the next window: the open chat and its message box's
 // text, at most this long (src/desktop/restart-restore-store.js).
 const MAX_RESTORE_TEXT = 100_000;
+const MAX_REPLY_QUOTE = 4000;
 
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -119,6 +120,13 @@ const CHECKS = Object.freeze({
   errorReport: value => Boolean(value) && typeof value === 'object' && RENDERER_ERROR_KINDS.includes(value.kind)
     && typeof value.area === 'string' && ERROR_AREA.test(value.area)
     && typeof value.name === 'string' && value.name.length <= 40 && validFrames(value.frames) && validFrames(value.components),
+  replyQuote: value => isPlainObject(value) &&
+    Object.keys(value).every(key => ['conversationId', 'replyId', 'digest', 'start', 'text'].includes(key)) &&
+    CHECKS.string(value.conversationId, { nonBlank: true, max: 160 }) &&
+    CHECKS.string(value.replyId, { pattern: 'REPLY_ID' }) &&
+    typeof value.digest === 'string' && /^[0-9a-f]{64}$/.test(value.digest) &&
+    CHECKS.integer(value.start, { min: 0 }) && CHECKS.string(value.text, { nonBlank: true, max: MAX_REPLY_QUOTE }) &&
+    value.text.isWellFormed(),
   botInvites: (ids, max) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length
     && ids.every(id => id === 'main' || (typeof id === 'string' && BOT_ID.test(id))),
   botHandoff: (value, max) => value === 'solo' || (isPlainObject(value) &&
@@ -278,7 +286,7 @@ const METHODS = [
   {"path":"chats.taskQueue","channel":"chats:task-queue","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.enqueue","channel":"chats:enqueue","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"conversationId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"REPLY_ID"}]},{"name":"text","check":["string",{"max":50000}]},{"name":"attachmentIds","check":["attachmentIds"],"default":[]}],"invalid":"Check this request and its attachments."},
   {"path":"chats.editQueue","channel":"chats:edit-queue","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"revision","check":["string",{"pattern":"REPLY_ID"}]},{"name":"action","check":["oneOf",["pause","resume","remove","up","down","edit","files","use-folder"]]},{"name":"id","check":["nullOr",["string",{"pattern":"REPLY_ID"}]],"default":null},{"name":"text","check":["string",{"max":50000}],"default":""},{"name":"attachmentIds","check":["attachmentIds"],"default":[]}],"invalid":"Check this queue change."},
-  {"path":"chats.submit","channel":"chats:submit","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"text"},{"name":"attachmentIds","default":[]},{"name":"invitees","check":["botInvites",40],"optional":true,"message":"Check the bots mentioned in your message."},{"name":"handoff","check":["botHandoff",4],"optional":true,"message":"Check who should continue this work."}]},
+  {"path":"chats.submit","channel":"chats:submit","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"text"},{"name":"attachmentIds","default":[]},{"name":"invitees","check":["botInvites",40],"optional":true,"message":"Check the bots mentioned in your message."},{"name":"handoff","check":["botHandoff",4],"optional":true,"message":"Check who should continue this work."},{"name":"quote","check":["replyQuote"],"optional":true,"message":"Select a passage of up to 4,000 characters in one completed reply."}]},
   {"path":"chats.cancel","channel":"chats:cancel","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.setReasoning","channel":"chats:set-reasoning","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"visible","check":["boolean"]}],"invalid":"Invalid reasoning setting."},
   {"path":"chats.pickDirectory","channel":"chats:pick-directory","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
@@ -290,7 +298,7 @@ const METHODS = [
   {"path":"chats.answerCredential","channel":"chats:answer-credential","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"requestId"},{"name":"value","check":["credential"],"shape":["credential"]}],"invalid":"Invalid credential answer."},
   {"path":"chats.taskState","channel":"chats:task-state","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.controlPlan","channel":"chats:control-plan","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"revision","check":["string",{"pattern":"REPLY_ID"}]},{"name":"index","check":["integer",{"min":0,"max":29}]},{"name":"action","check":["oneOf",["instruct","skip","pause","up","down"]]},{"name":"text","check":["string",{"max":2000}],"default":""}],"invalid":"Invalid plan change."},
-  {"path":"chats.updateTask","channel":"chats:task-update","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"taskId"},{"name":"text"}]},
+  {"path":"chats.updateTask","channel":"chats:task-update","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"taskId"},{"name":"text"},{"name":"quote","check":["replyQuote"],"optional":true,"message":"Select a passage of up to 4,000 characters in one completed reply."}]},
   {"path":"chats.sideQuestion","channel":"chats:side-question","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"text","check":["string",{"nonBlank":true,"max":4000}]}],"invalid":"Type a question of at most 4,000 characters after /btw."},
   {"path":"chats.dismissSide","channel":"chats:side-dismiss","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"id","check":["integer"]}],"invalid":"Invalid side question."},
   {"path":"chats.attachDialog","channel":"chats:attach-dialog","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},

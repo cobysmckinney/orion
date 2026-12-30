@@ -1709,6 +1709,90 @@ async function checkAttachments() {
   await checkPendingAttachments(select, original, other);
   await checkReturnedFollowUps(select, original, other);
   await checkRecoveredAttachments();
+  await checkReplyQuote(select, original, other);
+}
+
+// Exercise a restored reply, including the exact occurrence of a repeated
+// link label, a rejected send and a conversation change in the same tab.
+async function checkReplyQuote(select, original, other) {
+  const chat = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  const id = '53531332-0000-0000-0000-000000000001';
+  const answer = '# **Options**\n\n[Source](https://one.example)\n\n[Source](https://two.example)\n\n/stop @Inbox report.pdf';
+  const source = `document.querySelector('[data-reply-id="${id}"]')`;
+  const text = "document.querySelector('.reply-quote blockquote')?.textContent";
+  const input = "document.getElementById('input')";
+  const file = "document.querySelector('.attachment-chip')?.textContent.includes('note.txt')";
+  const question = 'Which source supports this?';
+  const keep = `${input}.value === '${question}' && ${file}`;
+  const status = conversation => js(`orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view,
+    chats: view.chats.map(item => item.id === '${chat}' ? { ...item, conversationId: '${conversation}' } : item) }))`);
+  await js(`(() => {
+    const { submit, attachDialog, removeAttachment, setDraft } = orion.chats;
+    const fixture = a11yDemo.quotes = { sent: [] };
+    fixture.restore = () => Object.assign(orion.chats, { submit, attachDialog, removeAttachment, setDraft });
+    orion.chats.attachDialog = async () => [{ id: 'same-file', name: 'note.txt', size: 6, kind: 'text' }];
+    orion.chats.removeAttachment = async () => {};
+    // The demo's status after a draft change would drop the conversation id set below.
+    orion.chats.setDraft = async (_id, occupied) => occupied;
+    orion.chats.submit = async (...args) => {
+      fixture.sent.push(args);
+      throw new Error('The quoted reply changed. Remove the quote or select the passage again.');
+    };
+    a11yDemo.deliver({ type: 'history', chatId: '${chat}', entries: [{ id: 'sample-reply', role: 'GIZMO',
+      text: ${JSON.stringify(answer)}, receipt: { id: '${id}', outcome: 'Finished', actions: 0, sources: 0 } }] });
+  })()`);
+  try {
+    await status('current');
+    await until(`!!${source}?.querySelector('h2 strong')`, 'the formatted source reply');
+    await compose(question);
+    await click('#attach');
+    await click('#attach-files');
+    await until(keep, 'a question and an attachment');
+    await settle();
+    await js(`${source}.focus()`);
+    await press('Home', 36);
+    await press('ArrowDown', 40);
+    await press('ArrowDown', 40);
+    await press('Home', 36);
+    await press('End', 35, 8);
+    await until("!!document.getElementById('quote-selection')", 'Quote in reply for a keyboard selection');
+    assert.equal(await js("getSelection().toString().trim()"), 'Source');
+    await press('Tab');
+    assert.equal(await js('document.activeElement.textContent'), 'Quote in reply');
+    // A button needs the Enter character as well as the raw key press.
+    await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+    await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await until(`${text} === 'Source' && ${keep}`, 'the second label is quoted without a hidden URL');
+    await check('chat: quote in reply', { keys: false });
+    await select(other);
+    assert.ok(await js("!document.querySelector('.reply-quote, #quote-selection, .attachment-chip')"));
+    await select(original);
+    await status('current');
+    await until(`${text} === 'Source' && ${keep}`, 'the quote belongs to the original chat');
+    await click('.reply-quote button:first-child');
+    await until(`getSelection().anchorNode === ${source}.querySelectorAll('a')[1].firstChild`, 'return to the second occurrence');
+    await click('.reply-quote button:last-child');
+    await until(`!${text} && ${keep}`, 'Remove quote preserves the attached question');
+    await js(`getSelection().selectAllChildren(${source}.querySelector('h2'))`);
+    await click('#quote-selection');
+    await until(`${text} === 'Options'`, 'the heading is quoted as rendered text');
+    await click('#send');
+    await until(`a11yDemo.quotes.sent.length === 1 && ${text} === 'Options' && ${keep} &&
+      [...document.querySelectorAll('#messages .message-error[role=alert]')].at(-1)?.textContent.includes('quoted reply changed')`, 'a failed quote restores the whole draft');
+    const sent = await js('a11yDemo.quotes.sent[0]');
+    assert.deepEqual(sent.slice(0, 3), [chat, question, ['same-file']]);
+    assert.deepEqual([sent[5].replyId, sent[5].start, sent[5].text], [id, 0, 'Options']);
+    await status('new');
+    await until(`${keep} && document.getElementById('send').disabled &&
+      document.querySelector('.reply-quote [role=alert]')?.textContent.includes('another conversation')`, 'a reused tab cannot send a stale quote');
+    await js("document.getElementById('composer').requestSubmit()");
+    assert.equal(await js('a11yDemo.quotes.sent.length'), 1);
+    await click('.reply-quote button:last-child');
+    await click('.attachment-chip button');
+    await compose('');
+  } finally {
+    await js("a11yDemo.quotes.restore(); orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))");
+  }
 }
 
 // A stopped task may hand back instructions while its chat is hidden.

@@ -41,7 +41,7 @@ export async function prepareFileDraft({ chatId, conversationId, artifact, actio
     const problem = reviewDraftProblem(chat, summary, draft, 'asking about a file');
     if (problem) throw new Error(problem);
     const field = input();
-    if (field?.readOnly || field?.disabled || field?.value || draft?.text || chat.failedSends?.length) {
+    if (field?.readOnly || field?.disabled || field?.value || draft?.text || draft?.quote || chat.failedSends?.length) {
       throw new Error('Finish your current message before asking about a file.');
     }
   }

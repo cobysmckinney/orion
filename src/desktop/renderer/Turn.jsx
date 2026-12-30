@@ -146,9 +146,10 @@ function WorkList({ work, entries, endAt, active, showReasoning, status, since }
   </div>;
 }
 
-function Answer({ entries, active }) {
+function Answer({ entries, active, receipt }) {
   if (!entries.length) return null;
-  return <div className="answer">{entries.map(entry => <Briefing key={entry.id} entry={entry} text={entry.text} active={active} />)}</div>;
+  return <div className="answer">{entries.map(entry => <Briefing key={entry.id} entry={entry} text={entry.text} active={active}
+    receipt={!active && entry === entries.at(-1) ? receipt : undefined} />)}</div>;
 }
 
 // The documents this reply created: one card each, opening it in the panel.
@@ -236,7 +237,7 @@ export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, 
     </Author>
     {(active || (open && listed)) && <WorkList work={listed ? work : []} entries={entries} endAt={endAt} active={active}
       showReasoning={showReasoning} status={status} since={Math.max(phaseSince ?? 0, turn.startedAt)} />}
-    <ReplyReferences.Provider value={references}><Answer entries={answer} active={active} /></ReplyReferences.Provider>
+    <ReplyReferences.Provider value={references}><Answer entries={answer} active={active} receipt={turn.receipt} /></ReplyReferences.Provider>
     {!active && answer.length > 0 && turn.sources?.length > 0 && <TaskSources sources={turn.sources} />}
     <Artifacts entries={all} onOpen={onOpenArtifact} />
     {!active && all.length > 0 && <>
