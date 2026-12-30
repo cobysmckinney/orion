@@ -59,10 +59,48 @@ function reading({ name, args }, result) {
   }
 }
 
+// Tanium returns a single record. A full question page can have
+// truncated: null, so only an explicit false establishes a complete summary.
+function completeTaniumRead({ action, id }, data) {
+  if (typeof id !== "string" || !id || data?.id !== id || data.items !== undefined) return false;
+  const count = value => Number.isSafeInteger(value) && value >= 0;
+  const date = value => value === null || (typeof value === "string" && Number.isFinite(Date.parse(value)));
+  if (action === "get_patch_deployment") {
+    const { schedule } = data;
+    return [data.status, data.type, data.platform].every(value => typeof value === "string" && value) &&
+      typeof data.restart === "boolean" && date(data.updated_at) && date(data.stopped_at) &&
+      (schedule === null || (typeof schedule?.type === "string" && date(schedule.start) && date(schedule.end) &&
+        typeof schedule.overrides_maintenance_windows === "boolean"));
+  }
+  if (action === "get_report") {
+    return date(data.created_at) && date(data.definition_modified_at) && count(data.column_count) &&
+      data.column_count > 0 && Array.isArray(data.status_columns) && data.status_columns.length <= data.column_count &&
+      data.status_columns.every(name => typeof name === "string" && name);
+  }
+  if (data.truncated !== false || !count(data.rows) || !Array.isArray(data.counts)) return false;
+  if (action === "get_report_summary") {
+    if (!count(data.grouped_rows) || data.grouped_rows > data.rows || (!data.grouped_rows && data.rows)) return false;
+  } else if (action === "get_question_summary") {
+    if (!count(data.total) || data.total < data.rows || (!data.rows && data.total) ||
+        (data.count_basis === "result_rows" ? data.total !== data.rows : data.count_basis !== "tanium_count")) return false;
+  } else return false;
+  // Each recognized status column accounts for the entire sample. There
+  // can be none, in which case Tanium supplies only the overall total.
+  const total = action === "get_report_summary" ? data.rows : data.total;
+  return data.counts.every(entry => {
+    if (!entry || typeof entry.column !== "string" || !count(entry.position) || entry.position < 1 ||
+        !entry.totals || typeof entry.totals !== "object" || Array.isArray(entry.totals)) return false;
+    const values = Object.values(entry.totals);
+    return values.every(count) && values.reduce((sum, value) => sum + value, 0) === total;
+  });
+}
+
 function invalidAppRead(args, result) {
   const data = result.data;
-  return !result.checked_at || result.app !== args?.app || result.action !== args?.action ||
-    !Array.isArray(data?.items) || data.more_fields || (data.more === null && data.note) ||
+  if (!result.checked_at || result.app !== args?.app || result.action !== args?.action ||
+      data?.more_fields || (data?.more === null && data.note)) return true;
+  if (result.app === "tanium") return !completeTaniumRead(args, data);
+  return !Array.isArray(data?.items) ||
     data.items.some(row => row?.truncated || row?.partial || row?.stale || row?.bodyUnavailable || row?.outcome_unknown);
 }
 
