@@ -187,6 +187,7 @@ function botEdit(id, changes, now) {
     if (next.prompt !== job.prompt) {
       next.mission_updated_at = new Date(now).toISOString();
       delete next.specialty_ai;
+      delete next.specialty_rejection;
     }
     if (changes.specialty !== undefined) {
       const specialty = checkSpecialty(changes.specialty);
