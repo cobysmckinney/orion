@@ -8,7 +8,9 @@
 // confirmPreview(chatId, record, signal), resolved by the native viewer.
 import { printPdfWithRuntime } from "./pdf-runtime.js";
 import { MAX_VIEW_BYTES } from "./kinds.js";
+import { runPdfWorker, withPdfSlot } from "../pdf-extraction.js";
 
+const PDF_CHECK_TIMEOUT_MS = 15_000;
 let host = null;
 
 export function setArtifactHost(next) {
@@ -62,6 +64,21 @@ export function pdfPageOptions(page) {
 // Prints HTML to PDF bytes with whichever Chromium this process can reach.
 export function printPdf(html, options, context = {}) {
   return host ? host.printPdf(html, options, context) : printPdfWithRuntime(html, options, context);
+}
+
+// PDF.js can recover a truncated file. Require a complete trailer on a
+// fresh print. Return the number of readable pages, or zero on failure.
+export async function validatePrintedPdf(bytes, signal) {
+  signal?.throwIfAborted();
+  if (!Buffer.isBuffer(bytes) || bytes.toString("latin1", 0, 5) !== "%PDF-") return 0;
+  const tail = bytes.toString("latin1", Math.max(0, bytes.length - 1024));
+  if (!/(?:^|[\r\n])startxref\s+\d+\s+%%EOF\s*$/.test(tail)) return 0;
+  try {
+    return await withPdfSlot(signal, () => runPdfWorker(bytes, signal, PDF_CHECK_TIMEOUT_MS, { checkPages: true }));
+  } catch {
+    signal?.throwIfAborted();
+    return 0;
+  }
 }
 
 // How many pages a PDF written by Chromium has (0 when it cannot be told).

@@ -5,6 +5,7 @@
 // and PDF printing are exercised in the real app by test/desktop-smoke.js.
 import test from "node:test";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
+import { pdfFixture } from "./fixtures/pdf-package.js";
 import assert from "node:assert/strict";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1021,12 +1022,13 @@ test("an interface without a panel is told so, and a PDF comes from whichever Ch
 
   assert.throws(() => setArtifactHost({}), /needs a printPdf function/);
   const printed = [];
-  setArtifactHost({ printPdf: async (html, options) => { printed.push([html, options]); return Buffer.from("%PDF-1.4\n1 0 obj << /Type /Pages >>\n2 0 obj << /Type /Page >>\n3 0 obj << /Type/Page >>\n%%EOF"); } });
+  const bytes = pdfFixture();
+  setArtifactHost({ printPdf: async (html, options) => { printed.push([html, options]); return bytes; } });
   try {
     const pdf = await createArtifactTool({ type: "pdf", title: "Two pages", path: folder, html: "<h1>x</h1>", page: { size: "A4", margin_mm: 10 } }, { state, ui: {} });
     assert.deepEqual([pdf.ok, pdf.pages, basename(pdf.path)], [true, 2, "Two pages.pdf"]);
     assert.deepEqual(printed, [["<h1>x</h1>", { size: "A4", landscape: false, marginMm: 10 }]]);
-    assert.equal(readFileSync(pdf.path, "latin1").startsWith("%PDF-1.4"), true);
+    assert.deepEqual(readFileSync(pdf.path), bytes);
     setArtifactHost({ printPdf: async () => { throw new Error("The page took too long to print."); } });
     const failed = await createArtifactTool({ type: "pdf", title: "Slow", path: folder, html: "<h1>x</h1>" }, { state, ui: {} });
     assert.deepEqual([failed.error, failed.not_executed, existsSync(join(folder, "Slow.pdf"))], ["The page took too long to print.", undefined, false]);
@@ -1034,21 +1036,70 @@ test("an interface without a panel is told so, and a PDF comes from whichever Ch
   assert.equal(pdfPageCount(Buffer.from("no pages here")), 0);
 });
 
-test("a printer that returns empty or non-PDF output cannot replace an existing PDF", async () => {
+test("a printer cannot replace a readable PDF with empty, incomplete or malformed output", async t => {
   const path = join(fixture, "keep-existing.pdf");
   const state = feature.createState({ ui: {} });
-  const original = "%PDF-1.4\n%%EOF";
+  const original = pdfFixture({ pages: ["Keep this document"] });
   writeFileSync(path, original);
-  try {
-    for (const data of ["", "<html>Print failed</html>"]) {
-      setArtifactHost({ printPdf: async () => Buffer.from(data) });
-      const result = await createArtifactTool({ type: "pdf", title: "Report", path, overwrite: true, html: "<p>New report</p>" }, { state });
-      assert.equal(readFileSync(path, "utf8"), original);
-      assert.equal(result.not_executed, true);
-      assert.match(result.error, /did not return a PDF/);
-      assert.equal(state.items.length, 0);
-    }
-  } finally { setArtifactHost(null); }
+  t.after(() => setArtifactHost(null));
+  const request = { type: "pdf", title: "Report", path, overwrite: true, html: "<p>New report</p>" };
+  const replacement = pdfFixture({ pages: ["New report"] });
+  // Keep the count, offsets and trailer intact, but point the middle child at a missing page.
+  const broken = pdfFixture({ pages: ["First", "Middle", "Last"] });
+  broken.write("0", broken.indexOf("7 0 R"));
+  for (const [name, bytes] of [
+    ["empty", Buffer.alloc(0)],
+    ["HTML", Buffer.from("<html>Print failed</html>")],
+    ["header only", replacement.subarray(0, 38)],
+    ["missing footer", replacement.subarray(0, replacement.indexOf("%%EOF"))],
+    ["missing body", Buffer.concat([replacement.subarray(0, 38), replacement.subarray(replacement.indexOf("\nstartxref"))])],
+    ["page markers only", Buffer.from("%PDF-1.4\n1 0 obj << /Type /Pages >>\n2 0 obj << /Type /Page >>\n3 0 obj << /Type/Page >>\n%%EOF")],
+    ["empty page tree", pdfFixture({ pages: [] })],
+    ["unreadable page", broken],
+  ]) {
+    setArtifactHost({ printPdf: async () => bytes });
+    const result = await createArtifactTool(request, { state });
+    assert.equal(result.not_executed, true, name);
+    assert.match(result.error, /did not return a PDF/, name);
+    assert.deepEqual(readFileSync(path), original, name);
+    assert.equal(state.items.length, 0, name);
+  }
+  const image = pdfFixture({ pages: [null] });
+  setArtifactHost({ printPdf: async () => image });
+  const saved = await createArtifactTool(request, { state });
+  assert.deepEqual([saved.action, saved.pages, saved.same_bytes], ["artifact_updated", 1, true], saved.error);
+  assert.deepEqual(readFileSync(path), image);
+  assert.equal(state.items.length, 1);
+});
+
+test("a truncated print creates no file or artifact", async t => {
+  const path = join(fixture, "incomplete.pdf");
+  const state = feature.createState({ ui: {} });
+  setArtifactHost({ printPdf: async () => pdfFixture().subarray(0, 38) });
+  t.after(() => setArtifactHost(null));
+  const result = await createArtifactTool({ type: "pdf", title: "Incomplete", path, html: "<p>x</p>" }, { state });
+  assert.equal(result.not_executed, true);
+  assert.equal(existsSync(path), false);
+  assert.equal(state.items.length, 0);
+});
+
+test("cancelling a print queued for PDF validation preserves the file and the reason", async t => {
+  const { withPdfSlot } = await import("../src/pdf-extraction.js");
+  const path = join(fixture, "cancel-validation.pdf");
+  const original = pdfFixture({ pages: ["Original"] });
+  writeFileSync(path, original);
+  const state = feature.createState({ ui: {} });
+  const controller = new AbortController(), reason = new Error("Stopped during validation");
+  const gate = Promise.withResolvers();
+  const readers = [1, 2].map(() => withPdfSlot(undefined, () => gate.promise));
+  t.after(async () => { gate.resolve(); await Promise.all(readers); setArtifactHost(null); });
+  setArtifactHost({ printPdf: async () => pdfFixture() });
+  const pending = createArtifactTool({ type: "pdf", title: "Cancel", path, overwrite: true, html: "<p>x</p>" }, { state, signal: controller.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort(reason);
+  await assert.rejects(pending, error => error === reason);
+  assert.deepEqual(readFileSync(path), original);
+  assert.equal(state.items.length, 0);
 });
 
 test("a chart with more cached points than one call takes arguments is still drawn", () => {
@@ -1095,10 +1146,13 @@ test("a file too large for the panel is not reported as shown", async () => {
   mkdirSync(folder);
   const state = feature.createState({ ui: { artifact: () => {} } });
   const context = { state, ui: { artifact: () => {} } };
-  setArtifactHost({ printPdf: async () => Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(65 * 1024 * 1024)]) });
+  // Whitespace here leaves the cross-reference table and all its offsets intact.
+  const pdf = pdfFixture({ pages: ["Large"] });
+  const end = pdf.indexOf("\nstartxref");
+  setArtifactHost({ printPdf: async () => Buffer.concat([pdf.subarray(0, end), Buffer.alloc(65 * 1024 * 1024, 32), pdf.subarray(end)]) });
   try {
     const huge = await createArtifactTool({ type: "pdf", title: "Huge", path: folder, html: "<p>x</p>" }, context);
-    assert.equal(huge.ok, true);
+    assert.equal(huge.ok, true, huge.error);
     assert.equal(huge.shown_to_user, false);
     assert.match(huge.note, /larger than 64 MB, too large for the Files panel/);
   } finally { setArtifactHost(null); removeTree(folder); }
@@ -1124,13 +1178,13 @@ test("two artifacts with the same title and no file name both get a file", async
   mkdirSync(folder);
   const state = feature.createState({ ui: {} });
   // Another call takes the chosen name while this one is being printed.
-  setArtifactHost({ printPdf: async () => { writeFileSync(join(folder, "Race.pdf"), "other"); return Buffer.from("%PDF-1.4\n%%EOF"); } });
+  setArtifactHost({ printPdf: async () => { writeFileSync(join(folder, "Race.pdf"), "other"); return pdfFixture(); } });
   try {
     const result = await createArtifactTool({ type: "pdf", title: "Race", path: folder, html: "<p>x</p>" }, { state, ui: {} });
     assert.equal(basename(result.path), "Race 2.pdf", JSON.stringify(result));
     assert.equal(readFileSync(join(folder, "Race.pdf"), "utf8"), "other");
     // A file name the caller gave is never changed.
-    setArtifactHost({ printPdf: async () => { writeFileSync(join(folder, "Named.pdf"), "other"); return Buffer.from("%PDF-1.4\n%%EOF"); } });
+    setArtifactHost({ printPdf: async () => { writeFileSync(join(folder, "Named.pdf"), "other"); return pdfFixture(); } });
     const named = await createArtifactTool({ type: "pdf", title: "Race", path: join(folder, "Named.pdf"), html: "<p>x</p>" }, { state, ui: {} });
     assert.match(named.error, /appeared while the document was being saved/);
     assert.equal(readFileSync(join(folder, "Named.pdf"), "utf8"), "other");
