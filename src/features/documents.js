@@ -249,7 +249,7 @@ async function writeDocument(args = {}, context = {}) {
     return { path, error: "The document was written, but the file on disk is not what was written. Check it with extract_document.", outcome_unknown: true };
   }
   // A workbook opens beside the chat, in the desktop app's Artifacts panel.
-  const offered = offerArtifact(context.featureStates, { path: target, bytes: bytes.length });
+  const offered = offerArtifact(context.featureStates, { path: target, bytes: bytes.length, revision: sha256 });
   const { note, ...preview } = offered ? await previewResult(offered.preview, offered, context) : {};
   return { action: existing ? "document_replaced" : "document_created", path, format, bytes_written: bytes.length, sha256,
     read_back: { ...readBack, same_text: true }, ...preview,

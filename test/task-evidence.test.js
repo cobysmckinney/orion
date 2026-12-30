@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { temporaryFolder } from './helpers/fixture-home.js';
-import { createTaskEvidence, validTaskEvidence, savedKnowledgeHolds, taskActionCounts, taskReceiptReport, openActions, uncheckedActions } from '../src/task-evidence.js';
+import { createTaskEvidence, validTaskEvidence, savedKnowledgeHolds, taskActionCounts, taskReceiptReport, openActions, uncheckedActions, describeAction } from '../src/task-evidence.js';
 import { canonicalPath, resolveAbsPath } from '../src/paths.js';
 import { buildReport, changesFrom } from '../src/subagents/report.js';
 const fileTarget = value => typeof value === 'string' && value.length ? canonicalPath(resolveAbsPath(value)) : null;
@@ -1312,4 +1312,45 @@ test('the rolling record never lets go of a call that has not returned', () => {
   for (let i = 1; i <= 120; i++) ledger.record('custom', { i }, { ok: true }, 'mutating');
   assert.ok(ledger.actions.some(action => action.id === held.id));
   assert.equal(ledger.runningFor('post_update', { n: 0 }).id, held.id);
+});
+
+// On Windows targets are compared in lower case. Elsewhere the same rule is
+// switched on for the test; the folder itself has a lower-case name.
+test('a file is shown with its own name while its lower-case path is compared (#1572)', async t => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { temporaryFolder } = await import('./helpers/fixture-home.js');
+  const { actionRows } = await import('../src/desktop/action-rows.js');
+  const folder = join(temporaryFolder('task-names-'), 'Reports');
+  mkdirSync(folder);
+  const path = join(folder, 'Count.txt');
+  writeFileSync(path, 'one');
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+
+  const ledger = createTaskEvidence('names');
+  const record = (name, args, result) => ledger.record(name, args, result, 'mutating', ledger.begin(name, args).id);
+  record('edit_file', { path }, { error: 'busy' });
+  record('move_path', { source: path, destination: join(folder, 'Total.txt') }, { error: 'busy' });
+  record('delete_path', { path }, { error: 'busy' });
+  const names = ['edit_file on Count.txt', 'move_path on Total.txt', 'delete_path on Count.txt'];
+  assert.deepEqual(ledger.actions.map(describeAction), names);
+  for (const action of ledger.actions) assert.equal(action.target, action.target.toLowerCase(), 'the compared path is as before');
+
+  // It survives a save, and a record from 6.4 shows what it can.
+  const saved = JSON.parse(JSON.stringify(ledger.snapshot()));
+  assert.deepEqual(createTaskEvidence('names', saved).actions.map(describeAction), names);
+  const older = structuredClone(saved);
+  for (const action of older.actions) delete action.fileName;
+  assert.deepEqual(createTaskEvidence('names', older).actions.map(describeAction), names.map(name => name.replace(/[CT](?=ount|otal)/, letter => letter.toLowerCase())));
+  // Only the target's own name in another case is ever shown.
+  const forged = structuredClone(saved);
+  forged.actions[0].fileName = 'Other.txt';
+  forged.actions[1].fileName = 7;
+  assert.deepEqual(createTaskEvidence('names', forged).actions.map(describeAction).slice(0, 2), ['edit_file on count.txt', 'move_path on total.txt']);
+  // A later edit under any spelling is the same file.
+  const again = record('edit_file', { path }, { revision: 'a'.repeat(64) });
+  assert.equal(again.target, ledger.actions[0].target);
+  assert.ok(!openActions(ledger).some(action => action.name === 'edit_file' && action.state === 'failed'));
 });

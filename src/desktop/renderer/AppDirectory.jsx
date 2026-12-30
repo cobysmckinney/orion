@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button, FormError, SearchField, Toggle, useLoader, useOfferedFilter, usePoll, Select } from './ui.jsx';
 import { LoadError } from './LoadError.jsx';
 import { Icon } from './Icons.jsx';
@@ -6,9 +6,14 @@ import { AccountActions, AccountBots, AccountImpact, ManageBots } from './Accoun
 import { AppMark } from './AppMarks.jsx';
 import { DirectoryPicker } from './DirectoryPicker.jsx';
 import { useSubmission } from './EditorForm.jsx';
-import { matchingApps, sortedApps } from './app-directory.js';
+import { matchingApps, setupChoices, sortedApps } from './app-directory.js';
 
 const api = window.orion;
+
+// The choices of each app's last try, by app id, until it is connected. A
+// check replaces the form and goes on if the user leaves this page, so they
+// can't live in either. They hold no token, host or account name.
+const triedChoices = new Map();
 
 function GooglePermissions({ scopes, selected, onChange }) {
   return <fieldset className="app-permissions">
@@ -23,28 +28,23 @@ function GooglePermissions({ scopes, selected, onChange }) {
 
 // The token only lives in the password input until submission. Never put
 // it in React state, preferences, error text, a task or the chat draft.
-function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi }) {
+function ConnectApp({ app, directory, run, busy, onError }) {
   const token = useRef(null);
   const host = useRef(null);
-  const [remember, setRemember] = useState(Boolean(directory.storage) && app.id !== 'tanium');
-  const [scheduled, setScheduled] = useState(false);
-  const [botIds, setBotIds] = useState(app.botIds ?? null);
-  const [c2c, setC2c] = useState(false);
-  const [selected, setSelected] = useState([]);
+  const [choices, setChoices] = useState(() => triedChoices.get(app.id));
+  const { api: taniumApi, c2c, selected, remember, scheduled, botIds } = setupChoices(app, directory, choices);
+  const choose = change => setChoices(current => ({ ...current, ...change }));
   const google = app.id === 'google';
   const tanium = app.id === 'tanium';
   const cac = tanium && taniumApi === 'gateway-cac';
   function chooseTaniumApi(event) {
-    setC2c(false);
-    if (event.target.value === 'gateway-cac') {
-      setRemember(false);
-      setScheduled(false);
-    }
-    onTaniumApi(event.target.value);
+    const { value } = event.target;
+    choose({ api: value, c2c: false, ...(value === 'gateway-cac' && { remember: false, scheduled: false }) });
   }
   function connect(event) {
     event.preventDefault();
     if (busy || botIds?.length === 0) return;
+    triedChoices.set(app.id, choices);
     if (google) return run(() => api.connections.apps.google(selected, remember, scheduled, botIds));
     const value = token.current.value.trim();
     token.current.value = '';
@@ -82,23 +82,23 @@ function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi
       </label>
     </>}
     {google
-      ? <GooglePermissions scopes={directory.googleScopes} selected={selected} onChange={setSelected} />
+      ? <GooglePermissions scopes={directory.googleScopes} selected={selected} onChange={value => choose({ selected: value })} />
       : <label className="app-secret">{tanium ? 'API key' : 'Access token'}
         <input ref={token} type="password" autoComplete="off" spellCheck={false} minLength={6} maxLength={8192} required />
       </label>}
     {cac
       ? <>
-        <Toggle label="Allow cached C2C compliance counts" checked={c2c} onChange={setC2c}
+        <Toggle label="Allow cached C2C compliance counts" checked={c2c} onChange={value => choose({ c2c: value })}
           description="Summarize up to 25 endpoints per request. No live scan or device details." />
         <p className="subtext">The token and certificate choice last until you disconnect or close Gizmo. Scheduled reads are off.</p>
       </>
       : directory.storage
       ? <Toggle label="Remember on this computer" description={'Stored ' + directory.storage + '.'}
-          checked={remember} onChange={value => { setRemember(value); if (!value) setScheduled(false); }} />
+          checked={remember} onChange={value => choose({ remember: value, ...(!value && { scheduled: false }) })} />
       : <p className="subtext">Secure storage is unavailable. This connection ends when you close Gizmo.</p>}
-    <AccountBots directory={directory} ids={botIds} onChange={setBotIds} disabled={busy} />
+    <AccountBots directory={directory} ids={botIds} onChange={value => choose({ botIds: value })} disabled={busy} />
     {!cac && remember && <Toggle label="Allow scheduled reads" description="Let the chosen bots read this account when you’re away."
-      checked={scheduled} onChange={setScheduled} />}
+      checked={scheduled} onChange={value => choose({ scheduled: value })} />}
     {remember && scheduled && <AccountImpact directory={directory} app={app} before={[]} after={botIds} />}
     <p className="subtext">The chosen bots can read this account in chat. Results go to your model provider.</p>
     <div>
@@ -140,8 +140,6 @@ function AppPreview({ app }) {
 }
 
 function AppContents({ app, directory, run, busy, onError }) {
-  // Keep the selected API across a failed check. The host and token are cleared.
-  const [taniumApi, setTaniumApi] = useState('gateway');
   if (directory?.demo) return <AppPreview app={app} />;
   if (app.panel) return <>
     {app.account && <p className="subtext">Shared across all bots. {app.id === 'github'
@@ -162,8 +160,7 @@ function AppContents({ app, directory, run, busy, onError }) {
       {pending !== 'saving' && <Button small onClick={() => run(() => api.connections.apps.cancel())}>Cancel</Button>}
     </div> : app.connection
       ? <ManageApp app={app} directory={directory} run={run} busy={busy} />
-      : <ConnectApp app={app} directory={directory} run={run} busy={busy} onError={onError}
-          taniumApi={taniumApi} onTaniumApi={setTaniumApi} />}
+      : <ConnectApp app={app} directory={directory} run={run} busy={busy} onError={onError} />}
     {!app.connection?.removing && (app.id !== 'google' || app.connection) && <details className="connection-options">
       <summary>What Gizmo can read</summary>
       <AppAccess app={app} />
@@ -216,6 +213,10 @@ export function AppDirectory({ nativeApps, onError, only, initialApp }) {
   const { data, reload, setData } = request;
   const { saving, run, error } = useSubmission(async action => setData(await action()));
   usePoll(Boolean(data?.pending) && !saving, reload, 600);
+  // A later account, even of the same app, starts from the defaults.
+  useEffect(() => {
+    for (const app of data?.apps ?? []) if (app.connection) triedChoices.delete(app.id);
+  }, [data]);
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState(only ?? initialApp ?? null);
   const searchField = useRef(null);
