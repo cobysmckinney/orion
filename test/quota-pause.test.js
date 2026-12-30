@@ -5,6 +5,7 @@ import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
 import { approvingUi } from "./helpers/agent-ui.js";
 
@@ -16,6 +17,8 @@ const { finishReply } = await import("../src/api.js");
 const { final } = await import("./helpers/model-replies.js");
 const { RESUME_TEXT } = await import("../src/agent/quota-pause.js");
 const { shortenEarlierResults } = await import("../src/context.js");
+const { createReplUI } = await import("../src/repl.js");
+const { createTuiController } = await import("../src/tui/controller.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
 beforeEach(() => writeFileSync(CONFIG_PATH, baseConfig));
 
@@ -53,6 +56,51 @@ test("a task that runs out of quota pauses, then continues by itself as the same
   assert.equal(agent.sessionSnapshot().taskEvidence.taskId, taskId, "the continuation is the same task");
   agent.quit();
 });
+
+for (const mode of ["plain", "Ink"]) {
+  test(`automatic quota continuation owns the question while the next task waits (${mode})`, async t => {
+    const controller = mode === "Ink" ? createTuiController() : null;
+    const stdin = Object.assign(new PassThrough(), { isTTY: true });
+    const stdout = new PassThrough();
+    let output = "";
+    stdout.on("data", chunk => { output += chunk; });
+    const ui = controller?.ui ?? createReplUI({ stdin, stdout });
+    function enter(line) {
+      if (!controller) return stdin.write(line + "\n");
+      controller.handlePaste(line);
+      controller.handleKey("", { return: true });
+    }
+    const sent = [];
+    const agent = createAgent(ui, {
+      loadCustomTools: async () => [],
+      executeLlmCall: async messages => {
+        sent.push(messages);
+        if (sent.length === 1) throw exhausted();
+        if (sent.length === 2) {
+          enter("check tomorrow's list");
+          return calls("ask_user", { question: "Which folder?" });
+        }
+        return final("Finished the review.");
+      },
+    });
+    try {
+      await agent.start();
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      await agent.submit("Review the checklists");
+      const idle = ui.readLine();
+      t.mock.timers.tick(1_500);
+      t.mock.timers.reset();
+      await until(() => controller ? ui.prompting : output.includes("Which folder?"));
+      assert.equal(ui.pendingInput(), 1);
+      enter("notes-folder");
+      await until(() => !agent.busy);
+      assert.match(JSON.stringify(sent[2]), /notes-folder/);
+      assert.doesNotMatch(JSON.stringify(sent[2]), /check tomorrow's list/);
+      assert.equal(await idle, "check tomorrow's list");
+      assert.equal(ui.pendingInput(), 0);
+    } finally { await agent.quit(); }
+  });
+}
 
 async function pausedAgent(t) {
   const sent = [];

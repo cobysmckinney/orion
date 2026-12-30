@@ -44,7 +44,9 @@ On Windows, the calls of one chat share one persistent PowerShell session. Varia
 
 On Linux and macOS every call is a new bash process, so directory changes and variables do not persist between calls. Chain related statements with `;` or pass `cwd`.
 
-Results include stdout, stderr and the process exit code, which is the shell's result: PowerShell keeps the last native program's exit code and escalates cmdlet errors. Native stderr alone does not mean failure. Output is cut at 60,000 characters per stream, keeping the head and the tail. `timeout_ms` defaults to 60000 and is capped at 300000. A timeout or Stop ends the process tree, but cannot prove every descendant died: inspect state before retrying. Before running a PowerShell command Gizmo parses it, in the same PowerShell, and refuses one that would not parse.
+Results include stdout, stderr and the process exit code, which is the shell's result: PowerShell keeps the last native program's exit code and escalates cmdlet errors. Native stderr alone does not mean failure. Output is cut at 60,000 characters per stream, keeping the head and the tail. `timeout_ms` defaults to 60000 and is capped at 300000. Before running a PowerShell command Gizmo parses it, in the same PowerShell, and refuses one that would not parse.
+
+A timeout or Stop requests cancellation. In a persistent session, `stop_acknowledged` says whether the shell reported receiving the request. A command can still finish and return its exit code. `pipeline_stopped` records a reported pipeline stop separately from `child_cleanup`. Even when taskkill reports success, descendants may still be running. Check the effects of the command before retrying.
 
 ### shell_session(action)
 

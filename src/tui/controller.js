@@ -566,6 +566,7 @@ export function createTuiController({ now = Date.now } = {}) {
     setState(value, isBusy = false) {
       phase = String(value);
       busy = Boolean(isBusy);
+      lineInput.setBusy(busy);
       changed();
     },
 
@@ -739,8 +740,7 @@ export function createTuiController({ now = Date.now } = {}) {
       entries.length = 0;
       collapsed = true;
       thinking = null;
-      phase = "Ready";
-      busy = false;
+      ui.setState("Ready");
       run = null;
       steps = [];
       plan = [];

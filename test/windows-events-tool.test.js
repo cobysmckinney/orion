@@ -178,6 +178,7 @@ test("queryEventLog groups, filters and writes the full events file (fake PowerS
   assert.equal(result.fetched, 4);
   assert.equal(result.matched, 3);
   assert.equal(result.truncated, true);
+  assert.equal(result.full_output_truncated, undefined);
   assert.match(result.note, /max_events/);
   assert.match(result.contains_filter, /3 of 4/);
   assert.equal(result.groups[0].memory_scope, "event-service-control-manager-7000");
@@ -186,6 +187,26 @@ test("queryEventLog groups, filters and writes the full events file (fake PowerS
   assert.equal(written.length, 3);
   assert.deepEqual(Object.keys(written[0]).sort(), ["id", "level", "log", "message", "provider", "record_id", "time"]);
   assert.equal(written[0].level, "error");
+});
+
+test("event file omissions leave the fetch limit and match counts alone", async () => {
+  const rows = sample.map(event => ({ ...event, message: event.message + " 🚀✓" }));
+  const run = eventReply({ status: "ok", count: rows.length }, rows.map(event => JSON.stringify(event)).join("\n"));
+  const query = writeOutput => events.queryEventLog({ log: "System", contains: "service", max_events: 5 },
+    { run, writeOutput, memories: [] });
+  const simulated = await query(() => ({ path: "events.jsonl", truncated: true }));
+  assert.equal(simulated.full_output_truncated, true);
+  assert.equal(simulated.full_output_path, "events.jsonl");
+  assert.equal(simulated.truncated, false);
+  assert.doesNotMatch(simulated.note ?? "", /max_events/);
+  assert.equal(simulated.matched, 3);
+
+  const first = JSON.stringify({ ...rows[0], level: "error" }) + "\n";
+  const saved = await query(entry => writeOutputFile({ ...entry, maxBytes: Buffer.byteLength(first) + 8 }));
+  assert.equal(saved.full_output_truncated, true);
+  assert.equal(saved.truncated, false);
+  assert.equal(saved.matched, 3);
+  assert.equal(readFileSync(saved.full_output_path, "utf8"), first);
 });
 
 test("event queries distinguish no successful host from a partial collection and zero matches", async () => {

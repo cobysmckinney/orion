@@ -1,12 +1,12 @@
-// Full tool output saved to files so nothing is lost to result truncation.
-// Files live under ~/.edith/outputs/<YYYY-MM-DD>/ and the model reads or
-// searches them with read_file / search_files. Old days are pruned.
+// Tool output saved separately from the short result shown in the chat.
+// Files live under outputs/<YYYY-MM-DD>/ in the data folder. Old days are pruned.
 import { closeSync, mkdirSync, openSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { removeTreeSync } from "./core/remove-tree.js";
 import { copyFileInto, writeAll, writeExclusiveFile } from "./file-writes.js";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { CONFIG_DIR } from "./constants.js";
+import { MAX_TEXT_FILE_BYTES } from "./binary.js";
 
 export const OUTPUT_DIR = join(CONFIG_DIR, "outputs");
 export const OUTPUT_RETENTION_DAYS = 14;
@@ -49,15 +49,62 @@ function outputBase({ kind, root, now }) {
   return join(directory, `${fileStamp(now)}-${safeKind(kind)}-${randomBytes(3).toString("hex")}`);
 }
 
-// Writes text and returns { path, bytes, truncated }. Text over 64 MB keeps
-// its first 64 MB and says so in the file.
-export function writeOutputFile({ kind = "output", text = "", extension = "txt", root = OUTPUT_DIR, now = new Date() } = {}) {
-  const path = `${outputBase({ kind, root, now })}.${extension.replace(/[^a-z0-9]/gi, "") || "txt"}`;
-  let body = Buffer.from(String(text), "utf8");
-  const truncated = body.length > MAX_OUTPUT_FILE_BYTES;
-  if (truncated) body = Buffer.concat([utf8Prefix(body, MAX_OUTPUT_FILE_BYTES), Buffer.from("\n[Gizmo: output file truncated at 64 MB]\n")]);
-  writeExclusiveFile(path, fd => writeAll(fd, body));
-  return { path, bytes: body.length, truncated };
+// Preserve the line endings in an already serialized JSON Lines file.
+function* lines(text) {
+  let start = 0;
+  for (let lf = text.indexOf("\n"); lf >= 0; lf = text.indexOf("\n", start)) {
+    yield text.slice(start, lf + 1);
+    start = lf + 1;
+  }
+  if (start < text.length) yield text.slice(start);
+}
+
+function writeText(fd, path, value, maxBytes) {
+  if (Buffer.byteLength(value) <= maxBytes) return { path, bytes: writeAll(fd, Buffer.from(value)), truncated: false };
+  const notice = "\n[Gizmo: output file truncated]\n";
+  const footer = maxBytes >= notice.length ? notice : "";
+  // Buffer.write stops before a UTF-8 character that will not fit.
+  const body = Buffer.allocUnsafe(maxBytes);
+  let end = body.write(value, 0, maxBytes - footer.length, "utf8");
+  end += body.write(footer, end);
+  return { path, bytes: writeAll(fd, body, end), truncated: true };
+}
+
+// Records include their delimiters. Stop pulling from the producer at the
+// first record that will not fit. Never add a plain-text footer to JSON Lines.
+export function writeOutputFile({
+  kind = "output", text = "", records, extension = "txt", root = OUTPUT_DIR, now = new Date(),
+  maxBytes = MAX_OUTPUT_FILE_BYTES,
+} = {}) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > MAX_OUTPUT_FILE_BYTES) throw new Error("Invalid output file limit.");
+  const suffix = extension.replace(/[^a-z0-9]/gi, "") || "txt";
+  const path = `${outputBase({ kind, root, now })}.${suffix}`;
+  if (suffix.toLowerCase() === "jsonl") records ??= lines(String(text));
+  return writeExclusiveFile(path, fd => {
+    if (!records) return writeText(fd, path, String(text), maxBytes);
+    let bytes = 0;
+    for (const record of records) {
+      if (Buffer.byteLength(record) > maxBytes - bytes) return { path, bytes, truncated: true };
+      bytes += writeAll(fd, Buffer.from(record));
+    }
+    return { path, bytes, truncated: false };
+  });
+}
+
+export function outputReaderAdvice(saved) {
+  return saved.bytes > MAX_TEXT_FILE_BYTES
+    ? `Use run_shell to inspect a small byte range of full_output_path. The file exceeds the ${MAX_TEXT_FILE_BYTES / 1_000_000} MB text tool limit.`
+    : "Read it in pages with read_file or search it with search_files.";
+}
+
+// A file can omit records even when the query or individual hosts did not.
+export function saveOutputRecords(result, writeOutput, options) {
+  try {
+    const saved = writeOutput(options);
+    result.full_output_path = saved.path;
+    if (saved.truncated) result.full_output_truncated = true;
+    if (saved.bytes > MAX_TEXT_FILE_BYTES) result.full_output_note = outputReaderAdvice(saved);
+  } catch (error) { result.full_output_error = error.message; }
 }
 
 // The longest prefix of `bytes` (UTF-8) of at most `limit` bytes that does

@@ -36,6 +36,7 @@ const { buildRuntimeContext } = await import("../src/protocol.js");
 const { PowerShellSession } = await import("../src/ps-session.js");
 const { psQuote } = await import("../src/powershell-quote.js");
 const { writeOutputFile } = await import("../src/output-files.js");
+const { toolStepDetail } = await import("../src/tool-presentation.js");
 const { parsePowerShell, disposeScriptCheck } = await import("../src/script-check.js");
 const events = await import("../src/windows-events.js");
 const health = await import("../src/health.js");
@@ -371,6 +372,54 @@ test("run_remote builds a per-host table and saves every host's full output", as
   const full = readFileSync(result.full_output_path, "utf8");
   assert.ok(full.includes("MIDDLE") && full.includes("lin01: hostname") && full.includes("error: Access is denied."));
   assert.ok(!full.split("\n").slice(0, 3).join("\n").includes("hostname"), "the header never repeats the command");
+  const detail = toolStepDetail({ name: "run_remote" }, result);
+  assert.match(detail, /web02.*Access is denied/);
+  assert.ok(detail.includes(result.full_output_path));
+});
+
+test("run_remote keeps whole host sections within one byte budget and distinguishes host loss", async () => {
+  const list = [winHost("web01"), winHost("web02")];
+  const winrm = async () => [
+    { host: "web01", output: "✓🚀".repeat(10), exit_code: 0, output_truncated: true },
+    { host: "web02", output: "日本語".repeat(80), exit_code: 0 },
+  ];
+  const run = writeOutput => remote.runRemote({ hosts: list.map(host => host.name), command: "hostname" },
+    { hosts: list, winrm, writeOutput });
+  const complete = await run(writeOutputFile);
+  assert.equal(complete.results[0].output_truncated, true);
+  assert.equal(complete.full_output_truncated, undefined);
+  const capped = await run(entry => writeOutputFile({ ...entry, maxBytes: 320 }));
+  assert.equal(capped.full_output_truncated, true);
+  assert.equal(capped.results[1].output_truncated, undefined);
+  assert.equal(capped.summary.ok, 2);
+  const body = readFileSync(capped.full_output_path);
+  assert.ok(body.length <= 320);
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(body);
+  assert.match(text, /✓🚀.*\n===== end of web01/);
+  assert.doesNotMatch(text, /web02/);
+
+  const simulated = await run(() => ({ path: "remote.txt", bytes: 40_000_000, truncated: true }));
+  assert.equal(simulated.full_output_path, "remote.txt");
+  assert.equal(simulated.full_output_truncated, true);
+  assert.match(simulated.full_output_note, /run_shell/);
+  const failed = await run(() => { throw new Error("disk full"); });
+  assert.equal(failed.full_output_error, "disk full");
+  assert.equal(failed.full_output_path, undefined);
+  assert.equal(failed.summary.ok, 2);
+});
+
+test("run_remote can save a prefix when the combined output would exceed one JavaScript string", async () => {
+  // Share one string across the fixture. Joining 300 copies before applying
+  // the file limit would require more than 540 million characters.
+  const output = "✓🚀".repeat(600_000);
+  const list = Array.from({ length: 300 }, (_, index) => winHost(`web${index}`));
+  const winrm = async () => list.map(({ name }) => ({ host: name, output, exit_code: 0 }));
+  const result = await remote.runRemote({ hosts: list.map(host => host.name), command: "hostname" },
+    { hosts: list, winrm, writeOutput: entry => writeOutputFile({ ...entry, maxBytes: 1024 }) });
+  assert.equal(result.full_output_error, undefined);
+  assert.equal(result.full_output_truncated, true);
+  assert.equal(result.summary.ok, list.length);
+  assert.ok(readFileSync(result.full_output_path).length <= 1024);
 });
 
 test("run_remote shares the host limit across WinRM and SSH and keeps target order", async () => {

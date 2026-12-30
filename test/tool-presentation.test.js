@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fixtureHome } from "./helpers/fixture-home.js";
+import { commandFailures } from "./helpers/command-failures.js";
 
 fixtureHome("presentation");
 const { featureList } = await import("../src/features/index.js");
@@ -106,6 +107,7 @@ test("a feature's present hook labels its steps; a failing one falls back", () =
   assert.equal(describeTool({ name: "fixture_tool", args: { kind: "invoices", where: "Inbox" } }), "Filing invoices · Inbox");
   assert.equal(toolStepSummary({ name: "fixture_tool", args: {} }, { filed: 3 }), "3 filed");
   assert.equal(toolStepDetail({ name: "fixture_tool", args: {} }, { filed: 3 }), "a\nb");
+  assert.match(toolStepDetail({ name: "fixture_tool", args: {} }, { exit_code: 1, stdout: "failed to file" }), /failed to file/);
   assert.equal(toolStepSummary({ name: "fixture_tool", args: {} }, { error: "nope" }, true), "nope");
   assert.equal(describeTool({ name: "fixture_broken", args: {} }), "fixture_broken");
   assert.equal(toolStepSummary({ name: "fixture_broken", args: {} }, { action: "x_done" }), "x done");
@@ -117,4 +119,70 @@ test("details stay plain text within the detail cap", () => {
   const detail = toolStepDetail({ name: "web_search", args: {} }, { results });
   assert.ok(detail.length <= MAX_TOOL_DETAIL_CHARS + 60);
   assert.match(detail, /more characters\)$/);
+});
+
+for (const { name, tool, result, expected } of commandFailures) {
+  test(`step details keep the evidence for ${name}`, () => {
+    for (const limit of [MAX_TOOL_DETAIL_CHARS, 300]) {
+      const detail = toolStepDetail(tool, result, limit);
+      for (const text of expected) assert.ok(detail.includes(text), text);
+      assert.ok(detail.length <= limit);
+      assert.ok(detail.isWellFormed());
+      assert.ok(detail.split("\n").length < 50);
+      assert.doesNotMatch(detail, /A{20}|Z{20}/);
+    }
+  });
+}
+
+test("a failed host with no error text keeps its own stderr or output tail", () => {
+  const result = {
+    error: "Two hosts failed.",
+    results: [
+      { host: "app1", ok: false, exit_code: 5, stderr_tail: "Missing directory." },
+      { host: "app2", ok: false, exit_code: 9, output_head: "Checking…", output_tail: "Database offline." },
+    ],
+    full_output_error: "Disk is full.",
+  };
+  const detail = toolStepDetail({ name: "run_remote" }, result);
+  assert.match(detail, /app1.*Missing directory/);
+  assert.match(detail, /app2.*Database offline/);
+  assert.match(detail, /Disk is full/);
+});
+
+test("failure evidence names an unknown or unstarted outcome when no error text does", () => {
+  const shell = { name: "run_shell", args: {} };
+  const unknown = toolStepDetail(shell, { exit_code: 0, stdout: "copied 3 files", outcome_unknown: true });
+  assert.match(unknown, /^Exit 0 · outcome unknown/);
+  assert.match(unknown, /copied 3 files/);
+  assert.match(toolStepDetail(shell, { exit_code: null, stdout: "", full_output_path: "/fixture/log.txt", not_executed: true }),
+    /^not executed\nSaved output — \/fixture\/log\.txt$/);
+  assert.match(toolStepDetail(shell, { exit_code: 3, stderr: "disk full" }), /^Exit 3\n\nstderr\ndisk full$/);
+
+  const remote = toolStepDetail({ name: "run_remote", args: {} }, {
+    outcome_unknown: true, error_summary: "The outcome is unknown on one or more hosts.",
+    results: [
+      { host: "web01", ok: true, exit_code: 0, output_head: "done" },
+      { host: "web02", outcome_unknown: true, error: "SSH ended without an exit code." },
+      { host: "web03", ok: false, not_executed: true, cancelled: true, error: "Not started." },
+    ],
+  });
+  assert.match(remote, /^The outcome is unknown on one or more hosts\./);
+  assert.match(remote, /web02 · outcome unknown · SSH ended/);
+  assert.match(remote, /web03 · not executed · Not started/);
+  assert.doesNotMatch(remote, /web01/);
+});
+
+test("an unsettled subagent report keeps its own detail, even when saved to a file", () => {
+  const report = { action: "agent_report", status: "stopped", summary: "Two of five folders were checked.", full_output_path: "/fixture/report.txt" };
+  const tool = { name: "delegate_task", args: {} };
+  assert.equal(toolStepSummary(tool, report), "stopped · Two of five folders were checked.");
+  assert.match(toolStepDetail(tool, report), /Two of five folders were checked/);
+});
+
+test("a command that failed after a late Stop shows both the receipt and its failure", () => {
+  const receipt = "The shell did not acknowledge Stop. The command completed with exit code 9.";
+  const detail = toolStepDetail({ name: "run_shell", args: {} }, {
+    exit_code: 9, stdout: "", stderr: "disk full", stop_requested: "cancel", stop_acknowledged: false, warnings: [receipt],
+  });
+  assert.equal(detail, `${receipt}\n\nExit 9\n\nstderr\ndisk full`);
 });
