@@ -272,8 +272,13 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
   const [suggestedAt, setSuggestedAt] = useState(brief && !entry ? initial.at : null);
   const minute = useMinute();
   const suggested = form.kind === 'once' && Boolean(form.at) && form.at === suggestedAt;
-  const nextAt = suggested ? onceTime(form.at, suggestedAt) : form.at;
-  const schedule = scheduleFrom({ ...form, at: nextAt });
+  const moveSuggestion = at => { change('at', at); setSuggestedAt(at); };
+  // Move it once when it runs out, so the preview announces one new time.
+  useLayoutEffect(() => {
+    const at = suggested ? onceTime(form.at, suggestedAt) : form.at;
+    if (at !== form.at) moveSuggestion(at);
+  });
+  const schedule = scheduleFrom(form);
   const specialist = !mission && !brief && !followUp && taskSpecialistDraft(item, form);
   const recurring = !mission && !health && form.kind !== 'once';
   const allowLastDay = recurring && !followUp;
@@ -287,7 +292,7 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
     if (needsReview) setRefresh(count => count + 1);
     // An existing task keeps a time that has passed until someone changes it.
     const at = form.kind === 'once' && (!entry || form.at !== saved.at || saved.kind !== 'once') ? onceTime(form.at, suggestedAt) : form.at;
-    if (at !== form.at) { change('at', at); setSuggestedAt(at); }
+    if (at !== form.at) moveSuggestion(at);
     return onSave({ name: form.name.trim(), prompt: form.instructions.trim(), schedule: scheduleFrom({ ...form, at }),
       approvalMode: health ? undefined : form.approvalMode,
       ...(needsReview && { lastDay, timingReview: times.review }),
@@ -315,7 +320,7 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
         {item?.starter && item.enabled && briefSource !== item.briefSource &&
           <p className="page-note">Changing accounts pauses this brief. Check saved access in Tasks to turn it on again.</p>}
         {timing}
-        {nextAt !== form.at && <p className="page-note">The suggested time ran out. Scheduling moves it to the time above.</p>}
+        {suggested && suggestedAt !== initial.at && <p className="page-note">The suggested time passed, so it moved to the time above.</p>}
       </>}
       {mission ? <p className="row-text">{item.mission}</p> : <>
         {initial?.workflow && <p className="page-note">Check the instructions, then choose when to run. No files or permissions carry over.</p>}
