@@ -271,6 +271,21 @@ for (const existing of [true, false]) {
   });
 }
 
+test("batch_export recognizes another hard link to the source CSV before approval", async () => {
+  const { handlers, revision, context, source, states } = proposedLedger("source-identity");
+  const output = join(workspace, "hardlinked-source.csv");
+  fs.linkSync(source, output);
+  const bytes = readFileSync(source);
+  const args = { revision, output_path: output, overwrite: true };
+  const assessment = await features.assessFeatureTool({ name: "batch_export", args }, { ...context, featureStates: states });
+  for (const result of [assessment.blocked, await handlers.batch_export(args, context)]) {
+    assert.equal(result.not_executed, true);
+    assert.match(result.error, /not be the source CSV/);
+  }
+  assert.deepEqual(readFileSync(source), bytes);
+  assert.deepEqual(readFileSync(output), bytes);
+});
+
 test("batch_export refuses a competing writer without reporting a partial export", async t => {
   const { handlers, revision, context } = proposedLedger("appeared");
   const output = join(workspace, "concurrent.csv");
