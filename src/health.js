@@ -918,9 +918,13 @@ export function normalizeHealthJobOptions({ checks, notify = "changes", threshol
   return { checks: checks ?? null, notify, ...(thresholds ? { thresholds } : {}), ...(hosts !== undefined ? { hosts: normalizeHostEntries(hosts) } : {}) };
 }
 
-export function shouldNotify(policy, { summary, changes }) {
+function allChecksErrored(results) {
+  return results.length > 0 && results.every(result => result.status === "error");
+}
+
+export function shouldNotify(policy, { summary, changes, collectionFailed = false }) {
   if (policy === "always") return true;
-  if (policy === "failures") return (summary.fail ?? 0) > 0;
+  if (policy === "failures") return collectionFailed || (summary.fail ?? 0) > 0;
   return changes.length > 0;
 }
 
@@ -1002,10 +1006,12 @@ export async function runScheduledHealth(job, { runChecks = runHealthChecks, wri
   appendHistory({ at: run.at, job_id: job.id, job_name: job.name, summary: run.summary, changes: changes.map(({ check, type, message }) => ({ check, type, message })), results: compactResults(run.results) },
     { directory: historyDir, now: now() });
   const policy = options.notify ?? "changes";
-  const ranAny = run.results.some((result) => result.status !== "error");
+  const collectionFailed = allChecksErrored(run.results);
+  const ranAny = run.results.length > 0 && !collectionFailed;
+  const notify = shouldNotify(policy, { summary: run.summary, changes, collectionFailed });
   return {
     outcome: ranAny ? "Finished" : "Needs attention", run, changes, baselineChanges, markdown, health,
-    notify: shouldNotify(policy, { summary: run.summary, changes }) ? notificationText({ summary: run.summary, changes }) : null,
+    notify: notify ? notificationText({ summary: run.summary, changes }) : null,
   };
 }
 
@@ -1031,7 +1037,7 @@ async function checkHost(target, { options, runChecks }) {
   if (target.error) return { host: target.name, error: String(target.error) };
   try {
     const run = await runChecks({ checks: options.checks ?? undefined, thresholds: options.thresholds, ...(target.remote ? { remote: target.remote } : {}) });
-    if (run.results.length && run.results.every((result) => result.status === "error")) return { host: target.name, error: run.results[0].message };
+    if (allChecksErrored(run.results)) return { host: target.name, error: run.results[0].message || "All health checks failed to run." };
     return { host: target.name, run };
   } catch (error) { return { host: target.name, error: error.message }; }
 }
@@ -1088,8 +1094,7 @@ async function runScheduledHealthOnHosts(job, {
   health.hosts = { total: sections.length, unreachable };
   const policy = options.notify ?? "changes";
   const ranAny = sections.some((section) => section.run?.results.some((result) => result.status !== "error"));
-  // A host that could not be checked counts as a failure for notify: failures.
-  const notify = shouldNotify(policy, { summary, changes }) || (policy === "failures" && unreachable > 0);
+  const notify = shouldNotify(policy, { summary, changes, collectionFailed: unreachable > 0 });
   return {
     outcome: ranAny ? "Finished" : "Needs attention", sections, changes, markdown, health,
     notify: notify ? notificationText({ summary, changes }) : null,
