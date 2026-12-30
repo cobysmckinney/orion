@@ -20,7 +20,7 @@ import { isAbsolute, dirname, extname, parse } from "node:path";
 import { resolveAbsPath, canonicalPath, describeProtection } from "../paths.js";
 import { destinationRefusal, rememberDestination, replaceableFile, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
 import { collectCsvBatch } from "../document-extraction.js";
-import { createBatch, resumeBatch, interpretBatch, accountBatch, reconcileBatchEffect, bindBatchSource, LINKED_TOOLS } from "./batch-accounting.js";
+import { createBatch, resumeBatch, interpretBatch, accountBatch, reconcileBatchEffect, reconcileBatchEvidence, bindBatchSource, LINKED_TOOLS } from "./batch-accounting.js";
 import { batchField } from "./session-fields.js";
 
 const INPUT_KEYS = ['path', 'id_column', 'method_version', 'parameters', 'revision', 'results', 'max_items', 'start'];
@@ -331,10 +331,8 @@ const dispatch = {
   // Each row's effect follows its linked action's recorded outcome.
   afterEvidence(evidence, { state }) {
     if (!state.ledger) return;
-    for (const row of state.ledger.rows) {
-      const action = evidence.actions.find(item => item.id === row.effect?.actionId);
-      if (action) state.ledger = reconcileBatchEffect(state.ledger, row.id, action);
-    }
+    const next = reconcileBatchEvidence(state.ledger, evidence.actions);
+    if (next !== state.ledger) state.ledger = next;
   },
 };
 
