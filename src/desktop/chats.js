@@ -1177,16 +1177,37 @@ export function createChatManager(options) {
     return answered;
   }
 
+  // End session promises to keep the specialist's messages and reports.
+  // Even a single status without this chat drops its draft in the window,
+  // so finish the save before marking it closing or changing the selection.
+  function saveSpecialistSession(chat) {
+    if (chat.starting || chat.opening || isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
+    if (hasDraft(chat)) throw new Error("Send or clear the attached files and browser notes before ending this session.");
+    // A run without a record has no other copy of its report.
+    if (chat.unrecordedRuns.length) reports.deliverRunReports(chat);
+    if (!chat.unrecordedRuns.length) {
+      if (!chat.agent.conversation.length) return chat.restoreSessionId ?? null;
+      try {
+        const saved = chat.agent.persistConversation();
+        if (saved) return saved;
+      } catch { /* Keep the session open just as for a missing checkpoint. */ }
+    }
+    throw new Error("Gizmo couldn’t save this conversation. The session is still open. Try again.");
+  }
+
   // Stops the chat's work (bounded), keeps its conversation findable in the
   // saved sessions, and closes it. The window always shows a chat, so only
   // closing the very last one opens a new, empty chat.
   // discard: the conversation is about to be deleted (deleteChat), so it is
   // not saved first.
-  function close(chatId, { timeoutMs = 5000, discard = false } = {}) {
-    const chat = get(chatId);
+  // removingBot: explicit bot removal stops work before saving its history.
+  function close(chatId, { timeoutMs = 5000, discard = false, removingBot = false } = {}) {
+    const chat = getForInput(chatId);
     if (chat.background) throw new Error(BACKGROUND_BUSY);
     if (hasQueue(chat)) throw new Error("Finish or remove queued tasks before closing this conversation.");
-    // Marked before any work: agent.quit() closes the UI synchronously, and
+    const endingSession = chat.botId && !removingBot;
+    let sessionId = endingSession ? saveSpecialistSession(chat) : null;
+    // Marked before quitting: agent.quit() closes the UI synchronously, and
     // that must not read as /exit.
     chat.closing = true;
     teamChats?.cancel(chatId);
@@ -1203,9 +1224,11 @@ export function createChatManager(options) {
         chat.agent.cancel(false, "Conversation closed");
         await waitUntil(() => !chat.agent.busy, timeoutMs);
       }
-      // Unopened chats and read-only previews still hold the original save.
-      const sessionId = discard ? null : !chat.startPromise || chat.workspaceMismatch ? chat.restoreSessionId ?? null
-        : chat.agent.ready && !chat.agent.busy ? chat.agent.persistConversation?.() ?? null : null;
+      if (!endingSession && !discard) {
+        // Unopened chats and read-only previews still hold the original save.
+        sessionId = !chat.startPromise || chat.workspaceMismatch ? chat.restoreSessionId ?? null
+          : chat.agent.ready && !chat.agent.busy ? chat.agent.persistConversation?.() ?? null : null;
+      }
       await bounded(quitChat(chat), timeoutMs);
       chats.delete(chat.id);
       endChat(chat, true);
@@ -1587,7 +1610,7 @@ export function createChatManager(options) {
   // Closes a bot's chat, if it is open (the bot is being deleted).
   function closeBot(botId) {
     const chat = botChat(botId);
-    return chat ? close(chat.id) : Promise.resolve(null);
+    return chat ? close(chat.id, { removingBot: true }) : Promise.resolve(null);
   }
 
   // Chats whose bot was deleted become ordinary chats with their conversation.
@@ -1690,20 +1713,33 @@ export function createChatManager(options) {
     return saved;
   }
 
-  // A setup import needs a clean shutdown, including the final saves. Even
-  // a failed save must still release every chat and its recovery record.
-  // After agents release those records, another window may already own
-  // them. A second quit can retry cleanup, never those writes.
+  // A refused close must leave the chats and their recovery records live.
+  // Only commit to quitting once both saves succeed, or when the caller
+  // must quit anyway. From then on, neither quitAll nor a background
+  // handoff may repeat the writes: another window may own the records.
   let savedBeforeQuit = true;
-  async function quitAll({ timeoutMs = 15_000 } = {}) {
-    teamChats?.cancel();
-    if (!quitting) {
-      const saved = keepIdleConversations();
-      const listed = !restored || !store || persistList();
-      savedBeforeQuit = saved && listed;
-      quitting = true;
-      handoffs.stopWatching();
+  function prepareQuit({ allowDiscard = false } = {}) {
+    if (quitting) return savedBeforeQuit;
+    const saved = keepIdleConversations();
+    // Don't replace a good list with a reference to a missing checkpoint.
+    const listed = !restored || !store || ((saved || allowDiscard) && persistList());
+    savedBeforeQuit = saved && listed;
+    if (!savedBeforeQuit && !allowDiscard) {
+      recordChat("quit_save_failed");
+      return false;
     }
+    // Only a confirmed close counts as leaving a chat Gizmo marked Done.
+    try { windowLeft(); } catch { /* best effort */ }
+    quitting = true;
+    teamChats?.cancel();
+    handoffs.stopWatching();
+    return savedBeforeQuit;
+  }
+
+  // A forced quit must still release every chat. A failed save or partial
+  // cleanup cannot authorize an import or a restart.
+  async function quitAll({ timeoutMs = 15_000 } = {}) {
+    prepareQuit({ allowDiscard: true });
     const results = await bounded(Promise.allSettled([...chats.values()].map(quitChat)), timeoutMs);
     if (savedBeforeQuit && results?.every(result => result.status === "fulfilled")) return true;
     recordChat("quit_incomplete");
@@ -1729,9 +1765,9 @@ export function createChatManager(options) {
   });
   const handoffs = createBackgroundHandoff({
     chats, background, pollMs: backgroundPollMs, now, loadSession, isWorking, hasTask, titleOf, reportRun, recordChat,
-    persistList, emitStatus, keepIdleConversations, ensureStarted, run, restoreConversation,
+    persistList, emitStatus, ensureStarted, run, restoreConversation,
     isConfigured: () => configured, activeChatId: () => activeChatId,
-    markQuitting: () => { quitting = true; teamChats?.cancel(); },
+    prepareQuit: () => prepareQuit({ allowDiscard: true }),
   });
 
   return {
@@ -1746,7 +1782,7 @@ export function createChatManager(options) {
     list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
     openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, forgetMissingBots,
     botRunFinished: reports.botRunFinished, deliverBotReports: reports.deliverBotReports, anyWorking, anyTaskRunning, assertNoneWorking, providersInUse, settingsChat, afterSettingsChange, quitAll, debugState,
-    drain: handoffs.drain, runningTasks,
+    prepareQuit, drain: handoffs.drain, runningTasks,
     get draining() { return handoffs.draining; },
   };
 }

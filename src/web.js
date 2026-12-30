@@ -17,7 +17,7 @@ import { assertPublicUrl } from "./web-guard.js";
 import { documentExtension, saveDocument } from "./web-downloads.js";
 import { MAX_DOCUMENT_BYTES } from "./constants.js";
 import { DATA_DIR_LABEL } from "./data-dir.js";
-import { rankDocuments, tokenize } from "./search-terms.js";
+import { firstTermCenter, rankDocuments, tokenize } from "./search-terms.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
 
 const FETCH_TIMEOUT_MS = 20_000;
@@ -197,6 +197,7 @@ function mainRegion(html) {
 }
 
 const BLOCK_TAGS = "p|div|section|article|header|ul|ol|table|tr|blockquote|pre|dl|dt|dd";
+const BLOCK_END = new RegExp(`</(${BLOCK_TAGS}|h[1-6])\\s*>`, "gi");
 
 // A small, dependency-free HTML to Markdown-ish text conversion: headings,
 // paragraphs, list items, links and table cells survive; scripts, styles
@@ -212,16 +213,26 @@ export function htmlToText(html, baseUrl = "") {
   // Keep form content (ASP.NET WebForms wraps the whole page in <form>);
   // drop only the controls.
   text = replaceOpeningTags(text, "input|select|textarea|button", "");
-  text = replaceElements(text, "h[1-6]", ({ name, inner }) => `\n\n${"#".repeat(Number(name[1]))} ${stripTags(inner).trim()}\n\n`);
-  text = replaceElements(text, "a", ({ attributes, inner }) => {
+  const formatLink = ({ attributes, inner }) => {
     const label = stripTags(inner).replace(/\s+/g, " ").trim();
-    const href = absoluteUrl(attribute(attributes, "href"), baseUrl);
+    const target = attribute(attributes, "href").trim();
+    const href = target.startsWith("#") ? "" : absoluteUrl(target, baseUrl);
     return label && href && !href.startsWith(`${baseUrl}#`) ? `[${label}](${href})` : label;
+  };
+  // Format links inside a heading before removing its other tags. Keep the
+  // whole label on the same line as the # marks so pagePassages sees it.
+  text = replaceElements(text, "h[1-6]", ({ name, inner }) => {
+    let label = inner;
+    if (inner.includes("<")) {
+      const inline = replaceOpeningTags(inner, `br|${BLOCK_TAGS}`, " ").replace(BLOCK_END, " ");
+      label = stripTags(replaceElements(inline, "a", formatLink));
+    }
+    return `\n\n${"#".repeat(Number(name[1]))} ${label.replace(/\s+/g, " ").trim()}\n\n`;
   });
+  text = replaceElements(text, "a", formatLink);
   text = replaceOpeningTags(text, "li", "\n- ");
   text = replaceOpeningTags(text, "td|th", " | ");
-  text = text.replace(/<br\s*\/?>/gi, "\n")
-    .replace(new RegExp(`</(${BLOCK_TAGS}|h[1-6])\\s*>`, "gi"), "\n");
+  text = text.replace(/<br\s*\/?>/gi, "\n").replace(BLOCK_END, "\n");
   text = stripTags(replaceOpeningTags(text, BLOCK_TAGS, "\n"));
   text = decodeEntities(text)
     .replace(/[ \t\f\v\u00a0]+/g, " ")
@@ -521,6 +532,29 @@ export function pagePassages(text) {
   return passages;
 }
 
+function passageExcerpt({ start, end, text, heading }, query, maxChars = Infinity) {
+  const header = (from, to) => `[characters ${from}-${to}${heading ? `, under "${heading}"` : ""}]\n`;
+  const body = text.trim();
+  start += text.indexOf(body);
+  const whole = header(start, start + body.length) + body;
+  if (whole.length <= maxChars) return whole;
+
+  // Both offsets may gain digits as the window moves. Reserve enough for either.
+  const width = Math.floor(maxChars) - header(end, end).length;
+  if (width <= 0) return null;
+  // If only the heading matched, show the beginning of the passage.
+  const center = firstTermCenter(body, tokenize(query));
+  let left = Math.max(0, Math.min(Math.floor(center - width / 2), body.length - width));
+  let right = left + width;
+  // Narrow either edge that would split a surrogate pair.
+  if ((body.charCodeAt(left) & 0xfc00) === 0xdc00) left++;
+  if ((body.charCodeAt(right - 1) & 0xfc00) === 0xd800) right--;
+  const window = body.slice(left, right);
+  const shown = window.trim();
+  const from = start + left + window.indexOf(shown);
+  return header(from, from + shown.length) + shown;
+}
+
 // The passages that match query best, best first, within maxChars, each
 // headed by where it is on the page. null when nothing matches.
 // matched: how many passages contain any of its words.
@@ -532,8 +566,9 @@ export function matchingPassages(text, query, maxChars) {
   let used = 0;
   const close = ranked.filter((entry) => entry.score >= ranked[0].score * PASSAGE_MIN_SHARE).slice(0, MAX_PASSAGES);
   for (const { item } of close) {
-    const part = `[characters ${item.start}-${item.end}${item.heading ? `, under "${item.heading}"` : ""}]\n${item.text.trim()}`;
-    if (used + part.length > maxChars) { if (parts.length) break; parts.push(part.slice(0, maxChars)); break; }
+    // Shorten only the best passage. Include subsequent ones if they fit whole.
+    const part = passageExcerpt(item, query, parts.length ? Infinity : maxChars);
+    if (!part || used + part.length > maxChars) break;
     parts.push(part);
     used += part.length + 2;
   }
@@ -600,6 +635,21 @@ export function unreadablePageReason({ html = "", text = "", requestedUrl = "", 
   return "";
 }
 
+function completeDocument({ status, headers }, size) {
+  if (status === 204 || status === 205 || !size) return false;
+  const range = headers.get("content-range");
+  const ranged = status === 206 || range !== null;
+  // fetch decodes compressed bodies. A wire length can differ from size,
+  // and we cannot verify an encoded byte range against the decoded bytes.
+  const encoding = headers.get("content-encoding")?.toLowerCase();
+  if (encoding && encoding !== "identity") return !ranged;
+  const length = headers.get("content-length");
+  if (length !== null && (!/^\d+$/.test(length) || Number(length) !== size)) return false;
+  if (!ranged) return true;
+  const match = /^bytes +0+-(\d+)\/(\d+)$/i.exec(range ?? "");
+  return !!match && Number(match[1]) === size - 1 && Number(match[2]) === size;
+}
+
 // PDF, Office and CSV responses are saved whole (never truncated, which
 // would corrupt them) for extract_document to read.
 async function documentResult(response, base, { extension, disposition, started, signal }) {
@@ -610,6 +660,10 @@ async function documentResult(response, base, { extension, disposition, started,
   const { bytes, truncated } = await readLimited(response, MAX_DOCUMENT_BYTES);
   signal.throwIfAborted();
   if (truncated) return tooLarge();
+  if (!completeDocument(response, bytes.length)) {
+    return { ...base, duration_ms: Date.now() - started,
+      error: "The site returned an empty or incomplete document, so it was not saved." };
+  }
   const savedPath = saveDocument(bytes, { url: base.final_url, disposition, extension });
   return { ...base, duration_ms: Date.now() - started, fetched_at: new Date(started).toISOString(), saved_path: savedPath, bytes: bytes.length,
     note: `Saved the ${extension.slice(1).toUpperCase()} document instead of returning text. Read it with extract_document on saved_path.`,
@@ -675,12 +729,13 @@ export function parseDuckDuckGoResults(html) {
   for (const block of blocks) {
     const link = /<a[^>]+class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
     if (!link) continue;
-    let url = decodeEntities(link[1]);
-    try {
-      const wrapped = new URL(url, "https://duckduckgo.com");
-      url = wrapped.searchParams.get("uddg") || wrapped.href;
-    } catch {}
-    if (!/^https?:\/\//.test(url) || /duckduckgo\.com\/y\.js/.test(url)) continue;
+    const href = decodeEntities(link[1]).trim();
+    const wrapped = URL.parse(href, "https://duckduckgo.com");
+    if (!wrapped) continue;
+    // A relative redirect can supply a destination. A broken href alone
+    // must not become a result on duckduckgo.com.
+    const url = wrapped.searchParams.get("uddg") || (/^(?:https?:)?\/\//i.test(href) ? wrapped.href : "");
+    if (!/^https?:\/\//i.test(url) || /duckduckgo\.com\/y\.js/.test(url)) continue;
     const snippet = /class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div|td)>/i.exec(block)?.[1] ?? "";
     results.push({
       title: decodeEntities(link[2].replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim(),
@@ -733,8 +788,30 @@ function searchBlocked(what) {
   return Object.assign(new Error(`${what} Another search provider can be chosen in Settings, Web search.`), { blocked: true });
 }
 
+const searchText = value => typeof value === "string" || typeof value === "number" ? String(value) : "";
+
+// Count distinct web addresses in provider order. Defer each JSON
+// provider's snippet conversion until we know the row will be kept.
+function searchResults({ items, describe = item => item }, count) {
+  const results = [];
+  const seen = new Set();
+  for (const item of items ?? []) {
+    const address = typeof item?.url === "string" ? item.url.trim() : "";
+    if (!/^https?:\/\//i.test(address)) continue;
+    const url = URL.parse(address);
+    if (!url || url.username || url.password || seen.has(url.href)) continue;
+    seen.add(url.href);
+    const details = describe(item);
+    const date = searchText(details.date).slice(0, 40);
+    results.push({ title: searchText(item.title).slice(0, 300), url: url.href, snippet: searchText(details.snippet).slice(0, 500),
+      ...(date ? { date } : {}) });
+    if (results.length === count) break;
+  }
+  return results;
+}
+
 const SEARCH_BACKENDS = {
-  async duckduckgo(query, count, signal) {
+  async duckduckgo(query, _count, signal) {
     const response = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, { signal,
       headers: { "user-agent": USER_AGENT, accept: "text/html" } });
     const { bytes } = await readLimited(response, MAX_SEARCH_BYTES);
@@ -745,25 +822,25 @@ const SEARCH_BACKENDS = {
       throw searchBlocked(`DuckDuckGo answered with a bot check instead of results${status}: it is limiting automated searches from this network. Rewording the query will not get past it.`);
     }
     if (status) throw searchBlocked(`DuckDuckGo refused the search${status}.`);
-    return results.slice(0, count);
+    return { items: results };
   },
   async brave(query, count, signal, config) {
     const key = requireSearchKey("brave", config);
     const data = await getJson(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${count}`, signal,
       { "x-subscription-token": key });
-    return (data.web?.results ?? []).map((item) => ({ title: item.title, url: item.url, snippet: htmlToText(item.description ?? "").text, date: item.age }));
+    return { items: data.web?.results, describe: item => ({ snippet: htmlToText(searchText(item.description)).text, date: item.age }) };
   },
   async tavily(query, count, signal, config) {
     const key = requireSearchKey("tavily", config);
     const data = await getJson("https://api.tavily.com/search", signal, { authorization: `Bearer ${key}` },
       { query, max_results: count });
-    return (data.results ?? []).map((item) => ({ title: item.title, url: item.url, snippet: String(item.content ?? "").slice(0, 400), date: item.published_date }));
+    return { items: data.results, describe: item => ({ snippet: searchText(item.content).slice(0, 400), date: item.published_date }) };
   },
-  async searxng(query, count, signal, config) {
+  async searxng(query, _count, signal, config) {
     if (!config.SEARCH_URL) throw new Error(`SEARCH_PROVIDER=searxng needs SEARCH_URL (your SearXNG instance) in ${DATA_DIR_LABEL}/config.`);
     const base = checkUrl(config.SEARCH_URL);
     const data = await getJson(new URL(`search?q=${encodeURIComponent(query)}&format=json`, base.href.endsWith("/") ? base : `${base.href}/`), signal);
-    return (data.results ?? []).slice(0, count).map((item) => ({ title: item.title, url: item.url, snippet: item.content ?? "", date: item.publishedDate }));
+    return { items: data.results, describe: item => ({ snippet: item.content, date: item.publishedDate }) };
   },
 };
 
@@ -783,11 +860,7 @@ export async function webSearchTool(args = {}, context = {}) {
     const signal = requestSignal(context.signal, FETCH_TIMEOUT_MS);
     const found = await SEARCH_BACKENDS[provider](query, count, signal, config);
     signal.throwIfAborted();
-    const results = found
-      .filter((item) => item?.url && /^https?:\/\//.test(item.url))
-      .slice(0, count)
-      .map((item) => ({ title: String(item.title ?? "").slice(0, 300), url: item.url, snippet: String(item.snippet ?? "").slice(0, 500),
-        ...(item.date ? { date: String(item.date).slice(0, 40) } : {}) }));
+    const results = searchResults(found, count);
     return { query, provider, count: results.length, results, duration_ms: Date.now() - started,
       note: results.length ? "Snippets are leads, not verified facts. Read important sources with web_fetch." : "No results. Try different wording." };
   } catch (error) {
