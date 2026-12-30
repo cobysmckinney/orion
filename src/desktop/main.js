@@ -372,18 +372,20 @@ function showChat(chatId) {
 const markLaunch = createLaunchTimings();
 markLaunch('main_started');
 
-// The boot guard (src/update/boot-guard.js) falls back to the previous
-// release after starts that never became healthy: healthy is the renderer
-// mounted and this process up HEALTHY_AFTER_MS after that, or a clean quit
-// after it mounted.
-let rendererMounted = false;
+// The boot guard counts a start as healthy after the same renderer stays
+// mounted for HEALTHY_AFTER_MS, or on a clean quit after it mounted. The
+// timer identifies that mount until a crash invalidates it (#1125).
+let rendererHealthTimer = null;
 const markHealthy = () => { try { markLaunchHealthy('desktop', LAUNCHED_RELEASE); } catch { /* the record is best effort */ } };
 function rendererDidMount() {
-  if (rendererMounted) return;
-  rendererMounted = true;
-  setTimeout(markHealthy, HEALTHY_AFTER_MS).unref?.();
+  if (rendererHealthTimer !== null) return;
+  const timer = setTimeout(() => {
+    if (rendererHealthTimer === timer) markHealthy();
+  }, HEALTHY_AFTER_MS);
+  rendererHealthTimer = timer;
+  timer.unref?.();
 }
-app.on('will-quit', () => { if (rendererMounted) markHealthy(); });
+app.on('will-quit', () => { if (rendererHealthTimer !== null) markHealthy(); });
 // 'quit' comes once nothing can cancel the quit any more.
 app.on('quit', closeLaunchRecord);
 
@@ -1414,6 +1416,8 @@ app.whenReady().then(async () => {
   };
   window.webContents.on('render-process-gone', (_event, details) => {
     if (details.reason === 'clean-exit') return;
+    clearTimeout(rendererHealthTimer);
+    rendererHealthTimer = null;
     const saved = reportIncident('renderer_gone', { error: details.reason, phase: 'desktop' });
     pruneDumpsSoon();
     if (closing || window.isDestroyed()) return;
