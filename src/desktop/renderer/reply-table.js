@@ -7,15 +7,33 @@ const decimal = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[Ee][+-]?\d+)?$/;
 const number = text => decimal.test(text) && Number.isFinite(Number(text)) ? Number(text) : null;
 const alphabet = new Intl.Collator(undefined, { sensitivity: 'base' });
 
+// "$1,299.50", "12 €" or "-4%": the number and its one sign. Null for any
+// other form, and for "$1.299", which is 1299 to some readers.
+const priced = /^([+-]?)(\p{Sc}?)\s?([+-]?)(\d{1,3}(?:,\d{3})+|\d+)?(\.\d+)?\s?(\p{Sc}|%)?$/u;
+function amount(text) {
+  const [, outer, before, inner, whole = '', decimals = '', after] = text.match(priced) ?? [];
+  if (outer && inner || Boolean(before) === Boolean(after) || !(whole || decimals)) return null;
+  if (/^[1-9]\d{0,2}$/.test(whole) && decimals.length === 4) return null;
+  return { sign: before || after, value: Number((outer || inner) + (whole.replaceAll(',', '') || '0') + decimals) };
+}
+
+// A column of prices or percentages as numbers (null for a blank cell), or
+// null unless every filled cell is an amount with the same sign.
+function columnAmounts(values) {
+  const amounts = values.map(value => value && amount(value));
+  const [first, ...rest] = amounts.filter(item => item !== '');
+  if (!first || rest.some(item => item?.sign !== first.sign)) return null;
+  return amounts.map(item => item ? item.value : null);
+}
+
 // Always start with the source order, including when changing columns.
 // Sorting a mix of numbers and text uses two groups so comparisons agree.
 export function orderedRows(source, column, order) {
   if (order === 'none') return source;
   const sign = order === 'ascending' ? 1 : -1;
-  const keys = source.map(row => {
-    const value = tableRowData(row).values[column].trim();
-    return { row, value, numeric: number(value) };
-  });
+  const values = source.map(row => tableRowData(row).values[column].trim());
+  const amounts = columnAmounts(values) ?? values.map(number);
+  const keys = source.map((row, index) => ({ row, value: values[index], numeric: amounts[index] }));
   keys.sort((a, b) => {
     if (!a.value || !b.value) return Number(!a.value) - Number(!b.value);
     if (a.numeric !== null && b.numeric !== null) return sign * (a.numeric - b.numeric);
