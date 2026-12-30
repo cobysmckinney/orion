@@ -153,6 +153,16 @@ test("passwords given as positional arguments and short options are removed", ()
   }
 });
 
+test("redaction takes no longer for a long name that starts like a stand-in", () => {
+  // Each further letter doubled the time: this one took most of a minute (#1597).
+  const started = performance.now();
+  assert.equal(redactText("connect({ apiKey: myApplicationConfigurationServiceClient.current })"), "connect({ apiKey: <redacted> })");
+  redactText("token: my" + "a".repeat(20_000) + "1");
+  assert.ok(performance.now() - started < 1_000, `took ${Math.round(performance.now() - started)} ms`);
+  for (const text of ["token: my_secret_token", "password=yourCompanyPassword", "api_key: example-service_api-key-here"]) assert.equal(containsSecret(text), false, text);
+  for (const text of ["token: my__token", "password=yourMomsMaidenName1", "secret: myTokenIsLong"]) assert.equal(containsSecret(text), true, text);
+});
+
 test("redaction takes linear time on long unbroken strings", () => {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
   let blob = "";

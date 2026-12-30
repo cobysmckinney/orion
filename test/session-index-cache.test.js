@@ -90,3 +90,30 @@ test("a snippet is redacted, and a match only in redacted text quotes nothing", 
   for (const snippet of found.snippets) assert.doesNotMatch(snippet.text, /routersecretvalue/);
   assert.match(found.snippets[0].text, /router setup/);
 });
+
+test("a slow history is indexed over several searches, each of which keeps its progress", () => {
+  forgetIndexedSessions(Object.keys(readIndex().docs));
+  for (let index = 0; index < 3; index++) saveSession(conversation("tulip order " + index));
+  const total = refreshSessionIndex().index;
+  const count = Object.keys(total.docs).length;
+  forgetIndexedSessions(Object.keys(total.docs));
+  for (let done = 1; done <= count; done++) {
+    assert.equal(refreshSessionIndex({ maxMs: 0 }).pending, count - done);
+    assert.equal(Object.keys(readIndex().docs).length, done, "saved for the next search");
+  }
+});
+
+test("a search answers when the index cannot be saved", () => {
+  forgetIndexedSessions(Object.keys(readIndex().docs));
+  const saved = saveSession(conversation("a question about marigolds"));
+  fs.rmSync(INDEX_PATH, { force: true });
+  // Windows refuses to replace a file another program holds open.
+  const rename = mock.method(fs, "renameSync", (_from, to) => {
+    throw Object.assign(new Error("EPERM: operation not permitted, rename " + to), { code: "EPERM" });
+  });
+  syncBuiltinESMExports();
+  try { assert.equal(searchSessions("marigolds").results[0]?.session_id, saved.id); }
+  finally { rename.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(searchSessions("marigolds").results[0]?.session_id, saved.id);
+  assert.ok(Object.hasOwn(readIndex().docs, saved.id), "the next search saves it");
+});

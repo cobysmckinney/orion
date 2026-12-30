@@ -19,6 +19,9 @@ const MAX_DOCS = 2_000;
 // large history does not read every session at once; the rest follow on
 // later searches.
 export const MAX_REINDEX_PER_REFRESH = 200;
+// A history of long conversations can take longer than the search may
+// (src/features/learning.js). Stop in time to save and search what is read.
+const MAX_REINDEX_MS = 10_000;
 export { tokenize };
 
 const textOf = (content) => typeof content === "string" ? content
@@ -109,7 +112,8 @@ let working = new Map();
 
 // Pending counts only changed records this bot can read. A cold listing
 // may have records of unknown ownership: never report their count.
-export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxDocs = MAX_DOCS, allowed = () => true, check } = {}) {
+export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxDocs = MAX_DOCS, maxMs = MAX_REINDEX_MS, allowed = () => true, check } = {}) {
+  const startedAt = performance.now();
   const stored = readIndex();
   const index = { ...stored, docs: { ...stored.docs } };
   const { sessions, incomplete } = recallCandidates(maxReindex, check);
@@ -133,7 +137,8 @@ export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxD
   for (const { id, key } of [...fresh, ...retry]) {
     check?.();
     const doc = index.docs[id];
-    if (reindexed >= maxReindex) {
+    // At least one per search, so a slow history still gets indexed.
+    if (reindexed >= maxReindex || (reindexed && performance.now() - startedAt >= maxMs)) {
       if (doc?.key === key) continue;
       // Do not rank a pending entry under its old title or bot.
       if (doc) { delete index.docs[id]; changed++; }
@@ -158,7 +163,9 @@ export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxD
   }
   if (Object.keys(stable).length !== Object.keys(stored.docs).length ||
       Object.keys(stable).some(id => stable[id] !== stored.docs[id])) {
-    writeIndex({ ...index, docs: stable }, sessionKeyHolds);
+    // The index only saves reading the sessions again. Another process or a
+    // virus scanner holding its file must not fail the search.
+    try { writeIndex({ ...index, docs: stable }, sessionKeyHolds); } catch { /* the next search writes it */ }
   }
   return { index, changed, pending, omitted, incomplete };
 }
