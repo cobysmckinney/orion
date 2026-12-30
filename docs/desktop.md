@@ -150,7 +150,7 @@ If the original folder is gone, open **Task queue** and compare the previous and
 
 Choose **Pause after current action** beside the running reply to pause this task. Actions already running can finish. Gizmo closes pending approvals and waits before starting another action. Choose **Resume task** when ready. A saved research comparison has no pause, only **Stop**. A queue you paused stays paused until you choose **Resume queue**.
 
-Open a step on the checklist to inspect its status, result or reason for waiting. For a pending step, suggest skipping it, move it or add instructions. Plan changes are requests to the bot. All normal checks and approvals still apply.
+Open a step on the checklist to inspect its status, result or reason for waiting. For a pending step, suggest skipping it, move it or add instructions. If the plan changes or the run pauses or ends while you type, your text stays on screen to copy. Plan changes are requests to the bot. All normal checks and approvals still apply.
 
 If Gizmo needs information, it asks in the chat and marks the bot as waiting for you. Answer the card above the message box. You can switch chats and finish an answer when you return. The window keeps it in memory only while that question is open. Password and credential fields clear when you switch away. Skipping a question lets the bot continue with a stated assumption. Choose **Allow once** for a single action. Where **Allow for longer…** is available, review who can use the [permission](approvals.md#approval-rules), what it covers and how long it lasts.
 

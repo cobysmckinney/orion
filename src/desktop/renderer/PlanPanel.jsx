@@ -15,6 +15,12 @@ function StepDetails({ chatId, selected, revision, plan, busy, pausing, close })
   const [text, setText] = useState('');
   const pending = item.status === 'pending';
   const current = selected.revision && revision === selected.revision;
+  // A run can end or pause while the user types. Their text stays on screen
+  // with the reason until they close the step or the same run goes on.
+  const waiting = !busy ? 'There’s no running task to update. Continue the conversation to work on this step.'
+    : pausing ? 'The task is pausing. Resume it before changing a step.' : '';
+  const outdated = waiting ? waiting + ' Copy any instructions you want to keep.'
+    : !current ? 'The plan changed. Copy any instructions you want to keep and reopen the step.' : '';
   const change = useSubmission(async action => {
     await api.chats.controlPlan(chatId, selected.revision, index, action, action === 'instruct' ? text.trim() : '');
     close();
@@ -36,22 +42,21 @@ function StepDetails({ chatId, selected, revision, plan, busy, pausing, close })
       <ul>{item.activity.map((entry, i) => <li key={i}>{entry}</li>)}</ul>
       <p className="caption">For verification and undo, check the action history under the reply.</p>
     </>}
-    {pending && !busy && <p>There’s no running task to update. Continue the conversation to work on this step.</p>}
-    {pending && pausing && <p>The task is pausing. Resume it before changing a step.</p>}
-    {pending && busy && !pausing && <form className="editor" aria-busy={change.saving} onSubmit={event => {
+    {pending && waiting && !text.trim() && <p>{waiting}</p>}
+    {pending && (!waiting || text.trim()) && <form className="editor" aria-busy={change.saving} onSubmit={event => {
       event.preventDefault();
-      if (current && text.trim()) change.run('instruct');
+      if (!outdated && text.trim()) change.run('instruct');
     }}>
-      {!current && <p role="alert">The plan changed. Copy any instructions you want to keep and reopen the step.</p>}
+      {outdated && <p role="alert">{outdated}</p>}
       <label className="field">
         <span>Add instructions for this step</span>
-        <textarea rows={3} maxLength={2000} value={text} onChange={event => setText(event.target.value)} readOnly={change.saving || !current} />
+        <textarea rows={3} maxLength={2000} value={text} onChange={event => setText(event.target.value)} readOnly={change.saving || !!outdated} />
       </label>
       <div className="wrap-row">
-        <Button type="submit" small variant="primary" disabled={change.saving || !current || !text.trim()}>Send instructions</Button>
+        <Button type="submit" small variant="primary" disabled={change.saving || !!outdated || !text.trim()}>Send instructions</Button>
       </div>
       <p className="subtext">Changes are requests. Dependencies, required checks and approvals still apply. Work already started can finish.</p>
-      <fieldset disabled={change.saving || !current || !!text.trim()}>
+      <fieldset disabled={change.saving || !!outdated || !!text.trim()}>
         <div className="wrap-row">
           <Button small disabled={!before} onClick={() => change.run('up')}>Move up</Button>
           <Button small disabled={!after} onClick={() => change.run('down')}>Move down</Button>
