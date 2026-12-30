@@ -21,7 +21,7 @@ export const USAGE = [
   "  debug                  save a debug pack: metadata only, for reporting a problem",
   "  debug --read [file]    show what a debug pack holds (debug --help lists every option)",
   "  export <folder>        copy your data (no API keys unless --with-keys) to move it to another computer",
-  "  import <folder>        bring an export into this computer's Gizmo (--replace for existing data)",
+  "  import <folder>        bring an export into this computer's Gizmo (--replace for existing data, --scheduling-off to start no task)",
   "  data-folder            where your data is; --revert moves it back to its old name (support)",
   `  uninstall [--data]     remove this installed copy; --data also deletes ${DATA_DIR_LABEL}`,
   "  update [--channel X]   bring this installed copy up to date now (stable or beta)",
