@@ -8,7 +8,8 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { once } from "node:events";
-import { fixtureHome } from "./helpers/fixture-home.js";
+import { baseConfig, fixtureHome } from "./helpers/fixture-home.js";
+import { approvingUi } from "./helpers/agent-ui.js";
 import { releaseFiles } from "./installer-release.js";
 import { APPLICATION, compileApplication, distributionFiles, readPrepared, workingFiles, writePrepared } from "../scripts/release-app.js";
 import { loadInstalledCopy } from "../scripts/verify-install.js";
@@ -41,6 +42,7 @@ test("the source archive contains one application bundle, its launcher, worker e
     "src/desktop/dist/index.html", "src/desktop/dist/assets/index.js", "src/desktop/dist/assets/pcm-capture-worklet.js",
     "src/desktop/preload.cjs", "src/desktop/crashed.html", "src/desktop/icons/orion.ico", "src/desktop/electron-runtime.json",
     "src/apps/key-worker.js", "src/desktop/history-worker.js", "src/desktop/run-summary-worker.js",
+    "src/result-store-worker.js",
     "src/script-check-worker.ps1", "src/skills/ask_bot.md", "src/dictation/parakeet-model.json", "src/dictation/worker.js",
     "src/desktop/pdf-print-main.js", "src/pdf-worker.js", "src/artifacts/preview-worker.js", "src/session-writer.js", "scripts/install-orion.ps1", "README.md"]) {
     assert.ok(paths.includes(path), path);
@@ -205,4 +207,60 @@ test("the installed report reader can serve multiple views without the checkout"
       assert.equal(review ? result[0].summary : result.recent.values().next().value.report, "Check this.");
     }
   } finally { await worker.terminate(); }
+});
+
+// When a worker is missing the agent still returns a bounded preview.
+// Only a real save and a second call in the same chat exercise the full path.
+test("the installed agent saves a large tool result and reads back rows outside its preview", async (t) => {
+  assert.equal(existsSync(join(copy, "node_modules")), false);
+  assert.equal(existsSync(join(copy, "src", "result-store.js")), false);
+  const { modules } = await load(APPLICATION);
+  const { CONFIG_DIR, CONFIG_PATH, TOOL_RESULTS_DIR, MAX_TOOL_RESULT_CHARS, SENT_RESULT_CHARS } = await modules["constants.js"]();
+  const { createAgent } = await modules["agent.js"]();
+  const { finishReply } = await modules["api.js"]();
+  mkdirSync(CONFIG_DIR, { recursive: true });
+  writeFileSync(CONFIG_PATH, baseConfig);
+  const name = "export_rows";
+  const rows = Array.from({ length: 1_000 }, (_, id) => `row ${id} ${"é".repeat(80)}`);
+  const receipt = { ok: true, action: "exported", count: rows.length, path: join(root, "export.csv"), revision: "a".repeat(64) };
+  const tool = {
+    name, execute: () => ({ ...receipt, rows }),
+    definition: { type: "function", effect: "mutating",
+      function: { name, description: "Export rows", parameters: { type: "object", properties: {} } } },
+  };
+  const call = (name, args) => finishReply({ role: "assistant", content: null, tool_calls: [
+    { id: name, type: "function", function: { name, arguments: JSON.stringify(args) } },
+  ] }, "tool_calls");
+  let step, sent, read;
+  const ui = approvingUi({ toolFinished(tool, result) { if (tool.name === name) step = result; } });
+  const agent = createAgent(ui, {
+    processHooks: false, disableLearning: true,
+    loadCustomTools: async () => [tool],
+    executeLlmCall: async (messages) => {
+      const replies = messages.filter((message) => message.role === "tool");
+      if (!replies.length) return call(name, {});
+      sent = JSON.parse(replies[0].content);
+      if (replies.length === 1 && sent.full_output_path) {
+        return call("read_file", { path: sent.full_output_path, start_line: rows.length, max_lines: 12 });
+      }
+      if (replies[1]) read = JSON.parse(replies[1].content);
+      return finishReply({ role: "assistant", content: "Done." }, "stop");
+    },
+  });
+  t.after(() => agent.quit());
+  agent.setDirectory(root);
+  await agent.start();
+  await agent.submit("Export the rows and check the last one");
+  assert.ok(sent?.full_output_path, "the bundled worker saved the result");
+  assert.equal(dirname(sent.full_output_path), join(TOOL_RESULTS_DIR, agent.conversationId));
+  const saved = readFileSync(sent.full_output_path, "utf8");
+  assert.deepEqual(JSON.parse(saved), { ...receipt, rows });
+  assert.match(sent.full_output_note, /read_file/);
+  for (const [view, limit] of [[step, MAX_TOOL_RESULT_CHARS], [sent, SENT_RESULT_CHARS]]) {
+    assert.partialDeepStrictEqual(view, { ...receipt, truncated: true, full_output_path: sent.full_output_path, full_output_chars: saved.length });
+    assert.ok(JSON.stringify(view).length <= limit);
+    assert.ok(view.rows.length > 0 && view.rows.length < rows.length);
+    assert.ok(!view.rows.includes(rows.at(-1)));
+  }
+  assert.ok(read?.content?.includes(rows.at(-1)), read?.error);
 });
