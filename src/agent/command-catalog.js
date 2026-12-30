@@ -34,19 +34,19 @@ export const COMMANDS = [
   { name: "/scope-drop", description: "Stop counting an open action", usage: "<number|all>", help:
     "Remove an open action (its number in /task, or all) from completion scope,\n" +
     "retaining its historical outcome and unknown-effect retry protection." },
-  { name: "/save", description: "Save and pin these messages", help:
-    `Save the idle conversation privately in ${DATA_DIR_LABEL}/sessions and pin it:\n` +
-    "Pinned conversations stay saved when Gizmo makes room for newer ones." },
+  { name: "/save", description: "Keep this conversation in History", help:
+    `Save the idle conversation privately in ${DATA_DIR_LABEL}/sessions.\n` +
+    "Kept conversations are protected from automatic cleanup." },
   { name: "/sessions", description: "List or delete saved sessions", helpUsage: "/sessions [delete <id> [<id> ...]]", help:
-    "List saved conversations (pinned ones say so) and recovery checkpoints, or\n" +
-    "delete a saved record." },
+    "List saved conversations and recovery checkpoints, or delete a saved\n" +
+    "record. The [kept] label marks protection from automatic cleanup." },
   { name: "/resume", description: "Reopen saved work", usage: "<id> [--here]", help:
     "On desktop, reopen saved work with its bot. Saved operations stay idle.\n" +
     "Use --here to accept a different workspace. The current model and endpoint\n" +
     "stay unchanged. Check uncertain tool outcomes before continuing. Gizmo\n" +
     "restores the tool mode for this session.\n" +
     "Gizmo saves progress automatically at each tool step and turn. Older\n" +
-    "conversations expire when storage fills up. Use /save to pin one." },
+    "conversations can expire when storage fills up. Use /save to keep one." },
   { name: "/settings", description: "Configure Gizmo", help:
     "Open Settings. Change API URL, API key, model or tool mode." },
   { name: "/config", description: `Show or change a setting in ${DATA_DIR_LABEL}/config`, usage: "[all|<KEY> [value|default]]", help:

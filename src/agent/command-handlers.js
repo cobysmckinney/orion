@@ -44,8 +44,8 @@ export function installCommandHandlers(ctx) {
     try {
       if (command === "/save") {
         if (argument) throw new Error("Usage: /save");
-        // A save the user asks for pins the conversation (Pin; "kept" in stored data): History's
-        // budget never removes it, and its later records are kept too.
+        // An explicit save protects the conversation from automatic
+        // cleanup. Later records of this conversation are kept too.
         const saved = saveSession({ ...ctx.sessionState(), kept: true });
         ctx.conversationKept = true;
         ctx.noteConversationSaved(saved.id);
@@ -66,7 +66,7 @@ export function installCommandHandlers(ctx) {
         if (argument) throw new Error("Usage: /sessions [delete <id> [<id> ...]]");
         const entries = listSessions();
         const listing = entries.length ? entries.map((entry) =>
-          `${entry.id}${entry.kept ? " [pinned]" : ""}${entry.recovery ? " [recovery]" : ""}\n  ${entry.title} | ${entry.model} | ${entry.toolMode}\n  ${entry.workspace} | ${entry.messageCount} messages`).join("\n\n") + "\n\n/resume <id> | /sessions delete <id>" : "No saved sessions. Use /save after a turn.";
+          `${entry.id}${entry.kept ? " [kept]" : ""}${entry.recovery ? " [recovery]" : ""}\n  ${entry.title} | ${entry.model} | ${entry.toolMode}\n  ${entry.workspace} | ${entry.messageCount} messages`).join("\n\n") + "\n\n/resume <id> | /sessions delete <id>" : "No saved sessions. Use /save after a turn.";
         // Conversations the store layer set aside (#778): the line History shows.
         const unreadable = unreadableSessionsText(unreadableSessions());
         return display("Sessions", unreadable ? `${unreadable}.\n\n${listing}` : listing);

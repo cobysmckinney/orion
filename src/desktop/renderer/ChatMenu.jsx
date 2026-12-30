@@ -35,6 +35,7 @@ export function ConversationActions({ chat, bot, summary, busy, activityOpen, on
   // messages or a named conversation that hasn't received a reply yet.
   const canManage = !bot && (canCopy || summary?.sessionId || summary?.customTitle);
   const kept = summary?.kept === true;
+  const keepAction = kept ? 'Stop keeping in History' : 'Keep in History';
   const instructions = bot?.mission?.trim();
   const canRun = instructions && instructions !== DEFAULT_MISSION && !bot.runsDisabled;
   const unavailable = canRun && runNowUnavailable(bot);
@@ -50,8 +51,13 @@ export function ConversationActions({ chat, bot, summary, busy, activityOpen, on
       {!busy && chat.side?.status !== 'answering' && canSettle(summary) && <MenuItem id="settle-chat" onClick={act(onFinish)}>
         <Icon name="check" size={16} /><span>Finish…<small>Save in History and close tabs</small></span></MenuItem>}
       {summary?.sessionId && <MenuItem id="keep-conversation" role="menuitemcheckbox" aria-checked={kept}
+        aria-label={keepAction} aria-describedby="keep-conversation-hint"
         disabled={busy || summary.workspaceMismatch} onClick={act(() => actions.keep(chat.id, !kept))}>
-        <Icon name="pin" size={16} /><span>{kept ? 'Unpin' : 'Pin'}<small>{kept ? 'Allow automatic cleanup' : 'Protect from automatic cleanup'}</small></span></MenuItem>}
+        <Icon name="bookmarks" size={16} /><span>{keepAction}<small id="keep-conversation-hint">
+          {kept ? 'Automatic cleanup can remove this conversation when History reaches either limit.'
+            : 'Protect this conversation from automatic cleanup.'}
+        </small></span>
+      </MenuItem>}
       <MenuItem id="rename-chat" onClick={act(onRename)}>
         <Icon name="pencil" size={16} /><span>Rename conversation</span></MenuItem>
     </>}

@@ -5,7 +5,7 @@
 //
 //   autoDoneDays  a chat left idle this many days becomes Done by itself
 //                 (0: never). Never a chat at work, waiting on the user, with
-//                 a result not yet seen, pinned, a bot's or waiting in its browser
+//                 a result not yet seen, kept, a bot's or waiting in its browser
 //                 (chats.js autoDone).
 //   modelDone     Gizmo may suggest Finish after a reply (on unless
 //                 turned off). Only the user can accept that suggestion.

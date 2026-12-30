@@ -149,7 +149,7 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
         description="Gizmo can offer to finish a conversation. You decide whether to close it."
         checked={preferences.modelDone} onChange={modelDone => onPreferences({ modelDone })} />
       <SettingSelect id="idle-cleanup" label="Move idle conversations to Done"
-        description="Closes their tabs. Skips the current chat, drafts, pinned conversations, specialists and work that needs you."
+        description="Closes their tabs. Skips the current chat, drafts, kept conversations, specialists and work that needs you."
         value={preferences.autoDoneDays} onChange={days => onPreferences({ autoDoneDays: Number(days) })} choices={IDLE_CHOICES} />
     </SettingsGroup>}
     <SettingsGroup title="Replies">
@@ -394,8 +394,8 @@ function HistoryBudget() {
   const { conversations, kept, bytes, limits } = data;
   const notice = unreadableSessionsText(data.unreadable);
   return <p id="history-budget" className="settings-empty">
-    Saved conversations use {byteLabel(bytes)} of {byteLabel(limits.bytes)} and {conversations.toLocaleString()} of {limits.conversations.toLocaleString()} entries ({kept.toLocaleString()} pinned).
-    {' '}At either limit, Gizmo clears the oldest eligible entries first. Active bot messages and pinned conversations stay.
+    Saved conversations use {byteLabel(bytes)} of {byteLabel(limits.bytes)} and {conversations.toLocaleString()} of {limits.conversations.toLocaleString()} entries ({kept.toLocaleString()} kept).
+    {' '}At either limit, Gizmo clears the oldest eligible entries first. Kept conversations and active bot messages stay.
     {notice && <><br />{notice}.</>}
   </p>;
 }

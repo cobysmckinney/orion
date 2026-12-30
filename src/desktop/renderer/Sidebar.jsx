@@ -93,7 +93,7 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, 
         {sub && <span className="chat-sub">{unsent && <b>Draft · </b>}{sub}</span>}
         {tone === 'working' && sub !== 'Working' && sub !== 'Running' && <span className="sr-only"> Working</span>}
         {pinned && <span className="sr-only"> Pinned bot</span>}
-        {chat?.kept && <span className="sr-only"> Pinned conversation</span>}
+        {chat?.kept && <span className="sr-only"> Conversation kept in History</span>}
       </span>
     </button>
     <span className="chat-actions">

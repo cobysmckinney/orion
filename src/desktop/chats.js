@@ -230,7 +230,7 @@ export function createChatManager(options) {
       ...(chat.workspaceMismatch && { workspaceMismatch: true }),
       // Also matches a manual save when the current recovery record was never written.
       conversationId: chat.agent?.conversation.length ? chat.agent.conversationId : null,
-      // Pin; a chat not opened yet says what its saved conversation says.
+      // Keep in History; a chat not opened yet says what its saved conversation says.
       kept: chat.agent?.conversation.length ? Boolean(chat.agent.kept)
         : Boolean(chat.restoreSessionId && savedSessionInfo(chat.restoreSessionId)?.kept === true),
       // settled is Done; settledAuto: it became Done by itself (autoDone);
@@ -1076,7 +1076,7 @@ export function createChatManager(options) {
       // A chat not opened since launch has its conversation saved already.
       const unopened = (!chat.agent.ready || chat.workspaceMismatch) && Boolean(chat.restoreSessionId);
       if (chat.agent.kept || (unopened && savedSessionInfo(chat.restoreSessionId)?.kept)) {
-        throw new Error("Unpin this conversation before finishing.");
+        throw new Error("Stop keeping this conversation in History before finishing.");
       }
       if (!chat.agent?.conversation.length && !unopened) throw new Error("There’s no conversation to mark Done yet.");
       if (!unopened && !chat.agent.persistConversation({ unsavedOnly: true })) {
@@ -1100,7 +1100,7 @@ export function createChatManager(options) {
 
   // Whether a chat may become Done by itself: idle since before cutoff, with
   // a conversation, and none of: at work, waiting on the user (in the chat or
-  // in its browser: browserWaits), a result not yet seen, pinned, a bot's,
+  // in its browser: browserWaits), a result not yet seen, kept, a bot's,
   // shown, or finishing in another process.
   function idleEnough(chat, cutoff, browserWaits) {
     if (chat.closing || chat.opening || chat.settled || chat.botId || chat.background || chat.id === activeChatId) return false;
@@ -1108,7 +1108,7 @@ export function createChatManager(options) {
     if (isWorking(chat) || chat.ui.prompting || chat.starting || chat.sideRequest || chat.unseen) return false;
     if (!(chat.lastActivity < cutoff)) return false;
     if (chat.agent.conversation.length) return !chat.agent.kept;
-    // A chat not opened since launch: its saved conversation says whether it is pinned.
+    // A chat not opened since launch: its saved conversation says whether it is kept.
     if (chat.agent.ready || !chat.restoreSessionId) return false;
     return savedSessionInfo(chat.restoreSessionId)?.kept !== true;
   }

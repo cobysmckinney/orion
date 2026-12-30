@@ -12,7 +12,7 @@ import { OpenConversations, openConversations } from './OpenConversations.jsx';
 
 const api = window.orion;
 const FILTERS = [
-  ['all', 'All'], ['chats', 'Conversations'], ['pinned', 'Pinned'],
+  ['all', 'All'], ['chats', 'Conversations'], ['pinned', 'Kept'],
   ['reports', 'Reports'], ['tasks', 'Tasks'], ['files', 'Files'],
   ['memories', 'Memories'], ['skills', 'Skills'],
 ];
@@ -71,7 +71,7 @@ function HistoryRow({ row, chatId, owner, profile, list, handlers, inspect, expa
   const [icon, type] = attached ? ['clip', 'Attachment'] : TYPES[row.type];
   const live = historyChat(row, list, MAIN_BOT);
   // An older match can be outside an open chat's window. Read that page
-  // here, with the same option to open the conversation as a pin.
+  // here, with the same option to open the conversation as a kept one.
   const preview = row.type === 'report' || (row.type === 'chat' && !!row.sessionId && (!live || row.pinned || row.previewMatch));
   const folder = row.type === 'file' && !row.inChat && (!row.artifactId || !live?.ready);
   const open = useSubmission(async () => {
@@ -86,12 +86,12 @@ function HistoryRow({ row, chatId, owner, profile, list, handlers, inspect, expa
     throw new Error('This item is no longer available. Refresh history.');
   });
   const meta = [row.position ? `${type} ${row.position}` : type, attached && row.size >= 0 && `${row.size.toLocaleString()} ${row.size === 1 ? 'byte' : 'bytes'}`,
-    row.pinned && 'Pinned', row.done && 'Done', !attached && row.status].filter(Boolean).join(' · ');
+    row.pinned && 'Kept', row.done && 'Done', !attached && row.status].filter(Boolean).join(' · ');
   const action = folder ? 'Show in folder' : row.inChat ? 'Open conversation' : preview ? (expanded ? 'Hide' : 'Read') : 'Open';
   return <li className="history-item" data-kind={row.type} data-owner={row.owner} data-history-chat={row.chatId}>
     <button className="history-hit" type="button" onClick={() => open.run()} aria-disabled={open.saving || undefined}
       aria-expanded={preview ? expanded : undefined} title={action}>
-      <Icon name={row.pinned ? 'pin' : icon} size={17} />
+      <Icon name={row.pinned ? 'bookmarks' : icon} size={17} />
       <span className="history-copy" id={row.attachmentId && 'copy-' + row.attachmentId}>
         <span className="history-meta caption">
           <span><b>{profile ? profileName(profile) : row.bot}</b> · {meta}</span>{row.at > 0 && <time dateTime={new Date(row.at).toISOString()}>
@@ -250,7 +250,7 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
         onExpand={() => setExpanded(expanded === historyKey(row) ? null : historyKey(row))} />)}
     </ul>
     {request.data && !items.length && !open.length && !paused && <Empty title={incomplete ? 'No results in the items checked' : newer ? 'No more matches'
-      : query.trim() || from || through ? 'No matches' : filter === 'pinned' ? 'No pinned conversations' : 'Nothing here yet'}>
+      : query.trim() || from || through ? 'No matches' : filter === 'pinned' ? 'No kept conversations' : 'Nothing here yet'}>
       {filter === 'all' && !query.trim() && !from && !through ? `Conversations, reports, tasks, files, memories and skills for ${name} will appear here.`
         : <Button variant="text" small onClick={() => { clearDates(); setQuery(''); setFilter('all'); input.current.focus(); }}>Clear filters</Button>}
     </Empty>}

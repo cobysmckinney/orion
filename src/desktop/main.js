@@ -425,7 +425,7 @@ const AUTO_DONE_CHECK_MS = 60 * 60 * 1000;
 let autoDoneTimer = null;
 
 // Makes the chats left idle long enough Done; never one at work, waiting
-// on the user (in the chat or in its browser), pinned or shown (chats.js
+// on the user (in the chat or in its browser), kept or shown (chats.js
 // autoDone). Best effort.
 function runAutoDone() {
   if (closing) return;

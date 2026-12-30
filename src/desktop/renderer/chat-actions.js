@@ -1,5 +1,5 @@
 // What the window does with chats: open, make, rename, mark Done (settle),
-// pin, delete and close them, resume and manage saved conversations, run and teach bots, switch
+// keep, delete and close them, resume and manage saved conversations, run and teach bots, switch
 // models, and everything the shown chat's controls ask for. The chat view
 // reads the per-chat actions from ChatActionsContext (useChatActions); the
 // sidebar and pages get the window's handlers as props.

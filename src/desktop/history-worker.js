@@ -115,7 +115,8 @@ function excerpt(body, at) {
 }
 
 function match(item, words, body = '', preview = body) {
-  const fields = folded([item.title, item.name, dateWords(item.at), item.status, item.pinned && 'pinned', item.done && 'done'].filter(Boolean).join('\n'));
+  // Keep the former label searchable for people used to typing it.
+  const fields = folded([item.title, item.name, dateWords(item.at), item.status, item.pinned && 'kept pinned', item.done && 'done'].filter(Boolean).join('\n'));
   const missing = words.filter(word => !fields.includes(word));
   const text = missing.length ? folded(body) : '';
   if (!missing.every(word => text.includes(word))) return null;

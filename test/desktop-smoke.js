@@ -4050,6 +4050,7 @@ try {
   // Slash commands.
   await fill('#input', '/sa');
   assert.ok(await js("document.querySelectorAll('#suggestions button').length >= 1"));
+  assert.match(await js("document.getElementById('suggestions').textContent"), /Keep this conversation in History/);
   await js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true}))");
   assert.match(await js("document.getElementById('input').value"), /^\/save /);
 
@@ -4108,27 +4109,53 @@ try {
   await until("!document.querySelector('.delete-chat-prompt')");
   assert.equal(await js("document.activeElement?.id"), 'chat-menu-toggle', 'cancelling deletion returns focus to the chat menu button');
 
-  // Pinned work survives a fresh chat and can be recalled through the bot.
-  await chooseInMenu('keep-conversation');
-  await until("window.orion.chats.list().then(view => view.chats.some(item => item.kept))");
-  assert.equal(await js("document.activeElement?.id"), 'chat-menu-toggle', 'pinning returns focus to the chat menu button');
-  await openMenuFor('keep-conversation');
-  await until("document.getElementById('keep-conversation').getAttribute('aria-checked') === 'true'");
-  await closeMenu();
+  async function checkConversationRetention() {
+    const { loadSession } = await import('../src/sessions.js');
+    const bots = ['b1b1b1b1', 'main', 'b0b0b0b0'];
+    const pins = 'window.orion.preferences().then(view => view.pinnedBots)';
+    const current = 'window.orion.chats.list().then(view => view.chats.find(item => item.id === view.activeChatId))';
+    for (const id of bots) await botOptions(id, 'Pin bot');
+    await until(pins + '.then(ids => ids.length === 3)');
+    await openMenuFor('keep-conversation');
+    assert.equal(await js("document.getElementById('keep-conversation').getAttribute('aria-label')"), 'Keep in History');
+    await chooseInMenu('keep-conversation');
+    await until(current + '.then(chat => chat.kept)');
+    assert.equal(await js("document.activeElement?.id"), 'chat-menu-toggle', 'keeping returns focus to the chat menu button');
+    assert.deepEqual(await js(pins), bots, 'keeping a conversation uses no sidebar slot');
+    await openMenuFor('keep-conversation');
+    await until("document.getElementById('keep-conversation').getAttribute('aria-checked') === 'true'");
+    assert.equal(await js("document.getElementById('keep-conversation').getAttribute('aria-label')"), 'Stop keeping in History');
+    assert.match(await js("document.getElementById('keep-conversation-hint').textContent"), /automatic cleanup.*either limit/i);
+    await closeMenu();
+    await botOptions('main', 'Unpin bot');
+    await until(pins + '.then(ids => ids.length === 2)');
+    const chat = await js(current);
+    assert.ok(chat.kept && loadSession(chat.sessionId).kept, 'unpinning the owner leaves the conversation protected');
+    await chooseInMenu('keep-conversation');
+    await until(current + '.then(chat => !chat.kept)');
+    assert.equal(loadSession((await js(current)).sessionId).kept, false, 'stopping leaves a readable save');
+    assert.deepEqual(await js(pins), [bots[0], bots[2]]);
+    await chooseInMenu('keep-conversation');
+    await until(current + '.then(chat => chat.kept)');
+    for (const id of [bots[0], bots[2]]) await botOptions(id, 'Unpin bot');
+    await until(pins + '.then(ids => !ids.length)');
+  }
+  await checkConversationRetention();
   await fill('#input', 'A draft for later');
   await clearChat();
   assert.equal(await js("document.getElementById('input').value"), 'A draft for later');
   assert.equal(await js("typeof window.orion.sessions"), 'undefined');
   assert.equal(await js("!!document.getElementById('nav-history')"), false);
-  // Pinned history is a local read. Opening the match while composing
+  // Kept history is a local read. Opening the match while composing
   // must leave both the current conversation and its draft intact.
   await key({ key: 'k', ctrlKey: true });
   await until("document.activeElement?.id === 'history-search'");
+  assert.equal(await js("document.querySelector('.history-page [data-filter=pinned]').textContent"), 'Kept');
   await js("document.querySelector('.history-page [data-filter=pinned]').click()");
   await fill('#history-search', 'no such conversation');
   await until("document.querySelector('.history-page .empty')?.textContent.includes('No matches')");
   await fill('#history-search', 'Hello');
-  await until("document.querySelector('.history-hit')?.textContent.includes('Pinned')");
+  await until("document.querySelector('.history-hit')?.textContent.includes('Kept')");
   await key({ key: 'ArrowDown' }, "document.getElementById('history-search')");
   await until("document.activeElement?.matches('.history-hit')");
   await key({ key: 'ArrowUp' }, 'document.activeElement');

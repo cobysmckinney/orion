@@ -595,6 +595,8 @@ test("a windowed conversation offers earlier pages beside the live messages and 
 });
 
 test("the header offers only useful conversation actions and keeps optional totals with diagnostics", () => {
+  assert.equal(waiting.store.chats[waiting.chatId].commands.find(item => item.command === "/save").description,
+    "Keep this conversation in History", "the demo's command picker uses the same wording");
   const empty = conversationMenu({ summary: {}, groups: [{ entry: { role: "SYSTEM", text: "Welcome" } }] });
   assert.match(empty, /Activity and diagnostics/);
   assert.match(empty, /aria-label="Conversation actions"/);
@@ -618,9 +620,14 @@ test("the header offers only useful conversation actions and keeps optional tota
     assert.doesNotMatch(conversationMenu({ summary: { ...summary, ...hold }, groups }), /settle-chat/);
   }
   const pinned = conversationMenu({ summary: { ...summary, kept: true, settled: true }, groups, sessionUsage, showUsage: true });
-  assert.match(pinned, /aria-checked="true"[^]*Unpin/);
-  assert.doesNotMatch(pinned, /Finish…/);
-  assert.match(pinned, /Activity and diagnostics<small>1,200 tokens in this session/);
+  assert.match(saved, /aria-checked="false" aria-label="Keep in History" aria-describedby="keep-conversation-hint"/);
+  assert.match(saved, /Keep in History<small id="keep-conversation-hint">Protect this conversation from automatic cleanup\./);
+  const kept = conversationMenu({ summary: { ...summary, kept: true, settled: true }, groups, sessionUsage, showUsage: true });
+  assert.match(kept, /aria-checked="true" aria-label="Stop keeping in History" aria-describedby="keep-conversation-hint"/);
+  assert.match(kept, /Stop keeping in History<small id="keep-conversation-hint">Automatic cleanup can remove this conversation when History reaches either limit\./);
+  assert.doesNotMatch(saved + kept, /\b(?:Unpin|Pin)\b/);
+  assert.doesNotMatch(kept, /Finish…/);
+  assert.match(kept, /Activity and diagnostics<small>1,200 tokens in this session/);
   const preview = conversationMenu({ summary: { ...summary, workspaceMismatch: true }, groups });
   assert.match(preview, /id="keep-conversation"[^>]*disabled/);
   assert.match(preview, /Copy messages/);
@@ -635,7 +642,7 @@ test("specialists keep their messages and only offer a background run for actual
   const bot = { id: "scout", mission: "Check the portal." };
   const menu = specialist(bot);
   assert.match(menu, /Copy messages[^]*Activity and diagnostics[^]*Run instructions now[^]*End session/);
-  assert.doesNotMatch(menu, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|Finish…|Pin|Rename|Delete/);
+  assert.doesNotMatch(menu, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|Finish…|Pin|keep-conversation|Rename|Delete/);
   for (const mission of [undefined, "", "  ", DEFAULT_MISSION]) assert.doesNotMatch(specialist({ mission }), /Run instructions now/);
   assert.match(specialist({ ...bot, runNow: true }), /disabled="" title="Already queued\."/);
   assert.match(specialist({ ...bot, lastStatus: "running" }), /disabled="" title="Already running\."/);
@@ -670,7 +677,8 @@ test("only pinned bots get tiles, and compact mode keeps their order and labels"
   const props = { ...botRoster({ bots }, []), list: [{ id: "kept", botId: bots[0].id, kept: true }] };
   const plain = markup(Sidebar, props);
   assert.doesNotMatch(plain, /data-tile|data-pinned|More bots|pinned-heading/);
-  assert.match(plain, /Pinned conversation/);
+  assert.match(plain, /Conversation kept in History/);
+  assert.doesNotMatch(plain, /Pinned conversation/);
   const pinnedBots = [bots[2].id, "main"];
   const rowIds = html => [...html.matchAll(/data-bot-id="(\w+)"/g)].map(match => match[1]);
   const pinned = markup(Sidebar, { ...props, pinnedBots });

@@ -284,15 +284,19 @@ test('a large report cannot exhaust the search or hide another bot’s ordinary 
   assert.deepEqual(result.items.map(row => row.jobId), [ordinary.id]);
 });
 
-test('readable prose, timestamps, titles and pin state are scoped before grouping saves and opening a transcript', async () => {
+test('readable prose, timestamps, titles and kept state are scoped before grouping saves and opening a transcript', async () => {
   const a = profile('Books'), b = profile('Trips');
   const shared = { conversationId: 'same-conversation', toolMode: 'native' };
   saveSession({ ...shared, botChat: a.id, kept: true, messages: [message('Earlier version')] });
   const latest = saveSession({ ...shared, botChat: a.id, kept: false, title: 'Estimates',
     messages: [message('Compare estimates'), message(HOST_RESULT_PREFIX + ' hidden text'), { role: 'assistant', content: 'Café price including VAT.' }] });
   const theirs = saveSession({ ...shared, botChat: b.id, messages: [message('Unrelated travel plans')] });
+  const ordinary = saveSession({ botChat: a.id, kept: false, messages: [message('Monthly receipts')] });
   saveSession({ ...shared, messages: [message('Main notes')] });
   const { search, call } = host(a);
+  assert.deepEqual((await search('receipts', 'chats')).items.map(row => row.sessionId), [ordinary.id]);
+  assert.deepEqual((await search('kept', 'chats')).items.map(row => row.sessionId), [latest.id]);
+  assert.deepEqual((await search('pinned', 'chats')).items.map(row => row.sessionId), [latest.id], 'the old search term still works');
   const result = await search('CAFE\u0301 vat', 'pinned');
   assert.equal(result.items.length, 1);
   const [item] = result.items;
@@ -308,6 +312,17 @@ test('readable prose, timestamps, titles and pin state are scoped before groupin
   await assert.rejects(call('detail', main, theirs.id), /no longer available/);
   await assert.rejects(host().call('detail', main, latest.id), /no longer available/);
   assert.deepEqual((await host().search()).items.map(row => row.title), ['Main notes']);
+});
+
+test('the Kept filter and label also find a live conversation before its first save', async () => {
+  const chat = { id: main, botId: null, title: 'Renewal', lastActivity: Date.now(),
+    agent: { conversation: [message('Compare the offers')], conversationId: 'renewal', kept: true } };
+  const { search } = host(null, [chat]);
+  assert.deepEqual((await search('kept', 'chats')).items.map(row => row.chatId), [main]);
+  assert.deepEqual((await search('', 'pinned')).items.map(row => row.chatId), [main]);
+  chat.agent.kept = false;
+  assert.deepEqual((await search('kept', 'chats')).items, []);
+  assert.deepEqual((await search('', 'pinned')).items, []);
 });
 
 test('a report is searchable even without a chat, by the owning bot alone', async () => {

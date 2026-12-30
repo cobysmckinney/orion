@@ -28,7 +28,7 @@ export function openConversations(list, profiles, savedDraft, scope, query) {
     const activity = chat.browserPaused ? 'Browser paused' : chat.answering ? 'Answering' : status.label;
     const note = draft?.failedCount ? 'Unsent message' : draft?.sending ? 'Sending' : draft?.staging ? 'Adding files'
       : draft?.attachments?.length ? 'Draft with files' : draft?.text ? 'Draft' : chat.pending ? 'Queued tasks' : unsent ? 'Unsent input' : '';
-    const detail = [chat.active && 'Current', activity, note, chat.kept && 'Pinned', chat.hasTabs && 'Tabs open'].filter(Boolean).join(' · ');
+    const detail = [chat.active && 'Current', activity, note, chat.kept && 'Kept', chat.hasTabs && 'Tabs open'].filter(Boolean).join(' · ');
     const reason = waiting || busy || chat.admin || chat.unseen ? 'Open to review before closing'
       : unsent ? 'Open to send or clear first' : '';
     rows.push({ chat, title, owner: names.get(owner) ?? 'Bot', detail, reason,

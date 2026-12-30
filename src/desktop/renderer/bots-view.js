@@ -224,7 +224,7 @@ export function otherBotWork(list, bots, primary, savedDraft) {
     const { status, label } = chatStatusView(chat);
     const rank = ['awaiting_approval', 'error', 'working', 'done'].indexOf(status);
     if (rank < 0 && !unsent && !chat.kept) continue;
-    items.push({ id: chat.id, title: chatTitle(chat), label: label || (draft?.failedCount ? 'Unsent' : unsent ? 'Draft' : 'Pinned'),
+    items.push({ id: chat.id, title: chatTitle(chat), label: label || (draft?.failedCount ? 'Unsent' : unsent ? 'Draft' : 'Kept'),
       rank: rank < 0 ? 4 : rank, at: chat.lastActivity || chat.createdAt || 0 });
   }
   return items.sort((a, b) => a.rank - b.rank || b.at - a.at);
@@ -326,7 +326,7 @@ export function botPresence(bot, chat, when, draft) {
 export function botRowLabel(bot, chat, presence, age, pinned) {
   const { draft, sub, tone } = presence;
   return [bot.qualifiedName ?? bot.name, bot.id === MAIN_BOT && 'Main bot', pinned && 'Pinned bot', age, draft && 'Draft', sub,
-    tone === 'working' && sub !== 'Working' && sub !== 'Running' && 'Working', chat?.kept && 'Pinned conversation'].filter(Boolean).join(', ');
+    tone === 'working' && sub !== 'Working' && sub !== 'Running' && 'Working', chat?.kept && 'Conversation kept in History'].filter(Boolean).join(', ');
 }
 
 // Follow the saved instructions so renaming a bot keeps its suggestions,

@@ -83,7 +83,7 @@ export default [
     params: [chat(), arg('settled', v.boolean(), { default: true }), arg('suggestion', v.integer({ min: 1 }), { optional: true })],
     invalid: 'Invalid settle request.',
     returns: '`{ settled, activeChatId }`',
-    notes: 'Finish saves the conversation, marks it Done and closes its tabs. Undo (`false`) brings back the conversation only. A `suggestion` must still match the visible chat’s latest eligible reply. Rejects for a specialist, empty chat, pin, draft, pending browser decision or active work. Sending a message in a finished session brings it back.',
+    notes: 'Finish saves the conversation, marks it Done and closes its tabs. Undo (`false`) brings back the conversation only. A `suggestion` must still match the visible chat’s latest eligible reply. Rejects for a specialist, empty chat, kept conversation, draft, pending browser decision or active work. Sending a message in a finished session brings it back.',
   }),
   // A page or a whole-window panel can cover the selected chat.
   chats('inView', 'chats:in-view', {
@@ -281,7 +281,7 @@ export default [
     params: [chat(), arg('kept', v.boolean())],
     invalid: 'Invalid keep request.',
     returns: '`ChatSummary`',
-    notes: 'Pin (in the chat\'s menu): `true` exempts the chat\'s conversation from the conversation storage limit, `false` lets it go again (clearing every record of it). Saves the idle conversation at once; a running task\'s next checkpoint carries it. Rejects for a chat with no conversation.',
+    notes: 'Keep in History protects the conversation from automatic cleanup. Passing `false` clears the kept flag on all saves of this conversation. It can then be removed at either storage limit. Saves the idle conversation at once. A running task\'s next checkpoint carries the change. Rejects for a chat with no conversation.',
   }),
   chats('resume', 'chats:resume', {
     params: [chat(), arg('sessionId'), arg('here', null, { default: false })],

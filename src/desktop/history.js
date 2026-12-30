@@ -321,8 +321,8 @@ export function installHistoryHandlers({ handle, chats, sessionList, reveal, cho
     return clearFileChanges(scope, reviewed(chats, scope, expected));
   });
 
-  // The Pin button of a chat: the chat saves its conversation as kept, and
-  // letting go also clears the older records of it (a save made earlier).
+  // Keep in History applies to the whole conversation. Stopping also
+  // clears the kept flag on earlier saves of the same conversation.
   handle('chats:keep', (chatId, kept) => {
     const summary = chats.keep(chatId, kept);
     if (!kept) {
