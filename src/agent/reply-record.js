@@ -11,6 +11,7 @@ import { isWorkflowRequest } from "../learning/workflow.js";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { readSources } from "../subagents/report.js";
+import { toolResultState } from "../tool-results.js";
 import { partialSource, unavailableSource } from "../source-coverage.js";
 import { MAX_REPLY_ITEMS, displayName, documentFormat, sourceUrl, savedReplies, replySummary } from "../reply-records.js";
 import { resolveAbsPath, isPrivateConfigFile } from "../paths.js";
@@ -134,8 +135,8 @@ function sourceFromCall(record, tool, result, failed, fields, readOnly) {
   }
 }
 
-function actionState(result, failed, readOnly) {
-  if (result.outcome_unknown || result.timed_out || result.timeout || result.cancelled && !result.not_executed) return "unknown";
+function actionState(tool, result, failed, readOnly) {
+  if (toolResultState(result, tool) === "outcome_unknown") return "unknown";
   if (["denied", "blocked", "skipped"].includes(result.approval_status)) return result.approval_status;
   if (result.denied) {
     if (/user denied/i.test(result.error)) return "denied";
@@ -183,7 +184,7 @@ export function observeCall(ctx, turn, tool, result, failed, readOnly) {
     const wroteSkill = tool.name === "save_skill" && result.action === "skill_saved" ||
       tool.name === "update_skill" && result.action === "skill_updated";
     const recorded = wroteSkill || ["memory_created", "memory_updated", "memory_deleted"].includes(result.action);
-    let state = actionState(result, failed, readOnly || recorded || tool.name === "delegate_task");
+    let state = actionState(tool, result, failed, readOnly || recorded || tool.name === "delegate_task");
     const format = documentFormat(tool.name, result.format ?? result.type);
     // Only the built-in writers' own read-back checks can attest to a
     // generated file. Opening a preview alone says nothing about the bytes.

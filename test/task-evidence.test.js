@@ -286,6 +286,23 @@ test('denied, failed, and unknown action states remain distinct', () => {
   assert.equal(ledger.unresolved().length, 3);
 });
 
+test('a failed or uncertain read cannot verify an edit or release a retry (#1106)', () => {
+  const task = createTaskEvidence('read-failure');
+  const pending = { path: 'pending.txt' }, lost = { path: 'lost.txt' };
+  const edit = task.record('edit_file', pending, { revision: revisionA }, 'mutating');
+  task.record('edit_file', lost, { outcome_unknown: true }, 'mutating');
+  for (const result of [{ ok: false }, { timed_out: true }, { not_executed: true }, { exit_code: 1 }]) {
+    task.record('read_file', pending, { revision: revisionA, ...result });
+    task.record('read_file', lost, result);
+  }
+  assert.equal(edit.state, 'submitted');
+  assert.ok(task.unknownFor('edit_file', lost));
+  task.record('read_file', pending, { revision: revisionA });
+  task.record('file_info', lost, { error: 'ENOENT', exists: false });
+  assert.equal(edit.state, 'verified');
+  assert.equal(task.unknownFor('edit_file', lost), null);
+});
+
 test('large verified history persists unresolved work and monotonic action IDs without silent loss', () => {
   const ledger = createTaskEvidence('task-many');
   const pending = ledger.begin('custom', {});
@@ -538,6 +555,8 @@ test("an inspection matches a resource digest across restart and across task rec
   restored.record("list_files", {}, {}, "read-only");
   restored.record("read", {}, {}, "read-only", null, null, "other-item");
   restored.record("read", {}, { error: "failed" }, "read-only", null, null, key);
+  restored.record("read", {}, { outcome_unknown: true }, "read-only", null, null, key);
+  restored.record("read", {}, { timed_out: true }, "read-only", null, null, key);
   assert.equal(restored.unknownFor("update", args).id, item.id);
   const child = restored.startChild("reader");
   child.record("read", {}, {}, "read-only", null, null, key);
