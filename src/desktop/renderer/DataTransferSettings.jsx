@@ -4,17 +4,20 @@ import { Button, SettingsGroup, Toggle, CopyButton, FormError, SettingsLink } fr
 import { displayVersion } from '../../update/version-scheme.js';
 
 const api = window.orion;
+const tasksOn = count => `${count} scheduled ${count === 1 ? 'task is' : 'tasks are'} on.`;
 
 // The host chooses the folders and asks for confirmation before any
 // replacement. The only value passed back on import is the review id.
-export function DataTransferSettings({ onError }) {
+// values and commit: the saved settings and the way Settings changes them.
+export function DataTransferSettings({ values, commit, onError }) {
   const [withKeys, setWithKeys] = useState(false);
   const [exported, setExported] = useState(null);
   const [preview, setPreview] = useState(null);
+  const [schedulingOff, setSchedulingOff] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const { run, saving, error } = useSubmission(async action => {
     if (action === 'import') {
-      if (await api.dataImport(preview.id)) setRestarting(true);
+      if (await api.dataImport(preview.id, schedulingOff)) setRestarting(true);
       return;
     }
     const exporting = action === 'export';
@@ -22,9 +25,11 @@ export function DataTransferSettings({ onError }) {
     if (result) {
       setExported(exporting ? result : null);
       setPreview(exporting ? null : result);
+      setSchedulingOff(false);
     }
   });
   const busy = saving || restarting;
+  const command = schedulingOff ? preview?.commandSchedulingOff : preview?.command;
   return <SettingsGroup id="settings-transfer" title="Move to another computer"
     description="Export your bots, conversations, rules and settings to a folder, then import it there."
     action={<span className="folder-list">
@@ -38,6 +43,12 @@ export function DataTransferSettings({ onError }) {
     {exported && <div className="transfer-result" role="status">
       <p><strong>Exported to</strong> <code>{exported.folder}</code></p>
       <ul>{exported.categories.map(category => <li key={category.label}>{category.label} ({category.files} {category.files === 1 ? 'file' : 'files'})</li>)}</ul>
+      {exported.activeTasks > 0 && <div className="page-warning spread">
+        {values?.schedulerEnabled === false ? <span>Scheduling is off on this computer. Your tasks run on the other one.</span> : <>
+          <span>{tasksOn(exported.activeTasks)} Both computers will run these tasks. Turn off scheduling on this one once you've moved.</span>
+          <Button small disabled={busy} onClick={() => commit({ schedulerEnabled: false })}>Turn off scheduling</Button>
+        </>}
+      </div>}
       <p className="settings-empty">{exported.keysIncluded ? 'Any API keys in this export are in plain text. Keep the folder private.' : 'API keys were left out.'}</p>
       <p><strong>Left out of this export</strong></p>
       <ul>{exported.notMoved.map(item => <li key={item}>{item}</li>)}</ul>
@@ -47,6 +58,11 @@ export function DataTransferSettings({ onError }) {
       <ul>{preview.categories.map(category => <li key={category.label}>{category.label}{category.conflict && <span className="tag tag-rose">replaces data here</span>}</li>)}</ul>
       {preview.categories.some(category => category.conflict) && <p className="settings-empty">Gizmo backs up the items marked above in <code>{preview.dataFolder}/import-backup-…</code> before replacing them.</p>}
       <p className="settings-empty">{preview.keysIncluded ? 'This export includes API keys.' : <>Re-enter your keys in <SettingsLink tab="models" /> after importing.</>} Reconnect GitHub, Microsoft 365 and websites on this computer.</p>
+      {preview.activeTasks > 0 && <>
+        <p className="settings-empty">{tasksOn(preview.activeTasks)} Both computers will run them unless scheduling is off on one.</p>
+        <Toggle id="import-scheduling-off" label="Import with scheduling off" checked={schedulingOff} disabled={busy} onChange={setSchedulingOff}
+          description="Nothing starts here until you turn on Run scheduled tasks." />
+      </>}
       <Button small variant="primary" disabled={busy} onClick={() => run('import')}>Import and restart…</Button>
       <details>
         <summary>What stays on this computer</summary>
@@ -55,8 +71,8 @@ export function DataTransferSettings({ onError }) {
       <details>
         <summary>Import from a terminal</summary>
         <p className="settings-empty">Quit Gizmo, let background tasks finish, then run this command in {preview.terminal ?? 'a terminal'}.</p>
-        <div className="transfer-command hstack"><code>{preview.command}</code>
-          <CopyButton key={preview.id} text={preview.command} onError={onError} resetMs={null} /></div>
+        <div className="transfer-command hstack"><code>{command}</code>
+          <CopyButton key={command} text={command} onError={onError} resetMs={null} /></div>
       </details>
     </div>}
   </SettingsGroup>;

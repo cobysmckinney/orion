@@ -47,8 +47,10 @@ export function demoHelpTopics(query = '') {
 }
 export function demoHelpTopic(id) {
   const topic = DEMO_HELP.find(item => item.id === id);
-  if (!topic) throw new Error('Unknown help topic.');
-  return { ...topic };
+  if (topic) return { ...topic };
+  if (!/^[a-z0-9-]{1,64}$/.test(id)) throw new Error('Unknown help topic.');
+  // A setting's Help link names a page of the manual, which the demo leaves out.
+  return { id, title: 'In the app', markdown: 'The desktop app opens this part of its manual here. This demo has only a few Help topics.' };
 }
 
 // Every timestamp in the recording, moved so the recording ends now.

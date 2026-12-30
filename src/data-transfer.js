@@ -14,6 +14,11 @@
 // a store that has its own export (`portable`) is checked as that store
 // reads it and written through the store; one that is not usable is left
 // out, and the import says so.
+//
+// The scheduled tasks arrive as they were, so both computers would run them.
+// The export and the import say so, and an import can turn scheduling off
+// (SCHEDULER_ENABLED=0). Settings are written first and the schedule last:
+// an import that is cut short never leaves tasks that ignore the choice.
 import { createHash } from "node:crypto";
 import { readEnv } from "./env-names.js";
 import { constants as fsConstants, closeSync, copyFileSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
@@ -27,9 +32,11 @@ import { installRoot } from "./update/versions.js";
 import { psQuote } from "./powershell-quote.js";
 import { isElectronExecutable } from "./launcher-executable.js";
 import { canonicalPath } from "./paths.js";
-import { SETTINGS, settingDefinition } from "./settings-registry.js";
-import { parseConfig } from "./config.js";
-import { checkScheduleImport, detachScheduleProcesses } from "./schedule.js";
+import { SETTINGS, readSetting, settingDefinition } from "./settings-registry.js";
+import { parseConfig, withSchedulingOff } from "./config.js";
+import { activeTaskCount, checkScheduleImport, detachScheduleProcesses } from "./schedule.js";
+import { machinePolicy } from "./machine-policy.js";
+import { parseReviewed } from "./run-issues.js";
 import { MAX_SESSION_BYTES } from "./constants.js";
 import { parseApprovals, parseBookmarks, parseInventory, parseLabs, parseLedger } from "./store-formats.js";
 import { parseProviders, providerKeyIds } from "./providers.js";
@@ -117,7 +124,8 @@ const KEYS_UNAVAILABLE = "Some protected API keys could not be read. Enter them 
 // it is not usable); `restore` (value, path) writes it through that store.
 // `check` validates a file before copying it on import.
 // The desktop preferences and the browser history are files 6.4 never reads
-// (#826): a 6.4 import of a newer export leaves them out by their ids.
+// (#826): a 6.4 import of a newer export leaves them out by their ids, as
+// every version does with an entry it does not know.
 export const CATEGORIES = Object.freeze([
   { id: "memory", path: "memory", directory: true, label: "Memories" },
   { id: "trackers", path: "trackers", directory: true, label: "Gizmo’s trackers" },
@@ -129,6 +137,7 @@ export const CATEGORIES = Object.freeze([
   { id: "schedule", path: "schedule.json", label: "Scheduled tasks and bots", check: checkScheduleImport },
   { id: "bots", path: "bots", directory: true, label: "Bot notebooks, memory, skills and trackers" },
   { id: "runs", path: "schedule-runs", directory: true, label: "Task reports" },
+  { id: "reviewed", path: "reviewed-runs.json", label: "Reviewed results", check: parseReviewed },
   { id: "approvals", path: "approvals.json", label: "Permission rules", check: parseApprovals },
   { id: "usage", path: "usage.json", label: "Usage totals", check: parseLedger },
   { id: "hosts", path: "hosts.json", label: "Remote host inventory (no credentials)", check: parseInventory },
@@ -143,17 +152,34 @@ export const CATEGORIES = Object.freeze([
 ].map(Object.freeze));
 
 // Said with every export and import: what is not in an export, and why.
-export const NOT_MOVED = Object.freeze([
-  "the Microsoft 365 sign-in (encrypted for this Windows account on this computer): sign in again in Settings, Accounts",
-  "the GitHub CLI sign-in (connect your own account in Settings, Accounts)",
-  "connected app sign-ins and tokens (reconnect in Settings, Accounts)",
-  "Gizmo's browser profile, with its sign-ins, cookies and site data: sign in to those sites again in the Browser panel",
-  "remote host credentials (encrypted for this account): store them again with host_credential_set",
-  "connections.json, the retired connector's tokens, which Gizmo never reads",
-  "the event log, debug packs, crash dumps, the search index, downloads, attachments, generated files, update downloads and the dictation model",
-  "health baselines, which describe this computer",
-  "locks, background-process records, the open-chat list and the tour state",
-]);
+// paths: the names in the data folder that a line stands for. A new file or
+// folder goes in CATEGORIES to be exported or in one of these lists
+// (test/transfer-scheduling.test.js fails until it does).
+export const STAYS = Object.freeze([
+  { say: "the Microsoft 365 sign-in (encrypted for this Windows account on this computer): sign in again in Settings, Accounts", paths: ["graph"] },
+  { say: "the GitHub CLI sign-in (connect your own account in Settings, Accounts)", paths: [] },
+  { say: "connected app sign-ins and tokens (reconnect in Settings, Accounts)", paths: ["apps"] },
+  { say: "Gizmo's browser profile, with its sign-ins, cookies and site data: sign in to those sites again in the Browser panel", paths: ["browser"] },
+  { say: "remote host credentials (encrypted for this account): store them again with host_credential_set", paths: ["credentials"] },
+  { say: "the protected store for API keys, which only this account can open", paths: ["keys"] },
+  { say: "connections.json, the retired connector's tokens, which Gizmo never reads", paths: ["connections.json"] },
+  { say: "queued messages that have not been sent: send them first, or write them again", paths: ["task-queues"] },
+  { say: "side questions you kept: their conversations move without them", paths: ["side-questions"] },
+  { say: "permissions given to one bot or task, which are for this computer: allow them again when a bot asks", paths: ["bot-permissions.json"] },
+  { say: "what you hid, snoozed or decided in the daily brief", paths: ["brief-decisions.json"] },
+  { say: "Open work, the private checklist of each bot", paths: ["open-work"] },
+  { say: "the record of your bots' idle checks and follow-ups", paths: ["bot-outreach.json"] },
+  { say: "file change history, with the copies that undo a change", paths: ["file-undo"] },
+  { say: "documents Gizmo created in its own artifacts folder: copy the ones you need", paths: ["artifacts"] },
+  { say: "the event log, debug packs, crash dumps, the search index, downloads, attachments, saved long results, scratch files, update downloads and the dictation model",
+    paths: ["logs", "debug", "crashes", "index", "downloads", "attachments", "outputs", "tool-results", "scratch", "updates", "models"] },
+  { say: "health baselines, and the facts and notes recorded about remote hosts", paths: ["health", "hosts"] },
+  { say: "locks, background-process records, the open-chat list, the tour state, and this computer's window, text size, tray and startup choices",
+    paths: ["scheduler.lock", "scheduler-daemon.lock", "scheduler-sign-in.json", "run", "background", "desktop", "desktop-chats.json", "desktop-restart.json",
+      "desktop-tour.json", "desktop-tray.json", "desktop-window.json", "desktop-zoom.json"] },
+  { say: "what earlier imports replaced, and damaged files that were set aside", paths: [] },
+].map(Object.freeze));
+const NOT_MOVED = Object.freeze(STAYS.map(({ say }) => say));
 
 const SKIPPED_FILE = /\.(lock|tmp)$/i;
 // A text file edited on Windows can have a byte-order mark. The stores
@@ -171,20 +197,23 @@ function holdsData(path) {
 // Config stores have a recovery copy next to the main file. Keep the
 // destination's pair together when replacing a category. A record (such
 // as browser history) never creates or owns a file ending in .bak.
-const CONFIG_STORES = new Set(["schedule", "approvals", "hosts", "bookmarks", "config", "providers", "preferences", "labs"]);
+const CONFIG_STORES = new Set(["schedule", "reviewed", "approvals", "hosts", "bookmarks", "config", "providers", "preferences", "labs"]);
 function localPaths(category) {
   return CONFIG_STORES.has(category.id) ? [category.path, `${category.path}.bak`] : [category.path];
 }
 
 // Strip process ownership both when making an export and when receiving
 // one from an older release. Never modify the source. Damaged conversations
-// and other files in the sessions folder still move byte for byte.
-function portableRecord(category, root, path, size) {
+// and other files in the sessions folder still move byte for byte. An import
+// with scheduling off changes that one setting in the settings it writes.
+function portableRecord(category, root, path, size, schedulingOff) {
   const chat = category === "sessions" && dirname(path) === root && path.endsWith(".json") && size <= MAX_SESSION_BYTES;
-  if (!chat && category !== "schedule") return null;
+  const settings = category === "config" && schedulingOff;
+  if (!chat && !settings && category !== "schedule") return null;
   const fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
   let original;
   try { original = readFileSync(fd); } finally { closeSync(fd); }
+  if (settings) return { original, detached: Buffer.from(withSchedulingOff(original.toString("utf8").replace(/^\uFEFF/, ""))), sync: true };
   let data;
   try { data = JSON.parse(original.toString("utf8").replace(/^\uFEFF/, "")); }
   catch { return { original }; }
@@ -198,7 +227,7 @@ function portableRecord(category, root, path, size) {
 
 // Count the files we actually copy. With no destination this is the same
 // walk for an import preview. Never follow a link in either direction.
-function transferTree(source, destination = null, { copied, visitFile, category, rewrites } = {}) {
+function transferTree(source, destination = null, { copied, visitFile, category, rewrites, schedulingOff } = {}) {
   let files = 0, bytes = 0, links = 0;
   let buffer;
   function visit(from, to) {
@@ -223,13 +252,14 @@ function transferTree(source, destination = null, { copied, visitFile, category,
       }
     } else if (stats.isFile()) {
       visitFile?.(from);
-      const record = to && portableRecord(category, source, from, stats.size);
+      const record = to && portableRecord(category, source, from, stats.size, schedulingOff);
       if (to && (copied || record)) {
         // Keep the output descriptor so even a mid-copy failure can remove
         // our partial file without touching a concurrent writer's file.
         const written = writeExclusiveFile(to, fd => {
           if (record) writeFileSync(fd, record.detached ?? record.original);
           else copyFileInto(fd, from, buffer ??= Buffer.allocUnsafe(64 * 1024));
+          if (record?.sync) fsyncSync(fd);
           return fstatSync(fd, { bigint: true });
         }, stats.mode & 0o777);
         if (copied) rememberCopy(to, copied, written);
@@ -275,8 +305,25 @@ function removeExportEntry(path, created) {
   removeTreeSync(path, { maxRetries: 3 });
 }
 
+// The scheduled tasks that Gizmo would start from the schedule in one folder
+// under the settings in another: none while scheduling is off there, or when
+// this computer's administrator does not allow them.
+function schedulingOn(folder) {
+  let config = {};
+  try { config = parseConfig(readText(join(folder, "config")), "config"); } catch { /* the default */ }
+  return readSetting("SCHEDULER_ENABLED", config);
+}
+
+function savedActiveTasks(folder) {
+  try { return machinePolicy().disableScheduledRuns ? 0 : activeTaskCount(readText(join(folder, "schedule.json"))); }
+  catch { return 0; }
+}
+
+const runnableTasks = (folder, settings = folder) => (schedulingOn(settings) ? savedActiveTasks(folder) : 0);
+const tasksOn = (count) => `${count} scheduled ${count === 1 ? "task is" : "tasks are"} on.`;
+
 // Writes an export of the data in this home into folder (new or empty). Returns
-// { folder, manifest, removedKeys }.
+// { folder, manifest, removedKeys, activeTasks }.
 export function exportData(folder, { home = homedir(), withKeys = false, version = currentRelease(installRoot(fileURLToPath(new URL("../", import.meta.url)))).version, now = new Date() } = {}) {
   if (typeof withKeys !== "boolean") throw new Error("Choose whether to include API keys.");
   if (typeof folder !== "string" || !folder.trim()) throw new Error("Name a folder to export to.");
@@ -302,7 +349,7 @@ export function exportData(folder, { home = homedir(), withKeys = false, version
       fsyncSync(fd);
     }
     finally { closeSync(fd); }
-    return { folder: target, manifest, removedKeys };
+    return { folder: target, manifest, removedKeys, activeTasks: runnableTasks(payload) };
   } catch (error) {
     try {
       removeExportEntry(payload, created);
@@ -445,7 +492,10 @@ function planImport(folder, home, now, values) {
     const conflict = localPaths(category).some((path) => holdsData(join(target, path)));
     categories.push({ id: category.id, label: category.label, path: category.path, conflict });
   }
-  return { ...exported, categories, unusable };
+  const payload = join(exported.folder, exported.contentFolder);
+  const comes = (id) => categories.some((category) => category.id === id);
+  const activeTasks = comes("schedule") ? runnableTasks(payload, comes("config") ? payload : target) : 0;
+  return { ...exported, categories, unusable, activeTasks };
 }
 
 export function previewImport(folder, { home = homedir() } = {}) {
@@ -477,6 +527,10 @@ function redoList(imported, keysIncluded, home, unusable = []) {
   redo.push("Sign in again to the websites you used in Gizmo's browser.");
   if (ids.has("hosts")) redo.push("Store remote host credentials again (host_credential_set); they never leave the computer they were saved on.");
   if (ids.has("schedule")) {
+    const folder = transferFolder(home);
+    const active = savedActiveTasks(folder);
+    if (active && schedulingOn(folder)) redo.push(`${tasksOn(active)} Both computers will run ${active === 1 ? "it" : "them"}. Turn off scheduling on the old computer once you've moved.`);
+    else if (active) redo.push(`${tasksOn(active)} Scheduling is off on this computer, so nothing starts here. When you've turned it off on the old one, turn on Run scheduled tasks in Settings, Bots and automation.`);
     for (const job of missingJobFolders(home)) redo.push(`Scheduled task ${job}: that folder does not exist here; edit or recreate the task.`);
   }
   redo.push("Download the dictation model again in Settings if you used dictation.");
@@ -552,14 +606,44 @@ function undoImport(target, backup, copied, movedAside) {
   return { undone: undone && !remaining, remaining };
 }
 
-function importCategory(preview, category, target, values, copied) {
+// The settings go first and the schedule last. Undoing the import and moving
+// what it replaces keep the same rule: the schedule leaves before the
+// settings and comes back after them.
+const IMPORT_ORDER = { config: -1, schedule: 1 };
+const inImportOrder = (categories) => categories.toSorted((a, b) => (IMPORT_ORDER[a.id] ?? 0) - (IMPORT_ORDER[b.id] ?? 0));
+
+// Scheduling off when the export brings no settings: this computer's own
+// settings with the switch off, or null when it is off already. A file that
+// cannot be read as settings is replaced as the store would, from its copy.
+function ownSettingsOff(target) {
+  let text = "";
+  for (const name of existsSync(join(target, "config")) ? ["config", "config.bak"] : []) {
+    if (!existsSync(join(target, name))) continue;
+    const saved = readText(join(target, name));
+    try { parseConfig(saved, name); } catch { continue; }
+    text = saved;
+    break;
+  }
+  return readSetting("SCHEDULER_ENABLED", parseConfig(text, "config")) ? withSchedulingOff(text) : null;
+}
+
+function writeOwnSettings(target, text, copied) {
+  const path = join(target, "config");
+  rememberCopy(path, copied, writeExclusiveFile(path, (fd) => {
+    writeFileSync(fd, text);
+    fsyncSync(fd);
+    return fstatSync(fd, { bigint: true });
+  }));
+}
+
+function importCategory(preview, category, target, values, copied, schedulingOff) {
   const to = join(target, category.path);
   const definition = CATEGORIES.find((entry) => entry.id === category.id);
   const inspected = values.get(category.id);
   if (!definition.portable) {
     const from = join(preview.folder, preview.contentFolder, category.path);
     inspected.rewrites = new Map();
-    checkTransferred(preview, definition, transferTree(from, to, { copied, category: category.id, rewrites: inspected.rewrites }), inspected);
+    checkTransferred(preview, definition, transferTree(from, to, { copied, category: category.id, rewrites: inspected.rewrites, schedulingOff }), inspected);
     // The single-file stores were parsed before copying. Equal byte counts
     // alone cannot tell us whether we copied the version that was checked.
     if (inspected.stats && !sameFile(inspected.stats, lstatSync(from, { bigint: true }))) {
@@ -647,8 +731,10 @@ export function checkDesktopImport({ folder, review }, { home = homedir() } = {}
 // Imports into this home’s data folder. Throws, changing nothing, when data is
 // already there and replace is not set. A failure partway is undone; if that
 // cannot be done either, the error names the backup folder that holds what
-// was replaced. Returns { imported, backup, redo }.
-export function importData(folder, { home = homedir(), replace = false, now = new Date(), review = null } = {}) {
+// was replaced. schedulingOff: turn off scheduling here before any imported
+// task arrives. Returns { imported, backup, redo }.
+export function importData(folder, { home = homedir(), replace = false, now = new Date(), review = null, schedulingOff = false } = {}) {
+  if (typeof schedulingOff !== "boolean") throw new Error("Choose whether to import with scheduling off.");
   if (typeof replace !== "boolean") throw new Error("Choose whether to replace existing data.");
   const values = new Map();
   const preview = checkedPlan(folder, home, now, values, review);
@@ -661,17 +747,21 @@ export function importData(folder, { home = homedir(), replace = false, now = ne
   }
   const target = transferFolder(home);
   mkdirSync(target, { recursive: true, mode: 0o700 });
-  const backup = conflicts.length ? newImportBackup(target, now) : null;
+  const settings = CATEGORIES.find(({ id }) => id === "config");
+  const ownSettings = schedulingOff && !categories.some(({ id }) => id === settings.id) ? ownSettingsOff(target) : null;
+  const replaced = inImportOrder(ownSettings === null ? conflicts : [...conflicts, settings]).reverse().flatMap(localPaths)
+    .filter((path) => lstatSync(join(target, path), { throwIfNoEntry: false }));
+  const backup = replaced.length ? newImportBackup(target, now) : null;
   const movedAside = [], copied = [];
   try {
-    for (const path of conflicts.flatMap(localPaths)) {
+    for (const path of replaced) {
       const from = join(target, path);
-      if (!lstatSync(from, { throwIfNoEntry: false })) continue;
       mkdirSync(dirname(join(backup, path)), { recursive: true, mode: 0o700 });
       renameSync(from, join(backup, path));
       movedAside.push(path);
     }
-    for (const category of categories) importCategory(preview, category, target, values, copied);
+    if (ownSettings !== null) writeOwnSettings(target, ownSettings, copied);
+    for (const category of inImportOrder(categories)) importCategory(preview, category, target, values, copied, schedulingOff);
     if (review && importDigest(target, categories, values) !== review.digest) {
       throw new Error("An export file changed after review. Review the export again.");
     }
@@ -701,43 +791,48 @@ function otherOrionProcesses(home, ownProcesses = []) {
 
 // After the initiating desktop has released its stores. Its renderer, GPU
 // and other Electron helpers are still running, but no other host may be.
-export function finishDesktopImport({ folder, review, ownProcesses }, { home = homedir(), running = otherOrionProcesses } = {}) {
+export function finishDesktopImport({ folder, review, ownProcesses, schedulingOff = false }, { home = homedir(), running = otherOrionProcesses } = {}) {
   if (!review?.digest) throw new Error("Review the export before importing it.");
   if (running(home, ownProcesses).length) throw new Error("Another Gizmo process is running. Close it and review the export again.");
-  return importData(folder, { home, replace: true, review });
+  return importData(folder, { home, replace: true, review, schedulingOff });
 }
 
 // `orion` (and `edith`) is the command the installers create; a Windows install has no
 // Node.js to run src/main.js with (#565).
 export const TRANSFER_USAGE = [
   "Usage: gizmo export <folder> [--with-keys]    (or: node src/main.js export ...)",
-  "       gizmo import <folder> [--replace]      (or: node src/main.js import ...)",
+  "       gizmo import <folder> [--replace] [--scheduling-off]    (or: node src/main.js import ...)",
   "",
   "export copies your memories, trackers, skills, tools, subagents, conversations, schedule, bots,",
-  "permission rules, usage totals, host inventory, browser bookmarks and history, and settings",
+  "task reports and which you reviewed, permission rules, usage totals, host inventory, browser bookmarks and history, and settings",
   "into a new or empty folder.",
   "  --with-keys  also copy your API keys. They are saved there in plain text: keep the folder private.",
   `import copies an export into ${DATA_DIR_LABEL} on this computer. Close Gizmo first.`,
   `  --replace    replace data Gizmo already has here (it is moved aside into ${DATA_DIR_LABEL}/import-backup-*)`,
+  "  --scheduling-off  start no scheduled task here until you turn on Run scheduled tasks in Settings, Bots and automation",
 ].join("\n");
 
 const formatSize = (bytes) => (bytes >= 1_048_576 ? `${(bytes / 1_048_576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+
+// The desktop shows the same sentence (src/desktop/renderer/DataTransferSettings.jsx).
+const BOTH_RUN = "Both computers will run these tasks. Turn off scheduling on this one once you've moved.";
 
 // options (tests): home, write, running.
 export function runTransfer(mode, args = [], options = {}) {
   const write = options.write ?? ((text) => process.stdout.write(`${text}\n`));
   const home = options.home ?? homedir();
-  const flags = new Set(mode === "export" ? ["--with-keys"] : ["--replace"]);
+  const flags = new Set(mode === "export" ? ["--with-keys"] : ["--replace", "--scheduling-off"]);
   const folder = args.find((arg) => !arg.startsWith("--"));
   const unknown = args.find((arg) => arg.startsWith("--") && !flags.has(arg));
   if (!folder || unknown || args.filter((arg) => !arg.startsWith("--")).length > 1) { write(TRANSFER_USAGE); return 2; }
   try {
     if (mode === "export") {
       const withKeys = args.includes("--with-keys");
-      const { folder: written, manifest, removedKeys } = exportData(folder, { home, withKeys });
+      const { folder: written, manifest, removedKeys, activeTasks } = exportData(folder, { home, withKeys });
       write([`Exported to ${written}:`, ...manifest.categories.map((entry) => `  ${CATEGORIES.find((category) => category.id === entry.id).label}  (${entry.files} ${entry.files === 1 ? "file" : "files"}, ${formatSize(entry.bytes)})`),
         "", withKeys ? "Any API keys in this export are in plain text. Keep this folder private and delete it once imported."
           : `API keys were left out${removedKeys.length ? ` (${removedKeys.join(", ")})` : ""}. Add --with-keys to include them.`,
+        ...(activeTasks ? ["", `${tasksOn(activeTasks)} ${BOTH_RUN}`, "To turn it off: Settings, Bots and automation, Run scheduled tasks, or /config SCHEDULER_ENABLED 0."] : []),
         "", "Not in the export:", ...manifest.not_moved.map((line) => `  ${line}`)].join("\n"));
       return 0;
     }
@@ -746,7 +841,7 @@ export function runTransfer(mode, args = [], options = {}) {
       write(`Gizmo is running (${running.slice(0, 3).map(({ what, pid }) => `${what}, pid ${pid}`).join("; ")}). Close it, and let chats finishing in the background end, then import again. Nothing was imported.`);
       return 1;
     }
-    const { imported, backup, redo } = importData(folder, { home, replace: args.includes("--replace") });
+    const { imported, backup, redo } = importData(folder, { home, replace: args.includes("--replace"), schedulingOff: args.includes("--scheduling-off") });
     write([`Imported into ${transferFolder(home)}:`, ...imported.map((category) => `  ${category.label}`),
       ...(backup ? ["", `What it replaced was moved to ${backup}.`] : []),
       "", "Still to do on this computer:", ...redo.map((line) => `  ${line}`)].join("\n"));
@@ -766,8 +861,8 @@ export function exportForDesktop(parent, withKeys, { home = homedir(), now = new
   const stem = join(parent, `Gizmo export ${now.toISOString().slice(0, 10)}`);
   let folder = stem;
   for (let index = 2; existsSync(folder); index++) folder = `${stem} (${index})`;
-  const { manifest, removedKeys } = exportData(folder, { home, withKeys, now });
-  return { folder, keysIncluded: withKeys, removedKeys: removedKeys.length,
+  const { manifest, removedKeys, activeTasks } = exportData(folder, { home, withKeys, now });
+  return { folder, keysIncluded: withKeys, removedKeys: removedKeys.length, activeTasks,
     categories: manifest.categories.map((entry) => ({ label: CATEGORIES.find((category) => category.id === entry.id).label, files: entry.files })),
     notMoved: manifest.not_moved };
 }
@@ -799,10 +894,11 @@ function desktopImportView(preview, { home = homedir(), platform = process.platf
   const main = join(installRoot(fileURLToPath(new URL("../", import.meta.url))), "src", "main.js");
   const replace = preview.categories.some((category) => category.conflict);
   const args = `import ${shellArgument(preview.folder, platform)}${replace ? " --replace" : ""}`;
-  return { folder: preview.folder, createdAt: preview.createdAt, edith: preview.edith, keysIncluded: preview.keysIncluded,
+  const command = (extra = "") => launcherCommand(main, args + extra, { platform, program });
+  return { folder: preview.folder, createdAt: preview.createdAt, edith: preview.edith, keysIncluded: preview.keysIncluded, activeTasks: preview.activeTasks,
     dataFolder: dataDirLabel(dataDir({ home }), { home }),
     categories: preview.categories.map(({ label, conflict }) => ({ label, conflict })),
-    command: launcherCommand(main, args, { platform, program }), terminal: platform === "win32" ? "PowerShell" : "a terminal", notMoved: [...preview.unusable, ...NOT_MOVED] };
+    command: command(), commandSchedulingOff: command(" --scheduling-off"), terminal: platform === "win32" ? "PowerShell" : "a terminal", notMoved: [...preview.unusable, ...NOT_MOVED] };
 }
 
 export function runTransferCli(mode, args) {

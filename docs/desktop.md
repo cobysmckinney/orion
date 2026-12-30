@@ -31,7 +31,7 @@ Use **Find a setting** in **Settings**. Try “notifications”, “schedule”,
 - **Accounts** lets you [connect apps](connected-apps.md), see what Gizmo can read, choose which accounts scheduled work may use and disconnect them. [GitHub CLI accounts](guide/getting-started.md#connect-github) are shared with your terminal.
 - **Permissions** controls which actions require your approval and which to block.
 - **Extensions** holds subagents, custom tools and the web search service.
-- **Data** shows storage totals and includes **Move to another computer**. Use **Export…** to save your setup, then **Import…** on the destination computer to review what will change.
+- **Data** shows storage totals and includes **Move to another computer**. Use **Export…** to save your setup, then **Import…** on the destination computer to review what will change. Both computers run the scheduled tasks that are on, so turn off scheduling on the old one after the move or import with scheduling off.
 - **Updates** shows the running release, notes, channel and automatic updates.
 
 **Bot notifications** in **General** alerts you when a bot finishes, follows up or needs you while Gizmo is in the background. You also get an alert if a task fails while a page or panel covers the chat.

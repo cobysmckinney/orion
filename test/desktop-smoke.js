@@ -5399,6 +5399,12 @@ try {
   assert.equal(await js("!!document.querySelector('[data-setting=RECOVERY_ENABLED], [data-setting=CONFIRM_TOOLS], [data-setting=AGENTS_ENABLED]')"), false);
   assert.equal(await js("window.orion.getSettings().then(value => value.recoveryEnabled === false)"), false);
   await shot('settings-behavior');
+  // A setting's Help link opens the manual with the heading it names in view.
+  await clickBot('#settings-automatic-work .settings-link');
+  const helpHeading = "[...document.querySelectorAll('.help-article :is(h2, h3, h4)')].find(node => node.textContent.trim() === 'Choose what happens while Gizmo is idle')";
+  await until(`${helpHeading}?.getBoundingClientRect().top >= 0 && ${helpHeading}.getBoundingClientRect().top < innerHeight / 2`);
+  await js("document.getElementById('settings').click()");
+  await until("!!document.querySelector('#settings-panel-behavior #idle-suggestions')");
   assert.equal(await js("window.orion.preferences().then(view => view.automaticChoiceMade)"), false);
   await clickBot('#idle-suggestions');
   await until("window.orion.preferences().then(view => !view.automaticActions && view.automaticFollowUps)");
