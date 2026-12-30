@@ -13,6 +13,7 @@ const { runJobHere, startScheduler } = await import("../src/scheduler.js");
 const { addJob, updateJob, updateJobs, findJob, queueJobRun, removeJob, listScheduledTasksTool } = await import("../src/schedule.js");
 const { taskContext, taskHistory, resetTaskHistory, saveTaskRun } = await import("../src/task-continuity.js");
 const { observeTask } = await import("../src/task-observations.js");
+const { figma, monday } = await import("../src/apps/services-projects.js");
 const { listRuns } = await import("../src/run-records.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
@@ -130,6 +131,143 @@ test("failed, partial, stale, denied and incomplete responses never advance a ve
   assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /private fixture search/);
 });
 
+async function taniumRead(action, id, response) {
+  const { TANIUM_APP } = await import("../src/apps/tanium.js");
+  const args = { app: "tanium", action, id, limit: 2 };
+  const data = await TANIUM_APP.actions[action].run(args, async () => ({ data: response }));
+  return [{ name: "app_read", args }, { app: "tanium", action, data }];
+}
+
+const questionSummary = (statuses, row_count = statuses.length) => taniumRead("get_question_summary", "42", {
+  result_sets: [{ question_id: 42, row_count, columns: [{ name: "Status" }],
+    rows: statuses.map(text => ({ data: [[{ text }]] })) }],
+});
+
+test("complete Tanium details and summaries compare on their own and alongside a file", async () => {
+  const id = "12345678-90ab-cdef-1234-567890abcdef";
+  const viewDetails = { columns: [{ name: "Status" }] };
+  const deployment = status => taniumRead("get_patch_deployment", "17", { patchDeployment: {
+    id: "17", platform: "WINDOWS", status, type: "INSTALL", restart: false, updatedTime: null, stoppedTime: null,
+    schedule: status === "ACTIVE" ? { type: "SINGLE", startTime: "2027-01-12T09:00:00Z", endTime: null,
+      overrideMaintenanceWindows: false } : null,
+  } });
+  const report = modifiedTime => taniumRead("get_report", id, { report: { id, viewDetails, createdTime: null, modifiedTime } });
+  const summary = status => taniumRead("get_report_summary", id, { reportResultData: {
+    viewDetails, pageInfo: { hasNextPage: false }, edges: [{ node: { count: 4, columns: [{ values: [status] }] } }],
+  } });
+  const grouped = total => taniumRead("get_question_summary", "42", { result_sets: [{ question_id: 42, row_count: 1,
+    columns: [{ name: "Count", hash: 0, type: 3 }, { name: "Status" }],
+    rows: [{ data: [[{ text: total }], [{ text: "Installed" }]] }] }] });
+  for (const [first, changed] of [
+    [await deployment("ACTIVE"), await deployment("STOPPED")],
+    [await report(null), await report("2026-12-01T10:00:00Z")],
+    [await summary("Installed"), await summary("Failed")],
+    [await questionSummary(["Installed"]), await questionSummary(["Failed"])],
+    [await grouped("10"), await grouped("12")],
+  ]) {
+    const label = first[1].action.replaceAll("_", " ");
+    for (const others of [[], [file()]]) {
+      const job = create({ notificationMode: "changes" });
+      const notifications = [];
+      const check = step => simulate(job, { steps: [step, ...others], notifications });
+      assert.equal((await check(first)).outcome, "Finished", label);
+      assert.deepEqual(taskHistory(job.id).verified.checks, others.length ? [label, "File"] : [label]);
+      assert.equal((await check(first)).outcome, "Finished");
+      assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+      assert.equal(notifications.length, 0);
+      assert.equal((await check(changed)).outcome, "Finished");
+      assert.deepEqual(taskHistory(job.id).last.changes, [label + " · contents changed"]);
+      assert.equal(notifications.length, 1);
+      assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /12345678-90ab|installed|WINDOWS|STOPPED/);
+    }
+  }
+});
+
+test("an incomplete Tanium summary cannot consume a change in another source", async () => {
+  const job = create({ notificationMode: "changes" });
+  const notifications = [];
+  const complete = await questionSummary([]);
+  const full = await questionSummary(["Installed", "Failed"]);
+  const clipped = await questionSummary(["Installed"], 3);
+  assert.deepEqual([complete, full, clipped].map(step => step[1].data.truncated), [false, null, true]);
+  assert.equal((await simulate(job, { steps: [complete, file()], notifications })).outcome, "Finished");
+  const previous = taskHistory(job.id);
+  assert.deepEqual(previous.verified.checks, ["get question summary", "File"]);
+  for (const step of [full, clipped]) {
+    const result = await simulate(job, { steps: [step, file("new")], reply: "No changes.", notifications });
+    assert.equal(result.outcome, "Partial");
+    assert.doesNotMatch(result.reply, /No changes/);
+    assert.deepEqual(taskHistory(job.id).verified, previous.verified);
+  }
+  assert.equal((await simulate(job, { steps: [complete, file("new")], notifications })).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes, ["File · contents changed"]);
+  assert.equal(notifications.length, 3);
+});
+
+test("only complete, matching Tanium results can be compared without an items list", () => {
+  const args = { app: "tanium", id: "42" };
+  const summary = { id: args.id, rows: 0, grouped_rows: 0, count_basis: "result_rows", total: 0, counts: [] };
+  for (const [action, data] of [
+    ["get_patch_deployment", { id: args.id }], ["get_report", { id: args.id, status_columns: [] }],
+    ["get_c2c_summary", { id: args.id, counts: {}, truncated: false }], ["unknown", { items: [] }],
+    ...["get_report_summary", "get_question_summary"].flatMap(action =>
+      [null, true, undefined, 0, "false"].map(truncated => [action, { ...summary, truncated }])),
+    ["get_question_summary", { ...summary, id: "other", truncated: false }],
+    ["get_report_summary", { ...summary, counts: null, truncated: false }],
+    ["get_report_summary", { ...summary, counts: [null], truncated: false }],
+    ["get_question_summary", { ...summary, counts: [{ column: "status", position: 1, totals: { failed: 1 } }], truncated: false }],
+    ["get_question_summary", { ...summary, total: -1, truncated: false }],
+  ]) {
+    const observer = observeTask(Date.now());
+    observer.observe({ name: "app_read", args: { ...args, action } },
+      { app: "tanium", action, checked_at: new Date().toISOString(), data });
+    assert.ok(observer.result().problem, action);
+    assert.deepEqual(observer.result().checks, []);
+  }
+});
+
+for (const [adapter, action, response] of [
+  [figma, "get_file", names => ({ document: { children: names.map((name, index) => ({ id: "1:" + index, name })) } })],
+  [monday, "get_item", names => ({ data: { items: [{ id: "17", column_values: [{ text: null }, ...names.map(text => ({ text }))] }] } })],
+]) {
+  test(`${adapter.name} alerts on every incomplete read and compares the next complete read to the last verified one`, async () => {
+    const job = create({ notificationMode: "changes" });
+    const notifications = [];
+    const args = { app: adapter.id, action, id: "17", limit: 1 };
+    const read = (...names) => adapter.actions[action].run(args, async () => response(names));
+    const check = (data, marker) => simulate(job, {
+      steps: [[{ name: "app_read", args }, { app: adapter.id, action, data }]],
+      notes: ["Marker: " + marker], reply: "No changes.", notifications,
+    });
+    const complete = await read("Visible");
+    // An added partial: false would change the fingerprint of an existing complete check.
+    assert.ok(!Object.hasOwn(complete, "partial") && !Object.hasOwn(complete.items[0], "partial"));
+    assert.equal(adapter === figma ? complete.more_pages : complete.items[0].more_columns, false);
+    assert.equal((await check(complete, "original")).outcome, "Finished");
+    const previous = findJob(job.id).continuity;
+    assert.ok(previous.verified);
+    assert.equal(notifications.length, 0);
+
+    const before = await read("Visible", "Before");
+    const after = await read("Visible", "After");
+    assert.deepEqual(after, before, "only the omitted entry changed");
+    assert.equal(adapter === figma ? before.more_pages : before.items[0].more_columns, true);
+    assert.equal(adapter === figma ? before.partial : before.items[0].partial, true);
+    for (const data of [before, after]) {
+      const run = await check(data, "unverified");
+      assert.equal(run.outcome, "Partial");
+      assert.doesNotMatch(run.reply + run.notice.message, /no change/i);
+      const current = findJob(job.id).continuity;
+      assert.deepEqual(current.verified, previous.verified);
+      assert.deepEqual(current.markers, ["original"]);
+    }
+    assert.equal(notifications.length, 2);
+    assert.equal((await check(await read("Visible"), "confirmed")).outcome, "Finished");
+    assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+    assert.equal(notifications.length, 2);
+  });
+}
+
 test("only a complete browser page can establish a comparison and ephemeral tab ids do not count as changes", async () => {
   const job = create({ notificationMode: "changes" });
   const notifications = [];
@@ -243,6 +381,177 @@ test("the task owner, workspace and task id scope notes. The desktop inspects an
   assert.equal(taskHistory(task.id).revision, null);
   assert.throws(() => taskHistory(bot.id), /recurring/);
   assert.throws(() => taskHistory(create({ schedule: "at 2099-01-01 10:00" }).id), /recurring/);
+});
+
+test("a confirmed read retry clears only its own failure in saved runs and attention notices", async () => {
+  const job = create({ notificationMode: "attention" });
+  const notifications = [];
+  writeFileSync(join(workspace, "deliveries.txt"), "received\n");
+  const retried = recordingProvider(step("read_file", { path: "./deliveries.txt", start_line: 20 }),
+    read(), note("Marker: retry"), final("Delivery checked."));
+  const result = await realRun(job, retried.api, notifications);
+  assert.equal(result.outcome, "Finished");
+  assert.equal(result.notice, undefined);
+  assert.equal(listRuns(job.id)[0].outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).markers, ["retry"]);
+  assert.equal(notifications.length, 0);
+
+  const failed = file("none", { error: "Unable to read" });
+  const recovered = await simulate(job, { steps: [failed, file("new")], notes: ["Marker: confirmed"], notifications });
+  assert.equal(recovered.outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).markers, ["confirmed"]);
+  assert.equal(notifications.length, 0);
+  const previous = taskHistory(job.id).verified;
+  for (const steps of [
+    [file("none", { error: "Unavailable" }, "other.txt"), file()],
+    [file(), failed],
+    [file("none", { denied: true }), file()],
+    [[{ name: "edit_file", args: { path: "deliveries.txt" } }, { error: "Failed to write" }], file()],
+    [app([], { error: "offline" }), file()],
+  ]) {
+    const gap = await simulate(job, { steps, reply: "No changes.", notes: ["Marker: lost"], notifications });
+    assert.equal(gap.outcome, "Partial");
+    assert.equal(listRuns(job.id)[0].outcome, "Partial");
+    assert.doesNotMatch(gap.reply, /No changes/i);
+    assert.deepEqual(taskHistory(job.id).markers, ["confirmed"]);
+    assert.deepEqual(taskHistory(job.id).verified, previous);
+  }
+  assert.equal(notifications.length, 5);
+  const appJob = create({ notificationMode: "attention" });
+  const appResult = await simulate(appJob, { steps: [app([], { error: "offline" }), app([{ id: 1 }])], notifications });
+  assert.equal(appResult.outcome, "Finished");
+  assert.equal(appResult.notice, undefined);
+  assert.deepEqual(taskHistory(appJob.id).verified.checks, ["gmail search · 1 item"]);
+});
+
+test("all pages of one file revision finish quietly, but skipped and mixed lines keep the last verified result", async () => {
+  const { readFileTool, READ_MAX_CHARS } = await import("../src/tools.js");
+  const job = create({ notificationMode: "attention" });
+  const notifications = [];
+  const path = join(workspace, "deliveries.txt");
+  writeFileSync(path, "first\nsecond\nthird\nfourth\nfifth\n");
+  const readPage = (start_line, max_lines = 2) => step("read_file", { path, start_line, max_lines });
+  const full = recordingProvider(readPage(1), readPage(3), readPage(5), note("Marker: all"), final("Checked the file."));
+  const run = await realRun(job, full.api, notifications);
+  assert.equal(run.outcome, "Finished");
+  assert.equal(run.notice, undefined);
+  assert.equal(listRuns(job.id)[0].outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).verified.checks, ["File"]);
+  assert.deepEqual(taskHistory(job.id).markers, ["all"]);
+  const page = (start_line, max_lines = 2) => {
+    const args = { path, start_line, max_lines };
+    return [{ name: "read_file", args }, readFileTool(args)];
+  };
+  const first = page(1), second = page(3), last = page(5);
+  for (const steps of [[page(1, 50)], [last, second, page(1, 3), second],
+    [first, file("", { error: "busy", path }), second, last]]) {
+    const check = await simulate(job, { steps, notifications });
+    assert.equal(check.outcome, "Finished");
+    assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  }
+  assert.equal(notifications.length, 0);
+  writeFileSync(path, "first\nsecond\nthird\nfourth\nchanged\n");
+  const changed = page(5);
+  const newRevision = await simulate(job, { steps: [first, second, last, page(1), page(3), changed], notifications });
+  assert.equal(newRevision.outcome, "Finished");
+  assert.equal(newRevision.notice, undefined);
+  assert.deepEqual(taskHistory(job.id).last.changes, ["File · contents changed"]);
+  const previous = taskHistory(job.id).verified;
+  writeFileSync(path, "x".repeat(READ_MAX_CHARS + 1) + "\nend");
+  const long = page(1);
+  assert.equal(long[1].returned_lines, 0);
+  assert.equal(long[1].next_start, 2);
+  const failures = [[first, last], [first, first, last], [second, last], [first, second, changed],
+    [first, second, [last[0], { ...last[1], path: join(workspace, "other.txt") }]],
+    [first, second, [last[0], { ...last[1], revision: null }]],
+    [first, second, [last[0], { ...last[1], total_lines: 4 }]],
+    [first, second, [last[0], { ...last[1], stale: true }]], [long, page(long[1].next_start)]];
+  for (const steps of failures) {
+    const result = await simulate(job, { steps, notifications, notes: ["Marker: incomplete"], reply: "No changes." });
+    assert.equal(result.outcome, "Partial");
+    assert.doesNotMatch(result.notice.message, /no changes/i);
+    assert.deepEqual(taskHistory(job.id).verified, previous);
+    assert.deepEqual(taskHistory(job.id).markers, ["all"]);
+  }
+  assert.equal(notifications.length, failures.length);
+  assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /deliveries\.txt|first\\nsecond/);
+});
+
+test("changing a complete read's page size preserves its source and advances progress", async () => {
+  const job = create({ notificationMode: "changes" });
+  const notifications = [];
+  for (const max_lines of [25, 50]) {
+    const [tool, result] = file("same", { start_line: 1, returned_lines: 4, total_lines: 4 });
+    tool.args.max_lines = max_lines;
+    const check = await simulate(job, { steps: [[tool, result]], notifications, notes: ["Marker: " + max_lines] });
+    assert.equal(check.outcome, "Finished");
+    assert.equal(check.notice, undefined);
+    assert.equal(listRuns(job.id)[0].outcome, "Finished");
+    assert.deepEqual(taskHistory(job.id).markers, [String(max_lines)]);
+  }
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  assert.equal(notifications.length, 0);
+  const different = await simulate(job, { steps: [file("same", {}, "another.txt")], notifications });
+  assert.equal(different.outcome, "Partial");
+  assert.deepEqual(taskHistory(job.id).markers, ["50"]);
+});
+
+test("a repeated read can replace an older argument-specific comparison key", async () => {
+  const { fingerprint } = await import("../src/task-observations.js");
+  const { toolOperationKey } = await import("../src/tool-results.js");
+  const job = create({ notificationMode: "changes" });
+  const [tool, result] = file();
+  tool.args.max_lines = 25;
+  await simulate(job, { steps: [[tool, result]] });
+  const legacyKey = fingerprint(toolOperationKey(tool));
+  updateJobs(jobs => jobs.map(current => {
+    const { continuity } = current;
+    const { verified } = continuity;
+    return { ...current, continuity: { ...continuity, verified: {
+      ...verified, checks: verified.checks.map(check => ({ ...check, key: legacyKey })),
+    } } };
+  }));
+  const repeated = await simulate(job, { steps: [[tool, result]] });
+  assert.equal(repeated.outcome, "Finished");
+  assert.equal(repeated.notice, undefined);
+  assert.notEqual(findJob(job.id).continuity.verified.checks[0].key, legacyKey);
+  assert.equal((await simulate(job)).outcome, "Finished");
+});
+
+test("a dated search starts a new comparison without masking an omitted check or confirming an all-clear", async () => {
+  const job = create({ notificationMode: "attention" });
+  const notifications = [];
+  const search = day => [{ name: "web_search", args: { query: "private delivery status 2027-01-" + day } },
+    { results: [{ title: "private item" }] }];
+  for (const day of [10, 11, 12, 13]) {
+    const result = await simulate(job, { steps: [file(), search(day)], notifications, notes: ["Marker: " + day], reply: "No changes." });
+    assert.equal(result.outcome, "Finished");
+    assert.equal(result.notice, undefined);
+    assert.equal(listRuns(job.id)[0].outcome, "Finished");
+    assert.doesNotMatch(result.reply, /no changes/i);
+    const current = taskHistory(job.id);
+    assert.deepEqual(current.markers, [String(day)]);
+    assert.equal(current.successes.length, day - 9);
+    if (day > 10) assert.match(current.last.comparison, /search.*changed|different.*check/i);
+  }
+  assert.equal(notifications.length, 0);
+  const previous = taskHistory(job.id).verified;
+  assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /private delivery|private item/);
+  const missing = await simulate(job, { steps: [search(14)], notifications, notes: ["Marker: skip"] });
+  assert.equal(missing.outcome, "Partial");
+  assert.equal(notifications.length, 1);
+  assert.deepEqual(taskHistory(job.id).verified, previous);
+  assert.deepEqual(taskHistory(job.id).markers, ["13"]);
+  updateJob(job.id, { notificationMode: "changes" });
+  const next = await simulate(job, { steps: [file(), search(14)], notifications });
+  assert.equal(next.outcome, "Finished");
+  assert.match(next.notice.message, /search|check/i);
+  const same = await simulate(job, { steps: [file(), search(14)], notifications });
+  assert.equal(same.notice, undefined);
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  await simulate(job, { steps: [file(), search(14), search(15)] });
+  const oneMissing = await simulate(job, { steps: [file(), search(16), search(16)] });
+  assert.equal(oneMissing.outcome, "Partial", "one query cannot cover two earlier searches");
 });
 
 test("history survives a lost workspace, a missing report and an interrupted owner", async () => {
@@ -410,6 +719,58 @@ test("daily brief comparisons follow checked mail and calendar results across ch
   assert.match(taskHistory(job.id).last.changes[0], /contents changed/);
   assert.equal(notices.length, 3);
   assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /Private appointment/);
+});
+
+test("a Google brief keeps its last verified counts on malformed HTTP 200s and accepts genuine empty pages", async t => {
+  const { appService } = await import("../src/apps/index.js");
+  const { createAppService } = await import("../src/apps/service.js");
+  const { GOOGLE_APP } = await import("../src/apps/google.js");
+  const { briefFields, BRIEF_REQUEST } = await import("../src/daily-brief.js");
+  const job = create({ prompt: BRIEF_REQUEST, ...briefFields("google"), notificationMode: "changes" });
+  const account = { app: "google", account: "test@example.invalid", scheduled: true, granted: ["gmail", "calendar"] };
+  let mail, calendar;
+  const service = createAppService({
+    catalog: [GOOGLE_APP], googleAccess: previous => previous,
+    accounts: { current: () => account, list: () => new Map([["google", account]]),
+      load: async () => ({ accessToken: "fixture-only", granted: account.granted }) },
+    fetchImpl: async url => {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith("/messages")) return Response.json(mail);
+      if (pathname.endsWith("/messages/m1")) return Response.json({ id: "m1", threadId: "t1" });
+      if (pathname.endsWith("/events")) return Response.json(calendar);
+      throw new Error("Unexpected fixture request");
+    },
+  });
+  for (const method of ["directory", "connected", "read"]) t.mock.method(appService, method, service[method]);
+  const check = (inbox, events) => {
+    mail = inbox;
+    calendar = events;
+    return realRun(job, recordingProvider(step("load_tools", { groups: ["apps"] }), step("apps_list", { app: "google" }),
+      step("app_read", { app: "google", action: "gmail_search", query: "in:inbox" }),
+      step("app_read", { app: "google", action: "calendar_events", query: "2027-01-10/2027-01-11" }),
+      final("Daily check complete.")).api);
+  };
+  const inbox = { messages: [{ id: "m1" }] }, events = { items: [{ id: "e1" }] };
+  assert.equal((await check(inbox, events)).outcome, "Finished");
+  const previous = taskHistory(job.id);
+  assert.deepEqual(previous.verified.checks.toSorted(), ["Calendar · 1 item", "Mail · 1 item"]);
+  for (const malformed of [null, {}, [{ id: "m1" }, null], [{ id: "" }]]) {
+    for (const [messages, appointments, missing] of [
+      [{ messages: malformed }, events, /Mail unavailable.*Calendar checked/],
+      [inbox, { items: malformed }, /Mail checked.*Calendar unavailable/],
+    ]) {
+      const result = await check(messages, appointments);
+      assert.equal(result.outcome, "Partial");
+      assert.match(result.reply, missing);
+      assert.deepEqual(taskHistory(job.id).verified, previous.verified);
+      assert.deepEqual(taskHistory(job.id).last.changes, []);
+    }
+  }
+  assert.equal((await check({ messages: [] }, { items: [] })).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes.toSorted(), ["Calendar · 1 → 0 items", "Mail · 1 → 0 items"]);
+  assert.equal((await check({}, {})).outcome, "Finished");
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  assert.deepEqual(taskHistory(job.id).verified.checks.toSorted(), ["Calendar · 0 items", "Mail · 0 items"]);
 });
 
 test("a task reassigned while running cannot post the former owner's report to its new owner", async () => {

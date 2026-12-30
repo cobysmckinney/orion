@@ -44,9 +44,40 @@ function pushRun(runs, text, style) {
 }
 
 const usableLink = (url) => url.length <= MAX_LINK_CHARS && LINK_SCHEMES.test(url);
+const isBlank = (character) => character === " " || character === "\t";
+
+// Only an optional title and the closing parenthesis may follow the URL.
+// A parenthesis in a quoted title does not belong to the address.
+const LINK_TAIL = /^[ \t]*(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\))[ \t]*)?\)/;
+
+// Pair parentheses once per line. Only the innermost open destination
+// can end at a blank before a title. Any enclosing URL is unbalanced.
+function linkTargets(text) {
+  const open = [], targets = new Map();
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at];
+    if (char === "\\") { at++; continue; }
+    if (char === "(") {
+      open.push(at);
+      while (isBlank(text[at + 1])) at++;
+      continue;
+    }
+    if (!open.length || (char !== ")" && !isBlank(char))) continue;
+    const start = open.pop();
+    if (isBlank(char)) open.length = 0;
+    if (text[start - 1] !== "]") continue;
+    const raw = text.slice(start + 1, at).trimStart();
+    if (raw.length > 2 * MAX_LINK_CHARS) continue; // At most one escape per character.
+    const url = raw.replace(/\\([()\\])/g, "$1");
+    if (!usableLink(url)) continue;
+    const tail = LINK_TAIL.exec(text.slice(at));
+    if (tail) targets.set(start - 1, { url, end: at + tail[0].length });
+  }
+  return targets;
+}
 
 // Searches in one text. Openers are met left to right, so the next "]" (or
-// ")" or ">") after one opener is reused for the openers before it, and an
+// ">") after one opener is reused for the openers before it, and an
 // emphasis marker with no valid closer after some position has none after
 // any later position either: whether a closer is valid depends only on the
 // characters around it.
@@ -80,18 +111,8 @@ function scanner(text) {
       from = found + width;
     }
   };
-  // The (url) after the "]" at `close`, as { url, end }, or null. Every "["
-  // before one "]" shares it, so it is read once for all of them.
-  const targets = new Map();
-  const targetAfter = (close) => {
-    if (targets.has(close)) return targets.get(close);
-    const end = text[close + 1] === "(" ? nextOf(")", close + 2) : -1;
-    // An optional "title" after the address is dropped.
-    const url = end < 0 ? "" : text.slice(close + 2, end).trim().split(/\s+/)[0] ?? "";
-    const target = usableLink(url) ? { url, end: end + 1 } : null;
-    targets.set(close, target);
-    return target;
-  };
+  // Every "[" before one "]" shares its target, indexed by that "]".
+  let targets;
   // [label](url) or <url> at `at`, or null.
   const linkAt = (at) => {
     if (text[at] === "<") {
@@ -100,7 +121,9 @@ function scanner(text) {
       return url && usableLink(url) && /^https?:/i.test(url) ? { label: url, url, end: end + 1 } : null;
     }
     const close = nextOf("]", at + 1);
-    const target = close < 0 ? null : targetAfter(close);
+    if (close < 0 || text[close + 1] !== "(") return null;
+    targets ??= linkTargets(text);
+    const target = targets.get(close);
     const label = target ? text.slice(at + 1, close) : "";
     return label ? { label, ...target } : null;
   };
@@ -197,17 +220,22 @@ function startsBlock(line, next) {
     startsTable(line, next);
 }
 
-// Consecutive list items share a list (and its numbering) until another
-// kind of block. Nesting follows indentation: deeper than the item above is
-// one level further in.
+// Keep each parent's list while visiting its children. Returning to the
+// parent ends the child list. Switching between bullets and numbers ends
+// only the list at that indentation.
 class ListContext {
   constructor() { this.reset(); this.count = 0; }
-  reset() { this.indents = []; this.list = null; this.start = null; }
+  reset() { this.levels = []; }
   item(indent, ordered, number) {
-    if (this.list === null) { this.list = ++this.count; this.start = ordered ? number : 1; }
-    while (this.indents.length && indent < this.indents.at(-1)) this.indents.pop();
-    if (!this.indents.length || indent > this.indents.at(-1)) this.indents.push(indent);
-    return { list: this.list, start: this.start, level: Math.min(this.indents.length - 1, MAX_LIST_LEVEL) };
+    while (this.levels.at(-1)?.indent > indent) this.levels.pop();
+    if (this.levels.at(-1)?.indent !== indent) this.levels.push({ indent });
+    const current = this.levels.at(-1);
+    if (current.ordered !== ordered) {
+      current.ordered = ordered;
+      current.list = ++this.count;
+      current.start = number;
+    }
+    return { list: current.list, start: current.start, level: Math.min(this.levels.length - 1, MAX_LIST_LEVEL) };
   }
 }
 
@@ -215,7 +243,11 @@ function readFence(lines, at) {
   const fence = FENCE.exec(lines[at])[1];
   const code = [];
   let line = at + 1;
-  for (; line < lines.length && !lines[line].trimStart().startsWith(fence); line++) code.push(lines[line]);
+  for (; line < lines.length; line++) {
+    const marker = FENCE.exec(lines[line]);
+    if (marker?.[1].startsWith(fence) && /^[ \t]*$/.test(lines[line].slice(marker[0].length))) break;
+    code.push(lines[line]);
+  }
   return { block: { type: "code", lines: code }, next: line + 1 };
 }
 
@@ -253,7 +285,6 @@ function continuation(lines, at, { indented }) {
   return { taken, next: line };
 }
 
-const isBlank = (character) => character === " " || character === "\t";
 const trimBlankEnd = (text, end = text.length) => { while (end && isBlank(text[end - 1])) end--; return text.slice(0, end); };
 
 // A heading's text without trailing blanks and an optional closing run of
@@ -276,8 +307,6 @@ export function parseMarkdown(markdown) {
   for (let at = 0; at < lines.length;) {
     const line = lines[at];
     if (!line.trim()) { at++; continue; }
-    const item = ITEM.exec(line);
-    if (!item || RULE.test(line)) lists.reset();
     if (FENCE.test(line)) { const { block, next } = readFence(lines, at); blocks.push(block); at = next; continue; }
     const heading = HEADING.exec(line);
     if (heading) {
@@ -290,7 +319,9 @@ export function parseMarkdown(markdown) {
       const { block, next } = readTable(lines, at, tableBudget);
       blocks.push(block); at = next; continue;
     }
+    const item = ITEM.exec(line);
     if (item) {
+      if (blocks.at(-1)?.type !== "item") lists.reset();
       const ordered = /\d/.test(item[2]);
       const place = lists.item(indentWidth(item[1]), ordered, ordered ? Number.parseInt(item[2], 10) : 1);
       const { taken, next } = continuation(lines, at + 1, { indented: true });

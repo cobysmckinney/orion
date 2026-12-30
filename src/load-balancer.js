@@ -214,13 +214,14 @@ function selectedEndpoint(state, selection) {
 //   backup:   a single standby for a quota refusal before any output;
 //   blocked:  the provider, when it is switched off by a usage limit and no
 //             other provider serves the model (the request fails at once);
+//   resetAt:  the first reset of a permitted provider already off for quota;
 //   provider: the saved provider the request's endpoint is (null: none is);
 //   readError: why providers.json could not be read, if it could not;
 //   selectionMissing: the chat chose a provider that is no longer saved
 //             (deleted while it worked); the plan shows the default.
 export function requestPlan(env = process.env, read = readProviders, selection = null) {
   const { state, error: readError } = safeRead(read);
-  if (!state) return { state: null, activeId: null, endpoint: null, model: env.MODEL, routes: [], backup: null, blocked: null, provider: null, readError, selectionMissing: false };
+  if (!state) return { state: null, activeId: null, endpoint: null, model: env.MODEL, routes: [], backup: null, blocked: null, resetAt: null, provider: null, readError, selectionMissing: false };
   const endpoint = selectedEndpoint(state, selection);
   const view = endpoint ? { ...state, active: endpoint.id } : state;
   const model = endpoint?.model ?? env.MODEL;
@@ -233,12 +234,15 @@ export function requestPlan(env = process.env, read = readProviders, selection =
   // when the process has no default URL. A named backup cannot.
   const poolOnly = view.balance?.enabled && !env.API_URL && (active?.kind ?? "api") === "api";
   const compatible = (target === active || poolOnly) && (active?.dialect ?? "openai") === (dialect ?? "openai");
-  const request = endpoint ? { model, toolMode: endpoint.toolMode, kind: endpoint.kind }
-    : { model, toolMode: normalizeToolMode(env.TOOL_MODE || "bridge"), kind: env.MODEL_RUNTIME || "api" };
+  const now = Date.now();
+  const targetOff = isProviderDisabled(target, now);
+  const resets = targetOff ? [new Date(target.disabledUntil)] : [];
+  const request = { model, toolMode: endpoint?.toolMode ?? normalizeToolMode(env.TOOL_MODE || "bridge"),
+    kind: endpoint?.kind ?? (env.MODEL_RUNTIME || "api"), now, onReset: until => resets.push(new Date(until)) };
   const routes = compatible ? balanceRoutes(view, request) : [];
-  const backup = compatible && !isProviderDisabled(active) ? quotaFallbackRoute(view, active, request) : null;
+  const backup = compatible && !isProviderDisabled(active, now) ? quotaFallbackRoute(view, active, request) : null;
   // Without routes the request goes to its own endpoint: the chat's provider or the default one.
-  return { state, activeId: view.active, endpoint, model, routes, backup, blocked: isProviderDisabled(target) && !routes.length ? target : null,
+  return { state, activeId: view.active, endpoint, model, routes, backup, blocked: targetOff && !routes.length ? target : null, resetAt: earliestReset(resets),
     provider: target ?? null, readError: null, selectionMissing: Boolean(selection && !endpoint) };
 }
 
@@ -304,12 +308,17 @@ export function recordUsageLimit(id, { now = new Date(), resetAt = null, disable
   return until;
 }
 
-// resumeAt: when the model can be asked again (the provider is back), so a
-// task can pause and continue then (src/agent/quota-pause.js).
-function blockedError(provider, model) {
+// A task can continue when any permitted provider is back. Include resets
+// known before the call as well as those learned while trying the routes.
+function earliestReset(resets) {
+  const valid = resets.filter(at => at instanceof Date && Number.isFinite(at.getTime()));
+  return valid.length ? new Date(Math.min(...valid.map(at => at.getTime()))) : null;
+}
+
+function blockedError({ blocked: provider, model, resetAt }) {
   return Object.assign(new Error(`${provider.name} reached its usage limit and is off until ${untilLabel(provider.disabledUntil)}. ` +
     `No permitted backup is available for ${model || "this model"}. Choose another provider or model in the model picker, or re-enable ` +
-    `${provider.name} in Settings, AI model.`), { usageLimit: true, resumeAt: new Date(provider.disabledUntil) });
+    `${provider.name} in Settings, AI model.`), { usageLimit: true, resumeAt: resetAt });
 }
 
 function unreadableProvidersError(cause) {
@@ -338,14 +347,14 @@ const switchedOff = new Set();
 export async function balancedLlmCall(messages, onText, signal, options = {}, { env = process.env, read = readProviders, record = recordUsageLimit } = {}) {
   const { selection = null, ...rest } = options;
   const plan = rest.routes
-    ? { ...requestPlan(env, read, selection), routes: rest.routes, backup: null, blocked: null }
+    ? { ...requestPlan(env, read, selection), routes: rest.routes, backup: null, blocked: null, resetAt: null }
     : requestPlan(env, read, selection);
   // A chat that chose its own provider is never sent to the default one
   // (perhaps a cloud service instead of a local model) because the saved
   // providers could not be read or its provider was deleted while it worked.
   if (selection && plan.readError) throw unreadableProvidersError(plan.readError);
   if (plan.selectionMissing) throw missingProviderError();
-  if (plan.blocked) throw blockedError(plan.blocked, plan.model);
+  if (plan.blocked) throw blockedError(plan);
   const balancer = rest.balancer ?? providerBalancer;
   // A provider this process switched off is among the routes again: its limit
   // ended or the user re-enabled it, so its rest in the balancer ends too.
@@ -373,10 +382,7 @@ export async function balancedLlmCall(messages, onText, signal, options = {}, { 
   } catch (error) {
     const last = limited.at(-1);
     if (!error.usageLimit || !last) throw error;
-    // Every provider asked is out: the model is usable again when the first
-    // of them resets.
-    const resets = limited.map((entry) => entry.until).filter((until) => until instanceof Date && Number.isFinite(until.getTime()));
-    const resumeAt = resets.length ? new Date(Math.min(...resets.map((until) => until.getTime()))) : null;
+    const resumeAt = earliestReset([plan.resetAt, ...limited.map(entry => entry.until)]);
     const others = limited.length > 1 ? ` (as did ${limited.length - 1} other provider${limited.length === 2 ? "" : "s"} for this model)` : "";
     throw Object.assign(new Error(`${last.name} reached its usage limit${others}${last.until ? `, so Gizmo switched it off until ${untilLabel(last.until)}` : ""}. ` +
       "Choose another provider in the model picker, or re-enable it in Settings, AI model, if the limit was raised."), { cause: error, usageLimit: true, resumeAt });

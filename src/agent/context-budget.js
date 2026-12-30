@@ -39,13 +39,6 @@ export function adoptStatedLimit(error) {
   return error;
 }
 
-// Envision's per-request size limit, when the request may go there.
-function requestLimitOf(target) {
-  const envision = target.endpoints.length ? target.endpoints.some((endpoint) => endpoint?.dialect === "envision")
-    : target.kind === "api" && process.env.API_DIALECT === "envision";
-  return envision ? ENVISION_REQUEST_CHARS : null;
-}
-
 export function installContextBudget(ctx) {
   const { ui, usage } = ctx;
 
@@ -64,20 +57,18 @@ export function installContextBudget(ctx) {
     return tunables;
   }
 
-  // The endpoints this chat's next request may use (balanced routes, its own
-  // provider, or the process-wide endpoint) and their runtime kind.
+  // The endpoints where the next request may start and their runtime kind.
+  // A quota backup limits the same request, but stays out of model discovery
+  // and /context window until it replaces a disabled primary.
   //   selection: whose model (a subagent's own { providerId, model }); by
   //   default the chat's. state: the saved providers, for their windows.
   function contextEndpoints(selection = ctx.selection) {
-    let plan = null;
-    try { plan = requestPlan(process.env, readProviders, selection); } catch { /* the budget falls back to its default */ }
-    const kind = plan?.endpoint?.kind ?? (process.env.MODEL_RUNTIME || "api");
+    const plan = planFor(selection);
+    // All routes are APIs, even a stand-in for a local sign-in.
+    const kind = plan?.routes?.length ? "api" : plan?.endpoint?.kind ?? (process.env.MODEL_RUNTIME || "api");
     const endpoints = plan?.routes?.length ? plan.routes : plan?.endpoint ? [plan.endpoint]
       : [{ dialect: process.env.API_DIALECT, apiUrl: process.env.API_URL, apiKey: process.env.API_KEY, model: plan?.model ?? process.env.MODEL }];
-    // Honor a smaller saved backup window without contacting a standby
-    // provider for discovery before the primary has refused a request.
-    if (plan?.backup && kind === "api" && configuredWindow(plan.state, [...endpoints, plan.backup])) endpoints.push(plan.backup);
-    return { kind, endpoints, state: plan?.state ?? null };
+    return { kind, endpoints, backup: plan?.backup ?? null, state: plan?.state ?? null };
   }
 
   // The model profile (src/model-profiles.js) of the requests a frame
@@ -112,21 +103,33 @@ export function installContextBudget(ctx) {
     return true;
   }
 
-  // Sets the request budget (maxContextChars) from the model's context window
-  // as currently known (src/context-window.js): the one saved for the
-  // provider's model, else CONTEXT_TOKENS, else detected or assumed.
+  // Apply the window precedence (src/context-window.js) separately at each
+  // endpoint. A saved window on one can be smaller than a listing on another.
+  // Keep the limiting endpoint for the model picker, never in the tunables.
+  function setRequestBudget(tunables, plan) {
+    function candidate(endpoint, runtime) {
+      const budget = resolveContextBudget(tunables, {
+        configured: configuredWindow(plan.state, [endpoint]),
+        detected: runtime === "api" ? ctx.contextWindows?.known([endpoint]) : null,
+        charsPerToken: usage.charsPerToken,
+        runtime,
+        requestLimit: runtime === "api" && endpoint.dialect === "envision" ? ENVISION_REQUEST_CHARS : null,
+      });
+      return { endpoint, budget };
+    }
+    const candidates = plan.endpoints.map(endpoint => candidate(endpoint, plan.kind));
+    if (plan.backup) candidates.push(candidate(plan.backup, "api"));
+    const smallest = candidates.reduce((a, b) => b.budget.chars < a.budget.chars ? b : a);
+    tunables.maxContextChars = smallest.budget.chars;
+    tunables.contextBudget = smallest.budget;
+    return smallest;
+  }
+
   function applyContextBudget(tunables, plan = null) {
-    const target = plan ?? (ctx.contextWindows ? contextEndpoints() : { kind: process.env.MODEL_RUNTIME || "api", endpoints: [] });
-    const budget = resolveContextBudget(tunables, {
-      configured: target.state ? configuredWindow(target.state, target.endpoints) : null,
-      detected: ctx.contextWindows?.known(target.endpoints) ?? null,
-      charsPerToken: usage.charsPerToken,
-      runtime: target.kind,
-      requestLimit: requestLimitOf(target),
+    const target = plan ?? (ctx.contextWindows ? contextEndpoints() : {
+      kind: process.env.MODEL_RUNTIME || "api", endpoints: [{ dialect: process.env.API_DIALECT }],
     });
-    tunables.maxContextChars = budget.chars;
-    tunables.contextBudget = budget;
-    return budget;
+    return setRequestBudget(tunables, target).budget;
   }
 
   // Before a frame's first request: asks the endpoint's model listing for the
@@ -137,11 +140,15 @@ export function installContextBudget(ctx) {
   async function refreshContextBudget(turn, selection = ctx.selection) {
     const { tunables } = turn;
     const plan = ctx.contextWindows ? contextEndpoints(selection) : null;
-    if (plan?.kind === "api" && !tunables.contextTokens && !tunables.maxContextCharsExplicit && !configuredWindow(plan.state, plan.endpoints)) {
-      await ctx.contextWindows.refresh(plan.endpoints, turn.signal);
-      ctx.checkCurrent(turn.current);
+    if (plan?.kind === "api" && !tunables.contextTokens && !tunables.maxContextCharsExplicit) {
+      const discover = plan.endpoints.filter(endpoint => !configuredWindow(plan.state, [endpoint]));
+      if (discover.length) {
+        await ctx.contextWindows.refresh(discover, turn.signal);
+        ctx.checkCurrent(turn.current);
+      }
     }
-    const budget = plan ? applyContextBudget(tunables, plan) : tunables.contextBudget ?? applyContextBudget(tunables);
+    const { budget, endpoint } = plan ? setRequestBudget(tunables, plan)
+      : { budget: tunables.contextBudget ?? applyContextBudget(tunables) };
     const modelName = turn.modelName ?? ctx.currentModel();
     const note = describeContextBudget(budget, modelName);
     if (turn.depth) turn.sink.activity(note, "detail");
@@ -149,15 +156,14 @@ export function installContextBudget(ctx) {
       ctx.contextBudgetNote = note;
       ui.activity(note, "detail");
     }
-    if (!turn.depth) ui.contextWindow?.(budget.source === "unknown" && plan?.kind === "api" ? unknownWindow(plan) : null);
+    if (!turn.depth) ui.contextWindow?.(budget.source === "unknown" && plan ? unknownWindow(plan, endpoint) : null);
   }
 
   // An unknown window is assumed small. It is never a message in the chat
   // (#742): the activity line above says so and how to set it (a warning in
   // the terminals), and the desktop marks the model picker and lists the
   // model in Settings, AI model, where its window is set.
-  function unknownWindow(plan) {
-    const [endpoint] = plan.endpoints;
+  function unknownWindow(plan, endpoint) {
     if (plan.endpoints.length !== 1 || !endpoint?.model) return null;
     const provider = endpointProvider(plan.state, endpoint);
     if (!provider?.id) return null;
