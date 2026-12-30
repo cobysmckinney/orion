@@ -8,6 +8,8 @@
 //     already serves that commit. The schedule also skips a withdrawn beta.
 //     (A release's date is when it is signed, so
 //     a nightly is always newer than the live stable release: #725.)
+//     A second one that day gets -<commit> in its tag, also when the first
+//     only left a draft, which has no git tag (#1553).
 //   push of v<version>: stable; push of nightly-*: beta. When that channel
 //     already serves the commit (a release published by hand, then tagged),
 //     the run only records the GitHub release.
@@ -20,6 +22,9 @@
 //   STATE_DIR (a checkout of the release-state branch, which the release
 //   workflow reads: each channel's envelope, else its format-2 manifest;
 //   scripts/release-build.js stateManifest); writes GITHUB_OUTPUT when set.
+//   REPO (owner/name), for a nightly: also reads that repository's draft
+//   releases through gh, whose token (GH_TOKEN) must be able to write
+//   contents to see them.
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { sameCommit } from "../src/update/release.js";
@@ -40,7 +45,8 @@ export function tagChannel(tag) {
 // manifests: { stable, beta }, each the parsed channel manifest or null.
 // commit: the run's commit, full or short. today: YYYYMMDD in Pacific time.
 // tagTaken(tag): whether a git tag of that name exists.
-export function planRelease({ event, refName = "", commit, manifests, betaHistory = [], today, tagTaken = () => false }) {
+// releases: GitHub's ({ tag, target, draft }, scripts/release-github.js listReleases).
+export function planRelease({ event, refName = "", commit, manifests, betaHistory = [], today, tagTaken = () => false, releases = [] }) {
   const short = commit.slice(0, 12);
   const servedBy = CHANNELS.filter(channel => sameCommit(manifests[channel]?.commit, commit));
   if (event === "push") {
@@ -53,7 +59,9 @@ export function planRelease({ event, refName = "", commit, manifests, betaHistor
     return { tag: "", channel: "beta", publish: false, reason: `The beta at ${short} was withdrawn. Waiting for a different commit or a manual release.` };
   }
   let tag = `nightly-${today}`;
-  if (tagTaken(tag)) tag = `${tag}-${commit.slice(0, 7)}`;
+  // A draft of this same commit is a retry's own: it keeps its tag.
+  const draftTaken = releases.some(release => release.draft && release.tag === tag && release.target !== commit);
+  if (tagTaken(tag) || draftTaken) tag = `${tag}-${commit.slice(0, 7)}`;
   return { tag, channel: "beta", publish: true, reason: `Cutting ${tag} from next (${short}).` };
 }
 
@@ -90,7 +98,7 @@ function pacificDate(now = new Date()) {
 }
 
 async function main() {
-  const { EVENT, REF_NAME = "", SHA, CONTENT_URL, STATE_DIR, GITHUB_OUTPUT } = process.env;
+  const { EVENT, REF_NAME = "", SHA, CONTENT_URL, STATE_DIR, REPO, GITHUB_OUTPUT } = process.env;
   if (!EVENT || !SHA || !(CONTENT_URL || STATE_DIR)) throw new Error("Set EVENT, SHA and CONTENT_URL or STATE_DIR.");
   let manifests, betaHistory;
   if (STATE_DIR) {
@@ -106,7 +114,12 @@ async function main() {
   for (const warning of expiryWarnings(manifests)) console.log(`::warning::${warning}`);
   const { execFileSync } = await import("node:child_process");
   const tagTaken = tag => { try { execFileSync("git", ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], { stdio: "ignore" }); return true; } catch { return false; } };
-  const plan = planRelease({ event: EVENT, refName: REF_NAME, commit: SHA, manifests, betaHistory, today: pacificDate(), tagTaken });
+  let releases;
+  if (REPO && EVENT !== "push") {
+    const { listReleases } = await import("./release-github.js");
+    releases = listReleases({ repo: REPO });
+  }
+  const plan = planRelease({ event: EVENT, refName: REF_NAME, commit: SHA, manifests, betaHistory, today: pacificDate(), tagTaken, releases });
   console.log(plan.reason);
   const lines = [`tag=${plan.tag}`, `sha=${SHA}`, `channel=${plan.channel}`, `publish=${plan.publish}`];
   if (STATE_DIR && plan.publish) {
