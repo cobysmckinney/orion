@@ -69,25 +69,37 @@ test("startup processes missing labels one at a time and reuses the results acro
   assert.equal(prompts.length, 3, "a safe abstention is cached too");
 });
 
-test("the real chat tool uses one separate bounded, tool-free request and publishes only its result", async t => {
+test("chat receives the saved bot before the separate, tool-free specialty request finishes", async t => {
   const ui = createDesktopUI(() => {});
   ui.confirmTool = async () => true;
   const other = create({ specialty: "Private tutor" });
   writeNotebook(other.id, "Private note Q725");
-  const requests = [];
+  const requests = [], suggestions = [];
+  const waiting = Promise.withResolvers();
+  t.after(() => waiting.resolve(answer(label)));
   const agent = createAgent(ui, { processHooks: false, loadCustomTools: async () => [],
     executeLlmCall: async (messages, _onText, signal, options) => {
-      requests.push({ messages: structuredClone(messages), signal, options });
+      if (options.mode === "bridge") {
+        suggestions.push({ messages: structuredClone(messages), signal, options });
+        return waiting.promise;
+      }
+      requests.push(structuredClone(messages));
       if (requests.length === 1) return callsWith("load_tools", { groups: ["bots"] });
       if (requests.length === 2) return callsWith("bot_create", { name: "Astro", mission });
-      if (requests.length === 3) return answer(label);
       return final("Done.");
     } });
   t.after(() => agent.quit());
   await agent.start();
-  await agent.submit("Make a new bot called Astro for my private project.");
-  assert.equal(requests.length, 4);
-  const { messages, signal, options } = requests[2];
+  const turn = agent.submit("Make a new bot called Astro for my private project.");
+  await t.waitFor(() => assert.equal(requests.length, 3), { interval: 5, timeout: 5000 });
+  await turn;
+  const saved = JSON.parse(requests[2].findLast(message => message.role === "tool").content);
+  assert.equal(saved.action, "bot_created");
+  assert.equal(saved.specialty, "");
+  assert.equal(findBot(saved.id).name, "Astro");
+  assert.deepEqual(JSON.parse(agent.conversation.findLast(message => message.role === "tool").content), saved);
+  await t.waitFor(() => assert.equal(suggestions.length, 1), { interval: 5 });
+  const { messages, signal, options } = suggestions[0];
   assert.equal(messages.length, 1);
   assert.equal(messages[0].role, "user");
   assert.ok(messages[0].content.includes(mission));
@@ -97,12 +109,65 @@ test("the real chat tool uses one separate bounded, tool-free request and publis
   assert.equal(options.retries, 0);
   assert.ok(options.tuning.maxTokens <= 256);
   assert.ok(signal instanceof AbortSignal);
+  waiting.resolve(answer(label));
+  await t.waitFor(() => assert.equal(botsView().bots.find(bot => bot.id === saved.id).inferredSpecialty, label), { interval: 5 });
+  assert.equal(findBot(saved.id).specialty, undefined);
+  assert.doesNotMatch(JSON.stringify(agent.conversation), /GIZMO BOT SPECIALTY|specialty_ai|Stellar occultation timing/);
+});
+
+test("Stop during a suggestion keeps the creation receipt and allows a retry on the same bot", async t => {
+  const ui = createDesktopUI(() => {});
+  ui.confirmTool = async () => true;
+  const started = Promise.withResolvers(), suggestion = Promise.withResolvers(), chat = Promise.withResolvers();
+  let step = 0;
+  const agent = createAgent(ui, { processHooks: false, loadCustomTools: async () => [],
+    executeLlmCall: async (_messages, _onText, signal, options) => {
+      if (options.mode === "bridge") {
+        started.resolve(signal);
+        return suggestion.promise;
+      }
+      if (++step === 1) return callsWith("load_tools", { groups: ["bots"] });
+      if (step === 2) return callsWith("bot_create", { name: "Astro", mission });
+      return chat.promise;
+    } });
+  t.after(() => agent.quit());
+  await agent.start();
+  const turn = agent.submit("Create a bot called Astro.");
+  const signal = await started.promise;
+  agent.cancel();
+  chat.resolve(final("Stopped."));
+  await turn;
+  assert.ok(signal.aborted);
   const saved = JSON.parse(agent.conversation.findLast(message => message.role === "tool").content);
   assert.equal(saved.action, "bot_created");
-  assert.equal(saved.specialty, label);
-  assert.equal(findBot(saved.id).specialty, undefined);
-  assert.equal(botsView().bots.find(bot => bot.id === saved.id).inferredSpecialty, label);
-  assert.doesNotMatch(JSON.stringify(agent.conversation), /GIZMO BOT SPECIALTY|specialty_ai/);
+  assert.equal(saved.id, feature.handlers.bot_list().bots[0].id);
+  const retry = feature.handlers.bot_update({ id: saved.id, mission }, { callModel: () => answer(label) });
+  assert.equal(retry.action, "bot_updated");
+  assert.equal(retry.id, saved.id);
+  assert.equal(retry.specialty, "");
+  suggestion.resolve(answer("Late label"));
+  await t.waitFor(() => assert.equal(inferredSpecialty(findBot(saved.id)), label), { interval: 5 });
+  assert.equal(feature.handlers.bot_list().count, 1);
+});
+
+test("resetting or closing a chat cancels suggestions that outlived their turns", async () => {
+  const state = feature.createState();
+  const bot = create();
+  for (const end of [feature.resetState, feature.disposeState]) {
+    const started = Promise.withResolvers(), reply = Promise.withResolvers();
+    const saved = feature.handlers.bot_update({ id: bot.id, mission }, { state, callModel: (_, signal) => {
+      started.resolve(signal);
+      return reply.promise;
+    } });
+    assert.equal(saved.action, "bot_updated");
+    const signal = await started.promise;
+    assert.equal(signal.aborted, false);
+    await end(state);
+    assert.ok(signal.aborted);
+    reply.resolve(answer(label));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(inferredSpecialty(findBot(bot.id)), undefined);
+  }
 });
 
 test("desktop creation returns before generation, cancels an old request on edit and preserves an override", async () => {
@@ -346,10 +411,12 @@ test("an unsafe cached suggestion stays out of chats, bot_list and @ search and 
   assert.deepEqual(matches("@recon"), [bot.id]);
 });
 
-test("a failed request never rolls back the save or prevents a retry. Quitting cancels even an unresponsive provider", async () => {
-  const result = await feature.handlers.bot_create({ name: "Lynx", mission }, { callModel: async () => { throw new Error("offline"); } });
+test("a failed request never rolls back the save or prevents a retry. Quitting cancels even an unresponsive provider", async t => {
+  const offline = Promise.withResolvers();
+  const result = feature.handlers.bot_create({ name: "Lynx", mission }, { callModel: async () => { offline.resolve(); throw new Error("offline"); } });
   assert.equal(result.action, "bot_created");
   assert.equal(result.specialty, "");
+  await offline.promise;
   const waiting = Promise.withResolvers();
   const queue = createSpecialtyQueue({ callModel: () => waiting.promise });
   queue.start();
@@ -358,8 +425,9 @@ test("a failed request never rolls back the save or prevents a retry. Quitting c
   await queue.idle();
   waiting.resolve(answer("Late answer"));
   assert.equal(findBot(result.id).specialty_ai, undefined);
-  const retry = await feature.handlers.bot_update({ id: result.id, mission }, { callModel: () => answer(label) });
-  assert.equal(retry.specialty, label);
+  const retry = feature.handlers.bot_update({ id: result.id, mission }, { callModel: () => answer(label) });
+  assert.equal(retry.specialty, "");
+  await t.waitFor(() => assert.equal(inferredSpecialty(findBot(result.id)), label), { interval: 5 });
   assert.equal(findBot(result.id).prompt, mission);
 });
 
