@@ -6,6 +6,7 @@
 import test from "node:test";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
 import { pdfFixture } from "./fixtures/pdf-package.js";
+import { xlsxZip } from "./fixtures/xlsx-package.js";
 import assert from "node:assert/strict";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +23,7 @@ const { buildXlsx, normalizeSheets } = await import("../src/documents/xlsx-write
 const { validateDeckSpec, writeDeck } = await import("../src/artifacts/pptx-writer.js");
 const { imageInfo } = await import("../src/artifacts/package.js");
 const { parseWorkbook } = await import("../src/artifacts/xlsx-preview.js");
+const { parseXlsx } = await import("../src/xlsx-extraction.js");
 const { parsePresentation, presentationOutline, chartOf } = await import("../src/artifacts/pptx-preview.js");
 const { renderWorkbookHtml, renderPresentationHtml, renderMessageHtml, chartSvg, escapeHtml, MAX_PREVIEW_CELLS, MAX_PREVIEW_GRID_CHARS } = await import("../src/artifacts/preview-html.js");
 const { checkCreateRequest, checkShowRequest, describeCreateRequest, externalReferences, fileNameFor, resolveTarget, ArtifactRefusal } = await import("../src/artifacts/create.js");
@@ -420,6 +422,35 @@ test("a workbook preview distinguishes an empty cached string from a missing res
   const book = parseWorkbook(await zip.generateAsync({ type: "nodebuffer" }));
   assert.deepEqual(book.sheets[1].rows[0].cells.map(cell => [cell.column, cell.text]), [[1, "3"], [3, "=B1"], [5, "A_x0042_ & <C>"]]);
   assert.match(renderWorkbookHtml(book), /A_x0042_ &amp; &lt;C&gt;/);
+});
+
+test("an uncalculated shared formula stays visible even when its source row is hidden", () => {
+  for (const [type, cache, expected] of [
+    ["n", "", null], ["n", "<v/>", null], ["str", "", null],
+    ["n", "<v>0</v>", "0"], ["str", "<v/>", ""], ["b", "<v>0</v>", false],
+  ]) {
+    const bytes = xlsxZip([
+      '<row r="1" hidden="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">A1*2</f><v>12</v></c></row>' +
+      `<row r="2"><c r="B2" t="${type}"><f t="shared" si="0"/>${cache}</c></row>`,
+    ]);
+    const follower = parseXlsx(bytes, () => {}).items.find(cell => cell.address === "B2");
+    assert.match(follower.formula, /B1: A1\*2/);
+    assert.equal(follower.cached_value, expected);
+
+    const book = parseWorkbook(bytes);
+    const html = renderWorkbookHtml(book);
+    assert.doesNotMatch(html, /A1\*2|>12<|<th class="n">1<\/th>/);
+    if (expected === null) {
+      assert.equal(book.sheets[0].lastRow, 2);
+      assert.doesNotMatch(html, /This sheet is empty/);
+      assert.match(html, /<th class="n">2<\/th><td><\/td><td class="f"[^>]*>\[Uncalculated\]<\/td>/);
+      assert.match(html, /shared formulas have no saved result/i);
+    } else {
+      assert.doesNotMatch(html, /Uncalculated|no saved result/i);
+      if (expected === "") assert.deepEqual(book.sheets[0].rows, []);
+      else assert.ok(html.includes(`>${expected === false ? "FALSE" : expected}</td>`));
+    }
+  }
 });
 
 test("a workbook preview tells the user when only part of a value or none of a populated sheet fits", async () => {
