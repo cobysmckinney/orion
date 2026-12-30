@@ -16,6 +16,10 @@ const MAX_ACTIVE_PDFS = 2;
 // Keep PDF.js loaded for a batch, never the document. Retire even a busy
 // reader periodically to bound the lifetime of library caches.
 const IDLE_MS = 30_000;
+// Loading PDF.js can take many seconds on a busy Windows PC, longer than
+// reading the document. It has its own limit, so a slow start never uses up
+// the document's.
+const START_MS = 60_000;
 const MAX_DOCUMENTS = 32;
 const idle = new Set();
 let activePdfs = 0;
@@ -74,7 +78,7 @@ function acquire(workerUrl) {
   // stdio in the Worker options keeps Node alive even after worker.unref().
   worker.stdout.unpipe().resume();
   worker.stderr.unpipe().resume();
-  const reader = { worker, stop: workerStop(worker), job: 0 };
+  const reader = { worker, stop: workerStop(worker), job: 0, ready: false };
   const failed = message => {
     if (reader.fail) reader.fail(new Error(message));
     else retire(reader);
@@ -96,7 +100,9 @@ function release(reader) {
 // workerUrl: tests run noncooperative fixture workers through the same
 // limits; tool callers never control it. Only the file reader hands over
 // ownership of a dedicated buffer. Never transfer a caller's Buffer pool.
-export function runPdfWorker(bytes, signal, timeoutMs, { workerUrl = PDF_WORKER, transfer = false, checkPages = false } = {}) {
+// timeoutMs runs from when the worker is ready; onStart gets the time that took.
+export function runPdfWorker(bytes, signal, timeoutMs,
+  { workerUrl = PDF_WORKER, transfer = false, checkPages = false, startMs = START_MS, onStart } = {}) {
   if (signal?.aborted) return Promise.reject(new Error('Extraction cancelled.'));
   if (timeoutMs <= 0) return Promise.reject(new Error('Extraction time limit exceeded.'));
   return new Promise((resolve, reject) => {
@@ -118,6 +124,7 @@ export function runPdfWorker(bytes, signal, timeoutMs, { workerUrl = PDF_WORKER,
     const cancel = () => finish(new Error('Extraction cancelled.'));
     const receive = message => {
       if (signal?.aborted) return cancel();
+      if (message?.ready && !reader.ready) return started();
       if (message?.job !== job) return finish(new Error('PDF worker unavailable.'));
       if (message.error) return finish(new Error(SAFE_ERRORS.has(message.error) ? message.error : 'PDF worker unavailable.'));
       const result = message?.result;
@@ -129,10 +136,19 @@ export function runPdfWorker(bytes, signal, timeoutMs, { workerUrl = PDF_WORKER,
         return finish(new Error('PDF worker output limit exceeded.'));
       finish(null, result);
     };
-    const timer = setTimeout(() => finish(new Error('Extraction time limit exceeded.')), timeoutMs);
+    const limit = (ms, message) => setTimeout(() => finish(new Error(message)), ms);
+    const began = Date.now();
+    const started = () => {
+      reader.ready = true;
+      clearTimeout(timer);
+      timer = limit(timeoutMs, 'Extraction time limit exceeded.');
+      onStart?.(Date.now() - began);
+    };
+    let timer = reader.ready ? limit(timeoutMs, 'Extraction time limit exceeded.')
+      : limit(startMs, 'The PDF reader took too long to start. Try again.');
     reader.fail = finish;
     signal?.addEventListener('abort', cancel, { once: true });
-    reader.worker.once('message', receive);
+    reader.worker.on('message', receive);
     if (signal?.aborted) return cancel();
     try {
       const owned = transfer && bytes.constructor === Uint8Array && bytes.byteLength === bytes.buffer.byteLength;
@@ -142,10 +158,9 @@ export function runPdfWorker(bytes, signal, timeoutMs, { workerUrl = PDF_WORKER,
   });
 }
 
-export async function parsePdf(bytes, check, signal, deadline) {
+// The caller moves its deadline by the time onStart reports, and checks it.
+export async function parsePdf(bytes, check, signal, deadline, onStart) {
   check();
   if (Buffer.from(bytes.subarray(0, 5)).toString('latin1') !== '%PDF-') throw new Error('Malformed PDF.');
-  const result = await runPdfWorker(bytes, signal, deadline - Date.now(), { transfer: true });
-  check();
-  return result;
+  return runPdfWorker(bytes, signal, deadline - Date.now(), { transfer: true, onStart });
 }
