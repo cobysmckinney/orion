@@ -85,6 +85,12 @@ export function allSettings({ saved = readSavedConfig(), env = process.env, poli
   return [...SETTINGS.map((entry) => configSetting(entry, saved, env, policy)), ...[readTextSize(), ...readPreferences()].map(preferenceSetting)];
 }
 
+// Why nobody but an administrator changes this setting, or "".
+export function settingLock(name, options) {
+  const wanted = String(name ?? "").trim();
+  return allSettings(options).find((entry) => sameKey(entry.setting, wanted) || sameKey(entry.name, wanted))?.managed ?? "";
+}
+
 const plainEntry = ({ row, tab, anchor, ...entry }) => entry;
 const sameKey = (a, b) => a.toLowerCase() === b.toLowerCase();
 

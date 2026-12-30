@@ -168,12 +168,15 @@ export function createPreferences({ path = PREFERENCES_PATH, isExisting = existi
       if (fresh === null) fresh = typeof saved.showUsage !== "boolean" && !isExisting();
       return preferencesView(saved, { fresh });
     },
-    // Saves checked changes and returns the new view.
-    async set(changes) {
+    // Saves checked changes and returns the new view. guard(view) may throw
+    // to refuse them, seeing under the lock what is saved now.
+    async set(changes, { guard } = {}) {
       const checked = checkPreferenceChanges(changes);
       const saved = await store.updateAsync(current => {
+        const view = preferencesView(current, { fresh: false });
+        guard?.(view);
         const next = { ...current, ...checked };
-        recordResumes(preferencesView(current), checked, next);
+        recordResumes(view, checked, next);
         return next;
       });
       return preferencesView(saved, { fresh: false });
