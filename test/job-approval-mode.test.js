@@ -188,7 +188,8 @@ test("writing a bot's notebook follows approval rules; only the bot's own run sa
   assert.equal(asking.results[0].action, "notebook_saved", "approved, it saves");
   const working = await chatCalls(false, "bot_notebook", { id: target.id, notebook: "- Changed on its own." });
   assert.equal(working.shown.length, 0, "Works on its own does not ask");
-  assert.equal(bots.readNotebook(target.id), "- Changed on its own.");
+  assert.equal(working.results[0].action, "notebook_suggested", "nobody asked for it, so it waits for review (#1545)");
+  assert.equal(bots.readNotebook(target.id), "- Changed from a chat.");
 
   // The bot's own restricted task: its notebook saves without asking,
   // another bot's is refused at once (nobody is there to wait for).
@@ -204,7 +205,7 @@ test("writing a bot's notebook follows approval rules; only the bot's own run sa
   assert.equal(seen[0].action, "notebook_saved", JSON.stringify(seen[0]));
   assert.equal(bots.readNotebook(own.id), "- Learned on the run.");
   assert.match(seen[1].error, /its own notebook/);
-  assert.equal(bots.readNotebook(target.id), "- Changed on its own.");
+  assert.equal(bots.readNotebook(target.id), "- Changed from a chat.");
   assert.equal(lastRun(own.id).approval.refused, 0, "the own notebook was not a refused step");
 
   // The definition: "never" only for the running bot's own id.
