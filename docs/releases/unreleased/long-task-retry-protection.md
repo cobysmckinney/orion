@@ -1,0 +1,1 @@
+Long tasks now remember earlier changes that still need checking, even after the action list rolls over or the chat reopens. Gizmo keeps an uncertain change from running again until its target has been inspected.

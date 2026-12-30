@@ -18,9 +18,9 @@ import assert from 'node:assert/strict';
 import { symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { temporaryFolder } from './helpers/fixture-home.js';
-import { createTaskEvidence, validTaskEvidence, savedKnowledgeHolds, taskReceiptReport, openActions, uncheckedActions } from '../src/task-evidence.js';
-import { buildReport, changesFrom } from '../src/subagents/report.js';
+import { createTaskEvidence, validTaskEvidence, savedKnowledgeHolds, taskActionCounts, taskReceiptReport, openActions, uncheckedActions } from '../src/task-evidence.js';
 import { canonicalPath, resolveAbsPath } from '../src/paths.js';
+import { buildReport, changesFrom } from '../src/subagents/report.js';
 const fileTarget = value => typeof value === 'string' && value.length ? canonicalPath(resolveAbsPath(value)) : null;
 
 const revisionA = 'a'.repeat(64), revisionB = 'b'.repeat(64);
@@ -236,6 +236,10 @@ test('an automatically named artifact keeps the proposed name on a lost receipt 
   const actual = join(path, 'Other 2.html');
   resumed.record('create_artifact', { ...args, title: 'Other' }, { path: actual }, 'mutating', another.id);
   assert.equal(another.target, fileTarget(actual));
+  unrelatedEdits(resumed, 101);
+  const rolled = restart(resumed);
+  assert.equal(rolled.unknownFor('create_artifact', args)?.id, pending.id, 'a generated suffix must not bypass the old receipt');
+  assert.doesNotMatch(JSON.stringify(rolled.snapshot()), /private content/);
 });
 
 test('a legacy transfer with only an operation digest still requires an exact retry (#1098)', () => {
@@ -395,25 +399,229 @@ test('a full record drops its oldest action instead of refusing the next one', (
   assert.match(taskReceiptReport(resumed.snapshot()), /51 older unresolved receipts dropped/);
 });
 
-test('a dropped unknown action no longer blocks a repeat, and a task that dropped one is never Verified', () => {
+const restart = ledger => createTaskEvidence(ledger.taskId, JSON.parse(JSON.stringify(ledger.snapshot())));
+function unrelatedEdits(ledger, count) {
+  for (let i = 0; i < count; i++) ledger.record('edit_file', { path: `/tmp/unrelated-${i}` }, { action: 'unchanged' }, 'mutating');
+}
+
+test('a transfer interrupted before its receipt keeps both endpoints through rollover and restart', () => {
+  const pair = { source: 'original', destination: 'output' };
+  for (const name of ['move_path', 'copy_path']) {
+    const task = createTaskEvidence('interrupted-transfer');
+    const transfer = task.begin(name, pair);
+    const resumed = restart(task);
+    unrelatedEdits(resumed, 101);
+    const rolled = restart(resumed);
+    assert.equal(rolled.unknownFor(name, { ...pair, source: 'different' }), null);
+    assert.equal(rolled.unknownFor(name, { ...pair, destination: 'other' }), null);
+    rolled.record('file_info', { path: pair.source }, { exists: true });
+    rolled.record('file_info', { path: pair.destination }, { interrupted: true });
+    assert.equal(rolled.unknownFor(name, { ...pair, source: './original' })?.id, transfer.id);
+    assert.equal(taskOutcome(rolled), 'Unknown');
+    const saved = rolled.snapshot();
+    assert.equal(validTaskEvidence({ ...saved, pendingActions: [{ ...saved.pendingActions[0], source: 'relative' }] }), null);
+    rolled.record('file_info', { path: pair.destination }, { exists: true });
+    assert.equal(restart(rolled).unknownFor(name, pair), null);
+    assert.equal(taskOutcome(rolled), 'Unknown');
+  }
+});
+
+test('a retained transfer can be verified past a declined write but never past an uncertain one', () => {
+  const pair = { source: 'draft', destination: 'output' };
+  for (const refused of [true, false]) {
+    const task = createTaskEvidence('rolled-transfer');
+    const transfer = task.record('copy_path', pair, { revision: revisionA }, 'mutating');
+    const later = task.record('write_document', { path: pair.destination }, refused ? { denied: true } : { interrupted: true }, 'mutating');
+    unrelatedEdits(task, 101);
+    const rolled = restart(task);
+    rolled.record('read_file', { path: pair.destination }, { revision: revisionA });
+    const recovered = restart(rolled);
+    assert.deepEqual(openActions(recovered).map(item => item.id), refused ? [later.id] : [transfer.id, later.id]);
+    assert.equal(taskOutcome(recovered), refused ? 'Blocked' : 'Unknown');
+    if (refused) {
+      const [verified] = recovered.archived;
+      assert.equal(verified.id, transfer.id);
+      assert.equal(verified.source, transfer.source);
+      assert.equal(verified.requestHash, transfer.requestHash);
+    }
+  }
+});
+
+test('a timed-out edit blocks the same path across rollover and restart until that path is inspected', () => {
+  const args = { path: '/tmp/uncertain', new_str: 'private edit' };
+  const ledger = createTaskEvidence('task-uncertain');
+  const unknown = ledger.record('edit_file', args, { timed_out: true }, 'mutating');
+  const checked = createTaskEvidence('task-checked');
+  checked.record('edit_file', args, { revision: revisionA }, 'mutating');
+  checked.record('read_file', args, { revision: revisionA });
+  // No reads in the uncertain task. Only the action window moves.
+  for (const count of [99, 1, 1]) {
+    unrelatedEdits(ledger, count);
+    unrelatedEdits(checked, count);
+    for (const task of [ledger, restart(ledger)]) {
+      assert.equal(task.unknownFor('edit_file', { path: args.path })?.id, unknown.id);
+      assert.deepEqual(openActions(task).map(item => item.id), [unknown.id]);
+      assert.equal(taskOutcome(task), 'Unknown');
+    }
+    for (const task of [checked, restart(checked)]) assert.equal(taskOutcome(task), 'Verified');
+  }
+  const saved = ledger.snapshot();
+  assert.equal(saved.actions.length, 100);
+  assert.equal(saved.actions[0].id, 'task-uncertain:3');
+  assert.equal(saved.nextSerial, 102);
+  assert.equal(saved.droppedUnresolved, undefined);
+  assert(!JSON.stringify(saved).includes('private edit'));
+  assert.deepEqual(taskActionCounts(saved), { attempted: 101, verified: 0 });
+  assert.match(taskReceiptReport(saved), /task-uncertain:1 \(outcome_unknown\)/);
+  assert(!taskReceiptReport(saved).includes(args.path));
+  const resumed = restart(ledger);
+  resumed.record('read_file', { path: '/tmp/different' }, { revision: revisionB });
+  resumed.record('read_file', args, { error: 'not readable' });
+  assert.equal(resumed.unknownFor('edit_file', args)?.id, unknown.id);
+  resumed.record('read_file', args, { revision: revisionB });
+  assert.equal(restart(resumed).unknownFor('edit_file', args), null);
+  assert.equal(taskOutcome(resumed), 'Unknown', 'an inspection releases the retry but proves no effect');
+  assert.equal(resumed.exclude(unknown.id), true);
+  assert.equal(taskOutcome(restart(resumed)), 'Finished');
+});
+
+test('inspecting an untargeted action releases the retry but rolling history cannot settle its unknown effect', () => {
   const ledger = createTaskEvidence('task-forgot');
-  ledger.record('custom', { only: 1 }, { outcome_unknown: true }, 'mutating');
+  const unknown = ledger.record('custom', { only: 1 }, { outcome_unknown: true }, 'mutating');
   assert(ledger.unknownFor('custom', { only: 1 }));
   for (let i = 0; i < 100; i++) {
     ledger.record('edit_file', { path: `/tmp/forgot-${i}` }, { revision: revisionA }, 'mutating');
     ledger.record('read_file', { filename: `/tmp/forgot-${i}` }, { revision: revisionA }, 'read-only');
   }
-  // Verified actions are archived first; the unknown one is the oldest left.
+  assert.equal(ledger.unknownFor('custom', { only: 1 }), null, 'the first read was already an inspection');
   ledger.snapshot();
   for (let i = 0; i < 100; i++) ledger.record('edit_file', { path: `/tmp/later-${i}` }, { revision: revisionB }, 'mutating');
   assert.equal(ledger.unknownFor('custom', { only: 1 }), null);
-  assert.equal(ledger.droppedUnresolved(), 1);
+  assert.equal(ledger.droppedUnresolved(), 0);
   for (let i = 0; i < 100; i++) ledger.record('read_file', { filename: `/tmp/later-${i}` }, { revision: revisionB }, 'read-only');
-  assert.equal(ledger.unresolved().length, 0);
-  assert.equal(taskOutcome(ledger), 'Finished');
+  assert.deepEqual(ledger.unresolved().map(action => action.id), [unknown.id]);
+  assert.equal(taskOutcome(restart(ledger)), 'Unknown');
 });
 
-test('only a record of nothing but running calls is full', () => {
+test('rolled attempts stay open until an exact retry, replacement or verification settles them', () => {
+  const ledger = createTaskEvidence('task-settle');
+  const denied = { path: '/tmp/denied' }, failed = { path: '/tmp/failed' }, written = { path: '/tmp/written' };
+  ledger.record('edit_file', denied, { denied: true }, 'mutating');
+  ledger.record('edit_file', failed, { error: 'disk full' }, 'mutating');
+  ledger.record('edit_file', written, { revision: revisionA }, 'mutating');
+  unrelatedEdits(ledger, 104);
+  const resumed = restart(ledger);
+  assert.deepEqual(openActions(resumed).map(item => item.state), ['not_executed', 'failed', 'submitted']);
+  assert.equal(taskOutcome(resumed), 'Blocked');
+  resumed.record('edit_file', denied, { action: 'unchanged' }, 'mutating');
+  const helper = resumed.startChild();
+  helper.record('edit_file', failed, { action: 'unchanged' }, 'mutating');
+  helper.record('read_file', written, { revision: revisionB });
+  assert.equal(taskOutcome(resumed), 'Partial');
+  helper.record('read_file', written, { revision: revisionA });
+  assert.equal(taskOutcome(resumed), 'Verified');
+  unrelatedEdits(resumed, 101);
+  unrelatedEdits(helper, 101);
+  assert.equal(taskOutcome(restart(resumed)), 'Verified', 'the settled attempts stay settled after the retries roll');
+  assert.match(taskReceiptReport(resumed.snapshot()), /verified task-settle:3/);
+
+  const replaced = restart(ledger);
+  replaced.record('edit_file', written, { revision: revisionB }, 'mutating');
+  replaced.record('read_file', written, { revision: revisionB });
+  assert.deepEqual(openActions(restart(replaced)).map(item => item.state), ['not_executed', 'failed']);
+});
+
+test('a helper retains its unknown operation and exact inspection key across both history limits', () => {
+  const ledger = createTaskEvidence('task-many');
+  const child = ledger.startChild();
+  const args = { body: 'private action' };
+  const unknown = child.record('custom', args, { outcome_unknown: true }, 'mutating', null, null, 'private resource');
+  unrelatedEdits(child, 105);
+  const changes = changesFrom(child, new Set([unknown.id]));
+  assert.deepEqual(changes, [{ id: unknown.id, tool: 'custom', state: 'outcome_unknown' }]);
+  assert.equal(buildReport({ submission: { status: 'complete', summary: 'Done.' } },
+    { profile: { name: 'worker' }, observed: new Set(), changes }).status, 'partial');
+  child.close();
+  for (let i = 0; i < 22; i++) ledger.startChild().close();
+  const restored = restart(ledger);
+  const other = restored.startChild();
+  assert.equal(other.unknownFor('custom', args)?.id, unknown.id);
+  assert.equal(other.unknownFor('custom', { body: 'different' }), null);
+  assert.equal(taskOutcome(restored), 'Unknown');
+  const snapshot = JSON.stringify(restored.snapshot());
+  assert(!snapshot.includes(args.body));
+  assert(!snapshot.includes('private resource'));
+  assert.equal(restored.exclude(unknown.id), true);
+  const scoped = restart(restored);
+  assert.equal(taskOutcome(scoped), 'Finished');
+  scoped.record('look', {}, { ok: true }, 'read-only', null, null, 'another resource');
+  assert.equal(scoped.unknownFor('custom', args)?.id, unknown.id, 'exclusion alone never permits a retry');
+  scoped.record('look', {}, { ok: true }, 'read-only', null, null, 'private resource');
+  assert.equal(restart(scoped).unknownFor('custom', args), null);
+});
+
+test('pending receipts cannot duplicate live or archived ids, claim verification or carry arbitrary data', () => {
+  const ledger = createTaskEvidence('task-validate');
+  const edit = { path: '/tmp/verified' };
+  ledger.record('edit_file', edit, { revision: revisionA }, 'mutating');
+  ledger.record('read_file', edit, { revision: revisionA });
+  ledger.record('custom', { value: 'private body' }, { timeout: true }, 'mutating');
+  unrelatedEdits(ledger, 101);
+  const saved = ledger.snapshot();
+  const [first] = saved.pendingActions;
+  assert.equal(validTaskEvidence(saved).pendingActions[0].id, first.id);
+  assert.equal(validTaskEvidence({ ...saved, nextSerial: undefined }), null);
+  for (const invalid of [null, {}, [first, first], [{ ...first, id: saved.actions[0].id }],
+    [{ ...first, id: saved.archived[0].id }], [{ ...first, id: 'task-validate:999' }],
+    [{ ...first, state: 'verified' }], [{ ...first, state: 'submitted' }],
+    [{ ...first, operationHash: 'body' }], [{ ...first, inspectedAt: 'yesterday' }],
+    [{ ...first, excluded: true, inspectedAt: first.observedAt }]]) {
+    assert.equal(validTaskEvidence({ ...saved, pendingActions: invalid }), null);
+  }
+  const clean = validTaskEvidence({ ...saved, pendingActions: [{ ...first, args: 'private body', result: 'private body' }] });
+  assert.deepEqual(clean.pendingActions, [first]);
+});
+
+test('full pending receipts refuse a new change before losing a guard and release space after reconciliation', () => {
+  const ledger = createTaskEvidence('task-capacity');
+  for (let i = 0; i < 612; i++) ledger.record('custom', { i }, { outcome_unknown: true }, 'mutating');
+  const saved = ledger.snapshot();
+  assert.equal(saved.actions.length, 100);
+  assert.equal(saved.pendingActions.length, 512);
+  assert.equal(validTaskEvidence({ ...saved, nextSerial: undefined }), null);
+  const extra = { ...saved.actions[0], id: 'task-capacity:613' };
+  assert.equal(validTaskEvidence({ ...saved, nextSerial: 613, pendingActions: [...saved.pendingActions, extra] }), null);
+  assert.match(taskReceiptReport(saved), /and 512 more/);
+  const resumed = restart(ledger);
+  assert.throws(() => resumed.begin('another_change'), /capacity/);
+  assert.equal(resumed.snapshot().nextSerial, 612);
+  assert.equal(resumed.unknownFor('custom', { i: 0 }).id, 'task-capacity:1');
+  assert.equal(resumed.unknownFor('custom', { i: 611 }).id, 'task-capacity:612');
+  assert.equal(resumed.exclude('task-capacity:1'), true);
+  resumed.record('look', {}, { ok: true });
+  assert.equal(resumed.begin('another_change').id, 'task-capacity:613');
+  assert.equal(taskOutcome(restart(resumed)), 'Unknown');
+});
+
+test('the saved helper limit cannot retire the last record of an unknown change', () => {
+  const ledger = createTaskEvidence('task-helpers');
+  for (let i = 0; i < 64; i++) {
+    const child = ledger.startChild();
+    child.record('edit_file', { path: `/tmp/held-${i}` }, { timed_out: true }, 'mutating');
+    child.close();
+  }
+  const resumed = restart(ledger);
+  assert.throws(() => resumed.startChild(), /capacity/);
+  const first = { path: '/tmp/held-0' };
+  assert.equal(resumed.unknownFor('edit_file', first).id, 'task-helpers-s1:1');
+  resumed.exclude('task-helpers-s1:1');
+  assert.throws(() => resumed.startChild(), /capacity/, 'the retry is still guarded');
+  resumed.record('read_file', first, { revision: revisionA });
+  assert.equal(resumed.startChild().taskId, 'task-helpers-s65');
+  assert.equal(restart(resumed).unknownFor('edit_file', { path: '/tmp/held-1' }).id, 'task-helpers-s2:1');
+});
+
+test('a record of nothing but running calls cannot rotate any of them', () => {
   const ledger = createTaskEvidence('task-running');
   for (let i = 0; i < 100; i++) ledger.begin('custom', { i });
   assert.throws(() => ledger.begin('custom', { i: 100 }), /capacity/);
@@ -486,6 +694,8 @@ test('the task keeps its latest subagent records; older finished ones are counte
 test('a closed helper keeps its timed-out call through helper 21 until the handler returns', async () => {
   const ledger = createTaskEvidence('task-late-helper');
   const first = ledger.startChild();
+  // A completed, unchecked change can eventually be counted and retired.
+  first.record('notify', {}, { ok: true }, 'mutating');
   const args = { body: 'same' };
   const action = first.begin('post_update', args);
   const { promise, resolve } = Promise.withResolvers();
@@ -520,8 +730,15 @@ test('a closed helper keeps its timed-out call through helper 21 until the handl
   assert.equal(ledger.unknownFor('post_update', args), null);
   latest.close();
   ledger.startChild().close();
+  // Inspection permits retry. It cannot settle a lost receipt (#1179).
+  assert.equal(ledger.records().includes(first), true);
+  assert.equal(ledger.droppedUnresolved(), 0);
+  assert.equal(taskOutcome(restart(ledger)), 'Unknown');
+  assert.equal(ledger.exclude(action.id), true);
+  ledger.startChild().close();
   assert.equal(ledger.records().includes(first), false);
   assert.equal(ledger.droppedUnresolved(), 1);
+  assert.equal(taskOutcome(restart(ledger)), 'Finished');
 });
 
 test('closed helpers awaiting a result stay within the saved record limit even when none can retire', () => {
@@ -560,6 +777,11 @@ test('scope exclusions round-trip without erasing historical unknown effects', (
   assert.equal(restored.unknownFor('custom', {}).id, unknown.id);
   assert.equal(restored.exclude(unknown.id), false);
   assert.equal(validTaskEvidence({ ...saved, excludedActionIds: ['task-scoped:999'] }), null);
+  unrelatedEdits(restored, 101);
+  const rolled = restart(restored);
+  assert.deepEqual(rolled.unresolved(), []);
+  assert.equal(rolled.unknownFor('custom', {}).id, unknown.id);
+  assert.equal(rolled.exclude(unknown.id), false);
 });
 
 test('completed file output stores a private versioned reference through archive and restore', () => {
@@ -839,6 +1061,27 @@ test("a worker's report keeps its own changes in order as verified edits are arc
   owned.add(unresolved.id);
   assert.equal(report().status, "partial");
   assert.equal(report().changes.at(-1).state, "outcome_unknown");
+});
+
+test('a helper reports its archived, pending and recent changes in dispatch order after recovery', () => {
+  const ledger = createTaskEvidence('mixed-receipts');
+  const child = ledger.startChild();
+  const first = verifiedEdit(child, '/tmp/first', revisionA);
+  const lost = child.record('post_update', {}, { outcome_unknown: true }, 'mutating');
+  verifiedEdit(child, '/tmp/unowned', revisionB);
+  unrelatedEdits(child, 101);
+  const recent = verifiedEdit(child, '/tmp/last', revisionB);
+  const owned = new Set([first.id, lost.id, recent.id]);
+  const expected = changesFrom(child, owned);
+  assert.deepEqual(expected.map(({ id, state }) => [id, state]), [
+    [first.id, 'verified'], [lost.id, 'outcome_unknown'], [recent.id, 'verified'],
+  ]);
+  assert.equal(child.archived[0].id, first.id);
+  assert.equal(child.pendingActions[0].id, lost.id);
+  assert.equal(child.actions.at(-1).id, recent.id);
+  const restored = restart(ledger).records().find(item => item.taskId === child.taskId);
+  assert.deepEqual(changesFrom(restored, owned), expected);
+  assert.deepEqual(changesFrom(restored, new Set([recent.id])), [expected[2]]);
 });
 
 // The computer tool is gone (27.1, #828); tasks saved by 6.4 still restore.

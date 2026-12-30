@@ -4,6 +4,7 @@
 // Snippets are read from the session file at query time and redacted.
 import { isDeepStrictEqual } from "node:util";
 import { loadSession, recallCandidates, sessionKeyHolds } from "../sessions.js";
+import { unresolvedReceipts } from "../task-evidence.js";
 import { HOST_RESULT_PREFIX, isInternalUserMessage, startsWithMarker } from "../context.js";
 import { readIndex, writeIndex } from "./session-index-store.js";
 import { recallFilter } from "./recall.js";
@@ -54,10 +55,8 @@ export function messageTexts(messages = []) {
 // (and were not excluded): work that may still be unfinished.
 export function unresolvedActions(taskEvidence) {
   if (!taskEvidence || !Array.isArray(taskEvidence.actions)) return 0;
-  const excluded = new Set(Array.isArray(taskEvidence.excludedActionIds) ? taskEvidence.excludedActionIds : []);
   const subrecords = Array.isArray(taskEvidence.subrecords) ? taskEvidence.subrecords : [];
-  return taskEvidence.actions.filter((action) => action?.state !== "verified" && !excluded.has(action?.id)).length +
-    subrecords.reduce((sum, record) => sum + unresolvedActions(record), 0);
+  return unresolvedReceipts(taskEvidence).length + subrecords.reduce((sum, record) => sum + unresolvedActions(record), 0);
 }
 
 const readForRecall = id => loadSession(id, { redactTitle: redactText });

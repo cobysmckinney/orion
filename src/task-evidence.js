@@ -179,14 +179,13 @@ const fileIdentityFields = item => ({
 const storedObjective = value => typeof value === 'string' && value.trim() ? value.slice(0, MAX_OBJECTIVE_CHARS) : undefined;
 const ACTION_STATES = new Set(['not_executed', 'failed', 'outcome_unknown', 'submitted', 'verified']);
 
-// The record rolls: it keeps the latest MAX_ACTIONS actions and the latest
-// MAX_ARCHIVED verified receipts, and the oldest go first when it is full.
-// A dropped action that was not verified is counted (droppedUnresolved): a
-// task that forgot an unresolved action is never reported as Verified.
-// Each subagent run keeps its own record of the same size (startChild).
-// Keep the latest MAX_SUBRECORDS unless more are still running, up to the
-// saved record limit.
+// Only the display history rolls. An older obligation keeps its identity
+// until settled, including an unknown effect's retry guard. Bound that
+// extra session data separately and refuse a new change before losing one.
+// Keep the latest MAX_SUBRECORDS helper records unless more have pending
+// work, up to the saved record limit (startChild).
 const MAX_ACTIONS = 100;
+const MAX_PENDING_ACTIONS = 512;
 const MAX_ARCHIVED = 100;
 const MAX_SUBRECORDS = 20;
 const MAX_SAVED_SUBRECORDS = 64;
@@ -258,10 +257,21 @@ export function wasSuperseded(action, actions, archived = [], sameRecord = true)
 // file, and the other way round.
 const recordsOf = evidence => evidence.records?.() ?? [evidence];
 const ownUnresolved = record => record.ownUnresolved?.() ?? record.unresolved();
+// Both a live record and its saved form keep pending receipts apart from
+// the last 100 actions. Exclusions in the older list still guard retries.
+export const recordedActions = record => record.pendingActions?.length ? [...record.pendingActions, ...record.actions] : record.actions;
+export function unresolvedReceipts(record, excludedIds = record.excludedActionIds) {
+  const excluded = new Set(excludedIds);
+  return recordedActions(record).filter(item => item.state !== 'verified' && !wroteNothing(item) &&
+    !item.excluded && !excluded.has(item.id));
+}
+const settledIn = (action, record, sameRecord) => {
+  if (action.state === 'outcome_unknown') return false;
+  const actions = recordedActions(record);
+  return wasRetried(action, actions, record.archived, sameRecord) || wasSuperseded(action, actions, record.archived, sameRecord);
+};
 export function openActions(evidence) {
   const records = recordsOf(evidence);
-  const settledIn = (action, record, sameRecord) => wasRetried(action, record.actions, record.archived, sameRecord) ||
-    wasSuperseded(action, record.actions, record.archived, sameRecord);
   return records.flatMap(record => ownUnresolved(record).filter(action => !isUnchecked(action) &&
     !records.some(other => settledIn(action, other, other === record))));
 }
@@ -274,7 +284,8 @@ export function taskOutcome(evidence) {
   if (open.length) return 'Partial';
   if (uncheckedActions(evidence).length) return 'Finished';
   const records = recordsOf(evidence);
-  // An unresolved action the rolling record let go may still be open.
+  // Older unchecked successes and receipts dropped by earlier versions
+  // cannot support a claim that everything was verified.
   if (records.some(record => record.droppedUnresolved?.() > 0)) return 'Finished';
   return records.some(record => record.actions.some(action => action.state === 'verified') || record.snapshot?.().verifiedCount > 0)
     ? 'Verified' : 'Finished';
@@ -323,8 +334,8 @@ export function taskActionCounts(task) {
     const archived = record.verifiedCount ?? record.archived?.length ?? 0;
     verified += archived;
     attempted += archived;
-    for (const action of record.actions) {
-      if (action.state === 'not_executed' || record.excludedActionIds?.includes(action.id)) continue;
+    for (const action of recordedActions(record)) {
+      if (action.state === 'not_executed' || action.excluded || record.excludedActionIds?.includes(action.id)) continue;
       attempted++;
       if (action.state === 'verified') verified++;
     }
@@ -339,12 +350,13 @@ export function taskActionCounts(task) {
 export function taskReceiptReport(task) {
   const verified = [...(task.archived ?? []).map(item => item.id),
     ...task.actions.filter(item => item.state === 'verified').map(item => item.id)];
-  const unresolved = task.actions.filter(item => item.state !== 'verified' && !wroteNothing(item) && !task.excludedActionIds?.includes(item.id));
+  const unresolved = unresolvedReceipts(task);
   const legacy = (task.verifiedCount ?? 0) - (task.archived?.length ?? 0);
   const dropped = task.droppedUnresolved ?? 0;
   const own = `task ${task.taskId}; verified ${verified.length + Math.max(0, legacy)}${verified.length ? ` [verified ${verified.join(', ')}]` : ''}` +
     `${legacy > 0 ? ` (${legacy} older receipts no longer listed)` : ''}; ` +
-    `unresolved ${unresolved.length ? unresolved.map(item => `${item.id} (${item.state})`).join(', ') : 'none'}` +
+    `unresolved ${unresolved.length ? unresolved.slice(0, MAX_ACTIONS).map(item => `${item.id} (${item.state})`).join(', ') : 'none'}` +
+    `${unresolved.length > MAX_ACTIONS ? ` and ${unresolved.length - MAX_ACTIONS} more` : ''}` +
     `${dropped > 0 ? ` (${dropped} older unresolved receipts dropped)` : ''}`;
   return [own, ...(task.subrecords ?? []).map(record => `subagent ${taskReceiptReport(record)}`)].join(' | ');
 }
@@ -353,9 +365,13 @@ export function taskReceiptReport(task) {
 // host-authored metadata, never tool arguments or file contents.
 export function validTaskEvidence(value) {
   if (!value || value.version !== 1 || typeof value.taskId !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(value.taskId) ||
-      !Array.isArray(value.actions) || value.actions.length > 100 || !Array.isArray(value.observations) || value.observations.length > 100) return null;
+      !Array.isArray(value.actions) || value.actions.length > MAX_ACTIONS || !Array.isArray(value.observations) || value.observations.length > 100 ||
+      (value.pendingActions !== undefined && (!Array.isArray(value.pendingActions) || value.pendingActions.length > MAX_PENDING_ACTIONS ||
+        !countOf(value.nextSerial)))) return null;
   const actions = [];
-  for (const action of value.actions) {
+  // Check both lists together so neither can reuse a live or archived id.
+  for (const action of [...value.actions, ...(value.pendingActions ?? [])]) {
+    const pending = actions.length >= value.actions.length;
     if (!action || typeof action.id !== 'string' || !action.id.startsWith(`${value.taskId}:`) ||
         typeof action.name !== 'string' || !/^[a-zA-Z0-9_]{1,64}$/.test(action.name) ||
         !ACTION_STATES.has(action.state) || (action.target !== null && (typeof action.target !== 'string' || action.target.length > MAX_TARGET_CHARS)) ||
@@ -368,6 +384,10 @@ export function validTaskEvidence(value) {
           action.state !== 'submitted' || action.expectedRevision !== null)) ||
         (action.inspectedAt !== undefined && (action.state !== 'outcome_unknown' || typeof action.inspectedAt !== 'string' ||
           action.inspectedAt.length > 40 || Number.isNaN(Date.parse(action.inspectedAt)))) ||
+        (pending && (!/^[1-9]\d{0,15}$/.test(action.id.slice(value.taskId.length + 1)) ||
+          action.state === 'verified' || isUnchecked(action) || action.artifact !== undefined ||
+          action.observedAt.length > 40 || Number.isNaN(Date.parse(action.observedAt)) ||
+          (action.excluded !== undefined && (action.excluded !== true || action.state !== 'outcome_unknown' || action.inspectedAt)))) ||
         (action.artifact !== undefined && (action.state !== 'submitted' && action.state !== 'verified' ||
           !validArtifact(action.artifact, action) || action.artifact.observedAt !== action.observedAt))) return null;
     actions.push({ id: action.id, name: action.name, target: action.target, state: action.state,
@@ -377,6 +397,7 @@ export function validTaskEvidence(value) {
       ...(action.operationHash ? { operationHash: action.operationHash } : {}),
       ...(action.inspectionHash ? { inspectionHash: action.inspectionHash } : {}),
       ...(action.inspectedAt ? { inspectedAt: action.inspectedAt } : {}),
+      ...(pending && action.excluded && { excluded: true }),
       ...(action.unchanged ? { unchanged: true } : {}),
       ...(action.artifact ? { artifact: copyArtifact(action.artifact) } : {}),
       ...(action.state === 'verified' && action.verification ? { verification: action.verification } : {}) });
@@ -412,7 +433,7 @@ export function validTaskEvidence(value) {
   const nextSerial = value.nextSerial ?? actions.length;
   const verifiedCount = value.verifiedCount ?? 0;
   const archived = value.archived ?? [];
-  if (!Array.isArray(archived) || archived.length > 100 || archived.some(item =>
+  if (!Array.isArray(archived) || archived.length > MAX_ARCHIVED || archived.some(item =>
     !item || typeof item.id !== 'string' || !/^\d+$/.test(item.id.slice(value.taskId.length + 1)) ||
     !item.id.startsWith(`${value.taskId}:`) || Number(item.id.slice(value.taskId.length + 1)) > nextSerial ||
     !['revision_equal', 'cua_verify_state'].includes(item.predicate) ||
@@ -430,10 +451,11 @@ export function validTaskEvidence(value) {
       actions.some(action => !/^\d+$/.test(action.id.slice(value.taskId.length + 1)) ||
         Number(action.id.slice(value.taskId.length + 1)) > nextSerial) ||
       new Set(actions.map(action => action.id)).size !== actions.length) return null;
+  const pendingActions = actions.splice(value.actions.length);
   const objective = value.objective;
   const excludedActionIds = value.excludedActionIds ?? [];
   if (objective !== undefined && (typeof objective !== 'string' || !objective.trim() || objective.length > MAX_OBJECTIVE_CHARS) ||
-      !Array.isArray(excludedActionIds) || excludedActionIds.length > 100 ||
+      !Array.isArray(excludedActionIds) || excludedActionIds.length > MAX_ACTIONS ||
       new Set(excludedActionIds).size !== excludedActionIds.length ||
       excludedActionIds.some(id => typeof id !== 'string' || !actions.some(action => action.id === id))) return null;
   const droppedUnresolved = value.droppedUnresolved ?? 0;
@@ -455,6 +477,7 @@ export function validTaskEvidence(value) {
         !subset.every(key => value.denials?.includes(key)))) return null;
   }
   return { version: 1, taskId: value.taskId, actions, observations,
+    ...(pendingActions.length && { pendingActions }),
     ...(value.denials?.length && { denials: [...value.denials] }),
     ...(value.heldEditTargets?.length && { heldEditTargets: [...value.heldEditTargets] }),
     ...(value.lastRefusal && { lastRefusal: [...value.lastRefusal] }),
@@ -492,6 +515,7 @@ function withCurrentTargets(record) {
     ...(item.source && { source: map(item.source) }),
     ...(item.verification?.observation ? { verification: { ...item.verification, observation: { ...item.verification.observation, target: map(item.verification.observation.target) } } } : {}) });
   return { ...record, actions: record.actions.map(retarget), observations: record.observations.map(retarget),
+    ...(record.pendingActions && { pendingActions: record.pendingActions.map(retarget) }),
     ...(record.archived ? { archived: record.archived.map(retarget) } : {}) };
 }
 
@@ -499,6 +523,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   const restored = withCurrentTargets(validTaskEvidence(saved));
   const own = restored?.taskId === taskId ? restored : null;
   const actions = own ? own.actions : [];
+  const pendingActions = own?.pendingActions ?? [];
   const observations = own ? own.observations : [];
   let serial = own?.nextSerial ?? actions.length;
   let verifiedCount = own?.verifiedCount ?? 0;
@@ -521,7 +546,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   family ??= { children: [], live: new Set(), nextChild: own?.nextChild ?? 0, clock: 0 };
   // Resume after the last result in every record. A rapid restart can
   // otherwise give a retry the same timestamp as the worker's failure.
-  if (own) for (const item of [...actions, ...observations, ...archived]) {
+  if (own) for (const item of [...pendingActions, ...actions, ...observations, ...archived]) {
     const at = item.observedAt ?? item.verifiedAt;
     const time = Date.parse(at);
     if (time > family.clock && /^\d{4}-/.test(at)) family.clock = time;
@@ -535,15 +560,16 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   // its result ended. Kept in memory only, never in the saved record, so a
   // record restored from a checkpoint lists its actions without them.
   const callNotes = new Map();
-  function compact() {
+  function compact(list = actions) {
     // Retain unresolved obligations, not unbounded completed history. A count
     // records retired verified receipts without pretending they can be replayed.
-    for (let i = actions.length - 1; i >= 0; i--) {
-      if (actions[i].state === 'verified' && !excludedActionIds.includes(actions[i].id) && observations.some(observation =>
-        observation.target === actions[i].target && observation.observedAt === actions[i].verification?.observation?.observedAt &&
-        (actions[i].name === 'computer' ? observation.kind === 'computer_verified' && observation.actionId === actions[i].id
-          : observation.revision === actions[i].expectedRevision))) {
-        const action = actions.splice(i, 1)[0];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const action = list[i];
+      if (action.state === 'verified' && !excludedActionIds.includes(action.id) && observations.some(observation =>
+        observation.target === action.target && observation.observedAt === action.verification?.observation?.observedAt &&
+        (action.name === 'computer' ? observation.kind === 'computer_verified' && observation.actionId === action.id
+          : observation.revision === action.expectedRevision))) {
+        list.splice(i, 1);
         archived.push({ id: action.id, name: action.name, target: action.target, ...fileIdentityFields(action),
           verifiedAt: action.verification.observation.observedAt, predicate: action.verification.predicate,
           ...(action.artifact ? { artifact: action.artifact } : {}),
@@ -569,30 +595,52 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
       if (observation.kind === 'computer_state' && observation.actionId !== null && !retained.has(observation.actionId)) observation.actionId = null;
     }
   }
-  // Room for one more action: verified ones are archived first, then the
-  // oldest actions go. One still running is never dropped (its result has
-  // yet to be recorded). A record of nothing but running calls cannot
-  // happen: a batch runs at most MAX_PARALLEL_TOOLS calls and each subagent
-  // has its own record. The throw only keeps the record from growing.
+  // Removing an unknown from scope stops counting it toward completion.
+  // Until inspection it still guards the same operation against a retry.
+  function needsRetention(action) {
+    if (action.state === 'outcome_unknown' && !action.inspectedAt) return true;
+    return action.state !== 'verified' && !isUnchecked(action) && !excludedActionIds.includes(action.id) &&
+      !familyRecords().some(record => settledIn(action, record, record === ledger));
+  }
+  // Make room before dispatch. A running call stays in the recent list
+  // until it returns. If the separate list is full we can still rotate
+  // completed work, but must never evict a pending receipt to make room.
   function reserve() {
     if (actions.length < MAX_ACTIONS) return;
     compact();
     while (actions.length >= MAX_ACTIONS) {
-      const oldest = actions.findIndex(action => !busy(action.id));
-      if (oldest < 0) throw new Error(`Task evidence capacity reached: ${MAX_ACTIONS} changes in this task are still running, so nothing more was dispatched.`);
+      const oldest = actions.findIndex(action => !busy(action.id) && (pendingActions.length < MAX_PENDING_ACTIONS || !needsRetention(action)));
+      if (oldest < 0) throw new Error('Task evidence capacity reached: resolve the earlier changes before starting another. Nothing more was dispatched.');
       drop(oldest);
     }
     pruneObservations();
   }
   function drop(index) {
-    const [action] = actions.splice(index, 1);
+    const action = actions[index];
     const excluded = excludedActionIds.indexOf(action.id);
+    if (needsRetention(action)) {
+      // Keep only the receipt. The artifact repeats the path and revision,
+      // and the per-call display note belongs to the recent history.
+      const { artifact: _artifact, ...receipt } = action;
+      if (excluded >= 0) receipt.excluded = true;
+      pendingActions.push(receipt);
+    } else if (action.state === 'verified') verifiedCount++;
+    else if (excluded < 0 && isUnchecked(action) && !wroteNothing(action)) droppedUnresolved++;
+    actions.splice(index, 1);
     if (excluded >= 0) excludedActionIds.splice(excluded, 1);
     callNotes.delete(action.id);
-    // A verified action compact() could not archive (one verified after it
-    // was dropped from scope) is still a verified receipt.
-    if (action.state === 'verified') verifiedCount++;
-    else if (excluded < 0 && !wroteNothing(action)) droppedUnresolved++;
+  }
+  // A successful retry or replacement in any frame settles the earlier
+  // obligation permanently, even after the retry itself rolls out.
+  function settlePending(action) {
+    const later = [action];
+    for (const record of familyRecords()) {
+      const pending = record.pendingActions;
+      for (let i = pending.length - 1; i >= 0; i--) {
+        if (wasRetried(pending[i], later, [], record === ledger) ||
+            wasSuperseded(pending[i], later, [], record === ledger)) pending.splice(i, 1);
+      }
+    }
   }
   // The saved record holds at most 100 observations: plain screen states go
   // first, then observations no retained verification refers to.
@@ -618,8 +666,11 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   const unreturned = new Set();
   const busy = id => inFlight.has(id) || unreturned.has(id);
   function noteInspection(inspects, observedAt) {
-    for (const action of actions) {
+    for (const action of recordedActions(ledger)) {
       if (action.state === 'outcome_unknown' && !action.inspectedAt && !busy(action.id) && inspects(action)) action.inspectedAt = observedAt;
+    }
+    for (let i = pendingActions.length - 1; i >= 0; i--) {
+      if (pendingActions[i].excluded && pendingActions[i].inspectedAt) pendingActions.splice(i, 1);
     }
   }
   const ledger = {
@@ -638,11 +689,13 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     refusedProposal() { return new Set(lastRefusal); },
     objective: taskObjective,
     actions,
+    pendingActions,
     observations,
     archived,
     snapshot() {
       if (actions.length > 90) compact();
       return { version: 1, taskId, actions, observations, archived, nextSerial: serial, verifiedCount,
+        ...(pendingActions.length && { pendingActions: pendingActions.map(item => ({ ...item })) }),
         ...(denials.size && { denials: [...denials] }),
         ...(denials.size && { lastRefusal: [...lastRefusal] }),
         ...(learningRefusal && { learningRefusal }),
@@ -656,19 +709,21 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     records() { return isRoot ? familyRecords() : [ledger]; },
     droppedUnresolved() { return droppedUnresolved; },
     // A helper can close while a timed-out call is still working. Keep its
-    // record for duplicate checks and recovery until the call also settles.
+    // record for duplicate checks and recovery until the handler returns
+    // and its outstanding changes have been reconciled.
     hasPendingCalls() { return inFlight.size > 0 || unreturned.size > 0; },
+    canRetire() { return !ledger.hasPendingCalls() && !pendingActions.length && !actions.some(needsRetention); },
     startChild() {
       if (!isRoot) return family.root.startChild();
       for (let i = 0; family.children.length >= MAX_SUBRECORDS && i < family.children.length;) {
         const old = family.children[i];
-        if (family.live.has(old) || old.hasPendingCalls()) { i++; continue; }
+        if (family.live.has(old) || !old.canRetire()) { i++; continue; }
         family.children.splice(i, 1);
-        droppedUnresolved += old.ownUnresolved().length + old.droppedUnresolved();
+        droppedUnresolved += old.ownUnresolved().filter(isUnchecked).length + old.droppedUnresolved();
         verifiedCount += old.snapshot().verifiedCount + old.actions.filter(action => action.state === 'verified').length;
       }
       if (family.children.length >= MAX_SAVED_SUBRECORDS) {
-        throw new Error(`Task evidence capacity reached: ${MAX_SAVED_SUBRECORDS} helpers still have work in progress, so no new helper was started.`);
+        throw new Error('Task evidence capacity reached: resolve the earlier changes before starting another subagent.');
       }
       const child = createTaskEvidence(`${taskId.slice(0, 50)}-s${++family.nextChild}`, null, undefined, family);
       family.children.push(child);
@@ -678,6 +733,14 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     // The subagent run this record belongs to has ended.
     close() { family.live.delete(ledger); },
     exclude(actionId) {
+      const index = pendingActions.findIndex(item => item.id === actionId);
+      if (index >= 0) {
+        const action = pendingActions[index];
+        if (action.excluded) return false;
+        if (action.state === 'outcome_unknown' && !action.inspectedAt) pendingActions[index] = { ...action, excluded: true };
+        else pendingActions.splice(index, 1);
+        return true;
+      }
       const action = actions.find(item => item.id === actionId);
       if (!action) return isRoot && family.children.some(child => child.exclude(actionId));
       if (action.state === 'verified' || excludedActionIds.includes(actionId)) return false;
@@ -723,13 +786,14 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
             // A current value can attest only the latest eligible write to a target.
             // It cannot prove that earlier writes ever took effect.
             // A refusal never reached the file. An uncertain write still might have.
-            const action = actions.findLast(item => item.target === target &&
+            const action = recordedActions(ledger).findLast(item => item.target === target &&
               item.state !== 'not_executed' && !wroteNothing(item));
             if (action?.state === 'submitted' && action.expectedRevision === observedRevision) {
               action.state = 'verified';
               action.verification = { observation, predicate: 'revision_equal' };
               observations.push(observation);
-              trimObservations();
+              if (pendingActions.includes(action)) compact(pendingActions);
+              else trimObservations();
             }
           }
         }
@@ -772,6 +836,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
         if (candidate && validArtifact(candidate, action)) action.artifact = candidate;
       }
       if (!existing) actions.push(action);
+      if (state === 'submitted') settlePending(action);
       callNotes.set(action.id, { callId: typeof callId === 'string' ? callId.slice(0, 64) : null, ending: resultEnding(result, state) });
       return action;
     },
@@ -785,7 +850,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
       return null;
     },
     ownCallNote(actionId) { return callNotes.get(actionId) ?? null; },
-    ownUnresolved() { return actions.filter(action => action.state !== 'verified' && !wroteNothing(action) && !excludedActionIds.includes(action.id)); },
+    ownUnresolved() { return unresolvedReceipts(ledger, excludedActionIds); },
     unresolved() { return ledger.records().flatMap(record => record.ownUnresolved()); },
     // An earlier matching action, in any record of the task, whose effect is
     // unknown. One still running (another subagent's call in flight) is not
@@ -846,7 +911,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   }
   function matching(name, args, accept) {
     let paths, hash;
-    return actions.find(action => {
+    return recordedActions(ledger).find(action => {
       if (action.state !== 'outcome_unknown' || action.name !== name || !accept(action)) return false;
       // A legacy unknown without a target or digest still blocks by name.
       if (action.target === null) return !action.operationHash || action.operationHash === (hash ??= operationHash(name, args));
