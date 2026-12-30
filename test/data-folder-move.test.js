@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -216,6 +216,72 @@ test("a crash at any step boundary leaves the data findable, and the next start 
   const crossed = moveFolder(dataFolderState({ home: renameFails, env: {} }), { rename: () => { throw Object.assign(new Error("cross"), { code: "EXDEV" }); } });
   assert.deepEqual([crossed.outcome, crossed.reason], ["stayed", "other_volume"]);
   assertAllThere(renameFails);
+});
+
+test("a host waits for the other process to finish its move before rechecking the folder", async t => {
+  const place = home(t);
+  const legacy = legacyData(place);
+  const lock = join(place, ".gizmo-data-move.lock");
+  // A live lock owner, standing in for the other host in its synchronous
+  // move. Let the waiter finish its liveness check and try for the lock.
+  writeFileSync(lock, JSON.stringify({ pid: process.pid }));
+  const waiting = settle(place);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(entryKind(legacy), "folder");
+    assert.equal(existsSync(join(legacy, DATA_FOLDER_MARKER)), false);
+    assert.equal(moveFolder(dataFolders(place)).outcome, "moved");
+  } finally { unlinkSync(lock); }
+  assert.deepEqual(await waiting, { state: "moved", outcome: "none" });
+  assert.equal(existsSync(lock), false);
+  assertAllThere(place);
+});
+
+test("a failed rename keeps a marker left by a crashed move, and a retry uses it", async t => {
+  const place = home(t);
+  const marker = join(legacyData(place), DATA_FOLDER_MARKER);
+  writeFileSync(marker, "earlier marker\n");
+  const result = moveFolder(dataFolders(place), { rename: () => { throw Object.assign(new Error("busy"), { code: "EBUSY" }); } });
+  assert.deepEqual([result.outcome, result.reason], ["stayed", "in_use"]);
+  assert.equal(read(marker), "earlier marker\n");
+  assert.equal((await settle(place)).outcome, "moved");
+  assert.equal(read(marker), "earlier marker\n");
+  assertAllThere(place);
+});
+
+test("rename cleanup leaves a replacement marker alone and never follows the new link", t => {
+  for (const change of ["marker", "link"]) {
+    const place = home(t);
+    const marker = join(legacyData(place), DATA_FOLDER_MARKER);
+    const result = moveFolder(dataFolders(place), { rename(from, to) {
+      if (change === "marker") {
+        renameSync(marker, join(place, "old-marker"));
+        writeFileSync(marker, "replacement\n");
+      } else {
+        renameSync(from, to);
+        assert.equal(completeLink(dataFolders(place)).outcome, "repaired");
+      }
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    } });
+    assert.equal(result.code, "EBUSY");
+    if (change === "marker") assert.equal(read(marker), "replacement\n");
+    else assert.equal(dataFolderState({ home: place, env: {} }).state, "moved");
+    assertAllThere(place);
+  }
+});
+
+test("a liveness check covers only the directory it inspected, even when its replacement is also a folder", async t => {
+  const place = home(t);
+  const legacy = legacyData(place);
+  const result = await settle(place, { inUse: async () => {
+    renameSync(legacy, join(place, "earlier"));
+    mkdirSync(legacy);
+    return null;
+  } });
+  assert.equal(result.outcome, "stayed");
+  assert.deepEqual(readdirSync(legacy), []);
+  assert.equal(existsSync(join(place, ".orion")), false);
+  assertAllThere(place, "earlier");
 });
 
 test("a new home gets a marked ~/.orion and the link, and a stranger's ~/.orion or a link of the user's own is left alone", async (t) => {
@@ -502,6 +568,20 @@ test("data-folder --revert removes the link, renames back and pins the folder; -
   assert.equal(await runDataFolder(["--move"], { home: place, env: {}, write, inUse: noOneElse, place: nowhere }), 0);
   assert.match(lines.pop(), /Your data is in ~\/\.orion/);
   assert.equal(existsSync(join(place, ".orion", NO_MOVE_FILE)), false);
+  assertAllThere(place);
+});
+
+test("concurrent reverts keep the first revert's pin and concurrent moves keep the marker", async t => {
+  const place = home(t);
+  const options = { home: place, env: {}, inUse: noOneElse, place: nowhere };
+  legacyData(place);
+  await settle(place);
+  const reverts = await Promise.all([revertDataFolder(options), revertDataFolder(options)]);
+  assert.equal(dataFolderState(options).state, "pinned");
+  assert.ok(reverts.every(result => result.outcome === "reverted"));
+  assert.deepEqual(await settle(place), { state: "pinned", outcome: "none" });
+  await Promise.all([moveDataFolderNow(options), moveDataFolderNow(options)]);
+  assert.deepEqual(await settle(place), { state: "moved", outcome: "none" });
   assertAllThere(place);
 });
 
