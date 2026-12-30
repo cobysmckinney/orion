@@ -141,7 +141,7 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
       await artifacts.ready;
       if (signal.aborted) return null;
       const stamp = artifactStamp(record.path);
-      const result = await readPreview(record, { signal });
+      const result = await readPreview(record, { signal, stamp });
       if (signal.aborted) return null;
       if (!currentFile(chatId, record)) { closePreview(); return null; }
       const document = artifactDocument(record, result);

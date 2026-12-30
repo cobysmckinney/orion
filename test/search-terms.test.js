@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { rankDocuments } from "../src/search-terms.js";
+import { firstTermCenter, rankDocuments, tokenize } from "../src/search-terms.js";
+
+test("excerpt centers use the ranked words but address their original characters", () => {
+  const text = "prerestart ﬁle İ cafe\u0301 ⓟⓔⓡⓜⓘⓣ RESTARTING";
+  assert.equal(firstTermCenter(text, tokenize("permits")), text.indexOf("ⓜ"));
+  assert.equal(firstTermCenter(text, tokenize("restart")), text.indexOf("RESTARTING") + 5);
+  assert.equal(firstTermCenter(text, tokenize("art the")), -1);
+});
 
 test("ranking counts overlapping prefixes once per term and caps each document's weight", () => {
   const first = { item: "first", head: ["printer", "printing"], body: ["print", "printer", "printing", "print"] };

@@ -186,6 +186,87 @@ for (const mode of ['native', 'bridge']) for (const alias of ['symlink', 'hardli
   assert.equal(agent.sessionSnapshot().taskEvidence.actions.length, 0);
 });
 
+for (const mode of ['native', 'bridge']) test(`${mode} linked CSV refuses to edit its own source and still exports other rows`, async () => {
+  process.env.TOOL_MODE = mode;
+  await askBefore("edit_file");
+  const source = join(workspace, `self-${mode}.csv`), output = join(workspace, `other-${mode}.txt`);
+  const exported = join(workspace, `self-results-${mode}.csv`);
+  const bytes = Buffer.from(`id,destination\na,${source}\nb,${output}\n`);
+  writeFileSync(source, bytes);
+  const base = { path: basename(source), id_column: 'id', method_version: 'v1', parameters: '{"output_path_column":"destination"}' };
+  const results = [], approvals = [];
+  const ui = mockUi();
+  ui.toolFinished = (tool, result) => results.push(result);
+  ui.confirmTool = async tool => { approvals.push(tool.args.path); return true; };
+  let step = 0, actionsAfterRefusal;
+  const { agent } = await agentWith(async () => {
+    const state = agent.sessionSnapshot();
+    const revision = state.taskBatch?.inputRevision;
+    if (step === 3) actionsAfterRefusal = state.taskEvidence.actions.length;
+    const link = row_id => JSON.stringify({ ...(mode === 'bridge' && base), revision, row_id });
+    const call = [
+      ['batch_begin', base],
+      ['batch_interpret', { revision, max_items: 2, results: ['a', 'b'].map(id => ({ id, decision: 'propose', label: 'write' })) }],
+      ['edit_file', { path: source, old_str: 'id,destination', new_str: 'id,changed', batch_link: link('a') }],
+      ['edit_file', { path: output, old_str: '', new_str: 'written', batch_link: link('b') }],
+      ['read_file', { filename: output }],
+      ['batch_export', { revision, output_path: exported }],
+      ['batch_report', { revision }],
+    ][step++];
+    if (!call) return final();
+    return mode === 'native' ? callWith(...call, `self-${step}`) : final(`gizmo: ${call[0]}(${JSON.stringify(call[1])})`);
+  }, [], ui);
+  await agent.submit('Write the CSV rows and export their results');
+  assert.deepEqual(readFileSync(source), bytes);
+  assert.equal(results[2].blocked_by_batch, true);
+  assert.equal(results[2].not_executed, true);
+  assert.equal(actionsAfterRefusal, 0);
+  assert.ok(!approvals.includes(source));
+  assert.ok(approvals.includes(output));
+  assert.deepEqual(agent.sessionSnapshot().taskBatch.rows.map(row => row.effect?.state), [undefined, 'verified']);
+  assert.equal(readFileSync(output, 'utf8'), 'written');
+  assert.equal(results[5].action, 'batch_exported');
+  assert.equal(results[6].action, 'batch_reported');
+  assert.deepEqual(results[5].counts, results[6].counts);
+  assert.deepEqual(results[6].counts, { collected: 2, interpreted: 2, proposed: 2, applied: 1, verified: 1, deferred: 0, untouched: 0 });
+  assert.equal(readFileSync(exported, 'utf8'), 'id,decision,label,effect\r\na,propose,write,\r\nb,propose,write,verified\r\n');
+});
+
+test('a linked CSV rechecks source identity after approval even when the CSV bytes are unchanged', { skip: symlinkSkip }, async () => {
+  await askBefore("edit_file");
+  const input = join(workspace, 'original.csv'), source = join(workspace, 'source-link.csv'), output = join(workspace, 'copy.csv');
+  const bytes = `id,destination\na,${output}\n`;
+  writeFileSync(input, bytes);
+  writeFileSync(output, bytes);
+  symlinkSync(input, source);
+  const ui = mockUi();
+  let switched = false, result;
+  ui.confirmTool = async tool => {
+    if (tool.name === 'edit_file') {
+      rmSync(source);
+      symlinkSync(output, source);
+      switched = true;
+    }
+    return true;
+  };
+  ui.toolFinished = (tool, value) => { if (tool.name === 'edit_file') result = value; };
+  let step = 0;
+  const { agent } = await agentWith(async () => {
+    const revision = agent.sessionSnapshot().taskBatch?.inputRevision;
+    if (++step === 1) return callWith('batch_begin', { path: source, id_column: 'id', method_version: 'v1', parameters: '{"output_path_column":"destination"}' });
+    if (step === 2) return callWith('batch_interpret', { revision, max_items: 1, results: [{ id: 'a', decision: 'propose', label: 'write' }] });
+    if (step === 3) return callWith('edit_file', { path: output, old_str: 'id,destination', new_str: 'id,changed', batch_link: JSON.stringify({ revision, row_id: 'a' }) });
+    return final();
+  }, [], ui);
+  await agent.submit('Write the linked CSV row');
+  assert.ok(switched);
+  assert.equal(readFileSync(source, 'utf8'), bytes);
+  assert.equal(readFileSync(input, 'utf8'), bytes);
+  assert.equal(result.not_executed, true);
+  assert.match(result.error, /changed during approval/);
+  assert.equal(agent.sessionSnapshot().taskBatch.rows[0].effect.state, 'not_executed');
+});
+
 for (const mode of ['native', 'bridge']) test(`${mode} links only exact CSV output rows to file receipts and readback`, async () => {
   process.env.TOOL_MODE = mode;
   const source = join(workspace, `output-${mode}.csv`);

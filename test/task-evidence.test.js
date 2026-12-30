@@ -19,6 +19,7 @@ import { symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { temporaryFolder } from './helpers/fixture-home.js';
 import { createTaskEvidence, validTaskEvidence, savedKnowledgeHolds, taskReceiptReport, openActions, uncheckedActions } from '../src/task-evidence.js';
+import { buildReport, changesFrom } from '../src/subagents/report.js';
 import { canonicalPath, resolveAbsPath } from '../src/paths.js';
 const fileTarget = value => typeof value === 'string' && value.length ? canonicalPath(resolveAbsPath(value)) : null;
 
@@ -482,6 +483,72 @@ test('the task keeps its latest subagent records; older finished ones are counte
   assert.notEqual(validTaskEvidence(ledger.snapshot()), null);
 });
 
+test('a closed helper keeps its timed-out call through helper 21 until the handler returns', async () => {
+  const ledger = createTaskEvidence('task-late-helper');
+  const first = ledger.startChild();
+  const args = { body: 'same' };
+  const action = first.begin('post_update', args);
+  const { promise, resolve } = Promise.withResolvers();
+  assert.equal(first.untilReturned(action.id, promise), true);
+  first.record('post_update', args, { timed_out: true }, 'mutating', action.id);
+  first.close();
+  for (let i = 2; i <= 20; i++) ledger.startChild().close();
+  assert.equal(ledger.runningFor('post_update', args)?.id, action.id);
+
+  const latest = ledger.startChild();
+  assert.equal(latest.taskId, 'task-late-helper-s21');
+  assert.equal(ledger.runningFor('post_update', args)?.id, action.id);
+  assert.equal(latest.runningFor('post_update', args)?.id, action.id);
+  assert.equal(latest.stillReturning(action.id), true);
+  assert.equal(ledger.unknownFor('post_update', args), null);
+  assert.equal(ledger.droppedUnresolved(), 0);
+  assert.equal(taskOutcome(ledger), 'Unknown');
+  latest.record('list_files', {}, { files: [] }, 'read-only');
+  assert.equal(action.inspectedAt, undefined);
+  const saved = validTaskEvidence(structuredClone(ledger.snapshot()));
+  assert.equal(saved.subrecords.length, 20);
+  const restored = createTaskEvidence(ledger.taskId, saved);
+  assert.equal(restored.runningFor('post_update', args), null);
+  assert.equal(restored.unknownFor('post_update', args)?.id, action.id);
+  assert.equal(taskOutcome(restored), 'Unknown');
+
+  resolve({ ok: true });
+  await promise;
+  assert.equal(ledger.runningFor('post_update', args), null);
+  assert.equal(latest.unknownFor('post_update', args)?.id, action.id);
+  latest.record('list_files', {}, { files: [] }, 'read-only');
+  assert.equal(ledger.unknownFor('post_update', args), null);
+  latest.close();
+  ledger.startChild().close();
+  assert.equal(ledger.records().includes(first), false);
+  assert.equal(ledger.droppedUnresolved(), 1);
+});
+
+test('closed helpers awaiting a result stay within the saved record limit even when none can retire', () => {
+  const ledger = createTaskEvidence('task-full-helpers');
+  const pending = Array.from({ length: 64 }, (_, n) => {
+    const child = ledger.startChild();
+    const action = child.begin('post_update', { n });
+    child.close();
+    return { child, action };
+  });
+  assert.equal(ledger.runningFor('post_update', { n: 0 })?.id, pending[0].action.id);
+  assert.throws(() => ledger.startChild(), /capacity reached/);
+  const saved = validTaskEvidence(ledger.snapshot());
+  assert.equal(saved.nextChild, 64);
+  assert.equal(saved.subrecords.length, 64);
+  assert.equal(ledger.droppedUnresolved(), 0);
+  pending[1].child.discard(pending[1].action.id);
+  const next = ledger.startChild();
+  assert.equal(next.taskId, 'task-full-helpers-s65');
+  assert.equal(next.runningFor('post_update', { n: 0 })?.id, pending[0].action.id);
+  assert.equal(validTaskEvidence(ledger.snapshot()).subrecords.length, 64);
+  next.close();
+  for (const { child, action } of pending) child.discard(action.id);
+  ledger.startChild().close();
+  assert.equal(validTaskEvidence(ledger.snapshot()).subrecords.length, 20);
+});
+
 test('scope exclusions round-trip without erasing historical unknown effects', () => {
   const ledger = createTaskEvidence('task-scoped', null, 'submit one item');
   const unknown = ledger.begin('custom', {});
@@ -717,12 +784,14 @@ test("an earlier success in another record settles nothing that failed after it 
   assert.equal(new Set(times).size, times.length);
 });
 
+function verifiedEdit(record, path, revision) {
+  const action = record.record("edit_file", { path }, { path, action: "modified", revision }, "mutating");
+  record.record("read_file", { path }, { revision }, "read-only");
+  return action;
+}
+
 test("a retry that was verified and archived still settles the attempt before it (#643)", () => {
   const args = { path: "/tmp/archived-retry-643" };
-  const verifiedEdit = (record, path, revision) => {
-    record.record("edit_file", { path }, { path, action: "modified", revision }, "mutating");
-    record.record("read_file", { path }, { revision }, "read-only");
-  };
   const evidence = createTaskEvidence("task-archived-retry");
   evidence.record("edit_file", args, { path: args.path, error: "old_str was not found" }, "mutating");
   // The retry is a subagent's; a second failed attempt is retried in the task's own record.
@@ -741,6 +810,35 @@ test("a retry that was verified and archived still settles the attempt before it
   assert.deepEqual(openActions(evidence), []);
   assert.equal(taskOutcome(evidence), "Verified");
   assert.equal(taskOutcome(createTaskEvidence("task-archived-retry", evidence.snapshot())), "Verified");
+});
+
+test("a worker's report keeps its own changes in order as verified edits are archived (#1279)", () => {
+  const worker = createTaskEvidence("task-report").startChild();
+  const owned = new Set();
+  const report = () => buildReport({ submission: { status: "complete", summary: "Edited." } }, {
+    profile: { name: "worker" }, observed: new Set(), changes: changesFrom(worker, owned), stats: {},
+  });
+  for (let i = 0; i < 95; i++) {
+    const path = `/tmp/worker-edit-${i}`;
+    // This failed attempt stays in the active list, settled by its archived retry.
+    if (i === 50) owned.add(worker.record("edit_file", { path }, { error: "old_str was not found" }, "mutating").id);
+    const action = verifiedEdit(worker, path, revisionA);
+    if (i < 92) owned.add(action.id);
+  }
+  const before = report();
+  assert.equal(before.status, "complete");
+  assert.deepEqual(before.changes.map(change => change.id), [...owned]);
+  assert.equal(before.changes.filter(change => change.state === "verified").length, 92);
+  assert.equal(before.changes[50].retried, true);
+  worker.snapshot();
+  assert.equal(worker.archived.length, 95);
+  assert.deepEqual(report(), before);
+
+  const unresolved = worker.begin("edit_file", { path: "/tmp/unresolved" });
+  assert.deepEqual(report(), before, "an unowned active change stays out too");
+  owned.add(unresolved.id);
+  assert.equal(report().status, "partial");
+  assert.equal(report().changes.at(-1).state, "outcome_unknown");
 });
 
 // The computer tool is gone (27.1, #828); tasks saved by 6.4 still restore.

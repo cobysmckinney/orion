@@ -657,6 +657,9 @@ export function installToolDispatch(ctx) {
   async function dispatchBatch(turn, batch, tools, resultStart) {
     const { current, history, mode, signal, sink } = turn;
     turn.runningTools = new Set(batch.map(({ tool }) => tool));
+    // Only these exact history slots are waiting for results. A restored
+    // interruption can have identical text and even the same call ID.
+    turn.pendingToolResults = new WeakMap();
     showRunningTools(turn);
     for (const { tool, index } of batch) {
       // Features may claim a call (a batch row for edit_file) or refuse it
@@ -681,7 +684,9 @@ export function installToolDispatch(ctx) {
       telemetry.toolStarted(tool);
       sink.toolStarted(tool);
       sink.activity(`${tool.name}\n${toolLocation(tool.args)}`, "detail");
-      history[resultStart + index] = toolResultMessage(tool, { error: "Operation interrupted while awaiting completion; outcome unknown. Inspect state before retrying.", interrupted: true }, mode);
+      const placeholder = toolResultMessage(tool, { error: "Operation interrupted while awaiting completion; outcome unknown. Inspect state before retrying.", interrupted: true }, mode);
+      history[resultStart + index] = placeholder;
+      turn.pendingToolResults.set(placeholder, tool);
     }
     // One boundary checkpoint covers the whole batch: on a crash mid-batch
     // every call in flight is correctly reported as outcome-unknown, since
@@ -860,7 +865,9 @@ export function installToolDispatch(ctx) {
       const reading = readOnly(turn, tool);
       turn.taskEvidence.record(tool.name, tool.args, result, reading ? "read-only" : "mutating", actionIds.get(tool), tool.id,
         reading ? inspectionKey(turn, tool) : null);
-      notifyFeatureEvidence(ctx.featureStates, turn.taskEvidence, hookContext({ signal: turn.signal }));
+      // A subagent's read can verify an action in the parent record. Notify
+      // task-wide features from the root as soon as the observation lands.
+      notifyFeatureEvidence(ctx.featureStates, ctx.activeTaskEvidence ?? turn.taskEvidence, hookContext({ signal: turn.signal }));
     }
   }
 
