@@ -2210,13 +2210,23 @@ async function checkPendingAttachments(select, original, other) {
       document.getElementById('messages').textContent.includes('Cannot copy notes')`, 'a failed copy leaves the text and explains the failure');
     assert.equal(await js(`${files}.sent.length`), 3, 'a failure does not auto-send the draft');
     await drop();
-    await js(`a11yDemo.deliver({ type: 'restore-input', chatId: '${chatId}', text: 'Recovered message' })`);
-    await until(`${input}.value === 'Recovered message' && !document.getElementById('send').disabled`, 'a replacement owns a fresh draft');
-    await js(`${files}.drop.resolve([{ id: 'old', name: 'old.txt' }])`);
-    await until(`${files}.removed.length === 1 && ${chips} === 0`, 'the superseded copy is released');
-    assert.deepEqual(await js(`${files}.removed`), [[chatId, 'old']]);
+    // A message handed back by the host never replaces what was typed since,
+    // nor takes the files being added to it (#1566).
+    const giveBack = () => js(`a11yDemo.deliver({ type: 'restore-input', chatId: '${chatId}', text: 'Recovered message' })`);
+    const unsent = "[...document.querySelectorAll('.failed-send-text')].map(item => item.textContent).join('|')";
+    await giveBack();
+    await until(`${unsent} === 'Recovered message'`, 'the returned message waits under Unsent');
+    assert.equal(await js(`${input}.value`), 'Keep this draft', 'the typed text stays');
+    await js(`${files}.drop.resolve([{ id: 'kept', name: 'kept.txt' }])`);
+    await until(`${chips} === 1 && !document.getElementById('send').disabled`, 'the file joins the draft it was added to');
     await enter();
-    assert.deepEqual(await js(`${files}.sent.at(-1)`), { id: chatId, text: 'Recovered message', ids: [] });
+    await until(`${chips} === 0 && ${files}.sent.length === 4`, 'the draft goes with its file');
+    assert.deepEqual(await js(`${files}.sent.at(-1)`), { id: chatId, text: 'Keep this draft', ids: ['kept'] });
+    await js("[...document.querySelectorAll('.failed-send-actions button')].find(button => button.textContent === 'Discard').click()");
+    await until(`${unsent} === ''`, 'the unsent copy is discarded');
+    await giveBack();
+    await until(`${input}.value === 'Recovered message' && document.activeElement.id === 'input'`, 'an empty box takes the returned message');
+    assert.equal(await js(unsent), '');
     await compose('');
 
     await js(`orion.chats.list().then(view => {
@@ -2281,7 +2291,7 @@ async function checkPendingAttachments(select, original, other) {
     assert.equal(await js(`${files}.updates.length`), 1);
     assert.equal(await js(`${files}.queued.length`), 2);
     assert.equal(await js(`${input}.value`), 'Use the revised prices');
-    assert.deepEqual(await js(`${files}.removed`), [[chatId, 'old'], [chatId, 'prices']]);
+    assert.deepEqual(await js(`${files}.removed`), [[chatId, 'prices']]);
     await compose('');
     await js(`a11yDemo.deliver({ type: 'state', busy: true, phase: 'Working', chatId: '${chatId}' })`);
     await until("!document.getElementById('update-task').hidden", 'the next task starts');
@@ -2289,7 +2299,7 @@ async function checkPendingAttachments(select, original, other) {
     await js("orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))");
     await until(`!document.querySelector('#composer .attachment-note')`, 'the old conversation no longer owns this composer');
     await js(`${files}.drop.resolve([{ id: 'stale', name: 'stale.txt' }])`);
-    await until(`${files}.removed.length === 3 && ${chips} === 0`, 'a late queue copy cannot reach a different conversation in the same chat');
+    await until(`${files}.removed.length === 2 && ${chips} === 0`, 'a late queue copy cannot reach a different conversation in the same chat');
     assert.deepEqual(await js(`${files}.removed.at(-1)`), [chatId, 'stale']);
   } finally {
     await js(`${files}.restore(); a11yDemo.deliver({ type: 'state', busy: false, phase: 'Ready', chatId: '${chatId}' });

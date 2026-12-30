@@ -243,7 +243,7 @@ test("a queued follow-up released while its chat is off screen stays owed to the
 test("refused text sent back while its chat is off screen fills the message box only if it is empty", () => {
   let store = storeWith(summary(A));
   store = receiveEvent(store, { type: "restore-input", chatId: A, seq: 1, text: "send this later" });
-  assert.equal(store.chats[A].restoreInput.ifEmpty, undefined, "shown, it replaces the text as before");
+  assert.equal(store.chats[A].restoreInput.ifEmpty, true, "shown, it follows the same rule (#1566)");
   assert.deepEqual(pendingRestore(store.chats[A]), { text: "send this later", nonce: 1, ifEmpty: true });
 });
 
