@@ -139,9 +139,9 @@ function requestsSkillEdit(text) {
 // "Skills matrix" and "add a step to a skill" ask for something else.
 const oneSkill = "(?:an?|another|(?:an? |another )?new)\\s+(?:(?:new|reusable|personal|custom)\\s+){0,2}skills?";
 const newSkill = new RegExp("^(?:" + [
-  "(?:create|make|write|build|draft|add|set up|generate)\\b.{0,60}?(?<!\\b(?:to|in|into|from|of|with|using)\\s)\\b" + oneSkill,
-  "(?:create|make|write|build|add)\\s+(?:some\\s+)?(?:new\\s+)?skills",
-  "(?:turn|convert|make|save|capture|record|package)\\b.{0,120}\\b(?:into|as|to)\\s+" + oneSkill,
+  "(?:create|make|write|build|draft|add|set up|generate)\\b.{0,60}?(?<!\\b(?:to|in|into|from|of|with|using|about)\\s)\\b" + oneSkill,
+  "(?:create|make|write|build)\\s+(?:some\\s+)?(?:new\\s+)?skills",
+  "(?:turn|convert|make|save|learn|capture|record|package)\\b.{0,120}\\b(?:into|as|to)\\s+" + oneSkill,
   "i(?:['’]d like| would like| want| need)\\s+" + oneSkill,
 ].join("|") + ")(?![\\w-]|\\s+(?:matrix|matrices|gaps?|assessments?|inventory|test|level|set)\\b)", "i");
 const draftedSkill = /^save (?:it|this|that|(?:the|this|that|my) (?:(?:new|revised|updated) )?skill)$/i;

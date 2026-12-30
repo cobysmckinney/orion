@@ -146,10 +146,10 @@ test("asking for another skill ends an unfinished /author-skill interview", asyn
 
 test("requests for a new skill are told apart from edits, refusals and other skills", () => {
   for (const message of ["Make a skill for this", "Can you create a new skill that checks invoices?", "please turn what we just did into a reusable skill",
-    "Save this as a skill.", "I'd like a skill for onboarding", "Check the totals, then write a skill for it", "Create skills for each SOP", "make it a custom skill, make this into a skill"]) {
+    "Save this as a skill.", "I'd like a skill for onboarding", "Check the totals, then write a skill for it", "Create skills for each SOP", "Learn this as a skill", "make it a custom skill, make this into a skill"]) {
     assert.equal(requestsNewSkill(message), true, message);
   }
-  for (const message of ["Add a step to a skill", "Don't make a skill for this", "Create a skills matrix for my team", "Change my invoice skill", "Use the invoice skill",
+  for (const message of ["Add a step to a skill", "Don't make a skill for this", "Create a skills matrix for my team", "Add skills to my resume", "Make a presentation about a skill", "Change my invoice skill", "Use the invoice skill",
     "Write a report", "What is a skill?", "How do I make a skill?", "", null]) {
     assert.equal(requestsNewSkill(message), false, String(message));
   }
