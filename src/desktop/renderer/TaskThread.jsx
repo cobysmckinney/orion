@@ -84,7 +84,8 @@ function Results({ bot, task, started, onSchedule }) {
       <h2>{taskTitle(bot, task)}</h2>
       <span className="caption hstack"><Icon name={task.event ? 'bell' : 'clock'} size={15} />
         {task.event ? eventLabel(task.event) : task.schedule ? describeSchedule(task.schedule) : 'On demand'}
-        {task.watch?.closed ? ' · Closed' : task.completedOneOff ? ' · Completed' : !task.enabled && ' · Paused'}</span>
+        {task.lastDay && ` · Last day ${task.lastDay}`}
+        {task.watch?.closed ? ' · Closed' : task.ended ? ' · Ended' : task.completedOneOff ? ' · Completed' : !task.enabled && ' · Paused'}</span>
     </div>
     <FormError>{error}</FormError>
     {!runs.length && <p className="subtext">{task.lastError || 'No results yet.'}</p>}

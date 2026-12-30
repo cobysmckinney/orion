@@ -176,8 +176,10 @@ function chatMatches({ saved, chat, at }, owner, jobs, request, words) {
   const items = [];
   if (CHAT_FILTERS.includes(filter) && !session?.scheduled && inRange(at, request)) {
     const row = { ...ref, type: 'chat', title, at, pinned: Boolean(chat?.pinned || saved?.kept), done: Boolean(chat?.done) };
-    const found = conversationMatch(row, words, source, name);
-    items.push(found || (source !== session && session && conversationMatch(row, words, session, name)));
+    // A search outside the live excerpt should open at the matching page.
+    const preview = chat?.unsaved ? { ...row, sessionId: chat.sessionId, previewMatch: true } : row;
+    const found = conversationMatch(preview, words, source, name);
+    items.push(found || (source !== session && session && conversationMatch({ ...row, previewMatch: true }, words, session, name)));
   }
   if (['all', 'files', 'documents'].includes(filter)) {
     const files = chat?.messages.length ? chat.files : listArtifacts({ items: session?.artifacts ?? [] });
@@ -217,8 +219,9 @@ async function jobMatch({ job, type, stem, at }, owner, words) {
   const title = [plain(job.name), subject].filter(Boolean).join(' · ').slice(0, 200);
   const row = { type, jobId: job.id, title, at };
   if (type === 'task') {
-    return match({ ...row, status: job.last_status === 'running' ? 'Running' : oneOffRan(job) ? 'Done' : job.enabled ? 'Scheduled' : 'Paused' }, words,
-      [job.prompt, job.schedule].filter(Boolean).join(' · '));
+    const status = job.last_status === 'running' ? 'Running' : oneOffRan(job) ? 'Done'
+      : job.enabled ? 'Scheduled' : job.disabled_reason === 'ended' ? 'Ended' : 'Paused';
+    return match({ ...row, status }, words, [job.prompt, job.schedule, job.last_day].filter(Boolean).join(' · '));
   }
   const run = await readRunAsync(job.id, stem);
   if (!run) throw new Error('Report unavailable.');
@@ -316,7 +319,7 @@ async function history(request, check) {
   if (request.kind === 'owners') return [...selected.keys()];
   if (request.kind === 'search') return search(request, selected, check);
   const jobs = selected.get(owner);
-  const session = savedSession(sessionId, owner, jobs);
+  const session = request.unsaved ?? savedSession(sessionId, owner, jobs);
   if (request.kind === 'detail') {
     const name = jobs.get(owner)?.name || MAIN_BOT_IDENTITY.name;
     const entries = conversationEntries(session, name);

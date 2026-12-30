@@ -7,7 +7,7 @@ import { MAIN_BOT } from './bot-appearance.js';
 import { Button, ConfirmButton, Field, Toggle, useLoader, useMinute, whenLabel, LineDiff, SettingsLink, Select } from './ui.jsx';
 import { IconButton } from './Icons.jsx';
 import { MAX_INTERVAL_DAYS, MIN_INTERVAL_MINUTES, MINUTES_PER_UNIT } from '../../schedule-spec.js';
-import { schedulerNotice, DAYS, runNowUnavailable,
+import { schedulerNotice, DAYS, runNowUnavailable, resumeHint,
   scheduleFileNoticeText, scheduleFileNoticeDismissed, dismissScheduleFileNotice } from './schedule-view.js';
 import { outcomeTagClass } from './outcome-tags.js';
 import { SchedulePreview } from './SchedulePreview.jsx';
@@ -19,7 +19,7 @@ const api = window.orion;
 // The schedule controls of the Bots page's editor, for bots and tasks alike,
 // with the preview of the times they give. preview: what else the preview
 // shows ({ owner, approvalMode, direct, host }; SchedulePreview).
-export function WhenFields({ form, input, allowManual, schedule, item, preview = {} }) {
+export function WhenFields({ form, input, allowManual, allowLastDay, schedule, item, preview = {} }) {
   const { kind, unit } = form;
   const needsTime = ['weekdays', 'daily', 'weekly'].includes(kind);
   return <>
@@ -53,6 +53,9 @@ export function WhenFields({ form, input, allowManual, schedule, item, preview =
       </Field>}
       {kind === 'cron' && <Field label="Cron expression" hint="minute hour day month weekday, in local time">
         <input {...input('cron')} maxLength={200} placeholder="0 8 * * 1-5" required />
+      </Field>}
+      {allowLastDay && <Field label="Last day (optional)">
+        <input type="date" {...input('lastDay')} aria-label="Last day" max="9999-12-31" />
       </Field>}
     </div>
     {(schedule || (kind === 'manual' && item?.runNow)) && (!needsTime || form.time) &&
@@ -123,7 +126,7 @@ function RunNotebookChange({ bot, version }) {
 export function useRunTime(item, empty = '') {
   const now = useMinute();
   if (item.event && item.enabled) {
-    if (item.event.retrying) return 'Inbox unavailable';
+    if (item.event.retrying) return item.event.source === 'file' ? 'Waiting for folder' : 'Inbox unavailable';
     return item.event.checked ? `Checked ${whenLabel(new Date(item.event.checked).toJSON(), now)}` : '';
   }
   if (item.enabled && item.nextRunAt) return `Next ${whenLabel(item.nextRunAt, now)}`;
@@ -132,9 +135,10 @@ export function useRunTime(item, empty = '') {
 
 export function ScheduleSwitch({ item, onAction, disabled = false }) {
   const { id, enabled, runsDisabled } = item;
-  if (item.watch?.closed || (!item.schedule && enabled)) return null;
+  if (item.ended || item.watch?.closed || (!item.schedule && enabled)) return null;
   const label = item.event ? 'trigger' : 'schedule';
-  return <Toggle hideLabel label={`${item.event ? 'Trigger' : 'Schedule'} for ${item.name}`} checked={enabled} disabled={disabled || (runsDisabled && !enabled)}
+  return <Toggle hideLabel label={`${item.event ? 'Trigger' : 'Schedule'} for ${item.name}`} description={resumeHint(item) || undefined}
+    checked={enabled} disabled={disabled || (runsDisabled && !enabled)}
     title={(enabled ? 'Pause ' : 'Resume ') + label} onChange={on => onAction(id, on ? 'resume' : 'pause')} />;
 }
 

@@ -10,6 +10,10 @@
 // looks for a personal copy. Uninstall keeps the runtimes it can use.
 export const WINDOWS_USER_INSTALL_FOLDERS = /* @__PURE__ */ Object.freeze(["Orion", "Wingman", "EDITH"]);
 
+// The public issue tracker kept the repository's original address. Both
+// the approval and the website that files the issue use this exact target.
+export const ISSUE_REPOSITORY = "cobysmckinney/orion";
+
 // Kept for good.
 export const KEPT = /* @__PURE__ */ Object.freeze({
   // Windows keys taskbar pins, notification settings and the Start Menu

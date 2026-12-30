@@ -1,12 +1,12 @@
 # Connected apps
 
-Open **Apps & skills → Apps** and search by name or task. Select a row to see the sign-in method and available operations. Choose **In use** to find your connected accounts. You can also use **Settings → Accounts**.
+Open **Settings → Accounts** and search by name or task. Select a row to explore its permissions and operations before signing in. Choose **Connected** to see your accounts and which bots can use them. A [skill](skills-and-subagents.md#optional-skills) can link here without connecting an account.
 
 - [Microsoft 365](microsoft-365.md) uses Microsoft sign-in. Review the permissions before connecting. It can also make changes with the applicable approvals.
 - [GitHub](guide/getting-started.md#connect-github) uses your installed GitHub CLI and its accounts.
 - Google Workspace and the token-based apps below have read-only tools. Select the Google services you want or expand **What Gizmo can read** for a token-based app. Some services issue tokens that allow more than Gizmo uses. Choose the narrowest permissions that cover your task.
 
-Any bot can request data from a connected app in chat. The results can be sent to the model service handling the request and kept with the conversation. Use the account controls for credentials. Never paste tokens, client files or passwords into chat.
+By default all bots can request data from a connected app in chat. For Google Workspace and token-based apps you can limit access to specific bots. The results can be sent to the model service handling the request and kept with the conversation. Use the account controls for credentials. Never paste tokens, client files or passwords into chat.
 
 ## Google Workspace
 
@@ -67,7 +67,7 @@ If the check fails, verify the token type and permissions shown in the app’s s
 An internal Tanium installation can expose the Server REST API, [Tanium Gateway](https://docs.tanium.com/en/user-guides/shared-services-and-extensions/tanium-gateway/2026h2/overview), or both on the same hostname. The console’s name alone doesn’t identify the API. Confirm that your organization permits the connection and sharing the requested summaries with your model provider.
 
 1. Connect to the network or VPN that can reach the server. Obtain the approved API hostname and a [Tanium API token](https://docs.tanium.com/en/user-guides/core-platform/tanium-console/2026h2/managing-rbac/enabling-long-lived-sessions-through-api-tokens) with only the necessary read permissions. In Tanium Console, find tokens under **Administration → Permissions → API Tokens**. Keep the hostname and token out of chat.
-2. In **Apps & skills → Tanium ARAD**, choose **Tanium Server (REST)** for an existing question or **Tanium Gateway (GraphQL)** for Patch and Reporting. If Gateway requires a client certificate, choose **Tanium Gateway (Windows CAC)**. Disconnect first to change an existing connection.
+2. In **Settings → Accounts → Tanium ARAD**, choose **Tanium Server (REST)** for an existing question or **Tanium Gateway (GraphQL)** for Patch and Reporting. If Gateway requires a client certificate, choose **Tanium Gateway (Windows CAC)**. Disconnect first to change an existing connection.
 3. In **Tanium API host**, enter the full DNS hostname, such as `tanium.example.org`. Omit the console path. Tanium Cloud uses the API hostname ending in `-api.cloud.tanium.com`. Enter the full token, including the `token-` prefix, in **API key**.
 4. Check the address. For a CAC, insert the card and choose **Choose certificate and connect**. Select your authentication certificate in Windows. Enter your PIN only in the Windows prompt. For a token alone, choose **Check and connect**.
 
@@ -93,12 +93,18 @@ If your organization collects **C2C Compliance Status** in Tanium Data Service, 
 
 The connector has no commands to deploy patches, restart computers, run custom queries or change the environment. The [Windows skills](skills-and-subagents.md#optional-skills) can also work from redacted information you provide without a Tanium account.
 
+## Choose which bots can use an account
+
+When connecting Google Workspace or a token-based app, choose **All bots** to include Gizmo and any bots you create later, or **Selected bots** to name the bots that can use the account. In a connected account, choose **Change bot access**. Review the bots and tasks affected, then choose **Save bot access**. The list distinguishes tasks with a known source from tasks that might use the account.
+
+The choice applies to connected-app tools in chat, helpers, scheduled tasks, Gmail watches and Linear status triggers. Renaming a bot keeps its access. Deleting it and creating a bot with the same name does not transfer access. A restricted connection is unavailable to older versions of Gizmo. Reconnecting a saved app starts with its previous bot selection. Microsoft 365, GitHub CLI and website sign-ins in the browser are separate.
+
 ## Storage and scheduled access
 
 **Remember on this computer** saves sign-in data using Windows account encryption, macOS Keychain or the Linux desktop keyring. Leave it off for a connection that lasts only until the current Gizmo process exits. If secure storage is unavailable, only a temporary connection is offered. Reconnect apps after moving to another computer. A Gizmo data export leaves these credentials behind even when you include model keys.
 
-Scheduled reads start off for Google Workspace and the token-based apps. For an unattended task, remember the account and turn on **Allow scheduled reads** for that app. This permits scheduled tasks across your bots to use its read operations. Turn it off to keep using the account only in chat. A locked or unavailable keyring may prevent a scheduled check.
+Scheduled reads start off for Google Workspace and the token-based apps. For an unattended task, remember the account and turn on **Allow scheduled reads** for that app. Only the bots you chose can use it. Service permissions, blocks and approval rules still apply. Turn it off to keep using the account only in chat. Review the affected bots and tasks before confirming a change. A locked or unavailable keyring may prevent a scheduled check.
 
 Use **Check now** to test access. If Google refreshed your sign-in while the keyring was locked, unlock it and choose **Check now** to finish removing the old credential.
 
-**Disconnect** removes the sign-in from Gizmo on this computer, including any credentials left from an interrupted refresh. Revoke the token or grant in the service as well to end its validity there. If deletion fails, Gizmo disables the connection. Unlock the keyring and choose **Retry disconnect**. Previous messages and reports keep their contents.
+Choose **Disconnect** to see which bots will lose access. **Cancel** keeps the account connected. **Confirm disconnect** removes the sign-in from Gizmo on this computer, including any credentials left from an interrupted refresh. Revoke the token or grant in the service as well to end its validity there. If deletion fails, Gizmo disables the connection. Unlock the keyring and choose **Retry disconnect**. Previous messages and reports keep their contents.

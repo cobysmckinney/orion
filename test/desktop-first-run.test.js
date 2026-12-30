@@ -1,18 +1,17 @@
-// First run in three screens (#755): what Connect offers and sends, what
+// First-run setup (#755): what Connect offers and sends, what
 // "I don't have a key" says, and what the last screen saves.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  FIRST_RUN_SCREENS, FIRST_RUN_SERVICES, BLANK_CONNECTION, serviceOf, connectionAddress, missingForCheck, checkFields, saveFields, checkPassed, modelQueryReady,
+  FIRST_RUN_SERVICES, BLANK_CONNECTION, serviceOf, connectionAddress, missingForCheck, checkFields, saveFields, checkPassed, modelQueryReady,
   NO_KEY_REQUEST, KEY_STORAGE_HINT, connectionDraft, checkFailed,
 } from "../src/desktop/renderer/first-run-view.js";
 import { PROVIDER_PRESETS, PLACEHOLDER_KEY, OFFERED_PRESETS } from "../src/provider-presets.js";
 
 const connection = (changes) => ({ ...BLANK_CONNECTION, ...changes });
 
-test("first run is three screens, and Connect offers the listed services, another server and both local sign-ins", () => {
-  assert.deepEqual(FIRST_RUN_SCREENS, ["welcome", "connect", "ready"]);
+test("Connect offers the listed services, another server and both local sign-ins", () => {
   assert.deepEqual(FIRST_RUN_SERVICES.map((service) => service.id), [...OFFERED_PRESETS, "other", "codex", "claude"]);
   assert.equal(FIRST_RUN_SERVICES.find((service) => service.id === "other").name, "Other (OpenAI- or Google-compatible)");
   // The Google format of Other, and services no longer offered, are still known by id.

@@ -5,6 +5,9 @@
 // (a finished turn, the sidebar) skip re-rendering while one turn streams.
 import { TURN_ROLES, groupByTurn, settleRunningSteps, appendCapped, splitTurn, formatElapsed, replyFlow } from './turns.js';
 import { appendTail, LIVE_TAIL_CHARS } from '../step-progress.js';
+import { isTransientEvent } from '../chats/replay-buffer.js';
+import { chatEnd, CHAT_ENDINGS } from '../chat-outcome.js';
+import { earlierNotice, recentMessages, rowChars, transcriptWindow } from './transcript-window.js';
 import { isBotId } from '../../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
 import { sourceDetails, taskSources } from '../../task-sources.js';
@@ -29,12 +32,15 @@ const MAX_TITLE = 80;
 export function createChat(id) {
   return {
     id, seq: 0, hydrated: false, queue: [],
-    entries: [], groups: [], turns: {}, currentTurn: null,
+    entries: [], entryChars: 0, dropped: 0, groups: [], turns: {}, currentTurn: null,
     // Messages outside the runs that arrived while a step of the running
     // reply was still running: they join `entries` when it ends (addOutsideRun).
     held: [],
     phase: 'Starting', phaseSince: 0, busy: false,
     prompt: null, plan: [], sessionUsage: '', commands: [], meta: null, model: '', unknownWindow: null,
+    // A partial answer belongs only to the live question, never to the
+    // composer, restart record or the host's replayable prompt event.
+    questionDraft: null,
     activity: [], reasoning: false,
     // A follow-up sent while the task runs, until Gizmo reads it: { text }.
     followUp: null,
@@ -51,9 +57,11 @@ export function createChat(id) {
     conversation: 0,
     // One-off hints for the view: { nonce, ... } changes when they repeat.
     restoreInput: null, focusRequest: 0, followRequest: 0,
-    // Only the user can retry, restore or discard a rejected send. These
-    // payloads never become hints for a new draft.
+    // Rejected sends and recovered files stay separate from a new draft
+    // until the user explicitly chooses what to do with them.
     failedSends: [],
+    // Only requests started before this renderer took its snapshot.
+    attachmentRequests: [],
     // Gizmo asks to bring an artifact into view: { id, nonce }.
     artifactRequest: null,
   };
@@ -76,8 +84,11 @@ export function createStore() {
 // A snapshot and queued events build a private chat in hydrateChat. Until
 // it is published, no view shares its entries or its turn index.
 const BUILDING = Symbol('building history');
-const withGroups = (chat, entries) => ({ ...chat, entries,
-  groups: chat.groups === BUILDING ? BUILDING : groupByTurn(entries, chat.groups) });
+function withGroups(chat, entries, chars) {
+  if (chat.groups === BUILDING) return { ...chat, entries };
+  const view = transcriptWindow(chat, entries, chars);
+  return { ...chat, ...view, groups: groupByTurn(view.entries, chat.groups) };
+}
 
 function withTurn(chat, id, turn) {
   const turns = chat.groups === BUILDING ? chat.turns : { ...chat.turns };
@@ -92,7 +103,7 @@ function entryIndex(entries, id) {
 }
 
 function appendEntry(chat, entry) {
-  if (chat.groups !== BUILDING) return withGroups(chat, [...chat.entries, entry]);
+  if (chat.groups !== BUILDING) return withGroups(chat, [...chat.entries, entry], chat.entryChars + rowChars(entry));
   // Replaying thousands of saved messages must not copy the growing list
   // for every message. hydrateChat groups the private list once at the end.
   chat.entries.push(entry);
@@ -108,17 +119,18 @@ function replacing(items, index, value) {
 function replaceEntry(chat, index, entry) {
   if (chat.groups === BUILDING) { chat.entries[index] = entry; return chat; }
   const entries = replacing(chat.entries, index, entry);
+  const view = transcriptWindow(chat, entries, chat.entryChars - rowChars(chat.entries[index]) + rowChars(entry));
   // Streaming text and progress change a row, never which turn it belongs
   // to. Reuse all earlier groups, including while parallel steps update.
   const last = chat.groups.at(-1);
   const start = entries.length - (last?.entries?.length ?? 1);
-  if (!last || index < start) return withGroups(chat, entries);
+  if (!last || index < start || view.entries !== entries) return { ...chat, ...view, groups: groupByTurn(view.entries, chat.groups) };
   const updated = last.entries ? { ...last, entries: replacing(last.entries, index - start, entry) } : { entry };
-  return { ...chat, entries, groups: replacing(chat.groups, chat.groups.length - 1, updated) };
+  return { ...chat, ...view, groups: replacing(chat.groups, chat.groups.length - 1, updated) };
 }
 
 function addActivity(chat, entry) {
-  return { ...chat, activity: appendCapped(chat.activity, entry, ACTIVITY_LIMIT) };
+  return { ...chat, activity: recentMessages(appendCapped(chat.activity, entry, ACTIVITY_LIMIT)) };
 }
 
 const stepRunning = (chat) => Boolean(chat.currentTurn) &&
@@ -130,7 +142,7 @@ const stepRunning = (chat) => Boolean(chat.currentTurn) &&
 // placed at once it would fold the running step away as finished work and
 // leave the steps a subagent takes next without the row they nest under.
 function addOutsideRun(chat, entry) {
-  if (stepRunning(chat)) return { ...chat, held: [...chat.held, entry] };
+  if (stepRunning(chat)) return { ...chat, held: recentMessages([...chat.held, entry]) };
   return appendEntry(chat, entry);
 }
 
@@ -145,7 +157,7 @@ function appendToHeld(chat, id, text) {
   if (index === -1) return chat;
   const held = chat.held.slice();
   held[index] = { ...held[index], text: held[index].text + text };
-  return { ...chat, held };
+  return { ...chat, held: recentMessages(held) };
 }
 
 function appendText(chat, id, text) {
@@ -156,7 +168,7 @@ function appendText(chat, id, text) {
   if (activityIndex !== -1) {
     const activity = next.activity.slice();
     activity[activityIndex] = { ...activity[activityIndex], text: activity[activityIndex].text + text };
-    next = { ...next, activity };
+    next = { ...next, activity: recentMessages(activity) };
   }
   return next;
 }
@@ -168,7 +180,7 @@ function addHistory(chat, event, now) {
   const building = chat.groups === BUILDING;
   let next = building ? chat : { ...chat, entries: chat.entries.slice(), turns: { ...chat.turns }, groups: BUILDING };
   for (const entry of event.entries) next = addMessage(next, { entry }, now);
-  return building ? next : { ...next, groups: groupByTurn(next.entries, chat.groups) };
+  return building ? next : withGroups({ ...next, groups: chat.groups }, next.entries);
 }
 
 function addMessage(chat, event, now) {
@@ -180,12 +192,16 @@ function addMessage(chat, event, now) {
   if (Array.isArray(source.sources)) {
     entry.sources = source.sources.slice(0, 5).map(sourceDetails).filter(Boolean);
   }
+  if ((entry.role === 'YOU' || entry.role === 'HISTORY') && Array.isArray(source.attachmentNames)) {
+    entry.attachmentNames = source.attachmentNames.filter(name => typeof name === 'string');
+    if (entry.attachmentNames.length && typeof source.prompt === 'string') entry.prompt = source.prompt;
+  }
   if (entry.role === FOLLOW_UP && typeof source.artifactId === 'string' && ARTIFACT_ID.test(source.artifactId)) {
     entry.artifactId = source.artifactId;
   }
   // The first user message belongs to this run. Later corrections and
   // messages from earlier turns must never become its scheduled request.
-  if (chat.currentTurn && entry.role === 'YOU' && !chat.turns[chat.currentTurn]?.request) {
+  if (chat.currentTurn && entry.role === 'YOU' && !Object.hasOwn(chat.turns[chat.currentTurn], 'request')) {
     chat = { ...chat, turns: withTurn(chat, chat.currentTurn, { ...chat.turns[chat.currentTurn], request: entry }) };
   }
   if (chat.currentTurn && TURN_ROLES.has(entry.role)) return appendEntry(chat, { ...entry, turnId: chat.currentTurn });
@@ -202,10 +218,9 @@ function learnedEntry(notice, now) {
     learned: { ...(Object.hasOwn(source, 'botId') ? { botId: source.botId } : {}),
       kind: boundedText(source.kind, 20), status: source.status === 'queued' ? 'queued' : 'applied',
       name: boundedText(source.name, 64), version: Number.isSafeInteger(source.version) ? source.version : null,
-      // A learned skill, a bot's notebook update (name: the bot's id) and a
-      // memory the learning loop created (not one it rewrote) can be undone.
+      // An applied memory change needs its own creation or restore version.
       undoable: source.status !== 'queued' && Boolean(source.name) && (['skill', 'notebook'].includes(source.kind) ||
-        (source.kind === 'memory' && source.action === 'created' && Number.isSafeInteger(source.version))), undone: false } };
+        (source.kind === 'memory' && ['created', 'updated'].includes(source.action) && Number.isSafeInteger(source.version))), undone: false } };
 }
 
 function addLearned(chat, event, now) {
@@ -323,14 +338,14 @@ function finishTurn(chat, event, now) {
 }
 
 // A queued follow-up that will not be read (the task stopped or ended first)
-// goes back to the message box, unless something else was typed there since.
+// goes back to the message box, or to Unsent messages if it is occupied.
 // Not when rebuilding from a snapshot: that stop happened earlier.
 // A hand-back note held for the user's next message (next) is not a step
 // of the task: it stays.
 function releaseFollowUp(chat, nonce, replay) {
   if (!chat.followUp || chat.followUp.next) return chat;
   const next = { ...chat, followUp: null };
-  return replay ? next : { ...next, restoreInput: withStagedFiles(chat.restoreInput, { text: chat.followUp.text, nonce, ifEmpty: true }) };
+  return replay ? next : offerInput(next, { kind: 'update', text: chat.followUp.text, nonce, ifEmpty: true });
 }
 
 // 'queued': waiting for Gizmo to read it. 'applied': it was read and follows
@@ -388,10 +403,21 @@ function setTurnUsage(chat, text) {
 // follow-up and a side answer with it).
 function resetChat(chat) {
   return { ...createChat(chat.id), seq: chat.seq, hydrated: chat.hydrated, queue: chat.queue,
-    failedSends: chat.failedSends,
+    failedSends: chat.failedSends, attachmentRequests: chat.attachmentRequests,
     groups: chat.groups === BUILDING ? BUILDING : [],
     commands: chat.commands, meta: chat.meta, model: chat.model, phase: chat.phase, phaseSince: chat.phaseSince,
     focusRequest: chat.focusRequest, followRequest: chat.followRequest + 1, conversation: chat.conversation + 1 };
+}
+
+// The previous renderer's text and intended recipients are unknown. Keep
+// these files separate until the user explicitly restores or discards them.
+function recoverAttachments(chat, files, request) {
+  if (!Array.isArray(files) || !files.length) return chat;
+  const existing = new Set(chat.failedSends.flatMap(item => item.attachments.map(file => file.id)));
+  const attachments = mergeAttachments([], files).filter(file => !existing.has(file.id));
+  if (!attachments.length) return chat;
+  const batch = { id: `files-${chat.id}-${request}`, kind: 'attachments', text: '', attachments, conversation: chat.conversation };
+  return { ...chat, failedSends: [...chat.failedSends, batch] };
 }
 
 // Applies one event of this chat (already known to be in order).
@@ -430,13 +456,18 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
     case 'turn-files': return setTurnFiles(chat, event);
     case 'activity': return addActivity(chat, activityEntry(`activity-${chat.id}-${event.seq ?? now}`, event, now));
     case 'reasoning-visible': return { ...chat, reasoning: Boolean(event.visible) };
-    case 'prompt': return { ...chat, prompt: event };
-    case 'dismiss-prompt': return chat.prompt?.id === event.id ? { ...chat, prompt: null } : chat;
+    case 'prompt': return { ...chat, prompt: event, questionDraft: matchingAnswer(chat, event) };
+    case 'dismiss-prompt': return chat.prompt?.id === event.id ? { ...chat, prompt: null, questionDraft: null } : chat;
     case 'reset': return resetChat(chat);
     case 'reply-changed': return changeReceipt(chat, event.receipt);
     case 'learned': return addLearned(chat, event, now);
     case 'artifact': return addArtifact(chat, event, now, replay);
-    case 'restore-input': return { ...chat, restoreInput: withStagedFiles(chat.restoreInput, { text: String(event.text ?? ''), nonce: event.seq ?? now }) };
+    case 'attachment-result': {
+      if (!chat.attachmentRequests.includes(event.request)) return chat;
+      const attachmentRequests = chat.attachmentRequests.filter(id => id !== event.request);
+      return recoverAttachments({ ...chat, attachmentRequests }, event.attachments, event.request);
+    }
+    case 'restore-input': return offerInput(chat, { text: String(event.text ?? ''), nonce: event.seq ?? now });
     case 'focus': return { ...chat, focusRequest: chat.focusRequest + 1 };
     case 'follow': return { ...chat, followRequest: chat.followRequest + 1 };
     default: return chat;
@@ -447,7 +478,21 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
 // were already applied (or are part of its snapshot) and are dropped.
 export function receiveChatEvent(chat, event, now = Date.now()) {
   if (!chat.hydrated) {
-    if (chat.queue.length >= QUEUE_LIMIT) return chat;
+    if (chat.queue.length >= QUEUE_LIMIT) {
+      // Neither the once-only command list nor the host's pending file
+      // requests belong to the conversation being replaced.
+      const keep = entry => entry.type === 'initialize' || entry.type === 'attachment-result';
+      if (event.type === 'reset') {
+        const retained = chat.queue.filter(keep).slice(1 - QUEUE_LIMIT);
+        return { ...chat, queue: [...retained, event] };
+      }
+      if (event.type !== 'attachment-result') return chat;
+      // A full backlog must not strand a request that only this event
+      // can settle. Keep the reset boundary and make room for the result.
+      const index = chat.queue.findLastIndex(entry => entry.type !== 'reset' && !keep(entry));
+      if (index < 0) return chat;
+      return { ...chat, queue: [...chat.queue.toSpliced(index, 1), event] };
+    }
     return { ...chat, queue: [...chat.queue, event] };
   }
   if (Number.isFinite(event.seq) && event.seq <= chat.seq) return chat;
@@ -466,13 +511,16 @@ function beginsInsideRun(events) {
   return false;
 }
 
-// Rebuilds a chat from its snapshot, then applies the live events that
-// arrived while the snapshot was on its way and are newer than it.
+const lastReset = events => events.findLast(event => event.type === 'reset')?.seq ?? 0;
+
+// A snapshot's sequence counts even the hints and side answers it omits.
+// Recover those from this window's live queue only, after the last reset.
+// A trimmed snapshot may have lost the reset the queue still has.
 export function hydrateChat(chat, snapshot, now = Date.now()) {
   let next = { ...createChat(chat.id), groups: BUILDING, reasoning: chat.reasoning, conversation: chat.conversation };
   const events = Array.isArray(snapshot?.events) ? snapshot.events : [];
   if (snapshot?.truncated) {
-    next = withGroups(next, [{ id: 'truncated', role: 'SYSTEM', text: 'Earlier messages are hidden.', at: now }]);
+    next = withGroups(next, [earlierNotice(now)]);
     // What is left of that run is still one turn: its steps belong to it
     // and its end settles them.
     if (beginsInsideRun(events)) next = startTurn(next, { seq: 'trimmed' }, now, true);
@@ -481,13 +529,29 @@ export function hydrateChat(chat, snapshot, now = Date.now()) {
     next = applyChatEvent(next, event, now, true);
   }
   const seq = Number.isFinite(snapshot?.seq) ? snapshot.seq : 0;
-  next = { ...next, seq, hydrated: true, queue: [] };
-  for (const event of chat.queue) next = receiveChatEvent(next, event, now);
-  next.groups = groupByTurn(next.entries);
+  const reset = Math.max(lastReset(events), lastReset(chat.queue));
+  next = { ...next, hydrated: true, queue: [], failedSends: chat.failedSends, attachmentRequests: chat.attachmentRequests };
+  // Install pending requests before applying events that beat the snapshot.
+  // Activating a chat again must never resurrect a previously handled batch.
+  if (!chat.hydrated) {
+    next.attachmentRequests = Array.isArray(snapshot?.attachmentRequests) ? snapshot.attachmentRequests : [];
+    next = recoverAttachments(next, snapshot?.stagedAttachments, 'snapshot');
+  }
+  for (const event of chat.queue) {
+    const through = isTransientEvent(event) ? reset : seq;
+    if (Number.isFinite(event.seq) && event.seq <= through) continue;
+    next = receiveChatEvent(next, event, now);
+  }
+  next.seq = Math.max(seq, next.seq);
+  next = withGroups({ ...next, groups: [] }, next.entries);
   // Text handed back to the message box before the snapshot came (the
   // draft a restart brings back, #736) is the window's, not the snapshot's.
-  if (chat.restoreInput) next.restoreInput = next.restoreInput ? withStagedFiles(chat.restoreInput, next.restoreInput) : chat.restoreInput;
-  next.failedSends = chat.failedSends;
+  if (chat.restoreInput) {
+    const fromQueue = next.restoreInput;
+    next.restoreInput = chat.restoreInput;
+    if (fromQueue) next = offerInput(next, fromQueue);
+  }
+  next.questionDraft = matchingAnswer(chat, next.prompt);
   return next;
 }
 
@@ -570,6 +634,23 @@ export function selectChat(store, chatId) {
   return { ...store, selectedChatId: chatId };
 }
 
+// Only ask_user has an ordinary free-text answer. Setup, editors and
+// credential prompts keep their input inside the mounted card.
+export function canDraftAnswer(prompt) {
+  return prompt?.kind === 'question' && Number.isSafeInteger(prompt.id) && !prompt.secret && !prompt.sensitive;
+}
+
+function matchingAnswer(chat, prompt) {
+  return canDraftAnswer(prompt) && chat.questionDraft?.id === prompt.id ? chat.questionDraft : null;
+}
+
+export function draftAnswer(store, chatId, id, text) {
+  const chat = store.chats[chatId];
+  if (!canDraftAnswer(chat?.prompt) || chat.prompt.id !== id || typeof text !== 'string') return store;
+  if ((chat.questionDraft?.text ?? '') === text) return store;
+  return updateChat(store, chatId, current => ({ ...current, questionDraft: text ? { id, text } : null }));
+}
+
 // Whether a run of this chat is writing its reply now.
 export function runInProgress(chat) {
   return Boolean(chat?.currentTurn);
@@ -602,12 +683,31 @@ export function dismissSide(store, chatId, id) {
   return updateChat(store, chatId, (chat) => (chat.side && (id === undefined || chat.side.id === id) ? { ...chat, side: null } : chat));
 }
 
-// A hint to refill the message box that the box has not been offered yet,
-// or null. One left here arrived while its chat was not on screen (a queued
-// follow-up handed back when its task ended): the box takes it when the chat
-// is shown again, and only if nothing is typed there.
+// A request still pending when the chat reopens must respect the saved draft.
 export function pendingRestore(chat) {
   return chat?.restoreInput ? { ...chat.restoreInput, ifEmpty: true } : null;
+}
+
+function keepUnsent(chat, payload, id) {
+  const item = { ...payload, attachments: payload.attachments ?? [], id };
+  return { ...chat, failedSends: [...chat.failedSends, item] };
+}
+
+// A live event has a sequence unique in this chat, including when the
+// snapshot is still loading and there is no store revision for it yet.
+function keepReturned(chat, draft, id = `restore-${chat.id}-${draft.nonce}`) {
+  return keepUnsent(chat, {
+    kind: draft.kind ?? 'submit', text: draft.text, attachments: draft.attachments, conversation: chat.conversation,
+  }, id);
+}
+
+// Another task can finish before the chat reopens. Explicit drafts take
+// precedence, and a displaced follow-up always remains recoverable.
+function offerInput(chat, draft) {
+  const pending = chat.restoreInput;
+  if (pending?.text && pending.kind === 'update') return { ...keepReturned(chat, pending), restoreInput: draft };
+  if ((pending?.text || pending?.review) && draft.kind === 'update') return keepReturned(chat, draft);
+  return { ...chat, restoreInput: withStagedFiles(pending, draft) };
 }
 
 // While the box is unmounted, files may finish staging before or after a
@@ -620,8 +720,8 @@ function withStagedFiles(pending, draft, attachments = draft.attachments ?? []) 
 
 // Text handed back after an update, or files that finished staging after
 // switching chats. A rejected send always goes through failedSend instead.
-export function unsentInput(store, chatId, text, nonce, attachments = []) {
-  if (!store.chats[chatId] || (!text && !attachments.length)) return store;
+export function unsentInput(store, chatId, text, nonce, attachments = [], { mode, review } = {}) {
+  if (!store.chats[chatId] || (!text && !attachments.length && !review)) return store;
   // A complete message from an older caller must never be split by the
   // if-empty text check and a separate attachment merge.
   if (text && attachments.length) return failedSend(store, chatId, {
@@ -629,7 +729,9 @@ export function unsentInput(store, chatId, text, nonce, attachments = []) {
   });
   return updateChat(store, chatId, chat => {
     const pending = chat.restoreInput;
-    const draft = { text: String(text || pending?.text || ''), nonce, ifEmpty: true };
+    if (text || review) return offerInput(chat, { text: String(text || ''), nonce, ifEmpty: true,
+      ...(mode && { mode }), ...(review && { review }) });
+    const draft = { ...pending, text: pending?.text ?? '', nonce, ifEmpty: true };
     return { ...chat, restoreInput: withStagedFiles(pending, draft, attachments) };
   });
 }
@@ -638,11 +740,8 @@ export function unsentInput(store, chatId, text, nonce, attachments = []) {
 // millisecond. A chat owns its staged files until acceptance, explicit
 // removal or close. A late failure must never recreate a closed chat.
 export function failedSend(store, chatId, payload) {
-  const attachments = payload.attachments ?? [];
-  if (!store.chats[chatId] || (!payload.text && !attachments.length)) return store;
-  return updateChat(store, chatId, chat => ({
-    ...chat, failedSends: [...chat.failedSends, { ...payload, attachments, id: store.draftRevision + 1 }],
-  }));
+  if (!store.chats[chatId] || (!payload.text && !payload.attachments?.length)) return store;
+  return updateChat(store, chatId, chat => keepUnsent(chat, payload, store.draftRevision + 1));
 }
 
 // Retry and Discard can outlive the composer. Keep their pending state in
@@ -656,10 +755,16 @@ export function resolveFailedSend(store, chatId, id, state) {
   return updateChat(store, chatId, chat => ({ ...chat, failedSends }));
 }
 
-// The message box was offered this hint: it is not offered again.
-export function inputRestored(store, chatId, nonce) {
-  if (!store.chats[chatId]) return store;
-  return updateChat(store, chatId, (chat) => (chat.restoreInput?.nonce === nonce ? { ...chat, restoreInput: null } : chat));
+// Consume this exact request once. If the composer was occupied, save it
+// in the same action. An unread follow-up has no live turn to retry.
+export function inputRestored(store, chatId, nonce, occupied = false) {
+  const chat = store.chats[chatId];
+  const pending = chat?.restoreInput;
+  if (!pending || pending.nonce !== nonce) return store;
+  return updateChat(store, chatId, current => {
+    const next = { ...current, restoreInput: null };
+    return occupied ? keepReturned(next, pending, store.draftRevision + 1) : next;
+  });
 }
 
 export function setReasoning(store, chatId, visible) {
@@ -684,10 +789,6 @@ export function snapshotTargets(waiting, selectedChatId, failed) {
 const STATUS_VIEW = {
   working: { label: 'Working', tone: 'working' },
   awaiting_approval: { label: 'Needs approval', tone: 'attention' },
-  // A result not read yet. "Finished", not "Done": Done is what the user
-  // marks a chat when its work is complete (#748).
-  done: { label: 'Finished', tone: 'done' },
-  error: { label: 'Needs attention', tone: 'error' },
   idle: { label: '', tone: 'idle' },
 };
 
@@ -700,9 +801,26 @@ const BROWSER_WAIT_LABEL = {
   dialog: 'A page in its browser asks you',
 };
 
+// The window requests Welcome data only when the chat would show it.
+// Work finishing in another process and a moved workspace also hide it.
+export function chatActivity(chat, summary) {
+  const backgroundWork = summary?.background === true;
+  const workspaceMismatch = summary?.workspaceMismatch === true;
+  const busy = chat.busy || backgroundWork;
+  const waiting = Boolean(chat.prompt) || backgroundWork || workspaceMismatch;
+  return { backgroundWork, workspaceMismatch, busy, waiting, empty: !chat.entries.length && !busy && !waiting };
+}
+
 export function chatStatusView(summary) {
   if (BROWSER_WAIT_LABEL[summary?.browserWait] && summary.status !== 'awaiting_approval') {
     return { status: 'awaiting_approval', tone: 'attention', label: BROWSER_WAIT_LABEL[summary.browserWait] };
+  }
+  // "done" means an unread reply. Its outcome supplies the label and
+  // colour. Done itself is reserved for the user's action (#748).
+  if (summary?.status === 'done' || summary?.status === 'error') {
+    const { status, outcome } = summary;
+    const { label } = CHAT_ENDINGS[chatEnd(outcome, status)];
+    return { status, label, tone: status === 'error' ? 'error' : outcomeBadgeTone(outcome ?? 'Finished') };
   }
   const status = STATUS_VIEW[summary?.status] ? summary.status : 'idle';
   const view = { status, ...STATUS_VIEW[status] };

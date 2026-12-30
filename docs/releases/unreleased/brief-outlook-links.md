@@ -1,0 +1,1 @@
+When a daily brief links to Outlook mail on a US government, military or cloud.microsoft address, you can now draft a reply or watch for one. If the item links to several conversations, you choose which one to watch.

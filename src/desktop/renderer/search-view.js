@@ -25,7 +25,10 @@ export function offeredFilter(value, choices) {
 // The same file id, skill name or conversation id may occur in several
 // libraries. Never carry expansion state or an open action between owners.
 export function historyKey(row) {
-  return JSON.stringify([row.owner, row.type, row.reportId ?? row.jobId ?? row.chatId ?? row.sessionId,
+  // A live chat can start a different conversation between refreshes.
+  // Keep a saved preview with its session even when its chat closes.
+  const source = row.type === 'chat' ? row.sessionId ?? row.chatId : row.reportId ?? row.jobId ?? row.chatId ?? row.sessionId;
+  return JSON.stringify([row.owner, row.type, source,
     row.artifactId ?? row.fileId ?? row.attachmentId ?? row.name, row.inChat && row.at]);
 }
 

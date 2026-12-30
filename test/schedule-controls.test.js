@@ -8,13 +8,45 @@ import { localWatchTime, watchDeadline } from '../src/outlook-watch.js';
 const { Briefing } = await import('../src/desktop/renderer/Briefing.jsx');
 const { ReplyWatch, WatchDetails } = await import('../src/desktop/renderer/OutlookWatch.jsx');
 const { TaskEditor } = await import('../src/desktop/renderer/BotEditor.jsx');
+const { EventDetails } = await import('../src/desktop/renderer/EventTrigger.jsx');
+const { SettingsPanel } = await import('../src/desktop/renderer/SettingsPanel.jsx');
+const { ScheduleRow } = await import('../src/desktop/renderer/ScheduleRow.jsx');
 const { ScheduleHistory } = await import('../src/desktop/renderer/ScheduleHistory.jsx');
-const { ScheduleFooter, ScheduleFileNotice } = await import('../src/desktop/renderer/ScheduleParts.jsx');
+const { ScheduleFooter, ScheduleFileNotice, ScheduleSwitch } = await import('../src/desktop/renderer/ScheduleParts.jsx');
 const owner = { id: 'main', name: 'Gizmo' };
 const text = ['## Decide today', '- Reply to [Gmail](https://mail.google.com/mail/#all/abc) · Checked 2027-03-10 09:15',
   '## Meeting prep', '- None', '## Waiting on others', '- None', '## Could not check', '- Another account was unavailable.'].join('\n');
 const item = briefParts(text).find(part => part.item);
 const host = { scheduler: { running: true, enabled: true, role: 'desktop' } };
+
+test('the scheduler and trigger explain waiting files before and after pausing', () => {
+  for (const enabled of [true, false]) {
+    const settings = markup(SettingsPanel, { target: { tab: 'behavior' }, loads: { config: {}, appearance: {} },
+      values: { schedulerEnabled: enabled, learningMode: 'off' } });
+    assert.match(settings, /Resume from now skips missed runs and events by default.*Review missed items/);
+    assert.match(settings, /Reply watches keep their deadlines.*Automatic folder checks start fresh/);
+    const details = (action, source = 'file', gap) => markup(EventDetails, { job: { enabled, event: { source, action, waiting: 1, gap } } });
+    assert.match(details('run'), /Waiting at last check<\/dt><dd>1 file/);
+    assert.match(details('run'), /nonempty file.*two checks.*working folder.*automatic checks skip matching files/);
+    assert.match(details('notify'), /Name-only alert.*first check.*empty file/);
+    const waiting = markup(EventDetails, { job: { event: { source: 'file', action: 'run', retrying: true } } });
+    assert.match(waiting, /working folder is unavailable.*waiting files/);
+    assert.doesNotMatch(waiting, /inbox was unavailable/i);
+    assert.match(details('run'), /skips waiting files.*Review missed items to include up to 20 files/);
+    assert.match(details('notify'), /skips waiting files.*Review missed items/);
+    for (const source of ['gmail', 'outlook', 'task', 'linear']) {
+      assert.match(details('run', source), /skips waiting items.*Review missed items/);
+      assert.doesNotMatch(details('run', source, 'Incomplete'), /Review missed items/);
+    }
+    assert.match(markup(WatchDetails, { watch: { deadline: Date.now() } }), /replies received during the pause.*original deadline/);
+    const switchFor = (schedule, event) => markup(ScheduleSwitch, { item: { enabled, schedule, event, name: 'Intake' } });
+    const trigger = switchFor('every 5m', { source: 'file' });
+    assert.match(trigger, /aria-label="Trigger for Intake"/);
+    assert.match(trigger, /aria-description="Resume from now skips waiting files/);
+    assert.match(switchFor('every 1h'), /aria-description="Resume sets the next run/);
+    assert.match(switchFor('at 2027-03-07 15:00'), /aria-description="A missed one-time task stays paused/);
+  }
+});
 
 test('an interruption and a damaged file both have a distinct, dismissible explanation', () => {
   const notice = { kept: 'notice-id', interrupted: true, damage: { kept: 'schedule.json.unreadable-backup' } };
@@ -56,7 +88,27 @@ test('a recurring task editor offers all four notification choices and a separat
   const editor = markup(TaskEditor, { entry: { type: 'task', item: job }, owner, host });
   for (const mode of ['Always', 'Changes only', 'Attention only', 'Daily digest']) assert.ok(editor.includes(mode), mode);
   assert.match(editor, /<option value="digest" selected="">Daily digest/);
+  assert.match(editor, /first run of a new local day/);
+  assert.doesNotMatch(editor, /first run after 24 hours/);
+  assert.match(editor, /type="date"[^>]*aria-label="Last day"/);
   assert.match(markup(ScheduleHistory, { job }), /<summary>Task history<\/summary>/);
+});
+
+test('an ended task offers its history, Edit and one Run now instead of a Resume switch', () => {
+  const job = { id: 'abc12345', name: 'Delivery', prompt: 'Check.', enabled: false,
+    schedule: '0 9 * * 1-5', lastDay: '2027-03-12', ended: true, nextRunAt: null };
+  const entry = { type: 'job', item: job };
+  const editor = markup(TaskEditor, { entry, owner, host });
+  assert.match(editor, /type="date"[^>]*value="2027-03-12"/);
+  assert.match(editor, /Ended\. Change Last day/);
+  assert.doesNotMatch(editor, /Next [123] times|Make this task a bot/);
+  const row = markup(ScheduleRow, { entry, onEdit() {} });
+  assert.match(row, />Ended</);
+  assert.match(row, /aria-label="Run now · Delivery"/);
+  assert.match(row, /aria-label="Edit Delivery"/);
+  assert.doesNotMatch(row, /Resume schedule|Schedule for Delivery|Resume sets the next run/);
+  const once = { ...entry, item: { ...job, schedule: 'at 2027-03-12 09:00', lastDay: undefined, ended: false } };
+  assert.doesNotMatch(markup(TaskEditor, { entry: once, owner, host }), /aria-label="Last day"/);
 });
 
 test('the brief chooses the Gmail tab but cannot start a watch before a validated choice arrives', () => {

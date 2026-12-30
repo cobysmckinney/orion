@@ -18,7 +18,7 @@ Start by messaging **Gizmo**. You can use this one bot for everything. If you wa
 - Ctrl+1 through Ctrl+9 switch to bots in sidebar order, starting with your pins. Ctrl+Tab and Ctrl+Shift+Tab move forward and back. **Compact bot list** leaves just the avatars.
 - Right-click a bot or point to it and select **⋯**. Open **Bot settings**, **Scheduled tasks**, [Skills](skills-and-subagents.md), [Memory](web-and-memory.md) or **Computer** for that bot. Specialists also have **Notebook**, **Duplicate bot** and **Delete**.
 - Choose **Usage** in the sidebar to review tokens and cost across conversations, helpers and scheduled tasks. To find earlier work, choose **History** in the bot’s header.
-- Choose **Apps & skills** to manage [optional skills](skills-and-subagents.md#optional-skills) for a selected bot and [accounts](connected-apps.md) shared across bots. The **In use** filter shows active choices.
+- Choose **Skills** in the sidebar to search a bot’s [installed and available skills](skills-and-subagents.md#optional-skills). Choose **Add skill** to teach or import one. Manage [shared accounts](connected-apps.md) and scheduled access in **Settings → Accounts**.
 - **Help** and **Settings** sit above the update notice. Use the back arrow, Escape or Ctrl+W to return.
 
 Use **Find a setting** in **Settings**. Try “notifications”, “schedule”, “backup” or a key such as `MAX_WORKING_CHATS`. Press Enter for the first match, use the arrow keys to pick another or press Escape to clear your search. Search jumps directly to common controls and includes Advanced settings. The search uses a built-in list of names and terms. Saved values stay out of the search.
@@ -100,6 +100,8 @@ The microphone in the message box turns your speech into a draft on this compute
 
 If a send fails, the unsent message stays separate from the new draft in that chat. **Retry** sends the original text with its files and invited bots. **Restore** puts it back into an empty message box for editing. **Discard** removes only that unsent message and its staged files. Resolve any unsent messages before closing the chat or restarting Gizmo.
 
+**Restart** and **Try again** for an update bring back the open chat's draft, including a queue or side question choice. If the draft had files, attach them again or choose **Continue without files** before sending. Finish or clear drafts in other chats first. In the tray, an automatic restart waits for all drafts to clear.
+
 For steps that need your approval, a card appears above the message box. Select the **Review rules** shield in the message box to open **Settings → Rules** and set limits. See [how approvals work](approvals.md).
 
 ## Working in a folder
@@ -116,7 +118,7 @@ Choose where a message goes while the bot works.
 
 - **Update current task** sends instructions before the next action. Unread updates are combined. An update the task never read goes back to the composer.
 - **Queue next task** keeps a separate request and its files with this conversation. Open **Task queue** to edit, replace attachments, move or remove pending tasks. **Pause queue** leaves the current task running. Queued work starts in order after successful completion, when a worker is available.
-- **Ask a side question** opens a separate answer without adding it to the conversation. Escape closes the answer and cancels an unfinished question.
+- **Ask a side question** opens a separate answer without adding it to the conversation. Escape closes the answer and cancels an unfinished question. If there’s no conversation yet, the question stays above the message box. Choose **Send normally** to start the conversation with just the question, or **Edit as message** to change it first. Files already in the box stay there.
 
 While a question or approval is open, **Queue next task** lets you set aside another request without answering the card. If the original task finishes while you’re typing a follow-up, Gizmo keeps the draft and asks you to choose where it should go.
 
@@ -126,7 +128,7 @@ If the original folder is gone, open **Task queue** and compare the previous and
 
 Open a step on the checklist to inspect its status, result or reason for waiting. For a pending step, suggest skipping it, move it or add instructions. **Pause before step** stops before the next action, which can be earlier than the selected step. It cannot take back work already in progress. Use **Resume task** when ready. Plan changes are requests to the bot. All normal checks and approvals still apply.
 
-If Gizmo needs information, it asks in the chat and marks the bot as waiting for you. Answer the card above the message box. Skipping a question lets the bot continue with a stated assumption. Choose **Allow once** for a single action. Where **Allow for longer…** is available, review who can use the [permission](approvals.md#approval-rules), what it covers and how long it lasts.
+If Gizmo needs information, it asks in the chat and marks the bot as waiting for you. Answer the card above the message box. You can switch chats and finish an answer when you return. The window keeps it in memory only while that question is open. Password and credential fields clear when you switch away. Skipping a question lets the bot continue with a stated assumption. Choose **Allow once** for a single action. Where **Allow for longer…** is available, review who can use the [permission](approvals.md#approval-rules), what it covers and how long it lasts.
 
 Stop cancels a task. Cancelling does not undo an action already sent, or prove it did not happen: check uncertain effects.
 

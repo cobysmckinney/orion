@@ -12,6 +12,7 @@ const { fullTour } = await import("../src/desktop/renderer/tour-steps.js");
 const { PanelHead } = await import("../src/desktop/renderer/PanelHead.jsx");
 const { SidePanel } = await import("../src/desktop/renderer/SidePanel.jsx");
 const { Welcome } = await import("../src/desktop/renderer/Welcome.jsx");
+const { RenameField } = await import("../src/desktop/renderer/ui.jsx");
 
 const A = "chat-aaaaaaaaaaaa", B = "chat-bbbbbbbbbbbb", C = "chat-cccccccccccc";
 
@@ -59,15 +60,39 @@ test("Chat in a full-width panel passes no chat, not the click event", () => {
   assert.deepEqual(calls, [null]);
 });
 
+test("a composing rename stays open and blur commits the final title exactly once", () => {
+  for (const key of ["Enter", "Escape"]) {
+    const calls = [];
+    let blur;
+    // Re-render the same field with provisional then committed text, keeping
+    // its done ref. The Electron test also checks focus in the real window.
+    markup(function Edit() {
+      const { props } = RenameField({ title: "Initial", onDone: (...args) => calls.push(args) });
+      if (props.value === "Initial") props.onChange({ target: { value: "し" } });
+      else if (props.value === "し") {
+        props.onKeyDown({ key, nativeEvent: { isComposing: true }, preventDefault: () => assert.fail(key) });
+        props.onChange({ target: { value: "資料" } });
+      } else blur = props.onBlur;
+      return null;
+    });
+    assert.deepEqual(calls, []);
+    blur();
+    blur();
+    assert.deepEqual(calls, [["資料", false]], key);
+  }
+});
+
 test("Escape inside the side answer closes it and gives the message box the keyboard", () => {
   let closed = 0, focused = 0, prevented = 0;
   const before = globalThis.document;
   globalThis.document = { getElementById: id => (id === "input" ? { focus: () => focused++ } : null) };
   try {
     const panel = SidePanel({ side: { question: "q", text: "a", status: "done" }, onClose: () => closed++ });
-    const press = (key, defaultPrevented = false) => panel.props.onKeyDown({ key, defaultPrevented, preventDefault: () => prevented++ });
+    const press = (key, defaultPrevented = false, isComposing = false) =>
+      panel.props.onKeyDown({ key, defaultPrevented, nativeEvent: { isComposing }, preventDefault: () => prevented++ });
     press("Enter");
     press("Escape", true);
+    press("Escape", false, true);
     assert.deepEqual([closed, focused, prevented], [0, 0, 0]);
     press("Escape");
     assert.deepEqual([closed, focused, prevented], [1, 1, 1]);
@@ -87,6 +112,7 @@ test("Escape closes the Activity drawer, and not the page behind it", () => {
   assert.equal(escapeGoesBack(escape(outside), open), false, "the page stays while the drawer is open");
   assert.equal(escapeClosesDrawer(escape(outside), drawer(), open), true);
   assert.equal(escapeClosesDrawer(escape(checkbox), drawer(checkbox), open), true, "from its own checkbox");
+  assert.equal(escapeClosesDrawer(escape(checkbox, { isComposing: true }), drawer(checkbox), open), false);
   assert.equal(escapeClosesDrawer(escape(target(true)), drawer(), open), false, "typing elsewhere");
   assert.equal(escapeClosesDrawer(escape(outside), drawer(), doc("[role=menu]")), false, "a menu has the key");
   assert.equal(escapeClosesDrawer(escape(outside, { defaultPrevented: true }), drawer(outside), open), false);

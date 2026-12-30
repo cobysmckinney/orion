@@ -1,9 +1,8 @@
-// Bots and scheduled tasks in one list (#757, board M9): the Bots page and
-// the sidebar list both, while each stays its own kind of job in
-// schedule.json with its own view and actions.
+// The roster joins bots and scheduled tasks (#757). Each task belongs to
+// one bot, and the welcome screen shows the earliest upcoming run.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { botListEntries, botRoster, entryKindText, entryKindLabel, latestEventPing, upcomingDays, upcomingDayLabel, welcomeSchedule, botStatus, botChatAfterSave }
+import { botListEntries, botRoster, taskCountText, latestEventPing, upcomingDayLabel, welcomeSchedule, botStatus, botChatAfterSave }
   from "../src/desktop/renderer/bots-view.js";
 import { schedulerNotice, NETWORK_WAIT_LABEL, newResultsText } from "../src/desktop/renderer/schedule-view.js";
 
@@ -30,7 +29,6 @@ test("only unread event reports in the selected bot's chat can ping, and checks 
   ping.newResults = 0;
   assert.equal(latestEventPing(owner), null);
   assert.equal(welcomeSchedule({ entries }).next, null);
-  assert.deepEqual(upcomingDays(entries, Date.parse(first)), []);
   const primary = botRoster({ bots: [] }, [{ ...ping, botId: undefined, newResults: 1 }]).mainBot;
   assert.equal(latestEventPing(primary).owner, primary.id);
 });
@@ -44,15 +42,15 @@ test("every bot and task is listed exactly once: bots first, each in its store's
   assert.deepEqual(botListEntries(null, undefined), []);
 });
 
-test("each entry says what it is and whether it learns", () => {
-  assert.equal(entryKindText({ type: "bot", item: bot("b") }), "Bot · learns from each run");
-  assert.equal(entryKindText({ type: "task", item: task("t") }), "Scheduled task · learns from each run: off");
-  assert.equal(entryKindText({ type: "task", item: task("h", { kind: "health" }) }), "Health check");
-  assert.deepEqual([bot("b"), task("t"), task("h", { kind: "health" })].map((item, index) => entryKindLabel({ type: index ? "task" : "bot", item })),
-    ["Bot", "Scheduled task", "Health check"]);
+test("the profile counts its own scheduled instructions and the tasks assigned to it", () => {
+  const { mainBot, bots } = botRoster({ bots: [bot("b", { schedule: "every 2h" }), bot("idle")] },
+    [task("t", { botId: "b" }), task("h", { kind: "health" })]);
+  assert.equal(taskCountText(mainBot), "1 task");
+  assert.equal(taskCountText(bots[0]), "2 tasks");
+  assert.equal(taskCountText(bots[1]), "No scheduled tasks");
 });
 
-test("a day in Upcoming is Today, Tomorrow, a weekday within the week, or a date", () => {
+test("the next run’s day is Today, Tomorrow, a weekday within the week, or a date", () => {
   const now = new Date(2026, 11, 12, 10, 0).getTime(); // a Saturday
   assert.equal(upcomingDayLabel(new Date(2026, 11, 12, 23, 59).getTime(), now), "Today");
   assert.equal(upcomingDayLabel(new Date(2026, 11, 12, 8, 0).getTime(), now), "Today", "a run that is due already");
@@ -63,30 +61,20 @@ test("a day in Upcoming is Today, Tomorrow, a weekday within the week, or a date
     new Date(2027, 0, 1).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }), "next year says the year");
 });
 
-test("Upcoming lists what is on and has a next run, soonest first, by day", () => {
-  const now = new Date(2026, 11, 12, 10, 0).getTime();
+test("the welcome screen shows the first enabled, scheduled run and its owner", () => {
   const at = (day, hour) => new Date(2026, 11, day, hour, 0).toISOString();
-  const entries = botListEntries([
+  const bots = [
     bot("b1", { nextRunAt: at(13, 7), schedule: "0 7 * * *" }),
-    bot("b2", { nextRunAt: null }), // on demand
-    bot("b3", { nextRunAt: at(12, 9), enabled: false }), // paused
-  ], [
-    task("t1", { nextRunAt: at(12, 15) }),
-    task("t2", { nextRunAt: at(13, 6), kind: "health" }),
-    task("t3", { nextRunAt: "not a time" }),
-  ]);
-  const days = upcomingDays(entries, now);
-  assert.deepEqual(days.map(day => [day.day, day.entries.map(entry => `${entry.id}:${entry.kind}`)]),
-    [["Today", ["t1:Scheduled task"]], ["Tomorrow", ["t2:Health check", "b1:Bot"]]]);
-  const first = days[0].entries[0];
-  assert.equal(first.name, "Task t1");
-  assert.equal(first.at, at(12, 15));
-  assert.equal(first.time, new Date(2026, 11, 12, 15, 0).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
-  const [morning] = upcomingDays(entries, new Date(2026, 11, 13, 0, 1).getTime());
-  assert.equal(morning.date, days[1].date, "the group keeps its identity across midnight");
-  assert.equal(morning.day, "Today");
-  assert.deepEqual(morning.entries.map(entry => entry.id), ["t1", "t2", "b1"], "overdue work joins today's group");
-  assert.deepEqual(upcomingDays([], now), []);
+    bot("b2"), // on demand
+    bot("b3", { nextRunAt: at(12, 9), enabled: false }),
+  ];
+  const next = jobs => welcomeSchedule(botRoster({ bots }, jobs)).next;
+  const health = task("t2", { nextRunAt: at(13, 6), kind: "health" });
+  const jobs = [health, task("t3", { nextRunAt: "not a time" }), task("t1", { nextRunAt: at(12, 15) })];
+  assert.deepEqual(next(jobs), { name: "Task t1", at: at(12, 15), bot: false, id: "main" });
+  assert.deepEqual(next([health]), { name: "Task t2", at: at(13, 6), bot: false, id: "main" });
+  assert.deepEqual(next([]), { name: "Bot b1", at: at(13, 7), bot: true, id: "b1" });
+  assert.equal(welcomeSchedule(botRoster({ bots: [] }, [])).next, null);
 });
 
 test("Manage bots shows task status and results independently, including paused and failed runs", () => {

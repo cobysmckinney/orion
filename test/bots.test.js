@@ -1,5 +1,6 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
@@ -21,12 +22,12 @@ const { TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
 const { toolGroupOf } = await import("../src/toolsets.js");
 const botsData = await import("../src/desktop/bots-data.js");
 const data = await import("../src/desktop/data.js");
-const { botStatus, runTone, botScheduleText, botSidebarView, botChatOf, chatsWithoutBots, botChatStarters, latestReport, waitingReportsText } = await import("../src/desktop/renderer/bots-view.js");
+const { botStatus, runTone, botSidebarView, botChatOf, chatsWithoutBots, botChatStarters, latestReport, waitingReportsText } = await import("../src/desktop/renderer/bots-view.js");
 const sessions = await import("../src/sessions.js");
 const { reviewPrompt, parseReview, createChatReviewer, botChatReviewsIdle, reviewBotChat } = await import("../src/bot-chat-review.js");
 const { saveConfig } = await import("../src/config.js");
 const { withBotKnowledge } = await import("../src/bot-knowledge.js");
-const { listSuggestions, takeReflectionSlot } = await import("../src/learning/state.js");
+const { listSuggestions, MAX_SUGGESTIONS, queueSuggestion, takeReflectionSlot, takeSuggestion } = await import("../src/learning/state.js");
 const { learningView, suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
 
 beforeEach(() => {
@@ -395,8 +396,6 @@ test("bots view helpers", () => {
   assert.deepEqual(botStatus({ enabled: true, lastStatus: "Failed", lastError: " boom " }), { label: "Failed", className: "tag tag-rose", error: "boom" });
   assert.equal(botStatus({ enabled: true, schedule: null, nextRunAt: "2026-01-01T00:00:00Z" }).label, "Queued");
   assert.equal(botStatus({ enabled: true, lastStatus: "Finished", schedule: "every 1h", nextRunAt: "x" }), null);
-  assert.equal(botScheduleText({ schedule: null }), "On demand");
-  assert.equal(botScheduleText({ schedule: "every 2h" }, (spec) => spec.toUpperCase()), "EVERY 2H");
 });
 
 test("sidebar bot rows say what the bot is doing or does next", () => {
@@ -572,7 +571,7 @@ test("a posted message joins the conversation: saved, resumed under its label an
   assert.equal(postedLabel({ role: "assistant", content: note }), null);
   assert.deepEqual(historyEntries([{ role: "user", content: "hi" }, { role: "assistant", content: "hello" },
     { role: "user", content: note }, { role: "assistant", content: "Two orders." }]),
-  [{ role: "HISTORY", text: "hi" }, { role: "ORION", text: "hello" }, { role: "RUN REPORT", text: "Two orders." }]);
+  [{ role: "HISTORY", text: "hi", attachmentNames: [] }, { role: "ORION", text: "hello" }, { role: "RUN REPORT", text: "Two orders." }]);
 
   const requests = [];
   const events = [];
@@ -839,11 +838,13 @@ for (const [before, after] of [["suggest", "auto"], ["auto", "suggest"], ["sugge
     saveConfig({ LEARNING: before });
     const response = Promise.withResolvers();
     const { event, seen } = chatTurn(() => response.promise);
+    event.info.replyId = randomUUID();
     botsFeature.onRequestFinished(event, { state });
     const review = state.reviewer.flush();
     assert.equal(seen.prompts.length, 1);
     saveConfig({ LEARNING: after });
-    bots.recordChatExchange(bot.id, { user: "Keep receipts too." });
+    const nextReplyId = randomUUID();
+    bots.recordChatExchange(bot.id, { user: "Keep receipts too.", replyId: nextReplyId });
     response.resolve(skipNewsletters);
     assert.equal((await review).status, "queued");
     assert.equal(bots.readNotebook(bot.id), "");
@@ -854,6 +855,7 @@ for (const [before, after] of [["suggest", "auto"], ["auto", "suggest"], ["sugge
     const [item] = suggestions;
     assert.equal(item.kind, "notebook");
     assert.equal(item.preview, "- Skip newsletters.");
+    assert.ok(!JSON.stringify([item, seen.notices, seen.prompts]).includes(event.info.replyId));
     assert.match(item.title, /notebook/i);
     assert.equal(seen.notices.length, 1);
     assert.deepEqual([seen.notices[0].status, seen.notices[0].name, seen.notices[0].suggestionId], ["queued", bot.id, item.id]);
@@ -861,9 +863,42 @@ for (const [before, after] of [["suggest", "auto"], ["auto", "suggest"], ["sugge
     assert.throws(() => decide(null, item.id, "approve"), /no longer pending/);
     assert.deepEqual(decide(bot.id, item.id, "approve").suggestions, []);
     assert.equal(bots.readNotebook(bot.id), "- Skip newsletters.");
+    assert.equal(bots.notebookHistory(bot.id)[0].replyId, event.info.replyId);
+    assert.equal(bots.pendingChat(bot.id)[0].replyId, nextReplyId);
     assert.equal(bots.restorePreviousNotebook(bot.id), "");
   });
 }
+
+test("a full suggestion queue keeps the lesson for a later notebook review", async t => {
+  const { bot, state } = boundChat();
+  t.after(() => state.reviewer.close());
+  saveConfig({ LEARNING: "suggest" });
+  withBotKnowledge(bot.id, () => {
+    for (let index = 0; index < MAX_SUGGESTIONS; index++) {
+      assert.equal(queueSuggestion({ kind: "memory", memory: { name: `fact-${index}`, description: `Fact ${index}`, type: "fact", content: `Value ${index}.` } }).status, "queued");
+    }
+  });
+  const waiting = withBotKnowledge(bot.id, listSuggestions);
+  const activity = [];
+  const { event, seen } = chatTurn(skipNewsletters);
+  event.activity = (...entry) => activity.push(entry);
+  botsFeature.onRequestFinished(event, { state });
+  const pending = bots.pendingChat(bot.id);
+  assert.equal(pending.length, 1);
+  assert.deepEqual(await state.reviewer.flush(), { status: "queue_full" });
+  assert.deepEqual(bots.pendingChat(bot.id), pending);
+  assert.deepEqual(withBotKnowledge(bot.id, listSuggestions), waiting);
+  assert.equal(bots.readNotebook(bot.id), "");
+  assert.deepEqual(seen.notices, []);
+  assert.match(activity.flat().join(" "), /suggestion queue is full/);
+  // Once a place is free, the same lesson is suggested.
+  withBotKnowledge(bot.id, () => takeSuggestion(waiting[0].id));
+  botsFeature.onRequestFinished(chatTurn(skipNewsletters).event, { state });
+  const { status, suggestionId } = await state.reviewer.flush();
+  assert.equal(status, "queued");
+  assert.equal(withBotKnowledge(bot.id, listSuggestions).at(-1).id, suggestionId);
+  assert.deepEqual(bots.pendingChat(bot.id), []);
+});
 
 test("notebook suggestions validate the full text and refuse to overwrite a later edit", async t => {
   const { bot, state } = boundChat();
@@ -956,6 +991,50 @@ test("the review stays out of the way: not during a turn, not when learning is o
   assert.equal(bots.pendingChat(bot.id).length, 1);
   off.close();
   await botChatReviewsIdle();
+});
+
+test("a notebook review rechecks learning after waiting for the shared provider", async t => {
+  const { bot, state } = boundChat();
+  t.after(() => state.reviewer.close());
+  const { event, seen } = chatTurn("NO CHANGE");
+  const ready = Promise.withResolvers();
+  let waiting = false;
+  event.withModel = async (_signal, send) => { waiting = true; await ready.promise; return send(); };
+  botsFeature.onRequestFinished(event, { state });
+  const pending = state.reviewer.flush();
+  assert.equal(waiting, true);
+  assert.deepEqual(seen.prompts, []);
+  const { CONFIG_PATH } = await import("../src/constants.js");
+  writeFileSync(CONFIG_PATH, "LEARNING=off\n");
+  ready.resolve();
+  assert.equal(await pending, null);
+  assert.deepEqual(seen.prompts, []);
+  assert.deepEqual(seen.activity, []);
+  assert.equal(bots.pendingChat(bot.id).length, 1);
+  writeFileSync(CONFIG_PATH, "LEARNING=auto\n");
+  assert.equal((await state.reviewer.flush()).status, "unchanged");
+  assert.equal(seen.prompts.length, 1);
+});
+
+test("a queued notebook review keeps the original approval requirement and reply", async t => {
+  const { bot, state } = boundChat();
+  t.after(() => state.reviewer.close());
+  saveConfig({ LEARNING: "suggest", LEARNING_DAILY_LIMIT: "1" });
+  const { event, seen } = chatTurn(skipNewsletters);
+  event.info.replyId = randomUUID();
+  const ready = Promise.withResolvers();
+  event.withModel = async (_signal, send) => { await ready.promise; return send(); };
+  botsFeature.onRequestFinished(event, { state });
+  const pending = state.reviewer.flush();
+  assert.equal(seen.prompts.length, 0);
+  saveConfig({ LEARNING: "auto" });
+  ready.resolve();
+  assert.equal((await pending).status, "queued");
+  assert.equal(bots.readNotebook(bot.id), "");
+  assert.equal(seen.notices[0].name, bot.id);
+  assert.equal(takeReflectionSlot(1), false);
+  data.forBot(suggestionFromDesktop)(bot.id, seen.notices[0].suggestionId, "approve");
+  assert.equal(bots.notebookHistory(bot.id)[0].replyId, event.info.replyId);
 });
 
 test("the review runs by itself once the chat has been quiet", async () => {

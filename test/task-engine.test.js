@@ -5,7 +5,7 @@
 // flag that keeps a tool out of the task record.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
 import { approvingUi } from "./helpers/agent-ui.js";
@@ -134,6 +134,38 @@ test("inspect, then retry: the refused call is dispatched once the model has loo
 });
 
 // --- Compaction of the task record (#123) ----------------------------------
+
+test("a resumed task refuses a blind retry of an edit older than the displayed actions", async t => {
+  const task = createTaskEvidence("earlier-edit", null, "Edit the report");
+  const edit = { path: join(workspace, "earlier-edit.txt"), old_str: "", new_str: "duplicate" };
+  const unknown = task.record("edit_file", edit, { timed_out: true }, "mutating");
+  for (let i = 0; i < 101; i++) {
+    task.record("edit_file", { path: join(workspace, `other-${i}.txt`) }, { action: "unchanged" }, "mutating");
+  }
+  const saved = sessions.saveSession({ toolMode: "native", messages: [{ role: "user", content: task.objective }],
+    taskEvidence: task.snapshot(), openTask: { taskId: task.taskId, outcome: "Unknown" } });
+  const { unresolvedActions } = await import("../src/learning/session-index.js");
+  assert.equal(unresolvedActions(sessions.loadSession(saved.id).taskEvidence), 1, "recall counts the uncertain edit only");
+  const ui = mockUi();
+  const replies = [call("edit_file", edit), final("Done.")];
+  const requests = [];
+  const agent = createAgent(ui, { executeLlmCall: async messages => {
+    requests.push(JSON.stringify(messages));
+    return replies.shift();
+  } });
+  t.after(() => agent.quit());
+  await agent.start();
+  await agent.submit(`/resume ${saved.id}`);
+  await agent.submit("Finish the report");
+  assert.match(requests[0], /edit_file on earlier-edit\.txt: effect unknown/);
+  assert.equal(toolResults(agent)[0]?.blocked_by_unknown, true);
+  assert.equal(existsSync(edit.path), false);
+  assert.equal(ui.events.findLast(([event]) => event === "endRun")[1], "Unknown");
+  const { taskEvidence, openTask } = agent.sessionSnapshot();
+  assert.deepEqual(openTask, { taskId: task.taskId, outcome: "Unknown" });
+  assert.equal(taskEvidence.nextSerial, 102, "the blocked retry did not begin a second action");
+  assert.equal(createTaskEvidence(task.taskId, taskEvidence).unknownFor("edit_file", edit)?.id, unknown.id);
+});
 
 // --- The saved conversation's own limits (#76) ------------------------------
 

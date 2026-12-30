@@ -41,6 +41,7 @@ import { clipLine } from "./plain-text.js";
 import { reportExcerpt, REPORT_NOTICE, UNSAVED_REPORT_NOTICE, REPORT_PAGE_CHARS } from "./run-report-text.js";
 import { executionLine } from "./run-outcome.js";
 import { isBotId } from "./bot-tasks.js";
+import { isReplyId } from "./reply-records.js";
 import { checkSpecialty } from "./bot-profile.js";
 export { isBotId, BOT_ID_PATTERN } from "./bot-tasks.js";
 import { refusedStepsLine } from "./approval-wording.js";
@@ -391,6 +392,7 @@ const VERSION_HEADER = /^<!-- (?:gizmo|orion|wingman|edith)-notebook (\{.*\}) --
 function checkAuthor(author) {
   const by = NOTEBOOK_AUTHORS.includes(author?.by) ? author.by : "chat";
   const entry = { by };
+  if ((by === "chat" || by === "review") && isReplyId(author?.replyId)) entry.replyId = author.replyId;
   if (by === "run" && isRunStart(author?.run)) entry.run = author.run;
   if (by === "restore" && Number.isSafeInteger(author?.from) && author.from > 0) entry.from = author.from;
   return entry;
@@ -402,7 +404,7 @@ function versionNumbers(id) {
   catch { return []; }
 }
 
-// One stored version: { version, at, by, run?, from?, text }, or null.
+// One stored version: { version, at, by, run?, from?, replyId?, text }, or null.
 function readVersion(id, version) {
   let stored;
   try { stored = readFileSync(join(historyDirectory(id), `${version}.md`), "utf8"); } catch { return null; }
@@ -412,6 +414,14 @@ function readVersion(id, version) {
   const author = checkAuthor(meta);
   const at = typeof meta.at === "string" && !Number.isNaN(Date.parse(meta.at)) ? meta.at : null;
   return { version, at, ...author, text: (header ? stored.slice(header[0].length) : stored).trim() };
+}
+
+// History is best effort. Never attribute different text to an older
+// turn if its replacement was saved without a matching history entry.
+export function notebookAuthor(id, text) {
+  const version = versionNumbers(id).at(-1);
+  const latest = version && readVersion(id, version);
+  return latest?.text === text ? checkAuthor(latest) : null;
 }
 
 function writeVersion(id, version, author, text, at) {
@@ -530,7 +540,7 @@ function writeResult({ text, ...result }) {
 }
 
 // Replaces the notebook, keeping the version it replaces for undo and the
-// new one in the history. author: { by, run? } (NOTEBOOK_AUTHORS).
+// new one in the history. author: { by, run?, replyId? } (NOTEBOOK_AUTHORS).
 export function writeNotebook(id, text, author = { by: "chat" }, expected = null) {
   // Review and approval can run on the desktop thread. If a writer is
   // busy, leave the chat or the suggestion pending for a later attempt.
@@ -760,7 +770,7 @@ function readPendingChat(id) {
   catch (error) { throw new Error(`Could not read the bot's queued chat (${error.code ?? "read failed"}); it was left unchanged.`, { cause: error }); }
 }
 
-// The queued exchanges, oldest first: [{ at, user, reply }]. A queue that
+// The queued exchanges, oldest first: [{ at, user, reply, replyId? }]. A queue that
 // cannot be read is shown to runs and reviews as empty and left as it is.
 export function pendingChat(id) {
   try { return readPendingChat(id); } catch { return []; }
@@ -783,7 +793,7 @@ function changePendingChat(id, change) {
 }
 
 // Queues one exchange of the bot's chat. Returns the queue.
-export function recordChatExchange(id, { user, reply }, now = Date.now()) {
+export function recordChatExchange(id, { user, reply, replyId }, now = Date.now()) {
   requireBot(id);
   const said = exchangeText(user);
   if (!said) return pendingChat(id);
@@ -794,7 +804,7 @@ export function recordChatExchange(id, { user, reply }, now = Date.now()) {
     // two windows writing in the same millisecond get distinct cutoffs.
     const previous = exchanges.at(-1);
     const at = new Date(previous ? Math.max(now, Date.parse(previous.at) + 1) : now).toISOString();
-    return [...exchanges, { at, user: said, reply: answer }].slice(-MAX_PENDING_EXCHANGES);
+    return [...exchanges, { at, user: said, reply: answer, ...(isReplyId(replyId) && { replyId }) }].slice(-MAX_PENDING_EXCHANGES);
   });
 }
 
@@ -950,7 +960,11 @@ export function botChatBrief(bot) {
     botBrowserLine(bot),
     botStateLine(bot, tasks.length > 0),
     ...(tasks.length ? [`YOUR SCHEDULED TASKS (${tasks.length}, use list_scheduled_tasks for details)`,
-      ...tasks.slice(0, 12).map(task => `- ${task.id} ${clipLine(task.name, 80)} (${isEventTask(task) ? eventLabel(task.event) : task.schedule}${task.enabled ? "" : ", paused"})`)] : []),
+      ...tasks.slice(0, 12).map(task => {
+        const when = isEventTask(task) ? eventLabel(task.event) : task.schedule;
+        const state = task.disabled_reason === "ended" ? ", ended" : task.enabled ? "" : ", paused";
+        return `- ${task.id} ${clipLine(task.name, 80)} (${when}${task.last_day ? " through " + task.last_day : ""}${state})`;
+      })] : []),
     "",
     "MISSION (set by the user)",
     bot.prompt,
@@ -968,7 +982,7 @@ export function botChatBrief(bot) {
       `teaches you something that should hold for future runs, save it before you reply: bot_notebook with id "${bot.id}" and the complete ` +
       "updated notebook (keep what is still true). Gizmo also reviews this chat into the notebook later, but saving it yourself is what makes it " +
       "certain. Change the mission or its schedule with bot_update only when the user asks for that.",
-    "- Use watch_event for new files, inbox mail or task results. Use schedule_task for timed work and update_scheduled_task to keep its history.",
+    "- Use watch_event for new files, inbox mail, Linear status changes or task results. Use schedule_task for timed work and update_scheduled_task to keep its history.",
     "- Asked to do the task now: do the mission here, with the user watching. Unlike an unattended run you may ask questions and request " +
       "approvals. Finish by updating the notebook. Use bot_run only when the user wants an unattended run in the background.",
     "- Anything else the user asks: help as usual with every tool you have.",

@@ -15,7 +15,8 @@ import { dirname, join, win32 } from "node:path";
 import { EVERY_RELEASE_UPDATE_OPTIONS } from "../src/update/boot-guard.js";
 import { generateReleaseKeyPair } from "../src/update/signing.js";
 import { signedEnvelope } from "../src/update/release-envelope.js";
-import { machineFolder, machineTaskPaths, queryUpdateTask, readTaskStatus, registerUpdateTask, removeUpdateTask, startUpdateTask, taskStatusPath,
+import { machineFolder, machineTaskPaths, queryUpdateTask, queryUpdateTaskAsync, readTaskStatus, registerUpdateTask, removeUpdateTask,
+  startUpdateTask, startUpdateTaskAsync, taskStatusPath,
   UPDATE_TASK_NAME, UPDATE_TASK_SECURITY, updateTaskAction, updateTaskXml, writeTaskStatus } from "../src/update/system-task.js";
 import { cleanInbox, copyInboxBlob, ensureUpdateInbox, inboxDownloads, inboxEnvelope, inboxRecordPath, INBOX_CAP_BYTES, putInboxBlob, putInboxEnvelope,
   removeOwnInboxFiles, verifiedInbox, verifiedRunningFolder } from "../src/update/update-inbox.js";
@@ -253,6 +254,60 @@ test("update-task off needs a successful delete or confirmation that the task is
     assert.match(lines[0], /^Automatic updates are off/, name);
     assert.equal(tools.state.task, null, name);
     assert.deepEqual(tools.calls.map(({ args }) => args[0]), deleteFailure ? ["/delete", "/query"] : ["/delete"], name);
+  }
+});
+
+test("the desktop queries and starts only the update task asynchronously, with the same results as the CLI", async () => {
+  const tools = standIn(), controller = new AbortController();
+  const runAsync = (program, args, options, done) => {
+    const result = tools.run(program, args, options);
+    const error = result.status ? Object.assign(new Error("scheduler failed"), { code: result.status }) : null;
+    setImmediate(() => done(error, result.stdout, result.stderr));
+  };
+  const options = { platform: "win32", runAsync, signal: controller.signal };
+  const disabled = updateTaskXml(PATHS).replace("<Enabled>true</Enabled>\r\n    <Hidden>", "<Enabled>false</Enabled>\r\n    <Hidden>");
+  for (const xml of [null, disabled, updateTaskXml(PATHS)]) {
+    tools.state.task = xml;
+    const sync = { platform: "win32", run: tools.run };
+    assert.deepEqual(await queryUpdateTaskAsync(options), queryUpdateTask(sync));
+    assert.deepEqual(await startUpdateTaskAsync(options), startUpdateTask(sync));
+  }
+  const asyncCalls = tools.calls.filter(call => call.options.signal);
+  assert.equal(asyncCalls.length, 6);
+  for (const { program, args, options } of asyncCalls) {
+    assert.equal(program, windowsSystemTool("schtasks.exe"));
+    assert.deepEqual(args, args[0] === "/query" ? ["/query", "/tn", UPDATE_TASK_NAME, "/xml", "ONE"] : ["/run", "/tn", UPDATE_TASK_NAME]);
+    assert.equal(options.windowsHide, true);
+    assert.equal(options.timeout, 30_000);
+    assert.equal(options.signal, controller.signal);
+    assert.ok(!options.shell);
+  }
+  for (const action of [queryUpdateTaskAsync, startUpdateTaskAsync]) {
+    await action({ platform: "linux", runAsync: assert.fail });
+    const denied = await action({ platform: "win32", runAsync: (_file, _args, _options, done) => {
+      done(Object.assign(new Error("failed"), { code: 1 }), "", "ERROR: Access is denied.\r\n");
+    } });
+    assert.equal(denied.error, "ERROR: Access is denied.");
+    const timeout = await action({ platform: "win32", runAsync: (_file, _args, _options, done) => {
+      done(Object.assign(new Error("timeout"), { code: 1, killed: true }), "", "ERROR: The system cannot find the file specified.");
+    } });
+    if (action === queryUpdateTaskAsync) assert.equal(timeout.exists, null);
+    else assert.equal(timeout.started, false);
+  }
+});
+
+test("an aborted scheduler command does not launch or accept a late success", async () => {
+  for (const action of [queryUpdateTaskAsync, startUpdateTaskAsync]) {
+    const controller = new AbortController();
+    let reply;
+    const pending = action({ platform: "win32", signal: controller.signal, runAsync: (_file, _args, options, done) => {
+      assert.equal(options.signal, controller.signal);
+      reply = done;
+    } });
+    controller.abort(new Error("window closed"));
+    reply(null, updateTaskXml(PATHS), "");
+    await assert.rejects(pending, error => error === controller.signal.reason);
+    await assert.rejects(action({ platform: "win32", signal: controller.signal, runAsync: assert.fail }), error => error === controller.signal.reason);
   }
 });
 

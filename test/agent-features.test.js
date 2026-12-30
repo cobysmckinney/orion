@@ -3,7 +3,7 @@ import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { agentFixture, baseConfig, temporaryFolder } from "./helpers/fixture-home.js";
+import { agentFixture, baseConfig, spyOnFs, temporaryFolder } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
 
 const { home, workspace } = agentFixture("agent-features");
@@ -419,6 +419,57 @@ test("a large tool result is saved in the conversation's folder and the request 
   agent.quit();
 });
 
+test("dispatch takes one JSON snapshot of a large list and saves it off the host thread", async t => {
+  const { TOOL_RESULTS_DIR, MAX_TOOL_RESULT_CHARS, SENT_RESULT_CHARS } = await import("../src/constants.js");
+  const entries = Array.from({ length: 10_000 }, (_, id) => ({ id, name: `row ${id}`, value: "é証😀".padEnd(64, "x") }));
+  const data = { count: entries.length, entries, duration_ms: 123, full_output_path: null };
+  let conversions = 0, step, saved;
+  const tool = custom("custom_list", () => ({ ...data, toJSON() { conversions++; return data; } }), "read-only");
+  const flow = recordingProvider(callsWith(["custom_list"]), final());
+  const ui = mockUi();
+  ui.toolFinished = (_, result) => {
+    step = result;
+    saved = readFileSync(step.full_output_path, "utf8");
+  };
+  const { agent } = await agentWith(flow.api, [tool], ui);
+  t.after(() => agent.quit());
+  const writes = spyOnFs(t, "writeFileSync");
+  const stringify = t.mock.method(JSON, "stringify");
+  try { await agent.submit("List the rows"); }
+  finally { stringify.mock.restore(); writes.restore(); }
+  assert.equal(conversions, 1);
+  const encodings = stringify.mock.calls.filter(({ arguments: [value] }) => value?.entries?.length === entries.length);
+  assert.equal(encodings.length, 1, "one full list serialization on the host");
+  assert.ok(!writes.spy.mock.calls.some(({ arguments: [path] }) => String(path).startsWith(TOOL_RESULTS_DIR)));
+  assert.ok(JSON.stringify(step).length <= MAX_TOOL_RESULT_CHARS);
+  const message = flow.sent[1].messages.find(item => item.role === "tool");
+  assert.ok(message.content.length <= SENT_RESULT_CHARS);
+  const sent = JSON.parse(message.content);
+  assert.ok(sent.entries.length > 0 && sent.entries.length < step.entries.length);
+  assert.deepEqual(sent.entries, entries.slice(0, sent.entries.length));
+  assert.equal(sent.full_output_path, step.full_output_path);
+  assert.equal(step.full_output_chars, saved.length);
+  assert.equal(sent.full_output_chars, saved.length);
+  assert.deepEqual(JSON.parse(saved), data);
+});
+
+test("a repeat note fits the preview without replacing or duplicating the saved list", async t => {
+  const { TOOL_RESULTS_DIR } = await import("../src/constants.js");
+  const entries = Array.from({ length: 500 }, (_, id) => ({ id, value: "x".repeat(150) }));
+  const flow = recordingProvider(callsWith(["repeat_list"]), callsWith(["repeat_list"]), final());
+  const { agent } = await agentWith(flow.api, [custom("repeat_list", () => ({ entries }), "read-only")]);
+  t.after(() => agent.quit());
+  await agent.submit("Check the list twice");
+  const [first, second] = toolResults(agent);
+  assert.equal(first.gizmo_note, undefined);
+  assert.match(second.gizmo_note, /already returned/);
+  assert.notEqual(first.full_output_path, second.full_output_path);
+  assert.equal(readdirSync(join(TOOL_RESULTS_DIR, agent.conversationId)).length, 2);
+  for (const sent of [first, second]) {
+    assert.deepEqual(JSON.parse(readFileSync(sent.full_output_path, "utf8")), { entries });
+  }
+});
+
 // #990: results over MAX_TOOL_RESULT_CHARS were bounded before the store saw
 // them, so a custom payload became "outcome unknown" and a long content
 // field was saved cut to a fraction while the model was told it was whole.
@@ -467,6 +518,161 @@ test("a content field over 60,000 characters is saved whole, not as the bounded 
   assert.equal(readFileSync(sent.full_output_path, "utf8"), text);
   assert.equal(sent.truncated, undefined, "the bounded copy's marks are not what was sent");
   agent.quit();
+});
+
+// Change only the serialized size and payload name. Neither should decide
+// whether the write succeeded or whether the rest of the reply can run.
+function exportResult(field, size, receipt = { ok: true }) {
+  const rows = Array.from({ length: 100 }, (_, id) => ({ id, value: "v".repeat(Math.floor(size / 100) - 30) }));
+  const result = { ...receipt, [field]: rows };
+  rows.at(-1).value += "x".repeat(size - JSON.stringify(result).length);
+  assert.equal(JSON.stringify(result).length, size);
+  return result;
+}
+
+for (const field of ["rows", "results", "records"]) {
+  test(`a successful export of ${field} keeps its outcome and file across both output limits (#1192)`, async t => {
+    // Leave room for all eight results in one request, without compaction.
+    config("MAX_CONTEXT_CHARS=400000\n");
+    const { SENT_RESULT_CHARS, MAX_TOOL_RESULT_CHARS, TOOL_RESULTS_DIR } = await import("../src/constants.js");
+    const { loadSession } = await import("../src/sessions.js");
+    const sizes = [SENT_RESULT_CHARS - 1, SENT_RESULT_CHARS, SENT_RESULT_CHARS + 1, 29_600,
+      MAX_TOOL_RESULT_CHARS - 1, MAX_TOOL_RESULT_CHARS, MAX_TOOL_RESULT_CHARS + 1, 88_800];
+    const flow = recordingProvider(callsWith(...sizes.map(size => ["export_rows", { size }]), ["after_export"]), final());
+    let followed = false;
+    const ui = mockUi(), steps = [];
+    ui.toolFinished = (tool, result) => steps.push(result);
+    ui.endRun = outcome => ui.events.push(["endRun", outcome]);
+    const { agent } = await agentWith(flow.api, [
+      custom("export_rows", ({ size }) => exportResult(field, size)),
+      custom("after_export", () => { followed = true; return { ok: true }; }),
+    ], ui);
+    t.after(() => agent.quit());
+    await agent.submit("Export the reports and finish");
+    assert.equal(followed, true);
+    const messages = flow.sent[1].messages.filter(message => message.role === "tool");
+    const saved = loadSession(agent.recoveryId);
+    assert.deepEqual(saved.messages.filter(message => message.role === "tool").map(message => message.content),
+      messages.map(message => message.content));
+    assert.equal(messages.length, sizes.length + 1);
+    assert.deepEqual(JSON.parse(messages.at(-1).content), { ok: true });
+    assert.deepEqual(ui.events.find(([type]) => type === "endRun"), ["endRun", "Finished"]);
+    assert.equal(saved.replyRecords.at(-1).outcome, "Finished");
+    assert.deepEqual(saved.taskEvidence.actions.map(action => action.state), messages.map(() => "submitted"));
+    assert.deepEqual(saved.replyRecords.at(-1).actions.map(action => action.state), messages.map(() => "submitted"));
+    assert.deepEqual(agent.debugState().tool_timeline.map(entry => entry.ok), messages.map(() => true));
+    for (const [index, size] of sizes.entries()) {
+      const sent = JSON.parse(messages[index].content);
+      const step = steps[index];
+      assert.ok(messages[index].content.length <= SENT_RESULT_CHARS);
+      assert.ok(JSON.stringify(step).length <= MAX_TOOL_RESULT_CHARS);
+      for (const view of [sent, step]) {
+        assert.equal(view.ok, true, `${size} characters`);
+        assert.equal(view.error, undefined);
+        assert.equal(view.outcome_unknown, undefined);
+      }
+      const result = exportResult(field, size);
+      if (size <= SENT_RESULT_CHARS) {
+        assert.deepEqual(sent, result);
+        assert.deepEqual(step, result);
+      } else {
+        assert.equal(sent.truncated, true);
+        if (field !== "records") {
+          assert.ok(sent[field].length > 0 && sent[field].length < result[field].length);
+          assert.deepEqual(sent[field], result[field].slice(0, sent[field].length));
+        }
+        assert.equal(step.full_output_path, sent.full_output_path, `${size} characters`);
+        const whole = readFileSync(sent.full_output_path, "utf8");
+        assert.equal(step.full_output_chars, whole.length);
+        assert.equal(sent.full_output_chars, whole.length);
+        assert.deepEqual(JSON.parse(whole), result);
+      }
+    }
+    assert.equal(readdirSync(join(TOOL_RESULTS_DIR, agent.conversationId)).length, sizes.filter(size => size > SENT_RESULT_CHARS).length);
+  });
+}
+
+test("bridge history and the live step share a single export snapshot and locator (#1192)", async t => {
+  process.env.TOOL_MODE = "bridge";
+  const { toolStepDetail } = await import("../src/tool-presentation.js");
+  const result = exportResult("rows", 29_600, { ok: true, full_output_path: null });
+  const flow = recordingProvider(final("gizmo: export_rows({})\ngizmo: after_export({})"), final());
+  let snapshots = 0, step, followed = false;
+  const ui = mockUi();
+  ui.toolFinished = (tool, value) => { if (tool.name === "export_rows") step = value; };
+  const { agent } = await agentWith(flow.api, [
+    custom("export_rows", () => ({ toJSON: () => ++snapshots === 1 ? result : { error: "Changed after export" } })),
+    custom("after_export", () => { followed = true; return { ok: true }; }),
+  ], ui);
+  t.after(() => agent.quit());
+  await agent.submit("Export the report and finish");
+  assert.equal(snapshots, 1);
+  assert.equal(followed, true);
+  const message = agent.conversation.find(item => item.content?.includes("Requested operation: export_rows"));
+  const sent = JSON.parse(message.content.split("\nResult: ")[1]);
+  assert.equal(sent.ok, true);
+  assert.equal(step.full_output_path, sent.full_output_path);
+  assert.ok(toolStepDetail({ name: "export_rows" }, step).includes(JSON.stringify(sent.full_output_path)));
+  assert.ok(flow.sent[1].messages.some(item => item.content?.includes(JSON.stringify(sent.full_output_path))));
+  assert.deepEqual(JSON.parse(readFileSync(sent.full_output_path, "utf8")), result);
+});
+
+for (const [description, receipt, state, outcome] of [
+  ["a refusal", { ok: false, error: "Export refused", not_executed: true }, "not_executed", "Blocked"],
+  ["a nonzero exit", { exit_code: 7 }, "failed", "Blocked"],
+  ["a negative receipt", { ok: false }, "failed", "Blocked"],
+  ["an uncertain result", { error: "Connection lost", outcome_unknown: true }, "outcome_unknown", "Unknown"],
+  ["an interruption", { interrupted: true }, "outcome_unknown", "Unknown"],
+  ["a failed helper change", { action: "agent_report", status: "partial", changes: [{ state: "failed" }] }, "failed", "Blocked"],
+  ["a blocked helper retry", { action: "agent_report", status: "partial", blocked_retries: 1 }, "outcome_unknown", "Unknown"],
+]) {
+  test(`a large export with ${description} still stops the next change and keeps its evidence (#1192)`, async t => {
+    const { loadSession } = await import("../src/sessions.js");
+    const result = exportResult("records", 88_800, receipt);
+    const flow = recordingProvider(callsWith(["export_rows"], ["after_export"]), final());
+    let step, followed = false;
+    const ui = mockUi();
+    ui.toolFinished = (tool, value) => { if (tool.name === "export_rows") step = value; };
+    const { agent } = await agentWith(flow.api, [
+      custom("export_rows", () => result),
+      custom("after_export", () => { followed = true; return { ok: true }; }),
+    ], ui);
+    t.after(() => agent.quit());
+    await agent.submit("Export the report and finish");
+    const [sent, next] = toolResults(agent);
+    assert.equal(followed, false);
+    assert.equal(next.not_executed, true);
+    assert.match(next.error, state === "outcome_unknown" ? /unknown outcome/ : state === "not_executed" ? /did not run/ : /failed/);
+    assert.partialDeepStrictEqual(step, receipt);
+    assert.partialDeepStrictEqual(sent, receipt);
+    assert.equal(step.full_output_path, sent.full_output_path);
+    assert.deepEqual(JSON.parse(readFileSync(sent.full_output_path, "utf8")), result);
+    const saved = loadSession(agent.recoveryId);
+    assert.equal(saved.taskEvidence.actions[0].state, state);
+    assert.equal(saved.replyRecords.at(-1).outcome, outcome);
+  });
+}
+
+test("new file names do not hide repeated large reads or make changed records look identical (#1192)", async t => {
+  const { TOOL_REGISTRY } = await import("../src/tools.js");
+  let reads = 0;
+  t.mock.method(TOOL_REGISTRY, "web_fetch", () => {
+    const result = exportResult("records", 60_001, { ok: true, duration_ms: ++reads, fetched_at: `2026-05-0${reads}T12:00:00Z` });
+    // A changed event date is progress even deep in the saved file (#1177).
+    // The tool's own fetch time and duration are incidental.
+    result.records.at(-1).finished_at = `2026-04-0${Math.min(reads, 2)}T12:00:00Z`;
+    return result;
+  });
+  const flow = recordingProvider(...Array.from({ length: 4 }, () => callsWith(["web_fetch", { url: "https://reports.example/" }])), final());
+  const { agent } = await agentWith(flow.api);
+  t.after(() => agent.quit());
+  await agent.submit("Read the reports");
+  const results = toolResults(agent);
+  assert.equal(reads, 4);
+  assert.equal(results[1].gizmo_note, undefined, "the second file differs");
+  assert.match(results[2].gizmo_note, /already returned this same result/);
+  assert.equal(flow.sent.length, 4, "the third identical read stops the loop");
+  assert.equal(new Set(results.map(result => result.full_output_path)).size, 4);
 });
 
 test("Gizmo's own output bound is sent to API endpoints only, never to a local sign-in runtime", async () => {
@@ -885,7 +1091,7 @@ test("desktop data layer validates writes from the renderer for memory, schedule
   assert.equal((await data.removePermissionFromDesktop(0, permissions.details[0].id)).rules.length, 0);
 
   assert.ok(data.skillsView().some((skill) => skill.name === "ask_bot" && skill.builtIn));
-  assert.equal(typeof data.overviewView().memories, "number");
+  assert.equal(typeof (await data.libraryCounts()).memories, "number");
   assert.equal(data.usageView({ requests: 0 }).session.requests, 0);
 });
 

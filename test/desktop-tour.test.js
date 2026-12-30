@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { TOUR_STEPS, BASELINE, compareVersions, fullTour, newsSince, startupTour, latestNews } from "../src/desktop/renderer/tour-steps.js";
+import { TOUR_STEPS, BASELINE, compareVersions, fullTour, newsSince, latestNews } from "../src/desktop/renderer/tour-steps.js";
+import { startupNotice } from "../src/desktop/renderer/whats-new-view.js";
 import { placeCard, visibleRect } from "../src/desktop/renderer/tour-layout.js";
 import { PLACES, FOOT_PLACES, BOT_PLACES, PLACE_IDS, isPlace } from "../src/desktop/renderer/nav-view.js";
 import { createTourStore } from "../src/desktop/tour.js";
@@ -24,7 +25,7 @@ test("versions compare numerically and ignore suffixes", () => {
 });
 
 test("first launch offers the tour and starts nothing; the tour is four steps (#755)", () => {
-  assert.deepEqual(startupTour({ version: "5.0.1", seenVersion: null }), { kind: "offer" });
+  assert.deepEqual(startupNotice({ version: "5.0.1", seenVersion: null }), { kind: "offer" });
   const tour = fullTour();
   assert.equal(tour.kind, "tour");
   assert.deepEqual(tour.steps.map(step => step.id), ["composer", "conversation", "answer", "sidebar"],
@@ -40,7 +41,9 @@ test("an update shows only the steps added since the seen release, up to the ins
   assert.deepEqual(newsSince("4.2.0", "5.2.0", steps).map(step => step.id), ["five", "five-news", "fivetwo"]);
   assert.deepEqual(newsSince("5.0.0", "5.2.0", steps).map(step => step.id), ["fivetwo"]);
   assert.deepEqual(newsSince("5.2.0", "5.2.0", steps), []);
-  const tour = startupTour({ version: "5.0.1", seenVersion: "4.0.0" });
+  const notice = startupNotice({ version: "5.0.1", seenVersion: "4.0.0" });
+  assert.equal(notice.kind, "card");
+  const { tour } = notice.card;
   assert.equal(tour.kind, "news");
   assert.equal(tour.steps[0].id, "news");
   assert.match(tour.steps[0].title, /What's new in Gizmo 5\.0/);
@@ -48,10 +51,10 @@ test("an update shows only the steps added since the seen release, up to the ins
   assert.ok(tour.steps.slice(1).every(step => step.since !== BASELINE));
 });
 
-test("nothing shows when the installed release added no steps, or on a downgrade", () => {
-  assert.equal(startupTour({ version: "5.0.1", seenVersion: "5.0.1" }), null);
-  assert.equal(startupTour({ version: "5.0.0", seenVersion: "5.0.1" }), null);
-  assert.equal(startupTour({ version: "", seenVersion: null }), null);
+test("the same release, an unknown version and a downgrade show no notice", () => {
+  assert.equal(startupNotice({ version: "5.0.1", seenVersion: "5.0.1" }), null);
+  assert.equal(startupNotice({ version: "5.0.0", seenVersion: "5.0.1" }), null);
+  assert.equal(startupNotice({ version: "", seenVersion: null }), null);
 });
 
 test("the feature guide covers the latest topics without labelling an older version as current", () => {

@@ -84,6 +84,7 @@ export function Tour({ tour, onStep, onClose }) {
   };
   const back = () => { if (index) setPath(path.slice(0, -1)); };
   const onKeyDown = event => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') { event.preventDefault(); onClose(false); }
     else if (event.key === 'ArrowRight') { event.preventDefault(); next(); }
     else if (event.key === 'ArrowLeft') { event.preventDefault(); back(); }

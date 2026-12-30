@@ -902,36 +902,130 @@ test("a Graph comparison stays bounded and a fresh root discards even an oversiz
   assert.deepEqual(taskHistory(job.id).verified.checks, ["Mail · 1 item", "Calendar · 0 items"]);
 });
 
-test("a digest is emitted once at the first check after 24 hours, including after a restart", async () => {
-  const job = create({ notificationMode: "digest" });
-  const now = Date.now();
-  const record = async (minutes, revision, outcome = "Finished") => {
-    const started = new Date(now + minutes * 60_000).toISOString();
-    const readings = observeTask(now);
+function digestFixture(t) {
+  const previous = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  t.after(() => { if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; });
+  const job = create({ notificationMode: "digest", schedule: "0 8 * * *" });
+  function record(start, end = start, revision = "one", outcome = "Finished") {
+    const readings = observeTask(start.getTime());
     readings.observe(...file(revision));
-    return saveTaskRun(findJob(job.id), { started, finished: started, outcome, reply: "Daily check " + minutes + " https://example.test/private" },
+    const started = start.toISOString(), finished = end.toISOString();
+    // Each completion reloads the saved state, as a new run process does.
+    return saveTaskRun(findJob(job.id), { started, finished, outcome, reply: "Daily check " + finished + " https://example.test/private" },
       readings.result(), [], () => "fixture-report");
-  };
-  assert.equal((await record(0, "one")).notify, false);
-  assert.equal((await record(120, "two")).notify, false);
-  assert.equal((await record(180, "two", "Failed")).notify, true);
-  assert.equal((await record(1439, "two")).notify, false);
-  const full = await record(1440, "three");
-  assert.equal(full.notify, true);
-  assert.match(full.summary, /5 runs · 2 with changes · 1 needing attention/);
+  }
+  return { job, record };
+}
+
+test("the first run on a new local day includes both mornings and reloads keep that digest intact", async t => {
+  const { job, record } = digestFixture(t);
+  const at = (day, minute) => new Date(2027, 0, day, 8, minute);
+  assert.equal((await record(at(1, 0), at(1, 2))).notify, false);
+  const morning = await record(at(2, 0), at(2, 1), "two");
+  assert.equal(morning.notify, true);
+  assert.match(morning.summary, /2 runs · 1 with changes · 0 needing attention/);
   const { digest } = taskHistory(job.id);
-  assert.equal(digest.summary, full.summary);
-  assert.ok(digest.results.some(row => row.result.includes("Daily check 180")));
-  assert.ok(digest.results.some(row => row.result.includes("Changed since")));
+  assert.equal(digest.summary, morning.summary);
+  assert.equal(digest.at, at(2, 1).toISOString());
+  assert.deepEqual(digest.results.map(row => row.at), [at(1, 2).toISOString(), at(2, 1).toISOString()]);
   assert.doesNotMatch(JSON.stringify(digest), /private/);
-  assert.equal((await record(1441, "three")).notify, false);
+  assert.equal((await record(at(2, 3), at(2, 3), "two")).notify, false);
   assert.deepEqual(taskHistory(job.id).digest, digest);
-  const second = await record(2890, "three");
-  assert.match(second.summary, /2 runs · 0 with changes/);
+  const failure = await record(at(2, 4), at(2, 5), "two", "Failed");
+  assert.equal(failure.notify, true);
+  assert.equal(failure.summary, undefined);
+  assert.deepEqual(taskHistory(job.id).digest, digest);
+  assert.equal((await record(at(2, 6), at(2, 7), "three")).notify, false);
+  assert.equal((await record(at(2, 8), at(2, 9), "three")).notify, false);
+  const full = await record(at(3, 0), at(3, 2), "four");
+  assert.match(full.summary, /5 runs · 2 with changes · 1 needing attention/);
+  const next = taskHistory(job.id).digest;
+  assert.equal(next.summary, full.summary);
+  assert.ok(next.results.some(row => row.result.includes("Daily check " + at(2, 5).toISOString())));
+  assert.ok(next.results.some(row => row.result.includes("Changed since")));
+  assert.doesNotMatch(JSON.stringify(next), /private/);
+  assert.equal((await record(at(3, 3), at(3, 3), "four")).notify, false);
+  assert.deepEqual(taskHistory(job.id).digest, next);
+  const following = await record(at(4, 0), at(4, 1), "four");
+  assert.match(following.summary, /2 runs · 0 with changes/);
   assert.equal(taskHistory(job.id).digest.results.length, 2);
-  assert.doesNotMatch(JSON.stringify(taskHistory(job.id).digest), /Daily check 180/);
+  assert.ok(taskHistory(job.id).digest.results.every(row => row.at > next.at));
   updateJob(job.id, { notificationMode: "always" });
   assert.equal(findJob(job.id).continuity.digest, undefined);
+});
+
+test("a new run process can deliver a timestamp-only digest once, retaining its pending results", async t => {
+  const { job, record } = digestFixture(t);
+  const evening = new Date(2027, 0, 30, 23, 59);
+  await record(evening);
+  updateJobs(jobs => jobs.map(entry => {
+    const { day, ...digest } = entry.continuity.digest;
+    return { ...entry, continuity: { ...entry.continuity, digest } };
+  }));
+  const midnight = new Date(2027, 0, 31).toISOString();
+  const href = path => JSON.stringify(new URL(path, import.meta.url).href);
+  const guard = new URL("./helpers/machine-guard.js", import.meta.url).href;
+  const child = spawnSync(process.execPath, ["--import=" + guard, "--input-type=module", "-e", `
+    import { findJob } from ${href("../src/schedule.js")};
+    import { saveTaskRun } from ${href("../src/task-continuity.js")};
+    import { observeTask } from ${href("../src/task-observations.js")};
+    const job = findJob(${JSON.stringify(job.id)});
+    const at = ${JSON.stringify(midnight)};
+    const reads = observeTask(Date.parse(at));
+    reads.observe(...${JSON.stringify(file("one"))});
+    const result = await saveTaskRun(job, { started: at, finished: at, outcome: "Finished", reply: "Midnight" },
+      reads.result(), [], () => "fixture-report");
+    console.log(result.summary);
+  `], { encoding: "utf8" });
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /2 runs · 0 with changes/);
+  const { digest } = taskHistory(job.id);
+  assert.deepEqual(digest.results.map(row => row.at), [evening.toISOString(), midnight]);
+  assert.equal((await record(new Date(2027, 0, 31, 8))).notify, false);
+  assert.deepEqual(taskHistory(job.id).digest, digest);
+});
+
+test("ten 08:00 starts with alternating run times produce a digest each new day through spring forward", async t => {
+  const { job, record } = digestFixture(t);
+  const mornings = [];
+  for (let day = 10; day < 20; day++) {
+    const start = new Date(2027, 2, day, 8);
+    const end = new Date(2027, 2, day, 8, day % 2 ? 1 : 2);
+    const saved = await record(start, end);
+    if (saved.notify) mornings.push(new Date(taskHistory(job.id).digest.at).getDate());
+  }
+  assert.deepEqual(mornings, [11, 12, 13, 14, 15, 16, 17, 18, 19]);
+  assert.match(taskHistory(job.id).digest.summary, /1 run · 0 with changes/);
+});
+
+test("the repeated fall hour and a 25-hour day cannot trigger a second digest before local midnight", async t => {
+  const { job, record } = digestFixture(t);
+  const first = new Date(2027, 10, 7, 0, 1);
+  const late = new Date(2027, 10, 7, 23, 59);
+  assert.ok(late - first > 24 * 60 * 60_000);
+  for (const at of [first, new Date("2027-11-07T01:30:00-07:00"), new Date("2027-11-07T01:30:00-08:00"), late]) {
+    assert.equal((await record(at)).notify, false);
+  }
+  const midnight = await record(new Date(2027, 10, 8));
+  assert.match(midnight.summary, /5 runs/);
+  assert.equal(taskHistory(job.id).digest.summary, midnight.summary);
+  const catchUp = await record(new Date(2027, 10, 13, 8));
+  assert.match(catchUp.summary, /1 run ·/);
+  assert.equal((await record(new Date(2027, 10, 13, 9))).notify, false);
+});
+
+test("travel across midnight preserves the local date on which the last digest was delivered", async t => {
+  const { job, record } = digestFixture(t);
+  assert.equal((await record(new Date(2026, 11, 31, 23, 55))).notify, false);
+  process.env.TZ = "America/New_York";
+  const next = await record(new Date(2027, 0, 1, 3, 5));
+  assert.match(next.summary, /2 runs/);
+  const saved = taskHistory(job.id).digest;
+  process.env.TZ = "Pacific/Honolulu";
+  assert.equal((await record(new Date(2027, 0, 1, 0, 5))).notify, false);
+  assert.deepEqual(taskHistory(job.id).digest, saved);
+  assert.match((await record(new Date(2027, 0, 2, 0, 5))).summary, /2 runs/);
 });
 
 test("an unverified action retains the original outcome and alert but cannot advance progress", async () => {

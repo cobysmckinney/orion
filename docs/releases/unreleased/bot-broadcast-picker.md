@@ -1,0 +1,1 @@
+The All suggestion shows how many bots will receive your message. To invite everyone, click All, select it with an arrow key before pressing Tab or Enter, or type its full handle. Tab and Enter alone won’t expand a partial mention to everyone.

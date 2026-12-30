@@ -126,14 +126,14 @@ export function installLearningHook(ctx) {
       notify(notice);
     };
     notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, watchReview, canLearn, notify: recordNotice, kind: request.kind, outcome, info,
-      // A manual curator pass and all foreground requests bypass this slot.
-      callModel: (prompt, signal, options) => withBackgroundModel(ctx, backgroundRoute(ctx), signal,
-        () => callModel(prompt, signal, options)) });
+      // Perform the review's final checks and accounting inside the slot.
+      // A manual curator pass and all foreground requests bypass this queue.
+      withModel: (signal, run) => withBackgroundModel(ctx, backgroundRoute(ctx), signal, run) });
     const { turn } = current;
     if (ctx.dependencies.teamChats && ctx.chatId && request.userMessage && !event.headless && !turn.independent &&
         !current.lastUpdate && !info.reviewCorrection && !info.feedback && isCompleted(outcome) &&
         (!turn.boardNote || turn.teamTask)) {
-      offerTeamChat(turn.teamTask && { ...turn.teamTask, partial: outcome === "Partial" }, info.replyId);
+      offerTeamChat(turn.teamTask, info.replyId);
     }
   }
 

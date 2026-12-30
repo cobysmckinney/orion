@@ -59,6 +59,18 @@ test("an anchor that names no item of the list is refused", () => {
   assert.equal(scroller.scrollTop, 50);
 });
 
+test("a sliding transcript restores a surviving row by id and an evicted row at the history control", () => {
+  const before = view([100, 200, 400, 150], 450);
+  const groups = [{ entry: { id: 1 } }, { entry: { id: 2 } }, { turnId: "t", entries: [{ id: 3 }] }, { entry: { id: 4 } }];
+  const anchor = findAnchor(before.scroller, before.list, groups);
+  assert.deepEqual(anchor, { index: 2, id: 3, offset: 150 });
+  const after = view([220, 400, 150, 80], 15);
+  scrollToAnchor(after.scroller, after.list, anchor, groups.slice(1))();
+  assert.equal(after.scroller.scrollTop, 370);
+  scrollToAnchor(after.scroller, after.list, anchor, groups.slice(3))();
+  assert.equal(after.scroller.scrollTop, 0);
+});
+
 test("CSS zoom leaves the anchor in the scroll container's units", () => {
   const { scroller, list } = view([100, 100, 100], 140);
   scroller.currentCSSZoom = 1.25;

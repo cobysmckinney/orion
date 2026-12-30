@@ -20,7 +20,7 @@ export default [
   }),
   dictation('remove', 'dictation-remove', {
     returns: '`DictationView`',
-    notes: 'Deletes the model from `{dataDir}/models`. Refused while it downloads or transcribes.',
+    notes: 'Deletes an installed model or partial download from `{dataDir}/models`. Refused while it downloads or transcribes.',
   }),
   // A recording started: main loads the model while the user speaks.
   dictation('prepare', 'dictation-prepare', {
@@ -30,10 +30,16 @@ export default [
   // options.draft: a live preview of words still being spoken (dictation decodes the utterance
   // again when it ends).
   dictation('transcribe', 'dictation-transcribe', {
-    params: [arg('samples', v.samples()), arg('options', null, { shape: ['dictationOptions'] })],
+    params: [arg('samples', v.samples()), arg('options', v.dictationOptions(), { shape: ['dictationOptions'] })],
     invalid: 'Invalid recording.',
     returns: '`string`',
     notes: '`samples`: a `Float32Array` of 16 kHz mono audio, 0.2 s to 5 min, values within ±1.5; checked by the preload and again in main. The text, trimmed (empty when nothing was heard). `draft: true` marks a live preview of an utterance still being spoken: it is not recorded in diagnostics.',
-    signature: 'transcribe(samples, { draft })',
+    signature: 'transcribe(samples, { recordingId, draft })',
+  }),
+  dictation('cancelTranscription', 'dictation-cancel-transcription', {
+    params: [arg('recordingId', v.string({ pattern: 'REPLY_ID' }))],
+    invalid: 'Invalid recording.',
+    returns: '`boolean`',
+    notes: 'Stops only pending decodes for this recording. Returns false if none remain.',
   }),
 ];

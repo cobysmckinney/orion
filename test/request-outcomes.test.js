@@ -45,6 +45,45 @@ const marked = (text = null) => finishReply({ role: "assistant", content: text, 
   { id: "done", type: "function", function: { name: "mark_done", arguments: "{}" } },
 ] }, "tool_calls");
 
+for (const reply of [final, marked]) {
+  test(`a printed native tool request leaves the same task blocked${reply === marked ? " despite mark_done" : ""}`, async t => {
+    const { agent, events } = await scriptedAgent(t, [
+      reply("tool: read_file example.txt"), callsWith("probe", {}), marked("Checked."),
+    ], { tools: [tool("probe", () => ({ ok: true }))] });
+    await agent.submit("Read the file");
+    assert.ok(events("message").some(([role, text]) => role === "SYSTEM" && /Nothing executed in native mode/.test(text)));
+    assert.equal(agent.conversation.some(message => message.role === "tool"), false);
+    assert.deepEqual(events("endRun"), [["Blocked", {}]]);
+    const { taskEvidence, openTask } = agent.sessionSnapshot();
+    assert.deepEqual(openTask, { taskId: taskEvidence.taskId, outcome: "Blocked" });
+    await agent.submit("Check using the probe instead");
+    assert.equal(agent.sessionSnapshot().taskEvidence.taskId, taskEvidence.taskId);
+    assert.equal(agent.sessionSnapshot().openTask, null);
+    assert.deepEqual(events("endRun").at(-1), ["Finished", { done: true }]);
+  });
+}
+
+test("a printed request recognizes bridge syntax and custom tools but leaves prose alone", async t => {
+  let runs = 0;
+  const { agent, events } = await scriptedAgent(t, [
+    final("Tool: a program that reads files."), final("Gizmo: done for today."),
+    final('  `gizmo: read_file({"path":"a"})`'), final("Tool: probe example.txt"),
+  ], { tools: [tool("probe", () => { runs++; return { ok: true }; })] });
+  for (const prompt of ["Define tool", "Sign off", "Read a", "Try the probe"]) await agent.submit(prompt);
+  assert.deepEqual(events("endRun").map(([outcome]) => outcome), ["Finished", "Finished", "Blocked", "Blocked"]);
+  assert.equal(events("message").filter(([, text]) => /Nothing executed in native mode/.test(text)).length, 2);
+  assert.equal(runs, 0);
+});
+
+test("a printed native request cannot hide an earlier change with an unknown effect", async t => {
+  const { agent, events } = await scriptedAgent(t, [callsWith("change", {}), marked("tool: read_file example.txt")], {
+    tools: [tool("change", () => ({ error: "Disconnected", outcome_unknown: true }), "mutating")],
+  });
+  await agent.submit("Make the change and check");
+  assert.deepEqual(events("endRun"), [["Unknown", { hasActions: true }]]);
+  assert.equal(agent.sessionSnapshot().openTask.outcome, "Unknown");
+});
+
 for (const limit of ["round limit", "deadline"]) {
   test(`the ${limit} leaves the task open after an early mark_done and further tool work`, async t => {
     const { agent, sent, events } = await scriptedAgent(t, [

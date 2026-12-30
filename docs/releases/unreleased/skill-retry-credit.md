@@ -1,0 +1,1 @@
+Gizmo counts a failed step as fixed only when the same operation succeeds on retry. Reading a different file no longer counts as a fix. Loading tool lists alone no longer gives a skill credit or triggers a learning review.

@@ -2,12 +2,11 @@
 // existing skills, runs the safety checks, then writes the skill (auto mode)
 // or queues it for review (suggest mode).
 import { saveMemory, listMemories, memoryRevision } from "../memory.js";
-import { oneLine } from "../plain-text.js";
 import { readBundledSkills } from "../extensions.js";
 import { checkSkillSafety, checkMemorySafety } from "./safety.js";
-import { saveLearnedSkill, readSkillFile, archiveSkill, skillHasSource, skillMatches, skillSnapshot, lastActivity, SKILL_FILE_NAME } from "./skill-store.js";
+import { saveLearnedSkill, readSkillFile, archiveSkill, skillMatches, skillSnapshot, lastActivity, SKILL_FILE_NAME } from "./skill-store.js";
 import { reflectedSkillText } from "./digest.js";
-import { queueSuggestion, findSuggestion, takeSuggestion } from "./state.js";
+import { queueSuggestion, findSuggestion, takeSuggestion, sameMemoryFact } from "./state.js";
 import { rememberLearnedMemory } from "./memory-undo.js";
 import { botKnowledge } from "../bot-knowledge.js";
 import { writeNotebook } from "../bots.js";
@@ -104,12 +103,8 @@ function memoryToSave(proposed, { reviewedMemories, priorMemoryNames = reviewedM
   if (replaces && (original?.status !== "active" || (expectedRevision !== undefined && revision !== expectedRevision))) {
     return { rejected: "stale" };
   }
-  // A reflection can invent a fresh slug for the same fact. Only drop
-  // exact repeats. A shared body ("Tuesday") alone isn't evidence.
   const candidates = original ? [original] : stored;
-  if (candidates.some(item => item.status === "active" && item.project === memory.project &&
-      item.application === memory.application && item.type === (memory.type ?? "fact") &&
-      oneLine(item.description) === oneLine(memory.description) && oneLine(item.content) === oneLine(memory.content))) {
+  if (candidates.some(item => item.status === "active" && sameMemoryFact(item, memory))) {
     return { rejected: "memory_duplicate" };
   }
   return { memory: replaces && replaces !== memory.name ? { ...memory, replaces } : memory, revision };
@@ -125,10 +120,23 @@ function writeSkill({ mode, skill, expected }, sessionId) {
   return { status: "applied", kind: "skill", ...saved };
 }
 
+function suggest(change) {
+  const { kind, memory, skill, mode } = change;
+  const { status, id } = queueSuggestion(change);
+  if (status === "duplicate") return { status: "rejected", kind, reasons: [`${kind}_duplicate`] };
+  if (status === "deferred") return { status, kind, reasons: ["queue_full"] };
+  if (kind === "memory") return { status, kind, name: memory.name, suggestionId: id,
+    text: memory.replaces
+      ? `Gizmo suggests replacing the memory ${memory.replaces}. Compare both versions on the Memory page.`
+      : `Gizmo suggests remembering: ${memory.description}. Review it on the Memory page.` };
+  const result = { status, kind, mode, name: skill.name, suggestionId: id };
+  return { ...result, text: noticeText(result) };
+}
+
 // mode: "auto" applies, "suggest" queues; an update of a skill whose text the
 // reflection never saw (see resolveTarget), or of one learned with /learn, is
 // always queued for review.
-// Returns a result with a notice text, or { status: "rejected"|"skipped", reasons }.
+// Returns a result with a notice text, or { status: "rejected"|"skipped"|"deferred", reasons }.
 export function applyProposal(proposal, { mode, sessionId = "", skills = [], seenSkills = null,
   priorMemoryNames, reviewedMemories, expectedMemoryRevision }) {
   if (!proposal || proposal.action === "none") return { status: "skipped", reasons: ["none"] };
@@ -139,21 +147,18 @@ export function applyProposal(proposal, { mode, sessionId = "", skills = [], see
     if (target.rejected === "stale") return refused("memory", "stale", "This memory changed or is no longer active. Review the latest copy on the Memory page.");
     if (target.rejected) return { status: "rejected", kind: "memory", reasons: [target.rejected] };
     if (mode === "suggest") {
-      const queued = queueSuggestion({ kind: "memory", memory: proposal.memory, sessionId, reason: "", expectedMemoryRevision: target.revision });
-      if (!queued) return { status: "rejected", kind: "memory", reasons: ["memory_duplicate"] };
-      const result = { status: "queued", kind: "memory", name: proposal.memory.name, suggestionId: queued.id };
-      return { ...result, text: `Gizmo suggests remembering: ${proposal.memory.description}. Review it on the Memory page.` };
+      return suggest({ kind: "memory", memory: proposal.memory, sessionId, reason: "", expectedMemoryRevision: target.revision });
     }
     let saved;
     try {
       // A guess, with the conversation it was taken from.
       saved = saveMemory({ ...target.memory, provenance: "inferred" },
-        { learnedFrom: sessionId || undefined, reviewedRevision: target.revision ?? null });
+        { learnedFrom: sessionId || undefined, reviewedRevision: target.revision ?? null, keepPrevious: true });
     } catch (error) { return refused("memory", error.code === "ESTALE" ? "stale" : "memory_refused", error.message); }
-    // A memory the loop created can be undone from its notice (version: the
-    // stamp undoLearnedMemory checks); one it rewrote in place cannot.
+    // Creation Undo deletes a new record. An in-place edit carries its own
+    // restore copy and must never be registered for deletion.
     const result = { status: "applied", kind: "memory", action: saved.created ? "created" : "updated", name: saved.name,
-      version: saved.created ? undoStamp(saved) : null };
+      version: saved.created ? undoStamp(saved) : saved.restoreVersion };
     return { ...result, text: noticeText(result) };
   }
   const target = resolveTarget(proposal, skills, seenSkills);
@@ -162,21 +167,22 @@ export function applyProposal(proposal, { mode, sessionId = "", skills = [], see
   if (!safety.ok) return { status: "rejected", kind: "skill", reasons: safety.reasons };
   // A skill learned from the user's documents (/learn) follows those
   // documents: the background review may propose a change, never make one.
-  const fromSource = target.mode === "update" && skillHasSource(target.skill.name);
-  if (mode !== "suggest" && !target.unseen && !fromSource) {
+  let current = target.mode === "update" ? readSkillFile(target.skill.name) : null;
+  if (mode !== "suggest" && !target.unseen && !current?.meta?.source) {
     try {
       const result = writeSkill(target, sessionId);
       return { ...result, reason: proposal.patch_reason || "", text: noticeText(result) };
     } catch (error) {
       // Another process changed it before we acquired the file lock.
       if (error.code !== "ESTALESKILL") throw error;
-      if (!readSkillFile(target.skill.name)) return { status: "rejected", kind: "skill", reasons: ["missing_skill"] };
+      current = readSkillFile(target.skill.name);
     }
   }
-  const queued = queueSuggestion({ kind: "skill", mode: target.mode, skill: target.skill, sessionId,
-    reason: proposal.patch_reason || "" });
-  const result = { status: "queued", kind: "skill", mode: target.mode, name: target.skill.name, suggestionId: queued.id };
-  return { ...result, text: noticeText(result) };
+  if (target.mode === "update" && !current) return { status: "rejected", kind: "skill", reasons: ["missing_skill"] };
+  // Identify repeat suggestions without keeping the old procedure in the
+  // queue. Approval still checks the fresh diff the user actually saw.
+  return suggest({ kind: "skill", mode: target.mode, skill: target.skill, sessionId,
+    reason: proposal.patch_reason || "", expected: current ? skillSnapshot(current) : undefined });
 }
 
 // Approves a queued suggestion: re-checked against the skills as they are now.
@@ -191,26 +197,30 @@ export function approveSuggestion(id, revision) {
 // Takes a suggestion whose change is made off the queue. A queue that cannot
 // be rewritten must not report the change as failed.
 export function removeApplied(id) {
-  try { takeSuggestion(id); } catch { /* stays listed; rejecting it removes it */ }
+  try { takeSuggestion(id, { applied: true }); } catch { /* stays listed; rejecting it removes it */ }
 }
 
 function applySuggestion(suggestion, revision) {
   if (suggestion.kind === "notebook") return applyNotebook(suggestion);
   if (suggestion.kind === "memory") {
+    if (revision !== undefined && suggestion.expectedMemoryRevision !== undefined && revision !== suggestion.expectedMemoryRevision) {
+      return refused("memory", "stale", "This comparison is out of date. Review the latest copy on the Memory page.");
+    }
     return applyProposal({ action: "save_memory", memory: suggestion.memory }, { mode: "auto", sessionId: suggestion.sessionId,
-      expectedMemoryRevision: suggestion.expectedMemoryRevision });
+      // Older suggestions may only have the revision shown on the page.
+      expectedMemoryRevision: suggestion.expectedMemoryRevision ?? revision });
   }
   if (suggestion.kind === "archive") return applyArchive(suggestion);
   if (suggestion.kind === "merge") return applyMerge(suggestion, suggestion.sessionId, { revision });
   return applyReviewedSkill(suggestion, revision);
 }
 
-function applyNotebook({ botId, notebook, expectedNotebookRevision }) {
+function applyNotebook({ botId, notebook, expectedNotebookRevision, replyId }) {
   if (!botId || botId !== botKnowledge().id || !Number.isSafeInteger(expectedNotebookRevision) ||
       typeof notebook !== "string" || !notebook.trim()) {
     return refused("notebook", "invalid", "This suggestion does not match this bot’s notebook.");
   }
-  const written = writeNotebook(botId, notebook, { by: "review" }, expectedNotebookRevision);
+  const written = writeNotebook(botId, notebook, { by: "review", replyId }, expectedNotebookRevision);
   if (written.conflict !== undefined) return refused("notebook", "stale", "The notebook changed after this update was suggested. Review the latest notes.");
   return { status: "applied", kind: "notebook", action: "updated", name: botId, version: written.noticeVersion, text: "Updated the notebook." };
 }

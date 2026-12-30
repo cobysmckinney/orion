@@ -21,7 +21,7 @@ export function SidePanel({ side, closing, onClose, author = BRAND }) {
   const answering = side.status === 'answering';
   // "Close (Esc)" also from inside the panel; the keyboard goes back to the message box.
   const keyDown = event => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (event.nativeEvent.isComposing || event.key !== 'Escape' || event.defaultPrevented) return;
     event.preventDefault();
     onClose();
     document.getElementById('input')?.focus();

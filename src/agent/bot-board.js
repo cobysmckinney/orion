@@ -6,11 +6,13 @@ import {
   recordContribution, retryDirection, savedBotHandoff,
 } from "../bot-handoff.js";
 import { replyProse } from "./history-view.js";
+import { SENT_RESULT_CHARS } from "../constants.js";
+import { toolResultMessage } from "../protocol.js";
 import { ownToolArgs } from "../features/index.js";
 import { toolDefinition } from "../features/tool-definition.js";
 import { isReadOnlyTool } from "../tool-definitions.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
-import { teamGuidance } from "../learning/teamwork.js";
+import { teamGuidance, teamState } from "../learning/teamwork.js";
 import { teamLearningAllowed } from "../learning/team-chats.js";
 import { runInWorkspace } from "../workspace.js";
 import { WAITING_FOR_ANSWER } from "../approval-wording.js";
@@ -28,7 +30,8 @@ const MIN_POST_SPACE = 40;
 const COMPACT_POST_SPACE = 25;
 const DEADLINE_SPACE = 64;
 const LEAD_REPLY_SPACE = 1_024;
-const FOLLOW_UP_SPACE = MAX_QUESTION + MAX_BOT_POST + 512;
+const MIN_FOLLOW_UP_SPACE = MAX_QUESTION + MAX_BOT_POST + 512;
+const REPLY_NOTE = "See the bot board for this reply. Long posts may be excerpted.";
 const tag = member => "@" + member.handle;
 const blocked = error => ({ error, not_executed: true });
 
@@ -47,7 +50,14 @@ function questionTool(members) {
 function addressedTo(message, peers) {
   if (!message?.startsWith("@")) return null;
   const [first] = botMentions(message, peers).invited;
-  return first?.tokens[0].start === 0 ? first.id : null;
+  const address = first?.tokens[0];
+  if (address?.start !== 0) return null;
+  // A handle or list of handles can itself be the answer. Only discount
+  // joining words when there's another handle, and keep the question intact.
+  const rest = message.slice(address.end);
+  const words = rest.replace(/@[\p{L}\p{M}\p{N}_~-]+/gu, " ");
+  const request = words === rest ? words : words.replace(/\b(?:and|or|plus)\b/gi, "");
+  return /[\p{L}\p{N}]/u.test(request) ? first.id : null;
 }
 
 // Gizmo remains available by handle when a specialist leads the chat.
@@ -120,25 +130,68 @@ function holdAddress(view) {
   };
 }
 
+// One labelled, JSON-quoted line per post. A message cannot add lines
+// that appear to be from another speaker.
+function postLine(post, limit) {
+  const status = post.to ? " to " + post.to : post.status === "complete" ? "" : " (" + (post.status ?? "failed") + ")";
+  const label = post.status === "unanswered" ? "Unanswered: " : "";
+  return label + post.from + status + ":" + JSON.stringify(excerpt(post.message ?? post.error, limit));
+}
+
+const sentLength = text => JSON.stringify(text).length;
+
+// Choose which questions stay whole. A guest has a single chance to
+// answer, so its questions take precedence over all other posts, in
+// order. The lead keeps a useful excerpt of each answer first.
+function questionLimits(posts, budget, questions, onOmitted) {
+  const limits = new Map();
+  if (!questions.length) return limits;
+  const minimum = onOmitted ? 1 : MIN_POST_SPACE;
+  let room = budget - sentLength(posts.map(post => postLine(post, minimum)).join("\n"));
+  for (const post of questions) {
+    const extra = sentLength(postLine(post, MAX_BOT_POST)) - sentLength(postLine(post, minimum));
+    if (extra <= room) {
+      limits.set(post, MAX_BOT_POST);
+      room -= extra;
+    } else if (onOmitted) {
+      limits.set(post, 0); // Never ask the guest to answer a fragment.
+      onOmitted(post);
+    }
+  }
+  return limits;
+}
+
+// The usual share of the window is there to protect the lead's history. A
+// guest starts with none, so whole questions can use more of its request.
+// Excerpts of other posts never grow past the usual share.
+function questionSpace(posts, budget, questions) {
+  if (!questions.length) return budget.guest;
+  const limits = questionLimits(posts, Math.max(budget.guest, budget.guestRoom), questions, () => {});
+  const needed = sentLength(posts.map(post => postLine(post, limits.get(post) ?? MIN_POST_SPACE)).join("\n"));
+  return Math.max(budget.guest, Math.min(budget.guestRoom, needed));
+}
+
+// Whether the guest would see at least one of these questions whole.
+function canReadQuestion(posts, budget, questions) {
+  const space = questionSpace(posts, budget, questions);
+  return sentLength(JSON.stringify(posts)) <= space ||
+    [...questionLimits(posts, space, questions, () => {}).values()].some(Boolean);
+}
+
 // Board notes survive history compaction. Count the JSON escaping in the
 // outgoing message. Shorten long posts equally, keeping the authors, the
-// current question and the original posts in the chat intact.
-function postsForModel(posts, budget, question) {
+// pending questions and the original posts in the chat intact.
+function postsForModel(posts, budget, questions = [], onOmitted) {
   const full = JSON.stringify(posts);
-  if (JSON.stringify(full).length <= budget) return full;
-  // In a tight window use one labelled, JSON-quoted line per post. A
-  // message cannot add lines that appear to be from another speaker.
+  if (sentLength(full) <= budget) return full;
+  const limits = questionLimits(posts, budget, questions, onOmitted);
   // Find the longest equal excerpt that fits. Halving the limit can
   // throw away half of a very short excerpt on a full roster.
   let low = 1, high = MAX_BOT_POST, best;
   while (low <= high) {
     const limit = Math.floor((low + high) / 2);
-    const text = posts.map(post => {
-      const status = post.to ? " to " + post.to : post.status === "complete" ? "" : " (" + (post.status ?? "failed") + ")";
-      const message = post === question ? post.message : excerpt(post.message ?? post.error, limit);
-      return post.from + status + ":" + JSON.stringify(message);
-    }).join("\n");
-    if (JSON.stringify(text).length <= budget || limit === 1) {
+    const text = posts.map(post => postLine(post, limits.get(post) ?? limit)).join("\n");
+    if (sentLength(text) <= budget || limit === 1) {
       best = text;
       low = limit + 1;
     } else high = limit - 1;
@@ -148,11 +201,18 @@ function postsForModel(posts, budget, question) {
 
 // Only partners on this board can offer role suggestions. Refresh the
 // roster when an invitation succeeds, never while approval is pending.
-function boardGuidance(ctx, board) {
+function boardGuidance(ctx, board, available) {
+  const eligible = () => teamLearningAllowed(ctx.dependencies.machinePolicy);
+  let advice;
   try {
-    if (teamLearningAllowed(ctx.dependencies.machinePolicy)) return teamGuidance([board.lead, ...board.members]);
+    if (eligible()) {
+      const members = [board.lead, ...board.members];
+      advice = teamGuidance(members, { slots: board.hintSlots, available, eligible });
+    }
   } catch { /* A missing learning record must never block the board. */ }
-  return () => "";
+  return speaker => {
+    try { return advice?.(speaker) ?? ""; } catch { return ""; }
+  };
 }
 
 function leadNote({ lead, guidance, compact }, posts, available, outstanding) {
@@ -171,6 +231,15 @@ function leadNote({ lead, guidance, compact }, posts, available, outstanding) {
     "Posts: " + posts,
     "Available for one follow-up via ask_bot: " + (available.map(tag).join(", ") || "none"),
   ].join("\n");
+}
+
+// The lead can only invite another guest while the list is in its
+// request. Prefer shorter excerpts to losing that list, as long as
+// every speaker and the answer allowance still fit.
+function roomWithInvitations(ctx, turn, history, minimum, room) {
+  if (!turn.invitationHint || room < minimum) return room;
+  const preferred = ctx.rootRequestRoom({ ...turn, omitInvitations: false }, history, minimum);
+  return preferred >= minimum ? Math.min(room, preferred) : room;
 }
 
 // Reserve a short contribution from everyone before sending any invitations.
@@ -199,7 +268,9 @@ async function boardBudget(ctx, turn, board, handler, invitation) {
   const guestRoom = (round, hint) => Math.min(...members.map(member =>
     limits.get(member.directory) - JSON.stringify(brief(board, member, "", round, hint)).length));
   let guest = guestRoom("first", invitation);
-  const followUps = Math.min(room, guest) >= 2 * minimum + FOLLOW_UP_SPACE;
+  // Offer follow-ups only if there is room for at least one. Once the
+  // lead asks, measure the actual calls together before any guest runs.
+  const followUps = Math.min(room, guest) >= 2 * minimum + MIN_FOLLOW_UP_SPACE;
   if (!followUps) {
     turn.toolset = ctx.rootToolset();
     turn.boardNote = () => leadNote(board, "", []);
@@ -213,10 +284,85 @@ async function boardBudget(ctx, turn, board, handler, invitation) {
       room = await ctx.firstRequestRoom(turn, target);
     }
   }
+  room = roomWithInvitations(ctx, { ...turn, invitationHint: invitation }, turn.history, minimum + DEADLINE_SPACE, room);
   // Leave room for a deadline notice even when every guest has replied.
-  const leadSpace = room - (followUps ? FOLLOW_UP_SPACE : DEADLINE_SPACE);
+  const leadSpace = room - DEADLINE_SPACE;
   if (Math.min(leadSpace, guest) < minimum) return null;
-  return { lead: Math.min(leadSpace, target), guest: Math.min(guest, target), followUps };
+  // A guest may look something up before it answers. Keep room for one
+  // result, which can double in size when its JSON is escaped again.
+  return { lead: Math.min(leadSpace, target), guest: Math.min(guest, target), guestRoom: guest - 2 * SENT_RESULT_CHARS, followUps };
+}
+
+// Only a request copy may abbreviate a question. Dispatch and recovery
+// keep the exact text, and native calls retain their IDs and metadata.
+function questionPreview(message, tools, mode) {
+  // A question is JSON inside a JSON request in both modes.
+  const size = text => JSON.stringify(JSON.stringify(text)).length;
+  if (!tools.some(tool => tool.name === ASK && size(tool.args.question) > MIN_POST_SPACE)) return;
+  function args(tool) {
+    const { question } = tool.args;
+    let limit = Math.min(question.length, MIN_POST_SPACE);
+    while (limit > 1 && size(excerpt(question, limit)) > MIN_POST_SPACE) limit--;
+    return JSON.stringify({ ...tool.args, question: excerpt(question, limit) });
+  }
+  if (mode === "native") {
+    const tool_calls = message.tool_calls.map((call, i) => tools[i].name === ASK
+      ? { ...call, function: { ...call.function, arguments: args(tools[i]) } } : call);
+    return { ...message, tool_calls };
+  }
+  const lines = tools.map(tool => `gizmo: ${tool.name}(${tool.name === ASK ? args(tool) : JSON.stringify(tool.args)})`);
+  return { ...message, content: [replyProse(message.content, true), ...lines].filter(Boolean).join("\n") };
+}
+
+// Bridge receipts normally repeat part of the arguments. The bot alone
+// identifies its one reply, even when a question needs heavy escaping.
+function questionReceipt(tool, result, mode) {
+  const echoed = mode === "bridge" ? { ...tool, args: { bot: tool.args.bot } } : tool;
+  return toolResultMessage(echoed, result, mode);
+}
+
+// A whole assistant message and its results are indivisible. Measure the
+// next request with one receipt per call, leaving space for an excerpt
+// from every speaker and the lead's answer. Prefer the original questions.
+function batchRoom(ctx, turn, tools, { posts, boardNote, questionPreviews }) {
+  const assistant = turn.history.at(-1);
+  const preview = questionPreview(assistant, tools, turn.mode);
+  if (preview) questionPreviews.set(assistant, preview);
+  let minimum = posts.reduce((n, post) => n + MIN_POST_SPACE + post.from.length + (post.to?.length ?? 0), 0);
+  let otherSpace = 0;
+  const receipts = tools.map(tool => {
+    // A different tool may need its entire result, escaped again as
+    // message text. Its payload isn't duplicated on the board.
+    if (tool.name !== ASK) {
+      otherSpace += 2 * SENT_RESULT_CHARS;
+      return toolResultMessage(tool, {}, turn.mode);
+    }
+    const from = tool.args.bot;
+    minimum += MIN_POST_SPACE + from.length;
+    return questionReceipt(tool, { from, status: "partial", truncated: true, note: REPLY_NOTE }, turn.mode);
+  });
+  function remaining(results = receipts, reserve = otherSpace) {
+    const probe = { ...turn, omitInvitations: true, boardNote: () => boardNote("") };
+    const history = [...turn.history, ...results];
+    const room = ctx.rootRequestRoom(probe, history, minimum + reserve);
+    return roomWithInvitations(ctx, probe, history, minimum + reserve, room) - reserve;
+  }
+  let room = remaining();
+  if (room < minimum) {
+    for (const item of turn.history) {
+      if (questionPreviews.has(item)) (turn.resultPreviews ??= new WeakMap()).set(item, questionPreviews.get(item));
+    }
+    room = remaining();
+  }
+  if (room < minimum && otherSpace) {
+    // Do not spend a guest reply or run part of a mixed sequence. Pair
+    // every call so the lead can safely split the batch on its next turn.
+    const refusal = blocked("This batch cannot fit. Ask bots separately from other tools.");
+    const declined = tools.map(tool => tool.name === ASK ? questionReceipt(tool, refusal, turn.mode)
+      : toolResultMessage(tool, refusal, turn.mode));
+    return { room: remaining(declined, 0), declined };
+  }
+  return { room, fits: room >= minimum };
 }
 
 function brief(board, member, history, round, invitation) {
@@ -255,7 +401,8 @@ function postOf(report) {
     ...report.gaps].filter(Boolean).join("\n").trim();
   if (!text) return blocked("This bot returned no findings.");
   if (report.truncated || text.length > MAX_BOT_POST) {
-    return { status: "partial", truncated: true, message: text.slice(0, MAX_BOT_POST - 1).toWellFormed() + "…" };
+    const message = text.length > MAX_BOT_POST ? excerpt(text, MAX_BOT_POST - 1) : text;
+    return { status: "partial", truncated: true, message };
   }
   return { status: report.status, message: text };
 }
@@ -424,18 +571,36 @@ export async function startBotBoard(ctx, turn, offered) {
     throw new Error("Check your bot invitations.");
   }
   const posts = [];
+  const pending = new Map();
   const questions = new Map();
   const replies = new Set();
+
+  function ask(sender, target, post) {
+    questions.set(post, { sender });
+    if (!pending.has(target)) pending.set(target, []);
+    pending.get(target).push(post);
+  }
+
+  function unanswered(post, member) {
+    questions.get(post).unanswered = tag(member);
+    turn.current.helpersPartial = true;
+  }
+
   // A correction restored with the task precedes this draft. Only a new
   // update can retire the invitations the user has just chosen.
   const priorUpdate = turn.current.lastUpdate;
-  const ready = () => !turn.current.pendingUpdate && turn.current.lastUpdate === priorUpdate && !turn.current.deadline?.expired;
+  const corrected = () => turn.current.pendingUpdate || turn.current.lastUpdate !== priorUpdate;
+  const ready = () => !corrected() && !turn.current.deadline?.expired;
   function interrupted() {
     if (!members.length) return;
     turn.current.helpersPartial = true;
     turn.boardNote = () => "Collaboration was interrupted. Follow the latest user message and flag any outstanding checks.";
   }
   if (!ready()) return interrupted();
+  // Approval can itself outlive Forget. If the record is unavailable,
+  // let the board work without authorizing any later learning from it.
+  let generation = false;
+  try { generation = teamState().generation; } catch { /* no learning */ }
   if (!await allowed(ctx, turn, board)) {
     if (!members.length) return;
     const reason = "Collaboration was not approved. No invitations were sent.";
@@ -478,25 +643,55 @@ export async function startBotBoard(ctx, turn, offered) {
     return savedBotHandoff(handoff, reply, lead.id);
   };
 
-  const participants = new Set([lead.id]);
-  const questionsAsked = [];
+  board.hintSlots = new Map();
   board.guidance = () => "";
+
+  // Track the assignment and direct questions only after the guest ran.
+  // A declined invitation leaves no record of the proposed partner.
+  function recordExchanges(member, followUp, incoming, partial) {
+    const recipient = member.id;
+    const task = turn.teamTask ??= { exchanges: [], generation };
+    // A guest finishing its draft after hearing back from a peer is
+    // still working on the original assignment from the lead.
+    if (board.assigned.has(recipient) && (!followUp || !incoming.length)) {
+      task.exchanges.push({ sender: lead.id, recipient, partial, followUp: false });
+    }
+    for (const post of incoming) {
+      const { sender, unanswered } = questions.get(post);
+      task.exchanges.push({ sender, recipient, partial: partial || !!unanswered, followUp: true });
+    }
+  }
+
   const calls = new WeakMap();
-  let budget, followUps = true;
+  let budget, leadSpace, followUps = true;
   // A lead or guest can add seats one at a time. Probe the proposed team
   // only after approval. A failed probe leaves the existing team intact.
   async function fitsTeam(guest, previous) {
     const proposed = { ...board, compact: false, members: guest ? [...members, guest] : members,
       previous: previous ? [...(board.previous ?? []), previous] : board.previous };
-    proposed.guidance = boardGuidance(ctx, proposed);
+    // Measuring an invitation must not spend either partner's role slot.
+    proposed.hintSlots = structuredClone(board.hintSlots);
+    // Earlier guests may already have given their last reply.
+    proposed.guidance = boardGuidance(ctx, proposed, guest ? [lead, guest] : undefined);
     const { toolset, boardNote, invitationHint } = turn;
     try {
       turn.invitationHint = "";
-      const next = await boardBudget(ctx, turn, proposed, handler, hint());
+      const invitation = hint();
+      let next = await boardBudget(ctx, turn, proposed, handler, invitation);
+      if (!next && [...proposed.hintSlots].some(([id, slots]) => slots.size > (board.hintSlots.get(id)?.size ?? 0))) {
+        // Give every author a place before offering new roles. Retry
+        // with only the pairs already shown, on both sides of the board.
+        proposed.compact = false;
+        proposed.hintSlots = board.hintSlots;
+        proposed.guidance = boardGuidance(ctx, proposed, []);
+        next = await boardBudget(ctx, turn, proposed, handler, invitation);
+      }
       if (!next) return false;
       budget = next;
+      leadSpace = budget.lead;
       followUps = budget.followUps;
       if (!followUps) replies.clear();
+      board.hintSlots = proposed.hintSlots;
       board.guidance = proposed.guidance;
       board.compact = proposed.compact;
       return true;
@@ -511,6 +706,8 @@ export async function startBotBoard(ctx, turn, offered) {
 
   async function respond(member, followUp, signal, step) {
     ctx.checkTurn(turn);
+    const incoming = pending.get(member.id) ?? [];
+    pending.delete(member.id);
     // A previous contribution is not permission. Re-resolve the exact
     // profile after any wait (including approval or another guest).
     const previous = board.previous?.find(item => item.id === member.id);
@@ -520,15 +717,16 @@ export async function startBotBoard(ctx, turn, offered) {
       if (!current) {
         turn.current.helpersPartial = true;
         replies.delete(member.id);
+        for (const post of incoming) unanswered(post, member);
         const post = { from: tag(member), ...blocked("This bot is no longer available for this follow-up.") };
         posts.push(post);
         return { post };
       }
       member = current;
     }
-    const history = budget ? postsForModel(posts, budget.guest, questions.get(member.id)) : JSON.stringify(posts);
+    const history = budget ? postsForModel(posts, questionSpace(posts, budget, incoming), incoming, post => unanswered(post, member)) : JSON.stringify(posts);
     const round = followUp ? "reply" : followUps ? "first" : "only";
-    const prompt = brief(board, member, history, round, round === "first" ? hint() : "");
+    const prompt = () => brief(board, member, history, round, round === "first" ? hint() : "");
     const report = await runInWorkspace({ directory: member.directory, conversationId: null },
       () => ctx.runBoardMember(turn, step, member, prompt, signal));
     ctx.checkTurn(turn);
@@ -536,8 +734,12 @@ export async function startBotBoard(ctx, turn, offered) {
     // Cancelling the parent request throws before reaching this point.
     if (previous) board.contacted.add(member.id);
     const result = postOf(report);
-    if (result.message) participants.add(member.id);
-    if (result.status !== "complete") turn.current.helpersPartial = true;
+    if (!result.message) {
+      for (const post of incoming) unanswered(post, member);
+    }
+    const partial = result.status !== "complete";
+    recordExchanges(member, followUp, incoming, partial);
+    if (partial) turn.current.helpersPartial = true;
     const post = { from: tag(member), ...result };
     posts.push(post);
     // A second question for a guest already queued for approval must
@@ -560,23 +762,36 @@ export async function startBotBoard(ctx, turn, offered) {
   // A guest asking a question can finish its own work after the answer.
   // Use the same single reply that ask_bot would spend. A final post
   // cannot invite anyone, so even a cycle stays within two visits each.
+  let outstanding;
   async function contribute(queue) {
     const waiting = [];
-    for (const item of queue) {
+    let index = 0;
+    for (; index < queue.length; index++) {
       ctx.checkTurn(turn);
       if (!ready()) break;
+      const item = queue[index];
       const admitted = item.member ? item : await invitations.admit(item, fitsTeam);
-      if (!admitted || !ready()) continue;
+      if (!ready()) break;
+      if (!admitted) continue;
       const { member, remember } = admitted;
       if (item.sender === lead) {
         board.assigned.add(member.id);
         posts.push({ from: tag(lead), to: tag(member), message: item.message });
       }
+      // This guest is here only to answer a question. If none can be shown
+      // whole, leave the reply for the lead, who sees what was missed.
+      const asked = item.followUp || (item.sender && item.sender !== lead) ? pending.get(member.id) : null;
+      if (budget && asked && !canReadQuestion(posts, budget, asked)) {
+        for (const post of asked) unanswered(post, member);
+        pending.delete(member.id);
+        if (followUps) replies.add(member.id);
+        if (remember) await rememberInvitations(ctx, turn, remember, ready, {});
+        continue;
+      }
       const { post, target } = await visit(member, item.followUp);
       if (remember) await rememberInvitations(ctx, turn, remember, ready, post);
       if (!followUps || item.followUp || !post.message) continue;
-      if (target && target !== member.id) questionsAsked.push([member.id, target]);
-      if (target) questions.set(target, post);
+      if (target && target !== member.id) ask(member.id, target, post);
       // For a broadcast the lead chooses which answers need a follow-up.
       // A smaller assignment can return to its author as soon as a peer replies.
       if (!board.inviteAll && target && target !== member.id) waiting.push({ member, target, after: posts.length });
@@ -589,25 +804,62 @@ export async function startBotBoard(ctx, turn, offered) {
       replies.add(member.id);
     }
     // If A needed B and B needed C, finish B before returning to A.
+    const unfinished = [];
     for (const { member, target, after } of waiting.reverse()) {
       const peer = members.find(bot => bot.id === target);
-      if (!ready() || !peer || !replies.has(member.id) ||
-          !posts.slice(after).some(post => post.from === tag(peer) && post.status === "complete")) continue;
+      if (!replies.has(member.id)) continue;
+      if (!ready()) {
+        unfinished.push(member);
+        continue;
+      }
+      if (!peer || !posts.slice(after).some(post => post.from === tag(peer) && post.status === "complete")) continue;
       replies.delete(member.id);
       await visit(member, true);
     }
+    // A correction supersedes the posts. A deadline still allows the
+    // lead to use them, including a guest invited later in the task.
+    // The queue also knows about guests that never reached approval.
+    if (corrected()) return false;
+    // A late question may name a guest who has already used both posts.
+    for (const member of members) {
+      for (const post of pending.get(member.id) ?? []) unanswered(post, member);
+      pending.delete(member.id);
+    }
+    if (turn.current.deadline?.expired) {
+      turn.current.helpersPartial = true;
+      followUps = false;
+      replies.clear();
+      // An author still waiting for an answer never finished its own work.
+      const missing = [...queue.slice(index).map(item => item.member ?? item.target), ...unfinished.reverse()];
+      outstanding = [...new Map(missing.map(member => [member.id, member])).values()];
+    }
+    return true;
   }
-  await contribute(members.map(member => ({ member })));
-  if (turn.current.pendingUpdate || turn.current.lastUpdate !== priorUpdate) return interrupted();
-  // An expired request can still summarize completed contributions.
-  let outstanding;
-  if (turn.current.deadline?.expired) {
-    turn.current.helpersPartial = true;
-    replies.clear();
-    outstanding = members.filter(member => !posts.some(post => post.from === tag(member)));
+  if (!await contribute(members.map(member => ({ member })))) return interrupted();
+  // Keep questions in guest briefs. The lead already sees its own tool
+  // calls in history. A direct invitation exists only on the board.
+  const askedByLead = new WeakSet();
+  const leadPosts = () => posts.filter(post => !askedByLead.has(post));
+
+  // Give the lead first chance to see the questions a guest missed.
+  // Mark only the request copy. Original posts stay intact in the chat.
+  function leadHistory() {
+    const missed = [], answered = [];
+    const visible = (budget ? leadPosts() : posts).map(post => {
+      const question = questions.get(post);
+      if (question?.unanswered) {
+        const copy = { ...post, status: "unanswered", to: question.unanswered };
+        missed.push(copy);
+        return copy;
+      }
+      if (question) answered.push(post);
+      return post;
+    });
+    return budget ? postsForModel(visible, leadSpace, [...missed, ...answered]) : JSON.stringify(visible);
   }
-  const boardNote = () => [
-    (posts.length || outstanding) && leadNote(board, budget ? postsForModel(posts, budget.lead) : JSON.stringify(posts),
+
+  const boardNote = (history = leadHistory()) => [
+    (posts.length || outstanding) && leadNote(board, history,
       members.filter(member => replies.has(member.id)), outstanding),
     ...invitations.notices,
     ...(invitations.notices.length ? ["Continue without the missing help. Do not retry the invitation or read that bot's notebook to get around the decision."] : []),
@@ -616,29 +868,37 @@ export async function startBotBoard(ctx, turn, offered) {
   // A lead may need a detail after reading the posts. Reserve the reply
   // before yielding, including when the model asks twice in one batch.
   async function handler(args, { signal }) {
-    const { member, step } = calls.get(args) ?? {};
+    const { member, step, noRoom } = calls.get(args) ?? {};
     const { bot, question } = args;
     if (!ready() || !member || !replies.has(member.id)) return blocked("Only invited bots with a reply left can answer.");
     if (typeof question !== "string" || !question.trim() || question.length > MAX_QUESTION) return blocked("Ask one short question.");
+    if (noRoom) {
+      turn.current.helpersPartial = true;
+      return blocked("This batch cannot fit. Use the existing posts or ask fewer questions.");
+    }
     replies.delete(member.id);
-    questionsAsked.push([lead.id, member.id]);
     const post = { from: tag(lead), to: bot, message: question.trim() };
     posts.push(post);
-    questions.set(member.id, post);
+    askedByLead.add(post);
+    ask(lead.id, member.id, post);
     const { post: reply } = await respond(member, true, signal, step);
-    updateTeamTask();
     return reply;
   }
-  function updateTeamTask() {
-    if (participants.size > 1) turn.teamTask = { ids: [...participants],
-      followUps: questionsAsked.filter(([, target]) => participants.has(target)) };
+  function fitOutstanding() {
+    if (!outstanding || !budget) return;
+    // A long list of missing names can cost more than the usual notice.
+    // Keep every name and fit excerpts in the room actually left.
+    const probe = { ...turn, boardNote: () => boardNote("") };
+    leadSpace = Math.min(budget.lead, ctx.rootRequestRoom(probe, turn.history, budget.lead));
   }
   function refreshBoard() {
-    updateTeamTask();
     if (posts.length || outstanding || invitations.notices.length) turn.boardNote = boardNote;
-    turn.invitationHint = followUps ? hint(true) : "";
+    // Each new seat gets its own approval and fit check. It does not
+    // require space for a second reply from an existing guest.
+    turn.invitationHint = ready() ? hint(true) : "";
     if (replies.size) turn.toolset = ctx.rootToolset({ definition: questionTool(members), handler });
     else if (budget) turn.toolset = ctx.rootToolset();
+    fitOutstanding();
   }
 
   const canInvite = () => turn.invitationHint && ready() && !turn.finalRound && !turn.verificationFollowUp;
@@ -650,23 +910,50 @@ export async function startBotBoard(ctx, turn, offered) {
     const request = invitations.reserve(lead, addressedTo(message, invitations.available()), message);
     if (!request) return null;
     return async () => {
-      await contribute([request]);
-      if (!ready()) return interrupted();
+      if (!await contribute([request])) return interrupted();
       refreshBoard();
     };
   }
 
   // A selected team already includes these replies in the lead's bounded
   // board. A batch of long answers need not fit a second time as tools.
-  function resultPreview(tool, result) {
-    if (!budget || tool.name !== ASK || !result?.from || !result.message || result.error) return;
+  function resultPreviewMessage(tool, result) {
+    if (!budget || tool.name !== ASK || !result) return;
+    if (!result.from || !result.message || result.error) return questionReceipt(tool, result, turn.mode);
     const { message, ...receipt } = result;
-    return { ...receipt, note: "See the bot board for this reply. Long posts may be excerpted." };
+    return questionReceipt(tool, { ...receipt, note: REPLY_NOTE }, turn.mode);
   }
 
+  const questionPreviews = new WeakMap();
+  const policy = turn.policy;
+  function onCalls(frame, tools, round, reply) {
+    const handled = policy.onCalls(frame, tools, round, reply);
+    if (handled || !budget || !ready() || !tools.some(tool => tool.name === ASK)) return handled;
+    const { room, fits, declined } = batchRoom(ctx, turn, tools, { posts: leadPosts(), boardNote, questionPreviews });
+    leadSpace = Math.min(budget.lead, room);
+    if (declined) {
+      turn.history.push(...declined);
+      return { continue: true };
+    }
+    if (!fits) {
+      for (const tool of tools) {
+        const call = calls.get(ownToolArgs(tool.name, tool.args));
+        if (call) call.noRoom = true;
+      }
+    }
+    return null;
+  }
+
+  function onLastRound(frame, reason) {
+    const options = policy.onLastRound(frame, reason);
+    // A late invitation can also incur the root's wrap-up message.
+    fitOutstanding();
+    return options;
+  }
   // Each retry has its own step. Dispatch passes this exact argument
   // object to the handler, even when several calls name the same bot.
-  turn.policy = { ...turn.policy, takeReply, resultPreview, prepareCalls(_turn, tools) {
+  turn.policy = { ...policy, takeReply, resultPreviewMessage, onCalls, onLastRound, prepareCalls(_turn, tools) {
+    policy.prepareCalls(_turn, tools);
     for (const tool of tools) {
       if (!isReadOnlyTool(tool.name, turn.toolset.definitions, tool.args)) onlyReads = false;
       if (tool.name !== ASK || tool.invalid) continue;

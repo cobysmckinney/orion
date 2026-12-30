@@ -5,6 +5,7 @@ import { containsSecret, redactText } from "../learning/redact.js";
 import { isRealUserMessage, measureRequest } from "../context.js";
 import { backgroundRoute, withBackgroundModel } from "./background-model.js";
 import { cappedTuning } from "./output-cap.js";
+import { sideUsageRecorder } from "./side-request.js";
 import { postedLabel } from "./host-posts.js";
 import { replyProse } from "./history-view.js";
 
@@ -137,12 +138,12 @@ export async function considerOutreach(ctx, prompt, signal, allowDraft = false) 
     const { tunables } = readTunables();
     const messages = [{ role: "user", content: prompt }];
     if (measureRequest(messages).chars > tunables.maxContextChars) return null;
-    const record = ctx.usage.forRequest({ prices: tunables.prices, model: ctx.currentModel() });
+    const recordUsage = sideUsageRecorder(ctx, tunables);
     const reply = await ctx.callApi(messages, () => {}, signal, {
       mode: "bridge", tools: [], tuning: cappedTuning(tunables, allowDraft ? 1000 : 384, ctx.selection),
-      timeoutMs: Math.min(tunables.requestTimeoutMs, 30_000), retries: 0,
+      timeoutMs: Math.min(tunables.requestTimeoutMs, 30_000), retries: 0, onRejectedUsage: recordUsage,
     });
-    if (record(reply?.usage) && generation === ctx.generation && !ctx.closed) ctx.publishUsage();
+    recordUsage(reply?.usage);
     signal.throwIfAborted();
     return canConsiderOutreach(ctx) && generation === ctx.generation && route.identity === backgroundRoute(ctx).identity ? reply : null;
   }, { optional: true });

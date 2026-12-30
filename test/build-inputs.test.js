@@ -6,19 +6,79 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { staleBuildReasons, packageOf, sourceFilesOf, hashFile } from "../scripts/build-inputs.js";
+import { PROJECT_ROOT, buildInputsPlugin, staleBuildReasons, packageOf, sourceFilesOf, hashFile } from "../scripts/build-inputs.js";
 import { staleIpcFiles } from "../scripts/build-ipc.js";
-import { removeTree } from "./helpers/fixture-home.js";
+import { removeTree, temporaryFolder } from "./helpers/fixture-home.js";
 
+const renderer = "src/desktop/renderer/main.jsx";
 const BUILDS = [
-  { name: "The desktop renderer build (src/desktop/dist)", manifest: "src/desktop/dist-inputs.json" },
-  { name: "The website demo build (site/public/demo)", manifest: "site/demo-inputs.json" },
+  { name: "The desktop renderer build (src/desktop/dist)", manifest: "src/desktop/dist-inputs.json", entries: ["src/desktop/index.html", renderer] },
+  { name: "The website demo build (site/public/demo)", manifest: "site/demo-inputs.json", entries: ["site/demo/index.html", "site/demo/main.jsx", renderer] },
 ];
 
-for (const { name, manifest } of BUILDS) {
+function copyBuild(t, manifest) {
+  const root = path.join(temporaryFolder("gizmo-build-", t), "Long Project Name");
+  const record = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, manifest), "utf8"));
+  const outputs = Object.keys(record.outputs).map((file) => path.join(record.output, file));
+  for (const file of [manifest, "package-lock.json", ...Object.keys(record.sources), ...outputs]) {
+    const copy = path.join(root, file);
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(PROJECT_ROOT, file), copy);
+  }
+  return { root, record };
+}
+
+for (const { name, manifest, entries } of BUILDS) {
   test(`${name} is up to date`, () => {
     const reasons = staleBuildReasons(manifest);
     assert.deepEqual(reasons, [], `${name} is stale. Run 'npm run build' and commit the output:\n  ${reasons.join("\n  ")}`);
+  });
+
+  test(`${name} rejects missing inputs even with unchanged output hashes`, (t) => {
+    const { root, record } = copyBuild(t, manifest);
+    assert.deepEqual(staleBuildReasons(manifest, root), []);
+    for (const key of [...entries, "react", "react-dom"]) {
+      const copy = structuredClone(record);
+      const inputs = entries.includes(key) ? copy.sources : copy.packages;
+      assert.ok(inputs[key], key);
+      delete inputs[key];
+      fs.writeFileSync(path.join(root, manifest), JSON.stringify(copy));
+      assert.deepEqual(staleBuildReasons(manifest, root), [`${manifest} is missing ${key}`]);
+    }
+  });
+
+  test(`${name} writes the same manifest through either project path and refuses an incomplete graph`, (t) => {
+    const { root, record } = copyBuild(t, manifest);
+    const file = path.join(root, manifest);
+    const original = fs.readFileSync(file, "utf8");
+    // A junction exercises mismatched path spellings even without Windows 8.3 names.
+    const alias = path.join(path.dirname(root), "ALIAS~1");
+    fs.symlinkSync(root, alias, process.platform === "win32" ? "junction" : "dir");
+    const modules = Object.keys(record.sources);
+    for (const name of Object.keys(record.packages)) {
+      const id = `node_modules/${name}/index.js`;
+      fs.mkdirSync(path.dirname(path.join(root, id)), { recursive: true });
+      fs.writeFileSync(path.join(root, id), "");
+      modules.push(id);
+    }
+    function write(project, files, ids) {
+      const plugin = buildInputsPlugin({ manifest, root: project });
+      plugin.configResolved({ root: files, build: { outDir: record.output } });
+      plugin.writeBundle.call({ getModuleIds: () => ids.map((id) => path.join(files, id)) });
+    }
+    for (const [project, files] of [[alias, root], [root, alias]]) {
+      fs.writeFileSync(file, "old manifest");
+      write(project, files, modules);
+      assert.equal(fs.readFileSync(file, "utf8"), original);
+    }
+    assert.throws(() => write(root, alias, []), /is missing src\/desktop\/renderer\/main\.jsx/);
+    assert.equal(fs.readFileSync(file, "utf8"), original);
+    for (const missing of [...entries, "node_modules/react/index.js"]) {
+      assert.throws(() => write(alias, root, modules.filter((id) => id !== missing)), /is missing/);
+      assert.equal(fs.readFileSync(file, "utf8"), original);
+    }
+    fs.appendFileSync(path.join(alias, renderer), "\n// renderer changed\n");
+    assert.deepEqual(staleBuildReasons(manifest, root), [`${renderer} changed`]);
   });
 }
 
@@ -71,4 +131,18 @@ test("module ids become project files and packages", () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const files = sourceFilesOf(["\0virtual", `${path.join(root, "src/desktop/index.html")}?html-proxy`, path.join(root, "missing.js")], root);
   assert.deepEqual(files, ["src/desktop/index.html"]);
+});
+
+test("module ids and the project root can use different names for the same folder", (t) => {
+  const base = temporaryFolder("gizmo-paths-", t);
+  const root = path.join(base, "Long Project Name");
+  const alias = path.join(base, "ALIAS~1");
+  fs.mkdirSync(root);
+  fs.symlinkSync(root, alias, process.platform === "win32" ? "junction" : "dir");
+  fs.writeFileSync(path.join(root, "inside.js"), "inside");
+  fs.writeFileSync(path.join(base, "outside.js"), "outside");
+  for (const [project, modules] of [[alias, root], [root, alias]]) {
+    const ids = [`${path.join(modules, "inside.js")}?proxy`, path.join(base, "outside.js")];
+    assert.deepEqual(sourceFilesOf(ids, project), ["inside.js"]);
+  }
 });

@@ -16,9 +16,10 @@ import { CONFIG_PATH, MAX_SESSION_BYTES, MAX_SESSION_MESSAGES } from "../constan
 import { CLIENT_NOTE_PREFIX } from "../context.js";
 import { looksLikeDetachedToolRefusal, stripStoredReasoning } from "../protocol.js";
 import { createResponseView, createThinkingView } from "../ui-helpers.js";
-import { isHostRequestStart } from "../host-requests.js";
+import { hostLine, isHostRequestStart, unwrapInlineCode } from "../host-requests.js";
 import { createTaskEvidence, denialKey, taskOutcome, isKnowledgeWrite, holdKnowledge, releaseKnowledge, reviewKey, isVerifiable, openActions, describeActions } from "../task-evidence.js";
 import { attachmentRecord, imagePartsFor } from "../attachments.js";
+import { userMessageView } from "./history-view.js";
 import { applyFeatureMessage, featureRequiredGroups, restoreFeatureSessionFields } from "../features/index.js";
 import { isContinuation } from "../built-in-skills.js";
 import { forgetTaskPermissions } from "../approval-scopes.js";
@@ -34,6 +35,16 @@ import { endsTurnWithDone, withoutDoneCalls } from "./mark-done.js";
 // replace it. Only the latter needs a fresh decision after a refusal.
 const knowledgeChange = (turn, tool) => isKnowledgeWrite(tool.name) &&
   !isReadOnlyTool(tool.name, turn.toolset.definitions, tool.args);
+
+// Some native endpoints print "tool: read_file example.txt" without the
+// parentheses of a bridge call. A prefix alone can also introduce prose.
+const SHORT_REQUEST = hostLine(/\s*([A-Za-z_][A-Za-z0-9_]{0,63})(?=\s|$)/);
+function printedRequest(text, definitions) {
+  const first = text.trimStart().split(/\r?\n/, 1)[0].trimEnd();
+  if (isHostRequestStart(first)) return true;
+  const name = SHORT_REQUEST.exec(unwrapInlineCode(first))?.[1];
+  return name && definitions.some(tool => tool.function.name === name);
+}
 
 // The final reply's note on what is still open, naming each action by tool
 // and target (never its arguments).
@@ -193,7 +204,8 @@ export function installRootFrame(ctx) {
     noteDirection(ctx, turn, text);
     if (!linkedTaskId || !turn.history.includes(ctx.taskStartMessage)) ctx.taskStartMessage = turn.history.at(-1);
     turn.startMessage = ctx.taskStartMessage;
-    ui.message("YOU", attachments.length ? `${text}\n\n${attachments.map((attachment) => `📎 ${attachment.name}`).join("\n")}` : text);
+    const { text: shown, ...details } = userMessageView(text, attachments);
+    ui.message("YOU", shown, details);
     ui.follow();
     loadMessageTools(turn, turn.userMessage, text);
     // A received correction restored from a checkpoint is user direction, not
@@ -401,7 +413,7 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     // The follow-up joins the conversation as the user's message; the rest is
     // diagnostic detail.
     ctx.followUp('applied', update.text);
-    ui.message('YOU', update.text);
+    ui.message('YOU', update.text, { attachmentNames: [] });
     ui.activity(`Follow-up applied to task ${update.taskId}. Effects already dispatched are not undone; pending proposals need a fresh reply.`);
     // Stop at the next safe boundary. A model checklist cannot prove
     // which upcoming action starts the selected step.
@@ -444,9 +456,8 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     if (looksLikeDetachedToolRefusal(reply.text)) {
       ui.message("SYSTEM", "This gateway appears to be hiding Gizmo's API-level tool declarations from the model. Switch to /tools bridge.");
     }
-    // "gizmo:" counts only as a whole request (isHostRequestStart): a reply
-    // may open with "Gizmo:" as prose.
-    if (/^(?:edith|tool):/i.test(reply.text.trimStart()) || isHostRequestStart(reply.text.trimStart().split(/\r?\n/, 1)[0])) {
+    if (printedRequest(reply.text, turn.toolset.definitions)) {
+      turn.current.unexecutedRequest = true;
       ui.message("SYSTEM", "The endpoint printed a Gizmo host request instead of returning a native tool call. Nothing executed in native mode. Use /tools bridge.");
     }
   }

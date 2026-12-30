@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CloseButton } from './Icons.jsx';
-import { approvalView } from './chat-store.js';
+import { approvalView, canDraftAnswer } from './chat-store.js';
 import { Button, SettingsLink } from './ui.jsx';
 import { usePromptFocus } from './focus-policy.js';
 
@@ -10,7 +10,7 @@ import { usePromptFocus } from './focus-policy.js';
 
 function dismissOnEscape(dismiss) {
   return event => {
-    if (event.key !== 'Escape') return;
+    if (event.nativeEvent.isComposing || event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
     dismiss();
@@ -206,12 +206,15 @@ function AlwaysAllowStep({ prompt, view, onAnswer, onBack }) {
 // Setup choices, text and editor prompts share the same controls as
 // ask_user. Its suggestions are optional and the free-text field stays
 // available, so focus only goes to a choice in a standalone picker.
-function QuestionCard({ prompt, onAnswer }) {
+function QuestionCard({ prompt, onAnswer, draft, onDraft }) {
   const { kind } = prompt;
   const asking = kind === 'question';
   const choice = kind === 'choice';
   const items = (asking || choice) && Array.isArray(prompt.items) ? prompt.items : [];
-  const [value, setValue] = useState(asking ? '' : prompt.initial || '');
+  const [local, setLocal] = useState(asking ? '' : prompt.initial || '');
+  const keep = canDraftAnswer(prompt) && onDraft;
+  const value = keep ? (draft?.id === prompt.id ? draft.text : '') : local;
+  const setValue = keep || setLocal;
   const cardRef = useRef(null);
   const first = useRef(null);
   const armed = usePromptFocus(prompt.id, cardRef, first);
@@ -233,7 +236,8 @@ function QuestionCard({ prompt, onAnswer }) {
       </div>}
       {kind === 'editor' && <textarea {...field} aria-label={label || 'Text'} />}
       {kind === 'input' && <input {...field} type={prompt.secret ? 'password' : 'text'} autoComplete="off" aria-label={label || 'Answer'} />}
-      {asking && <input {...field} type="text" autoComplete="off" aria-label="Your answer" placeholder={items.length ? 'Or type your own answer' : 'Your answer'} />}
+      {asking && <input {...field} type="text" autoComplete="off" aria-label="Your answer" aria-describedby={label ? 'prompt-label' : undefined}
+        placeholder={items.length ? 'Or type your own answer' : 'Your answer'} />}
       {!choice && <div className="prompt-actions">
         <Button id="cancel" onClick={cancel}>{asking ? 'Skip' : 'Cancel'}</Button>
         <Button id="confirm" type="submit" variant="primary" disabled={invalid}>{asking ? 'Answer' : kind === 'editor' ? 'Save' : 'Continue'}</Button>
@@ -242,8 +246,8 @@ function QuestionCard({ prompt, onAnswer }) {
   </section>;
 }
 
-export function PromptCard({ prompt, onAnswer, onCredential }) {
+export function PromptCard({ prompt, onAnswer, onCredential, draft, onDraft }) {
   if (prompt.kind === 'credential') return <CredentialCard key={prompt.id} prompt={prompt} onCredential={onCredential} />;
-  const Card = prompt.kind !== 'confirm' ? QuestionCard : ApprovalCard;
-  return <Card key={`${prompt.kind}:${prompt.id}`} prompt={prompt} onAnswer={onAnswer} />;
+  if (prompt.kind === 'confirm') return <ApprovalCard key={prompt.id} prompt={prompt} onAnswer={onAnswer} />;
+  return <QuestionCard key={`${prompt.kind}:${prompt.id}`} prompt={prompt} onAnswer={onAnswer} draft={draft} onDraft={onDraft} />;
 }

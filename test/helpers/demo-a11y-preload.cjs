@@ -9,6 +9,11 @@ let api;
 const listeners = new Set();
 
 function wrap(value) {
+  const inView = value.chats.inView;
+  value.chats.inView = showing => {
+    window.a11yDemo.chatVisible = showing;
+    return inView(showing);
+  };
   const onEvent = value.chats.onEvent;
   value.chats.onEvent = (callback) => {
     listeners.add(callback);
@@ -19,7 +24,10 @@ function wrap(value) {
   const profiles = value.bots.view;
   value.bots.view = async () => {
     const data = await profiles();
-    return { ...data, bots: data.bots.map(bot => ({ ...bot, hasPrivateBrowser: true })) };
+    const specialist = window.a11yDemo.scheduleSpecialist;
+    return { ...data, ...(specialist && { scheduler: { ...data.scheduler, running: true, role: 'background', here: false } }),
+      bots: data.bots.map(bot => ({ ...bot, hasPrivateBrowser: true,
+        ...(bot.id === specialist && { computer: { ...bot.computer, ownBrowser: true } }) })) };
   };
   const overview = value.overview;
   value.overview = async (...args) => {
@@ -94,10 +102,34 @@ window.a11yDemo = {
   },
   // No real sign-in. Long names and a second GitHub account exercise the
   // compact layout and the action for changing accounts.
-  sampleAccounts() {
+  sampleAccounts(roster) {
     const { connections } = api;
     const microsoft = connections.status;
     const github = connections.github.status;
+    const apps = { ...connections.apps };
+    const calls = window.a11yDemo.accountCalls = [];
+    let connection = { account: 'work@example.invalid', scheduled: true, granted: ['gmail', 'calendar'],
+      checkedAt: new Date().toISOString(), botIds: null, accessRevision: 'a'.repeat(64) };
+    window.a11yDemo.updateGoogle = fields => { connection = { ...connection, ...fields }; };
+    connections.apps.status = async () => {
+      const data = await apps.status();
+      return { ...data, demo: false,
+        bots: roster?.bots ?? [{ id: 'main', name: 'Gizmo' }, { id: 'aaaaaaaa', name: 'Inbox' }, { id: 'bbbbbbbb', name: 'Research' }],
+        tasks: roster?.tasks ?? [{ id: 'cccccccc', name: 'Research brief', owner: 'bbbbbbbb', requires: 'google' },
+          { id: 'dddddddd', name: 'Inbox summary', owner: 'aaaaaaaa' }],
+        apps: data.apps.map(app => app.id === 'google' ? { ...app, connection } : app) };
+    };
+    connections.apps.botAccess = async (id, botIds, revision) => {
+      calls.push(['botAccess', id, botIds, revision]);
+      connection = { ...connection, botIds, accessRevision: 'b'.repeat(64) };
+      return connections.apps.status();
+    };
+    for (const method of ['scheduled', 'disconnect', 'refresh']) connections.apps[method] = async (...args) => {
+      calls.push([method, ...args]);
+      if (method === 'scheduled') connection = { ...connection, scheduled: args[1], accessRevision: 'c'.repeat(64) };
+      if (method === 'disconnect') connection = null;
+      return connections.apps.status();
+    };
     connections.status = async () => ({ microsoft: {
       signedIn: true, saved: true, phase: 'idle', refreshHours: 4,
       account: { name: 'Avery Reed', username: 'avery.reed@regional-planning.example', cloud: 'Global', abilities: ['read your mail', 'read your calendar'] },
@@ -110,7 +142,43 @@ window.a11yDemo = {
     window.a11yDemo.restoreAccounts = () => {
       connections.status = microsoft;
       connections.github.status = github;
+      Object.assign(connections.apps, apps);
     };
+  },
+  async holdSkillSelection() {
+    const view = api.bots.view;
+    const read = api.optionalSkills;
+    const data = await view();
+    const [planning, editor] = data.bots.slice(0, 2).map((bot, i) => ({ ...bot, name: i ? 'Editor' : 'Planning' }));
+    const delayed = Promise.withResolvers();
+    const fixture = window.a11yDemo.library = { planning: planning.id, editor: editor.id };
+    // The in-memory demo backend provides the actual skill text.
+    await api.setOptionalSkill(planning.id, 'meeting-prep', true);
+    window.a11yDemo.sampleAccounts({
+      bots: [{ id: 'main', name: 'Gizmo' }, ...[planning, editor].map(({ id, name }) => ({ id, name }))],
+      tasks: [{ id: 'dddddddd', name: 'Planning brief', owner: planning.id, requires: 'google' },
+        { id: 'eeeeeeee', name: 'Delivery status', owner: planning.id, requires: 'linear' }],
+    });
+    api.bots.view = async () => ({ ...data, bots: fixture.hide ? [planning] : [planning, editor] });
+    api.optionalSkills = async id => {
+      const selection = await read(id);
+      if (id === planning.id && !fixture.started) {
+        fixture.started = true;
+        await delayed.promise;
+        fixture.finished = true;
+      }
+      return selection;
+    };
+    fixture.release = delayed.resolve;
+    fixture.restore = async () => {
+      delayed.resolve();
+      api.bots.view = view;
+      api.optionalSkills = read;
+      await api.setOptionalSkill(planning.id, 'meeting-prep', false);
+      window.a11yDemo.restoreAccounts();
+      window.a11yDemo.deliver({ type: 'schedule-changed' });
+    };
+    window.a11yDemo.deliver({ type: 'schedule-changed' });
   },
   // Resolve one edit at a time without writing a settings file.
   async holdSettings() {
@@ -133,37 +201,73 @@ window.a11yDemo = {
   // The picker can finish after another chat is on screen. No real dialog,
   // file or message is used.
   enableAttachments() {
-    const { attachDialog, submit } = api.chats;
-    const files = window.a11yDemo.files = { opened: false, picker: Promise.withResolvers(), sent: [] };
+    const { attachDialog, submit, enqueue, taskState, attachFiles, attachData, removeAttachment } = api.chats;
+    const files = window.a11yDemo.files = { opened: false, picker: Promise.withResolvers(), sent: [], queued: [], updates: [],
+      reads: 0, copies: {}, removed: [] };
     api.chats.attachDialog = () => { files.opened = true; return files.picker.promise; };
     api.chats.submit = async (id, text, ids) => { files.sent.push({ id, text, ids }); };
-    files.restore = () => { Object.assign(api.chats, { attachDialog, submit }); };
+    api.chats.enqueue = async (id, conversation, _request, text, ids) => { files.queued.push({ id, conversation, text, ids }); };
+    api.chats.taskState = async id => { files.updates.push(id); return {}; };
+    api.chats.removeAttachment = async (id, file) => { files.removed.push([id, file]); };
+    api.chats.attachFiles = () => files.drop.promise;
+    api.chats.attachData = (_id, name) => {
+      const copy = files.copies[name] = Promise.withResolvers();
+      return copy.promise;
+    };
+    files.paste = (names, text = '', sizes = []) => {
+      const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', { value: {
+        getData: () => text,
+        files: names.map((name, index) => ({ name, size: sizes[index] ?? 1, arrayBuffer() {
+          files.reads++;
+          return files.read?.[name]?.promise ?? Promise.resolve(new ArrayBuffer(1));
+        } })),
+      } });
+      document.getElementById('input').dispatchEvent(event);
+    };
+    files.restore = () => { Object.assign(api.chats, { attachDialog, submit, enqueue, taskState, attachFiles, attachData, removeAttachment }); };
   },
   // Exercise the built composer without granting microphone permission or
   // loading the speech model. The test decides when each pending step ends.
   enableDictation() {
-    const mic = window.a11yDemo.mic = { devices: Promise.withResolvers(), words: Promise.withResolvers(), opens: 0, stops: 0 };
+    const mic = window.a11yDemo.mic = { devices: Promise.withResolvers(), words: Promise.withResolvers(),
+      opens: 0, stops: 0, worklets: 0, closes: 0, connections: 0, decodes: [], cancelled: [] };
     const original = { ...api.dictation };
-    const model = { name: 'Test speech model', license: 'Test license', size: 1024 };
-    api.dictation.status = async () => ({ supported: true, installed: true, phase: 'idle', maxSeconds: 300, model });
+    const model = { name: 'Test speech model', license: 'Test license', size: 663_000_000 };
+    mic.view = { supported: true, installed: true, retainedBytes: model.size, phase: 'idle', maxSeconds: 300, model };
+    const update = changes => (mic.view = { ...mic.view, ...changes });
+    api.dictation.status = async () => mic.view;
+    api.dictation.download = async () => update({ phase: 'downloading', progress: { received: 0, total: model.size } });
+    api.dictation.cancel = async () => update({ phase: 'idle', progress: null });
+    api.dictation.remove = async () => update({ installed: false, retainedBytes: 0 });
     api.dictation.prepare = async () => true;
-    api.dictation.transcribe = async (_samples, { draft }) => draft ? 'preview' : mic.words.promise;
+    api.dictation.transcribe = async (_samples, { draft, recordingId }) => {
+      mic.decodes.push(recordingId);
+      return draft ? 'preview' : mic.words.promise;
+    };
+    api.dictation.cancelTranscription = async id => { mic.cancelled.push(id); return true; };
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: Object.assign(new EventTarget(), {
       enumerateDevices: () => mic.devices.promise,
       getUserMedia: async () => {
         mic.opens++;
-        return { getTracks: () => [{ stop() { mic.stops++; } }] };
+        const track = Object.assign(new EventTarget(), { stop() { mic.stops++; } });
+        mic.disconnect = () => track.dispatchEvent(new Event('ended'));
+        return { getTracks: () => [track] };
       },
     }) });
     const { AudioContext, AudioWorkletNode } = window;
     window.AudioContext = class {
-      audioWorklet = { addModule: async () => {} };
+      audioWorklet = { addModule: async () => { mic.worklets++; await mic.worklet?.promise; } };
       createMediaStreamSource() { return { connect: node => node }; }
-      async close() {}
+      async close() { mic.closes++; }
     };
-    window.AudioWorkletNode = class {
+    window.AudioWorkletNode = class extends EventTarget {
       port = { postMessage: () => this.port.onmessage({ data: { flushed: true, samples: new Float32Array() } }) };
-      connect() { mic.speak = () => this.port.onmessage({ data: { samples: new Float32Array(16000).fill(0.1), level: 0.1 } }); }
+      connect() {
+        mic.connections++;
+        mic.speak = () => this.port.onmessage({ data: { samples: new Float32Array(16000).fill(0.1), level: 0.1 } });
+        mic.failProcessor = () => this.dispatchEvent(new Event('processorerror'));
+      }
     };
     mic.restore = () => {
       Object.assign(api.dictation, original);

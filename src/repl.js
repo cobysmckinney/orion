@@ -8,8 +8,9 @@ import { completeCommand, compactLine, describeTool, elapsedLabel, welcomeLines 
 import { outcomeTone } from "./outcomes.js";
 import { isReplyRole } from "./ui-roles.js";
 import {
-  APPROVAL_ARM_DELAY_MS, TOO_SOON_TEXT, isWarningActivity, busyCommand, runViewCommand, runDetails, statusText,
-  toolFinishedOutput, showToolOutput, approvalText, optionAnswer, learnedText, continuationText, terminalLines, terminalPrompts, addMessageEntry,
+  APPROVAL_ARM_DELAY_MS, TOO_SOON_TEXT, isWarningActivity, busyCommand, runViewCommand, runDetails, statusText, terminalMeta,
+  toolFinishedOutput, showToolOutput, approvalText, optionAnswer, learnedText, continuationText, terminalLines, terminalPrompts,
+  addMessageEntry,
 } from "./terminal-ui-shared.js";
 
 const ROLE_COLORS = {
@@ -64,14 +65,14 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
   const color = createColorizer(stdout);
 
   const entries = [];
-  const lineInput = terminalLines({ typed, now, closed: () => closed, show: showPrompt, finish: finishPrompt });
+  const lineInput = terminalLines({ typed, now, closed: () => closed, show: showPrompt, finish: finishPrompt, suspend: hidePrompt });
   const lineBuffer = lineInput.lines;
   let closed = false;
   let collapsed = true;
   let activityVisible = false;
   let viewMode = "splash";
   let phase = "Ready";
-  let toolMode = "bridge";
+  const { meta, setMeta } = terminalMeta();
   let statusLineActive = false;
   let streaming = false;
   let busy = false;
@@ -80,7 +81,6 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
   let statusTimer = null;
   let frame = 0;
   const activityEntries = [];
-  let skillCount = 0;
   let lastInput = "";
   if (interactive) commandPicker = createCommandPicker({
     rl, stdout, color, screen, onInput: refreshInput,
@@ -158,8 +158,13 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     if (interactive) rl.prompt(true);
   }
 
-  function finishPrompt({ secret, abort }, value) {
+  function hidePrompt() {
     commandPicker?.setEnabled(false);
+    rl.setPrompt("");
+  }
+
+  function finishPrompt({ secret, abort }, value) {
+    hidePrompt();
     if (value === null) {
       discardPaste = pasting;
       pastedLines.length = 0;
@@ -180,7 +185,6 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
       secretInput = false;
       if (!screen) writeDisplay("\n");
     } else if (value !== null) lastInput = value;
-    rl.setPrompt("");
   }
 
   // A line still being typed when a fresh prompt opens is not its answer
@@ -333,14 +337,12 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     // even after the input stream ends, so piped sessions run every command.
     pendingInput() { return lineBuffer.length; },
 
-    setMeta(meta = {}) {
-      if (meta.toolMode) toolMode = meta.toolMode;
-      if (Number.isInteger(meta.skillCount)) skillCount = meta.skillCount;
-    },
+    setMeta,
 
     setState(value, isBusy = false) {
       phase = value;
       busy = isBusy;
+      lineInput.setBusy(busy);
       if (busy) {
         if (!statusTimer && interactive && !closed) statusTimer = setInterval(() => renderStatus(phase), 250);
         statusTimer?.unref?.();
@@ -394,7 +396,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     },
 
     showStatus() {
-      out(statusText({ phase, run, elapsedMs: run ? Date.now() - run.started : 0, toolMode }));
+      out(statusText({ phase, run, elapsedMs: run ? Date.now() - run.started : 0, toolMode: meta.toolMode }));
     },
 
     enterConversation() {
@@ -402,7 +404,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     },
 
     showSplash() {
-      const lines = welcomeLines({ model: process.env.MODEL, workspace: process.cwd(), toolMode, skillCount }, (stdout.columns || 80) - 4);
+      const lines = welcomeLines(meta, (stdout.columns || 80) - 4);
       out("");
       lines.forEach((line, index) => out(`  ${index === 0 ? color.cyan(color.bold(line)) : index === 6 ? line : color.dim(line)}`));
       out("");

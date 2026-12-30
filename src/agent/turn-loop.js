@@ -93,13 +93,11 @@ export function installTurnLoop(ctx) {
 
       try {
         sink.setState("Waiting for response", true);
-        // The last reply: the round limit, or the request's time budget used
-        // up (checked between rounds, so no step is cut off). Either way the
-        // frame's policy asks for a wrap-up instead of more tool calls. A
-        // child frame shares its parent's deadline, so its first reply can
-        // already be the last one.
-        if ((round > 0 || turn.depth > 0) && !turn.lastRoundOptions && (round === turn.maxRounds() || current.deadline?.expired)) {
-          turn.finalRound = round === turn.maxRounds() ? "rounds" : "deadline";
+        // Every frame shares the request's deadline. Even the lead's first
+        // reply can already be the wrap-up after the invited bots have run.
+        const atLimit = (round > 0 || turn.depth > 0) && round === turn.maxRounds();
+        if (!turn.lastRoundOptions && (atLimit || current.deadline?.expired)) {
+          turn.finalRound = atLimit ? "rounds" : "deadline";
           if (turn.finalRound === "deadline") sink.activity(`The request used its ${current.deadline.minutes}-minute time budget (REQUEST_DEADLINE_MS); asking for a wrap-up.`, "warning");
           turn.lastRoundOptions = policy.onLastRound?.(turn, turn.finalRound) ?? {};
         }
@@ -258,16 +256,16 @@ export function installTurnLoop(ctx) {
   // Deltas that arrive after the request was replaced or cancelled are ignored.
   function requestReply(turn, { messages, providerTools }, view, thinking, timing, recordUsage) {
     const { current, signal, sink } = turn;
-    let receivedText = false;
     // What the status line says while the reply is heard from.
     let phase = "Waiting for response";
     let warned = false;
-    const accept = (state) => {
-      if (!isCurrent(current) || signal.aborted) return false;
-      if (!receivedText) {
-        sink.setState(state, true);
+    const accept = (delta, state) => {
+      if (!delta || !isCurrent(current) || signal.aborted) return false;
+      // Reasoning can precede the first answer chunk. Once the answer
+      // starts, later reasoning must not move the status back to Thinking.
+      if (phase !== state && phase !== "Streaming") {
         phase = state;
-        receivedText = true;
+        sink.setState(phase, true);
       }
       return true;
     };
@@ -282,8 +280,8 @@ export function installTurnLoop(ctx) {
       warned = true;
     };
     return callApi(messages, (delta) => {
-      if (accept("Streaming")) {
-        if (delta) timing.firstTextMs ??= Date.now() - timing.requestedAt;
+      if (accept(delta, "Streaming")) {
+        timing.firstTextMs ??= Date.now() - timing.requestedAt;
         view.write(delta);
       }
     }, signal, {
@@ -300,7 +298,7 @@ export function installTurnLoop(ctx) {
       onProvider: (label) => { if (isCurrent(current) && !signal.aborted) sink.processingProvider?.(label); },
       onSilence: silent,
       onReasoning: (delta) => {
-        if (accept("Thinking")) thinking.write(delta);
+        if (accept(delta, "Thinking")) thinking.write(delta);
       },
     }).then((reply) => {
       // Balanced requests name the provider that answered.

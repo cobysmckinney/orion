@@ -6,7 +6,7 @@ import {
   CONFIG_DIR, CONFIG_PATH, SESSION_DIR,
   TOOLS_DIR, SUBAGENTS_DIR,
 } from "./constants.js";
-import { readSettings, isOpenAiEndpoint, SETTINGS } from "./settings-registry.js";
+import { readSetting, readSettings, isOpenAiEndpoint, SETTINGS } from "./settings-registry.js";
 import { keyStore, keySavedNote } from "./key-store.js";
 import { palantirDialect, sameAddress, ENVISION_MODELS } from "./provider-presets.js";
 import { botKnowledge, knowledgeDirectory } from "./bot-knowledge.js";
@@ -199,6 +199,22 @@ export function schedulingRevision() {
   return configStore.read().match(scheduleMarker)?.[1];
 }
 
+// Read just the switch and revision, without resolving saved credentials
+// on every page of a source check.
+export function schedulingState() {
+  const text = configStore.read();
+  return { revision: text.match(scheduleMarker)?.[1], enabled: readSetting("SCHEDULER_ENABLED", parseConfig(text, CONFIG_PATH)) };
+}
+
+// A read may outlive a pause and a subsequent resume. Scheduled checks
+// require the switch on. A review must keep its original switch state.
+export function schedulingGuard(expected = { enabled: true, revision: schedulingRevision() }) {
+  return () => {
+    const current = schedulingState();
+    return current.revision === expected.revision && current.enabled === expected.enabled;
+  };
+}
+
 // Updates keys where they already appear (every occurrence, since the last
 // one wins on read), appends new keys, and keeps comments and ordering.
 // The file is read and replaced under its lock, so two Gizmo processes
@@ -214,7 +230,28 @@ export function saveConfig(config, options) {
 // saveConfig for the desktop's main process (Settings): waiting for another
 // process's lock on the file never holds up the window (updateAsync).
 export async function saveConfigAsync(config, options) {
-  return (await configStore.updateAsync(configChange(config, options))) !== undefined;
+  const change = configChange(config, options);
+  if (!Object.hasOwn(config, "SCHEDULER_ENABLED") || String(config.SCHEDULER_ENABLED).trim() === "0") {
+    return (await configStore.updateAsync(change)) !== undefined;
+  }
+  // Settings, the tray and /config resume while the switch is still off.
+  // Never hold the config lock across a source check or a user decision.
+  const previous = configStore.read();
+  const paused = parseConfig(previous, CONFIG_PATH).SCHEDULER_ENABLED === "0";
+  const revision = previous.match(scheduleMarker)?.[1];
+  let verify;
+  if (paused) {
+    const { resumeSchedules } = await import("./schedule-resume.js");
+    verify = await resumeSchedules(revision, { ...options?.eventSources, reviewMissed: options?.reviewMissed });
+    if (!verify) return false;
+  }
+  return (await configStore.updateAsync(text => {
+    if ((parseConfig(text, CONFIG_PATH).SCHEDULER_ENABLED === "0") !== paused || text.match(scheduleMarker)?.[1] !== revision) {
+      throw new Error("Scheduling changed. Check the schedule again.");
+    }
+    verify?.();
+    return change(text);
+  })) !== undefined;
 }
 
 // Snapshot the request before waiting for the file lock.

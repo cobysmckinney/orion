@@ -36,7 +36,7 @@ Create [specialist bots](docs/bots-and-schedules.md#create-a-specialist) with th
 <details open>
 <summary>Which apps can I connect?</summary>
 
-Open **Apps & skills** to connect Microsoft 365, Google Workspace, Slack, Notion, and [other apps](docs/connected-apps.md). Try asking, “Does the project brief in Notion match what we agreed on in #launch?”
+Open **Settings → Accounts** to connect Microsoft 365, Google Workspace, Slack, Notion, and [other apps](docs/connected-apps.md). Try asking, “Does the project brief in Notion match what we agreed on in #launch?”
 
 </details>
 

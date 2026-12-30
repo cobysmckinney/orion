@@ -83,14 +83,14 @@ test("scheduled, direct and command-line jobs stay paused without claiming their
   assert.deepEqual(overview.policy, restricted);
   assert.equal(Object.hasOwn(overview, "next"), false);
   const { schedulerNotice } = await import("../src/desktop/renderer/schedule-view.js");
-  const { botSidebarView, botStatus, upcomingDays } = await import("../src/desktop/renderer/bots-view.js");
+  const { botRoster, botSidebarView, botStatus, welcomeSchedule } = await import("../src/desktop/renderer/bots-view.js");
   const { trayMenuTemplate } = await import("../src/desktop/tray-host.js");
   const { markup } = await import("./fixtures/renderer-components.js");
   const { ConversationActions } = await import("../src/desktop/renderer/ChatMenu.jsx");
-  const item = { name: before.name, runs: 0, ...jobTimingView(before, restricted) };
+  const item = { id: before.id, name: before.name, runs: 0, ...jobTimingView(before, restricted) };
   assert.equal(item.enabled, before.enabled);
   assert.equal(item.nextRunAt, null);
-  assert.deepEqual(upcomingDays([{ item }]), []);
+  assert.equal(welcomeSchedule(botRoster({ bots: [] }, [item])).next, null);
   assert.match(schedulerNotice(schedulerView(restricted)).text, /paused by your administrator/i);
   assert.match(botSidebarView(item).sub, /Paused by administrator/);
   assert.match(botStatus(item).label, /Paused by administrator/);

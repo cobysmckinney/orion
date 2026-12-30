@@ -282,11 +282,6 @@ function responseChunk(response, state) {
     throw Object.assign(new Error("The provider blocked the request" + reason + "."), { failureKind: "content_filter" });
   }
   const chunk = { choices: [] };
-  const usage = googleUsage(response.usageMetadata);
-  if (usage) {
-    chunk.usage = usage;
-    state.usage = usage;
-  }
   const candidates = Array.isArray(response.candidates) ? response.candidates : [];
   const candidate = candidates.find((entry) => isRecord(entry) && (entry.index ?? 0) === 0);
   if (!candidate) return chunk;
@@ -295,7 +290,7 @@ function responseChunk(response, state) {
   const reason = candidate.finishReason;
   if (BAD_CALL.has(reason)) {
     throw Object.assign(new Error(`The model sent a tool call the provider could not accept (${reason}). No calls from that reply ran.`),
-      { failureKind: "tool_call_rejected", finishReason: reason, usage: state.usage });
+      { failureKind: "tool_call_rejected", finishReason: reason });
   }
   const delta = {};
   const parts = Array.isArray(candidate.content?.parts) ? candidate.content.parts : [];
@@ -331,9 +326,16 @@ function responseChunk(response, state) {
 export async function* googleChunks(responses) {
   const state = { calls: 0 };
   for await (const response of responses) {
+    const usage = googleUsage(response?.usageMetadata);
     let chunk;
     try { chunk = responseChunk(response, state); }
-    catch (error) { throw error instanceof TypeError ? new Error(`Unexpected Google API response: ${error.message}`) : error; }
+    catch (error) {
+      // A blocked prompt or invalid call can have counts but no usable
+      // choices. Let the stream account for those counts before failing.
+      if (usage) yield { choices: [], usage };
+      throw error instanceof TypeError ? new Error(`Unexpected Google API response: ${error.message}`) : error;
+    }
+    if (usage) chunk.usage = usage;
     yield chunk;
   }
 }

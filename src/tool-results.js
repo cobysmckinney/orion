@@ -1,4 +1,6 @@
 import { MAX_TOOL_RESULT_CHARS } from "./constants.js";
+import { isRecord } from "./is-record.js";
+import { appendTail } from "./desktop/step-progress.js";
 import { nextLineBreak } from "./core/text-lines.js";
 
 // What a failed call did, in the words dispatch, recovery, the context
@@ -51,6 +53,15 @@ export function failedToolState(state) {
 
 export function isToolFailure(result, tool) {
   return failedToolState(toolResultState(result, tool));
+}
+
+// What to say about a failure that carries no error text. Empty when its
+// exit code already says it.
+export function failureStateText(result) {
+  const state = toolResultState(result);
+  if (state === "not_executed") return "not executed";
+  if (state === "outcome_unknown") return "outcome unknown";
+  return result?.exit_code ? "" : "failed";
 }
 
 // Never slice serialized JSON or alter revisions, paths, exit status or errors.
@@ -183,46 +194,73 @@ function shortenField(bounded, field, limit) {
   }
 }
 
-// The result as plain JSON data, as boundToolResult reads it (a plain value
-// kept under `result`), or null when it is not JSON. A large result is saved
-// whole from this, never from its bounded copy (#990).
-export function toolResultData(result) {
+// Take one snapshot, including any custom toJSON. Dispatch can send the
+// exact text to a worker without first rebuilding a large object on the host.
+export function toolResultSnapshot(result) {
   if (result === null || ["string", "number", "boolean"].includes(typeof result)) result = { result };
   try {
     const text = JSON.stringify(result);
-    return text === undefined ? null : JSON.parse(text);
-  } catch { return null; }
+    if (text !== undefined) return { text };
+  } catch {
+    return { problem: outcomeUnknown("Tool returned a non-JSON-serializable result. It may already have performed its operation.") };
+  }
+  return { problem: outcomeUnknown("Tool returned no JSON result. It may already have performed its operation.") };
 }
 
-const PAYLOAD_FIELDS = ["content", "stdout", "stderr", "text", "files", "matches", "results", "items", "item_json", "memories", "lines", "entries"];
+// The whole result as plain JSON data, or null when it is not JSON.
+export function toolResultData(result) {
+  const { text } = toolResultSnapshot(result);
+  return text === undefined ? null : JSON.parse(text);
+}
+
+const PAYLOAD_FIELDS = ["content", "stdout", "stderr", "text", "files", "matches", "results", "rows", "items", "item_json", "memories", "lines", "entries"];
+const SHORTENED = {
+  truncated: true,
+  result_notice: "Payload shortened by Gizmo; request a smaller page/range for omitted data. File revisions remain unchanged; paging instructions describe the returned content.",
+};
+// Appending these fields replaces their opening and closing braces with a comma.
+const SHORTENED_CHARS = JSON.stringify(SHORTENED).length - 1;
+
 // Always an object (or an array): a custom tool may return null or a plain
 // value, which is kept under `result` so callers can read fields safely.
 // A result that cannot be returned at all says nothing about what the call
 // did: its outcome is unknown, so a changing call is not repeated blindly.
 export function boundToolResult(result, limit = MAX_TOOL_RESULT_CHARS) {
-  if (result === null || ["string", "number", "boolean"].includes(typeof result)) result = { result };
-  let text;
-  try { text = JSON.stringify(result); } catch {
-    return outcomeUnknown("Tool returned a non-JSON-serializable result. It may already have performed its operation.");
-  }
-  if (text === undefined) return outcomeUnknown("Tool returned no JSON result. It may already have performed its operation.");
-  if (text.length <= limit) return JSON.parse(text);
-  const bounded = result && typeof result === "object" && !Array.isArray(result) ? JSON.parse(text) : {};
-  bounded.truncated = true;
-  bounded.result_notice = "Payload shortened by Gizmo; request a smaller page/range for omitted data. File revisions remain unchanged; paging instructions describe the returned content.";
+  const { text, problem } = toolResultSnapshot(result);
+  return problem ?? boundResultData(JSON.parse(text), limit, text.length);
+}
+
+// Only for plain JSON data. Shortening replaces top-level fields, so a
+// shallow copy leaves the snapshot intact. Measure only after a field changes.
+export function boundResultData(result, limit = MAX_TOOL_RESULT_CHARS, chars = JSON.stringify(result).length) {
+  if (chars <= limit) return result;
+  if (!isRecord(result)) return omittedResult();
+  const bounded = { ...result, ...SHORTENED };
+  let size = "truncated" in result || "result_notice" in result || chars === 2
+    ? JSON.stringify(bounded).length : chars + SHORTENED_CHARS;
   for (const field of PAYLOAD_FIELDS) {
-    while (JSON.stringify(bounded).length > limit && bounded[field]?.length) {
+    while (size > limit && bounded[field]?.length) {
       const value = bounded[field];
       if (typeof value !== "string" && !Array.isArray(value)) break;
-      const before = JSON.stringify(bounded).length;
+      const before = size;
       shortenField(bounded, field, limit);
+      size = JSON.stringify(bounded).length;
       // A marker can outweigh a tiny remainder; stop instead of looping.
-      if (JSON.stringify(bounded).length >= before) break;
+      if (size >= before) break;
     }
   }
-  if (JSON.stringify(bounded).length <= limit && typeof result === "object" && !Array.isArray(result)) return bounded;
-  return outcomeUnknown("Tool result omitted: required metadata or custom payload exceeds the result budget. The operation may have completed; do not repeat mutations blindly. Inspect state with a smaller read-only request.",
+  return size <= limit ? bounded : omittedResult(bounded, limit);
+}
+
+function omittedResult(bounded, limit) {
+  const omitted = outcomeUnknown("Tool result omitted: required metadata or custom payload exceeds the result budget. The operation may have completed; do not repeat mutations blindly. Inspect state with a smaller read-only request.",
     { result_omitted: true });
+  // A saved file remains inspectable even if the metadata itself is too
+  // large. The result store can still try a smaller preview (#1191, #1192).
+  if (typeof bounded?.full_output_path !== "string" || !bounded.full_output_path) return omitted;
+  const linked = { ...omitted, full_output_path: bounded.full_output_path, full_output_chars: bounded.full_output_chars };
+  if (bounded.full_output_truncated) linked.full_output_truncated = true;
+  return JSON.stringify(linked).length <= limit ? linked : omitted;
 }
 
 // JSON with every object's keys sorted, so equal values give equal text.
@@ -236,13 +274,19 @@ export function toolOperationKey(tool) {
   return `${tool.name}:${canonicalJson(tool.args)}`;
 }
 
-export function toolResultFingerprint(result) {
-  const volatile = new Set(["duration_ms", "started_at", "finished_at", "observed_at", "elapsed_ms"]);
-  const stable = (value) => Array.isArray(value) ? value.map(stable)
-    : value && typeof value === "object"
-      ? Object.fromEntries(Object.entries(value).filter(([key]) => !volatile.has(key)).map(([key, entry]) => [key, stable(entry)]))
-      : typeof value === "string" ? value.replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\b/g, "<time>") : value;
-  return JSON.stringify(stable(result));
+// Ignore only the call's own timing. Dates in text and fields inside
+// returned records (such as a deployment's finished_at) are evidence of
+// progress, even when they are the only values that changed.
+export function toolResultFingerprint(result, toolName, snapshot) {
+  if (!isRecord(result)) return snapshot ?? JSON.stringify(result);
+  const stable = { ...result };
+  if (Number.isFinite(stable.duration_ms)) delete stable.duration_ms;
+  if (Number.isFinite(stable.elapsed_ms)) delete stable.elapsed_ms;
+  if (toolName === "app_read") delete stable.checked_at;
+  if (toolName === "web_fetch") delete stable.fetched_at;
+  // Reuse the exact snapshot when none of these fields was removed.
+  if (snapshot !== undefined && Object.keys(stable).length === Object.keys(result).length) return snapshot;
+  return JSON.stringify(stable);
 }
 
 // Extension code may ignore cancellation. Detach its eventual result without
@@ -266,6 +310,55 @@ export function awaitWithSignal(promise, signal) {
 // part a person would look at first, capped so a large result cannot flood
 // the window. Never HTML: the renderer inserts it as text.
 export const MAX_TOOL_DETAIL_CHARS = 4_000;
+
+// Keep a failed command's last lines, where compilers and other programs
+// commonly explain the failure. Neither cut should split a surrogate pair.
+function fitDetail(text, limit, tail = false) {
+  if (limit <= 0) return "";
+  if (text.length <= limit) return text;
+  if (limit === 1) return "…";
+  return tail ? "…" + text.slice(1 - limit).replace(/^[\udc00-\udfff]/, "")
+    : text.slice(0, limit - 1).replace(/[\ud800-\udbff]$/, "") + "…";
+}
+
+function failedHostLine(row) {
+  const status = row.not_executed ? "not executed" : row.outcome_unknown ? "outcome unknown" : row.timed_out ? "timed out" : row.cancelled ? "cancelled"
+    : row.exit_code ? `exit ${row.exit_code}` : "failed";
+  const message = fitDetail(String(row.error ?? "").trim().replace(/\s+/g, " "), 300);
+  const output = row.stderr_tail || row.output_tail || row.output_head || "";
+  const tail = fitDetail(String(output).trim().replace(/\s+/g, " "), 180, true);
+  return [row.host, status, message, tail !== message && tail].filter(Boolean).join(" · ");
+}
+
+// Shared by expanded steps and the error that stays in terminal scrollback.
+// Reserve the receipt and failed hosts before sharing space between streams.
+// Other kinds of failure keep their own detail and terminal wording. So does
+// a subagent's report, even when a long one was saved to a file.
+export function commandFailureDetail(result, limit = MAX_TOOL_DETAIL_CHARS) {
+  if (result.action === "agent_report") return null;
+  const hosts = Array.isArray(result.results)
+    ? result.results.filter(row => row?.host && isToolFailure(row)) : [];
+  const streams = ["stdout", "stderr"].filter(name => typeof result[name] === "string" && result[name].trim());
+  const exit = typeof result.exit_code === "number" ? `Exit ${result.exit_code}` : "";
+  const saved = result.full_output_path
+    ? `Saved output${result.full_output_truncated ? " (incomplete)" : ""} — ${result.full_output_path}`
+    : result.full_output_error ? `Could not save output — ${result.full_output_error}` : "";
+  if (!hosts.length && !streams.length && !exit && !saved) return null;
+  const title = [exit, result.error || result.error_summary || failureStateText(result)].filter(Boolean).join(" · ");
+  const lines = [fitDetail(title, Math.floor(limit / 3)), fitDetail(saved, Math.floor(limit / 2), true)];
+  for (const row of hosts) lines.push(failedHostLine(row));
+  let text = lines.filter(Boolean).join("\n");
+  if (streams.length) {
+    const share = Math.floor((limit - text.length) / streams.length);
+    for (const name of streams) {
+      const label = `\n\n${name}\n`;
+      if (share <= label.length) continue;
+      const tail = appendTail("", result[name].trimEnd(), { maxLines: 20, maxChars: Infinity });
+      text += label + fitDetail(tail, share - label.length, true);
+    }
+  }
+  return fitDetail(text, limit);
+}
 
 function resultDetailText(result) {
   if (!result || typeof result !== "object") return String(result ?? "");

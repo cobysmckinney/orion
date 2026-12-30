@@ -2,7 +2,7 @@
 // the live chats can offer work, with no stored trigger or new schedule.
 import { existsSync } from "node:fs";
 import { accessRevision, readAutomaticAccess } from "../automatic-access.js";
-import { actionsEnabled, automaticMission } from "../automatic-work.js";
+import { actionsEnabled, automaticMission, waitingForWorkFolder } from "../automatic-work.js";
 import { MAIN_BOT_IDENTITY } from "../bot-mentions.js";
 import { isBotId, isBotJob, ownerOf } from "../bot-tasks.js";
 import { listBots, readNotebook } from "../bots.js";
@@ -14,7 +14,7 @@ import { messageStamp } from "../reply-watch.js";
 import { intactJobs } from "../schedule.js";
 import { unansweredPostsStart } from "../agent/host-posts.js";
 import { MINUTE, REVIEW_HORIZON, outreachDecision, outreachPrompt, recentExchange } from "../agent/outreach.js";
-import { assignmentReason, confirmFiles, conversationReason, fingerprint, inspectFiles, notebookReason, ownerKey, taskKey, unresolvedReason } from "./outreach-sources.js";
+import { assignmentReason, confirmFiles, conversationReason, fingerprint, inspectFiles, notebookReason, ownerKey, taskReport, unresolvedReason } from "./outreach-sources.js";
 import { actionAvailable, claimAction, claimOpportunity, deliverDraft, finishOpportunity, opportunity, outreachStore, saveFolders, withinLimits } from "./outreach-state.js";
 import { canDraft, draftReceiptKey, prepareDraft, recoverDraft, saveDraft } from "./outreach-drafts.js";
 
@@ -97,8 +97,17 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
           // Give arrivals one check before starting an assignment without
           // inputs. A long copy must never block the chat or other work.
           deferAssignment = settling;
-          for (const batch of batches ?? []) add(batch.reason, batch.selection, batch.documents);
-        } catch { /* A folder that cannot be verified needs a new baseline. */ }
+          for (const batch of batches ?? []) {
+            // Keep this batch open instead of spending the decision on
+            // a message while the assignment's destination is blocked.
+            if (batch.documents.length && runMission && actionsEnabled(bot, prefs) && waitingForWorkFolder(bot, rules)) continue;
+            add(batch.reason, batch.selection, batch.documents);
+          }
+        } catch (error) {
+          // Only a temporary absence keeps the previous observations.
+          // On return, inspectFiles still requires the same folder and access.
+          if (error?.code === "ENOENT" && state.folders[owner]) folders[owner] = state.folders[owner];
+        }
       }
       if (!room) continue;
       const open = chats.historyChats(idOf(bot));
@@ -119,7 +128,8 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       }
       for (const job of schedule) {
         if (ownerOf(job) !== idOf(bot)) continue;
-        if (!opportunity(state.checks, { key: taskKey(bot, job), observed: Date.parse(job.last_run_at) }, time)) continue;
+        const report = taskReport(bot, job);
+        if (!report || !opportunity(state.checks, report, time)) continue;
         const reason = await unresolvedReason(bot, job, schedule, time, rules).catch(() => null);
         if (!isBotJob(bot) && reason) {
           // A general task has no right to interrupt an unrelated thread.
@@ -240,9 +250,9 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
         return claimAction(store, claim, decision, () => enabled() &&
           fingerprint(automaticMission(bot, reason.source, documents, policy())) === fingerprint(mission));
       });
-      // A different scheduler may hold the lease. A spent claim (even
-      // for an interrupted run) is already final and cannot be retried.
-      if (!started) await finishOpportunity(store, claim, null);
+      // Only a still-pending mission can be deferred. A successful
+      // reservation is final, even if the worker failed to start.
+      if (!started) await finishOpportunity(store, claim, decision);
       else if (!closed && permitted(choice, true) && chats.historyChats(bot.id).includes(chat)) {
         notify({ title: bot.name, body: "I have an update on my assignment.", chatId: chat.id });
       }

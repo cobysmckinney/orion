@@ -129,7 +129,7 @@ export async function createArtifactTool(args = {}, context = {}) {
     ok: true, action: written.replaced ? "artifact_updated" : "artifact_created", id: record.id, type: request.type, title: record.title,
     path: written.path, bytes: written.bytes, ...written.facts, ...preview,
     ...(written.external.length ? { not_loaded: written.external.slice(0, 8),
-      warning: "The page refers to resources on the internet. The Files panel is offline, so they do not load: inline them (CSS, scripts, data: images) and create it again with overwrite: true." } : {}),
+      warning: "The Files panel and PDF printer work offline. They cannot load separate files or web resources. Use inline CSS and scripts, embed images as data URLs, then recreate the document at the same path with overwrite: true." } : {}),
   };
 }
 

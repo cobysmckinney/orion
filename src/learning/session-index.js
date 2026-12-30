@@ -4,6 +4,8 @@
 // Snippets are read from the session file at query time and redacted.
 import { isDeepStrictEqual } from "node:util";
 import { loadSession, recallCandidates, sessionKeyHolds } from "../sessions.js";
+import { unresolvedReceipts } from "../task-evidence.js";
+import { postedLabel } from "../agent/host-posts.js";
 import { HOST_RESULT_PREFIX, isInternalUserMessage, startsWithMarker } from "../context.js";
 import { readIndex, writeIndex } from "./session-index-store.js";
 import { recallFilter } from "./recall.js";
@@ -31,13 +33,18 @@ const toolText = (text) => redactText(text).slice(0, MAX_TOOL_TEXT);
 // notes are skipped.
 function rawMessageTexts(messages = []) {
   const out = [];
-  for (const message of messages) {
+  for (const [index, message] of messages.entries()) {
     const text = textOf(message?.content);
     if (!text.trim()) continue;
     if (message.role === "user") {
       if (startsWithMarker(text.trimStart(), HOST_RESULT_PREFIX)) out.push({ role: "tool", text });
       else if (!isInternalUserMessage(text)) out.push({ role: "user", text });
-    } else if (message.role === "assistant" || message.role === "tool") out.push({ role: message.role, text });
+    } else if (message.role === "assistant") {
+      // Look back in the saved messages, where hidden notes are still present.
+      // Keep the bounded label out of the searchable text.
+      const origin = !message.tool_calls?.length && postedLabel(messages[index - 1]);
+      out.push({ role: "assistant", text, ...(origin && { origin }) });
+    } else if (message.role === "tool") out.push({ role: "tool", text });
   }
   return out;
 }
@@ -47,17 +54,15 @@ const redactedText = ({ role, text }) => role === "tool" ? toolText(text) : reda
 
 // The searchable text of each message, redacted (tool results bounded).
 export function messageTexts(messages = []) {
-  return rawMessageTexts(messages).map((entry) => ({ role: entry.role, text: redactedText(entry) }));
+  return rawMessageTexts(messages).map((entry) => ({ ...entry, text: redactedText(entry) }));
 }
 
 // Actions of the session's saved task that never reached a verified state
 // (and were not excluded): work that may still be unfinished.
 export function unresolvedActions(taskEvidence) {
   if (!taskEvidence || !Array.isArray(taskEvidence.actions)) return 0;
-  const excluded = new Set(Array.isArray(taskEvidence.excludedActionIds) ? taskEvidence.excludedActionIds : []);
   const subrecords = Array.isArray(taskEvidence.subrecords) ? taskEvidence.subrecords : [];
-  return taskEvidence.actions.filter((action) => action?.state !== "verified" && !excluded.has(action?.id)).length +
-    subrecords.reduce((sum, record) => sum + unresolvedActions(record), 0);
+  return unresolvedReceipts(taskEvidence).length + subrecords.reduce((sum, record) => sum + unresolvedActions(record), 0);
 }
 
 const readForRecall = id => loadSession(id, { redactTitle: redactText });
@@ -232,12 +237,11 @@ function snippets(messages, terms) {
     for (const entry of texts) {
       if (found.length === 3) return found;
       if (!roles.includes(entry.role) || !mentions(entry.text)) continue;
-      const { role } = entry;
       const text = redactedText(entry);
       const at = snippetOffset(text, term => wanted.has(term));
       if (at < 0) continue;
       const start = Math.max(0, at - 100);
-      found.push({ role, text: `${start ? "…" : ""}${text.slice(start, at + 200).replace(/\s+/g, " ").trim()}${at + 200 < text.length ? "…" : ""}` });
+      found.push({ ...entry, text: `${start ? "…" : ""}${text.slice(start, at + 200).replace(/\s+/g, " ").trim()}${at + 200 < text.length ? "…" : ""}` });
     }
   }
   return found;
@@ -309,7 +313,7 @@ function boundary(text, at) {
 }
 
 function messageExcerpt(entry, index, match, charOffset) {
-  const { role } = entry;
+  const { role, origin } = entry;
   const text = match?.text ?? redactedText(entry);
   const limit = role === "tool" ? READ_TOOL_CHARS : READ_MESSAGE_CHARS;
   if (charOffset !== undefined && charOffset >= text.length) throw new Error("char_offset is past the end of the message.");
@@ -318,7 +322,7 @@ function messageExcerpt(entry, index, match, charOffset) {
   const end = boundary(text, Math.min(text.length, start + limit));
   const value = text.slice(start, end).replace(/\s+/g, " ").trim();
   const more = end < text.length;
-  return { index, role, text: `${start ? "…" : ""}${value}${more ? `… [${text.length} characters]` : ""}`,
+  return { index, role, ...(origin && { origin }), text: `${start ? "…" : ""}${value}${more ? `… [${text.length} characters]` : ""}`,
     ...(start || more ? { char_offset: start } : {}), ...(more ? { next_char_offset: end } : {}) };
 }
 
@@ -349,8 +353,9 @@ export function readSessionExcerpt(sessionId, { query, offset, char_offset: char
   let index = start;
   for (; index < texts.length && messages.length < maxMessages; index++) {
     const message = messageExcerpt(texts[index], index, index === match?.index ? match : null, charOffset);
-    if (messages.length && used + message.text.length > READ_MAX_CHARS) break;
-    used += message.text.length;
+    const size = message.text.length + (message.origin?.length ?? 0);
+    if (messages.length && used + size > READ_MAX_CHARS) break;
+    used += size;
     messages.push(message);
   }
   return { session_id: sessionId, title: session.title ?? "", date: session.savedAt ?? "", total_messages: texts.length, offset: start,

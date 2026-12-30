@@ -1759,11 +1759,14 @@ test("closing while filling the update inbox never starts the task and cleans up
 
 test("when Windows does not start the task, or its run fails, Install update is offered", async (t) => {
   const stand = taskStandIn({ startError: "ERROR: Access is denied." });
+  let queries = 0;
+  stand.task.query = async () => ({ exists: true, enabled: ++queries === 1 });
   const { controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1 });
   await controller.checkNow();
   await taskSettled(controller);
   let view = controller.view();
   assert.deepEqual([view.phase, view.available, view.needsAdmin], ["error", true, "install-folder"]);
+  assert.deepEqual([queries, view.automatic], [2, "off"], "a refused start refreshes the task state before offering Install update");
   assert.equal(view.error, "Windows did not start the Gizmo Update task: ERROR: Access is denied.");
   controller.dispose();
 
@@ -1782,12 +1785,125 @@ test("a run of the task already going is followed, then the task is started once
   const stand = taskStandIn({ runs: ({ startedAt, attempt }) => (attempt === 1
     ? [{ state: "running", startedAt: earlier, step: "Unpacking" }, { state: "done", result: "up-to-date", startedAt: earlier, finishedAt: new Date().toISOString() }]
     : [{ state: "running", startedAt }, { state: "done", result: "updated", startedAt }]) });
+  const retry = Promise.withResolvers(), waiting = Promise.withResolvers();
+  const start = stand.task.start;
+  stand.task.start = () => {
+    const result = start();
+    if (stand.calls.start === 1) return result;
+    waiting.resolve();
+    return retry.promise.then(() => result);
+  };
   const { controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1 });
+  t.after(() => controller.dispose());
   await controller.checkNow();
+  await waiting.promise;
+  const reads = stand.calls.status;
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(controller.view().phase, "updating");
+  assert.equal(stand.calls.status, reads, "no polling while Windows is still processing the second start");
+  retry.resolve();
   await taskSettled(controller);
   assert.equal(stand.calls.start, 2);
   assert.deepEqual([controller.view().phase, controller.view().available], ["idle", false]);
+});
+
+test("a delayed scheduler query and start leave update status available and block duplicate requests", async t => {
+  const stand = taskStandIn();
+  const query = Promise.withResolvers(), starting = Promise.withResolvers();
+  let queries = 0;
+  stand.task.query = () => { queries++; return query.promise; };
+  const start = stand.task.start;
+  stand.task.start = () => {
+    const result = start();
+    return starting.promise.then(() => result);
+  };
+  const { controller, settle } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1 });
+  t.after(() => controller.dispose());
+  const checking = controller.checkNow();
+  await settle();
+  assert.equal(controller.view().phase, "checking", "a timer fired while Task Scheduler was still answering");
+  assert.equal((await controller.checkNow()).phase, "checking");
+  await assert.rejects(controller.setChannel("beta"), /Wait for the current update/);
+  assert.deepEqual([queries, stand.calls.start], [1, 0]);
+  query.resolve({ exists: true, enabled: true });
+  await checking;
+  await settle();
+  assert.equal((await controller.checkNow()).phase, "updating");
+  assert.deepEqual([queries, stand.calls.start, stand.calls.status], [1, 1, 1], "only the pre-start status read");
+  starting.resolve();
+  await taskSettled(controller);
+  assert.deepEqual([controller.view().phase, controller.view().available, stand.calls.start], ["idle", false, 1]);
+});
+
+test("closing during a scheduler query or start cancels the wait and ignores late replies", async t => {
+  for (const method of ["query", "start"]) {
+    const stand = taskStandIn();
+    const pending = Promise.withResolvers(), views = [];
+    let signal, finished = false;
+    stand.task[method] = options => { signal = options?.signal; return pending.promise; };
+    const { controller, settle, latest } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, platformKey: "win32-x64",
+      check: async () => ({ latest: withArchives(latest), available: true }), onChange: view => views.push(view.phase) });
+    const checking = controller.checkNow().then(() => { finished = true; });
+    await settle();
+    assert.equal(views.at(-1), method === "query" ? "checking" : "updating");
+    const beforeClose = [...views];
+    controller.dispose();
+    assert.equal(signal?.aborted, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, true, "the window can close without a response from Task Scheduler");
+    if (method === "query") pending.resolve({ exists: true, enabled: true });
+    else pending.reject(new Error("late start error"));
+    await checking;
+    await settle();
+    assert.deepEqual(views, beforeClose);
+    assert.equal(stand.calls.status, method === "query" ? 0 : 1);
+    assert.deepEqual(stand.calls.removed, method === "query" ? [] : [null], "a start already sent might still need the inbox");
+  }
+});
+
+test("closing during the scheduler recheck after a refused start publishes no late view", async t => {
+  const stand = taskStandIn({ startError: "Access denied." });
+  const pending = Promise.withResolvers(), views = [];
+  let signal, queries = 0;
+  stand.task.query = options => {
+    if (++queries === 1) return { exists: true, enabled: true };
+    signal = options?.signal;
+    return pending.promise;
+  };
+  const { controller, latest, settle } = controllerFor(t, { ...ADMIN, updateTask: stand.task, platformKey: "win32-x64",
+    check: async () => ({ latest: withArchives(latest), available: true }), onChange: view => views.push(view.phase) });
+  await controller.checkNow();
+  await settle();
+  assert.deepEqual([queries, stand.calls.start, controller.view().phase], [2, 1, "updating"]);
+  const beforeClose = [...views];
   controller.dispose();
+  assert.equal(signal?.aborted, true);
+  pending.resolve({ exists: false });
+  await settle();
+  assert.deepEqual(views, beforeClose);
+  assert.equal(stand.calls.removed.length, 2, "Windows refused the start, so this attempt's files can be removed");
+});
+
+test("a delayed scheduler recheck after an approved update or enablement cannot outlive the window", async t => {
+  for (const method of ["install", "turnOnAutomatic"]) {
+    const stand = taskStandIn({ query: { exists: false } });
+    const pending = Promise.withResolvers(), views = [];
+    const { controller, settle } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1,
+      elevate: async () => ({ approved: true, exitCode: 0 }), onChange: view => views.push(view.phase) });
+    await controller.checkNow();
+    let signal;
+    stand.task.query = options => { signal = options?.signal; return pending.promise; };
+    const running = controller[method]();
+    await settle();
+    assert.equal(controller.view().phase, "installing");
+    const beforeClose = [...views];
+    controller.dispose();
+    assert.equal(signal?.aborted, true);
+    pending.resolve({ exists: true, enabled: true });
+    await running;
+    assert.deepEqual(views, beforeClose);
+    assert.equal(stand.calls.start, 0);
+  }
 });
 
 test("a recent completed update cannot decide the next update, in either direction", async (t) => {

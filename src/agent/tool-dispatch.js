@@ -10,10 +10,10 @@
 import { MAX_PARALLEL_TOOLS, APPROVALS_PATH } from "../constants.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { isReadOnlyTool, TOOL_DEFINITIONS } from "../tool-definitions.js";
-import { boundToolResult, toolResultData, toolOperationKey, toolResultFingerprint, awaitWithSignal,
+import { toolOperationKey, awaitWithSignal,
   failedToolState, isToolFailure, toolResultState, notExecuted, outcomeUnknown } from "../tool-results.js";
 import { toolResultMessage } from "../protocol.js";
-import { referenceLargeResult } from "../result-store.js";
+import { prepareResultViews } from "../result-store.js";
 import { toolStepSummary } from "../tool-presentation.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { WAITING_FOR_ANSWER, MAX_APPROVAL_LABEL } from "../approval-wording.js";
@@ -169,6 +169,8 @@ function headlessApprovalDenial(tool, source) {
 }
 
 const updateRejection = () => ({ error: 'Not executed: task update received before dispatch; pending proposal rejected.', not_executed: true, blocked_by_update: true });
+const DEADLINE_REJECTION = "Not executed: the request has used its time budget. Report what is done and what remains.";
+const deadlineRejection = () => notExecuted(DEADLINE_REJECTION);
 const userDenial = () => ({ error: "User denied this operation; nothing executed. Do not retry without new user direction.",
   denied: true, not_executed: true, approval_status: "denied" });
 
@@ -264,16 +266,18 @@ export function installToolDispatch(ctx) {
   async function dispatchTool(tool, turn, onDispatch = () => {}) {
     const { current, sink, toolset } = turn;
     checkTurn(turn);
+    // The batch's recovery checkpoint can itself use up the budget.
+    if (current.deadline?.expired) return deadlineRejection();
     const proposalRevision = current.steeringRevision;
     // A follow-up or a correction can supersede the proposal at any
     // wait, including the wait for the approval rules file's lock.
-    const proposalRefusal = () => {
+    const proposalChanged = () => {
       checkTurn(turn);
-      if (current.steeringRevision !== proposalRevision || current.pendingUpdate) return updateRejection();
-      return null;
+      return current.steeringRevision !== proposalRevision || current.pendingUpdate;
     };
+    const proposalRefusal = () => proposalChanged() ? updateRejection() : current.deadline?.expired ? deadlineRejection() : null;
     const context = { signal: turn.signal, requestId: current.id, generation: current.generation,
-      actionId: actionIds.get(tool) ?? null,
+      actionId: actionIds.get(tool) ?? null, replyId: turn.replyRecord?.id,
       ...(current.review && { singleDirectory: true }),
       scheduled: Boolean(ctx.dependencies?.scheduledJob),
       authorizedSkillName: ctx.skillAuthoringName, conversationId: ctx.conversationId,
@@ -333,7 +337,9 @@ export function installToolDispatch(ctx) {
       refusedBy(ctx.ui.previousDenials) ||
       refusedBy(denials, retry && (confirmedRetry || current.reconsider === review) ? review.keys : null);
     const recordDecision = answer => {
-      if (!denials || proposalRefusal()) return;
+      // A parallel tool can use up the budget during a prompt. Still
+      // remember the user's refusal unless the proposal itself changed.
+      if (!denials || proposalChanged()) return;
       if (retry) {
         confirmedRetry = answer === true;
         // Each distinct edit still requires its own fresh approval. A
@@ -558,11 +564,12 @@ export function installToolDispatch(ctx) {
         const featureRefusal = checkFeatureCall(ctx.featureStates, tool, featureClaims.get(tool),
           hookContext({ signal: context.signal, actionId: actionIds.get(tool) ?? null }));
         if (featureRefusal) return featureRefusal;
+        // Parameters a feature added (a batch_link) are its hooks', not the tool's.
+        const args = ownToolArgs(tool.name, tool.args);
+        if (current.deadline?.expired) return deadlineRejection();
         // The watchdog names the tool running during a stall (src/watchdog.js).
         const finished = toolStarted(tool.name);
-        // Parameters a feature added (a batch_link) are its hooks', not the tool's.
         try {
-          const args = ownToolArgs(tool.name, tool.args);
           // A handler can take effect before it even returns a promise.
           onDispatch();
           const call = Promise.resolve(handler(args, context)).finally(finished);
@@ -597,19 +604,20 @@ export function installToolDispatch(ctx) {
     let unsaved = false;
     for (const group of groupToolBatches(tools, toolset.definitions)) {
       if (!isCurrent(current) || signal.aborted || turn.failureStop) break;
-      // After a failed read or unmet condition, other reads can run. After a
-      // failed change, even later reads may assume that it took effect.
-      // Peers in the failing batch have already settled.
+      // A task update or deadline stops the whole group before it claims
+      // actions. A failed read still permits later independent reads, but
+      // even a read can depend on a failed change.
+      const stopped = current.pendingUpdate ? "Not executed: task update received; proposal rejected."
+        : current.deadline?.expired ? DEADLINE_REJECTION : null;
       const batch = [];
       for (const item of group) {
         const { tool, index } = item;
-        if (!current.pendingUpdate && (!sequenceFailure || (sequenceFailure.readOnly && readOnly(turn, tool)))) {
+        if (!stopped && (!sequenceFailure || (sequenceFailure.readOnly && readOnly(turn, tool)))) {
           batch.push(item);
           continue;
         }
-        const error = current.pendingUpdate ? "Not executed: task update received; proposal rejected."
-          : `Not executed: an earlier operation in this reply ${sequenceFailure.reason}.`;
-        const result = { error, not_executed: true };
+        const error = stopped ?? `Not executed: an earlier operation in this reply ${sequenceFailure.reason}.`;
+        const result = notExecuted(error);
         recordActivity(turn, tool, result, true);
         history[resultStart + index] = toolResultMessage(tool, result, mode);
         unsaved = true;
@@ -622,24 +630,21 @@ export function installToolDispatch(ctx) {
       if (!isCurrent(current)) break;
       for (const [i, { tool, index }] of batch.entries()) {
         if (results[i].status === "rejected") throw results[i].reason;
-        const { result, whole, durationMs } = results[i].value;
-        const state = recordToolOutcome(turn, tool, result);
-        // What the request carries: a large result is saved in the
-        // conversation's folder and sent as a preview (src/result-store.js),
-        // from the whole result, not the bounded copy (#990).
-        const sent = referenceLargeResult(withGroupNote(withRepeatNote(turn, tool, whole), loadedGroups.get(tool)),
-          { conversationId: ctx.conversationId, tool: tool.name });
+        const { result, preview, observed, durationMs } = results[i].value;
+        const state = recordToolOutcome(turn, tool, result, observed);
+        // Notes depend on call order. A preview already names its file, so
+        // fitting an extra note cannot save a second, shortened copy.
+        const noted = withGroupNote(withRepeatNote(turn, tool, preview), loadedGroups.get(tool));
+        const sent = noted === preview ? preview : (await boundedOutcome(noted, tool, signal)).preview;
+        if (!isCurrent(current)) return;
         telemetry.toolFinished(tool, sent, durationMs);
         const message = toolResultMessage(tool, sent, mode);
         history[resultStart + index] = message;
         // A frame can offer a shorter request-only copy of a result that
         // is also visible elsewhere. Keep the full receipt in history.
-        const preview = turn.policy?.resultPreview?.(tool, sent);
-        if (preview) {
-          const shorter = toolResultMessage(tool, preview, mode);
-          if (shorter.content.length < message.content.length) {
-            (turn.resultPreviews ??= new WeakMap()).set(message, shorter);
-          }
+        const shorterMessage = turn.policy?.resultPreviewMessage?.(tool, sent);
+        if (shorterMessage && JSON.stringify(shorterMessage).length < JSON.stringify(message).length) {
+          (turn.resultPreviews ??= new WeakMap()).set(message, shorterMessage);
         }
         if (state !== "submitted" && !result.blocked_by_verification && (!sequenceFailure || sequenceFailure.readOnly)) {
           const reason = state === "outcome_unknown" ? "has an unknown outcome"
@@ -745,14 +750,15 @@ export function installToolDispatch(ctx) {
       if (undo) await undo;
       if (!isCurrent(current)) return;
       const durationMs = Date.now() - (toolStarts.get(tool) ?? Date.now());
-      const { result, whole } = boundedOutcome(raw, tool);
+      const { result, preview, observed } = await boundedOutcome(raw, tool, signal);
+      if (!isCurrent(current)) return;
       turn.runningTools.delete(tool);
       // Always close a stopped step too. The result says whether the call
       // ran, and the status line stays on "Stopping".
       sink.toolFinished(tool, result);
       if (!signal.aborted) sink.activity(summarizeToolResult(result, tool), "detail");
       showRunningTools(turn);
-      return { result, whole, durationMs };
+      return { result, preview, observed, durationMs };
     }));
   }
 
@@ -764,7 +770,7 @@ export function installToolDispatch(ctx) {
 
   // Updates the frame's loop detection, pending screenshot and
   // outstanding-verification state in call order.
-  function recordToolOutcome(turn, tool, result) {
+  function recordToolOutcome(turn, tool, result, observed) {
     const state = toolResultState(result, tool);
     const failed = failedToolState(state);
     ctx.recordToolCall(turn, tool, result, failed, failed ? summarizeToolResult(result, tool) : "");
@@ -772,7 +778,7 @@ export function installToolDispatch(ctx) {
     // A wait on ongoing work may legitimately return the same progress
     // for several intervals. It is still bounded by the request budget.
     if (state === "waiting") turn.repeat = null;
-    else detectRepetition(turn, tool, result, failed);
+    else detectRepetition(turn, tool, observed, failed);
     queueFeatureImage(turn, tool, result);
     if (!turn.agent && ctx.queuedImages.length) {
       turn.pendingImages.push(...ctx.queuedImages);
@@ -787,9 +793,8 @@ export function installToolDispatch(ctx) {
   // consecutive identical read-only calls that return the same result, or a
   // longer cycle (cycleRepeats). Repeating a successful mutating call is never
   // treated as "no progress".
-  function detectRepetition(turn, tool, result, failed) {
+  function detectRepetition(turn, tool, observed, failed) {
     const key = toolOperationKey(tool);
-    const observed = toolResultFingerprint(result);
     const previous = turn.repeat?.key === key ? turn.repeat : null;
     const failures = failed ? (previous?.failures ?? 0) + 1 : 0;
     const sameResults = failed || !readOnly(turn, tool) ? 0
@@ -815,20 +820,8 @@ export function installToolDispatch(ctx) {
     return turn.recentCalls.filter((recent) => recent === entry).length;
   }
 
-  // { result, whole } for a call's raw result. result is what the step, the
-  // record and the outcome see: the bounded copy (MAX_TOOL_RESULT_CHARS),
-  // or, when bounding would leave only "result omitted, outcome unknown"
-  // (its bulk is outside the fields bounding shortens), the result saved
-  // whole and previewed, so a large reply is not taken for a failure. whole
-  // is what the request is made from: the call's result as JSON data, or
-  // that saved preview (saved once).
-  function boundedOutcome(raw, tool) {
-    const data = toolResultData(raw);
-    const bounded = boundToolResult(raw);
-    if (!data) return { result: bounded, whole: bounded };
-    if (!bounded.result_omitted) return { result: bounded, whole: data };
-    const saved = referenceLargeResult(data, { conversationId: ctx.conversationId, tool: tool.name });
-    return { result: saved, whole: saved };
+  function boundedOutcome(raw, tool, signal) {
+    return prepareResultViews(raw, { conversationId: ctx.conversationId, tool: tool.name, signal });
   }
 
   // A read-only call that returns the same result a second time usually

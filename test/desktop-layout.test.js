@@ -6,10 +6,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 const { SIDEBAR_WIDTH, SIDE_BY_SIDE_MIN_WIDTH } = await import("../src/desktop/renderer/browser-panel-view.js");
-const { reusableChat, idleChatId, placeToShow, reviewDraft, reviewDraftProblem } = await import("../src/desktop/renderer/workspace-view.js");
+const { reusableChat, placeToShow, reviewDraft, reviewDraftProblem, heldSkillCommand } = await import("../src/desktop/renderer/workspace-view.js");
+const { parseInput, acceptsAttachments } = await import("../src/message-input.js");
 const { botMentions, botRosterHandles } = await import("../src/bot-mentions.js");
 const panels = await import("../src/desktop/renderer/panel-view.js");
-const { CLOSED_PANEL, readPanel, storedPanel, samePanel, togglePanel, showPanel, closePanel, toggleWide, backToChat, panelLayout, sidebarForPanel,
+const { CLOSED_PANEL, readPanel, storedPanel, samePanel, showPanel, closePanel, toggleWide, backToChat, panelLayout, sidebarForPanel,
   closeFrontAction, filesArtifact, pickedKey } = panels;
 const { escapeGoesBack } = await import("../src/desktop/renderer/place-keys.js");
 const { withBrowserWaits, chatStatusView, waitingOnUser } = await import("../src/desktop/renderer/chat-store.js");
@@ -37,10 +38,10 @@ test("the panel is kept across launches, and a layout saved with tabs by an earl
   assert.deepEqual(readPanel(storedPanel(CLOSED_PANEL), tabs({ beside: "browser" })), CLOSED_PANEL, "the panel's own saved state wins");
 });
 
-test("the header's buttons and the switch open, change and close the panel", () => {
-  assert.deepEqual(togglePanel(CLOSED_PANEL, "browser"), BROWSER);
-  assert.deepEqual(togglePanel(BROWSER, "browser"), CLOSED_PANEL);
-  assert.deepEqual(togglePanel(BROWSER, "files"), { open: true, kind: "files", wide: false }, "Files on the browser switches");
+test("opening, switching and closing the panel preserve the right layout", () => {
+  assert.deepEqual(showPanel(CLOSED_PANEL, "browser"), BROWSER);
+  assert.deepEqual(closePanel(BROWSER), CLOSED_PANEL);
+  assert.deepEqual(showPanel(BROWSER, "files"), { open: true, kind: "files", wide: false }, "Files on the browser switches");
   assert.deepEqual(showPanel({ ...BROWSER, wide: true }, "files"), { open: true, kind: "files", wide: true }, "the switch keeps the whole window");
   assert.deepEqual(showPanel(BROWSER, "nowhere"), BROWSER);
   assert.deepEqual(closePanel({ ...BROWSER, wide: true }), { open: false, kind: "browser", wide: false }, "it opens beside the chat next time");
@@ -58,6 +59,7 @@ test("the panel sits beside the chat when there is room, and otherwise has the w
   assert.equal(at(BROWSER, TIGHT, true).solo, true, "a narrow window: the panel has the whole place");
   // A place: the panel beside stays beside it; one with the whole place is covered.
   assert.deepEqual(at(BROWSER, ROOMY, false, "settings"), at(BROWSER, ROOMY));
+  // desktop-smoke.js toggles this covered Browser twice through the app shortcut.
   assert.equal(at({ ...BROWSER, wide: true }, ROOMY, false, "settings").shown, false);
   assert.equal(at(BROWSER, TIGHT, true, "history").shown, false);
 });
@@ -99,6 +101,7 @@ test("the bot menu keeps drafts reachable without surfacing another bot's work o
   const drafts = { [B]: { text: "unfinished text" }, [D]: { attachments: [{}] } };
   const extra = otherBotWork(list, [{ id: "inbox" }], list[0], id => drafts[id]);
   assert.deepEqual(extra.map(item => [item.id, item.label]), [[B, "Draft"], [D, "Draft"]]);
+  assert.equal(otherBotWork(list, [], list[0], id => id === D && { staging: {} }).find(item => item.id === D)?.label, "Draft");
   assert.equal(otherBotWork(list, [], list[0], id => id === D && { failedCount: 1 }).find(item => item.id === D)?.label, "Unsent");
   assert.deepEqual(otherBotWork(list, null, list[0]), []);
 });
@@ -145,6 +148,7 @@ test("a new or resumed conversation takes over the shown chat only when it is em
   assert.equal(reusableChat(store(chat())).id, A);
   assert.equal(reusableChat(store(chat()), { text: "Draft" }), null);
   assert.equal(reusableChat(store(chat()), { attachments: [{ id: "img-1" }] }), null);
+  assert.equal(reusableChat(store(chat()), { staging: {} }), null, "waiting for the first file id");
   assert.equal(reusableChat(store(chat({ restoreInput: { text: "Unsent" } }))), null);
   assert.equal(reusableChat(store(chat({ failedSends: [{ text: "Unsent" }] }))), null);
   assert.equal(reusableChat(store(chat(), { customTitle: "My title" })), null);
@@ -154,6 +158,25 @@ test("a new or resumed conversation takes over the shown chat only when it is em
   assert.equal(reusableChat(store(chat(), { botId: "inbox" })), null, "a bot's chat keeps to its bot");
   assert.equal(reusableChat(store(chat(), { sessionId: "s1" })), null, "still opening its saved conversation");
   assert.equal(reusableChat({ chats: {}, list: [], selectedChatId: null }), null);
+});
+
+test("learning and skill shortcuts keep an occupied specialist draft and its files separate", () => {
+  const file = Object.freeze({ id: "original", name: "notes.txt" });
+  const files = Object.freeze([file]);
+  for (const text of ["/learn ", "/author-skill ", "/skills run reporting Draft the weekly report"]) {
+    assert.equal(acceptsAttachments(text), true);
+    for (const empty of [undefined, { text: "", attachments: [] }]) {
+      assert.equal(heldSkillCommand(text, 7, empty), null, "a free composer takes the command directly");
+    }
+    for (const draft of [{ text: "Unfinished note" }, { text: "", attachments: files }, { staging: {} },
+      { mode: "queue", review: "files" }, { dictating: true }, { text: "  " }]) {
+      const original = structuredClone(draft);
+      const held = heldSkillCommand(text, 7, Object.freeze(draft));
+      assert.deepEqual(draft, original);
+      assert.deepEqual(held, { kind: "command", text, attachments: [], conversation: 7 });
+      assert.equal(parseInput(held.text).isCommand, true);
+    }
+  }
 });
 
 test("a review quotes a task name without inviting bots, and leaves existing work or drafts alone", () => {
@@ -170,15 +193,7 @@ test("a review quotes a task name without inviting bots, and leaves existing wor
   assert.ok(reviewDraftProblem({}, { background: true }));
   assert.ok(reviewDraftProblem({}, {}, { text: "Already talking to @Inbox" }));
   assert.ok(reviewDraftProblem({}, {}, { attachments: [{ id: "img-1" }] }));
-});
-
-test("deleting a saved conversation runs in the shown chat if it is idle, else the first idle one", () => {
-  const chats = { [A]: { busy: true }, [B]: { busy: false, prompt: null } };
-  const list = [{ id: A }, { id: B }];
-  assert.equal(idleChatId({ chats, list, selectedChatId: A }), B);
-  assert.equal(idleChatId({ chats, list, selectedChatId: B }), B);
-  assert.equal(idleChatId({ chats: { ...chats, [B]: { prompt: { id: "p" } } }, list, selectedChatId: A }), undefined);
-  assert.equal(idleChatId({ chats: {}, list: [], selectedChatId: null }), undefined);
+  assert.ok(reviewDraftProblem({}, {}, { staging: {} }));
 });
 
 test("Escape on a place goes back to the chat unless a field, a menu, a dialog or a handler has it", () => {

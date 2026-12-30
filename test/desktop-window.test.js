@@ -83,7 +83,7 @@ test("browser hand-offs and certificate requests use the same quiet, once-per-ch
   }
 });
 
-test("nothing fires while the window is focused, and focusing it resets what was told", () => {
+test("nothing fires while the chat is in view, and focusing the window resets what was told", () => {
   const { attention, state } = notifier({ attending: true });
   attention.status(view(["chat-a", "awaiting_approval"]));
   attention.run({ type: "finished", chatId: "chat-a", title: "x", outcome: "Finished", background: false });
@@ -97,6 +97,23 @@ test("nothing fires while the window is focused, and focusing it resets what was
   attention.status(view(["chat-a", "working"]));
   attention.status(view(["chat-a", "awaiting_approval"]));
   assert.equal(state.notices.length, 2, "after the user came back, a new wait is told again");
+});
+
+test("a page covering the chat only alerts for failures, without flashing the focused window (#1158)", () => {
+  const { attention, state } = notifier({ attending: true });
+  const finished = { type: "finished", chatId: "chat-a", title: "Work", covered: true };
+  attention.run({ ...finished, outcome: "Finished" });
+  attention.run({ ...finished, outcome: "Stopped" });
+  attention.run({ ...finished, outcome: "Paused" });
+  attention.run({ ...finished, outcome: "Partial" });
+  attention.run({ ...finished, outcome: "Blocked", covered: false });
+  assert.deepEqual(state.notices, []);
+  attention.run({ ...finished, outcome: "Blocked" });
+  assert.deepEqual(state.notices, [{ title: "Work", chatId: "chat-a", body: outcomeText("Blocked") }]);
+  state.enabled = false;
+  attention.run({ ...finished, outcome: "Blocked" });
+  assert.equal(state.notices.length, 1);
+  assert.equal(state.flashes, 0);
 });
 
 test("the setting turns all of it off", () => {
@@ -124,6 +141,18 @@ test("outcome text names how a task ended and nothing else", () => {
   }
   assert.equal(outcomeText("Something else entirely and very long ".repeat(4)).length <= 48, true);
   assert.equal(outcomeText("Finished", "stopped"), "Stopped.");
+});
+
+test("paused and partial results keep their outcome when the window is unfocused or closed", () => {
+  for (const background of [false, true]) {
+    const { attention, state } = notifier({ windowless: background });
+    for (const outcome of ["Paused", "Partial"]) {
+      attention.run({ type: "start", chatId: "a" });
+      attention.run({ type: "finished", chatId: "a", title: "Review", background, outcome });
+    }
+    assert.deepEqual(state.notices.map(notice => notice.body), [outcomeText("Paused"), outcomeText("Partial")]);
+    assert.equal(state.flashes, background ? 0 : 2);
+  }
 });
 
 test("a listener that throws does not break the notifier", () => {

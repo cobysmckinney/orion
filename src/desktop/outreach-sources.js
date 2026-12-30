@@ -3,15 +3,16 @@
 import { describeArrival, documentNames } from "../automatic-work.js";
 import { botComputer, checkBotFolder } from "../bot-computer.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotJob, ownerOf } from "../bot-tasks.js";
-import { notebookUpdatedAt, readNotebook } from "../bots.js";
-import { checkEventRead, checkFolder, eventFolder, folderSnapshot } from "../event-files.js";
+import { notebookAuthor, notebookUpdatedAt, readNotebook } from "../bots.js";
+import { checkEventRead, checkFolder, coveredByFileRule, eventFolder, folderSnapshot } from "../event-files.js";
+import { stableInput } from "../document-readiness.js";
 import { isEventTask } from "../event-task.js";
 import { isReplyWatch } from "../outlook-watch.js";
 import { messageStamp } from "../reply-watch.js";
 import { reviewed, reviewId } from "../run-issues.js";
 import { needsReview, reviewFacts } from "../run-outcome.js";
 import { reviewLine } from "../run-review-facts.js";
-import { listRunStems, readRunAsync, runStartedOf } from "../run-records.js";
+import { listRunStems, readRunAsync, runStartedOf, runStem } from "../run-records.js";
 import { knownOutcome } from "../outcomes.js";
 import { newResultCount } from "./run-summaries.js";
 import { DAY, MINUTE, REVIEW_HORIZON, excerpt, recentExchange } from "../agent/outreach.js";
@@ -41,9 +42,18 @@ export function assignmentReason(bot, now, chat) {
 export function notebookReason(bot, now, chat) {
   if (!isBotJob(bot)) return null;
   const observed = notebookUpdatedAt(bot.id);
-  if (!observed || now - observed < IDLE_MS || now - observed > REVIEW_HORIZON ||
-      (chat && recentExchange(chat.agent.conversation)?.at >= observed - IDLE_MS)) return null;
-  const evidence = excerpt(readNotebook(bot.id), 1200);
+  if (!observed || now - observed < IDLE_MS || now - observed > REVIEW_HORIZON) return null;
+  const notebook = readNotebook(bot.id);
+  const exchange = chat && recentExchange(chat.agent.conversation);
+  if (exchange) {
+    const author = notebookAuthor(bot.id, notebook);
+    // A slow turn or delayed review can save its notes long after the
+    // request. Only unlinked chat records need the old timing heuristic.
+    if (author?.replyId) {
+      if (chat.agent.hasReply(author.replyId)) return null;
+    } else if ((!author || author.by === "chat" || author.by === "review") && exchange.at >= observed - IDLE_MS) return null;
+  }
+  const evidence = excerpt(notebook, 1200);
   if (!evidence) return null;
   return { source: "updated notebook", owner: ownerKey(bot), observed, evidence,
     key: fingerprint(ownerKey(bot), "notebook", observed, evidence) };
@@ -60,10 +70,7 @@ async function folderFiles(bot, jobs, binding, policy) {
   const scan = await folderSnapshot({ binding, filter: "" }, policy, { limit: 200, describe: describeArrival });
   if (!scan) return null;
   const { rows, version } = scan;
-  const manual = jobs.filter(job => isEventTask(job) && job.ownerBotId === bot.id &&
-    job.event?.source === "file" && job.event.binding?.key === binding.key);
-  const uncovered = rows.filter(row =>
-    !manual.some(job => row.item.name.toLowerCase().endsWith(job.event.filter.toLowerCase())));
+  const uncovered = rows.filter(row => !coveredByFileRule(jobs, bot.id, binding, row.item.name));
   return { version, seen: rows.map(row => row.stamp), uncovered };
 }
 
@@ -117,7 +124,7 @@ function newBatches(rows, prior, snapshot, add) {
   const ready = [];
   for (const row of documents.length ? documents : rows) {
     const { revision } = row.details;
-    if (revision && previous.has(revision)) ready.push(row);
+    if (stableInput(revision, previous)) ready.push(row);
     else {
       copying.add(row.stamp);
       snapshot.copies ??= [];
@@ -192,8 +199,15 @@ export async function inspectFiles(bot, jobs, state, now, policy, { createdHere,
   return { snapshot, choices, settling };
 }
 
-export function taskKey(bot, job) {
-  return fingerprint(ownerKey(bot), job.id, job.created_at, job.last_run_at);
+// The scheduler claims the slot before the worker starts its report.
+// Older jobs without a saved reference still require an exact time match.
+export function taskReport(bot, job) {
+  const claimed = Date.parse(job.last_run_at);
+  if (!Number.isFinite(claimed)) return null;
+  const stem = job.last_run_stem ?? runStem(new Date(claimed).toISOString());
+  const started = typeof stem === "string" && runStartedOf(stem);
+  if (!started || Date.parse(started) < claimed) return null;
+  return { stem, observed: Date.parse(started), key: fingerprint(ownerKey(bot), job.id, job.created_at, started) };
 }
 
 // Give the ordinary task alert time to be seen. Its report and any error
@@ -203,19 +217,17 @@ export async function unresolvedReason(bot, job, jobs, now, policy) {
       ownerOf(job) !== (isBotJob(bot) ? bot.id : null) || job.last_status === "running" ||
       (!job.enabled && job.disabled_reason !== "completed") || job.notification_mode === "digest" ||
       jobs.some(other => isEventTask(other) && other.event?.source === "task" && other.event.binding?.id === job.id)) return null;
-  const last = Date.parse(job.last_run_at);
-  if (!Number.isFinite(last) || now - last < 60 * MINUTE || now - last > REVIEW_HORIZON) return null;
+  const report = taskReport(bot, job);
+  if (!report || now - report.observed < 60 * MINUTE || now - report.observed > REVIEW_HORIZON) return null;
   checkEventRead({ name: "read_scheduled_result", args: { id: job.id } }, policy);
   const names = listRunStems(job.id);
-  const stem = names[0];
-  const observed = Date.parse(runStartedOf(stem));
-  if (observed !== last || !newResultCount(job.id, names) || reviewed.read().ids.includes(reviewId(job, stem))) return null;
+  const { stem, observed, key } = report;
+  if (names[0] !== stem || !newResultCount(job.id, names) || reviewed.read().ids.includes(reviewId(job, stem))) return null;
   const run = await readRunAsync(job.id, stem);
   if (!run || !needsReview(run)) return null;
   const facts = reviewFacts(run);
   const evidence = [excerpt(job.name, 80), knownOutcome(run.outcome), reviewLine(facts.review),
     (facts.refused || facts.review?.skipped) && "Some steps were skipped.",
     (facts.gaps || facts.partial) && "Incomplete coverage.", facts.errorCount && "An error was reported."].filter(Boolean).join(" · ");
-  return { source: "unresolved task in Activity", owner: ownerKey(bot), observed, evidence, taskId: job.id,
-    key: taskKey(bot, job) };
+  return { source: "unresolved task in Activity", owner: ownerKey(bot), observed, evidence, taskId: job.id, key };
 }

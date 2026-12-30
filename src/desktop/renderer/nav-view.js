@@ -1,7 +1,7 @@
 // Global destinations. Bot tools are opened with an explicit owner.
 export const PLACES = [
   { id: 'review', label: 'Needs review', icon: 'bell' },
-  { id: 'apps', label: 'Apps & skills', icon: 'apps' },
+  { id: 'apps', label: 'Skills', icon: 'layers' },
   { id: 'usage', label: 'Usage', icon: 'chart' },
 ];
 export const FOOT_PLACES = [

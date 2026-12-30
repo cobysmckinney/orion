@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { botRosterHandles, botMentions, matchingBots, insertMention, removeMention, MAIN_BOT_IDENTITY } from "../src/bot-mentions.js";
+import { botRosterHandles, botMentions, matchingBots, insertMention, removeMention, isBotRetry, MAIN_BOT_IDENTITY } from "../src/bot-mentions.js";
 import { MAX_BOTS } from "../src/bot-tasks.js";
 import { methodForChannel } from "../src/desktop/ipc/index.js";
 import { passes } from "../src/desktop/ipc/contract.js";
@@ -9,6 +9,15 @@ const bot = (num, name) => ({ id: String(num).padStart(8, "0"), name });
 const inbox = bot(1, "Inbox"), research = bot(2, "Research"), desk = bot(3, "🌸 Jane’s Desk"), news = bot(4, "杭州快讯");
 const peers = botRosterHandles([inbox, research, desk, news]).slice(1);
 const ids = (text, members = peers) => botMentions(text, members).invited.map(member => member.id);
+
+test("only a whole retry request can restore a failed edit, including after an explicit address", () => {
+  for (const text of ["Actually, try again.", "Now retry.", "Could you please try it again?", "@Research,\nnow retry, please!"]) {
+    assert.equal(isBotRetry(text), true, text);
+  }
+  for (const text of ["Try again with a different date.", "Now retry and change the greeting.", "@Research-retry", "@Research.retry"]) {
+    assert.equal(isBotRetry(text), false, text);
+  }
+});
 
 test("a specialty suggests a match after name matches and never grants an invitation", () => {
   const profiles = botRosterHandles([{ ...desk, specialty: "Contract review" }, bot(7, "Review team")]);

@@ -1,12 +1,12 @@
-// What the window's one polite live region says (#759): a chat started,
-// needs the user's answer, finished, or something went wrong. Only those:
+// The window's one polite live region (#759) announces a chat starting,
+// a request for the user's answer and the task's outcome. Individual
 // phases ("Waiting for response", a tool's approval) show in the status line
 // and the sidebar rows, where a screen reader finds them, and are not spoken
 // as they change. The chat in view is spoken of plainly ("Finished."), any
 // other chat by its title ("Inbox digest finished."). A chat starting out of
 // view (a bot's run) is not announced; it is announced when it needs the
 // user or ends.
-import { outcomeTone } from '../../outcomes.js';
+import { chatEnd, CHAT_ENDINGS } from '../chat-outcome.js';
 import { chatStatusView, chatTitle } from './chat-store.js';
 
 const BUSY = new Set(['working', 'awaiting_approval']);
@@ -22,21 +22,10 @@ export function announceStates(list) {
   return states;
 }
 
-// How a chat that was working ended: 'finished', 'stopped' or 'failed'.
-function endOf(state) {
-  if (state.status === 'error') return 'failed';
-  if (state.outcome === null) return 'finished';
-  const tone = outcomeTone(state.outcome);
-  if (tone === 'bad') return 'failed';
-  return tone === 'stopped' ? 'stopped' : 'finished';
-}
-
 const SENTENCES = {
+  ...CHAT_ENDINGS,
   started: { shown: 'Started.', other: null },
   answer: { shown: 'Needs your answer.', other: title => `${title} needs your answer.` },
-  finished: { shown: 'Finished.', other: title => `${title} finished.` },
-  stopped: { shown: 'Stopped.', other: title => `${title} stopped.` },
-  failed: { shown: 'Something went wrong.', other: title => `${title}: something went wrong.` },
 };
 
 // What changed for one chat that is worth saying, or null.
@@ -45,7 +34,7 @@ export function chatChange(before, after) {
   const now = after.status;
   if (now === 'awaiting_approval') return was === 'awaiting_approval' ? null : 'answer';
   if (now === 'working') return BUSY.has(was) ? null : 'started';
-  if (BUSY.has(was)) return endOf(after);
+  if (BUSY.has(was)) return chatEnd(after.outcome, now);
   if (now === 'error' && was !== 'error') return 'failed';
   return null;
 }

@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AppDirectory } from './AppDirectory.jsx';
 import { Icon } from './Icons.jsx';
-import { useSubmission } from './EditorForm.jsx';
+import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
 import { Button, FormError, SettingsGroup, SettingRow, SettingSelect, ConfirmButton, Toggle, CopyButton, useLatest, useLoader, usePoll } from './ui.jsx';
 import { CLOUD_LABELS, GH_INSTALL_URL, SIGN_IN_DEFAULTS, abilitiesNote, accountLabel, accountSummary, cloudLabel, connectionState, githubAccountNote, githubAccounts,
@@ -204,8 +205,33 @@ function useGitHubApp(onError) {
 }
 
 // Settings, Accounts: the services bots act on for you.
-export function ConnectionsSettings({ onError, library }) {
+export function ConnectionsSettings({ onError, initialApp }) {
   const microsoft = useMicrosoftApp(onError);
   const github = useGitHubApp(onError);
-  return <AppDirectory nativeApps={[microsoft, github]} onError={onError} library={library} />;
+  return <AppDirectory nativeApps={[microsoft, github]} onError={onError} initialApp={initialApp} />;
+}
+
+function MicrosoftAccount({ onError }) {
+  const app = useMicrosoftApp(onError);
+  return <>
+    {app.account && <p className="subtext">Signing out affects all bots and tasks using Microsoft 365.</p>}
+    {app.panel}
+  </>;
+}
+
+// Keep the task form mounted. Its submit handler must never receive a
+// submission from the account form in the separate, modal Accounts view.
+export function AccountDialog({ appId, onClose }) {
+  const [error, setError] = useState('');
+  const onError = problem => setError(problem.message);
+  return createPortal(<EditorDialog label="Settings · Accounts" className="task-dialog account-dialog" onCancel={onClose}>
+    <div onSubmit={event => event.stopPropagation()}>
+      <div className="spread"><h2>Settings · Accounts</h2>
+        <Button small onClick={onClose}>Back to task</Button>
+      </div>
+      <FormError>{error}</FormError>
+      {appId === 'microsoft' ? <MicrosoftAccount onError={onError} /> :
+        <AppDirectory nativeApps={[]} only={appId} onError={onError} />}
+    </div>
+  </EditorDialog>, document.body);
 }

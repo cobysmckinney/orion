@@ -22,6 +22,7 @@ export const v = Object.freeze({
   credential: () => ['credential'],
   errorReport: () => ['errorReport'],
   samples: () => ['samples'],
+  dictationOptions: () => ['dictationOptions'],
   botInvites: max => ['botInvites', max],
   botHandoff: max => ['botHandoff', max],
   restartRestore: () => ['restartRestore'],

@@ -3,7 +3,9 @@
 // recording starts, so the model loads while the user speaks), keeps the
 // model loaded between requests, and is ended after IDLE_MS without one,
 // which frees its memory.
-// Requests run one at a time in the order they arrive.
+// Requests run one at a time in the order they arrive. Each decode has a
+// worker message id. Drafts and final decodes share the recordingId used
+// to cancel them in this process.
 import { fork as forkChild } from "node:child_process";
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -55,6 +57,12 @@ export function createTranscriber({ paths, fork = forkNodeWorker, idleMs = IDLE_
   const pending = new Map();
 
   const stopIdleTimer = () => { if (idleTimer !== null) clearTimer(idleTimer); idleTimer = null; };
+  function scheduleIdleStop(delay) {
+    const timer = setTimer(() => {
+      if (idleTimer === timer && !pending.size) stop();
+    }, delay);
+    idleTimer = timer;
+  }
   const settle = (id, outcome) => {
     const request = pending.get(id);
     if (!request) return;
@@ -63,26 +71,37 @@ export function createTranscriber({ paths, fork = forkNodeWorker, idleMs = IDLE_
     if (outcome.error) request.reject(new Error(outcome.error));
     else if (typeof outcome.text !== "string") request.reject(new Error("The dictation process returned no transcription. Try again."));
     else request.resolve(outcome.text);
-    if (!pending.size && worker) idleTimer = setTimer(stop, idleMs);
+    if (!pending.size && worker) scheduleIdleStop(idleMs);
   };
-  // The worker decodes in order. Time only the recording at the front:
-  // a short recording waiting behind a long one must not kill them both.
-  function timeFirstRequest() {
+  // Only send and time the first decode. Cancelling a running native decode
+  // ends its worker, so other recordings must still be queued here.
+  function sendFirstRequest() {
     const id = pending.keys().next().value;
     const request = pending.get(id);
     if (!request || request.timer !== null) return;
     request.timer = setTimer(() => {
       if (!pending.has(id)) return;
+      endWorker();
       settle(id, { error: "Transcribing took too long, so it was stopped. Try a shorter recording." });
-      stop();
+      sendFirstRequest();
     }, request.timeoutMs);
+    const samples = request.samples;
+    request.samples = null;
+    try {
+      worker ??= start();
+      worker.send({ id, type: "transcribe", samples, paths, sampleRate: SAMPLE_RATE, threads });
+    } catch {
+      // The channel can close before its exit event. Clear all timers and
+      // reject pending work even if this send was started by a reply.
+      stop();
+    }
   }
   function start() {
     const current = fork();
     current.onMessage(message => {
-      if (worker !== current || !pending.has(message?.id)) return;
+      if (worker !== current || pending.get(message?.id)?.timer == null) return;
       settle(message.id, message);
-      timeFirstRequest();
+      sendFirstRequest();
     });
     current.onExit(code => {
       if (worker !== current) return;
@@ -92,21 +111,27 @@ export function createTranscriber({ paths, fork = forkNodeWorker, idleMs = IDLE_
     });
     return current;
   }
-  function stop() {
+  function endWorker() {
     stopIdleTimer();
     const current = worker;
     worker = null;
-    for (const id of [...pending.keys()]) settle(id, { error: "Dictation was stopped." });
     try { current?.kill(); } catch { /* the worker has already gone */ }
   }
-  function send(message) {
-    try { worker.send(message); }
-    catch (error) {
-      // The channel can close before its exit event. Reject every pending
-      // decode and clear its timeout so it cannot kill a replacement worker.
-      stop();
-      throw error;
+  function stop() {
+    endWorker();
+    for (const id of [...pending.keys()]) settle(id, { error: "Dictation was stopped." });
+  }
+  function cancel(recordingId) {
+    if (!recordingId) return false;
+    let cancelled = false;
+    for (const [id, request] of pending) {
+      if (request.recordingId !== recordingId) continue;
+      if (request.timer !== null) endWorker();
+      settle(id, { error: "Dictation was cancelled." });
+      cancelled = true;
     }
+    if (cancelled) sendFirstRequest();
+    return cancelled;
   }
 
   return {
@@ -115,21 +140,21 @@ export function createTranscriber({ paths, fork = forkNodeWorker, idleMs = IDLE_
       if (pending.size) return;
       stopIdleTimer();
       worker ??= start();
-      send({ type: "load", paths, sampleRate: SAMPLE_RATE, threads });
-      idleTimer = setTimer(stop, idleMs + MAX_SECONDS * 1000);
+      try { worker.send({ type: "load", paths, sampleRate: SAMPLE_RATE, threads }); }
+      catch (error) { endWorker(); throw error; }
+      scheduleIdleStop(idleMs + MAX_SECONDS * 1000);
     },
-    async transcribe(samples) {
+    async transcribe(samples, { recordingId } = {}) {
       validateSamples(samples);
       stopIdleTimer();
-      worker ??= start();
       const id = nextId++;
       const seconds = samples.length / SAMPLE_RATE;
       return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject, timer: null, timeoutMs: LOAD_ALLOWANCE_MS + seconds * PER_AUDIO_SECOND_MS });
-        timeFirstRequest();
-        send({ id, type: "transcribe", samples, paths, sampleRate: SAMPLE_RATE, threads });
+        pending.set(id, { recordingId, samples, resolve, reject, timer: null, timeoutMs: LOAD_ALLOWANCE_MS + seconds * PER_AUDIO_SECOND_MS });
+        sendFirstRequest();
       });
     },
+    cancel,
     get running() { return worker !== null; },
     get busy() { return pending.size > 0; },
     dispose: stop,

@@ -10,7 +10,7 @@ import { agentFixture } from "./helpers/fixture-home.js";
 import { approvingUi } from "./helpers/agent-ui.js";
 agentFixture("turn-loop");
 delete process.env.MODEL_RUNTIME;
-const { CONFIG_PATH, CONFIG_DIR, APPROVALS_PATH, PROVIDERS_PATH } = await import("../src/constants.js");
+const { CONFIG_PATH, CONFIG_DIR, APPROVALS_PATH, PROVIDERS_PATH, SENT_RESULT_CHARS } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
 const { final } = await import("./helpers/model-replies.js");
@@ -237,6 +237,35 @@ test("concurrent read-only tools that need approval are asked one at a time", as
   assert.equal(runs, 2);
 });
 
+test("advancing event dates in text do not warn or stop a sequence of reads", async t => {
+  let requests = 0;
+  const events = ["2026-02-01T12:00:00Z", "2026-03-01T12:00:00Z", "2026-04-01T12:00:00Z"];
+  const { agent } = await agentWith(async () => ++requests <= 3 ? calls("events") : final("Found three events."),
+    [custom("events", () => ({ output: "Event starts " + events[requests - 1] }), "read-only")]);
+  t.after(() => agent.quit());
+  await agent.submit("Check the next three events");
+  const results = toolMessages(agent).map(message => JSON.parse(message.content));
+  assert.deepEqual(results.map(result => result.output), events.map(date => "Event starts " + date));
+  assert.ok(results.every(result => !result.gizmo_note));
+  assert.equal(agent.conversation.at(-1).content, "Found three events.");
+});
+
+test("five advancing deployment times interleaved with four constant reads are not a cycle", async t => {
+  let requests = 0, deployments = 0;
+  const { agent, ui } = await agentWith(async () => ++requests <= 9
+    ? calls(requests % 2 ? "deployments" : "service") : final("Five deployments checked."), [
+    custom("deployments", () => ({ items: [{ finished_at: `2026-04-0${++deployments}T12:00:00Z` }] }), "read-only"),
+    custom("service", () => ({ status: "live" }), "read-only"),
+  ]);
+  t.after(() => agent.quit());
+  await agent.submit("Check each deployment and the service");
+  assert.equal(deployments, 5);
+  assert.equal(toolMessages(agent).length, 9);
+  assert.equal(requests, 10);
+  assert.equal(agent.conversation.at(-1).content, "Five deployments checked.");
+  assert.ok(!ui.events.some(event => event[1] === "ERROR"));
+});
+
 test("a longer cycle of identical read-only calls and results stops the request", async () => {
   let requests = 0;
   const { agent, ui } = await agentWith(async () => (++requests <= 20 ? calls(requests % 2 ? "reader_a" : "reader_b") : final()),
@@ -245,6 +274,70 @@ test("a longer cycle of identical read-only calls and results stops the request"
   assert.equal(requests, 9, "the fifth identical reader_a result stops the request");
   assert(ui.events.some((event) => event[1] === "ERROR" && /going in circles/.test(String(event[2]))));
 });
+
+// At 9 ms this result just fits inline. At 10 ms only the timing changes,
+// but the extra digit puts the same output in a saved file (#1192).
+function atSaveThreshold(fields, payload) {
+  const result = { ...fields, duration_ms: 9, [payload]: "" };
+  result[payload] = "x".repeat(SENT_RESULT_CHARS - JSON.stringify(result).length);
+  return result;
+}
+
+test("identical reads warn and stop when timing crosses the save threshold", async t => {
+  const report = atSaveThreshold({ ok: true }, "content");
+  let requests = 0;
+  const { agent, ui } = await agentWith(async () => ++requests <= 9 ? calls("report") : final(), [
+    custom("report", () => ({ ...report, duration_ms: requests % 2 ? 9 : 10 }), "read-only"),
+  ]);
+  t.after(() => agent.quit());
+  await agent.submit("Check the report");
+  assert.equal(requests, 3);
+  const results = toolMessages(agent).map(message => JSON.parse(message.content));
+  assert.equal(results[0].full_output_path, undefined);
+  assert.equal(results[0].gizmo_note, undefined);
+  assert.ok(results[1].full_output_path);
+  assert.match(results[1].gizmo_note, /already returned this same result/);
+  assert.ok(ui.events.some(event => event[1] === "ERROR" && /3 identical report operations/.test(event[2])));
+});
+
+test("alternating failed changes still stop when timing crosses the save threshold", async t => {
+  config("MAX_CONTEXT_CHARS=400000\n");
+  const failure = atSaveThreshold({ exit_code: 7 }, "stderr");
+  let requests = 0, runs = 0;
+  const fail = () => ({ ...failure, duration_ms: runs++ % 4 < 2 ? 9 : 10 });
+  const { agent, ui } = await agentWith(async () => ++requests <= 14 ? calls(requests % 2 ? "write_a" : "write_b") : final(),
+    [custom("write_a", fail, "mutating"), custom("write_b", fail, "mutating")]);
+  t.after(() => agent.quit());
+  await agent.submit("Try the two writes");
+  assert.equal(runs, 9, "the fifth matching failure of write_a stops the cycle");
+  assert.ok(ui.events.some(event => event[1] === "ERROR" && /going in circles/.test(event[2])));
+  const results = toolMessages(agent).map(message => JSON.parse(message.content));
+  assert.ok(results.every(result => result.exit_code === 7 && !result.outcome_unknown));
+  assert.deepEqual(results.map(result => !!result.full_output_path), [false, false, true, true, false, false, true, true, false]);
+});
+
+// Both tools fail, so neither clears the cycle. A new saved file name is
+// incidental, but a change in the middle of stderr is real progress (#1192).
+for (const [size, changed, expected] of [[500, false, 9], [60_000, false, 9], [60_000, true, 11]]) {
+  test(`alternating failed changes stop on the fifth matching result (${size} characters, ${changed ? "changed" : "constant"} stderr)`, async t => {
+    config("MAX_CONTEXT_CHARS=400000\n");
+    const half = "x".repeat(size / 2);
+    let requests = 0, runs = 0;
+    const fail = () => ({ exit_code: 2, duration_ms: ++runs, stderr: half + (changed && runs <= 2 ? "A" : "B") + half.slice(1) });
+    const { agent, ui } = await agentWith(async () => ++requests <= 14 ? calls(requests % 2 ? "write_a" : "write_b") : final(),
+      [custom("write_a", fail, "mutating"), custom("write_b", fail, "mutating")]);
+    t.after(() => agent.quit());
+    await agent.submit("Try the two writes");
+    assert.equal(runs, expected);
+    assert.equal(requests, expected);
+    assert.ok(ui.events.some(event => event[1] === "ERROR" && /going in circles/.test(event[2])));
+    const results = toolMessages(agent).map(message => JSON.parse(message.content));
+    assert.equal(results.length, expected);
+    assert.ok(results.every(result => result.exit_code === 2 && !result.outcome_unknown));
+    const files = new Set(results.map(result => result.full_output_path).filter(Boolean));
+    assert.equal(files.size, size === 500 ? 0 : expected);
+  });
+}
 
 test("an approvals.json warning is shown once per session, not on every call", async () => {
   writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: "not a list" }));

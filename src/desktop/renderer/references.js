@@ -38,13 +38,13 @@ function joinsName(before, word, after, separator) {
 
 // Find the title in the last component before any continuing prose. A
 // trailing lowercase word can finish a name like "shared files". Be more
-// conservative when a complete relative path follows that word.
-function folderPrefix(path, beforeRelative = false) {
+// conservative when a separate path or filename follows that word.
+function folderPrefix(path, beforeReference = false) {
   const last = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/')) + 1;
   const leaf = path.slice(last);
   const title = leaf.match(/^\S+(?: +(?:(?:[-–—]|and|of|for|in|on|to|or) +)?(?:[\p{Lu}\p{Lt}\p{Lo}\p{N}]\S*|\([^\s()]+\)))*/u)?.[0] ?? '';
   const tail = leaf.slice(title.length);
-  if (/^ +[-–—]$/.test(tail) || !beforeRelative && /^ +\p{Ll}[\p{L}\p{M}\p{N}_-]*$/u.test(tail)) return path;
+  if (/^ +[-–—]$/.test(tail) || !beforeReference && /^ +\p{Ll}[\p{L}\p{M}\p{N}_-]*$/u.test(tail)) return path;
   return path.slice(0, last + title.length);
 }
 
@@ -60,7 +60,7 @@ function unquotedPath(source) {
     // An independently recognizable path must not turn intervening prose
     // ("before opening docs\readme.md") into part of a directory name.
     if (word.index && pathKind(token)) {
-      const prefix = folderPrefix(part.slice(0, end), /[\\/]/.test(token));
+      const prefix = folderPrefix(part.slice(0, end), true);
       if (prefix.length < end || token.includes(otherSeparator)) return prefix;
     }
     if (/^(and|or|then|with|please|from|to|in|for|on|is|using|now|later|today|asap|plus|compared|versus|vs)$/i.test(token)) {
@@ -79,7 +79,7 @@ function fileAt(line, start, names) {
   // The turn knows where a multiword file name starts, even without
   // quotes. The longest name wins. A later lookup still requires a unique ID.
   const exact = names?.find(name => source.startsWith(name) && /^(?:$|[\s,;!?)\]]|\.(?:\s|$))/.test(source.slice(name.length)));
-  if (exact) return { start, end: start + exact.length, kind: 'file', label: exact, value: exact };
+  if (exact) return { start, end: start + exact.length, kind: 'file', value: exact };
   const close = QUOTES[source[0]];
   let path, length;
   if (close) {
@@ -93,9 +93,7 @@ function fileAt(line, start, names) {
   }
   const kind = pathKind(path);
   if (!kind || length === 4096) return;
-  const root = /^(?:[a-z]:|\.{1,2}|~)[\\/]$/i.test(path);
-  const label = root ? path : path.split(/[\\/]/).filter(Boolean).at(-1) || path;
-  return { start, end: start + length, kind, label, value: path };
+  return { start, end: start + length, kind, value: path };
 }
 
 // Markdown splits a line into separate runs of plain and emphasized text.
@@ -109,6 +107,32 @@ function firstToken(tokens, from) {
     else high = middle;
   }
   return low;
+}
+
+// Repetitions of the same path can keep their short label. For distinct
+// paths, try the parent directory, then the full path if still ambiguous.
+function qualifyDuplicates(ranges, qualify) {
+  const seen = new Map();
+  for (const { kind, label, value } of ranges) {
+    if (kind === 'mention') continue;
+    if (!seen.has(label)) seen.set(label, value);
+    else if (seen.get(label) !== value) seen.set(label, null);
+  }
+  for (const range of ranges) {
+    if (range.kind !== 'mention' && seen.get(range.label) === null) range.label = qualify(range.value);
+  }
+}
+
+export function qualifyPaths(ranges) {
+  for (const range of ranges) {
+    if (range.kind === 'mention') continue;
+    const path = range.value;
+    const root = /^(?:[a-z]:|\.{1,2}|~)[\\/]$/i.test(path);
+    range.label = root ? path : path.split(/[\\/]/).filter(Boolean).at(-1) || path;
+  }
+  if (ranges.length < 2) return;
+  qualifyDuplicates(ranges, path => path.split(/[\\/]/).filter(Boolean).slice(-2).join(path.includes('\\') ? '\\' : '/'));
+  qualifyDuplicates(ranges, path => path);
 }
 
 // Only the invitation parser gets to decide which @words name a bot.
@@ -150,7 +174,16 @@ export function referenceRanges(text, invited = [], files, from = 0) {
     }
   }
   ranges.sort((a, b) => a.start - b.start);
-  return ranges.filter((item, index) => item.kind === 'mention' || !(ranges[index + 1]?.start < item.end));
+  const visible = ranges.filter((item, index) => item.kind === 'mention' || !(ranges[index + 1]?.start < item.end));
+  qualifyPaths(visible);
+  return visible;
+}
+
+// A bare filename helps delimit a preceding path, but in prose it stays
+// selectable text unless quoted or backed by one file recorded for the turn.
+export function chipRanges(text, invited, files, from) {
+  return referenceRanges(text, invited, files, from).filter(range => range.kind !== 'file' ||
+    /[\\/]/.test(range.value) || QUOTES[text[range.start]] || replyFileId(range, files));
 }
 
 // In a reply, only a file the main process recorded for that exact turn

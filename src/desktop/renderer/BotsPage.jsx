@@ -193,7 +193,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
     return <BotDetails key={profile.id} bot={profile} section={section} profile={form} onComputer={act} onEditTask={editTask}
-      skills={<SkillsPage embedded {...library} refresh={refresh} onError={onError} onCompose={onCompose} />}
+      skills={<SkillsPage embedded owner={profile} {...library} refresh={refresh} onError={onError} onCompose={onCompose} />}
       memory={<MemoryPage embedded {...library} refresh={refresh} onError={onError} onOpenSession={onOpenSession} />}
       notebook={!main && <BotNotebook bot={profile} limit={limits?.notebook} onAction={act} />}>
       {!profile.runsDisabled && <div className="task-shortcuts">

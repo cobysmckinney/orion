@@ -175,6 +175,7 @@ export function useMenu() {
     if (!open) return undefined;
     const outside = event => { if (!root.current?.contains(event.target)) setOpen(false); };
     const key = event => {
+      if (event.isComposing) return;
       const focused = document.activeElement;
       const back = event.key === 'Tab' && event.shiftKey && focused?.matches('[role^=menuitem]');
       if (event.key !== 'Escape' && !back) return;
@@ -199,9 +200,9 @@ export function useMenu() {
   return { open, setOpen, root, trigger, act, close };
 }
 
-export function LibraryPanel({ label, embedded, children }) {
-  return embedded ? <section aria-label={label}>{children}</section>
-    : <main className="page" aria-label={label}>{children}</main>;
+export function LibraryPanel({ label, embedded, children, className }) {
+  return embedded ? <section className={className} aria-label={label}>{children}</section>
+    : <main className={className ? 'page ' + className : 'page'} aria-label={label}>{children}</main>;
 }
 
 export function PageHeader({ description, children }) {
@@ -219,7 +220,8 @@ function SettingText({ label, description }) {
 export function Toggle({ label, description, checked, onChange, id, disabled = false, setting, hideLabel = false, title }) {
   return <label className={hideLabel ? 'setting-toggle spread switch-only' : 'setting-toggle spread'} htmlFor={id} data-setting={setting} title={title}>
     {!hideLabel && <SettingText label={label} description={description} />}
-    <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} aria-label={hideLabel ? label : undefined} />
+    <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)}
+      aria-label={hideLabel ? label : undefined} aria-description={hideLabel ? description : undefined} />
     <span className="toggle-track" aria-hidden="true" />
   </label>;
 }
@@ -264,7 +266,7 @@ export function Select({ children, ...props }) {
   }, [children]);
   return <select {...props} onKeyDown={event => {
     // Let the open list handle Escape before the surrounding editor does.
-    if (event.key === 'Escape' && event.target.tagName === 'OPTION') event.stopPropagation();
+    if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.target.tagName === 'OPTION') event.stopPropagation();
   }}>
     <button type="button" tabIndex={-1} inert><selectedcontent ref={label} /><Icon name="chevron" size={16} /></button>
     {children}
@@ -377,9 +379,16 @@ export function RenameField({ title, onDone, className, label }) {
   return <input ref={field} className={className} value={value} maxLength={80} aria-label={label}
     onChange={event => setValue(event.target.value)} onBlur={() => finish(true, false)}
     onKeyDown={event => {
+      if (event.nativeEvent.isComposing) return;
       if (event.key === 'Enter') { event.preventDefault(); finish(true, true); }
       if (event.key === 'Escape') { event.preventDefault(); finish(false, true); }
     }} />;
+}
+
+// A comparison can show the same details as an expanded row without
+// hiding either version behind a toggle.
+export function RowBody({ children }) {
+  return <div className="row-body">{children}</div>;
 }
 
 // A list row whose head opens and closes it. title: the row title's
@@ -410,7 +419,7 @@ export function ExpandableRow({ title, sub, meta, icon, controls, onSelect, deta
     {controls ? <div className="row-top">{heading}{controls}
       {onSelect && children && <IconButton icon="more" label={detailsLabel} aria-expanded={open} onClick={toggle} />}
     </div> : heading}
-    {(body || footer) && <div className="row-body">{body}{footer}</div>}
+    {(body || footer) && <RowBody>{body}{footer}</RowBody>}
   </div>;
 }
 

@@ -270,7 +270,7 @@ How many requests your bots can work on at once in the desktop app. Changes appl
 
 ### NOTIFY_CHATS
 
-1 flashes the taskbar and shows a notification when a bot finishes or needs your approval or answer while Gizmo is in the background. The notification includes a title and status. It omits message text. Select it to return to the request.
+1 flashes the taskbar and shows a notification when a bot finishes or needs your approval or answer while Gizmo is in the background. You also get a notification if a task fails while a page or panel covers the chat. The notification includes a title and status. It omits message text. Select it to return to the request.
 
 *Default: 1 · Values: 1 or 0 · Changed in: Settings, General*
 
@@ -298,7 +298,7 @@ After a task, auto saves what the bot learned and offers Undo. With suggest, rig
 
 ### LEARNING_DAILY_LIMIT
 
-Learning reviews per day.
+Learning reviews per day across all bots. Reviewing a finished task takes one model request. Comparing skills uses one review for up to 6 model requests, one comparison and up to 5 merges. A review counts once its first request starts, even if it stops or fails.
 
 *Default: 20 · Values: a whole number from 0 to 500*
 
@@ -316,13 +316,13 @@ Tool calls that make a task worth reviewing.
 
 ### LEARNING_NUDGE_EVERY
 
-Turns without a memory_save before the model is reminded it can save one; 0 never reminds.
+In Auto, Gizmo gets one reminder after this many turns without a memory_save. Set to 0 to disable reminders. Suggest and Off never send this reminder.
 
 *Default: 8 · Values: a whole number from 0 to 1000*
 
 ### LEARNING_CURATE_WEEKLY
 
-1 runs the curator (as /skills curate) once a week in the background.
+1 runs /skills curate in the background. A completed pass covers the next 7 days, even when there are too few skills to compare. A stopped or failed pass can run again after the next qualifying task, subject to the daily review limit.
 
 *Default: 0 · Values: 1 or 0 (also true/false, yes/no, on/off)*
 

@@ -21,6 +21,15 @@ export function sideQuestion(value) {
   return match ? (match[1] ?? '').trim() : null;
 }
 
+// Offer the question on its own, never with a newer draft's files or
+// recipients. Removing /btw must not turn quoted input into a command.
+export function questionAsMessage(item) {
+  if (item.kind !== 'side') return null;
+  const text = sideQuestion(item.text) ?? item.text.trim();
+  if (!text || text.startsWith('/')) return null;
+  return { id: item.id, kind: 'submit', text, attachments: [] };
+}
+
 // What a paste into the message box does. Clipboard content that carries
 // text is pasted as text, even when a picture of it comes along (cells
 // copied from a spreadsheet arrive as text and as an image of them).
@@ -36,6 +45,33 @@ export function pasteAction({ hasFiles, text, busy = false }) {
 export const BUSY_ATTACH_MESSAGE = 'Wait for this conversation to be ready before attaching files.';
 // Shown with attachments that were staged before the task started.
 export const STAGED_ATTACHMENTS_NOTE = 'Only a new task can include these files. They’ll stay here until you send one.';
+
+// An unfinished copy occupies its draft even before it has an attachment id.
+export const hasDraftFiles = draft => Boolean(draft?.staging || draft?.attachments?.length || draft?.review === 'files');
+
+// Reserve the known file count immediately, even across rapid pastes. A
+// picker has no count yet. A failed read must not unlock the other files.
+export function stageDraftFiles(previous, destination, load, onError, count = 0) {
+  const request = Promise.resolve().then(load).catch(error => { onError(error); return []; });
+  const ready = Promise.all([previous?.ready ?? [], request]).then(([first, added]) => mergeAttachments(first, added));
+  return { ...(previous ?? destination), count: (previous?.count ?? 0) + count, ready };
+}
+
+// Hold a slot through the bridge call so a slow copy cannot leave a pile
+// of buffers in memory. Overlapping pastes and chats share the same limit.
+const waitingPastes = [];
+let activePastes = 0;
+export async function stagePastedFile(file, attach) {
+  if (activePastes < 2) activePastes++;
+  else await new Promise(resolve => waitingPastes.push(resolve));
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return [await attach(file.name || 'pasted-image.png', bytes)];
+  } finally {
+    if (waitingPastes.length) waitingPastes.shift()();
+    else activePastes--;
+  }
+}
 
 // File copies and rejected sends can finish after a chat switch. A draft
 // may already include some of those files when the message box reopens.
@@ -86,21 +122,31 @@ export function sendsAsTyped(text, suggestion) {
   return !String(suggestion.usage ?? '').trim().startsWith('<');
 }
 
-// Both live and restored messages append the attachment names as a final
-// paragraph. A paperclip elsewhere in the message is ordinary text.
+// A literal paperclip can look exactly like an attachment. Only older
+// events lack an explicit list. For those, recognize a final paragraph
+// of likely filenames, leaving ambiguous reminders in the prompt.
 const ATTACHMENT_LINES = /\n\n(📎 [^\n]*(?:\n📎 [^\n]*)*)$/u;
-export function sentMessageParts(text) {
+export function sentMessageParts(text, attachmentNames, prompt) {
   const value = String(text ?? '');
+  const plain = { prompt: value, attachments: [] };
+  if (Array.isArray(attachmentNames)) {
+    if (!attachmentNames.length) return plain;
+    if (typeof prompt === 'string') return { prompt, attachments: attachmentNames };
+    const suffix = '\n\n' + attachmentNames.map(name => '📎 ' + name).join('\n');
+    return { prompt: value.endsWith(suffix) ? value.slice(0, -suffix.length) : value, attachments: attachmentNames };
+  }
   const list = ATTACHMENT_LINES.exec(value);
-  if (!list) return { prompt: value, attachments: [] };
-  return { prompt: value.slice(0, list.index), attachments: list[1].split('\n').map(line => line.slice('📎 '.length)) };
+  if (!list) return plain;
+  const attachments = list[1].split('\n').map(line => line.slice('📎 '.length));
+  if (!attachments.every(name => !/[\\/]/.test(name) && /\.[\p{L}\p{N}]{1,16}$/u.test(name))) return plain;
+  return { prompt: value.slice(0, list.index), attachments };
 }
 
 // The user's own messages in a chat, oldest first, for Up-arrow recall.
 export function sentMessages(entries) {
   if (!Array.isArray(entries)) return [];
   return entries.filter(entry => entry?.role === 'YOU' || entry?.role === 'HISTORY')
-    .map(entry => sentMessageParts(entry.text).prompt.trim()).filter(Boolean);
+    .map(entry => sentMessageParts(entry.text, entry.attachmentNames, entry.prompt).prompt.trim()).filter(Boolean);
 }
 
 // Up and Down through the sent messages, in an empty box or while a recalled

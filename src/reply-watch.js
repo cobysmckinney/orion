@@ -50,14 +50,24 @@ export function sameWatch(entry, job) {
     entry.watch_revision === job.watch_revision && isDeepStrictEqual(entry[job.kind], job[job.kind]);
 }
 
-export async function finishWatch(job, { start, checked, match, gap, link, label, update, accessProblem }) {
-  const watch = job[job.kind];
+export async function finishWatch(job, { start, checked, match, gap, unavailable, link, label, update, accessProblem, stillScheduled }) {
+  const { failures = 0, ...watch } = job[job.kind];
   const late = start > watch.deadline + 60000;
   const expired = start >= watch.deadline;
   let committed = false;
   await update(jobs => jobs.map(entry => {
-    if (!sameWatch(entry, job)) return entry;
+    if (!sameWatch(entry, job) || !stillScheduled()) return entry;
     gap ||= accessProblem?.();
+    if (!gap && unavailable) {
+      // The scheduler already booked the next poll, capped at the
+      // deadline. Leave that slot, the baseline and Last checked intact.
+      if (!expired && (failures === 0 || failures === 1)) {
+        return { ...entry, [job.kind]: { ...watch, failures: failures + 1, closed: null, gap: null } };
+      }
+      gap = expired
+        ? label + ' was unavailable at the deadline. Check the mailbox for replies.'
+        : label + ' was unavailable for three checks. Check the mailbox for replies before resuming.';
+    }
     if (gap) match = false;
     const closed = match ? 'Reply received' : expired ? (gap ? 'Check failed' : 'Deadline reached') : null;
     committed = true;

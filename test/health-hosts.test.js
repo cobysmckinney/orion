@@ -162,6 +162,11 @@ test("a job whose hosts all fail needs attention, and notify: failures counts an
   assert.match(down.notify, /web01: could not be checked \(WinRM cannot complete the operation\)/);
   const again = await health.runScheduledHealth(job, options);
   assert.ok(again.notify, "still down: a failures policy keeps notifying");
+  const mixed = await health.runScheduledHealth({ ...job, id: "mixed", health: { ...job.health, hosts: ["web01", "web02"] } },
+    { ...options, resolveHosts: names => names.map(target), runChecks: fakeRun({ web01: { cpu: "error" }, web02: { cpu: "ok" } }).run });
+  assert.equal(mixed.outcome, "Finished");
+  assert.deepEqual(mixed.health.hosts, { total: 2, unreachable: 1 });
+  assert.match(mixed.notify, /web01: could not be checked/, "a reachable host does not silence another host's collection failure");
   const quiet = await health.runScheduledHealth({ ...job, id: "down2", health: { ...job.health, notify: "changes" } }, options);
   assert.ok(quiet.notify, "first run: the outage is a change");
   assert.equal((await health.runScheduledHealth({ ...job, id: "down2", health: { ...job.health, notify: "changes" } }, options)).notify, null);
@@ -315,6 +320,27 @@ test("skips and collection errors keep a host's last measurements, even on a par
   assert.deepEqual([checks.disk_space.status, checks.cpu.status, checks.time_sync.status], ["warn", "fail", "ok"]);
   const next = await healthModule.healthOnHosts([target("web01")], {}, options({ disk_space: "fail" }));
   assert.deepEqual(next.results[0].baseline.changes.map(change => [change.check, change.type]), [["disk_space", "worsened"]]);
+});
+
+test("health tools limit lists for display only after comparing all identities", async () => {
+  const baselineDir = join(root, "baselines-display");
+  const names = Array.from({ length: 51 }, (_, i) => `Stopped-${i}`);
+  const options = items => ({ runChecks: fakeRun({ web01: { services: { status: "warn", items } } }).run, baselineDir });
+  const targets = [target("web01")];
+  await healthModule.hostBaselines(targets, {}, options(names));
+  const additional = [...names, "Stopped-last"];
+  const checked = await healthModule.healthOnHosts(targets, {}, options(additional));
+  const [row] = checked.results;
+  assert.equal(row.results[0].items.length, 50);
+  assert.equal(row.results[0].items_total, 52);
+  assert.deepEqual(row.baseline.changes[0].added, ["Stopped-last"]);
+  assert.deepEqual(row.baseline.changes[0].removed, []);
+  assert.equal(additional.length, 52);
+  const changed = await healthModule.healthOnHosts(targets, {}, options(names.map(name => `New-${name}`)));
+  const [drift] = changed.results[0].baseline.changes;
+  assert.deepEqual([drift.added.length, drift.added_total, drift.removed.length, drift.removed_total], [50, 51, 50, 51]);
+  const unrequested = await healthModule.healthOnHosts(targets, { compare_baseline: false }, options(names));
+  assert.equal(unrequested.results[0].results[0].items.length, 50);
 });
 
 function seedBaseline(path, computer) {

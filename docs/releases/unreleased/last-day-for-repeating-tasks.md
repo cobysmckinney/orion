@@ -1,0 +1,1 @@
+Set a Last day for a repeating task in chat or the task editor. Check the next local times before saving. After that day, Gizmo skips even missed runs and keeps your reports in Activity. Run now still works once.

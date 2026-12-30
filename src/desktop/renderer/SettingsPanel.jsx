@@ -130,12 +130,13 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
         checked={follows}
         onChange={automaticFollowUps => onPreferences({ automaticFollowUps })} />}
       {preferences && onPreferences && <Toggle id="automatic-actions" label="Let bots take action on their own"
-        description={follows ? 'Bots can save drafts in Files. Specialists can also work on documents in their own folder using their saved instructions. Up to two actions a day across all bots. Work can use additional model requests.'
+        description={follows ? 'Bots can save drafts in Files. Specialists choose whether to work on new documents in their own folder using their saved instructions. Their file triggers take priority. Up to two actions a day across all bots. Work can use additional model requests.'
           : 'Requires automatic follow-ups and scheduled tasks to be on.'}
         disabled={!follows} checked={follows && preferences.automaticActions !== false}
         onChange={automaticActions => onPreferences({ automaticActions })} />}
       <Toggle setting="SCHEDULER_ENABLED" label="Run scheduled tasks" disabled={values.runsDisabled}
-        description={values.runsDisabled ? 'Paused by your administrator. Your schedule is saved.' : 'Turn off to pause every schedule. You can still message your bots.'}
+        description={values.runsDisabled ? 'Paused by your administrator. Your schedule is saved.'
+          : 'You can still message your bots. Running tasks can finish. Resume from now skips missed runs and events by default. Review missed items to include them. Reply watches keep their deadlines. Automatic folder checks start fresh.'}
         checked={!values.runsDisabled && values.schedulerEnabled} onChange={value => commit({ schedulerEnabled: value })} />
       {values.maxWorkingChats !== undefined && <SettingSelect setting="MAX_WORKING_CHATS" label="Concurrent tasks"
         description="How many requests your bots can work on at once."
@@ -160,7 +161,7 @@ function WindowSettings({ values, commit }) {
   return <SettingsGroup id="settings-window" title="Window and notifications">
     <SettingSelect setting="ON_CLOSE" label="When I close the window during a task"
       value={values.onClose} onChange={onClose => commit({ onClose })} choices={ON_CLOSE_LABELS} />
-    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Let me know when a bot finishes, follows up or needs me while Gizmo is in the background."
+    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Let me know when a bot finishes, follows up or needs me while Gizmo is in the background. Also alert me if a task fails while a page or panel covers the chat."
       checked={values.notifyChats} onChange={value => commit({ notifyChats: value })} />
   </SettingsGroup>;
 }
@@ -403,13 +404,14 @@ function revealSetting(page, anchor) {
   const panel = page.querySelector('.settings-panel');
   const title = panel.querySelector('.settings-panel-title');
   const key = CSS.escape(anchor);
-  const find = () => document.getElementById(`settings-${anchor}-title`) ?? document.getElementById(`group-${anchor}-title`)
+  const find = () => panel.querySelector(`[id="settings-${key}"] > .app-row`)
+    ?? document.getElementById(`settings-${anchor}-title`) ?? document.getElementById(`group-${anchor}-title`)
     ?? (anchor.startsWith('update-') ? document.getElementById('settings-update-details-title') : null)
     ?? panel.querySelector(`[id="${key}"], [data-setting="${key}"]`)?.closest('.setting-row, .setting-toggle');
   const reveal = item => {
     // A disabled switch still has a readable row. Never change its value.
     const control = item.querySelector('input:enabled, select:enabled, button[aria-pressed=true]:enabled');
-    if (!control) item.tabIndex = -1;
+    if (!control && !item.matches('button')) item.tabIndex = -1;
     (control ?? item).focus({ preventScroll: true });
     const block = item.getBoundingClientRect().top > page.clientHeight / 2 ? 'start' : 'nearest';
     item.scrollIntoView({ block: item.matches('.setting-row, .setting-toggle') ? 'center' : block, container: 'nearest' });
@@ -471,7 +473,8 @@ export const SettingsPanel = memo(function SettingsPanel({ loads, target, onTab,
         {id === 'general' && <Appearance preferences={preferences} onPreferences={onPreferences} textSize={textSize} onTextSize={onTextSize} />}
         {id === 'models' && <ProvidersSettings view={providers} onChanged={onProvidersChanged} onUse={onUseModel} onError={onError} />}
         {id === 'models' && <ContextWindowSettings requested={target.anchor === 'context-window'} unknown={unknownWindows} view={providers} onChanged={onProvidersChanged} onError={onError} />}
-        {id === 'connections' && <ConnectionsSettings onError={onError} />}
+        {id === 'connections' && <ConnectionsSettings key={target.anchor} onError={onError}
+          initialApp={target.anchor?.startsWith('connection-') ? target.anchor.slice('connection-'.length) : null} />}
         {id === 'updates' && <UpdatesSettings target={target} {...update} onStartTour={onStartTour} />}
         {id === 'subagents' && <><SubagentsSettings providers={providers} onError={onError} /><CustomToolsSettings onError={onError} /></>}
         {id === 'permissions' && <Permissions onError={onError} />}

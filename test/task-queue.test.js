@@ -9,6 +9,7 @@ agentFixture("task-queue");
 const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { createChatManager } = await import("../src/desktop/chats.js");
+const { createChat, hydrateChat, receiveChatEvent } = await import("../src/desktop/renderer/chat-store.js");
 const { botChatDirectory } = await import("../src/desktop/bots-data.js");
 const { createBot, botRemovalCheck, deleteBot, deleteBotAsync } = await import("../src/bots.js");
 const { stageAttachmentFromBytes } = await import("../src/attachments.js");
@@ -98,6 +99,69 @@ test("a busy chat can queue, edit, reorder and cancel independent tasks with the
   assert.equal(hasPendingTasks(owner), false);
   await assert.rejects(add("stale retry", [], nonce), /already queued/);
   assert.equal(calls.length, 3);
+});
+
+test("an item revision survives another task finishing but detects edits and same-name file replacements", async t => {
+  const gate = Promise.withResolvers();
+  const queued = Promise.withResolvers();
+  let calls = 0;
+  const { manager, id, chat, add, edit, view } = await desktop(t, async () => {
+    await (++calls === 1 ? gate : queued).promise;
+    return final("Done");
+  });
+  const original = manager.submit(id, "Start").done;
+  await until(() => calls === 1);
+  await add("First in line");
+  const attach = content => stageAttachmentFromBytes(chat.staged, "report.txt", Buffer.from(content)).id;
+  await add("Summarize", [attach("first")]);
+  gate.resolve();
+  await original;
+  await until(() => calls === 2);
+  await edit("pause");
+  const before = view();
+  const item = before.items[1];
+  assert.match(item.revision, /^[a-f0-9]{64}$/);
+  assert.deepEqual(item.files, ["report.txt"]);
+  queued.resolve();
+  await until(() => chat.pending?.count === 1);
+  const after = view();
+  assert.notEqual(after.revision, before.revision);
+  assert.deepEqual(after.items, [item]);
+  await assert.rejects(manager.taskQueues.edit(id, before.revision, "edit", item.id, "Stale", []), /queue changed/);
+  const edited = await edit("edit", item, "Revised");
+  assert.notEqual(edited.items[0].revision, item.revision);
+  const replaced = await edit("files", item, "", [attach("second")]);
+  const anotherCopy = await edit("files", item, "", [attach("second")]);
+  assert.notEqual(replaced.items[0].revision, edited.items[0].revision);
+  assert.notEqual(anotherCopy.items[0].revision, replaced.items[0].revision);
+  assert.deepEqual({ ...anotherCopy.items[0], revision: item.revision, text: item.text }, item);
+  assert.equal(calls, 2);
+});
+
+test("a reload during a queue write recovers only the refused request's files (#1162)", async t => {
+  const { manager, id, chat, add, events } = await desktop(t, async () => final("Done"));
+  await manager.submit(id, "Start the conversation").done;
+  const nonce = randomUUID();
+  const stage = name => stageAttachmentFromBytes(chat.staged, name, Buffer.from("data"));
+  const chosen = stage("accepted.txt"), other = stage("other.txt");
+  const first = add("Read this", [chosen.id], nonce);
+  let view = hydrateChat(createChat(id), manager.snapshot(id));
+  const recover = () => {
+    for (const event of events) if (event.chatId === id) view = receiveChatEvent(view, event);
+    return view.failedSends.flatMap(batch => batch.attachments.map(file => file.id));
+  };
+  assert.equal(manager.removeAttachment(id, chosen.id), false);
+  assert.deepEqual(recover(), [other.id]);
+  await first;
+  assert.deepEqual(recover(), [other.id], "an accepted file belongs to the queue");
+  assert.deepEqual(view.attachmentRequests, []);
+  const duplicate = add("Do not queue twice", [other.id], nonce);
+  view = hydrateChat(createChat(id), manager.snapshot(id));
+  assert.deepEqual(recover(), [], "the queue has reserved the remaining file");
+  await assert.rejects(duplicate, /already queued/);
+  assert.deepEqual(recover(), [other.id]);
+  assert.deepEqual(view.attachmentRequests, []);
+  assert.equal(manager.removeAttachment(id, other.id), true);
 });
 
 test("a changed attachment blocks the queue until reviewed, including after an app restart", async t => {
@@ -268,7 +332,12 @@ test("a specialist can start fresh and switch between saved conversations withou
   await assert.rejects(manager.openSession(latest, { expectedBot: "aaaaaaaa" }), /belongs/);
   assert.equal((await manager.openSession(second)).botId, bot.id);
   assert.equal(agent.conversation[0].content, "Different task");
-  stageAttachmentFromBytes(manager.get(id).staged, "work.txt", Buffer.from("unsent"));
+  const staged = stageAttachmentFromBytes(manager.get(id).staged, "work.txt", Buffer.from("unsent"));
   await assert.rejects(manager.freshConversation(id), /staged/);
   await assert.rejects(manager.openSession(latest), /staged/);
+  const [batch] = hydrateChat(createChat(id), manager.snapshot(id)).failedSends;
+  assert.deepEqual(batch.attachments.map(file => file.id), [staged.id]);
+  assert.equal(manager.removeAttachment(id, batch.attachments[0].id), true);
+  assert.equal((await manager.freshConversation(id)).botId, bot.id);
+  assert.equal(agent.conversation.length, 0);
 });

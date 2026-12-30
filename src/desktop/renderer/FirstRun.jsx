@@ -3,8 +3,8 @@ import { Icon } from './Icons.jsx';
 import { LogoMark } from './Logo.jsx';
 import { inputsFor, useSubmission } from './EditorForm.jsx';
 import { Button, FormError, CopyButton, Field, Select } from './ui.jsx';
-import { CheckResult, ModelPicker, ClaudeCodeNote, ProviderAddress, useModelQuery, useProviderCheck } from './ProvidersSettings.jsx';
-import { presetModel, findPreset, hasResource, isOtherService, otherService, serviceMenuValue, OTHER_PRESET, editConnection } from '../../provider-presets.js';
+import { CheckResult, ModelPicker, ClaudeCodeNote, ProviderAddress, ServiceChoice, useModelQuery, useProviderCheck } from './ProvidersSettings.jsx';
+import { presetModel, findPreset, hasResource, isOtherService, editConnection } from '../../provider-presets.js';
 import {
   FIRST_RUN_SERVICES, BLANK_CONNECTION, serviceOf, missingForCheck, checkFields, saveFields, checkPassed, connectionAddress, modelQueryReady,
   NO_KEY_REQUEST, KEY_STORAGE_HINT, connectionDraft, checkFailed,
@@ -39,23 +39,6 @@ function WelcomeScreen({ onNext, onImport }) {
       <Button id="first-run-start" variant="primary" onClick={onNext}>Get started</Button>
       <Button id="first-run-import" onClick={onImport}>Import setup</Button>
     </div>
-  </>;
-}
-
-// The service, and for "Other" its API format: both formats are one choice.
-function FirstRunService({ service, hint, onChoose }) {
-  return <>
-    <Field label="AI service" hint={hint}>
-      <Select id="first-run-service" value={serviceMenuValue(service)} onChange={event => onChoose(event.target.value)}>
-        {FIRST_RUN_SERVICES.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-      </Select>
-    </Field>
-    {isOtherService(service) && <Field label="API format">
-      <Select id="first-run-format" value={service === OTHER_PRESET ? 'openai' : 'google'} onChange={event => onChoose(otherService(event.target.value))}>
-        <option value="openai">OpenAI-compatible (chat completions)</option>
-        <option value="google">Google-compatible (Gemini API)</option>
-      </Select>
-    </Field>}
   </>;
 }
 
@@ -125,7 +108,8 @@ function ConnectScreen({ initial, claudeCode, savedId, onSaved, onConnected, onL
   return <form onSubmit={submit} aria-labelledby="first-run-title" aria-busy={saving}>
     <Heading>Connect a model</Heading>
     <fieldset disabled={saving}>
-      <FirstRunService service={values.service} hint={preset?.keyHint} onChoose={chooseService} />
+      <ServiceChoice id="first-run-service" formatId="first-run-format" label="AI service" hint={preset?.keyHint}
+        options={FIRST_RUN_SERVICES} service={values.service} onChoose={chooseService} />
       {service.kind === 'codex' && <p className="first-run-hint">Install Codex and run codex login on this computer. Gizmo uses that sign-in. Test lists the available models.</p>}
       {service.kind === 'claude' && <div className="first-run-hint"><ClaudeCodeNote status={claudeCode} /></div>}
       <div className="first-run-fields">

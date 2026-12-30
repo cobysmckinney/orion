@@ -29,7 +29,7 @@ Some networks limit the default search service. When that happens Gizmo says the
 
 ## A report you can check and refresh
 
-For a reusable report, turn on [Compare sources](../skills-and-subagents.md#optional-skills) for this bot in **Apps & skills → Skills** and ask for a structured report. Gizmo then keeps a list of claims, each with a number, its status, a link, the date the source was published or updated, and the date Gizmo read it. It marks claims as current, aging or stale, shows where sources disagree, and lists what it could not confirm. A claim with no source it read is marked unavailable, and a page with no date is marked undated.
+For a reusable report, turn on [Compare sources](../skills-and-subagents.md#optional-skills) for this bot in **Skills** and ask for a structured report. Gizmo then keeps a list of claims, each with a number, its status, a link, the date the source was published or updated, and the date Gizmo read it. It marks claims as current, aging or stale, shows where sources disagree, and lists what it could not confirm. A claim with no source it read is marked unavailable, and a page with no date is marked undated.
 
 ```
 /skills run evidence-brief Compare the plans and prices of our three project trackers. Make a

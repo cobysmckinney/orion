@@ -1,0 +1,1 @@
+Open Skills in the sidebar to search a bot’s installed and available skills. Choose Add skill to teach or import a procedure. Manage shared accounts in Settings, Accounts and review which bots and tasks a change will affect before you disconnect an app or change scheduled access.

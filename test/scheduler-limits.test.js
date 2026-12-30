@@ -406,3 +406,45 @@ test("a provider that sends nothing shows on the chat's status line, which goes 
   assert.deepEqual(states.slice(from, from + 3), ["No response from Fixture gateway for 30 s", "No response from Fixture gateway for 60 s", "Waiting for response"]);
   assert.deepEqual(activity.filter(([text]) => text.startsWith("No response")), [["No response from Fixture gateway for 30 s", "warning"]], "logged once");
 });
+
+for (const reasoning of [true, false]) {
+  test(`the first answer chunk starts Streaming ${reasoning ? "after reasoning" : "without reasoning"} and provider silence restores it`, async () => {
+    const { createDesktopUI } = await import("../src/desktop/ui.js");
+    const { createChat, applyChatEvent, liveLabel } = await import("../src/desktop/renderer/chat-store.js");
+    const states = [], chunks = [];
+    let beforeAnswer;
+    let chat = createChat("chat-000000000001");
+    const ui = createDesktopUI(event => {
+      if (event.type === "state") states.push(event.phase);
+      chat = applyChatEvent(chat, event);
+    });
+    const agent = createAgent(ui, { processHooks: false, loadCustomTools: async () => [],
+      executeLlmCall: async (_messages, onText, _signal, options) => {
+        if (reasoning) {
+          options.onReasoning("First thought.");
+          options.onReasoning(" More.");
+        }
+        onText("");
+        beforeAnswer = chat.phase;
+        for (const text of ["Here ", "it is."]) {
+          onText(text);
+          ui.flush();
+          chunks.push([chat.entries.at(-1).text, chat.phase, liveLabel(chat.entries, chat.phase)]);
+        }
+        if (reasoning) options.onReasoning(" Late note.");
+        options.onSilence({ provider: "Fixture gateway", seconds: 30 });
+        options.onSilence(null);
+        return finishReply({ role: "assistant", content: "Here it is." }, "stop");
+      } });
+    try {
+      await agent.start();
+      await agent.submit("Hello");
+      assert.equal(beforeAnswer, reasoning ? "Thinking" : "Waiting for response");
+      assert.deepEqual(chunks, [["Here ", "Streaming", "Writing"], ["Here it is.", "Streaming", "Writing"]]);
+      const from = states.lastIndexOf("Waiting for response");
+      assert.deepEqual(states.slice(from), ["Waiting for response", ...(reasoning ? ["Thinking"] : []),
+        "Streaming", "No response from Fixture gateway for 30 s", "Streaming", "Ready"]);
+      assert.equal(chat.busy, false);
+    } finally { await agent.quit(); }
+  });
+}

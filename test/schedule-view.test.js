@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { schedulerNotice, scheduleLoadError, jobErrorText, describeSchedule, schedulePreview, scheduleFrom, whenFromSchedule, DEFAULT_WHEN, DAYS,
+import { previewTimes, previewStateText } from "../src/desktop/renderer/schedule-preview-view.js";
+import { schedulerNotice, scheduleLoadError, jobErrorText, describeSchedule, scheduleFrom, whenFromSchedule, DEFAULT_WHEN, DAYS,
   scheduleFileNoticeText, scheduleFileNoticeDismissed, dismissScheduleFileNotice } from "../src/desktop/renderer/schedule-view.js";
 
 // --- A schedule's text and the When fields (#263) ------------------------------
@@ -47,30 +48,34 @@ test("a schedule in words", () => {
 
 test("the preview uses the scheduler’s local clock, limits and spelling rules", () => {
   const now = new Date(2026, 11, 18, 8, 30).getTime(); // Friday
-  assert.equal(schedulePreview("0 8 * * 1-5", null, now).at, new Date(2026, 11, 21, 8).getTime());
-  const next = schedulePreview("at 2027-01-01 08:15", null, now);
+  assert.equal(previewTimes("0 8 * * 1-5", null, now).runs[0].at, new Date(2026, 11, 21, 8).getTime());
+  const next = previewTimes("at 2027-01-01 08:15", null, now).runs[0];
   assert.equal(next.at, new Date(2027, 0, 1, 8, 15).getTime());
   assert.match(next.text, /2027/);
-  assert.match(schedulePreview("at 2026-12-18 08:30", null, now).error, /future/);
-  assert.match(schedulePreview("at 2026-02-30 08:30", null, now).error, /Invalid date/);
-  assert.match(schedulePreview("every 4m", null, now).error, /5 minutes/);
-  assert.match(schedulePreview("every 367d", null, now).error, /366 days/);
-  assert.equal(schedulePreview("every 1440 minutes", null, now).at, now + 86_400_000);
-  assert.match(schedulePreview("61 * * * *", null, now).error, /out of range/);
-  assert.match(schedulePreview("0 8 31 2 *", null, now).error, /future/);
+  assert.match(previewTimes("at 2026-12-18 08:30", null, now).error, /future/);
+  assert.match(previewTimes("at 2026-02-30 08:30", null, now).error, /Invalid date/);
+  assert.match(previewTimes("every 4m", null, now).error, /5 minutes/);
+  assert.match(previewTimes("every 367d", null, now).error, /366 days/);
+  assert.equal(previewTimes("every 1440 minutes", null, now).runs[0].at, now + 86_400_000);
+  assert.match(previewTimes("61 * * * *", null, now).error, /out of range/);
+  assert.match(previewTimes("0 8 31 2 *", null, now).error, /future/);
   assert.equal(describeSchedule("0 99 * * *"), "0 99 * * *");
   assert.equal(describeSchedule("every 10 moose"), "every 10 moose");
-  assert.deepEqual(schedulePreview(null, null, now), {});
+  assert.deepEqual(previewTimes(null, null, now), { runs: [] });
 });
 
-test("renaming a task shows its existing next run. A paused or completed job promises no run", () => {
+test("the editor keeps an unchanged slot and labels hypothetical run times", () => {
   const now = new Date(2026, 11, 18, 8, 30).getTime();
   const job = { schedule: "every 2 hours", nextRunAt: new Date(now + 10_000).toISOString(), enabled: true };
-  assert.equal(schedulePreview("every 2h", job, now).at, now + 10_000);
-  assert.equal(schedulePreview("every 3h", job, now).at, now + 3 * 3_600_000);
-  assert.deepEqual(schedulePreview("every 2h", { ...job, runsDisabled: true }, now), {});
-  assert.deepEqual(schedulePreview("every 2h", { ...job, enabled: false }, now), {});
-  assert.deepEqual(schedulePreview("at 2026-12-15 08:00", { schedule: "once 2026-12-15T8:00", enabled: false }, now), {});
+  assert.equal(previewTimes("every 2h", job, now).runs[0].at, now + 10_000);
+  assert.equal(previewTimes("every 3h", job, now).runs[0].at, now + 3 * 3_600_000);
+  const disabled = { ...job, runsDisabled: true };
+  assert.equal(previewTimes("every 2h", disabled, now).runs[0].at, now + 10_000);
+  assert.match(previewStateText({ item: disabled }), /administrator/);
+  const paused = { ...job, enabled: false };
+  assert.equal(previewTimes("every 2h", paused, now).runs[0].at, now + 2 * 3_600_000);
+  assert.match(previewStateText({ item: paused }), /resumed it now/);
+  assert.match(previewTimes("at 2026-12-15 08:00", { schedule: "once 2026-12-15T8:00", enabled: false }, now).error, /future/);
 });
 
 test("blocked scheduler shows a warning with its reason instead of the default note", () => {

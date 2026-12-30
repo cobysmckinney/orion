@@ -63,6 +63,43 @@ test('the bridge accepts only a bounded query with a known filter and a valid ch
   assert.deepEqual(await search(), { items: [], next: null, incomplete: false });
 });
 
+test('an older search hit in an open chat points to the page in the save, beyond the live excerpt', async () => {
+  const messages = Array.from({ length: 100 }, (_, i) => message((i === 4 ? 'buried-needle' : 'row ' + i).padEnd(40_000, '.')));
+  const conversationId = 'long-chat';
+  const saved = saveSession({ messages, conversationId, toolMode: 'native' });
+  const live = { id: main, botId: null, lastActivity: Date.now(),
+    agent: { conversationId, conversation: messages, recoveryId: saved.id, toolMode: 'native' } };
+  const { search, call } = host(null, [live]);
+  const [match] = (await search('buried-needle', 'chats')).items;
+  assert.equal(match.chatId, main);
+  assert.equal(match.previewMatch, true);
+  assert.ok(match.page > 0);
+  const page = await call('detail', main, match.sessionId, match.page);
+  assert.match(page.report, /buried-needle/);
+  assert.ok(page.truncated && page.report.length < 40_000);
+});
+
+test('paging without a recovery file reads only the active conversation and only visible prose', async () => {
+  const agent = { recoveryId: 'unsaved-chat', toolMode: 'native', conversation: [
+    message('Earlier question'), { role: 'tool', content: 'hidden tool result' },
+    { role: 'assistant', content: 'Earlier reply' }, message('x'.repeat(150_000)),
+  ] };
+  const { call, chats, search } = host(null, [{ id: main, botId: null, lastActivity: Date.now(), agent }]);
+  chats.get = id => ({ id, agent });
+  const [match] = (await search('Earlier reply', 'chats')).items;
+  assert.equal(match.previewMatch, true);
+  assert.equal(match.sessionId, agent.recoveryId);
+  const page = await call('detail', main, match.sessionId, 0);
+  assert.match(page.report, /Earlier question[^]*Earlier reply/);
+  assert.doesNotMatch(page.report, /hidden tool result/);
+  assert.ok(page.pageCount > 2);
+  assert.throws(() => call('detail', other, agent.recoveryId, 0), /Open this bot/);
+  await assert.rejects(call('detail', main, 'different-chat', 0), /no longer available/);
+  const pending = call('detail', main, agent.recoveryId, 1);
+  agent.recoveryId = 'new-chat';
+  await assert.rejects(pending, /no longer available/);
+});
+
 test('All bots groups and joins within each owner and grants only the visible saved conversations', async () => {
   const a = profile('Books'), b = profile('Trips');
   const conversationId = 'same-conversation';
@@ -98,6 +135,33 @@ test('All bots groups and joins within each owner and grants only the visible sa
   assert.deepEqual(again.items.map(row => row.sessionId), [second.id]);
   call('cancel', main);
   assert.throws(() => call('detail', main, second.id, 0, again.items[0].reference), /no longer available/);
+});
+
+test('an expanded History preview follows its saved conversation, even if the live chat closes or starts over (#1161)', () => {
+  const row = { type: 'chat', owner: 'main', chatId: main, sessionId: 'archive' };
+  assert.equal(historyKey(row), historyKey({ ...row, chatId: undefined, title: 'New title' }));
+  assert.notEqual(historyKey(row), historyKey({ ...row, sessionId: 'replacement' }));
+});
+
+test('refreshing the same History page keeps an in-flight detail and only the references still listed (#1161)', async () => {
+  const bot = profile('Trips');
+  const { id } = saveSession({ botChat: bot.id, messages: [message('Travel quotes')] });
+  const { search, call } = host();
+  const refresh = () => search('quotes', 'chats', 0, 'all');
+  const { items: [row] } = await refresh();
+  const [detail, updated] = await Promise.all([call('detail', main, id, 0, row.reference), refresh()]);
+  assert.match(detail.report, /Travel quotes/);
+  assert.equal(updated.items[0].reference, row.reference);
+  const stale = call('detail', main, id, 0, row.reference);
+  const anotherPage = search('quotes', 'chats', 1000, 'all');
+  await assert.rejects(stale, /no longer available/);
+  await anotherPage;
+  const { items: [back] } = await refresh();
+  assert.notEqual(back.reference, row.reference, 'returning to the same page does not revive retired references');
+  const { deleteSession } = await import('../src/sessions.js');
+  deleteSession(id);
+  assert.deepEqual((await refresh()).items, []);
+  assert.throws(() => call('detail', main, id, 0, back.reference), /no longer available/);
 });
 
 test('matching memory details and skill procedures stay in the correct bot library', async () => {

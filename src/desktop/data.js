@@ -4,15 +4,16 @@
 import { isRecord as record } from '../is-record.js';
 import { readdirSync } from 'node:fs';
 import { writeWholeFile } from '../core/store.js';
+import { createWorkerQueue } from '../worker-queue.js';
 import { listMemories, memoryRevision, setMemoryRecall, saveMemoryAsync, deleteMemoryAsync, MEMORY_TYPES } from '../memory.js';
 import { isBotId } from '../bot-tasks.js';
 import { isEventTask } from '../event-task.js';
-import { eventView } from '../event-triggers.js';
+import { eventView, resumeEventTask } from '../event-triggers.js';
 import { BRIEF_SCOPE, briefFields, isBriefFollowUp, isDailyBrief } from '../daily-brief.js';
 import { botKnowledge, knowledgeDirectory, withBotKnowledge } from '../bot-knowledge.js';
 import { recallFilter } from '../learning/recall.js';
 export { relatedMemories } from '../memory.js';
-import { readJobs, addJobAsync, setJobEnabledAsync, queueJobRunAsync, findJob, isBotJob, updateJobAsync, isWaitingForNetwork, scheduleFileNotice, jobApprovalMode, jobRunMode, isRunNow, oneOffRan } from '../schedule.js';
+import { readJobs, addJobAsync, setJobEnabledAsync, queueJobRunAsync, findJob, isBotJob, updateJobAsync, isWaitingForNetwork, scheduleFileNotice, jobApprovalMode, jobRunMode, taskTiming } from '../schedule.js';
 import { botFromScheduledTaskAsync } from '../bots.js';
 import { reportHistory, markResultsSeen, taskHistory } from './run-summaries.js';
 import { reportView } from './run-summary-reader.js';
@@ -30,7 +31,7 @@ import { listDebugPacks } from '../debug.js';
 import { eventLogSummary } from '../event-log.js';
 import { readTunables } from '../config.js';
 import { skillUseCounts } from '../learning/skill-store.js';
-import { undoLearnedMemoryAsync } from '../learning/memory-undo.js';
+import { availableMemoryUndos, undoLearnedMemoryAsync } from '../learning/memory-undo.js';
 import { listSessions } from '../sessions.js';
 import { recordDiagnostic } from '../diagnostics.js';
 import { machinePolicy, SCHEDULE_BLOCKED } from '../machine-policy.js';
@@ -85,12 +86,16 @@ function learnedFromView(id, sessions) {
 // no learned memory to attribute.
 export function memoriesView(sessions) {
   const records = listMemories();
+  const undos = records.some(memory => memory.replaces || memory.restoreVersion)
+    ? availableMemoryUndos(new Map(records.map(memory => [memory.name, memory]))) : null;
   const sources = records.some(memory => memory.learned_from) ? memorySources(sessions ?? listSessions()) : null;
   return records.map(memory => ({
     name: memory.name, description: memory.description, type: memory.type, updated: memory.updated, content: memory.content,
     provenance: memory.provenance, project: memory.project ?? null, application: memory.application ?? null,
     observedAt: memory.observed_at ?? null, status: memory.status, replaces: memory.replaces ?? null, replacedBy: memory.replaced_by ?? null,
     learnedFrom: learnedFromView(memory.learned_from, sources), revision: memoryRevision(memory),
+    ...(memory.status === 'active' && (memory.replaces || memory.restoreVersion) && undos?.has(memory.name) &&
+      { undoVersion: undos.get(memory.name) }),
     ...(memory.auto_recall === "off" && { excluded: true }),
   })).sort((a, b) => b.updated.localeCompare(a.updated));
 }
@@ -153,9 +158,7 @@ export function jobModeView(job) {
 // neither a queued slot nor a stale network wait is a promise to run.
 export function jobTimingView(job, policy = machinePolicy()) {
   const paused = Boolean(policy.disableScheduledRuns);
-  return { enabled: job.enabled, nextRunAt: paused ? null : job.next_run_at, lastRunAt: job.last_run_at,
-    ...(!paused && isRunNow(job) && { runNow: true, pauseAfterRun: Boolean(job.pause_after_run) }),
-    ...(oneOffRan(job) && { completedOneOff: true }),
+  return { ...taskTiming(job, Date.now(), paused),
     waitingForNetwork: !paused && isWaitingForNetwork(job), ...(paused ? { runsDisabled: true } : {}) };
 }
 
@@ -230,12 +233,19 @@ export function scheduleView(prepared) {
 
 export const scheduleViewAsync = () => reportView(scheduleView);
 
+function desktopLastDay(fields, job = null) {
+  if (fields.lastDay === undefined && !job?.last_day) return {};
+  if (!(fields.lastDay === null && job?.last_day) && !shortText(fields.lastDay, 10)) throw new Error('Choose a valid Last day.');
+  if (!shortText(fields.timingReview, 1024)) throw new Error('Review a fresh schedule preview before saving.');
+  return { lastDay: fields.lastDay, timingReview: fields.timingReview };
+}
+
 export function desktopTask(fields) {
   if (!record(fields) || !shortText(fields.name, 200) || !shortText(fields.schedule, 200) || !shortText(fields.prompt, 8_000)) {
     throw new Error('Invalid scheduled task.');
   }
   const { name, schedule, prompt } = fields;
-  const task = { name, schedule, prompt };
+  const task = { name, schedule, prompt, ...desktopLastDay(fields) };
   if (fields.notificationMode !== undefined) task.notificationMode = checkNotificationMode(fields.notificationMode);
   if (fields.scope === BRIEF_SCOPE) return { ...task, ...briefFields(fields.briefSource) };
   if (isBriefFollowUp(fields) && fields.briefSource === undefined) return { ...task, scope: fields.scope, approvalMode: 'ask' };
@@ -255,7 +265,7 @@ export async function createJobFromDesktop(fields, workspace) {
 // creation; a direct job, which runs without a model, takes name and
 // schedule only) | make-bot (the
 // task becomes a bot with the same id; the view's `bot` is its id).
-export async function jobActionFromDesktop(id, action, payload = null) {
+export async function jobActionFromDesktop(id, action, payload = null, reviewMissed) {
   const job = shortText(id, 40) && findJob(id);
   if (!job || isBotJob(job)) throw new Error('That scheduled task no longer exists.');
   if (action === 'edit') {
@@ -266,6 +276,7 @@ export async function jobActionFromDesktop(id, action, payload = null) {
     }
     await updateJobAsync(id, direct ? { name: payload.name, schedule: payload.schedule }
       : { name: payload.name, schedule: payload.schedule, prompt: payload.prompt,
+          ...desktopLastDay(payload, job),
           notificationMode: payload.notificationMode,
           ...(isDailyBrief(job) && payload.briefSource !== undefined && { briefSource: payload.briefSource }) });
     return scheduleViewAsync();
@@ -273,6 +284,7 @@ export async function jobActionFromDesktop(id, action, payload = null) {
   if (action === 'make-bot') { await botFromScheduledTaskAsync(id); return { ...await scheduleViewAsync(), bot: id }; }
   if (action === 'seen') { await markResultsSeen(id, payload); return scheduleViewAsync(); }
   if (action === 'pause') await setJobEnabledAsync(id, false);
+  else if (action === 'resume' && isEventTask(job)) await resumeEventTask(job, { reviewMissed });
   else if (action === 'resume') await setJobEnabledAsync(id, true);
   // A run in progress is stopped with the task.
   else if (action === 'remove') await removeScheduledJobAsync(id, (_, current) => {
@@ -394,12 +406,13 @@ export function diagnosticsView() {
   return { packs: listDebugPacks().slice(0, 12), logs: eventLogSummary(), folders: { debug: DEBUG_DIR, logs: LOG_DIR }, dataFolder: DATA_DIR_LABEL };
 }
 
-// The renderer already has the schedule and reports. Only fetch Gizmo’s
-// library counts and policy here so each job is read once per refresh.
+// Policy is needed on every page, even if the library is slow or unavailable.
 export function overviewView(policy = machinePolicy()) {
-  return {
-    memories: listMemories().filter(memory => memory.status !== 'replaced').length,
-    personalSkills: readUserSkills().length,
-    ...(policy.managed ? { policy } : {}),
-  };
+  return policy.managed ? { policy } : {};
 }
+
+// Only Gizmo's Welcome brief shows these. Keep the parsers' caches warm
+// between refreshes. A read can repair a damaged store, so let it finish.
+const countLibrary = createWorkerQueue(new URL('./library-counts-worker.js', import.meta.url),
+  { label: 'Library counts', timeoutMs: 30_000, cooperative: true, scoped: false });
+export const libraryCounts = () => countLibrary();

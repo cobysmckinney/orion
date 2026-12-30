@@ -10,6 +10,7 @@ import { TaskQueue } from './TaskQueue.jsx';
 import { PromptCard } from './ApprovalCard.jsx';
 import { Greeting, Welcome } from './Welcome.jsx';
 import { ChatMenu } from './ChatMenu.jsx';
+import { SavedChat } from './HistoryPage.jsx';
 import { Message } from './Message.jsx';
 import { Turn, Spinner } from './Turn.jsx';
 import { restoredRequest } from './turns.js';
@@ -18,10 +19,10 @@ import { invitationPeers } from '../../bot-mentions.js';
 import { SidePanel, SIDE_CLOSE_MS } from './SidePanel.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { BRAND } from './brand.js';
-import { chatStatusView, chatTitle, pendingRestore, livePhase } from './chat-store.js';
+import { chatActivity, chatStatusView, chatTitle, pendingRestore, livePhase } from './chat-store.js';
 import { mayTakeFocus } from './focus-policy.js';
 import { sentMessages } from './composer-input.js';
-import { Button, useChange, RenameField } from './ui.jsx';
+import { Button, useChange, useLatest, RenameField } from './ui.jsx';
 import { DeleteChatPrompt } from './Dialogs.jsx';
 import { useChatActions } from './chat-actions.js';
 import { withShortcut } from '../shortcuts.js';
@@ -84,29 +85,44 @@ function useFirstMessage(count, latest) {
   return first;
 }
 
+// Read only the requested page, outside the live list. Neither paging nor
+// searching replaces the chat, its composer, or a question waiting below.
+function EarlierMessages({ chatId, sessionId }) {
+  const actions = useChatActions();
+  const [open, setOpen] = useState(false);
+  return <section className="earlier-messages" aria-label="Earlier messages">
+    <div className="wrap-row">
+      {sessionId ? <Button small aria-expanded={open} onClick={() => setOpen(value => !value)}>
+        {open ? 'Hide earlier messages' : 'Read earlier messages'}</Button> : <span className="subtext">Earlier messages are hidden.</span>}
+      <Button small variant="text" icon="search" onClick={() => actions.navigate('bot-history')}>Search history</Button>
+    </div>
+    {open && sessionId && <div className="history-body"><SavedChat chatId={chatId} row={{ sessionId }} /></div>}
+  </section>;
+}
+
 // Restored rows before the first live turn are stable across streaming
 // updates. Give Chromium a block to skip, and let React skip the whole
-// prefix. Keep the last row outside it for Retry and the next reply.
+// prefix. Keep block boundaries fixed as older messages leave so retained
+// rows stay mounted, including the reader's text selection.
 const BLOCK_ROWS = 32;
-const SavedMessages = memo(function SavedMessages({ groups, count, first, author, onLearnedAction, onHelp }) {
+const SavedMessages = memo(function SavedMessages({ groups, count, dropped, first, author, onLearnedAction, onRetry, onHelp }) {
   const blocks = [];
-  for (let start = 0; start < count; start += BLOCK_ROWS) {
+  for (let start = -(dropped % BLOCK_ROWS); start < count; start += BLOCK_ROWS) {
     const rows = [];
-    for (let index = start; index < start + BLOCK_ROWS; index++) {
+    for (let index = Math.max(0, start); index < Math.min(count, start + BLOCK_ROWS); index++) {
       const { entry } = groups[index];
       rows.push(index < first ? <div key={entry.id} className="earlier-message" aria-hidden="true" />
         : <Message key={entry.id} entry={entry} onLearnedAction={onLearnedAction} author={author}
-            request={restoredRequest(groups, index)} onRetry={null} onHelp={onHelp} />);
+            request={restoredRequest(groups, index)} onRetry={index === count - 1 ? onRetry : null} onHelp={onHelp} />);
     }
-    blocks.push(<div key={groups[start].entry.id} data-message-count={BLOCK_ROWS}
-      className="saved-messages" style={{ '--row-count': BLOCK_ROWS }}>{rows}</div>);
+    blocks.push(<div key={dropped + start} data-message-count={rows.length}
+      className="saved-messages" style={{ '--row-count': rows.length }}>{rows}</div>);
   }
   return blocks;
 }, (before, after) => {
-  if (before.count !== after.count || before.first !== after.first || before.author !== after.author ||
-      before.onLearnedAction !== after.onLearnedAction || before.onHelp !== after.onHelp) return false;
-  // restoredRequest also looks at the first entry after the block.
-  for (let index = 0; index <= before.count; index++) {
+  if (before.count !== after.count || before.dropped !== after.dropped || before.first !== after.first || before.author !== after.author ||
+      before.onLearnedAction !== after.onLearnedAction || before.onRetry !== after.onRetry || before.onHelp !== after.onHelp) return false;
+  for (let index = 0; index < before.count; index++) {
     if (before.groups[index] !== after.groups[index]) return false;
   }
   return true;
@@ -114,11 +130,10 @@ const SavedMessages = memo(function SavedMessages({ groups, count, first, author
 
 // onRetry: Try again on the last message, when it is a failed request and
 // the chat is idle (null otherwise). onHelp: opens a Help topic.
-const Conversation = memo(function Conversation({ groups, latest, turns, currentTurn, phase, phaseSince, needsUser, reasoning, onLearnedAction, onRevealFile, onOpenArtifact, onHistory, author, onRetry, onHelp }) {
+const Conversation = memo(function Conversation({ groups, dropped, latest, turns, currentTurn, phase, phaseSince, needsUser, reasoning, onLearnedAction, onRevealFile, onOpenArtifact, onHistory, author, onRetry, onHelp }) {
   const first = useFirstMessage(groups.length, latest);
   let count = 0;
-  while (count + 1 < groups.length && !groups[count].turnId) count++;
-  count -= count % BLOCK_ROWS;
+  while (count < groups.length && !groups[count].turnId) count++;
   const lastPart = new Map();
   // A verification notice can follow the last reply. Its task is still the
   // one whose evidence the main process holds.
@@ -133,8 +148,8 @@ const Conversation = memo(function Conversation({ groups, latest, turns, current
   const waitingTurn = currentTurn && turns[currentTurn] && !turns[currentTurn].finishedAt &&
     !lastPart.has(currentTurn) ? turns[currentTurn] : null;
   return <div id="messages" role="group" aria-label="Messages" onCopy={copyMessageSelection}>
-    {count > 0 && <SavedMessages groups={groups} count={count} first={first} author={author}
-      onLearnedAction={onLearnedAction} onHelp={onHelp} />}
+    {count > 0 && <SavedMessages groups={groups} count={count} dropped={dropped} first={first} author={author}
+      onLearnedAction={onLearnedAction} onRetry={count === groups.length ? onRetry : null} onHelp={onHelp} />}
     {groups.slice(count).map((group, offset) => {
       const index = count + offset;
       if (index < first) return <div key={`earlier-${index}`} className="earlier-message" aria-hidden="true" />;
@@ -265,6 +280,10 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   const conversation = useRef(null);
   const input = useRef(null);
   const following = useRef(savedScroll?.following ?? true);
+  const anchor = useRef(savedScroll?.anchor);
+  const earlier = chat.entries[0]?.id === 'truncated';
+  const groups = useMemo(() => earlier ? chat.groups.slice(1) : chat.groups, [chat.groups, earlier]);
+  const shownGroups = useLatest(groups);
   // The scroll position last seen, to tell the reader scrolling up from
   // content growing below.
   const lastTop = useRef(0);
@@ -283,16 +302,19 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
     lastTop.current = node.scrollTop;
   };
   const [atBottom, setAtBottom] = useState(savedScroll?.following ?? true);
-  const rememberScroll = node => actions.saveScroll(chat.id, following.current ? { following: true } :
-    { following: false, top: node.scrollTop, anchor: findAnchor(node, messageList()) });
-  // A follow-up handed back while this chat was not on screen is still owed
-  // to its message box (a request to compose something else comes first).
-  const [draft, setDraft] = useState(() => composeRequest ?? pendingRestore(chat));
-  // A chat another Gizmo process is finishing: Stop works, input waits.
-  const backgroundWork = summary?.background === true;
-  const workspaceMismatch = summary?.workspaceMismatch === true;
-  const busy = chat.busy || backgroundWork;
-  const waiting = Boolean(chat.prompt) || backgroundWork || workspaceMismatch;
+  const rememberScroll = node => {
+    anchor.current = following.current ? null : findAnchor(node, messageList(), shownGroups.current);
+    actions.saveScroll(chat.id, following.current ? { following: true } :
+      { following: false, top: node.scrollTop, anchor: anchor.current });
+  };
+  // A restore stays in the store until the composer accepts it or keeps it
+  // as unsent. An explicit request comes first, including when opening a chat.
+  const [openingNonce] = useState(chat.restoreInput?.nonce);
+  const [starter, setStarter] = useState(null);
+  const restore = useMemo(() => chat.restoreInput?.nonce === openingNonce ? pendingRestore(chat) : chat.restoreInput,
+    [chat.restoreInput, openingNonce]);
+  const draft = composeRequest ?? starter ?? restore;
+  const { backgroundWork, workspaceMismatch, busy, waiting, empty } = chatActivity(chat, summary);
   const title = bot?.name || chatTitle(summary);
   const activeTurn = chat.currentTurn && chat.turns[chat.currentTurn] && !chat.turns[chat.currentTurn].finishedAt;
   // Stable per chat (ChatView is keyed by chat id), so the memoized conversation keeps its props.
@@ -321,24 +343,24 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
     actions.saveSelection(chat.id, input.current);
   }, []);
 
-  // Restore this chat's scroll position (or follow its latest output).
+  // Restore the same row after a switch or a change to the start of the window.
   useLayoutEffect(() => {
     const node = conversation.current;
     if (!node) return undefined;
     if (following.current) { pinToBottom(); return undefined; }
-    const release = scrollToAnchor(node, messageList(), savedScroll.anchor);
-    if (!release) node.scrollTop = savedScroll.top ?? 0;
+    const release = scrollToAnchor(node, messageList(), anchor.current, shownGroups.current);
+    if (!release) node.scrollTop = savedScroll?.top ?? 0;
     lastTop.current = node.scrollTop;
     if (!release) return undefined;
     // Once the view has been drawn the item is on screen and stays laid out.
     let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(release); });
     return () => { cancelAnimationFrame(frame); release(); };
-  }, []);
+  }, [chat.dropped]);
+  useEffect(() => { if (!chat.prompt) input.current?.focus(); }, []);
   useEffect(() => {
-    if (!chat.prompt) input.current?.focus();
     if (composeRequest) actions.consumeCompose(composeRequest);
-    else if (chat.restoreInput) actions.inputRestored(chat.id, chat.restoreInput.nonce);
-  }, []);
+    else if (starter) setStarter(null);
+  }, [composeRequest, starter]);
   // Keep scrolling with new output only while the reader is at the bottom.
   useLayoutEffect(() => { if (following.current) pinToBottom(); }, [chat.groups, chat.prompt, chat.plan, chat.followUp]);
   // The same when the conversation or its pane changes size without new
@@ -351,8 +373,6 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
     if (node.firstElementChild) observer.observe(node.firstElementChild);
     return () => observer.disconnect();
   }, []);
-  useChange(chat.restoreInput, value => { if (value) { setDraft(value); actions.inputRestored(chat.id, value.nonce); } });
-  useChange(composeRequest, value => { if (value) { setDraft(value); actions.consumeCompose(value); } });
   // A finished reply offers the message box focus; it is not taken from
   // another field the user is in (a chat being renamed, the address bar).
   useChange(chat.focusRequest, () => { if (mayTakeFocus(document.activeElement, { ownField: input.current })) input.current?.focus(); });
@@ -374,9 +394,8 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   };
   const jumpToLatest = () => { following.current = true; setAtBottom(true); pinToBottom(); };
   const submit = (...args) => { following.current = true; setAtBottom(true); return actions.submit(chat.id, ...args); };
-  const empty = !chat.entries.length && !busy && !waiting;
   const canClear = !workspaceMismatch && !summary?.pending && (chat.entries.length || chat.side || chat.followUp) && chat.side?.status !== 'answering';
-  const start = text => setDraft({ text, starter: true });
+  const start = text => setStarter({ text, starter: true });
   // Up-arrow recall reads sent messages only when the key is pressed.
   const entries = useRef(chat.entries);
   entries.current = chat.entries;
@@ -438,8 +457,9 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
         <ErrorBoundary area="conversation">
         <SpeakingBot.Provider value={bot?.id}>
         <ReplyChat.Provider value={chat.id}>
+        {earlier && <EarlierMessages key={summary?.sessionId} chatId={chat.id} sessionId={summary?.sessionId} />}
         <Conversation key={chat.hydrated} latest={atBottom}
-          groups={chat.groups} turns={chat.turns} currentTurn={chat.currentTurn} phase={phase} phaseSince={chat.phaseSince} reasoning={chat.reasoning}
+          groups={groups} dropped={chat.dropped} turns={chat.turns} currentTurn={chat.currentTurn} phase={phase} phaseSince={chat.phaseSince} reasoning={chat.reasoning}
           needsUser={Boolean(chat.prompt || summary?.browserWait || summary?.browserPaused)} onLearnedAction={onLearnedAction} onRevealFile={onRevealFile} onOpenArtifact={onOpenArtifact} author={bot?.name}
           onHistory={busy || waiting ? null : onHistory} onRetry={busy || waiting ? null : retry} onHelp={onHelp} />
         </ReplyChat.Provider>
@@ -448,6 +468,7 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
         <QueuedFollowUp followUp={chat.followUp} reader={bot?.name} />
         </ChatReferences.Provider>
         {chat.prompt && <ErrorBoundary area="prompt"><PromptCard prompt={chat.prompt} onAnswer={value => actions.answer(chat.id, chat.prompt.id, value)}
+          draft={chat.questionDraft} onDraft={text => actions.draftAnswer(chat.id, chat.prompt.id, text)}
           onCredential={value => actions.answerCredential(chat.id, chat.prompt.id, value)} /></ErrorBoundary>}
       </div>
     </div>
@@ -476,10 +497,11 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
       <div className="composer-dock">
         <Composer key={chat.id} chatId={chat.id} chats={chats} busy={busy} waiting={waiting} workspaceMismatch={workspaceMismatch}
           covered={covered} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}
+          hydrated={chat.hydrated} recoveringFiles={chat.attachmentRequests.length > 0}
           failedSends={chat.failedSends} conversationId={summary?.conversationId} hasQueue={!!summary?.pending} turn={chat.currentTurn} conversation={chat.conversation}
           onFailed={payload => actions.sendFailed(chat.id, payload)} onResolve={(...args) => actions.resolveSend(chat.id, ...args)}
+          onRestored={(nonce, occupied) => actions.inputRestored(chat.id, nonce, occupied)}
           onRules={() => actions.navigate('settings', 'permissions')}
-          onUnsent={(text, attached) => actions.restoreUnsent(chat.id, text, attached)}
           onDraft={value => actions.saveDraft(chat.id, value)} onSubmit={submit} onUpdate={(text, turn) => actions.updateTask(chat.id, text, turn)}
           onSide={question => actions.sideQuestion(chat.id, question)} sideOpen={sideId !== null} onCloseSide={closeSide}
           onStop={() => actions.stop(chat.id)} onError={report} draft={draft} attachRequest={attachRequest} inputRef={input}

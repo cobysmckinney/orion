@@ -1,0 +1,1 @@
+When you set up a Gmail reply watch, you can still search by subject if the first list fails to load. Gizmo shows available conversations, warns when the list is incomplete and checks the whole thread before saving.

@@ -1,4 +1,5 @@
 import { decideApproval, loadApprovalRules } from '../approvals.js';
+import { schedulingGuard } from '../config.js';
 import { machinePolicy, SCHEDULE_BLOCKED, toolDisabled } from '../machine-policy.js';
 import { addJobAsync, findJob, updateJobsAsync } from '../schedule.js';
 import { WATCH_MODES } from '../outlook-watch.js';
@@ -16,6 +17,7 @@ const literal = text => "'" + text.replaceAll("'", "''") + "'";
 const incomplete = 'Could not check the whole Outlook thread. Check the mailbox before trying again.';
 const accountGap = 'The Microsoft 365 sign-in changed or expired. Check Accounts and create a new watch for this mailbox.';
 const permissionGap = 'Microsoft 365 reads need permission. Check your rules before watching a thread.';
+const watchProblem = error => [accountGap, permissionGap, SCHEDULE_BLOCKED].includes(error?.message) ? error.message : incomplete;
 
 function outlookLink(value) {
   try {
@@ -40,9 +42,7 @@ function reader(connection, expected, send, job, guard) {
   const account = { username, cloud, tenant, signed_in_at };
   if (expected && !sameGraphAccount(expected, account)) throw new Error(accountGap);
   const signal = AbortSignal.timeout(45000);
-  function check(args) {
-    guard?.();
-    if (job && !sameWatch(findJob(job.id), job)) throw new Error(incomplete);
+  function verifyAccess(args) {
     const current = session.status();
     if (!current.persistent || !current.signedIn || !sameGraphAccount(account, current.account)) throw new Error(accountGap);
     const policy = machinePolicy();
@@ -52,20 +52,26 @@ function reader(connection, expected, send, job, guard) {
       readOnly: true, rules, alwaysConfirm: policy.requireApproval.includes('graph_request'),
     }).decision !== 'allow') throw new Error(permissionGap);
   }
+  function check(args) {
+    guard?.();
+    if (job && !sameWatch(findJob(job.id), job)) throw new Error(incomplete);
+    verifyAccess(args);
+  }
   async function get(path, query) {
     const args = { method: 'GET', path, query };
     const beforeRequest = () => check(args);
     beforeRequest();
     let offline = false;
-    const result = await send(args, { session, expectedAccount: account, forReview: true, signal, beforeRequest,
+    const result = await send(args, { session, expectedAccount: account, forReview: true, forWatch: !!job, signal, beforeRequest,
       onRequest: ({ status }) => { offline = status === 0; } });
     if (result.sign_in_required || result.sign_in_expired || result.status === 401 ||
         !sameGraphAccount(account, session.status().account)) throw new Error(accountGap);
-    if (offline || result.status === 408 || result.status === 429 || result.status >= 500) throw new InboxUnavailable();
+    if (result.renewal_unavailable || offline || result.status === 0 || result.status === 408 ||
+        result.status === 429 || result.status >= 500) throw new InboxUnavailable();
     if (result.error || result.status !== 200 || result.truncated) throw new Error(incomplete);
     return result;
   }
-  return { account, get, check };
+  return { account, get, check, verifyAccess };
 }
 
 async function selfAddresses(get, account) {
@@ -210,22 +216,30 @@ export async function checkOutlook(job, { connection = sharedGraphConnection(), 
   update = updateJobsAsync, now = Date.now } = {}) {
   const watch = job.outlook;
   const quiet = { outcome: 'Finished', quiet: true };
-  if (!job.enabled || watch.closed || !sameWatch(findJob(job.id), job)) return quiet;
+  const stillScheduled = schedulingGuard();
+  if (!job.enabled || watch.closed || !stillScheduled() || !sameWatch(findJob(job.id), job)) return quiet;
   const start = now();
-  let match, gap;
+  let match, gap, unavailable, accessProblem;
   try {
     if (!watch.account?.username || !watch.account.signed_in_at) throw new Error(accountGap);
     if (!watch.id || !watch.sent || !watch.self?.length || !Array.isArray(watch.baseline) || !watch.baseline.length ||
         new Set(watch.baseline).size !== watch.baseline.length ||
         !Number.isSafeInteger(watch.started) || !Number.isSafeInteger(watch.deadline) || !WATCH_MODES.includes(watch.mode)) throw new Error(incomplete);
-    const { get } = reader(connection, watch.account, send, job);
+    const { get, verifyAccess } = reader(connection, watch.account, send, job, () => {
+      if (!stillScheduled()) throw new Error(incomplete);
+    });
+    accessProblem = () => {
+      try { verifyAccess({ method: 'GET', path: '/me/messages' }); }
+      catch (error) { return watchProblem(error); }
+    };
     const rows = await readThread(get, watch.id, now);
     const current = new Set(rows.map(row => row.stamp));
     if (watch.baseline.some(id => !current.has(id))) throw new Error(incomplete);
     match = rows.find(row => incoming(row, watch));
   } catch (error) {
-    gap = [accountGap, permissionGap, SCHEDULE_BLOCKED].includes(error.message) ? error.message : incomplete;
+    unavailable = error instanceof InboxUnavailable || error?.name === 'TimeoutError';
+    if (!unavailable) gap = watchProblem(error);
   }
   const link = outlookLink(match?.webLink) || outlookLink(watch.link);
-  return finishWatch(job, { start, checked: now(), match, gap, link, label: 'Outlook', update });
+  return finishWatch(job, { start, checked: now(), match, gap, unavailable, link, label: 'Outlook', update, accessProblem, stillScheduled });
 }

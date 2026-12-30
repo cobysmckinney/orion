@@ -22,6 +22,16 @@ Open the Browser panel and look at the page: it may want a sign-in, a code or a 
 
 Gizmo starts again where it was, and says so once. A part of the window that hit an error shows **Reload view**; the rest keeps working.
 
+## Report a bug or suggest a feature
+
+Ask in chat, for example, “File a Gizmo bug. After I switch bots and restart Gizmo, saved chats are missing every time.” For a feature, try “Request a way to search chat history across bots so I can find things faster.”
+
+Gizmo shows you the full title and body of a **public GitHub issue**. Review it and choose **Allow once** to post it through Gizmo’s GitHub App. You don’t need a GitHub account. Choose **Don’t allow** to stop, then tell Gizmo what to change. Every submission needs a new approval.
+
+Gizmo builds the report from fixed choices and its release number. It can describe steps, symptoms and expected results without copying anything from your chat, files or logs. If the choices don’t fit, Gizmo should explain what it can’t describe. Keep sensitive information and security vulnerabilities out of public reports.
+
+Gizmo returns a link to the new issue or to a matching recent report. If the shared submission limit is reached, Gizmo shows how long to wait before asking again. It won’t retry on its own. If Gizmo loses the reply, check the issue list before asking it to try again.
+
 ## Debug packs
 
 When something fails, Gizmo saves a debug pack on this computer with the error, recent events and what was running. It leaves out your conversations, page content, keys, passwords and what tools were asked to do. Open **⋯ → Activity and diagnostics** in the chat header to copy or open a pack. You decide whether to share it.

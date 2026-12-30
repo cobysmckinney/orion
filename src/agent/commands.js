@@ -418,7 +418,7 @@ export function installCommands(ctx) {
     "/task": taskCommand,
     "/continue": continueCommand,
     "/update": updateCommand,
-    "/btw": (argument, { offered }) => inConfirmedWorkspace(offered, () => ctx.btwCommand(argument)),
+    "/btw": (argument, { offered, quiet }) => inConfirmedWorkspace(offered, () => ctx.btwCommand(argument, quiet)),
     "/scope-drop": scopeDropCommand,
     "/save": (argument, { command }) => ctx.sessionCommand(command, argument),
     "/sessions": (argument, { command, quiet }) => ctx.sessionCommand(command, argument, { quiet }),

@@ -4,7 +4,7 @@
 // actually read, and the record of what it changed comes from the task
 // evidence, never from the model's own account.
 import { resolveAbsPath } from "../paths.js";
-import { wasRetried } from "../task-evidence.js";
+import { recordedActions, wasRetried } from "../task-evidence.js";
 import { isToolFailure, unsettledChange } from "../tool-results.js";
 import { toolDefinition, param } from "../features/tool-definition.js";
 
@@ -74,35 +74,33 @@ function cited(ref, observed) {
   try { return observed.has(resolveAbsPath(ref)); } catch { return false; }
 }
 
-const clip = (value, limit) => {
-  const text = String(value ?? "").trim();
-  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
-};
+const clean = value => String(value ?? "").trim();
 
 // Validates the model's findings: refs must be sources this subagent read.
 // requireSources (researcher): a finding with no valid source is dropped.
 // Otherwise it stays, keeping only its valid refs, and the gap says so.
-function checkFindings(findings, observed, requireSources, gaps) {
+function checkFindings(findings, { observed, requireSources, gaps, field, entries }) {
   const kept = [];
-  for (const item of findings.slice(0, MAX_FINDINGS)) {
-    const key = clip(item?.key, 120);
-    const value = clip(item?.value, 1_000);
-    if (!key || !value) { gaps.push("A finding without a key or value was omitted."); continue; }
-    const claimed = Array.isArray(item.refs) ? item.refs.slice(0, MAX_REFS) : [];
+  const values = new Map();
+  for (const item of entries(findings, MAX_FINDINGS)) {
+    const fullKey = clean(item?.key);
+    const value = clean(item?.value);
+    if (!fullKey || !value) { gaps.push("A finding without a key or value was omitted."); continue; }
+    const key = field(fullKey, 120);
+    const claimed = entries(item.refs, MAX_REFS);
     const refs = claimed.filter((ref) => cited(ref, observed));
     if (refs.length < claimed.length) gaps.push(`Finding "${key}": a cited source was not read by this subagent and was removed.`);
     if (!refs.length && requireSources) {
       gaps.push(`Finding "${key}" omitted: no source this subagent read supports it.`);
       continue;
     }
-    kept.push({ key, value, ...(refs.length ? { refs } : { refs: [] }) });
+    // A preview can hide the only difference in a date or even in the
+    // key. Compare the validated findings before shortening either.
+    if (values.has(fullKey) && values.get(fullKey) !== value) gaps.push(`Conflicting findings for ${key}.`);
+    values.set(fullKey, value);
+    kept.push({ key, value: field(value, 1_000), refs });
   }
-  if (findings.length > MAX_FINDINGS) gaps.push("Finding count exceeded the subagent limit.");
-  const values = new Map();
-  for (const item of kept) {
-    if (values.has(item.key) && values.get(item.key) !== item.value) gaps.push(`Conflicting findings for ${item.key}.`);
-    values.set(item.key, item.value);
-  }
+  if (findings?.length > MAX_FINDINGS) gaps.push("Finding count exceeded the subagent limit.");
   return kept;
 }
 
@@ -113,12 +111,13 @@ function checkFindings(findings, observed, requireSources, gaps) {
 export function changesFrom(evidence, actionIds) {
   if (!evidence || !actionIds?.size) return [];
   // The child's IDs are in dispatch order. A snapshot can move any verified
-  // edit to the archive, leaving an earlier failed attempt in the active list.
-  const receipts = new Map(evidence.actions.map((action) => [action.id, action]));
+  // edit to the archive while a failed attempt rolls into the pending list.
+  const actions = recordedActions(evidence);
+  const receipts = new Map(actions.map((action) => [action.id, action]));
   for (const action of evidence.archived ?? []) receipts.set(action.id, { ...action, state: "verified" });
   return Array.from(actionIds, (id) => receipts.get(id)).filter(Boolean).map((action) => ({
     id: action.id, tool: action.name, state: action.state, ...(typeof action.target === "string" ? { target: action.target } : {}),
-    ...(wasRetried(action, evidence.actions, evidence.archived) ? { retried: true } : {}),
+    ...(wasRetried(action, actions, evidence.archived) ? { retried: true } : {}),
   }));
 }
 
@@ -128,28 +127,44 @@ export function changesFrom(evidence, actionIds) {
 //   run: { profile, observed, changes, blockedRetries, stats }; blockedRetries:
 //   its changes the host refused because a matching earlier change has an
 //   unknown effect (src/agent/tool-dispatch.js).
-export function buildReport(outcome, { profile, observed, changes, blockedRetries = 0, stats }) {
+export function buildReport(outcome, { profile, observed, changes, blockedRetries = 0, stats, postLimit }) {
   const gaps = [];
+  // A board can deliver a whole draft up to its post limit. Only an
+  // ordinary delegation uses the smaller per-field previews. Record any
+  // loss so a later revision never starts from an excerpt.
+  let truncated = false;
+  function field(value, previewLimit) {
+    const text = clean(value);
+    const limit = outcome.submission && postLimit ? postLimit : previewLimit;
+    if (text.length <= limit) return text;
+    truncated = true;
+    return text.slice(0, limit - 1).toWellFormed() + "…";
+  }
+  function entries(list, limit) {
+    if (!Array.isArray(list)) return [];
+    if (list.length > limit) truncated = true;
+    return list.slice(0, limit);
+  }
   let status;
   let summary;
   let findings = [];
   if (outcome.submission) {
     const submitted = outcome.submission;
     status = REPORT_STATUSES.includes(submitted.status) ? submitted.status : "partial";
-    summary = clip(submitted.summary, MAX_SUMMARY_CHARS);
-    findings = checkFindings(Array.isArray(submitted.findings) ? submitted.findings : [], observed, profile.requireSources === true, gaps);
-    for (const gap of (Array.isArray(submitted.gaps) ? submitted.gaps : []).slice(0, MAX_GAPS)) {
-      const text = clip(gap, 500);
+    summary = field(submitted.summary, MAX_SUMMARY_CHARS);
+    findings = checkFindings(submitted.findings, { observed, requireSources: profile.requireSources === true, gaps, field, entries });
+    for (const gap of entries(submitted.gaps, MAX_GAPS)) {
+      const text = field(gap, 500);
       if (text) gaps.push(text);
     }
   } else if (typeof outcome.prose === "string") {
     status = "partial";
-    summary = clip(outcome.prose, MAX_SUMMARY_CHARS);
+    summary = field(outcome.prose, MAX_SUMMARY_CHARS);
     gaps.push("The subagent finished without a structured report; its summary is unchecked prose.");
   } else {
     status = outcome.stopped ? "stopped" : "failed";
     summary = "";
-    gaps.push(clip(outcome.stopped ?? outcome.failed, 500));
+    gaps.push(field(outcome.stopped ?? outcome.failed, 500));
   }
   // Effects the host could not confirm keep the task from being complete.
   // An attempt the subagent then redid is not one of them.
@@ -158,15 +173,17 @@ export function buildReport(outcome, { profile, observed, changes, blockedRetrie
   if (blockedRetries > 0) {
     gaps.push(`${blockedRetries} change${blockedRetries === 1 ? " was" : "s were"} not run: a matching earlier change has an unknown effect. Inspect its target before retrying.`);
   }
-  if (status === "complete" && gaps.length) status = "partial";
   if (!summary && !findings.length && !gaps.length) gaps.push("No result returned.");
+  const reportedGaps = entries(gaps, MAX_GAPS + 10);
+  if (status === "complete" && (gaps.length || truncated)) status = "partial";
   return {
     action: "agent_report",
     agent: profile.name,
     status,
     summary,
     findings,
-    gaps: gaps.slice(0, MAX_GAPS + 10),
+    gaps: reportedGaps,
+    ...(truncated && { truncated: true }),
     changes,
     // A refused retry has no action of its own in changes.
     ...(blockedRetries > 0 && { blocked_retries: blockedRetries }),

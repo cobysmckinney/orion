@@ -51,6 +51,18 @@ export const SIGN_IN_METHODS = ['browser', 'device_code'];
 export const MAX_RESTORE_TEXT = 100_000;
 
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// Staged files belong to the old process. Only the need to review them
+// travels with the draft, never file names, paths, IDs or pending reads.
+// Older records can have just a chat id and the text.
+export function restartRestoreOf(value) {
+  if (!isPlainObject(value) || typeof value.chatId !== 'string' || !CHAT_ID.test(value.chatId)) return null;
+  const { chatId, text = '', mode, review } = value;
+  if (typeof text !== 'string' || text.length > MAX_RESTORE_TEXT) return null;
+  if (mode !== undefined && mode !== 'queue' && mode !== 'side') return null;
+  if (review !== undefined && review !== 'files' && review !== 'destination') return null;
+  return { chatId, text, ...(mode && { mode }), ...(review && { review }) };
+}
 // An error report's frame names: at most 25, each at most 200 characters.
 const validFrames = list => Array.isArray(list) && list.length <= 25 && list.every(frame => typeof frame === 'string' && frame.length <= 200);
 
@@ -101,9 +113,9 @@ export const CHECKS = Object.freeze({
     CHECKS.string(value.chatId, { pattern: 'CHAT_ID' }) && CHECKS.string(value.replyId, { pattern: 'REPLY_ID' }) &&
     CHECKS.botInvites(value.botIds, max) && value.botIds.length > 0),
   samples: value => value instanceof Float32Array && value.length > 0 && value.length <= MAX_DICTATION_SAMPLES,
-  // What Restart hands the next window: null, or { chatId, text }.
-  restartRestore: value => value === null || (isPlainObject(value) && typeof value.chatId === 'string' && CHAT_ID.test(value.chatId)
-    && typeof value.text === 'string' && value.text.length <= MAX_RESTORE_TEXT),
+  dictationOptions: value => isPlainObject(value) && CHECKS.string(value.recordingId, { pattern: 'REPLY_ID' })
+    && (value.draft === undefined || typeof value.draft === 'boolean'),
+  restartRestore: value => value === null || (typeof value?.text === 'string' && restartRestoreOf(value) !== null),
 });
 
 // shape name -> (value, options) => the value sent on: a copy with only the
@@ -113,8 +125,8 @@ export const SHAPES = Object.freeze({
   bounds: value => (value === null ? null : { x: value.x, y: value.y, width: value.width, height: value.height }),
   credential: value => (value === null ? null : { username: value.username, password: value.password }),
   errorReport: value => ({ kind: value.kind, area: value.area, name: value.name, frames: [...value.frames], components: [...value.components] }),
-  dictationOptions: value => ({ draft: value?.draft === true }),
-  restartRestore: value => (value === null ? null : { chatId: value.chatId, text: value.text }),
+  dictationOptions: value => ({ recordingId: value.recordingId, draft: value.draft === true }),
+  restartRestore: restartRestoreOf,
   // Text of at most max characters, or null for anything else.
   textOrNull: (value, { max }) => (typeof value === 'string' && value.length <= max ? value : null),
 });

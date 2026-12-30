@@ -1,7 +1,6 @@
 // Pure view logic for scheduled tasks, which the Bots page lists with the
 // bots (#757), kept out of JSX so it can be tested in Node.
 import { INTERVAL, ONE_TIME } from '../../schedule-spec.js';
-import { previewSlot, runTimeText } from './schedule-preview-view.js';
 import { isFailure } from '../../outcomes.js';
 import { executionPhase } from '../../run-outcome.js';
 import { toneTagClass } from './outcome-tags.js';
@@ -12,6 +11,21 @@ import { readStoredText, writeStoredText } from './stored-flag.js';
 export function runNowUnavailable(item) {
   const phase = executionPhase(item);
   return item.runNowDisabled || (phase === 'running' ? 'Already running.' : phase === 'queued' ? 'Already queued.' : '');
+}
+
+// The last switch to resume owns the catch-up decision. Keep the rule
+// next to the switch as well as in the expanded details.
+export function resumeHint({ schedule, event, watch, recoveredPaused, lastStatus }) {
+  if (watch) return 'Resuming checks for replies received during the pause and keeps the original deadline.';
+  if (!event) {
+    if (!schedule) return '';
+    if (ONE_TIME.test(schedule)) return 'A missed one-time task stays paused. Choose a new time or Run now.';
+    return 'Resume sets the next run. Missed runs don’t queue up.';
+  }
+  const noun = event.source === 'file' ? 'files' : 'items';
+  const skip = `Resume from now skips waiting ${noun}, including arrivals during the pause.`;
+  if (event.gap || recoveredPaused || lastStatus === 'Interrupted') return skip;
+  return skip + ` Choose Review missed items to include up to 20 ${noun}.`;
 }
 
 // --- A schedule's text and the When fields (the Bots page's editor) -------------
@@ -34,17 +48,6 @@ export function describeSchedule(spec) {
   if (kind === 'once') return `Once, ${formatDate(date, { month: 'short', day: 'numeric', ...clock })}`;
   const label = kind === 'daily' ? 'Every day' : kind === 'weekly' ? `${DAYS[Number(day)]}s` : 'Weekdays';
   return `${label} at ${formatDate(date, clock)}`;
-}
-
-// A name or instructions edit keeps the existing slot, even for an interval.
-// Paused jobs and completed one-offs may have no next run at all.
-export function schedulePreview(spec, item, now = Date.now()) {
-  if (!spec) return {};
-  try {
-    const { first: at, paused } = previewSlot(spec, item, now);
-    if (!Number.isFinite(at) || item?.runsDisabled || paused) return {};
-    return { at, text: runTimeText(at, now) };
-  } catch (error) { return { error: error.message }; }
 }
 
 // The schedule text for the When fields; null for "only when I run it".
@@ -93,7 +96,7 @@ const FILE_NOTICE_KEY = 'orion.scheduleFileNotice';
 // aside (main's scheduler.fileNotice: { kept, at, folder }), or '' for none.
 // The tasks go on from the last good copy, so nothing needs doing at once.
 export function scheduleFileNoticeText(notice) {
-  if (notice?.interrupted) return 'Some reply watches, event triggers or briefing follow-ups could not be matched to this schedule. Check your tasks and recreate any that are missing.';
+  if (notice?.interrupted) return 'Some tasks with a last day, reply watches, event triggers or briefing follow-ups could not be matched to this schedule. Check your tasks and recreate any that are missing.';
   const kept = text(notice?.kept);
   if (!kept) return '';
   const at = Date.parse(notice.at ?? '');
@@ -222,5 +225,5 @@ export function newResultsText(job) {
 // this a bot"): a task Gizmo carries out with a model (not a health
 // check), not running now.
 export function canBecomeBot(job) {
-  return Boolean(job) && !job.kind && !job.botId && job.lastStatus !== 'running';
+  return Boolean(job) && !job.kind && !job.botId && !job.lastDay && job.lastStatus !== 'running';
 }

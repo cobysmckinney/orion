@@ -9,6 +9,7 @@ import { toolResultMessage } from "../protocol.js";
 import { readOnlyCheck } from "../tool-definitions.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { createResponseView } from "../ui-helpers.js";
+import { sideUsageRecorder } from "./side-request.js";
 
 export const MAX_SIDE_QUESTION_CHARS = 4_000;
 const USAGE = "Usage: /btw <question>  Ask a quick side question; the running task keeps going and the answer is not added to the conversation.";
@@ -26,7 +27,7 @@ export function sideQuestionMessage(question, busy) {
 }
 
 export function installSideQuestion(ctx) {
-  const { ui, callApi, usage, publishUsage, display } = ctx;
+  const { ui, callApi, display } = ctx;
   let active = null;
   let serial = 0;
 
@@ -101,14 +102,15 @@ export function installSideQuestion(ctx) {
       const { tunables } = readTunables();
       ctx.applyContextBudget(tunables);
       const request = buildRequest(question, controller, tunables);
-      const recordUsage = usage.forRequest({ prices: tunables.prices, model: ctx.currentModel() });
+      const recordUsage = sideUsageRecorder(ctx, tunables);
       // No shared runtime session: stopping this call must never end the
       // local runtime process the running task's request is using.
       const reply = await callApi(request.messages, (delta) => { if (live()) view.write(delta); }, controller.signal, {
         mode: request.mode, tools: request.tools, ...(request.mode === "native" ? { toolChoice: "none" } : {}),
         tuning: tunables, timeoutMs: tunables.requestTimeoutMs, retries: tunables.requestRetries, affinity: side,
+        onRejectedUsage: recordUsage,
       });
-      if (recordUsage(reply?.usage)) publishUsage();
+      recordUsage(reply?.usage);
       if (!live()) { outcome = "dismissed"; return; }
       if (!view.finish(reply?.text ?? "")) outcome = "empty";
     } catch (error) {
@@ -130,14 +132,20 @@ export function installSideQuestion(ctx) {
     return true;
   }
 
-  function btwCommand(argument) {
+  function btwCommand(argument, quiet = false) {
+    // A host that owns the draft handles a refusal itself. The terminal
+    // still needs the notice in the conversation.
+    function refuse(message) {
+      if (quiet) throw new Error(message);
+      return display("Btw", message);
+    }
     const question = argument.trim();
-    if (!question) return display("Btw", USAGE);
-    if (question.length > MAX_SIDE_QUESTION_CHARS) return display("Btw", `A side question can be at most ${MAX_SIDE_QUESTION_CHARS} characters. Ask it in the conversation instead.`);
-    if (!ctx.conversation.length && !ctx.operation) return display("Btw", "There is no conversation to ask about yet. Send your question as a normal message.");
+    if (!question) return refuse(USAGE);
+    if (question.length > MAX_SIDE_QUESTION_CHARS) return refuse(`A side question can be at most ${MAX_SIDE_QUESTION_CHARS} characters. Ask it in the conversation instead.`);
+    if (!ctx.conversation.length && !ctx.operation) return refuse("There is no conversation to ask about yet. Send your question as a normal message.");
     // Not awaited: the answer arrives beside whatever the chat is doing.
     ask(question).catch(() => {});
-    return undefined;
+    return true;
   }
 
   return { btwCommand, cancelSideQuestion };

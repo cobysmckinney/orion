@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJobs, findJob, addJob } from '../src/schedule.js';
 import { listRuns, writeRunRecord } from '../src/run-records.js';
+import { withLinearFixture } from './helpers/linear-watch.js';
 
 export async function checkAutomaticWork({ window, js, fill, click, until, shot, mission }) {
   const planner = '#bots-list [data-bot-id="b2b2b2b2"]';
@@ -32,6 +33,11 @@ export async function checkAutomaticWork({ window, js, fill, click, until, shot,
       for (let i = 0; i < 100 && !folder; i++) await new Promise(resolve => setTimeout(resolve, 25));
       assert.equal(folder, bot.workspace);
     } finally { shell.openPath = open; }
+    await click('#bot-panel-toggle');
+    await until("!!document.querySelector('#bot-automatic-actions')");
+    assert.match(await js("document.querySelector('#bot-automatic-actions').closest('label').textContent"),
+      /Automatic actions.*decide whether to work on new documents.*File triggers take priority.*New event trigger/);
+    await click('.bot-panel [aria-label="Close bot details"]');
   } else {
     assert.equal(bot.runs, 0);
     await until("!!document.querySelector('#messages .task-source[data-artifact-id=a1]')");
@@ -127,9 +133,14 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
     await until(`${text('.event-folder')}?.includes('Incoming invoices')`);
     await fill('.event-fields input[placeholder="e.g. .pdf"]', '.pdf');
     await fill('.event-fields input[maxlength="80"]', name);
+    const description = () => js(`document.getElementById(document.querySelector('.event-response [aria-pressed=true]').getAttribute('aria-describedby'))?.textContent`);
+    assert.equal(await js(text('.event-response [aria-pressed=true]')), 'Ping me · Name only');
+    assert.match(await description(), /Name-only alert.*first check.*empty file.*automatic checks skip matching files/);
     await shotAcross('trigger-file', null, fits);
     await click('.event-response button:last-child');
     await until(present('.event-fields textarea'));
+    assert.equal(await js(text('.event-response [aria-pressed=true]')), 'Run a task');
+    assert.match(await description(), /nonempty file.*two checks.*working folder.*automatic checks skip matching files/);
     assert.equal(await js("document.querySelector('.task-dialog [type=submit]').disabled"), true);
     await fill('.event-fields textarea', 'Extract the invoice totals into my existing spreadsheet.');
     assert.equal(await js("document.querySelector('.event-fields [type=checkbox]').checked"), false);
@@ -149,11 +160,28 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
     assert.doesNotMatch(await js(text(entry)), /Run now|Every 5 minutes/);
     await click(entry + ' .row-head');
     await until(`${text(entry)}?.includes('Last checked')`);
+    assert.match(await js(text(entry)), /Name-only alert.*empty file.*even while this rule is paused/);
+    const toggle = entry + ' [title="Pause trigger"] input';
+    assert.equal(await js(`document.querySelector('${toggle}').getAttribute('aria-label')`), 'Trigger for ' + name);
+    assert.match(await js(`document.querySelector('${toggle}').getAttribute('aria-description')`), /Resume from now skips waiting files/);
     await click(entry + ' [title="Pause trigger"]');
     await until(present(entry + ' [title="Resume trigger"]'));
+    assert.match(await js(text(entry)), /Review missed items/);
     writeFileSync(join(dir, 'paused.pdf'), '');
-    await click(entry + ' [title="Resume trigger"]');
-    await until(present(entry + ' [title="Pause trigger"]'));
+    const ask = dialog.showMessageBox;
+    const prompts = [];
+    try {
+      dialog.showMessageBox = async (parent, options) => {
+        assert.equal(parent, window);
+        prompts.push(options);
+        return { response: prompts.length === 1 ? options.buttons.indexOf('Review missed items') : options.defaultId };
+      };
+      await click(entry + ' [title="Resume trigger"]');
+      await until(present(entry + ' [title="Pause trigger"]'));
+      assert.deepEqual(prompts[0].buttons, ['Resume from now', 'Review missed items', 'Cancel']);
+      assert.match(prompts[1].detail, /one alert without running a model[\s\S]*paused\.pdf/);
+      assert.doesNotMatch(prompts[1].detail, /earlier\.pdf/);
+    } finally { dialog.showMessageBox = ask; }
     await shot('trigger-settings');
     await click('#place-back');
     await until('!document.querySelector(".bots-page") && !!document.querySelector("#input")');
@@ -215,6 +243,44 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
     await fill(source, 'outlook');
     await until(present('.event-source-error'));
     assert.ok(await js(present(submit + ':disabled')));
+    await withLinearFixture(async box => {
+      await fill(source, 'linear');
+      const issue = '.linear-issue input', statuses = '.event-fields select:has(option[value="Done"])';
+      await until(`${text(modal)}?.includes('Linear account · Delivery team')`);
+      assert.ok(await js(present(submit + ':disabled')));
+      await fill(issue, 'ENG-42');
+      await fill('.event-fields select:has(option[value="15"])', '15');
+      await click('.linear-issue button');
+      await until(present(statuses));
+      assert.ok(await js(present(submit + ':disabled')));
+      assert.deepEqual(await js(`[...document.querySelectorAll('.event-fields select, .linear-issue input')]
+        .map(control => control.labels[0]?.firstElementChild.textContent)`), ['When', 'Check every', 'Linear issue', 'Target status']);
+      await fill(statuses, 'Done');
+      await until(present(submit + ':enabled'));
+      await fill(issue, 'ENG-43');
+      await until('!' + present(statuses));
+      assert.ok(await js(present(submit + ':disabled')));
+      await fill(issue, 'ENG-42');
+      await click('.linear-issue button');
+      await until(present(statuses));
+      await fill(statuses, 'Done');
+      await until(present(submit + ':enabled'));
+      await shotAcross('trigger-linear', null, fits);
+      await click(submit);
+      await until('!' + present(modal));
+      const saved = readJobs().find(job => job.event?.source === 'linear');
+      assert.equal(saved.ownerBotId, owner);
+      assert.equal(saved.event.action, 'notify');
+      assert.equal(saved.event.minutes, 15);
+      assert.deepEqual(box.calls, ['ENG-42', 'ENG-42', 'stable-linear-issue']);
+      const details = row(saved.id);
+      await until(present(details));
+      await click(details + ' .row-head');
+      await until(`${text(details)}?.includes('Target status')`);
+      assert.match(await js(text(details)), /Delivery team.*ENG-42.*Done.*15 minutes/);
+    });
+    await button(settings, 'New event trigger');
+    await until(present(modal));
     await withGmailMailbox(async () => {
       await fill(source, 'gmail');
       await until(`${text('.event-fields')}?.includes('team@example.org')`);

@@ -7,7 +7,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { upcomingRuns, clockChangeAt, NETWORK_WAIT_MINUTES, PREVIEW_RUNS } from '../src/schedule-preview.js';
 import { parseSchedule } from '../src/schedule-spec.js';
-import { previewTimes, previewFacts, previewStateText, accountText, CLOCK_NOTES, CLOCK_RULES } from '../src/desktop/renderer/schedule-preview-view.js';
+import { previewTimes, previewFacts, previewStateText, CLOCK_NOTES, CLOCK_RULES } from '../src/desktop/renderer/schedule-preview-view.js';
+
+import { BRIEF_SOURCES, suggestedSources, sourceChecks, readSourceStatus, sourceStatus } from '../src/desktop/renderer/schedule-sources.js';
 
 const local = (...parts) => new Date(...parts).getTime();
 const hours = (runs) => runs.map(({ at }) => { const date = new Date(at); return `${date.getMonth() + 1}/${date.getDate()} ${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`; });
@@ -121,46 +123,149 @@ test('the editor keeps an existing slot and explains a schedule that cannot run'
   assert.equal(previewStateText({ item, scheduler: { enabled: true } }), '');
 });
 
-test('what each run will be like: account, folder, browser, approvals, missed times and clock', () => {
-  const owner = { id: 'research', name: 'Research', workspace: 'C:\\Users\\me\\Orion\\Bots\\Research', computer: { ownBrowser: true } };
-  const signedIn = { signedIn: true, account: { username: 'me@example.com' } };
-  const facts = previewFacts({ owner, approvalMode: 'auto', scheduler: { running: true, here: true, enabled: true }, background: { enabled: true }, microsoft: signedIn });
-  assert.deepEqual(facts.map(entry => entry.id), ['account', 'folder', 'browser', 'approvals', 'missed', 'clock']);
-  assert.match(fact(facts, 'account').text, /Microsoft 365: me@example\.com/);
-  assert.equal(fact(facts, 'folder').text, owner.workspace);
-  assert.match(fact(facts, 'browser').text, /Research’s own browser profile/);
-  assert.match(fact(facts, 'browser').text, /does not control desktop apps/);
-  assert.equal(fact(facts, 'browser').tone, undefined);
+test('the shared timing details retain approvals, missed times and clock changes without assuming any sources', () => {
+  const facts = previewFacts({ approvalMode: 'auto', scheduler: { running: true, here: true, enabled: true }, background: { enabled: true } });
+  assert.deepEqual(facts.map(entry => entry.id), ['approvals', 'missed', 'clock']);
   assert.match(fact(facts, 'approvals').text, /Run now/);
   assert.match(fact(facts, 'missed').text, /while Gizmo is closed/);
   assert.match(fact(facts, 'missed').text, new RegExp(`${NETWORK_WAIT_MINUTES} minutes`));
   assert.match(fact(facts, 'clock').text, /daylight saving/);
-
-  // A task's own folder wins; the background scheduler has no browser.
-  const headless = previewFacts({ owner: { id: 'main', name: 'Gizmo' }, item: { workspace: 'D:\\work' }, approvalMode: 'ask',
-    scheduler: { running: true, here: false, role: 'background' }, background: { enabled: false } });
-  assert.equal(fact(headless, 'folder').text, 'D:\\work');
-  assert.equal(fact(headless, 'browser').tone, 'warning');
-  assert.match(fact(headless, 'browser').text, /Gizmo’s browser.*background scheduler/);
+  const bounded = previewFacts({ lastDay: '2027-03-12' });
+  assert.match(fact(bounded, 'missed').text, /only through Last day.*Review missed items/);
+  const headless = previewFacts({ approvalMode: 'ask', scheduler: { running: true, here: false, role: 'background' }, background: { enabled: false } });
   assert.match(fact(headless, 'approvals').text, /skipped and reported/);
   assert.match(fact(headless, 'missed').text, /only while Gizmo is open/);
-  assert.match(fact(headless, 'account').text, /^Your user account on this computer/);
-
-  // A health check runs without a model.
-  const direct = previewFacts({ direct: true, microsoft: signedIn });
-  assert.equal(fact(direct, 'folder').text, 'Gizmo’s workspace');
-  assert.match(fact(direct, 'browser').text, /without a model/);
-  assert.doesNotMatch(fact(direct, 'account').text, /Microsoft/);
+  const direct = previewFacts({ direct: true });
+  assert.match(fact(direct, 'approvals').text, /without a model/);
   assert.doesNotMatch(fact(direct, 'missed').text, /network/);
   assert.match(fact(previewFacts({ scheduler: { blocked: true } }), 'missed').tone, /warning/);
-  assert.match(accountText({ signedIn: false, account: null }), /No Microsoft 365 account/);
-  assert.equal(accountText(null), 'Your user account on this computer, with its permissions.');
 });
 
-test('the preview reads and runs nothing but the Accounts view, and keeps Run now in the row', () => {
-  const component = readFileSync(new URL('../src/desktop/renderer/SchedulePreview.jsx', import.meta.url), 'utf8');
-  const calls = [...component.matchAll(/api\.([\w.]+)\(/g)].map(match => match[1]);
-  assert.deepEqual([...new Set(calls)], ['connections.status'], 'no run, save or model call');
+const owner = { id: 'aaaaaaaa', name: 'Research', computer: { ownBrowser: true } };
+const desktop = { running: true, here: true, enabled: true };
+const headless = { ...desktop, role: 'background', here: false };
+const view = (status, id, scheduler = desktop, bot = owner) => sourceStatus(id, { owner: bot, status, scheduler });
+const preview = (api, ids) => readSourceStatus(api, sourceChecks(ids), owner.id, null);
+
+function fixture(t) {
+  const google = { account: 'inbox@example.invalid', granted: ['gmail'], scheduled: false, botIds: [owner.id] };
+  const slack = { account: 'Team', scheduled: true };
+  const microsoft = { signedIn: true, saved: true, account: { username: 'work@example.invalid', permissions: ['Calendars.Read'] } };
+  const local = { limits: {}, folder: 'D:\\work' };
+  const directory = { apps: [{ id: 'google', connection: google }, { id: 'slack', connection: slack }] };
+  const apps = { status: t.mock.fn(async () => structuredClone(directory)), refresh: t.mock.fn(), scheduled: t.mock.fn(), botAccess: t.mock.fn(), connect: t.mock.fn() };
+  const connections = { apps, status: t.mock.fn(async () => structuredClone({ microsoft })), refresh: t.mock.fn() };
+  const bots = { taskSources: t.mock.fn(async () => structuredClone(local)), openFolder: t.mock.fn() };
+  const api = { connections, bots, createScheduledTask: t.mock.fn(), scheduleAction: t.mock.fn() };
+  t.after(() => {
+    for (const call of [apps.refresh, apps.scheduled, apps.botAccess, apps.connect, connections.refresh, bots.openFolder, api.createScheduledTask, api.scheduleAction]) {
+      assert.equal(call.mock.callCount(), 0, 'preview can only read status');
+    }
+  });
+  return { api, apps, google, slack, microsoft, local, directory };
+}
+
+test('only named sources are suggested, including the mixed account starters and specialists', () => {
+  assert.deepEqual(suggestedSources('Check my calendar and inbox, then prepare for today.'), []);
+  assert.deepEqual(suggestedSources('Send the box to the linear team. Render the chart.'), []);
+  assert.deepEqual(suggestedSources('Check Gmail and Outlook Calendar for decisions and meetings today.'), ['gmail', 'outlook-calendar']);
+  assert.deepEqual(suggestedSources('Check Outlook and Google Calendar for decisions.'), ['calendar', 'outlook']);
+  assert.deepEqual(suggestedSources('Open Google Sheets, Google Drive and Slack.'), ['drive', 'sheets', 'slack']);
+  assert.deepEqual(suggestedSources('Read my working folder and visit the company website.'), ['browser', 'folder']);
+  assert.deepEqual(suggestedSources('Read https://mail.google.com/mail/u/0/#inbox/1'), ['gmail']);
+});
+
+test('a Gmail-only connection changes from chat-only to schedulable by changing only the saved flag', async t => {
+  const { api, google, apps } = fixture(t);
+  const ids = suggestedSources('Summarize my Gmail inbox.');
+  assert.deepEqual(ids, ['gmail']);
+  const before = await preview(api, ids);
+  assert.equal(view(before, 'gmail').status, 'Available now');
+  assert.match(view(before, 'gmail').detail, /Chat only/);
+  google.scheduled = true;
+  const after = await preview(api, ids);
+  assert.equal(view(after, 'gmail').status, 'Available on schedule');
+  for (const status of [before, after]) assert.doesNotMatch(view(status, 'gmail').detail, /Calendar|Microsoft/);
+  assert.equal(apps.status.mock.callCount(), 2);
+  assert.equal(api.connections.status.mock.callCount(), 0);
+  assert.deepEqual(api.bots.taskSources.mock.calls[0].arguments, [owner.id, null, false]);
+  assert.deepEqual(BRIEF_SOURCES.google.map(id => view(after, id).status), ['Available on schedule', 'Needs setup']);
+  assert.match(view(after, 'calendar').detail, /select Calendar/);
+});
+
+test('scope, owner, stale sign-in, scheduled switch, approval rules and admin blocks are independent', async t => {
+  const { api, google, directory, local, slack } = fixture(t);
+  const read = async () => view(await preview(api, ['gmail']), 'gmail');
+  google.scheduled = true;
+  google.botIds = ['main'];
+  assert.equal((await read()).status, 'Needs setup');
+  assert.doesNotMatch((await read()).detail, /@/);
+  google.botIds = [];
+  assert.equal((await read()).status, 'Needs setup');
+  google.botIds = null;
+  google.session = true;
+  assert.equal((await read()).status, 'Available now');
+  google.session = false;
+  google.removing = true;
+  assert.equal((await read()).status, 'Needs setup');
+  google.removing = false;
+  google.granted = ['calendar'];
+  assert.match((await read()).detail, /select Gmail/);
+  google.granted = ['gmail'];
+  directory.apps[0].problem = 'Check the account.';
+  assert.equal((await read()).status, 'Needs setup');
+  delete directory.apps[0].problem;
+  local.limits.app_read = 'deny';
+  assert.equal((await read()).status, 'Needs setup');
+  local.limits.app_read = 'ask';
+  assert.equal((await read()).status, 'Available now');
+  delete local.limits.app_read;
+  assert.equal(view(await preview(api, ['gmail']), 'gmail', { runsDisabled: true }).status, 'Available now');
+  assert.equal(view(await preview(api, ['slack']), 'slack').status, 'Available on schedule');
+  slack.scheduled = false;
+  assert.equal(view(await preview(api, ['slack']), 'slack').status, 'Available now');
+  api.connections.apps.status.mock.mockImplementation(async () => { throw new Error('not public'); });
+  assert.deepEqual(await read(), { status: 'Needs setup', detail: 'Account status unavailable.' });
+});
+
+test('mixed sources check only the requested scopes and keep mail independent from a missing browser', async t => {
+  const { api, apps, google, microsoft } = fixture(t);
+  google.scheduled = true;
+  const ids = suggestedSources('Check Gmail and Outlook Calendar, then open a website.');
+  const status = await preview(api, ids);
+  assert.deepEqual(ids.map(id => view(status, id, headless).status), ['Available on schedule', 'Available on schedule', 'Needs setup']);
+  assert.equal(apps.status.mock.callCount(), 1);
+  assert.equal(api.connections.status.mock.callCount(), 1);
+  assert.match(view(status, 'outlook').detail, /read access to mail/);
+  assert.match(view(status, 'browser', headless).detail, /background scheduler has no browser.*Research’s own browser profile.*separate/);
+  assert.match(view(status, 'browser', { ...headless, role: 'terminal' }).detail, /terminal has no browser/);
+  assert.match(view(status, 'browser', desktop, { id: 'main' }).detail, /shared browser profile/);
+  assert.equal(view(status, 'browser', desktop).status, 'Available on schedule');
+  assert.match(view(status, 'browser', desktop).detail, /sign-ins aren’t checked/);
+  microsoft.saved = false;
+  const temp = await preview(api, BRIEF_SOURCES.microsoft);
+  assert.equal(view(temp, 'outlook-calendar').status, 'Available now');
+  assert.equal(view(temp, 'outlook').status, 'Needs setup');
+  assert.equal(apps.status.mock.callCount(), 1);
+  microsoft.signedIn = false;
+  assert.equal(view(await preview(api, ['outlook']), 'outlook').status, 'Needs setup');
+});
+
+test('folders use the host’s owner and task check, with no account access and no folder launch', async t => {
+  const { api, apps, local } = fixture(t);
+  const checks = sourceChecks(['folder']);
+  const status = await readSourceStatus(api, checks, null, 'aaaa1111');
+  assert.deepEqual(api.bots.taskSources.mock.calls[0].arguments, [null, 'aaaa1111', true]);
+  assert.equal(view(status, 'folder').detail, local.folder);
+  local.unavailable = true;
+  assert.equal(view(await preview(api, ['folder']), 'folder').status, 'Needs setup');
+  api.bots.taskSources.mock.mockImplementation(() => { throw new Error('stale'); });
+  assert.equal(view(await preview(api, ['folder']), 'folder').status, 'Needs setup');
+  assert.equal(apps.status.mock.callCount(), 0);
+  assert.equal(api.connections.status.mock.callCount(), 0);
+});
+
+test('the preview keeps Run now in the task row', () => {
   assert.match(readFileSync(new URL('../src/desktop/renderer/main.jsx', import.meta.url), 'utf8'), /import '\.\/schedule-preview\.css';/);
   const parts = readFileSync(new URL('../src/desktop/renderer/ScheduleParts.jsx', import.meta.url), 'utf8');
   assert.match(parts, /onAction\(id, 'run'\)/, 'Run now is still offered');

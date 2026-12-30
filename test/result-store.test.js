@@ -10,7 +10,7 @@ import { fixtureHome } from "./helpers/fixture-home.js";
 
 fixtureHome("result-store");
 const { CONFIG_DIR, SENT_RESULT_CHARS, TOOL_RESULTS_DIR } = await import("../src/constants.js");
-const { referenceLargeResult, sweepToolResults, removeConversationResults, textOutline, UNSAVED_KEEP_MS } = await import("../src/result-store.js");
+const { referenceLargeResult, prepareResultViews, sweepToolResults, removeConversationResults, textOutline, UNSAVED_KEEP_MS } = await import("../src/result-store.js");
 const sessions = await import("../src/sessions.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
 
@@ -145,12 +145,20 @@ test("a page of a file the model can read again is shortened with its paging, no
   assert.equal(readdirSync(join(TOOL_RESULTS_DIR, conversationId)).length, before);
 });
 
-test("a result whose bulk is a list is saved as JSON and what is sent stays within the limit", () => {
-  const rows = Array.from({ length: 400 }, (_, index) => ({ id: index, name: `row ${index}`, value: "v".repeat(60) }));
-  const sent = referenceLargeResult({ count: rows.length, results: rows }, { conversationId, tool: "custom_list" });
-  assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
-  assert.deepEqual(JSON.parse(readFileSync(sent.full_output_path, "utf8")).results, rows);
-});
+for (const field of ["results", "entries"]) {
+  test(`a large ${field} list is saved as JSON with an exact character count and a bounded preview`, () => {
+    const rows = Array.from({ length: 400 }, (_, index) => ({ id: index, name: `row ${index}`, value: "café 旅行 📚".repeat(8) }));
+    const result = { count: rows.length, [field]: rows };
+    const sent = referenceLargeResult(result, { conversationId, tool: "custom_list" });
+    assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
+    assert.ok(sent[field].length > 0 && sent[field].length < rows.length);
+    assert.deepEqual(sent[field], rows.slice(0, sent[field].length));
+    const saved = readFileSync(sent.full_output_path, "utf8");
+    assert.ok(Buffer.byteLength(saved) > saved.length);
+    assert.equal(sent.full_output_chars, saved.length);
+    assert.deepEqual(JSON.parse(saved), result);
+  });
+}
 
 for (const length of [1_999, 2_000, 2_500, 20_000]) {
   test(`a ${length}-character summary leaves every omitted ticket in the saved result (#1191)`, () => {
@@ -188,6 +196,99 @@ test("when saving fails the result is only shortened", () => {
   assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
   assert.equal(sent.full_output_path, undefined);
   assert.equal(existsSync(join(TOOL_RESULTS_DIR, "..", "escape")), false);
+});
+
+test("an oversized set of operation receipts stays unknown but can be inspected if it was saved (#646, #1192)", () => {
+  const result = { ok: true, receipts: Array.from({ length: 500 }, (_, id) => ({ id, sent: true, info: "x".repeat(100) })) };
+  const sent = referenceLargeResult(result, { conversationId, tool: "send_invoices" });
+  assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
+  assert.equal(sent.outcome_unknown, true);
+  assert.deepEqual(JSON.parse(readFileSync(sent.full_output_path, "utf8")), result);
+
+  const root = join(CONFIG_DIR, "unavailable");
+  writeFileSync(root, "not a folder");
+  const unsaved = referenceLargeResult(result, { conversationId, tool: "send_invoices", root });
+  assert.equal(unsaved.outcome_unknown, true);
+  assert.equal(unsaved.full_output_path, undefined);
+  assert.equal(readFileSync(root, "utf8"), "not a folder");
+});
+
+test("a compact receipt keeps a tool's existing output path and incomplete coverage (#1192)", () => {
+  const path = join(CONFIG_DIR, "partial.txt");
+  writeFileSync(path, "partial file");
+  const receipt = { ok: true, complete: false, full_output_path: path, full_output_truncated: true };
+  const sent = referenceLargeResult({ ...receipt, data: { rows: Array(500).fill("x".repeat(100)) } }, { conversationId });
+  assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
+  assert.partialDeepStrictEqual(sent, receipt);
+  assert.equal(sent.error, undefined);
+  assert.equal(sent.full_output_note, undefined);
+  const unknown = referenceLargeResult({ ...receipt, receipts: Array(500).fill("x".repeat(100)) }, { conversationId });
+  assert.equal(unknown.outcome_unknown, true);
+  assert.equal(unknown.full_output_path, path);
+  assert.equal(unknown.full_output_truncated, true);
+  assert.equal(readFileSync(path, "utf8"), "partial file");
+});
+
+test("a long error and custom output are saved together without turning failure into uncertainty (#1192)", () => {
+  const result = { error: "Export failed " + "x".repeat(20_000) + " (disk full)", data: { rows: Array(500).fill("y".repeat(100)) } };
+  const sent = referenceLargeResult(result, { conversationId, tool: "export" });
+  assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
+  assert.match(sent.error, /^Export failed [\s\S]*\(disk full\)$/);
+  assert.equal(sent.outcome_unknown, undefined);
+  assert.deepEqual(JSON.parse(readFileSync(sent.full_output_path, "utf8")), result);
+});
+
+test("a saved export tries a shorter summary and rows before falling back to the receipt alone (#1191, #1192)", () => {
+  const result = { ok: true, full_output_path: "", summary: "Report ".repeat(3_000),
+    rows: Array.from({ length: 500 }, (_, id) => ({ id, value: "x".repeat(100) })) };
+  const sent = referenceLargeResult(result, { conversationId, tool: "export_rows" });
+  assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
+  assert.equal(sent.ok, true);
+  assert.match(sent.summary, /characters omitted/);
+  assert.ok(sent.rows.length > 0 && sent.rows.length < result.rows.length);
+  assert.deepEqual(sent.rows, result.rows.slice(0, sent.rows.length));
+  assert.deepEqual(JSON.parse(readFileSync(sent.full_output_path, "utf8")), result);
+});
+
+test("a failed or cancelled worker save falls back to a bounded result without a file reference", async () => {
+  const result = { ok: true, entries: Array.from({ length: 500 }, (_, id) => ({ id, value: "行".repeat(80) })) };
+  const text = JSON.stringify(result);
+  const cancelled = sessions.makeSessionId();
+  for (const options of [{ conversationId: "../escape" }, { conversationId: cancelled, signal: AbortSignal.abort() }]) {
+    const { result: step, preview: sent } = await prepareResultViews(result, { ...options, tool: "custom_list" });
+    assert.ok(sentSize(sent) <= SENT_RESULT_CHARS);
+    for (const view of [step, sent]) {
+      assert.equal(view.ok, true);
+      assert.equal(view.full_output_path, undefined);
+    }
+    assert.ok(sent.entries.length > 0 && sent.entries.length < result.entries.length);
+    assert.deepEqual(sent.entries, result.entries.slice(0, sent.entries.length));
+    const missing = await prepareResultViews({ ok: true, receipts: result.entries }, { ...options, tool: "export_rows" });
+    for (const view of [missing.result, missing.preview]) {
+      assert.equal(view.outcome_unknown, true, "lost per-operation receipts still guard against a blind retry");
+      assert.equal(view.full_output_path, undefined);
+    }
+  }
+  assert.equal(existsSync(join(TOOL_RESULTS_DIR, cancelled)), false);
+  assert.equal(existsSync(join(TOOL_RESULTS_DIR, "..", "escape")), false);
+  assert.equal(JSON.stringify(result), text);
+});
+
+test("a save failure or cancellation cannot hide a repeat or a change outside both previews", async () => {
+  const half = "x".repeat(32_000);
+  const prepare = (marker, options) => prepareResultViews({ exit_code: 7, stderr: half + marker + half },
+    { conversationId, tool: "check_report", ...options });
+  const saved = await prepare("A");
+  assert.ok(saved.preview.full_output_path);
+  for (const options of [{ conversationId: "../escape" }, { signal: AbortSignal.abort() }]) {
+    const same = await prepare("A", options);
+    const changed = await prepare("B", options);
+    assert.equal(same.preview.full_output_path, undefined);
+    assert.deepEqual(changed.preview, same.preview);
+    assert.deepEqual(changed.result, same.result);
+    assert.equal(same.observed, saved.observed, "storage alone does not change the result");
+    assert.notEqual(changed.observed, same.observed, "the middle of stderr still counts");
+  }
 });
 
 test("the outline lists headings and links within its bound", () => {

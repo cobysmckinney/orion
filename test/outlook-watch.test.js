@@ -9,6 +9,8 @@ import { watchTiming } from '../src/outlook-watch.js';
 fixtureHome('outlook-watch', { workspace: true });
 const { CONFIG_DIR, SCHEDULE_PATH } = await import('../src/constants.js');
 const { cloudNamed } = await import('../src/graph/clouds.js');
+const { createGraphSession } = await import('../src/graph/session.js');
+const { accountSummary } = await import('../src/graph/token-store.js');
 const { sendGraphRequest } = await import('../src/graph/request.js');
 const { outlookPicker, checkOutlook } = await import('../src/graph/outlook-watch.js');
 const { findJob, readJobs, listScheduledTasksTool, setJobEnabled, queueJobRun, updateJob, updateJobs } = await import('../src/schedule.js');
@@ -43,15 +45,17 @@ function mailbox() {
     },
   } };
   const fetch = async (url, options) => {
+    if (box.fail === 'offline') throw new TypeError('offline', { cause: { code: 'ENETUNREACH' } });
     const { pathname, searchParams } = new URL(url);
     box.reads.push({ pathname, searchParams, options });
     if (pathname.endsWith('/me')) return Response.json(box.profile);
+    if (box.rejectedGrant && options.headers.Authorization === box.rejectedGrant) return new Response(null, { status: 401 });
     if (box.fail) return Response.json({ error: { message: 'Mailbox unavailable' } }, { status: box.fail });
     if (pathname.endsWith('/sentitems')) return Response.json({ id: 'sent' });
     if (box.page) return Response.json(box.page(searchParams));
     const page = searchParams.get('$skiptoken');
     const filtering = searchParams.get('$filter')?.startsWith('conversationId');
-    if (page && box.failPage) return Response.json({}, { status: 500 });
+    if (page && box.failPage) return Response.json({}, { status: box.failPage });
     if (filtering && box.paged) return Response.json({ value: box.messages.slice(0, 1),
       '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=next' });
     return Response.json({ value: page ? box.messages.slice(1) : box.messages });
@@ -70,6 +74,34 @@ function mailbox() {
       notify: notice => box.alerts.push(notice) });
   };
   return Object.assign(box, { picker, create, check, deps });
+}
+
+// A saved sign-in and a real session, with both HTTP endpoints kept in
+// memory. A new process must renew first. A warm one can hit a Graph 401
+// with its cached token and be forced to renew mid-request.
+async function renewalWatch(forced, until = 62) {
+  const box = mailbox();
+  const { username, signed_in_at, cloud, tenant } = box.account;
+  const record = { cloud, tenant, signed_in_at, account: { username }, permissions: ['Mail.Read', 'User.Read'],
+    scope: 'Mail.Read User.Read', client_id: 'fixture', refresh_token: 'fixture-refresh' };
+  const store = { persistent: true, version: () => box.account ? 1 : 0, readAccount: () => box.account && accountSummary(record),
+    load: async () => structuredClone(record) };
+  let issued = 0;
+  const renewals = [];
+  const fetch = async (url, options) => {
+    renewals.push([new URL(url).hostname, options.method, new URLSearchParams(options.body).get('grant_type')]);
+    if (box.renewalFailure) return box.renewalFailure();
+    return Response.json({ access_token: 'fixture-access-' + ++issued, expires_in: 3600 });
+  };
+  const session = () => createGraphSession({ store, fetch, now: () => box.now });
+  box.deps.connection.session = session();
+  const job = await box.create({ until });
+  assert.deepEqual(renewals, [['login.microsoftonline.com', 'POST', 'refresh_token']]);
+  renewals.length = 0;
+  box.reads.length = 0;
+  if (forced) box.rejectedGrant = 'Bearer fixture-access-1';
+  else box.deps.connection.session = session();
+  return { box, job, renewals, session: box.deps.connection.session };
 }
 
 test('the preview counts the final partial interval and bounds the deadline in main too', () => {
@@ -283,6 +315,31 @@ test('ten unchanged checks make no reports, a new incoming reply alerts once acr
   assert.equal(findJob(job.id), null);
 });
 
+test('a global pause during an Outlook check leaves the original deadline and reply unclaimed', async () => {
+  const { saveConfig, saveConfigAsync } = await import('../src/config.js');
+  const box = mailbox();
+  const job = await box.create({ until: 7 });
+  box.messages.push(mail('reply', box.start + minute));
+  box.now += 5 * minute;
+  const result = await checkOutlook(job, { ...box.deps, update: change => {
+    saveConfig({ SCHEDULER_ENABLED: '0' });
+    return updateJobs(change);
+  } });
+  assert.equal(result.quiet, true);
+  assert.deepEqual(findJob(job.id), job);
+  const reads = box.reads.length;
+  assert.equal((await box.check(job.id, 6)).quiet, true);
+  await saveConfigAsync({ SCHEDULER_ENABLED: '1' }, { reviewMissed: ({ replies }) => {
+    assert.equal(replies[0].deadline, job.outlook.deadline);
+    return 'now';
+  } });
+  assert.equal((await box.check(job.id, 7, job)).quiet, true);
+  assert.equal(box.reads.length, reads);
+  assert.match((await box.check(job.id, 7)).reply, /reply arrived/);
+  assert.equal((await box.check(job.id, 8)).quiet, true);
+  assert.equal(box.alerts.length, 1);
+});
+
 test('Outlook checks the live watch before each page, credential request and mailbox read', async () => {
   const failures = [];
   for (const step of ['before', 'opening', 'paginating', 'renewing', 'redirect']) {
@@ -344,13 +401,223 @@ test('a reply watch never follows download redirects or treats them as complete 
   assert.doesNotMatch(JSON.stringify(result), /synthetic\.invalid|test-token/);
 });
 
-test('a pause wins over a check in progress, keeps history and resumes at the deadline', async () => {
+test('an Outlook page-two outage retries the whole thread and announces a reply only after both pages', async () => {
+  const box = mailbox();
+  const job = await box.create({ until: 9 });
+  const before = box.reads.length;
+  box.paged = true;
+  box.failPage = 500;
+  box.messages.unshift(mail('reply', box.start + minute));
+  assert.deepEqual(await box.check(job.id, 5), { outcome: 'Finished', quiet: true });
+  const waiting = findJob(job.id);
+  assert.equal(waiting.enabled, true);
+  assert.equal(waiting.next_run_at, job.next_run_at);
+  assert.equal(waiting.outlook.checked, job.outlook.checked);
+  assert.deepEqual(waiting.outlook.baseline, job.outlook.baseline);
+  assert.equal(waiting.outlook.link, job.outlook.link);
+  assert.equal(waiting.outlook.failures, 1);
+  assert.deepEqual(box.alerts, []);
+  assert.deepEqual(listRunStems(job.id), []);
+  box.failPage = null;
+  assert.match((await box.check(job.id, 9)).reply, /reply arrived/);
+  assert.equal(findJob(job.id).outlook.closed, 'Reply received');
+  assert.equal(findJob(job.id).outlook.failures, undefined);
+  assert.equal((await box.check(job.id, 10, waiting)).quiet, true);
+  assert.equal((await box.check(job.id, 11)).quiet, true);
+  assert.deepEqual(box.reads.slice(before).map(read => read.searchParams.get('$skiptoken')), [null, 'next', null, 'next']);
+  assert.equal(box.alerts.length, 1);
+  assert.equal(listRunStems(job.id).length, 1);
+});
+
+test('offline and throttled Outlook polls preserve the last check until recovery or a third failure', async () => {
+  const box = mailbox();
+  const job = await box.create();
+  for (const [elapsed, fault] of [[5, 'offline'], [10, 429], [15, null], [20, 408], [25, 503]]) {
+    box.fail = fault;
+    assert.equal((await box.check(job.id, elapsed)).quiet, true);
+    const saved = findJob(job.id);
+    assert.equal(saved.enabled, true);
+    assert.equal(saved.outlook.checked, box.start + (elapsed >= 15 ? 15 : 0) * minute);
+    assert.deepEqual(saved.outlook.baseline, job.outlook.baseline);
+    assert.deepEqual(box.alerts, []);
+  }
+  const pending = findJob(job.id);
+  const review = await box.check(job.id, 30);
+  assert.equal(review.outcome, 'Partial');
+  assert.match(review.reply, /three checks/);
+  assert.doesNotMatch(review.reply, /reply arrived|No incoming|https:/);
+  assert.equal(findJob(job.id).enabled, false);
+  assert.equal(findJob(job.id).outlook.closed, null);
+  assert.equal(findJob(job.id).next_run_at, null);
+  assert.equal((await box.check(job.id, 31, pending)).quiet, true);
+  assert.equal(box.alerts.length, 1);
+});
+
+for (const forced of [false, true]) {
+  const phase = forced ? 'renewal after a 401' : 'initial renewal';
+  for (const [fault, answer] of [
+    ['offline', () => { throw new TypeError('private transport details', { cause: { code: 'ENETUNREACH' } }); }],
+    ['408', () => new Response(null, { status: 408 })],
+    ['429', () => Response.json({ error: 'too_many_requests' }, { status: 429 })],
+    ['503', () => new Response('private service details', { status: 503 })],
+    ['temporarily_unavailable', () => Response.json({ error: 'temporarily_unavailable', error_description: 'private details' }, { status: 400 })],
+    ['server_error', () => Response.json({ error: 'server_error' }, { status: 400 })],
+  ]) {
+    test('Outlook ' + phase + ' retries at the next poll and reports a missed reply once · ' + fault, async () => {
+      const { box, job, renewals, session } = await renewalWatch(forced);
+      box.renewalFailure = answer;
+      box.messages.push(mail('missed', box.start + minute));
+      const first = await box.check(job.id, 5);
+      assert.equal(renewals.length, 1);
+      assert.equal(box.reads.length, Number(forced));
+      assert.equal(session.status().signedIn, true);
+      assert.deepEqual(first, { outcome: 'Finished', quiet: true });
+      const waiting = findJob(job.id);
+      assert.equal(waiting.enabled, true);
+      assert.equal(waiting.next_run_at, job.next_run_at);
+      assert.equal(waiting.outlook.failures, 1);
+      assert.equal(waiting.outlook.checked, job.outlook.checked);
+      assert.deepEqual(waiting.outlook.baseline, job.outlook.baseline);
+      assert.deepEqual(waiting.outlook.account, job.outlook.account);
+      assert.deepEqual(box.alerts, []);
+      assert.deepEqual(listRunStems(job.id), []);
+      box.renewalFailure = null;
+      assert.match((await box.check(job.id, 10)).reply, /reply arrived/);
+      assert.equal(findJob(job.id).outlook.closed, 'Reply received');
+      assert.equal(findJob(job.id).outlook.failures, undefined);
+      assert.equal((await box.check(job.id, 11, waiting)).quiet, true);
+      assert.equal((await box.check(job.id, 15)).quiet, true);
+      assert.equal(renewals.length, 2);
+      assert.equal(box.reads.at(-1).options.headers.Authorization, 'Bearer fixture-access-2');
+      assert.equal(box.alerts.length, 1);
+      assert.equal(listRunStems(job.id).length, 1);
+      assert.doesNotMatch(JSON.stringify(box.alerts), /private|fixture-access|fixture-refresh/);
+    });
+  }
+
+  for (const [fault, answer] of [
+    ['invalid_grant', () => Response.json({ error: 'invalid_grant', error_description: 'private rejection' }, { status: 400 })],
+    ['invalid_client', () => Response.json({ error: 'invalid_client' }, { status: 401 })],
+    ['access_denied', () => Response.json({ error: 'access_denied', error_description: 'temporarily_unavailable' }, { status: 403 })],
+    ['invalid_scope despite a 503', () => Response.json({ error: 'invalid_scope' }, { status: 503 })],
+    ['401 despite a temporary error code', () => Response.json({ error: 'temporarily_unavailable' }, { status: 401 })],
+    ['malformed response', () => new Response('private response')],
+    ['missing token', () => Response.json({ expires_in: 3600 })],
+  ]) {
+    test('Outlook ' + phase + ' stops immediately for ' + fault, async () => {
+      const { box, job, renewals, session } = await renewalWatch(forced);
+      box.renewalFailure = answer;
+      const failed = await box.check(job.id, 5);
+      assert.equal(failed.outcome, 'Partial');
+      assert.equal(session.status().signedIn, fault !== 'invalid_grant');
+      if (fault === 'invalid_grant') assert.match(failed.reply, /sign-in changed or expired/);
+      const saved = findJob(job.id);
+      assert.equal(saved.enabled, false);
+      assert.equal(saved.next_run_at, null);
+      assert.equal(saved.outlook.failures, undefined);
+      assert.equal(saved.outlook.checked, job.outlook.checked);
+      assert.deepEqual(saved.outlook.baseline, job.outlook.baseline);
+      assert.equal((await box.check(job.id, 10)).quiet, true);
+      assert.equal(renewals.length, 1);
+      assert.equal(box.reads.length, Number(forced));
+      assert.equal(box.alerts.length, 1);
+      assert.doesNotMatch(failed.reply + JSON.stringify(box.alerts), /private|fixture-access|fixture-refresh|No incoming/);
+    });
+  }
+
+  test('only watch reads get a safe indication of temporary ' + phase + ' failure', async () => {
+    const { box, session } = await renewalWatch(forced);
+    box.renewalFailure = () => Response.json({ error: 'temporarily_unavailable', error_description: 'fixture detail' }, { status: 400 });
+    const events = [];
+    const send = options => box.deps.send({ method: 'GET', path: '/me/messages' }, { session, onRequest: event => events.push(event), ...options });
+    const error = forced ? 'Not executed: Microsoft Graph did not accept the sign-in, and it could not be renewed (fixture detail). Try again later.'
+      : 'fixture detail';
+    assert.deepEqual(await send({}), { error, not_executed: true });
+    assert.deepEqual(await send({ forReview: true }), { error, not_executed: true });
+    assert.deepEqual(events.map(event => event.status), forced ? [401, 401] : []);
+    events.length = 0;
+    assert.deepEqual(await send({ forReview: true, forWatch: true }), {
+      error: 'Microsoft 365 sign-in is temporarily unavailable.', renewal_unavailable: true, not_executed: true,
+    });
+    assert.deepEqual(events, []);
+  });
+}
+
+test('Outlook counts renewal failures and mailbox outages together until the third failed poll', async () => {
+  const { box, job, renewals } = await renewalWatch(false);
+  box.renewalFailure = () => new Response(null, { status: 429 });
+  assert.equal((await box.check(job.id, 5)).quiet, true);
+  box.renewalFailure = null;
+  box.fail = 503;
+  assert.equal((await box.check(job.id, 10)).quiet, true);
+  assert.equal(findJob(job.id).outlook.failures, 2);
+  box.fail = 401;
+  box.renewalFailure = () => new Response(null, { status: 408 });
+  const failed = await box.check(job.id, 15);
+  assert.equal(failed.outcome, 'Partial');
+  assert.match(failed.reply, /three checks/);
+  assert.equal(findJob(job.id).outlook.checked, job.outlook.checked);
+  assert.equal(findJob(job.id).enabled, false);
+  assert.equal(renewals.length, 3);
+  assert.equal(box.alerts.length, 1);
+});
+
+test('an Outlook renewal outage at the deadline closes as a failed check', async () => {
+  const { box, job } = await renewalWatch(true, 5);
+  box.renewalFailure = () => new Response(null, { status: 503 });
+  const failed = await box.check(job.id, 5);
+  assert.equal(failed.outcome, 'Partial');
+  assert.match(failed.reply, /unavailable at the deadline/);
+  assert.doesNotMatch(failed.reply, /No incoming|reply arrived/);
+  assert.equal(findJob(job.id).outlook.closed, 'Check failed');
+  assert.equal(findJob(job.id).next_run_at, null);
+  assert.equal(box.alerts.length, 1);
+});
+
+for (const change of ['a policy change', 'sign-out']) {
+  test(change + ' during a failed Outlook renewal takes precedence over retrying', async () => {
+    const { box, job } = await renewalWatch(true);
+    box.renewalFailure = () => {
+      if (change === 'sign-out') box.account = null;
+      else addApprovalRule({ tool: 'graph_request', decision: 'deny' });
+      return new Response(null, { status: 503 });
+    };
+    const failed = await box.check(job.id, 5);
+    assert.equal(failed.outcome, 'Partial');
+    assert.match(failed.reply, change === 'sign-out' ? /sign-in changed or expired/ : /permission/);
+    assert.equal(findJob(job.id).enabled, false);
+    assert.equal(findJob(job.id).outlook.failures, undefined);
+    assert.equal(box.alerts.length, 1);
+  });
+}
+
+test('losing the Outlook account before saving a timed-out check takes precedence over retrying', async () => {
+  const box = mailbox();
+  const job = await box.create();
+  const send = async () => { throw new DOMException('untrusted detail', 'TimeoutError'); };
+  box.now += 5 * minute;
+  assert.equal((await checkOutlook(job, { ...box.deps, send })).quiet, true);
+  assert.equal(findJob(job.id).outlook.failures, 1);
+  box.now += 5 * minute;
+  const update = edit => {
+    box.account = null;
+    return updateJobs(edit);
+  };
+  const result = await checkOutlook(findJob(job.id), { ...box.deps, send, update });
+  assert.equal(result.outcome, 'Partial');
+  assert.match(result.reply, /sign-in changed or expired/);
+  assert.doesNotMatch(result.reply, /untrusted detail/);
+  assert.equal(findJob(job.id).enabled, false);
+  assert.equal(findJob(job.id).outlook.checked, job.outlook.checked);
+});
+
+test('an Outlook 401 pauses immediately, keeps history and resumes at the deadline', async () => {
   const box = mailbox();
   const job = await box.create({ until: 9 });
   assert.throws(() => queueJobRun(job.id), /automatically/);
   assert.throws(() => updateJob(job.id, { schedule: 'every 30m' }), /new watch/);
   box.paged = true;
-  box.failPage = true;
+  box.failPage = 401;
   box.messages.push(mail('reply', box.start + minute));
   const result = await box.check(job.id, 5);
   assert.equal(result.outcome, 'Partial');
@@ -364,7 +631,7 @@ test('a pause wins over a check in progress, keeps history and resumes at the de
   const paused = findJob(job.id);
   assert.equal(paused.enabled, false);
   assert.equal(paused.outlook.checked, box.start);
-  assert.match(paused.outlook.gap, /whole Outlook thread/);
+  assert.match(paused.outlook.gap, /sign-in changed or expired/);
   box.failPage = false;
   assert.equal((await box.check(job.id, 6, job)).quiet, true);
   assert.equal(listRunStems(job.id).length, 1);

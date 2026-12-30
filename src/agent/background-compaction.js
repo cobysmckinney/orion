@@ -11,6 +11,7 @@ import { botKnowledge } from "../bot-knowledge.js";
 import { workspaceDirectory } from "../workspace.js";
 import { memoryView } from "../memory.js";
 import { cappedTuning } from "./output-cap.js";
+import { sideUsageRecorder } from "./side-request.js";
 import { backgroundRoute, withBackgroundModel } from "./background-model.js";
 
 // The threshold is a preference, separate from the provider window. Its
@@ -141,9 +142,10 @@ export function createBackgroundCompaction(ctx) {
         mode: "bridge", tools: [], runtimeSession: ctx.runtimeSessions,
         tuning: cappedTuning(tunables, SUMMARY_MAX_TOKENS, ctx.selection),
         timeoutMs: tunables.requestTimeoutMs, retries: tunables.requestRetries,
+        onRejectedUsage: recordUsage,
         onRetry: ({ attempt }) => { if (attempt) candidate.retries++; },
       });
-      if (recordUsage(reply?.usage) && !ctx.closed) ctx.publishUsage();
+      recordUsage(reply?.usage);
       if (signal.aborted || typeof reply?.text !== "string" || !reply.text.trim() ||
           reply.text.length > tunables.maxContextChars || reply.toolCalls?.length) return null;
       return modelSummaryMessage(reply.text, dropped);
@@ -163,8 +165,7 @@ export function createBackgroundCompaction(ctx) {
     const scope = turn.compactionRoute ??= route(ctx);
     // Planning yields. Capture the originating turn's usage tracker before
     // a new request can start or the conversation can be replaced.
-    const recordUsage = tunables.compaction === "model"
-      ? ctx.usage.forRequest({ prices: tunables.prices, model: ctx.currentModel() }) : null;
+    const recordUsage = tunables.compaction === "model" ? sideUsageRecorder(ctx, tunables) : null;
     const candidate = job = { history, generation: ctx.generation, identity: scope.identity,
       memory: turn.memoryGeneration, threshold: tunables.autoCompactTokens, mode: tunables.compaction, retries: 0,
       keepRecent: tunables.keepRecentMessages,

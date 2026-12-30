@@ -87,7 +87,7 @@ export function parseReview(text) {
 //   rejected    the proposed notebook is not valid ({ reason }); the queue
 //               stays for the next run, marked reviewed so it is not
 //               proposed again until something new is said
-export async function reviewBotChat(id, { callModel, signal, readConfig = readLearningConfig }) {
+export async function reviewBotChat(id, { callModel, signal, readConfig = readLearningConfig, initialMode }) {
   const bot = findBot(id);
   const exchanges = bot ? pendingChat(id) : [];
   if (!exchanges.some((entry) => !entry.reviewed)) return { status: "none" };
@@ -115,16 +115,18 @@ export async function reviewBotChat(id, { callModel, signal, readConfig = readLe
   let text;
   try { text = validateNotebook(proposal.notebook); }
   catch (error) { markChatReviewed(id, through); return { status: "rejected", reason: error.message }; }
-  if (mode === "suggest" || latest === "suggest") {
+  if (initialMode === "suggest" || mode === "suggest" || latest === "suggest") {
+    // Approval may come after the chat queue has been cleared. Keep the
+    // same originating turn that an automatic save would record.
     const queued = withBotKnowledge(id, () => queueSuggestion({ kind: "notebook", botId: id, notebook: text,
-      expectedNotebookRevision: revision }, { ifRoom: true }));
-    if (!queued) return { status: "queue_full" };
+      expectedNotebookRevision: revision, replyId: through.replyId }));
+    if (queued.status !== "queued") return { status: "queue_full" };
     // The suggestion now holds the lesson. Do not also send the exchange
     // to a run that could save it before the user makes a decision.
     clearPendingChat(id, through);
     return { status: "queued", name: bot.name, suggestionId: queued.id };
   }
-  const written = writeNotebook(id, text, { by: "review" }, revision);
+  const written = writeNotebook(id, text, { by: "review", replyId: through.replyId }, revision);
   if (written.conflict !== undefined) return { status: "conflict" };
   clearPendingChat(id, through);
   return written.changed ? { status: "updated", summary: proposal.summary, name: bot.name, version: written.noticeVersion } : { status: "unchanged" };
@@ -138,7 +140,7 @@ export function botChatReviewsIdle() { return Promise.allSettled([...inflight]).
 // The reviewer of one chat (one agent). options: idleMs, readConfig (tests).
 //   schedule(botId, hooks)  after a turn of the bot's chat: review once the
 //                           chat has been quiet for idleMs. hooks: { callModel,
-//                           notify, activity } of the finished request.
+//                           withModel, notify, activity } of the finished request.
 //   pause()                 a turn is starting: no review alongside it
 //   flush()                 review now (resolves the result, or null)
 //   close()                 the chat is closing
@@ -168,8 +170,15 @@ export function createChatReviewer({ idleMs = REVIEW_IDLE_MS, readConfig = readL
     const controller = new AbortController();
     state.controller = controller;
     try {
-      const result = await reviewBotChat(botId, { callModel: hooks.callModel, signal: controller.signal, readConfig });
-      if (result.status === "off") return null;
+      const initialMode = readConfig().mode;
+      if (initialMode === "off") return null;
+      const { signal } = controller;
+      const send = () => {
+        signal.throwIfAborted();
+        return reviewBotChat(botId, { callModel: hooks.callModel, signal, readConfig, initialMode });
+      };
+      const result = await (hooks.withModel ? hooks.withModel(signal, send) : send());
+      if (!result || result.status === "off") return null;
       report(result, hooks, botId);
       return result;
     } catch (error) {

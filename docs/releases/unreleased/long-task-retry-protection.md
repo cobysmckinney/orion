@@ -1,0 +1,1 @@
+Long tasks remember which changes still need checking when older results leave the list or the chat reopens. Successful retries stay resolved, and checking an earlier edit cannot clear a later failure. Gizmo keeps an uncertain change from running again until its target has been inspected.

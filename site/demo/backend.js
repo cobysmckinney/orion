@@ -249,8 +249,8 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     if ((effects.memories ?? []).length || (effects.jobs ?? []).length) deliver({ type: 'schedule-changed' });
   }
 
-  function overview() {
-    return { ...data.overview, memories: data.memories.filter(memory => memory.status !== 'replaced').length, personalSkills: (data.skills ?? []).filter(skill => !skill.builtIn).length };
+  function libraryCounts() {
+    return { memories: data.memories.filter(memory => memory.status !== 'replaced').length, personalSkills: (data.skills ?? []).filter(skill => !skill.builtIn).length };
   }
 
   // The demo runs nothing while it is closed: there is no sign-in entry to make.
@@ -268,7 +268,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       run.timer = null;
       let sent = offsetIds(event, run.base);
       if (sent.type === 'finished') chat.actions = run.actions ?? [];
-      if (sent.type === 'message' && sent.entry?.role === 'YOU') sent = { ...sent, entry: { ...sent.entry, text: run.text } };
+      if (sent.type === 'message' && sent.entry?.role === 'YOU') sent = { ...sent, entry: { ...sent.entry, text: run.text, attachmentNames: [] } };
       emit(chat, sent);
       if (sent.type === 'run-start') { chat.status = 'working'; emitStatus(); }
       if (sent.type === 'state' && sent.busy) { chat.phase = sent.phase; }
@@ -400,7 +400,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     if (chat.status === 'done' || chat.status === 'error') chat.status = 'idle';
     chat.unseen = false;
     emitStatus();
-    return snapshot(chatId);
+    return { chatId };
   }
 
   function snapshot(chatId) {
@@ -502,7 +502,8 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     // The demo shows usage figures, as an install that had them keeps them.
     preferences: value(() => ({ ...preferences })),
     setPreferences: guarded(changes => Object.assign(preferences, changes) && { ...preferences }),
-    overview: value(overview),
+    overview: value(() => data.overview?.policy ? { policy: data.overview.policy } : {}),
+    libraryCounts: value(libraryCounts),
     providers: value(() => data.providers),
     providerModels: value(() => data.providerModels),
     checkProvider: refuse,
@@ -512,7 +513,13 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     schedule: value(() => ({ ...data.schedule, background })),
     taskHistory: { view: value(() => ({ revision: null })), reset: refuse },
     brief: { status: guarded(briefStatus), change: guarded(changeBrief) },
-    bots: { view: value(() => ({ ...data.bots, background })), create: refuse, openFolder: refuse, action: refuse, chat: guarded(openBotChat), notebookHistory: value(() => []) },
+    bots: { view: value(() => ({ ...data.bots, background })), create: refuse, openFolder: refuse, action: refuse,
+      taskSources: guarded((botId, taskId, includeFolder) => {
+        const folder = data.schedule.jobs?.find(job => job.id === taskId)?.workspace ??
+          (botId ? data.bots.bots.find(bot => bot.id === botId)?.workspace : data.bots.workspace);
+        return { limits: {}, ...(includeFolder && { folder, unavailable: !folder }) };
+      }),
+      chat: guarded(openBotChat), notebookHistory: value(() => []) },
     skills: guarded(skills),
     optionalSkills: guarded(optionalSkills),
     setOptionalSkill: guarded(setOptionalSkill),
@@ -588,12 +595,13 @@ export const DEMO_REFUSES = Object.freeze([
   'saveMemory', 'deleteMemory', 'undoMemory', 'setMemoryRecall',
   ...['undo', 'restore', 'archive', 'unarchive', 'decide', 'source', 'edit', 'pstackCatalog', 'pstackPreview', 'pstackInstall',
     'setTeamScope', 'decideTeamwork'].map(name => `learning.${name}`),
-  'createScheduledTask', 'scheduleAction', 'events.source', 'events.create', 'outlook.threads', 'outlook.watch', 'gmail.threads', 'gmail.watch', 'debug', 'openFolder',
-  ...['setChannel', 'install', 'turnOnAutomatic', 'restart', 'retry', 'dismissFallback'].map(name => `updates.${name}`),
+  'createScheduledTask', 'scheduleAction', 'events.source', 'events.linearStatuses', 'events.create',
+  'outlook.threads', 'outlook.watch', 'gmail.threads', 'gmail.watch', 'debug', 'openFolder',
+  ...['setChannel', 'install', 'turnOnAutomatic', 'restart', 'allowTrayRestart', 'retry', 'dismissFallback'].map(name => `updates.${name}`),
   ...['signIn', 'cancelSignIn', 'signOut', 'refresh'].map(name => `connections.${name}`),
   ...['signIn', 'cancelSignIn', 'switchAccount', 'signOut'].map(name => `connections.github.${name}`),
-  ...['connect', 'google', 'tanium', 'cancel', 'refresh', 'disconnect', 'scheduled'].map(name => `connections.apps.${name}`),
-  ...['download', 'cancel', 'remove', 'prepare', 'transcribe'].map(name => `dictation.${name}`),
+  ...['connect', 'google', 'tanium', 'cancel', 'refresh', 'disconnect', 'scheduled', 'botAccess'].map(name => `connections.apps.${name}`),
+  ...['download', 'cancel', 'remove', 'prepare', 'transcribe', 'cancelTranscription'].map(name => `dictation.${name}`),
 ]);
 
 // A method the demo neither answers nor lists in DEMO_REFUSES (a renderer

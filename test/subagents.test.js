@@ -145,6 +145,22 @@ test("report checks: redirects, failed reads, conflicts and unsettled changes ke
   { profile, observed, changes: [], stats: {} });
   assert.equal(conflict.status, "partial");
   assert.match(conflict.gaps.join(" "), /Conflicting/);
+  const deadline = "Schedule ".repeat(111);
+  assert.equal(deadline.length, 999);
+  const compared = day => buildReport({ submission: { status: "complete", summary: "s", findings: [
+    { key: "date", value: deadline + "Monday", refs: ["https://final.example/"] },
+    { key: "date", value: deadline + day, refs: ["https://final.example/"] },
+  ] } }, { profile, observed, changes: [], stats: {} });
+  const hidden = compared("Friday");
+  assert.equal(hidden.findings[0].value, hidden.findings[1].value, "the two previews look identical");
+  assert.equal(hidden.findings[0].value.length, 1_000);
+  assert.match(hidden.gaps.join(" "), /Conflicting findings for date/);
+  assert.equal(hidden.status, "partial");
+  assert.equal(hidden.truncated, true);
+  const same = compared("Monday");
+  assert.doesNotMatch(same.gaps.join(" "), /Conflicting/);
+  assert.equal(same.status, "partial", "an excerpt cannot stand for the complete answer");
+  assert.equal(same.truncated, true);
   const unsettled = buildReport({ submission: { status: "complete", summary: "s" } },
     { profile: { name: "worker" }, observed: new Set(), changes: [{ id: "a1", tool: "edit_file", state: "outcome_unknown" }], stats: {} });
   assert.equal(unsettled.status, "partial");
@@ -155,6 +171,20 @@ test("report checks: redirects, failed reads, conflicts and unsettled changes ke
   assert.equal(failed.status, "failed");
 });
 
+test("report previews mark every shortened text field and compare full finding keys", () => {
+  const report = fields => buildReport({ submission: { status: "complete", summary: "memo", ...fields } },
+    { profile: { name: "worker" }, observed: new Set(), changes: [], stats: {} });
+  const key = "x".repeat(120);
+  const different = report({ findings: [{ key: key + "a", value: "Monday" }, { key: key + "b", value: "Friday" }] });
+  assert.doesNotMatch(different.gaps.join(" "), /Conflicting/);
+  for (const result of [different, report({ summary: "x".repeat(6_001) }), report({ gaps: ["y".repeat(501)] }),
+    report({ gaps: Array(21).fill("gap") }), report({ findings: Array(31).fill({ key, value: "x" }) })]) {
+    assert.equal(result.status, "partial");
+    assert.equal(result.truncated, true);
+  }
+  assert.equal(report({ summary: "x".repeat(6_000) }).truncated, undefined);
+});
+
 // A subagent's redone work is judged like Gizmo's own (#643).
 const endRuns = (ui) => ui.events.filter((event) => event[0] === "endRun").map((event) => event[1]);
 function outcomeUi() {
@@ -162,6 +192,33 @@ function outcomeUi() {
   ui.endRun = (outcome) => ui.events.push(["endRun", outcome]);
   return ui;
 }
+
+for (const [kind, submission, status] of [
+  ["an empty summary", { summary: "" }, "partial"],
+  ["only whitespace", { summary: " \n\t " }, "partial"],
+  ["a substantive summary", { summary: " Launch is March 4. " }, "complete"],
+  ["a finding alone", { summary: " ", findings: [{ key: "launch", value: "March 4" }] }, "complete"],
+]) {
+  test(`a worker reporting complete with ${kind} leaves the report ${status} and the parent agrees`, async t => {
+    const { api } = router({
+      root: delegating(["delegate_task", { agent: "worker", task: "Report the launch date" }]),
+      child: () => report(submission),
+    });
+    const { agent, ui } = await agentWith(api, outcomeUi());
+    t.after(() => agent.quit());
+    await agent.submit("When is the launch?");
+    const [result] = reports(agent);
+    assert.equal(result.status, status);
+    assert.equal(result.summary, submission.summary.trim());
+    assert.deepEqual(result.findings.map(({ key, value }) => ({ key, value })), submission.findings ?? []);
+    assert.deepEqual(result.gaps, status === "partial" ? ["No result returned."] : []);
+    assert.equal(agent.conversation.at(-1).content, "All done.");
+    assert.deepEqual(endRuns(ui), [status === "partial" ? "Partial" : "Finished"]);
+    assert.equal(agent.sessionSnapshot().openTask?.outcome, status === "partial" ? "Partial" : undefined);
+  });
+}
+
+// A subagent's redone work is judged like Gizmo's own (#643).
 // The worker edits `path`: a wrong old_str first when `miss`, then the right
 // one, then reads the file back and reports complete.
 function redoingWorker(path, { miss = true } = {}) {
@@ -986,14 +1043,17 @@ test("a malformed bridge report at the deadline stops without another reply or u
   const { api } = router({
     root: () => ++rootCalls === 1 ? final('orion: delegate_task({"task":"Find a file"})') : final(),
     child: () => {
-      if (++childCalls === 1) {
-        t.mock.timers.tick(61_000);
-        return final('orion: find_files({"pattern":"notes"})');
-      }
+      if (++childCalls === 1) return final('orion: find_files({"pattern":"notes"})');
       return final('orion: submit_report({"status":"complete","summary":"Untrusted summary","findings":[{"key":"cost","value":3}]})');
     },
   });
   const { agent, ui } = await agentWith(api, outcomeUi());
+  // Expire as the read finishes. The report must still account for it.
+  const finished = ui.toolFinished;
+  ui.toolFinished = (tool, ...args) => {
+    finished(tool, ...args);
+    if (tool.name === "find_files") t.mock.timers.tick(61_000);
+  };
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   await agent.submit("Find it");
   const result = ui.events.find(([kind, name]) => kind === "toolFinished" && name === "delegate_task")[3];

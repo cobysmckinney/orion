@@ -249,7 +249,7 @@ test("refused text sent back while its chat is off screen fills the message box 
 
 // --- The message box ------------------------------------------------------------
 
-const { pasteAction, canSend, BUSY_ATTACH_MESSAGE } = await import("../src/desktop/renderer/composer-input.js");
+const { pasteAction, canSend, stageDraftFiles, stagePastedFile, BUSY_ATTACH_MESSAGE } = await import("../src/desktop/renderer/composer-input.js");
 
 // --- Pasting text that comes with a picture of itself (#107) --------------------
 
@@ -260,6 +260,60 @@ test("a paste that carries text is pasted as text, even with an image beside it"
   assert.equal(pasteAction({ hasFiles: true, text: "" }), "attach", "a screenshot, or files copied in the file manager");
   assert.equal(pasteAction({ hasFiles: true, text: " \n" }), "attach");
   assert.equal(pasteAction({ hasFiles: true, text: undefined }), "attach");
+});
+
+test("pastes read at most two files through host acceptance, releasing slots on either failure (#1154)", async () => {
+  const reads = [], copies = [], errors = [];
+  const read = Promise.withResolvers(), copy = Promise.withResolvers();
+  const attach = async (name, bytes) => {
+    copies.push([name, bytes.length]);
+    if (name === "second") return copy.promise;
+    return { id: name };
+  };
+  let batch = null;
+  for (const name of ["first", "second", "third", "fourth"]) {
+    const file = { name, async arrayBuffer() {
+      reads.push(name);
+      return name === "first" ? read.promise : new ArrayBuffer(3);
+    } };
+    batch = stageDraftFiles(batch, { chatId: "a" }, () => stagePastedFile(file, attach), error => errors.push(error.message), 1);
+  }
+  assert.equal(batch.count, 4, "all slots are counted before the first read");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, ["first", "second"]);
+  assert.deepEqual(copies, [["second", 3]], "a pending host copy holds its slot");
+  copy.reject(new Error("copy failed"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, ["first", "second", "third", "fourth"]);
+  read.reject(new Error("read failed"));
+  assert.deepEqual(await batch.ready, [{ id: "third" }, { id: "fourth" }]);
+  assert.deepEqual(errors, ["copy failed", "read failed"]);
+  assert.deepEqual(copies, [["second", 3], ["third", 3], ["fourth", 3]]);
+});
+
+test("overlapping attachment batches keep the original destination and wait through failed reads (#1097)", async () => {
+  const first = Promise.withResolvers(), last = Promise.withResolvers();
+  const original = { chatId: "a", mode: "queue", conversationId: "first" };
+  const errors = [];
+  const report = error => errors.push(error.message);
+  const started = stageDraftFiles(null, original, () => first.promise, report);
+  const failed = stageDraftFiles(started, { mode: "update" }, () => { throw new Error("Could not read file"); }, report);
+  const all = stageDraftFiles(failed, { mode: "side" }, () => last.promise, report);
+  const { ready, count, ...destination } = all;
+  assert.equal(count, 0, "pickers without a known count leave the limit to the host");
+  assert.deepEqual(destination, original);
+  assert.notEqual(ready, started.ready);
+  let finished = false;
+  ready.then(() => { finished = true; });
+  last.resolve([{ id: "b" }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(errors, ["Could not read file"]);
+  assert.equal(finished, false, "the first read still owns the draft");
+  first.resolve([{ id: "a" }, { id: "b" }]);
+  assert.deepEqual(await ready, [{ id: "a" }, { id: "b" }], "each successful id in selection order, once");
+  const cancelled = stageDraftFiles(null, { mode: "update" }, async () => [], report);
+  assert.deepEqual(await cancelled.ready, []);
+  assert.deepEqual(errors, ["Could not read file"]);
 });
 
 // --- Files and a running task (#106) --------------------------------------------
@@ -609,7 +663,8 @@ test("a problem is shown while the browser or an artifact has the whole pane (#6
 
 test("focus comes back after a prompt is answered, a rename ends, Escape closes a menu and Activity closes (#503)", async () => {
   const chatView = await rendererSource("ChatView.jsx");
-  assert.match(chatView, /const waiting = Boolean\(chat\.prompt\) \|\| backgroundWork \|\| workspaceMismatch;/);
+  assert.match(await rendererSource("chat-store.js"), /const waiting = Boolean\(chat\.prompt\) \|\| backgroundWork \|\| workspaceMismatch;/);
+  assert.match(chatView, /const \{ [^}]*waiting[^}]* \} = chatActivity\(chat, summary\);/);
   assert.match(chatView, /useChange\(waiting, locked => \{ if \(!locked && mayTakeFocus\(document\.activeElement, \{ ownField: input\.current \}\)\) input\.current\?\.focus\(\); \}\);/);
 
   const ui = await rendererSource("ui.jsx");
@@ -683,10 +738,11 @@ test("a failed send keeps newer typing and goes back to its own chat, and its er
   assert.match(chatActions, /api\.chats\.settle\(chatId, settled\)\n\s+\.then\([^]*?\.catch\(error => report\(error, chatId\)\);/, "Done names its chat");
   assert.match(chatActions, /api\.chats\.delete\(chatId\)\.catch\(error => report\(error, chatId\)\);/, "Delete names its chat");
   assert.ok(chatActions.includes("api.chats.keep(chatId, kept).catch(error => report(error, chatId))"), "Pin names its chat");
-  assert.match(chatActions, /restoreUnsent = useCallback\(\(chatId, text, attachments = \[\]\) => \{/);
+  assert.match(chatActions, /restoreUnsent = useCallback\(\(\{ chatId, text, mode, review \}\) => \{/);
   const chatView = await rendererSource("ChatView.jsx");
   assert.match(chatView, /const report = useCallback\(error => actions\.report\(error, chat\.id\), \[chat\.id\]\);/);
-  assert.match(chatView, /onUnsent=\{\(text, attached\) => actions\.restoreUnsent\(chat\.id, text, attached\)\}/);
+  assert.match(chatView, /onDraft=\{value => actions\.saveDraft\(chat\.id, value\)\}/);
+  assert.match(composer, /onDraft\(\{ text: value, attachments, staging,/, "in-flight files stay with the saved draft");
   assert.doesNotMatch(chatView, /onError=\{actions\.report\}/);
 });
 
@@ -700,7 +756,10 @@ test("useLoader tracks refresh, key and delay without reloading for a new fetche
   assert.match(loader, /const error = state\.key === key \? state\.error : '';/);
   // What a fetcher used to vary on is now the key.
   const keyed = [
-    ["BrowserPanel.jsx", /api\.browser\.history\(query, limit, chatId\)\.then\(visitsOf\),\s+null, JSON\.stringify\(\[chatId, query\]\), query \? delay : 0\)/],
+    ["BrowserPanel.jsx", /JSON\.stringify\(\[chatId, ownBrowser, historyRevision, query\]\)/],
+    ["BrowserPanel.jsx", /api\.browser\.history\(query, limit, chatId\)\.then\(visitsOf\),\s+null, historyKey\(chatId, bot, query\), query \? delay : 0\)/],
+    ["BrowserPanel.jsx", /useVisits\(view\.chatId, bot, searching \|\| null,/],
+    ["BrowserPanel.jsx", /useVisits\(chatId, bot, query\.trim\(\),/],
     ["ActivityDrawer.jsx", /useLoader\(\(\) => \(chatId \? api\.chats\.context\(chatId\) : Promise\.resolve\(null\)\), refresh, chatId\)/],
     ["ActivityDrawer.jsx", /useLoader\(\(\) => \(chatId \? api\.chats\.usage\(chatId\) : Promise\.resolve\(null\)\), refresh, chatId\)/],
     ["UsageSettings.jsx", /useLoader\(\(\) => api\.usageReport\(period\), refresh, period\)/],
@@ -821,7 +880,7 @@ test("the Skills page lists the skill files that were skipped, as text, and noth
   assert.match(list, /if \(!files\.length\) return null;/, "nothing is drawn without warnings");
   assert.match(list, /<dt>\{file\}<\/dt><dd>\{reason\}<\/dd>/, "names and reasons are text nodes");
   assert.doesNotMatch(page, /dangerouslySetInnerHTML/);
-  const yours = page.slice(page.indexOf('<h2 className="section-title">Yours</h2>'), page.indexOf('<h2 className="section-title">Optional skills in use</h2>'));
+  const yours = page.slice(page.indexOf('<h2 className="section-title">Yours</h2>'), page.indexOf('<h2 className="section-title">Optional skills'));
   assert.match(yours, /^<h2 className="section-title">Yours<\/h2>\n\s*<SkippedFiles files=\{skippedSkillFiles\(learning\)\} \/>/);
 });
 

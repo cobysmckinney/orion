@@ -223,7 +223,7 @@ export function learnedAction(learned, corrective = false) {
   const tool = learnedTools.get(kind);
   if (!tool) return null;
   const label = displayName(name, 64);
-  const undo = kind === "skill" ? skillUndo(learned) : kind === "memory" && learned.action === "created" &&
+  const undo = kind === "skill" ? skillUndo(learned) : kind === "memory" && ["created", "updated"].includes(learned.action) &&
     Number.isSafeInteger(version) ? { library: kind, name, version } : {};
   return { tool,
     label: "Saved " + kind + (label ? " · " + label : ""), at: new Date().toISOString(), state: "completed",

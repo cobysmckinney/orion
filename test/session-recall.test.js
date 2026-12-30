@@ -5,6 +5,9 @@ import { fixtureHome, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 
 fixtureHome("session-recall");
 const { CONFIG_DIR, SESSION_DIR } = await import("../src/constants.js");
+const { postNote } = await import("../src/agent/host-posts.js");
+const { CLIENT_NOTE_PREFIX } = await import("../src/context.js");
+const { FOLLOW_UP } = await import("../src/ui-roles.js");
 const { withBotKnowledge } = await import("../src/bot-knowledge.js");
 const { default: learning } = await import("../src/features/learning.js");
 const { loadSession, saveRecovery, saveSession, sessionPath, updateSavedConversation } = await import("../src/sessions.js");
@@ -20,6 +23,88 @@ beforeEach(() => {
 
 const chat = (content, extra = {}) => ({ messages: [{ role: "user", content }], ...extra });
 const otherBot = "01020304";
+
+const followUp = "notes ".repeat(25) + "Orchid draft ready.";
+const conversationWithPosts = () => saveSession({ messages: [
+  { role: "user", content: "Any news?" },
+  { role: "assistant", content: "Nothing yet." },
+  { role: "user", content: postNote(FOLLOW_UP, "You reached out first. Hyacinth. File in this chat: a42") },
+  { role: "assistant", content: followUp },
+  { role: "user", content: "Which draft?" },
+  { role: "assistant", content: "The orchid proposal." },
+  { role: "user", content: postNote("RUN REPORT", "Your unattended run ended.") },
+  { role: "assistant", content: "Orchid count updated." },
+] });
+
+test("clipped search snippets keep post origins separate from indexed words", async () => {
+  const saved = conversationWithPosts();
+  const search = await session_search({ query: "orchid" }, { signal: new AbortController().signal });
+  assert.equal(search.results?.[0].session_id, saved.id, search.error);
+  const [follow, reply, report] = search.results[0].snippets;
+  assert.match(follow.text, /^….*Orchid draft ready\.$/);
+  assert.equal(follow.role, "assistant");
+  assert.equal(follow.origin, FOLLOW_UP);
+  assert.deepEqual(reply, { role: "assistant", text: "The orchid proposal." });
+  assert.deepEqual(report, { role: "assistant", origin: "RUN REPORT", text: "Orchid count updated." });
+  assert.doesNotMatch(JSON.stringify(search.results[0].snippets), /Hyacinth|a42/);
+  for (const query of ["hyacinth", "follow", "report"]) assert.deepEqual(searchSessions(query).results, [], query);
+});
+
+test("reading by visible message offset keeps each posted label without its hidden note", async () => {
+  const { id } = conversationWithPosts();
+  const excerpt = await session_read({ session_id: id, offset: 2 });
+  assert.equal(excerpt.total_messages, 6);
+  assert.deepEqual(excerpt.messages, [
+    { index: 2, role: "assistant", origin: FOLLOW_UP, text: followUp },
+    { index: 3, role: "user", text: "Which draft?" },
+    { index: 4, role: "assistant", text: "The orchid proposal." },
+    { index: 5, role: "assistant", origin: "RUN REPORT", text: "Orchid count updated." },
+  ]);
+  assert.match((await session_read({ session_id: id, query: "report" })).note, /No message matches/);
+});
+
+test("older post labels count toward the excerpt limit and survive paging", async () => {
+  const note = postNote("RUN REPORT", "Task finished.").replaceAll("ORION", "EDITH");
+  const text = "word ".repeat(399) + "done.";
+  const { id } = saveSession({ messages: Array.from({ length: 6 }, () => [
+    { role: "user", content: note }, { role: "assistant", content: text },
+  ]).flat() });
+  const first = await session_read({ session_id: id });
+  assert.equal(first.next_offset, 5);
+  const last = await session_read({ session_id: id, offset: first.next_offset });
+  assert.deepEqual(last.messages, [{ index: 5, role: "assistant", origin: "RUN REPORT", text }]);
+  assert.equal(last.next_offset, undefined);
+});
+
+test("each piece of a long post keeps its origin", async () => {
+  const { id } = saveSession({ messages: [
+    { role: "user", content: postNote(FOLLOW_UP, "You reached out first.") },
+    { role: "assistant", content: "word ".repeat(500) + "Orchid." },
+  ] });
+  const [first] = (await session_read({ session_id: id })).messages;
+  assert.equal(first.origin, FOLLOW_UP);
+  const [rest] = (await session_read({ session_id: id, offset: 0, char_offset: first.next_char_offset })).messages;
+  assert.match(rest.text, /Orchid\.$/);
+  assert.equal(rest.origin, FOLLOW_UP);
+});
+
+test("only a plain assistant reply immediately after a valid host note gets an origin", async () => {
+  const note = { role: "user", content: postNote(FOLLOW_UP, "You reached out first.") };
+  const { id } = saveSession({ messages: [
+    note, { role: "user", content: CLIENT_NOTE_PREFIX + "\nAnother internal note." },
+    { role: "assistant", content: "After a different note." },
+    { role: "user", content: postNote("A".repeat(33), "Oversized label.") },
+    { role: "assistant", content: "After an invalid label." },
+    note, { role: "assistant", content: "Checking.", tool_calls: [
+      { id: "c1", type: "function", function: { name: "memory_search", arguments: "{}" } },
+    ] },
+    { role: "tool", tool_call_id: "c1", content: "No matches." },
+    { role: "assistant", content: "Done." },
+  ] });
+  const excerpt = await session_read({ session_id: id });
+  assert.equal(excerpt.messages.length, 5);
+  assert.ok(excerpt.messages.every(row => !Object.hasOwn(row, "origin")));
+});
 
 test("both recall tools and indexed terms redact automatic, renamed and imported titles before shortening", async () => {
   const generated = saveSession(chat("Beacon password=RedDoor75"));

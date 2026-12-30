@@ -19,15 +19,16 @@ import { SidebarOpener } from './Sidebar.jsx';
 // Remount a library on owner change so drafts and late replies cannot cross bots.
 function placeContent({ page, review, chatId, list, owner, refresh, requests, handlers, onError, directory, timetable, onBack, onLibraryChanged,
   providers, onProvidersChanged, update, onStartTour, unknownWindows, previous, rememberSearch }) {
-  if (['memory', 'skills', 'bot-history'].includes(page) && !owner) return <main className="page">This bot is unavailable.</main>;
+  if (page === 'skills' && !owner) return <AppsPage profiles={directory.profiles} onSelect={requests.showBots} />;
+  if (['memory', 'bot-history'].includes(page) && !owner) return <main className="page">This bot is unavailable.</main>;
   switch (page) {
-    case 'apps': return <AppsPage owner={owner} profiles={directory.profiles} onSelect={requests.showBots}
+    case 'apps': return <AppsPage owner={owner} refresh={refresh} profiles={directory.profiles} onSelect={requests.showBots}
       onCompose={handlers.composeForBot} onError={onError} onChanged={onLibraryChanged} />;
     case 'memory': return <MemoryPage key={owner.id} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} focus={requests.memoryFocus} onError={onError} onOpenSession={handlers.openSession} />;
     case 'bots': return <BotsPage key={requests.botFocus?.nonce} bots={directory} tasks={timetable} focus={requests.botFocus}
       refresh={refresh} onLibraryChanged={onLibraryChanged} onCompose={handlers.composeForBot}
       onEdit={handlers.manageBot} onCancel={onBack} onError={onError} onChat={handlers.openBot} onOpenSession={handlers.openSession} />;
-    case 'skills': return <SkillsPage key={owner.id} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} focus={requests.botFocus?.skillName} onError={onError} onCompose={handlers.composeForBot} />;
+    case 'skills': return <SkillsPage key={owner.id} owner={owner} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} focus={requests.botFocus?.skillName} onError={onError} onCompose={handlers.composeForBot} />;
     case 'review': return <ReviewPage review={review} handlers={handlers} />;
     case 'bot-history': return <HistoryPage key={chatId + owner.id} chatId={chatId} owner={owner} list={list} previous={previous} rememberSearch={rememberSearch}
       profiles={directory.profiles} handlers={handlers} onManage={requests.showBots} onMemory={requests.showMemory} refresh={refresh} />;

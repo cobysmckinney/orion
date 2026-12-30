@@ -176,6 +176,44 @@ test("pipe tables render with a header, body rows and alignment; text inside sta
   assert.equal(fullRender("| not a table |\nplain"), "<div><p>| not a table |\nplain</p></div>");
 });
 
+test("streaming a table creates a bounded number of elements per row", () => {
+  const original = document.createElement;
+  let created = 0;
+  document.createElement = (tag) => { created++; return original(tag); };
+  const target = new FakeElement("div");
+  const view = createMarkdownView(target);
+  const rows = 400;
+  let text = "| Name | Count | Unit |\n| :--- | ---: | :---: |\n";
+  try {
+    for (let index = 0; index < rows; index++) {
+      text += `| Item ${index} | ${index} | kg |\n`;
+      view.update(text);
+    }
+  } finally { document.createElement = original; }
+  assert.equal(target.html, fullRender(text));
+  assert.ok(created < 10 * rows, `${created} elements created for ${rows} rows`);
+});
+
+test("an unfinished table row can become a paragraph and a row again without replacing earlier rows", () => {
+  const target = new FakeElement("div");
+  const view = createMarkdownView(target);
+  let text = "Intro\r\n| Name | Count |\r\n| :--- | ---: |\r\n| first | 1 |\r\n";
+  view.update(text);
+  const firstRow = () => target.childNodes[1].childNodes[0].childNodes[1].childNodes[0];
+  const original = firstRow();
+  assert.equal(original.tagName, "TR");
+  for (const part of ["| a |", " b", " |", "\r", "\n| c | 3 |\n", "After\n", "another line"]) {
+    text += part;
+    view.update(text);
+    assert.equal(target.html, fullRender(text), JSON.stringify(part));
+    assert.equal(firstRow(), original);
+  }
+  const replaced = text.replace("first", "other");
+  view.update(replaced);
+  assert.equal(target.html, fullRender(replaced));
+  assert.doesNotMatch(target.html, /first/);
+});
+
 test("a line of unclosed brackets renders in linear time, and ordinary links still render", () => {
   // Each took seconds when the link label could run to the end of the line.
   for (const line of ["[a ".repeat(40_000), "[".repeat(80_000), `${"[x".repeat(20_000)}](https://example.test/)`]) {

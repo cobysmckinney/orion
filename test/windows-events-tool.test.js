@@ -105,6 +105,10 @@ test("the event query sends its time window as epoch milliseconds, never as date
   assert.match(script, /\$params = ConvertFrom-EdithJson \(/);
 });
 
+test("event guidance scopes a confirmed fix only when the user asks to remember it", () => {
+  assert.match(feature.guidance, /If the user asks to remember a confirmed fix, .*memory_save.*memory_scope/);
+});
+
 test("known fixes come from memories scoped to the event's provider/id", () => {
   const scope = events.eventMemoryScope("Service Control Manager", 7000);
   assert.equal(scope, "event-service-control-manager-7000");
@@ -171,6 +175,58 @@ test("an incomplete event file cannot turn a failed collection into a healthy ch
   }
 });
 
+async function eventHealth(rows) {
+  const { runHealthChecks } = await import("../src/health.js");
+  const run = eventReply({ status: "ok", count: rows.length }, rows.map(row => JSON.stringify(row)).join("\n"));
+  return runHealthChecks({ checks: ["event_errors"], thresholds: { event_error_warn: 6000 }, run });
+}
+
+test("a rare critical event remains visible to drift when frequent errors fill the top groups", async () => {
+  const { diffResults } = await import("../src/health.js");
+  const critical = sample[2];
+  const before = await eventHealth([critical]);
+  const frequent = Array.from({ length: 120 }, (_, i) => ({ ...sample[0], id: 1000 + Math.floor(i / 2), record_id: i + 10 }));
+  const crowded = await eventHealth([...frequent, critical]);
+  const [result] = crowded.results;
+  assert.equal(result.metrics.groups, 61);
+  assert.equal(result.metrics.top.length, 10);
+  assert.equal(result.metrics.critical, 1);
+  assert.equal(result.metrics.errors, 120);
+  assert.deepEqual(result.items, ["System: Microsoft-Windows-Kernel-Power/41"]);
+  assert.deepEqual(diffResults(before.results, crowded.results), []);
+  const bothLogs = await eventHealth([critical, { ...critical, record_id: 8 }, { ...critical, log: "Application" }]);
+  assert.deepEqual(bothLogs.results[0].items, ["Application: Microsoft-Windows-Kernel-Power/41", "System: Microsoft-Windows-Kernel-Power/41"]);
+  const gone = await eventHealth(frequent);
+  assert.deepEqual(diffResults(crowded.results, gone.results).find(change => change.type === "drift").removed, result.items);
+});
+
+test("a capped event fetch cannot establish a recovery, and a source it did not hold is reported with that doubt", async () => {
+  const health = await import("../src/health.js");
+  const complete = await eventHealth([sample[2]]);
+  const capped = await eventHealth(Array.from({ length: 5000 }, (_, record_id) => ({ ...sample[0], record_id })));
+  assert.equal(capped.results[0].status, "warn", "an incomplete sample cannot prove the event count is below the threshold");
+  assert.equal(capped.results[0].metrics.truncated, true);
+  assert.match(capped.results[0].message, /sample limit reached/);
+  assert.deepEqual(health.diffResults(complete.results, capped.results), []);
+  const path = join(health.HEALTH_DIR, "event-baseline.json");
+  health.saveBaseline(capped, path);
+  const baseline = health.readBaseline(path);
+  assert.equal(baseline.checks.event_errors.metrics.truncated, true);
+  const [drift, ...others] = health.diffResults(baseline.checks, complete.results).filter(change => change.type === "drift");
+  assert.deepEqual([drift.added, drift.removed, others], [complete.results[0].items, [], []]);
+  assert.match(drift.message, /critical event source not in the earlier partial sample: System: Microsoft-Windows-Kernel-Power\/41/);
+});
+
+test("a log that stays at its sample limit still reports a critical source it had not shown before", async () => {
+  const { diffResults } = await import("../src/health.js");
+  const busy = Array.from({ length: 5000 }, (_, record_id) => ({ ...sample[0], record_id }));
+  const before = await eventHealth(busy);
+  const after = await eventHealth([sample[2], ...busy.slice(1)]);
+  assert.equal(before.results[0].metrics.truncated && after.results[0].metrics.truncated, true);
+  assert.deepEqual(diffResults(before.results, after.results).map(change => change.added), [after.results[0].items]);
+  assert.deepEqual(diffResults(after.results, after.results), []);
+});
+
 test("queryEventLog groups, filters and writes the full events file (fake PowerShell)", async () => {
   const lines = sample.map((event) => JSON.stringify(event)).join("\n");
   const run = eventReply({ status: "ok", count: sample.length }, lines);
@@ -178,6 +234,7 @@ test("queryEventLog groups, filters and writes the full events file (fake PowerS
   assert.equal(result.fetched, 4);
   assert.equal(result.matched, 3);
   assert.equal(result.truncated, true);
+  assert.equal(result.full_output_truncated, undefined);
   assert.match(result.note, /max_events/);
   assert.match(result.contains_filter, /3 of 4/);
   assert.equal(result.groups[0].memory_scope, "event-service-control-manager-7000");
@@ -186,6 +243,26 @@ test("queryEventLog groups, filters and writes the full events file (fake PowerS
   assert.equal(written.length, 3);
   assert.deepEqual(Object.keys(written[0]).sort(), ["id", "level", "log", "message", "provider", "record_id", "time"]);
   assert.equal(written[0].level, "error");
+});
+
+test("event file omissions leave the fetch limit and match counts alone", async () => {
+  const rows = sample.map(event => ({ ...event, message: event.message + " 🚀✓" }));
+  const run = eventReply({ status: "ok", count: rows.length }, rows.map(event => JSON.stringify(event)).join("\n"));
+  const query = writeOutput => events.queryEventLog({ log: "System", contains: "service", max_events: 5 },
+    { run, writeOutput, memories: [] });
+  const simulated = await query(() => ({ path: "events.jsonl", truncated: true }));
+  assert.equal(simulated.full_output_truncated, true);
+  assert.equal(simulated.full_output_path, "events.jsonl");
+  assert.equal(simulated.truncated, false);
+  assert.doesNotMatch(simulated.note ?? "", /max_events/);
+  assert.equal(simulated.matched, 3);
+
+  const first = JSON.stringify({ ...rows[0], level: "error" }) + "\n";
+  const saved = await query(entry => writeOutputFile({ ...entry, maxBytes: Buffer.byteLength(first) + 8 }));
+  assert.equal(saved.full_output_truncated, true);
+  assert.equal(saved.truncated, false);
+  assert.equal(saved.matched, 3);
+  assert.equal(readFileSync(saved.full_output_path, "utf8"), first);
 });
 
 test("event queries distinguish no successful host from a partial collection and zero matches", async () => {

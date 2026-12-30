@@ -10,7 +10,7 @@ import { CONFIG_DIR } from "./constants.js";
 import { readJobs, updateJobs } from "./schedule.js";
 import { isReplyWatch } from "./outlook-watch.js";
 import { isEventTask } from "./event-task.js";
-import { recordedResultSince } from "./run-records.js";
+import { recordedResultSince, runRecordStem } from "./run-records.js";
 import { recordDiagnostic } from "./diagnostics.js";
 import { processAlive, PROCESS_STARTED_AT, heartbeatStopped, beatStoppedTwice, touchLock } from "./process-owner.js";
 import { jobChildAlive } from "./scheduler-child.js";
@@ -88,7 +88,7 @@ export function recoverInterruptedJobs(jobs, unfinished) {
     // automatically replay a final slot capped at the same deadline.
     const next = withoutChild(job);
     if (!saved && checkingEvent(job)) {
-      return { ...next, last_status: job.event_check.status, last_run_at: job.event_check.last };
+      return { ...next, last_status: job.event_check.status, last_run_at: job.event_check.last, last_run_stem: job.event_check.stem };
     }
     if (isEventTask(job) && !saved) {
       Object.assign(next, { enabled: false, next_run_at: null, disabled_reason: "paused", watch_revision: randomUUID() });
@@ -97,7 +97,8 @@ export function recoverInterruptedJobs(jobs, unfinished) {
       next.enabled = false;
       next.next_run_at = null;
     }
-    if (saved) return { ...next, last_status: saved.outcome, last_session: saved.sessionId, runs: (job.runs ?? 0) + 1 };
+    if (saved) return { ...next, last_status: saved.outcome, last_session: saved.sessionId,
+      last_run_stem: runRecordStem(job.id, saved.runRecord), runs: (job.runs ?? 0) + 1 };
     interrupted.push(job);
     return { ...next, last_status: INTERRUPTED_STATUS, last_session: null, last_error: INTERRUPTED_NOTE };
   }));

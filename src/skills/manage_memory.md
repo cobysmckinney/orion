@@ -13,7 +13,7 @@ Identify the fact, the bot and the narrowest useful scope. Check whether the req
 ## Procedure
 
 1. Use memory_search with a few distinctive words. Check matching names and their project or application. Read a specific record by name before changing it. Resolve conflicting scopes with the user if the choice matters.
-2. For a durable fact, call memory_save with a short name, description, type and concise content. Use the same name to correct it. Keep applicable scope and distinguish a user statement from an inference. Use replaces only to retire a different obsolete entry.
+2. If the user asks to save or correct a durable fact, call memory_save with a short name, description, type and concise content. Use the same name to correct it. Keep applicable scope and distinguish a user statement from an inference. Use replaces only to retire a different obsolete entry.
 3. To forget a fact, target the exact record with memory_delete. Check whether an earlier record became active again. Address only the requested fact and avoid quoting deleted details back to the user.
 4. Check the result and search active memories again in the relevant scope. A replaced record can still be found by exact name.
 

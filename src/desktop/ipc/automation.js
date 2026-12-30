@@ -6,6 +6,7 @@ import { EVENT_SOURCES } from '../../event-task.js';
 
 const run = () => arg('id', v.string({ max: 160, nonBlank: true }));
 const owner = () => arg('botId', v.nullOr(v.string({ pattern: 'BOT_ID' })));
+const taskId = () => arg('taskId', v.nullOr(v.string({ pattern: 'BOT_ID' })), { default: null });
 const threadParams = () => [arg('subject', v.string({ max: 120 })), arg('hint', v.string({ max: 2048 }), { default: '' })];
 const watchParams = () => [
   arg('choice', v.string({ nonBlank: true, max: 64 })), owner(),
@@ -27,6 +28,10 @@ export default [
       arg('taskId', v.nullOr(v.string({ pattern: 'BOT_ID' })), { default: null }), arg('pickFolder', v.boolean(), { default: false })],
     invalid: 'Invalid event source.',
     notes: 'Bind the current bot and a host-selected source to a short-lived choice. A canceled folder picker returns null.',
+  }),
+  method('events.linearStatuses', 'event-linear-statuses', {
+    params: [arg('choice', v.string({ nonBlank: true, max: 64 })), arg('issue', v.string({ nonBlank: true, max: 64 }))],
+    invalid: 'Invalid Linear issue.',
   }),
   method('events.create', 'event-create', {
     params: [arg('choice', v.string({ nonBlank: true, max: 64 })), arg('fields', v.plainObject())],
@@ -60,7 +65,7 @@ export default [
     invalid: 'Invalid Outlook watch.',
     notes: 'Confirm a selected thread and create a bounded read-only watch. Returns the updated schedule.',
   }),
-  method('gmail.threads', 'gmail-threads', { params: threadParams(), invalid: 'Invalid Gmail subject.' }),
+  method('gmail.threads', 'gmail-threads', { params: [...threadParams(), owner()], invalid: 'Invalid Gmail search.' }),
   method('gmail.watch', 'gmail-watch', { params: watchParams(), invalid: 'Invalid Gmail watch.' }),
   method('createScheduledTask', 'schedule-create', { params: [arg('fields')] }),
   // action payload: the task's fields for 'edit'; main re-validates them.
@@ -70,9 +75,14 @@ export default [
   }),
   method('bots.view', 'bots'),
   method('bots.create', 'bot-create', { params: [arg('fields')] }),
+  method('bots.taskSources', 'task-sources', {
+    params: [owner(), taskId(), arg('includeFolder', v.boolean(), { default: false })], invalid: 'Invalid task.',
+    notes: 'Preview whole-tool restrictions and optionally the working folder for this bot and task. Main checks ownership. No sign-in, approval or tool runs.',
+  }),
   // Only the host knows the folder. Null refers to Gizmo's workspace.
   method('bots.openFolder', 'bot-folder', {
-    params: [arg('id', v.nullOr(v.string({ pattern: 'BOT_ID' })))], invalid: 'Invalid bot.',
+    params: [arg('id', v.nullOr(v.string({ pattern: 'BOT_ID' }))), taskId()], invalid: 'Invalid bot.',
+    notes: 'With a task id, open its saved working folder after rechecking ownership and availability.',
   }),
   method('bots.action', 'bot-action', {
     params: [arg('id', v.string()), arg('action', v.string()), arg('payload', null, { default: null })],

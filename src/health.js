@@ -19,7 +19,7 @@ import { defineStore, jsonObjectParser, readJsonOr } from "./core/store.js";
 import { HOST_NAME_PATTERN } from "./hosts.js";
 import { mapLimit } from "./map-limit.js";
 import { runPowerShellJson } from "./powershell-json.js";
-import { fetchEvents, groupEvents } from "./windows-events.js";
+import { fetchEvents, groupEvents, LEVELS } from "./windows-events.js";
 import { readOnlyCommandProblem, powerShellReadOnlyProblem } from "./read-only-commands.js";
 import { PS_IS_ADMIN, pendingRebootReasons, LOCAL_ADMIN_MEMBERS } from "./windows-probes.js";
 
@@ -40,7 +40,6 @@ export const MAX_JOB_HOST_ENTRIES = 50;
 export const MAX_JOB_HOSTS = 30;
 const HOST_CONCURRENCY = 5;
 const MAX_RUNS_PER_HISTORY_FILE = 500;
-const MAX_ITEMS = 50;
 const MAX_CUSTOM_CHECKS = 50;
 const MAX_COMMAND_CHARS = 4_000;
 const BATCH_TIMEOUT_MS = 180_000;
@@ -206,14 +205,12 @@ export function evaluateCertificates(data, t, now = Date.now()) {
     ...(truncated || unreadable ? {} : { items: [...lapsed, ...expiring].map(label) }) };
 }
 
-function evaluateEventErrors(data, t) {
-  const groups = asArray(data?.groups);
-  const critical = Number(data?.by_level?.critical ?? 0);
-  const errors = Number(data?.by_level?.error ?? 0);
-  const status = critical > 0 || errors >= t.event_error_warn ? "warn" : "ok";
-  const top = groups.slice(0, 10).map((group) => ({ log: group.log, provider: group.provider, id: group.id, level: group.level, count: group.count, message: String(group.message ?? "").slice(0, 160) }));
-  return { status, message: `${critical} critical and ${errors} error events in System/Application in the last ${t.event_hours}h${data?.truncated ? " (sample limit reached)" : ""}`,
-    metrics: { critical, errors, groups: groups.length, top }, items: groups.filter((group) => group.level === "critical").map((group) => `${group.log}: ${group.provider}/${group.id}`) };
+function evaluateEventErrors({ groups, totals, sources, truncated }, t) {
+  const { critical = 0, error: errors = 0 } = totals.by_level;
+  const status = critical > 0 || errors >= t.event_error_warn || truncated ? "warn" : "ok";
+  const top = groups.map(({ log, provider, id, level, count, message }) => ({ log, provider, id, level, count, message: message.slice(0, 160) }));
+  return { status, message: `${critical} critical and ${errors} error events in System/Application in the last ${t.event_hours}h${truncated ? " (sample limit reached)" : ""}`,
+    metrics: { critical, errors, groups: totals.groups, top, truncated }, items: sources };
 }
 
 export function evaluateTimeSync(data, t, now = Date.now()) {
@@ -423,11 +420,17 @@ const DRIFT_LABELS = {
 const BUILTIN_NAMES = new Set(BUILTIN_CHECKS.map((check) => check.name));
 
 async function runEventErrors({ thresholds, signal, run, remote }) {
-  const fetched = await fetchEvents({ logs: ["System", "Application"], levels: [1, 2], providers: [], eventIds: [],
+  const fetched = await fetchEvents({ logs: ["System", "Application"], levels: [LEVELS.critical, LEVELS.error], providers: [], eventIds: [],
     start: new Date(Date.now() - thresholds.event_hours * 3_600_000).toISOString(), end: null, maxEvents: 5_000 }, { signal, run, remote });
   if (fetched.error) return fetched.needs_admin ? { needs_admin: true } : { error: fetched.error };
-  const { groups, totals } = groupEvents(fetched.events, { groupBy: "provider_id", top: 50 });
-  return { data: { groups, by_level: totals.by_level, truncated: fetched.truncated } };
+  // A rare critical source can fall outside the most frequent groups. Use
+  // the actual critical records, including which log each was found in.
+  const sources = new Set();
+  for (const event of fetched.events) {
+    if (event.level === LEVELS.critical) sources.add(`${event.log}: ${event.provider}/${event.id}`);
+  }
+  const { groups, totals } = groupEvents(fetched.events, { top: 10 });
+  return { data: { groups, totals, sources: [...sources].sort(), truncated: fetched.truncated } };
 }
 
 // ---------------------------------------------------------------------------
@@ -510,10 +513,15 @@ function compare(actual, op, expected) {
   return op === "eq" ? equal : !equal;
 }
 
-// Pure: { exit_code, output } against an expectation.
-export function evaluateExpectation(expect, { exit_code: exitCode, output = "" }) {
+// PowerShell errors are independent of the last native exit code. Only an
+// actual throw has the documented exception code 1 that a check can expect.
+export function evaluateExpectation(expect, { exit_code: exitCode, output = "", had_errors: hadErrors, threw }) {
   const failures = [];
   const metrics = { exit_code: exitCode };
+  if (hadErrors) {
+    metrics.had_errors = true;
+    if (!threw || expect.exit_code !== 1) failures.push("PowerShell reported an error");
+  }
   if (expect.exit_code !== undefined && exitCode !== expect.exit_code) failures.push(`exit code ${exitCode}, expected ${expect.exit_code}`);
   if (expect.match !== undefined && !new RegExp(expect.match, "i").test(output)) failures.push(`output does not match /${expect.match}/`);
   if (expect.json_path !== undefined) {
@@ -577,21 +585,27 @@ foreach ($check in @($params.checks)) {
   $ps = [powershell]::Create()
   $entry = @{}
   try {
-    [void]$ps.AddScript('$global:LASTEXITCODE = 0' + [Environment]::NewLine + $text + [Environment]::NewLine + '$global:EdithCheckEnd = [int]$LASTEXITCODE')
+    [void]$ps.AddScript('$global:LASTEXITCODE = 0; $PSNativeCommandUseErrorActionPreference = $false' + [Environment]::NewLine + $text + [Environment]::NewLine + '$global:EdithCheckEnd = [int]$LASTEXITCODE')
     $async = $ps.BeginInvoke()
     if (-not $async.AsyncWaitHandle.WaitOne([int]$params.timeout_ms)) {
       [void]$ps.BeginStop($null, $null)
       $entry = @{ error = 'Timed out after ' + [int]([int]$params.timeout_ms / 1000) + ' s; the check was stopped.' }
       $ps = $null
     } else {
-      $failed = $false
-      try { $out = @($ps.EndInvoke($async)) } catch { $failed = $true; $out = @([string]$_.Exception.InnerException.Message) }
+      $threw = $false
+      try { $out = @($ps.EndInvoke($async)) } catch { $threw = $true; $out = @([string]$_.Exception.InnerException.Message) }
+      # A native program's stderr can arrive as error records on Windows
+      # PowerShell. Its exit code is checked separately from cmdlet errors.
+      $hadErrors = $threw
+      foreach ($record in $ps.Streams.Error) {
+        if ($record.FullyQualifiedErrorId -notin @('NativeCommandError', 'NativeCommandErrorMessage')) { $hadErrors = $true; break }
+      }
       $output = (($out | Out-String -Width 4096) + ((@($ps.Streams.Error) | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine))
       $end = $ps.Runspace.SessionStateProxy.GetVariable('EdithCheckEnd')
-      if (-not $failed -and $null -eq $end) { $entry = @{ error = 'The command ended with exit before it finished; custom checks report through their output or the exit code of their last native command.' } }
+      if (-not $threw -and $null -eq $end) { $entry = @{ error = 'The command ended with exit before it finished; custom checks report through their output or the exit code of their last native command.' } }
       else {
-        $code = if ($failed) { 1 } else { [int]$end }
-        $entry = @{ exit_code = $code; output = $output.Substring(0, [Math]::Min($output.Length, 100000)) }
+        $code = if ($threw) { 1 } else { [int]$end }
+        $entry = @{ exit_code = $code; had_errors = $hadErrors; threw = $threw; output = $output.Substring(0, [Math]::Min($output.Length, 100000)) }
       }
     }
   } catch { $entry = @{ error = $_.Exception.Message } } finally { if ($ps) { $ps.Dispose() } }
@@ -629,7 +643,11 @@ async function runCustomChecks(checks, { signal, run, remote, parse }) {
     const raw = batch.value?.checks?.[check.name];
     if (!raw) return error(check, "The check produced no result.");
     if (raw.error) return error(check, String(raw.error));
-    return { name: check.name, custom: true, ...evaluateExpectation(byName.get(check.name).expect, { exit_code: Number(raw.exit_code), output: String(raw.output ?? "") }) };
+    if (!Number.isSafeInteger(raw.exit_code) || typeof raw.output !== "string" || typeof raw.had_errors !== "boolean" ||
+        typeof raw.threw !== "boolean" || (raw.threw && (!raw.had_errors || raw.exit_code !== 1))) {
+      return error(check, "The check returned an incomplete or invalid result.");
+    }
+    return { name: check.name, custom: true, ...evaluateExpectation(byName.get(check.name).expect, raw) };
   });
 }
 
@@ -648,9 +666,7 @@ export function finishCheck(check, raw, { isAdmin, thresholds, now = Date.now() 
   if (raw.needs_admin || raw.data?.needs_admin) return { ...base, status: "skipped", needs_admin: true, message: "needs admin", metrics: {} };
   if (raw.data?.not_applicable) return { ...base, status: "skipped", message: String(raw.data.not_applicable), metrics: {} };
   try {
-    const result = check.evaluate(raw.data, thresholds, now);
-    if (result.items) result.items = result.items.slice(0, MAX_ITEMS);
-    return { ...base, ...result };
+    return { ...base, ...check.evaluate(raw.data, thresholds, now) };
   } catch (error) {
     return { ...base, status: "error", message: `Could not evaluate: ${error.message}`, metrics: {} };
   }
@@ -746,7 +762,7 @@ export const isMeasurement = (result) => Object.hasOwn(SEVERITY, result.status);
 
 function compactResult(result) {
   const compact = { status: result.status, message: String(result.message ?? "").slice(0, 300) };
-  if (result.items) compact.items = result.items.slice(0, MAX_ITEMS);
+  if (result.items) compact.items = result.items;
   if (result.metrics && Object.keys(result.metrics).length) compact.metrics = result.metrics;
   if (result.needs_admin) compact.needs_admin = true;
   return compact;
@@ -754,6 +770,13 @@ function compactResult(result) {
 
 function compactResults(results) {
   return Object.fromEntries(results.map((result) => [result.name, compactResult(result)]));
+}
+
+// Absence is evidence only in a complete inventory. Older baselines can
+// contain fewer identities than their recorded service or member count.
+function incompleteItems(name, result) {
+  return result.metrics?.truncated || (name === "services" && result.metrics?.stopped > result.items.length)
+    || (name === "local_admins" && result.metrics?.count > result.items.length);
 }
 
 // Reference and current are { name: { status, message, items? } } maps (or
@@ -779,10 +802,14 @@ export function diffResults(reference, current) {
     if (was && Array.isArray(was.items) && Array.isArray(now.items) && isMeasurement(now) && isMeasurement(was)) {
       const old = new Set(was.items);
       const fresh = new Set(now.items);
-      const added = now.items.filter((item) => !old.has(item));
-      const removed = was.items.filter((item) => !fresh.has(item));
+      // A critical event source missing from a capped sample may not be new,
+      // but it still has to be reported: a busy log can stay at the limit.
+      const uncertain = incompleteItems(name, was);
+      const added = uncertain && name !== "event_errors" ? [] : now.items.filter((item) => !old.has(item));
+      const removed = incompleteItems(name, now) ? [] : was.items.filter((item) => !fresh.has(item));
       if (added.length || removed.length) {
-        const [addLabel, removeLabel] = DRIFT_LABELS[name] ?? ["added", "removed"];
+        const [newLabel, removeLabel] = DRIFT_LABELS[name] ?? ["added", "removed"];
+        const addLabel = uncertain ? "critical event source not in the earlier partial sample" : newLabel;
         const parts = [];
         if (added.length) parts.push(`${addLabel}: ${added.slice(0, 5).join("; ")}${added.length > 5 ? ` (+${added.length - 5} more)` : ""}`);
         if (removed.length) parts.push(`${removeLabel}: ${removed.slice(0, 5).join("; ")}${removed.length > 5 ? ` (+${removed.length - 5} more)` : ""}`);
@@ -910,9 +937,13 @@ export function normalizeHealthJobOptions({ checks, notify = "changes", threshol
   return { checks: checks ?? null, notify, ...(thresholds ? { thresholds } : {}), ...(hosts !== undefined ? { hosts: normalizeHostEntries(hosts) } : {}) };
 }
 
-export function shouldNotify(policy, { summary, changes }) {
+function allChecksErrored(results) {
+  return results.length > 0 && results.every(result => result.status === "error");
+}
+
+export function shouldNotify(policy, { summary, changes, collectionFailed = false }) {
   if (policy === "always") return true;
-  if (policy === "failures") return (summary.fail ?? 0) > 0;
+  if (policy === "failures") return collectionFailed || (summary.fail ?? 0) > 0;
   return changes.length > 0;
 }
 
@@ -994,10 +1025,12 @@ export async function runScheduledHealth(job, { runChecks = runHealthChecks, wri
   appendHistory({ at: run.at, job_id: job.id, job_name: job.name, summary: run.summary, changes: changes.map(({ check, type, message }) => ({ check, type, message })), results: compactResults(run.results) },
     { directory: historyDir, now: now() });
   const policy = options.notify ?? "changes";
-  const ranAny = run.results.some((result) => result.status !== "error");
+  const collectionFailed = allChecksErrored(run.results);
+  const ranAny = run.results.length > 0 && !collectionFailed;
+  const notify = shouldNotify(policy, { summary: run.summary, changes, collectionFailed });
   return {
     outcome: ranAny ? "Finished" : "Needs attention", run, changes, baselineChanges, markdown, health,
-    notify: shouldNotify(policy, { summary: run.summary, changes }) ? notificationText({ summary: run.summary, changes }) : null,
+    notify: notify ? notificationText({ summary: run.summary, changes }) : null,
   };
 }
 
@@ -1023,7 +1056,7 @@ async function checkHost(target, { options, runChecks }) {
   if (target.error) return { host: target.name, error: String(target.error) };
   try {
     const run = await runChecks({ checks: options.checks ?? undefined, thresholds: options.thresholds, ...(target.remote ? { remote: target.remote } : {}) });
-    if (run.results.length && run.results.every((result) => result.status === "error")) return { host: target.name, error: run.results[0].message };
+    if (allChecksErrored(run.results)) return { host: target.name, error: run.results[0].message || "All health checks failed to run." };
     return { host: target.name, run };
   } catch (error) { return { host: target.name, error: error.message }; }
 }
@@ -1080,8 +1113,7 @@ async function runScheduledHealthOnHosts(job, {
   health.hosts = { total: sections.length, unreachable };
   const policy = options.notify ?? "changes";
   const ranAny = sections.some((section) => section.run?.results.some((result) => result.status !== "error"));
-  // A host that could not be checked counts as a failure for notify: failures.
-  const notify = shouldNotify(policy, { summary, changes }) || (policy === "failures" && unreachable > 0);
+  const notify = shouldNotify(policy, { summary, changes, collectionFailed: unreachable > 0 });
   return {
     outcome: ranAny ? "Finished" : "Needs attention", sections, changes, markdown, health,
     notify: notify ? notificationText({ summary, changes }) : null,

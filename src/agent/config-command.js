@@ -6,7 +6,7 @@
 // taken here (they would sit in the chat), and the model connection is set
 // with the provider flows.
 import { CONFIG_PATH } from "../constants.js";
-import { readSavedConfig, saveConfig } from "../config.js";
+import { readSavedConfig, saveConfig, saveConfigAsync } from "../config.js";
 import {
   SETTINGS, settingDefinition, settingSource, parseSetting, formatSettingValue, describeSettingRange,
   readSettings, nearestSettingKey, validateSettingText, settingDefault, settingEnvNames,
@@ -86,15 +86,24 @@ function change(entry, value, config, env, { busy, onSaved }) {
   // never says two things.
   const changes = { [entry.key]: text };
   if (cleared) for (const alias of entry.aliases ?? []) if (Object.hasOwn(config, alias)) changes[alias] = "";
-  try { saveConfig(withSearchKeyOwner(changes, config)); } catch (error) { return `Not saved: ${error.message}`; }
   const saved = { ...config, ...changes };
-  onSaved?.(entry);
   const after = describeValue(entry, saved, env);
   const override = after.origin.source === "environment" ? ` ${after.origin.name} in the environment still overrides it in this process.` : "";
-  return `${entry.key} ${cleared ? "is back to its default" : "saved"}: ${after.text}.${override} ${SCOPE_NOTES[entry.scope] ?? ""}`.trim();
+  const message = `${entry.key} ${cleared ? "is back to its default" : "saved"}: ${after.text}.${override} ${SCOPE_NOTES[entry.scope] ?? ""}`.trim();
+  // A scheduler resume can take fresh source snapshots. Including
+  // missed runs or matches requires desktop review.
+  if (entry.key === "SCHEDULER_ENABLED") return saveConfigAsync(changes).then(() => {
+    onSaved?.(entry);
+    if (!after.value) return message + " Resume commands skip waiting files, other events and missed runs. To review missed items, resume in the desktop app. Reply watches keep their deadlines.";
+    return config.SCHEDULER_ENABLED === "0" ? message + " Schedules resume from now. Reply watches still check for replies received during the pause." : message;
+  }, error => `Not saved: ${error.message}`);
+  try { saveConfig(withSearchKeyOwner(changes, config)); } catch (error) { return `Not saved: ${error.message}`; }
+  onSaved?.(entry);
+  return message;
 }
 
-// The text /config shows for an argument. options: { busy, onSaved(entry),
+// The text /config shows for an argument (a promise for the scheduling
+// switch). options: { busy, onSaved(entry),
 // config, env } (config and env default to the saved file and the process).
 export function configCommandText(argument = "", { busy = false, onSaved, config, env = process.env } = {}) {
   let saved = config;

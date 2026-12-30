@@ -1,6 +1,7 @@
 // What the Browser panel shows, apart from React: labels, the page area's
 // bounds, and whether the panel fits beside the bot.
 import { editDistance } from '../../core/edit-distance.js';
+import { filterBookmarks } from '../../browser/bookmark-search.js';
 import { plural } from './text-format.js';
 import { BRAND } from './brand.js';
 
@@ -60,12 +61,7 @@ export function bookmarkDetail(bookmark) {
   return [hostOf(bookmark.url), bookmark.note].filter(Boolean).join(' · ');
 }
 
-// The bookmarks that have every word of the text in their title, address or note.
-export function filterBookmarks(bookmarks, text) {
-  const words = String(text ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return bookmarks;
-  return bookmarks.filter(bookmark => { const all = `${bookmark.title}\n${bookmark.url}\n${bookmark.note}`.toLowerCase(); return words.every(word => all.includes(word)); });
-}
+export { filterBookmarks };
 
 // Whether a tab shows a page that can be saved: a web page, not a blank or crashed tab.
 export function canBookmark(tab) {

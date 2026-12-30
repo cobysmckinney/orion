@@ -132,6 +132,61 @@ async function press(key, code = 9, modifiers = 0) {
   await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
 }
 
+// An input method owns its candidate keys. No app handler should take the
+// event, move focus or finish the edit before committed text arrives.
+async function composingKey(key) {
+  const result = await js(`(() => {
+    const field = document.activeElement;
+    const event = new KeyboardEvent('keydown', { key: '${key}', bubbles: true, cancelable: true, isComposing: true });
+    return [field.dispatchEvent(event), document.activeElement === field];
+  })()`);
+  assert.deepEqual(result, [true, true], `composing ${key} stays with the field`);
+}
+
+async function checkComposition() {
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  await js(`(() => {
+    const { rename, answer } = orion.chats;
+    const probe = a11yDemo.composition = { names: [], replies: [], restore: () => Object.assign(orion.chats, { rename, answer }) };
+    orion.chats.rename = async (chat, title) => { probe.names.push(title); };
+    orion.chats.answer = async (chat, id, reply) => { probe.replies.push([chat, id, reply]); };
+  })()`);
+  try {
+    for (const key of ['Enter', 'Escape']) {
+      await click('#chat-menu-toggle');
+      await click('#rename-chat');
+      await until("document.activeElement.matches('.header-rename')", 'the title has focus');
+      await window.webContents.debugger.sendCommand('Input.imeSetComposition', { text: 'し', selectionStart: 1, selectionEnd: 1 });
+      await composingKey(key);
+      await window.webContents.debugger.sendCommand('Input.insertText', { text: '資料' });
+      await until("document.activeElement.matches('.header-rename') && document.activeElement.value === '資料'", 'the committed title stays editable');
+      await js("document.getElementById('attach').focus()");
+      await until("!document.querySelector('.header-rename')", 'blur ends the rename');
+      assert.equal(await js('document.activeElement.id'), 'attach', 'blur leaves focus on the chosen control');
+      assert.deepEqual(await js('a11yDemo.composition.names.splice(0)'), ['資料'], 'only the committed title is saved, once');
+    }
+    for (const id of [1, 2]) {
+      await js(`a11yDemo.deliver({ type: 'prompt', chatId: '${chatId}', id: ${id}, kind: 'question', label: 'Which file?' })`);
+      await until("!!document.getElementById('prompt-input')", 'the question is ready');
+      await js("document.getElementById('prompt-input').focus()");
+      await window.webContents.debugger.sendCommand('Input.imeSetComposition', { text: 'し', selectionStart: 1, selectionEnd: 1 });
+      await composingKey('Enter');
+      await composingKey('Escape');
+      assert.deepEqual(await js('a11yDemo.composition.replies'), []);
+      await window.webContents.debugger.sendCommand('Input.insertText', { text: '資料' });
+      if (id === 1) await js("document.getElementById('prompt-form').requestSubmit()");
+      else await press('Escape', 27);
+      assert.deepEqual(await js('a11yDemo.composition.replies.splice(0)'), [[chatId, id, id === 1 ? '資料' : null]]);
+      await js(`a11yDemo.deliver({ type: 'dismiss-prompt', chatId: '${chatId}', id: ${id} })`);
+      await until("!document.getElementById('prompt')", 'the question is answered');
+    }
+  } finally { await js('a11yDemo.composition.restore(); delete a11yDemo.composition'); }
+}
+
+const controlKey = process.platform === 'darwin' ? 4 : 2;
+const undo = () => press('z', 90, controlKey);
+const redo = () => press('z', 90, controlKey | 8);
+
 // Tab through the screen: each stop is on screen and visibly marked (an
 // outline or a ring), and the order never stalls. What is found is noted;
 // a stop that cannot be seen at all fails.
@@ -316,7 +371,7 @@ async function checkCategoryPicker() {
   await until(`${selected} && document.activeElement.textContent === 'Windows'`, 'the menu reopens on the selected category');
   await press('Home', 36);
   await press(' ', 32);
-  await until(`${trigger}.textContent === 'All categories' && !!document.querySelector('.shared-apps button')`, 'All categories restores the directory');
+  await until(`${trigger}.textContent === 'All categories' && !!document.querySelector('[data-optional-skill=front-end-design]')`, 'All categories restores the directory');
   const page = "document.querySelector('.apps-page')";
   await js(`${page}.scrollTop = 10; ${trigger}.click()`);
   await nextPaint();
@@ -342,6 +397,77 @@ async function checkSkillBotPicker() {
   const name = await js("document.activeElement.querySelector('.truncate').textContent");
   await press(' ', 32);
   await until(`${closed} && document.activeElement.textContent === ${JSON.stringify(name)}`, 'Space selects the bot and restores focus');
+}
+
+async function checkSharedAccounts() {
+  const state = 'window.a11yDemo.library';
+  const calls = 'window.a11yDemo.accountCalls';
+  const choice = '[data-optional-skill=meeting-prep]';
+  const toggle = `document.querySelector('${choice} input')`;
+  const filter = "document.querySelector('.apps-page .app-search input')";
+  const select = async name => {
+    await click('.skill-bot-trigger');
+    const item = `[...document.querySelectorAll('.skill-bot-picker [role=menuitemradio]')].find(button => button.textContent.includes('${name}'))`;
+    await until(`!!${item}`, name + ' appears in the picker');
+    await js(`${item}.click()`);
+    await until(`document.querySelector('.skill-bot-trigger')?.textContent.includes('${name}')`, name + ' owns this library');
+  };
+  await js('window.a11yDemo.holdSkillSelection()');
+  try {
+    const { planning, editor } = await js(`({ planning: ${state}.planning, editor: ${state}.editor })`);
+    await until(`document.querySelector('${botRow(planning)}')?.textContent.includes('Planning')
+      && document.querySelector('${botRow(editor)}')?.textContent.includes('Editor')`, 'Planning and Editor load');
+    await click('#nav-apps');
+    await until(`!!${filter}`, 'the sidebar opens a searchable Skills library');
+    await settle();
+    await js(`${filter}.focus()`);
+    await window.webContents.insertText('meeting-prep');
+    await until(`${filter}.value === 'meeting-prep' && document.querySelectorAll('.optional-skill').length === 1`, 'search by skill name');
+    await select('Planning');
+    await until(`${state}.started && ${toggle}?.disabled`, 'the Planning request is still pending');
+    await select('Editor');
+    await until(`${toggle}?.disabled === false && !${toggle}.checked`, 'Editor starts with meeting prep off');
+    await js(`${state}.release()`);
+    await until(`${state}.finished`, 'Planning has replied');
+    await nextPaint();
+    assert.equal(await js(`${toggle}.checked`), false, 'the delayed reply cannot enable an Editor skill');
+    assert.equal(await js(`${filter}.value`), 'meeting-prep', 'changing bots keeps the query');
+    assert.equal(await js("document.querySelectorAll('.apps-page :is(#settings-apps,.app-setup,.account-access)').length"), 0);
+    await js(`${state}.hide = true; a11yDemo.deliver({ type: 'schedule-changed' })`);
+    await until("document.querySelector('.apps-page')?.textContent.includes('This bot is unavailable')", 'removed owner leaves no editor');
+    assert.equal(await js("document.querySelectorAll('.apps-page :is(.app-row,.app-setup,.account-access,input)').length"), 0);
+    assert.match(await js("document.querySelector('.apps-page .settings-link')?.textContent"), /Accounts/);
+    await js(`${state}.hide = false; a11yDemo.deliver({ type: 'schedule-changed' })`);
+    await until(`!!${toggle}`, 'the library returns with its owner');
+    await select('Planning');
+    await until(`${toggle}?.checked && !${toggle}.disabled`, 'Planning has its own enabled choice');
+    await click(choice + ' .app-row');
+    await until(`document.querySelector('${choice} .report')?.textContent.includes('Find the right occurrence')`, 'enabled skill retains its instructions');
+    assert.deepEqual(await js(calls), []);
+    await click(choice + ' [aria-label="View Google Workspace in Accounts"]');
+    const row = '#settings-connection-google';
+    await until(`document.activeElement.matches('${row} .app-row[aria-expanded=true]') && !!document.querySelector('${row} .account-access')`,
+      'the requirement opens and focuses only Google in Accounts');
+    assert.match(await js(`document.querySelector('${row} .app-row').textContent`), /All bots/);
+    await click(row + ' .setting-toggle input');
+    const review = "document.querySelector('.account-review')";
+    await until(`${review}?.textContent.includes('Planning brief') && ${review}.textContent.includes('Editor')`, 'review every affected bot before stopping scheduled reads');
+    assert.doesNotMatch(await js(`${review}.textContent`), /Delivery status/, 'a Linear watch does not depend on Google');
+    assert.deepEqual(await js(calls), []);
+    await click('.account-review .outline-button');
+    await until(`!${review} && document.querySelector('${row} .setting-toggle input').checked`, 'Cancel preserves scheduled reads');
+    await click(row + ' .app-setup .text-button');
+    await until(`${review}?.textContent.includes('Confirm disconnect')`, 'disconnect has its own review');
+    assert.match(await js(`${review}.textContent`), /Gizmo, Planning, Editor.*lose access.*Planning brief/);
+    assert.doesNotMatch(await js(`${review}.textContent`), /Delivery status/);
+    assert.deepEqual(await js(calls), []);
+    await check('Accounts · review shared disconnect', { keys: false });
+    await js(`(() => { const button = ${review}.querySelector('.danger-button'); button.click(); button.click(); })()`);
+    await until(`!!document.querySelector('${row} form')`, 'disconnect clears the account once');
+    assert.deepEqual(await js(calls), [['disconnect', 'google']]);
+  } finally {
+    await js(`${state}.restore()`);
+  }
 }
 
 async function checkBotPanel() {
@@ -425,6 +551,53 @@ async function clickBesideBotSearch(label) {
   }
 }
 
+async function checkMessageLimit(field, paste) {
+  const original = 'a'.repeat(99_999);
+  const draft = () => js(`(() => {
+    const field = ${field}, value = field.value;
+    return [value.length, value.isWellFormed(), value.slice(-2), ...field.selection];
+  })()`);
+  const composeStar = async () => {
+    await window.webContents.debugger.sendCommand('Input.imeSetComposition', { text: '🌟', selectionStart: 0, selectionEnd: 2 });
+    await window.webContents.debugger.sendCommand('Input.insertText', { text: '🌟' });
+  };
+  await compose(original);
+  const unchanged = [99_999, true, 'aa', 99_999, 99_999, 'none'];
+  await paste('🌟');
+  assert.deepEqual(await draft(), unchanged, 'one remaining unit cannot hold half an emoji');
+  assert.equal(await js(field + ".value === 'a'.repeat(99999)"), true);
+  await js(field + ".setSelectionRange(99998, 99999, 'backward')");
+  await paste('🌟');
+  const full = [100_000, true, '🌟', 100_000, 100_000, 'none'];
+  assert.deepEqual(await draft(), full, 'replacing the last character makes room for the whole emoji');
+  await undo();
+  assert.deepEqual(await draft(), [99_999, true, 'aa', 99_998, 99_999, 'backward'], 'undo restores the replaced character and selection');
+  assert.equal(await js(field + ".value === 'a'.repeat(99999)"), true);
+  await js(field + '.setSelectionRange(99999, 99999)');
+  await window.webContents.insertText('🌟');
+  assert.deepEqual(await draft(), unchanged, 'typing also respects the limit');
+  await composeStar();
+  assert.deepEqual(await draft(), unchanged, 'a committed IME candidate must fit');
+  await redo();
+  assert.deepEqual(await draft(), full, 'rejected edits leave redo intact');
+  await js(field + '.setSelectionRange(0, 1)');
+  await paste('🌟');
+  assert.deepEqual(await draft(), [100_000, true, '🌟', 0, 1, 'forward'], 'a rejected paste keeps the selection');
+  await composeStar();
+  assert.deepEqual(await draft(), [100_000, true, '🌟', 0, 1, 'forward'], 'an oversized IME replacement keeps the selection');
+  await js(field + '.setSelectionRange(1, 1)');
+  await composeStar();
+  assert.deepEqual(await draft(), [100_000, true, '🌟', 1, 1, 'none'], 'overflow in the middle preserves the rest of the draft');
+  await js(field + '.setSelectionRange(99998, 100000)');
+  await paste('\r\n🌟');
+  assert.deepEqual(await draft(), [99_999, true, 'a\n', 99_999, 99_999, 'none'], 'normalize line endings before trimming the paste');
+  await js(field + '.setSelectionRange(99998, 99999)');
+  await composeStar();
+  assert.deepEqual(await draft(), full, 'an IME candidate that fits is committed');
+  await undo();
+  assert.deepEqual(await draft(), [99_999, true, 'a\n', 99_998, 99_999, 'forward'], 'undo restores the selection before composition');
+}
+
 // Real editing in the renderer, without touching the system clipboard.
 async function checkInlineReferences() {
   const field = "document.getElementById('input')";
@@ -467,7 +640,7 @@ async function checkInlineReferences() {
   await window.webContents.insertText('the report');
   assert.equal(await js(field + '.value'), 'Review the report\nKeep the original.');
   const folder = 'C:\\Team\\Q4 Checklists';
-  for (const [words, file] of [[' then open ', 'docs/readme.md'], [' before opening ', 'docs\\readme.md']]) {
+  for (const [words, file] of [[' then open ', 'docs/readme.md'], [' before opening ', 'docs\\readme.md'], [' excluding ', 'docs\\backups.zip']]) {
     const first = 'See ' + folder + words;
     await compose('');
     await paste(first + file);
@@ -478,6 +651,22 @@ async function checkInlineReferences() {
     await press('z', 90, process.platform === 'darwin' ? 4 : 2);
     assert.equal(await js(field + '.value'), first + file);
   }
+  const zip = 'Zip C:\\Reports excluding backups.zip';
+  await compose('');
+  await paste(zip);
+  assert.deepEqual(await js("[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.raw)"), ['C:\\Reports']);
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), zip.slice(0, -1), 'the bare name and connecting words are ordinary editable text');
+  await press('z', 90, process.platform === 'darwin' ? 4 : 2);
+  assert.equal(await js(field + '.value'), zip);
+  await compose('./a/notes.txt and ./b/notes.txt');
+  const chipLabels = "[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.label)";
+  assert.deepEqual(await js(chipLabels), ['a/notes.txt', 'b/notes.txt']);
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), './a/notes.txt and ');
+  assert.deepEqual(await js(chipLabels), ['notes.txt']);
+  await press('z', 90, process.platform === 'darwin' ? 4 : 2);
+  assert.deepEqual(await js(chipLabels), ['a/notes.txt', 'b/notes.txt']);
   // Recognizing a path must not push the next character past the suffix.
   for (const [before, after, typed] of [['open ', 'notes.txt', './'], ['open ', 'docs today', 'C:\\x\\'], ['see Reports', 'md now', '.Z']]) {
     await compose(before + after);
@@ -486,11 +675,11 @@ async function checkInlineReferences() {
     assert.equal(await js(field + '.value'), before + typed + after);
     assert.equal(await js(field + '.selectionStart'), before.length + typed.length);
   }
-  await compose('open notes.txt');
-  await js(field + '.setSelectionRange(8, 8)');
+  await compose('open ./notes.txt');
+  await js(field + '.setSelectionRange(10, 10)');
   await press('Backspace', 8);
-  assert.equal(await js(field + '.value'), 'open noes.txt', 'a caret inside a path edits a single character');
-  for (const typed of ['C:\\Users\\sam\\Docum', './src/apq', 'notes.txt', './']) {
+  assert.equal(await js(field + '.value'), 'open ./noes.txt', 'a caret inside a path edits a single character');
+  for (const typed of ['C:\\Users\\sam\\Docum', './src/apq', 'notes.txt', './notes.txt', './']) {
     await compose('open ');
     for (const character of typed) await window.webContents.insertText(character);
     assert.equal(await js(field + '.textContent'), 'open ' + typed, 'typed paths stay visible until complete');
@@ -499,7 +688,8 @@ async function checkInlineReferences() {
     assert.equal(await js(field + '.value'), 'open ' + typed.slice(0, -2), 'Backspace corrects one character at a time');
     for (const character of typed.slice(-2)) await window.webContents.insertText(character);
     await window.webContents.insertText(' ');
-    assert.equal(await js("document.querySelector('#input .reference-chip')?.dataset.raw"), typed, 'a delimiter finishes the chip');
+    if (typed === 'notes.txt') assert.equal(await js(field + '.textContent'), 'open notes.txt ', 'a bare name stays plain after a delimiter');
+    else assert.equal(await js("document.querySelector('#input .reference-chip')?.dataset.raw"), typed, 'a delimiter finishes the chip');
   }
   await compose('');
   for (const character of './notes.') await window.webContents.insertText(character);
@@ -536,7 +726,197 @@ async function checkInlineReferences() {
   assert.equal(await js(field + '.value'), 'ab1\n2', 'a multiline text insertion keeps the line break');
   await press('z', 90, process.platform === 'darwin' ? 4 : 2);
   assert.equal(await js(field + '.value'), 'ab', 'a multiline insertion is one separate edit');
+  await checkMessageLimit(field, paste);
   await compose('');
+}
+
+async function checkSentReferences() {
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  const text = 'Please do not create notes.md yet.\nCompare ./a/notes.txt and **./b/notes.txt**.\nSee ./a/notes.txt';
+  await js(`a11yDemo.deliver({ type: 'message', chatId: '${chatId}', entry: { id: 901, role: 'YOU', text: ${JSON.stringify(text)} } })`);
+  await until("!!document.querySelector('#messages .message-user strong')", 'a sent message with formatted paths');
+  assert.deepEqual(await js("[...document.querySelectorAll('#messages .message-user .reference-chip')].map(chip => [chip.textContent, chip.dataset.raw])"),
+    [['a/notes.txt', './a/notes.txt'], ['b/notes.txt', './b/notes.txt'], ['a/notes.txt', './a/notes.txt']]);
+  await js(`a11yDemo.deliver({ type: 'reset', chatId: '${chatId}' })`);
+  await until("!document.querySelector('#messages .message-user')", 'the sample message is gone');
+}
+
+async function checkPaperclipMessages() {
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  const input = "document.getElementById('input')";
+  const rows = "document.querySelectorAll('#messages .message-user .message-content')";
+  for (const role of ['YOU', 'HISTORY']) {
+    const entries = [];
+    for (const [prompt, name] of [['Reminder', 'Bring form'], ['Review', 'notes.txt']]) {
+      const text = prompt + '\n\n📎 ' + name;
+      entries.push({ role, id: 901 + entries.length, text, attachmentNames: [] },
+        { role, id: 902 + entries.length, text, prompt, attachmentNames: [name] });
+    }
+    const events = role === 'HISTORY' ? [{ type: 'history', chatId, entries }] : entries.map(entry => ({ type: 'message', chatId, entry }));
+    await js(`${JSON.stringify(events)}.forEach(event => a11yDemo.deliver(event))`);
+    await until(`${rows}.length === 4`, 'matching typed and attached paperclip lines');
+    assert.deepEqual(await js(`[...${rows}].map(row => [...row.querySelectorAll('.reference-chip')].map(item => [item.dataset.kind, item.textContent]))`),
+      [[], [['attachment', 'Bring form']], [], [['attachment', 'notes.txt']]], role);
+    assert.deepEqual(await js(`[...${rows}].map(row => row.lastElementChild.textContent)`),
+      ['📎 Bring form', 'Bring form', '📎 notes.txt', 'notes.txt']);
+    await js(input + '.focus()');
+    for (const expected of ['Review', 'Review\n\n📎 notes.txt', 'Reminder', 'Reminder\n\n📎 Bring form']) {
+      await press('ArrowUp', 38);
+      assert.equal(await js(input + '.value'), expected, role);
+    }
+    await compose('');
+    await js(`a11yDemo.deliver({ type: 'reset', chatId: '${chatId}' })`);
+    await until(`!${rows}.length`, 'the sample paperclip messages are gone');
+  }
+}
+
+async function checkQuestionDescriptions() {
+  // Start with a keyboard interaction, as when tabbing out of the composer.
+  await press('Tab');
+  await nextPaint();
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  const inspect = (method, params) => window.webContents.debugger.sendCommand(method, params);
+  for (const [id, items] of [[1, []], [2, [{ key: 'tomorrow', label: 'Tomorrow' }]]]) {
+    const prompt = { type: 'prompt', kind: 'question', chatId, id, label: 'Which day works best?', items };
+    // Move away from the composer so the new question may take focus.
+    await js(`document.getElementById('settings').focus(); a11yDemo.deliver(${JSON.stringify(prompt)})`);
+    await until("document.activeElement.id === 'prompt-input'", 'the question focuses its answer field');
+    const { root } = await inspect('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await inspect('DOM.querySelector', { nodeId: root.nodeId, selector: '#prompt-input:focus' });
+    const { nodes: [field] } = await inspect('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+    assert.equal(field.role.value, 'textbox');
+    assert.equal(field.name.value, 'Your answer');
+    assert.equal(field.description?.value, prompt.label);
+    await js(`a11yDemo.deliver({ type: 'dismiss-prompt', chatId: '${chatId}', id: ${id} })`);
+    await until("!document.getElementById('prompt')", 'the question closes');
+  }
+}
+
+async function checkQuestionDrafts() {
+  const other = await js("orion.bots.view().then(data => data.bots[0].id)");
+  const selected = "document.querySelector('[data-chat-id].selected').dataset.chatId";
+  const field = "document.getElementById('prompt-input')";
+  const select = async id => {
+    await click(botRow(id) + ' .chat-open');
+    await until(`!!document.querySelector('${botRow(id)}.selected') && !!document.getElementById('input')`, 'the chosen chat opens');
+  };
+  const ask = async (chatId, kind, text) => {
+    await js(`a11yDemo.deliver({ type: 'prompt', chatId: '${chatId}', id: 4, kind: '${kind}', secret: ${kind === 'input'}, label: 'Test question' })`);
+    await until(`!!${field}`, 'the answer field appears');
+    await js(`${field}.focus()`);
+    await window.webContents.insertText(text);
+    assert.equal(await js(`${field}.value`), text);
+  };
+  const dismiss = (chatId, id = 4) => js(`a11yDemo.deliver({ type: 'dismiss-prompt', chatId: '${chatId}', id: ${id} })`);
+  const first = await js(selected);
+  await ask(first, 'question', 'Thursday');
+  await select(other);
+  const second = await js(selected);
+  await ask(second, 'question', 'Friday');
+  await dismiss(first, 9);
+  await select('main');
+  await until(`!!${field}`, 'Gizmo’s question returns');
+  assert.equal(await js(`${field}.value`), 'Thursday', 'the same question kept its own reply');
+  assert.equal(await js("document.getElementById('input').value"), '', 'the reply stays out of the message box');
+  await select(other);
+  await dismiss(first);
+  assert.equal(await js(`${field}.value`), 'Friday', 'dismissing the other question leaves this reply alone');
+  await select('main');
+  assert.equal(await js(`!!${field}`), false, 'a background dismissal removed the question');
+  await ask(first, 'input', 'temporary');
+  await select(other);
+  await dismiss(second);
+  await select('main');
+  await until(`!!${field}`, 'the private prompt returns');
+  assert.equal(await js(`${field}.value`), '', 'a masked entry stays in its original field only');
+  await dismiss(first);
+  await until(`!${field}`, 'the private prompt closes');
+}
+
+async function checkWelcomeCounts() {
+  const specialist = await js("orion.bots.view().then(data => data.bots[0].id)");
+  await js(`(() => {
+    const { libraryCounts, schedule } = orion;
+    const wait = Promise.withResolvers();
+    const probe = a11yDemo.counts = { calls: 0, release: wait.resolve, restore() {
+      Object.assign(orion, { libraryCounts, schedule });
+      a11yDemo.policy = null;
+      a11yDemo.deliver({ type: 'schedule-changed' });
+    } };
+    orion.libraryCounts = () => { probe.calls++; return wait.promise; };
+    orion.schedule = async () => ({ ...await schedule(), jobs: [
+      { id: 'acac0101', name: 'Disabled task', enabled: false, nextRunAt: '2000-01-01T12:00:00.000Z' },
+      { id: 'acac0102', name: 'Eligible task', enabled: true, nextRunAt: '2000-01-02T12:00:00.000Z' },
+    ] });
+  })()`);
+  try {
+    await click(botRow(specialist) + ' .chat-open');
+    await until(`!!document.querySelector('${botRow(specialist)}.selected') && !!document.querySelector('#welcome')`, 'a specialist welcome');
+    await js(`a11yDemo.policy = { managed: true, disabledTools: ['run_shell'], requireApproval: [] };
+      a11yDemo.deliver({ type: 'schedule-changed' })`);
+    await until("!!document.querySelector('.managed-notice')", 'administrator restrictions on the specialist');
+    await nextPaint();
+    assert.equal(await js('a11yDemo.counts.calls'), 0, 'a specialist and its refresh need no counts');
+
+    await click(botRow('main') + ' .chat-open');
+    await until("a11yDemo.counts.calls > 0", 'Gizmo starts the cold count');
+    await js(`a11yDemo.policy.disabledTools = ['run_remote'];
+      a11yDemo.deliver({ type: 'schedule-changed' })`);
+    await until("document.querySelector('.managed-notice')?.textContent.includes('run_remote')", 'restrictions update during the count');
+    await until("document.querySelector('#welcome .brief')?.textContent.includes('Eligible task')", 'the next task appears during the count');
+    await js("a11yDemo.counts.release({ memories: 123, personalSkills: 0 })");
+    await until("document.querySelector('#welcome .brief')?.textContent.includes('123 saved memories')", 'the count joins the task');
+  } finally { await js("a11yDemo.counts.restore()"); }
+  await until("!document.querySelector('.managed-notice') && !document.querySelector('#welcome')?.textContent.includes('Eligible task')", 'the original brief returns');
+}
+
+// All stays available at the four-name limit, but neither completion key
+// should widen the audience or fall through to sending the draft.
+async function checkBroadcastKeys() {
+  const draft = '@Bot0 @Bot1 @Bot2 @Bot3 @';
+  await js(`(async () => {
+    const saved = orion.bots.view, view = await saved();
+    const bots = Array.from({ length: 40 }, (_, i) => ({ ...view.bots[0], id: String(i).padStart(8, '0'), name: 'Bot' + i }));
+    orion.bots.view = async () => ({ ...view, bots });
+    const controller = new AbortController();
+    a11yDemo.submits = 0;
+    document.getElementById('composer').addEventListener('submit', () => a11yDemo.submits++, { signal: controller.signal });
+    a11yDemo.restoreBots = () => { controller.abort(); orion.bots.view = saved; a11yDemo.deliver({ type: 'schedule-changed' }); };
+    a11yDemo.deliver({ type: 'schedule-changed' });
+  })()`);
+  try {
+    await until("!!document.querySelector('[data-bot-id=\"00000039\"]')", 'the broadcast roster loads');
+    await window.webContents.insertText(draft);
+    await until("document.querySelectorAll('.invited-bots li').length === 4 && document.querySelector('#suggestions')?.textContent.includes('40 bots')",
+      'the only remaining option shows its full audience');
+    for (const [key, code] of [['Tab', 9], ['Enter', 13]]) {
+      await press(key, code);
+      assert.equal(await js("document.activeElement.value"), draft, key + ' leaves the draft alone');
+      assert.equal(await js("document.querySelectorAll('.invited-bots li').length"), 4);
+      assert.ok(await js("!document.querySelector('#suggestions [aria-selected=true]') && !document.activeElement.hasAttribute('aria-activedescendant')"));
+      assert.equal(await js("a11yDemo.submits"), 0);
+    }
+    await press('ArrowDown', 40);
+    await until("document.activeElement.getAttribute('aria-activedescendant') === 'suggestion-0' && document.querySelector('#suggestion-0').ariaSelected === 'true'",
+      'Down explicitly selects All even with a single suggestion');
+    await press('Enter', 13);
+    await until("document.querySelectorAll('.group-recipients li').length === 40 && document.getElementById('invite-scope').textContent.includes('40 bots')",
+      'Enter previews all 40 recipients once');
+    const over = draft + 'Bot4 @';
+    await compose(over);
+    await until("document.getElementById('send').disabled && document.querySelectorAll('.invited-bots li').length === 5", 'five names need correction');
+    await press('ArrowUp', 38);
+    await window.webContents.insertText('a');
+    await press('Tab');
+    assert.equal(await js("document.activeElement.value"), over + 'a', 'typing resets an earlier selection');
+    await press('ArrowDown', 40);
+    await press('Tab');
+    await until("!document.getElementById('send').disabled && document.querySelectorAll('.group-recipients li').length === 40",
+      'selecting All can still correct an over-limit draft');
+    assert.equal(await js("a11yDemo.submits"), 0);
+    await compose('');
+  } finally { await js("a11yDemo.restoreBots()"); }
+  await until("!document.querySelector('[data-bot-id=\"00000039\"]') && !document.querySelector('.invited-bots')", 'the ordinary roster returns');
 }
 
 // A centered composer has much less space below it at large text sizes.
@@ -549,6 +929,19 @@ async function checkNewChat() {
   await press('Tab');
   await until("document.activeElement.id === 'input'", 'Tab follows the single-line composer from Add to the message box');
   await checkInlineReferences();
+  await compose('/');
+  await until("!!document.getElementById('suggestions')", 'slash commands are offered');
+  await press('Tab');
+  const command = await js("document.getElementById('input').value");
+  assert.match(command, /^\/\S+ $/);
+  await undo();
+  assert.equal(await js("document.getElementById('input').value"), '/', 'undo restores the command prefix');
+  await redo();
+  assert.equal(await js("document.getElementById('input').value"), command, 'redo completes the command again');
+  await undo();
+  await press('Escape', 27);
+  await redo();
+  assert.equal(await js("document.getElementById('input').value"), '', 'clearing the command resets redo');
   await press('Tab');
   await until("document.activeElement.id === 'invite-bot'", 'Tab moves on to Invite a bot');
   await click('#mode-chip');
@@ -664,6 +1057,19 @@ async function checkNewChat() {
     await until("!!document.querySelector('#suggestions.bot-options')", 'the invitation picker reopens');
     await press('Tab');
     await until("!!document.querySelector('.invited-bots li')", 'Tab invites the selected bot');
+    const mention = await js("document.getElementById('input').value");
+    await click('.invited-bots button');
+    await until("!document.querySelector('.invited-bots') && !document.getElementById('input').value", 'removing the only bot empties the draft');
+    await undo();
+    assert.equal(await js("document.getElementById('input').value"), mention, 'undo restores the last invitation');
+    await until("!!document.querySelector('#input [data-kind=mention]') && !!document.querySelector('.invited-bots li')", 'the restored bot is invited');
+    await redo();
+    assert.equal(await js("document.getElementById('input').value"), '', 'redo removes just the invitation');
+    await undo();
+    await undo();
+    assert.equal(await js("document.getElementById('input').value"), '', 'undoing insertion skips the temporary @');
+    await redo();
+    await until("!!document.querySelector('.invited-bots li')", 'redo invites the selected bot');
     await window.webContents.insertText(draft.repeat(3));
     await settle();
     await js("document.querySelector('.landing').scrollTop = 0");
@@ -673,8 +1079,12 @@ async function checkNewChat() {
     await js("document.getElementById('input').select()");
     await press('Backspace', 8);
     await until("!document.querySelector('.invited-bots') && !document.getElementById('input').value", 'clearing a draft removes its invitation');
+    await checkBroadcastKeys();
     await window.webContents.insertText('@al');
     await until("document.querySelector('#suggestions strong')?.textContent === 'All'", 'All appears without a saved group');
+    await press('Tab');
+    assert.equal(await js("document.activeElement.value"), '@al', 'a partial name does not select All');
+    await press('ArrowDown', 40);
     await press('Tab');
     const count = await js("orion.bots.view().then(view => view.bots.length)");
     await until(`document.querySelectorAll('.group-recipients li').length === ${count}`, 'All previews every specialist');
@@ -831,30 +1241,73 @@ async function checkBotGroups() {
   await until("!document.querySelector('.group-dialog, .sidebar-group') && document.activeElement.id === 'new-bot-group'", 'focus returns after deletion');
 }
 
+// Keep the reader mounted while an unrelated completion refreshes the list.
+async function checkHistoryRefresh(kind, event) {
+  const body = `document.querySelector('.history-item[data-kind=${kind}] .history-body')`;
+  for (const page of [2, 3]) {
+    await js(`${body}.querySelector('.row-actions button:last-child').click()`);
+    await until(`${body}?.querySelector('.report-page')?.textContent.includes('part ${page}')`, `${kind} page ${page}`);
+  }
+  await js(`(() => {
+    const pending = a11yDemo.history.refresh = Promise.withResolvers();
+    pending.previous = [...${body}.querySelectorAll('button')].find(button => button.textContent === 'Previous page');
+    pending.previous.focus();
+    document.querySelector('.history-page').scrollTop = 80;
+    a11yDemo.deliver(${JSON.stringify(event)});
+  })()`);
+  await until("a11yDemo.history.refresh.started", 'the background history search starts');
+  const reading = `document.activeElement === a11yDemo.history.refresh.previous &&
+    ${body}?.querySelector('.report-page')?.textContent.includes('part 3') &&
+    document.querySelector('.history-page').scrollTop === 80`;
+  assert.ok(await js(reading), `${kind} keeps page three, scroll and focus during refresh`);
+  await js(`a11yDemo.history.refresh.resolve('Updated ${kind}')`);
+  await until(`document.querySelector('.history-hit')?.textContent.includes('Updated ${kind}')`, 'the refreshed metadata arrives');
+  assert.ok(await js(reading), `${kind} keeps page three, scroll and focus after refresh`);
+}
+
 // A delayed reply to an older query must not replace a newer one. Keep
 // long names, detail, keyboard order and reflow in the same check.
 async function checkBotHistory() {
   await js(`(() => {
     const { searchHistory, historyDetail } = orion;
+    const { detail } = orion.review;
     const slow = a11yDemo.history = Promise.withResolvers();
-    slow.restore = () => Object.assign(orion, { searchHistory, historyDetail });
-    orion.searchHistory = async (chat, query) => !query ? slow.promise : { next: null, items: [
-      { type: 'chat', owner: 'main', bot: 'Gizmo', title: 'Travel quotes', sessionId: 'archive', pinned: true, at: 1700000000000, snippet: 'Discussed the refundable options.' },
-      { type: 'file', owner: 'main', bot: 'Gizmo', title: 'Supplier quote', name: 'A'.repeat(220) + '.pdf', sessionId: 'archive', artifactId: 'a1' },
-    ] };
-    orion.historyDetail = async () => ({ report: 'Earlier conversation', pageCount: 1 });
+    slow.restore = () => { Object.assign(orion, { searchHistory, historyDetail }); orion.review.detail = detail; };
+    orion.searchHistory = async (chat, query) => {
+      if (!query) return slow.promise;
+      if (slow.refresh) slow.refresh.started = true;
+      const snippet = slow.refresh ? await slow.refresh.promise : 'Discussed the refundable options.';
+      return { next: null, items: [
+        { type: 'chat', owner: 'main', bot: 'Gizmo', title: 'Travel quotes', sessionId: 'archive', pinned: true, at: 1700000000000, snippet },
+        { type: 'report', owner: 'main', bot: 'Gizmo', title: 'Weekly quotes', reportId: 'main/quotes/run' },
+        { type: 'file', owner: 'main', bot: 'Gizmo', title: 'Supplier quote', name: 'A'.repeat(220) + '.pdf', sessionId: 'archive', artifactId: 'a1' },
+      ] };
+    };
+    const part = (title, page) => ({ report: title + ' part ' + (page + 1) + (page === 2 ? '\\nMore quotes'.repeat(80) : ''),
+      pageCount: 3, truncated: true, errors: [] });
+    orion.historyDetail = async (chat, id, page) => part('Earlier conversation', page);
+    orion.review.detail = async (id, page) => part('Weekly report', page);
   })()`);
   try {
     await shortcut('k');
     await until("document.activeElement.id === 'history-search' && document.querySelector('.history-status')?.textContent.includes('Searching')", 'bot history opens in search');
     await window.webContents.insertText('quotes');
-    await until("document.querySelectorAll('.history-hit').length === 2", 'search matches');
+    await until("document.querySelectorAll('.history-hit').length === 3", 'search matches');
     await js("a11yDemo.history.resolve({ items: [], next: null })");
     await nextPaint();
     await press('Enter', 13);
     await until("document.activeElement.matches('.history-hit') && document.querySelector('.history-body')?.textContent.includes('Earlier conversation')", 'the newest results remain and Enter shows the saved conversation');
     await check('bot history', { from: 'place-back', required: ['#history-search', '#history-scope', '#history-from', '#history-through', '[data-filter=pinned]', '.history-hit', '.history-body button'] });
+    await checkHistoryRefresh('chat', { type: 'schedule-changed' });
+    await click('.history-item[data-kind=report] .history-hit');
+    await until("document.querySelector('.history-body')?.textContent.includes('Weekly report')", 'the saved report opens');
+    await checkHistoryRefresh('report', { type: 'finished', chatId: 'chat-0000000000ff', outcome: 'Finished' });
     await shortcut('k');
+    await js("a11yDemo.history.refresh = Promise.withResolvers(); true");
+    await window.webContents.insertText('different');
+    await nextPaint();
+    assert.equal(await js("document.querySelectorAll('.history-hit').length"), 0, 'a new query hides old hits during debounce');
+    await js("a11yDemo.history.refresh.resolve('Other results')");
     await press('Escape', 27);
     await until("document.activeElement.id === 'history-search' && !document.activeElement.value", 'Escape clears the query first');
     await press('Escape', 27);
@@ -891,30 +1344,46 @@ async function checkDictation() {
   const input = "document.getElementById('input')";
   const mic = 'window.a11yDemo.mic';
   const button = "document.getElementById('dictate')";
-  const start = () => js(`${input}.setSelectionRange(6, 9); ${button}.click()`);
+  const start = () => js(`${input}.setSelectionRange(6, 9, 'backward'); ${button}.click()`);
   const ready = `!${input}.readOnly && ${input}.value === 'Email Bob.'`;
-  await js(`${input}.value = 'Email Bob.';
-    ${input}.dispatchEvent(new Event('input', { bubbles: true })); true`);
+  const typeSentence = async () => {
+    await compose('');
+    await js(input + '.focus()');
+    await window.webContents.insertText('Email Bob.');
+    await until(ready, 'the original sentence was typed');
+  };
+  await typeSentence();
   await start();
   await until(`${input}.readOnly && !${button}.disabled`, 'starting dictation can be cancelled');
   await press('Escape', 27);
   await until(ready, 'Escape unlocks the original draft');
   await js(`${mic}.devices.resolve([])`);
   await until(`${mic}.opens === 0`, 'a cancelled start leaves the microphone off');
-  const speak = async () => {
+  const speak = async (suffix = '') => {
     await start();
     await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'recording');
     await js(`${mic}.speak()`);
-    await until(`${input}.value === 'Email preview.'`, 'live dictation replaces the selection on screen');
+    await until(`${input}.value === ${JSON.stringify('Email preview.' + suffix)}`, 'live dictation replaces the selection on screen');
   };
   await speak();
   await js(`${button}.click()`);
-  await until(`${mic}.stops === 1 && ${input}.readOnly && !${button}.disabled`, 'finishing dictation can be cancelled');
+  await until(`${mic}.stops === 1 && ${mic}.decodes.length === 2 && ${input}.readOnly && !${button}.disabled`, 'finishing dictation can be cancelled');
   await check('dictation pending', { keys: false });
   await js(`${button}.click()`);
   await until(ready, 'cancelling the final decode restores the draft');
+  const first = await js(`${mic}.decodes[0]`);
+  assert.ok(first);
+  assert.deepEqual(await js(`[${mic}.decodes, ${mic}.cancelled]`), [[first, first], [first]], 'discard stops the pending decode for this recording');
   await js(`${mic}.words.resolve('late')`);
+  await nextPaint();
+  await js(input + '.focus()');
+  assert.deepEqual(await js(input + '.selection'), [6, 9, 'backward'], 'cancelling restores the original selection');
+  await undo();
+  assert.equal(await js(input + '.value'), '', 'cancelling final decode added no undo step');
+  await redo();
+  assert.equal(await js(input + '.value'), 'Email Bob.', 'redo restores only the typed sentence');
   await speak();
+  assert.notEqual(await js(`${mic}.decodes.at(-1)`), first, 'the next recording has its own id');
   const chat = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
   await selectWork(previous);
   await until(`${mic}.stops === 2 && ${input}.value === 'Notes to finish'`, 'changing chats releases the microphone');
@@ -924,9 +1393,22 @@ async function checkDictation() {
   await js("window.a11yDemo.deliver({ type: 'dictation-stop' })");
   await until(`${mic}.stops === 3 && ${ready}`, 'closing to the tray releases the microphone and cancels the preview');
   await js(`${mic}.words = Promise.withResolvers(); ${mic}.words.resolve('Ana')`);
+  await typeSentence();
   await speak();
   await js(`${button}.click()`);
   await until(`!${input}.readOnly && ${input}.value === 'Email Ana.' && ${mic}.opens === 4`, 'finished dictation keeps the final words');
+  await nextPaint();
+  await js(input + '.focus()');
+  await undo();
+  assert.deepEqual(await js(`[${input}.value, ...${input}.selection]`), ['Email Bob.', 6, 9, 'backward'],
+    'one undo restores the typed sentence and the selection from before the preview');
+  await undo();
+  assert.equal(await js(input + '.value'), '', 'a second undo removes just the original typing');
+  await redo();
+  assert.equal(await js(input + '.value'), 'Email Bob.');
+  await redo();
+  assert.deepEqual(await js(`[${input}.value, ...${input}.selection]`), ['Email Ana.', 9, 9, 'none'],
+    'redo restores the committed words and caret without a preview step');
   await speak();
   const starter = await js(`(() => {
     const button = [...document.querySelectorAll('#welcome .starter')].find(item => item.textContent === 'Compare quotes');
@@ -935,6 +1417,11 @@ async function checkDictation() {
   const expected = JSON.stringify('Email Ana.\n\n' + starter);
   await until(`${mic}.stops === 5 && !${input}.readOnly && ${input}.value === ${expected} &&
     ${button}.getAttribute('aria-pressed') === 'false'`, 'a starter stops recording and keeps the previously completed words');
+  await js(input + '.focus()');
+  await undo();
+  assert.equal(await js(input + '.value'), 'Email Ana.', 'undoing the starter skips the discarded preview');
+  await redo();
+  await until(`${input}.value === ${expected}`, 'redo restores the appended starter');
   await js("document.getElementById('settings').click()");
   await click('#settings-tab-general');
   const devices = "document.querySelector('#settings-dictation select[aria-label=Microphone]')";
@@ -971,10 +1458,137 @@ async function checkDictation() {
   await nextPaint();
   await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(specialist)} .chat-open')`,
     'one Escape cancels deletion after dictation');
+  await checkDictationPanels();
+  for (const [interrupt, name] of [['disconnect', 'Lee'], ['failProcessor', 'Sam']]) {
+    await js(`${mic}.words = Promise.withResolvers(); ${mic}.words.resolve('${name}')`);
+    await speak('\n\n' + starter);
+    await js(`${mic}.${interrupt}()`);
+    const finalText = JSON.stringify(`Email ${name}.\n\n${starter}`);
+    await until(`!${input}.readOnly && ${input}.value === ${finalText} && ${button}.getAttribute('aria-label') === 'Dictate'`,
+      `${interrupt} finishes the words received so far and unlocks the message box`);
+  }
+  await typeSentence();
+  await js(`${mic}.words = Promise.withResolvers(); ${mic}.words.resolve('Bob')`);
+  await speak();
+  await js(`${button}.click()`);
+  await until(ready, 'the final words match the original selection');
+  await nextPaint();
+  await js(input + '.focus()');
+  await undo();
+  assert.equal(await js(input + '.value'), '', 'an unchanged result adds no undo step');
+  await redo();
+  await until(ready, 'redo restores just the typing');
+  await compose('');
+  await start();
+  await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'dictation owns the empty draft');
+  await js(`${mic}.speak();
+    a11yDemo.deliver({ type: 'follow-up', chatId: '${chat}', status: 'queued', text: 'Unread while speaking' });
+    a11yDemo.deliver({ type: 'follow-up', chatId: '${chat}', status: 'cancelled' })`);
+  await until(`${input}.value === 'preview' && document.querySelector('.failed-send-text')?.textContent === 'Unread while speaking'`,
+    'an unread follow-up stays separate from a recording');
+  await press('Escape', 27);
+  await until(`!${input}.readOnly && !${input}.value`, 'canceling dictation leaves an empty draft');
+  await click('.failed-send-actions button:nth-child(2)');
+  await until(`${input}.value === 'Unread while speaking' && !document.querySelector('.failed-send')`, 'the returned instructions are recoverable');
+  await checkPartialDictationDownload();
+  assert.equal(await js(input + '.value'), 'Unread while speaking', 'removing the partial model keeps the recovered draft');
   await js(`${mic}.restore()`);
   await selectWork(previous);
   await until("!!document.querySelector('#messages .turn')", 'back in the original chat');
   await compose('');
+}
+
+async function checkPartialDictationDownload() {
+  // All files were saved, but setup stopped before marking them complete.
+  await js('a11yDemo.mic.view = { ...a11yDemo.mic.view, installed: false }; true');
+  await click('#settings');
+  await click('#settings-tab-general');
+  const setup = '#settings-dictation .dictation-setup';
+  const text = `document.querySelector('${setup}')?.textContent`;
+  await until(`${text}?.includes('663 MB saved') && ${text}.includes('Remove partial download')`, 'Settings offers to remove a partial download');
+  await check('dictation partial download', { keys: false });
+  await click(`${setup} .dictation-download`);
+  await until(`${text}.includes('Cancel') && !${text}.includes('Remove')`, 'resuming hides removal while downloading');
+  await click(`${setup} .dictation-progress button`);
+  await click(`${setup} .update-row .outline-button`);
+  await until(`${text}.includes('Remove (frees 663 MB)')`, 'partial removal asks for confirmation with the saved size');
+  assert.equal(await js('a11yDemo.mic.view.retainedBytes'), 663_000_000);
+  await click(`${setup} .armed`);
+  await until(`${text}.includes('Download (663 MB)') && !${text}.includes('Remove')`, 'removing restores the initial download action');
+  await click('#place-back');
+  await until("!!document.getElementById('input')", 'back to chat after removing the partial download');
+}
+
+// A whole-window panel hides the composer without unmounting it. Cover
+// both an active microphone and one still waiting for its audio worklet.
+async function checkDictationPanels() {
+  const size = window.getContentSize();
+  const mic = 'a11yDemo.mic';
+  const input = "document.getElementById('input')";
+  const button = "document.getElementById('dictate')";
+  const text = JSON.stringify(await js(`${input}.value`));
+  const split = `!!${button}.offsetHeight && !${button}.disabled && !!document.getElementById('panel-wide')`;
+  const idle = `!${input}.readOnly && ${input}.value === ${text} && ${button}.getAttribute('aria-label') === 'Dictate' &&
+    ${button}.getAttribute('aria-pressed') === 'false' && !document.querySelector('.dictation-time')`;
+  const resources = () => js(`[${mic}.opens, ${mic}.stops, ${mic}.closes, ${mic}.connections]`);
+  await click('#browser-toggle');
+  try {
+    for (const automatic of [false, true]) {
+      if (automatic) await click('#panel-files');
+      const panel = automatic ? 'Files' : 'Browser';
+      await until(`${split} && !!document.getElementById('${automatic ? 'artifact' : 'browser'}-panel')`, `${panel} beside the composer`);
+      for (const starting of [false, true]) {
+        const [opened, stopped, closed, connected] = await resources();
+        const connections = connected + Number(!starting);
+        const released = [opened + 1, stopped + 1, closed + 1, connections];
+        await js(`${mic}.worklet = ${starting ? 'Promise.withResolvers()' : 'null'};
+          ${input}.setSelectionRange(6, 9); ${button}.click()`);
+        if (starting) {
+          await until(`${mic}.worklets === ${opened + 1} && ${input}.readOnly && ${button}.getAttribute('aria-label') === 'Cancel dictation'`,
+            'the microphone is open and the worklet is pending');
+        } else {
+          await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'recording in split view');
+          await js(`${mic}.speak()`);
+          await until(`${input}.value.includes('preview')`, 'dictation has uncommitted words');
+        }
+        if (automatic) {
+          window.setContentSize(1010, size[1]);
+          await until(`innerWidth < 1180 && !!document.querySelector('#sidebar.collapsed') && ${split}`, 'the sidebar makes room for both panes');
+          await nextPaint();
+          assert.deepEqual(await resources(), [opened + 1, stopped, closed, connections], 'resizing within split view keeps dictation');
+          window.setContentSize(780, size[1]);
+        } else await click('#panel-wide');
+        await until(`!!document.getElementById('panel-chat')?.offsetHeight && !${button}.offsetHeight`, `${panel} covers the composer`);
+        await nextPaint();
+        assert.equal(await js("a11yDemo.chatVisible"), false, `${panel} alone leaves chat results unread`);
+        assert.deepEqual(await resources(), released, `${panel} releases the microphone and context without waiting for startup`);
+        await until(`${button}.disabled && ${idle}`, 'hiding the controls discards only the preview and stops the timer');
+        if (starting) await js(`${mic}.worklet.resolve()`);
+        if (automatic) window.setContentSize(...size);
+        else await click('#panel-chat');
+        await until(`innerWidth >= 1180 && ${split} && ${idle}`, `the original draft returns beside ${panel}`);
+        await nextPaint();
+        assert.equal(await js("a11yDemo.chatVisible"), true, `the chat is visible beside ${panel}`);
+        assert.deepEqual(await resources(), released, 'no late connection, second release or restart on return');
+      }
+    }
+    // When the device list itself is pending, the hidden chat must never
+    // request a stream, even if the list arrives after it comes back.
+    const before = await resources();
+    await js(`${mic}.devices = Promise.withResolvers(); ${button}.click()`);
+    await until(`${input}.readOnly && ${button}.getAttribute('aria-label') === 'Cancel dictation'`, 'waiting for the device list');
+    await click('#panel-wide');
+    await until(`${button}.disabled && ${idle}`, 'expanding Files cancels device selection');
+    await click('#panel-chat');
+    await until(`${split} && ${idle}`, 'back to chat before enumeration finishes');
+    await js(`${mic}.devices.resolve([])`);
+    await nextPaint();
+    assert.deepEqual(await resources(), before, 'a cancelled start never requests the microphone');
+    await click('#panel-close');
+  } finally {
+    window.setContentSize(...size);
+    await js(`${mic}.worklet?.resolve(); ${mic}.worklet = null`);
+  }
 }
 
 // A long range still takes one Tab stop. Use the same horizontal keys a
@@ -1132,6 +1746,350 @@ async function checkAttachments() {
     await js(`${files}.restore()`);
   }
   await checkRejectedMessages(select, original, other);
+  await checkPasteLimits();
+  await checkPendingAttachments(select, original, other);
+  await checkReturnedFollowUps(select, original, other);
+  await checkRecoveredAttachments();
+}
+
+// A stopped task may hand back instructions while its chat is hidden.
+// Reopen the chat twice to catch both a lost restore and a repeated one.
+async function checkReturnedFollowUps(select, original, other) {
+  const input = "document.getElementById('input')";
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  const text = 'Also check the dates';
+  const unsent = "document.querySelectorAll('.failed-send')";
+  const stop = `a11yDemo.deliver({ type: 'follow-up', status: 'cancelled', chatId: '${chatId}' });
+    a11yDemo.deliver({ type: 'finished', outcome: 'Stopped', chatId: '${chatId}' })`;
+  await js(`a11yDemo.cancel = orion.chats.cancel; orion.chats.cancel = async id => {
+    if (id !== '${chatId}') throw new Error('Stopped the wrong chat');
+    ${stop};
+  }; true`);
+  try {
+    for (const hidden of [false, true]) {
+      for (const occupied of [true, false]) {
+        await js(`a11yDemo.deliver({ type: 'run-start', chatId: '${chatId}' });
+          a11yDemo.deliver({ type: 'state', busy: true, phase: 'Working', chatId: '${chatId}' });
+          a11yDemo.deliver({ type: 'follow-up', status: 'queued', text: '${text}', chatId: '${chatId}' })`);
+        await until("!!document.querySelector('.queued-follow-up') && !document.getElementById('stop').hidden", 'the follow-up is waiting');
+        const newer = 'A different request';
+        if (occupied) await compose(newer);
+        if (hidden) {
+          await select(other);
+          const away = await js(`${input}.value`);
+          await js(`orion.chats.cancel('${chatId}')`);
+          await nextPaint();
+          assert.equal(await js(`${input}.value`), away, 'returning text cannot change another chat');
+          assert.equal(await js(`${unsent}.length`), 0);
+          await select(original);
+        } else await click('#stop');
+        const expected = `${idle} && !document.querySelector('.queued-follow-up') &&
+          ${input}.value === '${occupied ? newer : text}' && ${unsent}.length === ${Number(occupied)}`;
+        await until(expected, 'the stopped task preserves both the follow-up and the current draft');
+        await select(other);
+        await select(original);
+        await until(expected, 'a second visit neither duplicates nor loses the returned text');
+        if (occupied) {
+          assert.equal(await js(`${unsent}[0].querySelector('strong').textContent`), 'Unsent follow-up');
+          assert.equal(await js(`${unsent}[0].querySelector('.failed-send-text').textContent`), text);
+          assert.ok(await js(`${unsent}[0].querySelector('button').disabled`), 'Retry cannot send instructions to another task');
+          await compose('');
+          await click('.failed-send-actions button:nth-child(2)');
+          await until(`${input}.value === '${text}' && !${unsent}.length`, 'Restore returns one editable copy');
+        }
+        await compose('');
+      }
+    }
+  } finally {
+    await js('orion.chats.cancel = a11yDemo.cancel; delete a11yDemo.cancel');
+  }
+}
+
+// A fresh window gets only names and attachment IDs. It cannot infer what
+// text or recipients the previous window intended to send with them.
+async function checkRecoveredAttachments() {
+  const previous = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  const files = 'a11yDemo.files';
+  const batches = "document.querySelectorAll('#composer .failed-send')";
+  const chips = "document.querySelectorAll('#composer .attachment-chip')";
+  const id = await js(`(async () => {
+    a11yDemo.enableAttachments();
+    const known = new Set((await orion.chats.list()).chats.map(chat => chat.id));
+    const snapshot = ${files}.originalSnapshot = orion.chats.snapshot;
+    orion.chats.snapshot = async id => {
+      const view = await snapshot(id);
+      return known.has(id) ? view : { ...view, attachmentRequests: [77],
+        stagedAttachments: [{ id: 'extra', name: 'extra.txt', size: 5, kind: 'text' }] };
+    };
+    return (await orion.chats.create()).id;
+  })()`);
+  try {
+    await until(`${batches}.length === 1 && ${batches}[0].textContent.includes('extra.txt') &&
+      !!document.querySelector('#composer .attachment-note')`, 'unclaimed files are separate while a send is pending');
+    assert.deepEqual(await js(`Array.from(${batches}[0].querySelectorAll('button'), button => button.textContent)`),
+      ['Restore', 'Discard'], 'a batch with no message cannot be retried');
+    assert.equal(await js(`${chips}.length`), 0);
+    await js(`${files}.paste(Array.from({ length: 10 }, (_, i) => 'file-' + i))`);
+    await nextPaint();
+    assert.equal(await js(`${files}.reads`), 0, 'recovered files count toward the paste limit');
+    await compose('Unrelated draft');
+    await until(`${batches}[0].querySelector('button').disabled`, 'Restore will not overwrite new text');
+    await js(`a11yDemo.deliver({ type: 'attachment-result', request: 77, chatId: '${id}', seq: 1000,
+      attachments: [{ id: 'returned', name: 'returned.txt', size: 4, kind: 'text' }] })`);
+    await until(`${batches}.length === 2 && ${batches}[1].textContent.includes('returned.txt') &&
+      !document.querySelector('#composer .attachment-note')`, 'an interrupted send returns its files separately');
+    await check('Unsent attachments after a reload', { keys: false });
+    await click('#send');
+    await until(`${files}.sent.length === 1 && !${batches}[0].querySelector('button').disabled`, 'only the new text was sent');
+    assert.deepEqual(await js(`${files}.sent[0]`), { id, text: 'Unrelated draft', ids: [] });
+    await click('.failed-send-actions button:last-child');
+    await until(`${batches}.length === 1 && ${batches}[0].textContent.includes('returned.txt')`, 'one batch discarded');
+    assert.deepEqual(await js(`${files}.removed`), [[id, 'extra']]);
+    await click('.failed-send-actions button:first-child');
+    await until(`!${batches}.length && ${chips}.length === 1`, 'selected batch restored');
+    await send('Read the returned file');
+    assert.deepEqual(await js(`${files}.sent[1]`), { id, text: 'Read the returned file', ids: ['returned'] });
+  } finally {
+    await js(`orion.chats.snapshot = ${files}.originalSnapshot; ${files}.restore();
+      orion.chats.activate('${previous}').then(() => orion.chats.close('${id}'))`);
+    await until(`!!document.querySelector('[data-chat-id="${previous}"].selected')`, 'return to earlier chat');
+  }
+}
+
+// Synthetic clipboard metadata only. A rejected batch must never ask for
+// the bytes, even for a small file before the one that exceeds the limit.
+async function checkPasteLimits() {
+  const files = 'a11yDemo.files';
+  const chips = "document.querySelectorAll('#composer .attachment-chip').length";
+  await js("a11yDemo.enableAttachments()");
+  try {
+    await js(`${files}.paste(Array.from({ length: 15 }, (_, i) => 'large-' + i), '', Array(15).fill(30_000_000));
+      ${files}.paste(['small', 'large'], '', [1, 25_000_001]);
+      ${files}.paste(['empty'], '', [0])`);
+    await nextPaint();
+    assert.equal(await js(`${files}.reads`), 0, 'no file in a refused batch is read');
+    assert.deepEqual(await js(`Object.keys(${files}.copies)`), [], 'no part of a refused paste reaches the host');
+    assert.ok(await js("document.getElementById('messages').textContent.includes('25 MB')"));
+    await click('#attach');
+    await click('#attach-files');
+    await until(`${files}.opened`, 'picker for the first nine files');
+    await js(`${files}.picker.resolve(Array.from({ length: 9 }, (_, i) => ({ id: String(i), name: 'file-' + i })))`);
+    await until(`${chips} === 9`, 'only one attachment slot remains');
+    await js(`${files}.paste(['extra', 'another'])`);
+    await nextPaint();
+    assert.equal(await js(`${files}.reads`), 0, 'nine existing files leave no room for a pair');
+    assert.deepEqual(await js(`Object.keys(${files}.copies)`), []);
+    assert.ok(await js("document.getElementById('messages').textContent.includes('At most 10 attachments')"));
+    await js(`${files}.paste(['exact'], '', [25_000_000]); ${files}.paste(['overflow'])`);
+    await until(`!!${files}.copies.exact`, 'a file of exactly 25 MB fits');
+    assert.equal(await js(`${files}.reads`), 1, 'the pending paste occupies the last slot immediately');
+    await js(`${files}.copies.exact.resolve({ id: 'exact', name: 'exact' })`);
+    await until(`${chips} === 10`, 'the first nine files are intact');
+    await send('The complete batch');
+    await until(`${chips} === 0 && ${files}.sent.length === 1`, 'send all ten');
+    assert.deepEqual(await js(`${files}.sent[0].ids`), ['0', '1', '2', '3', '4', '5', '6', '7', '8', 'exact']);
+  } finally {
+    await js(`${files}.restore()`);
+  }
+}
+
+// Hold the file reads and bridge calls separately. Enter submits the form
+// even with a disabled Send button, so check the actual deliveries too.
+async function checkPendingAttachments(select, original, other) {
+  const files = 'a11yDemo.files';
+  const input = "document.getElementById('input')";
+  const chips = "document.querySelectorAll('#composer .attachment-chip').length";
+  const enter = () => js(`${input}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+  const drop = () => js(`(() => {
+    ${files}.drop = Promise.withResolvers();
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(['text'], 'notes.txt'));
+    ${input}.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+  })()`);
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  await js("a11yDemo.enableAttachments()");
+  try {
+    await js(`${files}.paste(['cells.png'], 'North\\t12', [30_000_000])`);
+    await until(`${input}.value === 'North\\t12' && !document.getElementById('send').disabled`, 'spreadsheet text is ready immediately');
+    assert.equal(await js(`${files}.reads`), 0, 'the accompanying picture is never read');
+    await compose('Read both files');
+    await js(`${files}.read = { first: Promise.withResolvers() }; ${files}.paste(['first', 'second']);
+      ${input}.form.requestSubmit()`);
+    assert.deepEqual(await js(`${files}.sent`), [], 'a same-event submit cannot beat the pending render');
+    await until(`!!${files}.copies.second`, 'the second file is ready to copy');
+    await js(`${files}.copies.second.resolve({ id: 'two', name: 'second' })`);
+    await nextPaint();
+    await enter();
+    assert.deepEqual(await js(`${files}.sent`), [], 'Enter cannot submit just the second file');
+    assert.ok(await js(`document.getElementById('send').disabled && !!document.querySelector('#composer [role=status]')`));
+    await select(other);
+    // The teaching check later in the suite reuses this specialist's draft.
+    const specialistDraft = await js(`${input}.value`);
+    assert.match(specialistDraft, /^Unfinished note/);
+    await send('A different chat');
+    await until(`${files}.sent.length === 1 && ${chips} === 0`, 'the other chat can send');
+    assert.deepEqual(await js(`${files}.sent[0].ids`), []);
+    await compose(specialistDraft);
+    await select(original);
+    await until(`${input}.value === 'Read both files' && document.getElementById('send').disabled`, 'the pending draft survives a round trip');
+    await js(`${files}.read.first.resolve(new ArrayBuffer(1))`);
+    await until(`!!${files}.copies.first`, 'the first file is now copying');
+    await enter();
+    assert.equal(await js(`${files}.sent.length`), 1, 'the bridge is still staging the first file');
+    await js(`${files}.copies.first.resolve({ id: 'one', name: 'first' })`);
+    await until(`${chips} === 2 && !document.getElementById('send').disabled`, 'both files are ready');
+    await enter();
+    await until(`${files}.sent.length === 2 && ${chips} === 0`, 'both files went with one message');
+    assert.deepEqual(await js(`${files}.sent[1]`), { id: chatId, text: 'Read both files', ids: ['one', 'two'] });
+    await send('Unrelated');
+    assert.deepEqual(await js(`${files}.sent[2]`), { id: chatId, text: 'Unrelated', ids: [] });
+
+    await drop();
+    await send('Keep this draft');
+    await js(`${files}.drop.reject(new Error('Cannot copy notes'))`);
+    await until(`${input}.value === 'Keep this draft' && !document.getElementById('send').disabled &&
+      document.getElementById('messages').textContent.includes('Cannot copy notes')`, 'a failed copy leaves the text and explains the failure');
+    assert.equal(await js(`${files}.sent.length`), 3, 'a failure does not auto-send the draft');
+    await drop();
+    await js(`a11yDemo.deliver({ type: 'restore-input', chatId: '${chatId}', text: 'Recovered message' })`);
+    await until(`${input}.value === 'Recovered message' && !document.getElementById('send').disabled`, 'a replacement owns a fresh draft');
+    await js(`${files}.drop.resolve([{ id: 'old', name: 'old.txt' }])`);
+    await until(`${files}.removed.length === 1 && ${chips} === 0`, 'the superseded copy is released');
+    assert.deepEqual(await js(`${files}.removed`), [[chatId, 'old']]);
+    await enter();
+    assert.deepEqual(await js(`${files}.sent.at(-1)`), { id: chatId, text: 'Recovered message', ids: [] });
+    await compose('');
+
+    await js(`orion.chats.list().then(view => {
+      a11yDemo.deliver({ type: 'chats:status', ...view, chats: view.chats.map(item =>
+        item.id === '${chatId}' ? { ...item, conversationId: 'active' } : item) });
+      a11yDemo.deliver({ type: 'state', busy: true, phase: 'Working', chatId: '${chatId}' });
+    })`);
+    await until("!document.getElementById('update-task').hidden", 'a follow-up can be written');
+    await click('#attach');
+    await click('#attach-files');
+    await until(`${files}.opened`, 'the busy chat opened the picker');
+    await compose('Keep the follow-up');
+    await js(`${files}.picker.resolve([]); ${files}.picker = Promise.withResolvers(); ${files}.opened = false`);
+    await until(`${input}.value === 'Keep the follow-up' && document.getElementById('update-task').matches('[aria-label="Send follow-up"]:enabled')`,
+      'cancelling the picker keeps the old destination');
+    await click('#attach');
+    await click('#attach-files');
+    await until(`${files}.opened && ${input}.getAttribute('aria-label') === 'Next task'`, 'adding files selects the queue immediately');
+    await send('Queue the notes');
+    await click('.composer-destinations button:first-child');
+    await enter();
+    assert.ok(await js(`document.getElementById('update-task').disabled && !${files}.updates.length && !${files}.queued.length &&
+      ${input}.value === 'Queue the notes'`), 'the pending request cannot be split or redirected to the current task');
+    await js(`${files}.picker.resolve([{ id: 'notes', name: 'notes.txt' }])`);
+    await until(`${chips} === 1 && document.getElementById('update-task').matches('[aria-label="Add to task queue"]:enabled')`, 'ready for the queue');
+    await enter();
+    await until(`${files}.queued.length === 1 && !${input}.value && ${chips} === 0`, 'the queue took the complete request');
+    assert.deepEqual(await js(`${files}.queued`), [{ id: chatId, conversation: 'active', text: 'Queue the notes', ids: ['notes'] }]);
+    assert.deepEqual(await js(`${files}.updates`), []);
+    await checkStagedFollowUps(chatId, drop);
+    await drop();
+    await js("orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))");
+    await until(`!document.querySelector('#composer .attachment-note')`, 'the old conversation no longer owns this composer');
+    await js(`${files}.drop.resolve([{ id: 'stale', name: 'stale.txt' }])`);
+    await until(`${files}.removed.length === 2 && ${chips} === 0`, 'a late queue copy cannot reach a different conversation in the same chat');
+    assert.deepEqual(await js(`${files}.removed.at(-1)`), [chatId, 'stale']);
+  } finally {
+    await js(`${files}.restore(); a11yDemo.deliver({ type: 'state', busy: false, phase: 'Ready', chatId: '${chatId}' });
+      orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))`);
+  }
+}
+
+async function checkRefusedSideQuestions() {
+  const field = "document.getElementById('input')";
+  const files = 'a11yDemo.files';
+  const action = label => `[...document.querySelectorAll('.failed-send-actions button')].find(button => button.textContent === '${label}')`;
+  const normal = action('Send normally'), edit = action('Edit as message');
+  const chatId = await js('orion.chats.list().then(view => view.activeChatId)');
+  const working = busy => js(`a11yDemo.deliver({ type: 'state', chatId: '${chatId}', busy: ${busy}, phase: '${busy ? 'Working' : 'Ready'}' })`);
+  await js("a11yDemo.enableAttachments(); a11yDemo.holdRequests('side')");
+  try {
+    await send('/BTW   Which day?');
+    await until('a11yDemo.calls.length === 1', 'the question is awaiting acceptance');
+    await compose('A different request');
+    await click('#attach');
+    await click('#attach-files');
+    await until(`${files}.opened`, 'the newer draft adds a file');
+    await js(`${files}.picker.resolve([{ id: 'other', name: 'other.txt', size: 1, kind: 'text' }]); a11yDemo.calls[0]()`);
+    await until(`${normal}?.disabled === false && ${edit}?.disabled && !!document.querySelector('.attachment-chip')`, 'only the separate question can be sent now');
+    await check('Unsent side question', { keys: false });
+    await js(`(() => {
+      const submit = orion.chats.submit;
+      orion.chats.submit = async () => { orion.chats.submit = submit; throw new Error('Message refused'); };
+      ${normal}.click();
+    })()`);
+    await until(`document.getElementById('messages').textContent.includes('Message refused') &&
+      document.querySelector('.failed-send-text')?.textContent === '/BTW   Which day?' && !${normal}.disabled`, 'a failed normal send keeps the original question');
+    await js(`${normal}.click()`);
+    await until(`!document.querySelector('.failed-send') && ${files}.sent.length === 1`, 'the question was sent once');
+    assert.equal(await js(`${field}.value`), 'A different request');
+    assert.equal(await js("document.querySelector('.attachment-name').textContent"), 'other.txt');
+    await js(`${field}.form.requestSubmit()`);
+    await until(`${files}.sent.length === 2 && !document.querySelector('.attachment-chip')`, 'the new draft retains its own file');
+    assert.deepEqual(await js(`${files}.sent`), [{ id: chatId, text: 'Which day?', ids: [] }, { id: chatId, text: 'A different request', ids: ['other'] }]);
+
+    await working(true);
+    await click('.composer-destinations[role=group] button:last-child');
+    await until(`${field}.getAttribute('aria-label') === 'Ask a side question'`, 'side mode accepts plain text');
+    await send('How far along?');
+    await until('a11yDemo.calls.length === 2', 'the plain question used the side request');
+    await js('a11yDemo.calls[1]()');
+    await until(`${normal}?.disabled && ${edit}?.disabled`, 'normal sending waits for the active task to end');
+    await working(false);
+    await until(`${edit}?.disabled === false`, 'the side question can be edited as a message');
+    await js(`${edit}.click()`);
+    await until(`${field}.value === 'How far along?' && ${field}.getAttribute('aria-label').startsWith('Message ') &&
+      !document.querySelector('.failed-send')`, 'editing leaves side mode');
+    await js(`${field}.form.requestSubmit()`);
+    await until(`${files}.sent.length === 3`, 'the edited question goes through normal chat');
+    assert.equal(await js('a11yDemo.calls.length'), 2);
+    assert.deepEqual(await js(`${files}.sent[2]`), { id: chatId, text: 'How far along?', ids: [] });
+  } finally { await js('a11yDemo.calls.restore(); a11yDemo.files.restore()'); }
+}
+
+// Unread instructions belong to the stopped task. They must be recoverable
+// even when the new draft is waiting for a picker or a copy and has no text.
+async function checkStagedFollowUps(chatId, drop) {
+  const files = 'a11yDemo.files';
+  const input = "document.getElementById('input')";
+  const restore = '.failed-send-actions button:nth-child(2)';
+  for (const picker of [true, false]) {
+    const text = picker ? 'Return during the picker' : 'Return during the copy';
+    await js(`a11yDemo.deliver({ type: 'follow-up', status: 'queued', chatId: '${chatId}', text: '${text}' })`);
+    if (picker) {
+      await js(`${files}.picker = Promise.withResolvers(); ${files}.opened = false`);
+      await click('#attach');
+      await click('#attach-files');
+      await until(`${files}.opened`, 'picker is waiting');
+    } else await drop();
+    await until("!!document.querySelector('#composer .attachment-note[role=status]')", 'files are pending');
+    await js(`a11yDemo.deliver({ type: 'follow-up', status: 'cancelled', chatId: '${chatId}' })`);
+    await until(`document.querySelector('.failed-send-text')?.textContent === '${text}' &&
+      !${input}.value && document.querySelector('${restore}').disabled`, 'an unread follow-up stays separate from pending files');
+    if (picker) await js(`${files}.picker.resolve([])`);
+    else {
+      await js(`${files}.drop.resolve([{ id: 'agenda', name: 'agenda.txt' }])`);
+      await until(`!!document.querySelector('.attachment-chip') && !${input}.value`, 'a completed file never picks up the old text');
+      await js(`a11yDemo.deliver({ type: 'follow-up', status: 'queued', chatId: '${chatId}', text: 'Return after the copy' });
+        a11yDemo.deliver({ type: 'follow-up', status: 'cancelled', chatId: '${chatId}' })`);
+      await until(`document.querySelectorAll('.failed-send').length === 2 && !${input}.value`, 'a file alone occupies a draft');
+      assert.deepEqual(await js("[...document.querySelectorAll('.failed-send-text')].map(item => item.textContent)"), [text, 'Return after the copy']);
+      await click('.failed-send:nth-child(2) .failed-send-actions .text-button');
+      await until("document.querySelectorAll('.failed-send').length === 1", 'discarding one leaves the earlier follow-up');
+      await send('New request');
+      await until(`${files}.queued.length === 2`, 'the new task takes its own file');
+      assert.deepEqual(await js(`${files}.queued[1]`), { id: chatId, conversation: 'active', text: 'New request', ids: ['agenda'] });
+    }
+    await until(`document.querySelector('${restore}')?.disabled === false`, 'the follow-up can be recovered once the new draft is clear');
+    await click(restore);
+    await until(`${input}.value === '${text}' && !document.querySelector('.failed-send, .attachment-chip')`, 'only the original follow-up returns');
+    await compose('');
+  }
 }
 
 // Two sends fail out of order. A retry can span a bot switch and fail
@@ -1171,7 +2129,9 @@ async function checkRejectedMessages(select, original, other) {
     await send('Second message');
     await until(`${sent}.length === 2 && !document.querySelector('.attachment-chip')`, 'the second message is pending');
     await attach(3);
-    await compose('Current draft');
+    await compose('Current ');
+    await js("document.getElementById('input').focus()");
+    await window.webContents.insertText('draft');
     await js(`${sent}[1].reject(new Error('Second failed')); ${sent}[0].reject(new Error('First failed'))`);
     await until("document.querySelectorAll('.failed-send').length === 2 && !document.querySelector('.invited-bots')", 'two refusals are recoverable');
     assert.ok(await js("document.querySelectorAll('.failed-send-actions button:nth-child(2):disabled').length === 2"));
@@ -1188,6 +2148,9 @@ async function checkRejectedMessages(select, original, other) {
     await until("a11yDemo.held.removed.join() === 'file-2' && document.querySelectorAll('.failed-send').length === 1", 'discard unstages only its own file');
     await click('#send');
     await until(`${sent}[3]?.args[1] === 'Current draft' && ${sent}[3].args[2].join() === 'file-3' && !${sent}[3].args[3]`, 'the third draft sends without the earlier invitation or documents');
+    await js("document.getElementById('input').focus()");
+    await undo();
+    assert.equal(await js("document.getElementById('input').value"), '', 'a sent draft has no undo history');
     await click('.failed-send-actions button:nth-child(2)');
     await until("!!document.querySelector('.invited-bots') && document.querySelector('.attachment-chip')?.textContent.includes('file-1.txt')", 'restore recovers the original invitation and document');
     await click('#send');
@@ -1432,6 +2395,11 @@ async function checkCreation(kind, botId) {
   await js(`window.a11yDemo.holdRequests(${JSON.stringify(kind)}); ${name}.focus(); ${name}.select()`);
   await window.webContents.insertText('Morning review');
   try {
+    if (kind === 'memory') {
+      await composingKey('Enter');
+      await composingKey('Escape');
+      assert.equal(await js(`${name}.value`), 'Morning review', 'candidate keys keep the memory draft');
+    }
     for (const attempt of [1, 2]) {
       if (kind !== 'bot' && attempt === 1) {
         await js(`${form}.querySelector('textarea').focus()`);
@@ -1460,6 +2428,58 @@ async function click(selector) {
   await js(`${node}.click()`);
 }
 
+async function checkTaskSources(id) {
+  const field = "document.querySelector('.task-dialog textarea')";
+  const enter = async text => {
+    await js(`${field}.focus(); ${field}.select()`);
+    await window.webContents.insertText(text);
+  };
+  const status = source => `document.querySelector('[data-source="${source}"] dd')?.textContent`;
+  const google = '.source-review [aria-label="Review Gmail in Accounts"]';
+  await js("window.a11yDemo.sampleAccounts(); window.a11yDemo.updateGoogle({ scheduled: false, granted: ['gmail'] })");
+  try {
+    await enter('Check my inbox.');
+    await until("document.querySelector('.source-review')?.textContent.includes('Sources unknown')", 'an ambiguous inbox does not imply a provider');
+    await click('.source-review .text-button');
+    await js(`(() => { const select = document.querySelector('.source-picker select');
+      select.value = 'gmail'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await click('.source-picker .outline-button');
+    await until(`${status('gmail')}?.includes('Available now')`, 'a Gmail-only account is available in chat');
+    assert.equal(await js(`${field}.value`), 'Check my inbox.', 'confirming a source for preview preserves the task');
+    assert.doesNotMatch(await js("document.querySelector('.source-review').textContent"), /Calendar|Microsoft|Browser/);
+    if (id === 'main') {
+      await check('Gmail in chat only', { keys: false });
+      await click(google);
+      await until("!!document.querySelector('.account-dialog:modal #settings-connection-google .account-access')", 'review only the requested account');
+      assert.equal(await js("document.querySelectorAll('.account-dialog .app-row').length"), 1);
+      await check('task editor · Google account', { keys: false });
+      await press('Escape', 27);
+      await until(`!document.querySelector('.account-dialog') && ${field}?.value === 'Check my inbox.'`, 'account review preserves the draft');
+    }
+    await js('window.a11yDemo.updateGoogle({ scheduled: true })');
+    await click('.task-sources .text-button');
+    await until(`${status('gmail')}?.includes('Available on schedule')`, 'the rechecked Gmail account has scheduled access');
+    if (id !== 'main') {
+      await enter('Read Gmail and check the supplier website.');
+      await until(`${status('browser')}?.includes('background scheduler has no browser') && ${status('browser')}.includes('separate website sign-ins')`,
+        'the specialist website needs its own desktop browser');
+      assert.match(await js(status('gmail')), /Available on schedule/);
+      await check('specialist task · Gmail and browser', { keys: false });
+    }
+    await js('window.a11yDemo.updateGoogle({ botIds: [] })');
+    await click('.task-sources .text-button');
+    await until(`${status('gmail')}?.includes('doesn’t have access')`, 'revoked access disappears on recheck');
+    assert.doesNotMatch(await js(status('gmail')), /work@example/);
+    assert.deepEqual(await js("window.a11yDemo.accountCalls"), [], 'looking at an account does not change or refresh it');
+    await enter('Check the working folder.');
+    await until("!!document.querySelector('[data-source=folder] button') && !document.querySelector('[data-source=gmail]')",
+      'the folder action replaces unrelated account information');
+  } finally {
+    await js("window.a11yDemo.restoreAccounts()");
+    await enter('Review the morning list.');
+  }
+}
+
 async function checkTaskEditor(id, name) {
   await js("document.getElementById('new-task').focus()");
   await press(' ', 32);
@@ -1468,6 +2488,7 @@ async function checkTaskEditor(id, name) {
     failures.push('new task: the owner does not match the selected bot');
   }
   await check(`new scheduled task for ${name}`, { keys: false });
+  await checkTaskSources(id);
   await checkCreation('task', id === 'main' ? null : id);
   await press('Escape', 27);
   await until("!document.querySelector('dialog[open]') && document.activeElement.matches('#new-task')", 'Escape returns to the bot’s task list');
@@ -1476,7 +2497,11 @@ async function checkTaskEditor(id, name) {
 async function checkPstack(id) {
   const dialog = 'dialog[open] .skill-editor';
   const owners = 'window.a11yDemo.owners';
-  await js("[...document.querySelectorAll('main[aria-label=Skills] .page-header button')].find(button => button.textContent.includes('pstack')).focus()");
+  await click('main[aria-label=Skills] .add-skill .primary-button');
+  await until("document.activeElement.matches('.add-skill [role=menuitem]:first-child')", 'Add skill puts teaching first');
+  await check('Add skill menu', { keys: false });
+  await press('End', 35);
+  await until("document.activeElement.textContent.includes('pstack')", 'pstack import is under Add skill');
   await press(' ', 32);
   await until(`document.querySelector('${dialog} select')?.options.length === 2 && document.querySelector('${dialog} .primary-button')?.disabled`,
     'adding a skill requires a review');
@@ -1569,6 +2594,86 @@ async function checkLibraryTabs(id) {
   assert.equal(await js(`${summary}.value`), 'Unsaved memory');
 }
 
+async function checkSkillDrafts(id) {
+  const input = "document.getElementById('input')";
+  const use = '.failed-send-actions button:first-child';
+  const addSkill = async label => {
+    await click('main[aria-label=Skills] .add-skill .primary-button');
+    const item = `[...document.querySelectorAll('.add-skill [role=menuitem]')].find(button => button.textContent.startsWith('${label}'))`;
+    await until(`!!${item}`, label + ' is available in Add skill');
+    await js(`${item}.click()`);
+  };
+  const files = 'window.a11yDemo.files';
+  await js('window.a11yDemo.enableAttachments()');
+  try {
+    await addSkill('Create with guidance');
+    await until(`document.querySelector('.bot-item.selected')?.dataset.botId === '${id}'
+      && ${input}?.value.startsWith('Unfinished note')
+      && document.querySelector('.failed-send-text')?.textContent === '/author-skill '`, 'teaching keeps a specialist’s command separate');
+    const note = await js(`${input}.value`);
+    assert.ok(!note.includes('/author-skill'));
+    assert.deepEqual(await js("[...document.querySelectorAll('.failed-send-actions button')].map(b => b.textContent)"), ['Use command', 'Discard']);
+    assert.ok(await js(`document.querySelector('${use}').disabled`));
+    await check('Skill command beside a draft', { keys: false });
+    await compose('');
+    await click(use);
+    await until(`${input}.value === '/author-skill ' && !document.querySelector('.failed-send')`, 'using the shortcut only drafts the command');
+    await compose('');
+    await botAction(id, 'Skills');
+    await addSkill('Create with guidance');
+    await until(`${input}?.value === '/author-skill '`, 'teaching can use an empty draft directly');
+    await compose('');
+    await click('#attach');
+    await click('#attach-files');
+    await until(`${files}.opened`, 'the picker has the specialist’s draft');
+    await js(`${files}.picker.resolve([{ id: 'notes', name: 'private.txt', size: 6, kind: 'text' }])`);
+    await until("!!document.querySelector('.attachment-chip')", 'only a file is staged');
+    await botAction(id, 'Skills');
+    await addSkill('Teach from a source');
+    await until(`document.querySelector('.failed-send-text')?.textContent === '/learn '
+      && ${input}?.value === '' && document.querySelector('${use}').disabled
+      && document.querySelector('.attachment-name')?.textContent === 'private.txt'`, 'learning leaves a file-only draft untouched');
+    assert.deepEqual(await js(`${files}.sent`), []);
+    await send('Check my notes');
+    await until(`!document.querySelector('${use}').disabled`, 'the command is ready after sending the original draft');
+    await click(use);
+    await until(`${input}.value === '/learn ' && !document.querySelector('.attachment-chip')`, 'the command has no file');
+    await send('/learn a workflow');
+    assert.deepEqual(await js(`${files}.sent.map(({ text, ids }) => [text, ids])`), [['Check my notes', ['notes']], ['/learn a workflow', []]]);
+    await botAction(id, 'Skills');
+    await addSkill('Teach from a source');
+    await until(`${input}?.value === '/learn '`, 'learning can use an empty draft directly');
+    // The bot opens before its restored conversation is ready. The last
+    // restore and the ready status can both arrive in one render.
+    await compose('');
+    await botAction(id, 'Skills');
+    await js('a11yDemo.holdBotOpen()');
+    await addSkill('Create with guidance');
+    await js(`orion.chats.list().then(view => {
+      a11yDemo.deliver({ type: 'chats:status', ...view, chats: view.chats.map(item =>
+        item.id === view.activeChatId ? { ...item, ready: false } : item) });
+      a11yDemo.releaseOpen();
+    })`);
+    await until(`!!${input} && !document.querySelector('.place')`, 'the chat opens while still restoring');
+    await nextPaint();
+    assert.equal(await js(`${input}.value`), '', 'no command before the chat is ready');
+    await js(`orion.chats.list().then(view => {
+      a11yDemo.deliver({ type: 'restore-input', chatId: view.activeChatId, text: ${JSON.stringify(note)} });
+      a11yDemo.deliver({ type: 'chats:status', ...view });
+    })`);
+    await until(`${input}.value === ${JSON.stringify(note)} && document.querySelector('.failed-send-text')?.textContent === '/author-skill '`,
+      'the restored draft wins and the command stays available separately');
+    await click('.failed-send-actions .text-button');
+    await until("!document.querySelector('.failed-send')", 'only the shortcut is discarded');
+    await botAction(id, 'Skills');
+    await click('[data-skill-name=ask_bot] .row-head');
+    await click('[data-skill-name=ask_bot] .row-actions button');
+    await until(`${input}?.value === ${JSON.stringify(note + '\n\nUse ask_bot to get a second opinion. @')}
+      && !!document.querySelector('#suggestions.bot-options') && !document.querySelector('.failed-send')`, 'a prose invitation still appends to the note');
+    await compose(note);
+  } finally { await js(`${files}.restore()`); }
+}
+
 async function checkBotLibraries(id, name) {
   const owners = 'window.a11yDemo.owners';
   await js('window.a11yDemo.watchLibraries()');
@@ -1584,10 +2689,7 @@ async function checkBotLibraries(id, name) {
       await check(`${name}’s ${label}`, { from: 'place-back', required: ['.page-header .primary-button'] });
       if (label === 'Skills') {
         await checkPstack(id);
-        await click('main[aria-label=Skills] .page-header .primary-button');
-        await until(`document.querySelector('.bot-item.selected')?.dataset.botId === '${id}'
-          && document.getElementById('input')?.value.startsWith('Unfinished note')
-          && document.getElementById('input').value.includes('/author-skill ')`, 'teaching opens the correct bot and preserves its draft');
+        await checkSkillDrafts(id);
       } else {
         await click('main[aria-label=Memory] .page-header .primary-button');
         await until("!!document.querySelector('form[aria-label=\"Add a memory\"]')", 'memory editor');
@@ -1703,6 +2805,7 @@ async function checkBotProfiles() {
   await press('Escape', 27);
   await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(id)} .chat-open')`,
     'Escape keeps the specialist and returns to its sidebar row');
+  await js(`window.a11yDemo.scheduleSpecialist = ${JSON.stringify(id)}`);
   await botAction(id, 'Bot settings');
   await until("document.activeElement.matches('.bot-appearance .preview-button')", 'bot settings opens on the appearance preview');
   assert.ok(await js(`(() => {
@@ -1733,7 +2836,10 @@ async function checkBotProfiles() {
       await press('Escape', 27);
       await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.delete-profile')", 'Escape keeps the bot and returns focus');
     }
-    if (section === 'Tasks') await checkTaskEditor(id, name);
+    if (section === 'Tasks') {
+      try { await checkTaskEditor(id, name); }
+      finally { await js('window.a11yDemo.scheduleSpecialist = null'); }
+    }
     if (section === 'Notebook') {
       await js("document.querySelector('.bot-notebook .page-header .primary-button').focus()");
       await press(' ', 32);
@@ -1906,6 +3012,44 @@ async function checkSignedInAccounts() {
     await check('settings: signed-in accounts', {
       from: 'place-back', required: ['#settings-connection-microsoft button', '#settings-connection-github button'],
     });
+    await click('#settings-apps .category-trigger');
+    const connected = '#settings-apps .category-picker [value=connected]';
+    await until(`document.querySelector('${connected}')?.textContent === 'Connected (3)'`, 'the filter counts accounts alone');
+    await click(connected);
+    await until(`document.querySelectorAll('${rows}').length === 3`, 'only connected accounts appear');
+    for (const id of ['microsoft', 'github']) {
+      const app = '#settings-connection-' + id;
+      await click(app + ' .app-row');
+      await until(`document.querySelector('${app} .app-details')?.textContent.includes('Gizmo, Inbox, Research')`,
+        id + ' names the other bots before a sign-out');
+    }
+    await click('#settings-apps .category-trigger');
+    await click('#settings-apps .category-picker [role=menuitemradio]:first-child');
+    await until(`document.querySelectorAll('${rows}').length === 39`, 'all apps can be explored');
+    const row = '#settings-connection-google';
+    await click(row + ' .app-row');
+    await click(row + ' .account-access button');
+    await click(row + ' .account-bots label:nth-of-type(2) input');
+    await until("document.querySelectorAll('.account-choices input').length === 3", 'Gizmo and both specialists are offered');
+    assert.ok(await js("document.querySelector('.account-access .wrap-row button').disabled"));
+    await click('.account-choices label:nth-child(2) input');
+    await until("document.querySelector('.account-impact')?.textContent.includes('Research brief')", 'review names the affected task');
+    assert.doesNotMatch(await js("document.querySelector('.account-impact').textContent"), /Inbox summary/);
+    assert.deepEqual(await js("window.a11yDemo.accountCalls"), []);
+    await check('settings: review selected bot access', { from: 'place-back', required: [
+      '.account-bots input[type=radio]:checked', '.account-choices input:checked', '.account-access .wrap-row button',
+    ] });
+    await click('.account-access .wrap-row button');
+    await until("document.querySelector('.account-access')?.textContent.includes('Inbox') && !document.querySelector('.account-choices')",
+      'access saved for Inbox only');
+    assert.deepEqual(await js("window.a11yDemo.accountCalls"), [['botAccess', 'google', ['aaaaaaaa'], 'a'.repeat(64)]]);
+    await click(row + ' .setting-toggle input');
+    const review = "document.querySelector('.account-review')";
+    await until(`${review}?.textContent.includes('Inbox summary')`, 'the schedule review names only selected owners and tasks');
+    assert.doesNotMatch(await js(`${review}.textContent`), /Research/);
+    await click('.account-review .primary-button');
+    await until(`!${review} && !document.querySelector('${row} .setting-toggle input').checked`, 'the confirmed schedule change takes effect');
+    assert.deepEqual(await js("window.a11yDemo.accountCalls"), [['botAccess', 'google', ['aaaaaaaa'], 'a'.repeat(64)], ['scheduled', 'google', false]]);
   } finally { await js("window.a11yDemo.restoreAccounts()"); }
 }
 
@@ -2052,7 +3196,12 @@ async function run() {
   await media(false);
   await until("!!document.getElementById('input') && !document.getElementById('input').disabled && !document.querySelector('.splash')", 'the demo starts');
   await js(`${AXE}\n;true`);
+  await checkQuestionDescriptions();
   await checkNewChat();
+  await checkWelcomeCounts();
+  await checkSentReferences();
+  await checkPaperclipMessages();
+  await checkQuestionDrafts();
   await checkBotGroups();
   await checkBotPanel();
   await checkBotHistory();
@@ -2061,6 +3210,7 @@ async function run() {
   await send("Remember that I prefer morning meetings and never before 9:00.");
   await until(`${idle} && !!document.querySelector('#messages .turn .answer')`, 'a finished reply');
   await check('chat', { required: ['#clear-chat', '#chat-menu-toggle'] });
+  await checkComposition();
   const summary = "document.querySelector('.turn .message-author button.work-summary')";
   await js(`${summary}.focus(); true`);
   await press(' ', 32);
@@ -2093,6 +3243,7 @@ async function run() {
 
   await checkDictation();
   await checkAttachments();
+  await checkRefusedSideQuestions();
 
   // Finish this work before asking Gizmo for something else.
   await click('#chat-menu-toggle');
@@ -2216,19 +3367,15 @@ async function run() {
         const choice = '[data-optional-skill=windows-client]';
         await until(`document.querySelector('${choice} input')?.disabled === false`, 'optional skills load');
         await checkCategoryPicker();
-        await click('.shared-apps button');
-        await until("document.activeElement.matches('.directory-tabs button:nth-child(2)')", 'View all leaves focus on Apps');
-        await until("!document.querySelector('.skill-options') && document.querySelectorAll('#settings-apps .app-row').length === 39", 'Apps shows the full app catalog');
-        await click('.directory-tabs button:nth-child(3)');
-        await until("!!document.querySelector('.skill-options') && !document.querySelector('.shared-apps')", 'Skills filters out accounts');
+        assert.equal(await js("document.querySelectorAll('.apps-page :is(#settings-apps, .account-access, .app-setup)').length"), 0);
         await checkSkillBotPicker();
-        await click('.directory-tabs button:first-child');
         await click(choice + ' .app-row');
-        await check('apps and optional skills', { from: 'place-back', required: [
+        await check('skills and related apps', { from: 'place-back', required: [
           '.category-trigger', '.skill-bot-trigger', choice + ' .app-row', choice + ' input', choice + ' .related-apps button',
         ] });
         await press('Escape', 27);
         await until("!document.querySelector('.directory-dialog')", 'Escape closes the directory');
+        await checkSharedAccounts();
       } else await check(place);
       if (id === 'nav-usage') await checkUsageKeys();
       continue;

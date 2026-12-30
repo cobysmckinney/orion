@@ -19,8 +19,8 @@ export const DEADLINE_GRACE_MS = 5 * 60_000;
 // a prompt waiting on the user (an approval, a plan, ask_user); each returns
 // its release. The clock stops only while every unit in flight is waiting on
 // a prompt: a subagent still working beside an open prompt keeps it running
-// (#392). When the budget is used up, `expired` turns true and the engine
-// wraps up at its next round boundary (frame policy, src/agent/turn-loop.js).
+// (#392). When the budget is used up, `expired` turns true, new tool calls
+// stop and the engine wraps up at its next round boundary.
 // Only if the request is still running graceMs of working time later is it
 // aborted.
 export function createRequestDeadline(controller, deadlineMs, { graceMs = Math.min(DEADLINE_GRACE_MS, deadlineMs), now = () => performance.now() } = {}) {
@@ -71,7 +71,12 @@ export function createRequestDeadline(controller, deadlineMs, { graceMs = Math.m
   schedule();
   return {
     minutes,
-    get expired() { return expired; },
+    get expired() {
+      // Synchronous work can run past the budget before the timer gets a
+      // turn. Start the same grace period here if we notice that first.
+      if (!done && !expired && (paused ? 0 : now() - since) >= remaining) fire();
+      return expired;
+    },
     hold: () => track((step) => { holds += step; }),
     work: () => track((step) => { working += step; }),
     clear() { done = true; clearTimeout(timer); timer = null; },
@@ -91,7 +96,7 @@ const endedByDeadline = (signal) => signal.reason?.name === "TimeoutError";
 // request finished (mark_done, #911).
 function taskTurnOutcome(current, evidence) {
   const outcome = current.needsVerification ? current.evidenceOutcome : taskOutcome(evidence);
-  if (current.skillSaveBlocked && outcome !== "Unknown") return "Blocked";
+  if ((current.skillSaveBlocked || current.unexecutedRequest) && outcome !== "Unknown") return "Blocked";
   // Internal knowledge maintenance need not create a task effect. An
   // explicitly declined save still needs continuity and cannot be marked
   // done or release dependent work as if the user had approved it.
@@ -198,6 +203,7 @@ export function installRequests(ctx) {
     let outcome = "Finished";
     let receipt;
     let failure;
+    let quotaPause;
     telemetry.requestStarted(current.id, ctx.toolMode, request.kind);
     usage.startTurn();
     ui.activity(`Request ${current.id} started · ${ctx.currentModel()} (${ctx.toolMode} tools)`);
@@ -222,10 +228,10 @@ export function installRequests(ctx) {
         ui.message("SYSTEM", err.message);
         return;
       }
-      const pausedUntil = current.planPause == null && !controller.signal.aborted && isCurrent(current) ? ctx.pauseForQuota(err, request) ?? null : null;
-      outcome = controller.signal.aborted && !endedByDeadline(controller.signal) ? "Stopped" : pausedUntil ? "Paused" : "Needs attention";
+      if (current.planPause == null && !controller.signal.aborted && isCurrent(current)) quotaPause = ctx.pauseForQuota(err, request);
+      outcome = controller.signal.aborted && !endedByDeadline(controller.signal) ? "Stopped" : quotaPause ? "Paused" : "Needs attention";
       failure = err;
-      if (isCurrent(current)) await reportFailure(current, err, request, pausedUntil);
+      if (isCurrent(current)) await reportFailure(current, err, request, quotaPause?.at);
     } finally {
       current.deadline?.clear();
       telemetry.requestFinished(outcome, failure);
@@ -259,6 +265,7 @@ export function installRequests(ctx) {
         });
         for (const notice of current.turn?.afterReplyNotices ?? []) ui.message("SYSTEM", notice);
         ui.focusInput();
+        quotaPause?.schedule(controller.signal);
       }
       // Background work after the request (the learning loop); never awaited.
       if (!ctx.closed && current.generation === ctx.generation) {
