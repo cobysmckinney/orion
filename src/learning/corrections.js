@@ -6,10 +6,11 @@ import { followUpDirections } from "../message-input.js";
 import { privacyWords, noLearning, saveWithdrawn } from "./retention.js";
 import { isRoutineReply, looksLikeCorrection } from "./digest.js";
 import { checkMemorySafety } from "./safety.js";
+import { addDirection, onlyCorrects } from "./standing-rules.js";
 import { readLearningConfig } from "./state.js";
 import { listMemories } from "../memory.js";
 import { isSuccess } from "../outcomes.js";
-import { correctionKey, temporaryKey, reviewKey, holdKnowledge, releaseKnowledge, stopLearningReview } from "../task-evidence.js";
+import { correctionKey, temporaryKey, uneditableKey, reviewKey, holdKnowledge, releaseKnowledge, stopLearningReview } from "../task-evidence.js";
 
 const temporary = /\b(?:(?:just|only) (?:for )?this (?:one|once|time|task|run|report|week|month|conversation|request|order|chat)|(?:just|only) for this \w+|(?:for )?this \w+ only|(?:just|only) (?:once|for today)|one[- ]off|one[- ]time (?:only|instruction|preference|request|choice|change|exception|use)|for now|today only|only today|temporar(?:y|ily))\b/i;
 const lasting = /\b(?:always|never|from now on|going forward|in (?:the )?future|by default|each time|every time|whenever|as a rule|next time|i (?:prefer|usually|always)|my preference|should always)\b/i;
@@ -56,16 +57,44 @@ function temporaryDirection(text, update) {
     !lasting.test(text) && /\bfor this (?:report|one)\b/i.test(text) && (update || looksLikeCorrection(text));
 }
 
-// An applied update supersedes the original wording, even if it consists
-// entirely of plan controls. Check restrictions on the combined follow-up
-// before taking the last direction the composer joined to it.
-export function notebookExchange({ userText, finalText, appliedUpdate }) {
-  const text = (appliedUpdate ? followUpDirections(appliedUpdate.text) : userText)?.trim();
-  if (!text || saveWithdrawn(text, true) || temporaryDirection(text, !!appliedUpdate)) return null;
-  const user = appliedUpdate ? text.split(/\r?\n\r?\n/).at(-1).trim() : text;
-  if (isRoutineReply(user)) return null;
-  // An answer to a correction can repeat both the old and new versions.
-  return { user, reply: appliedUpdate ? "" : finalText };
+// A sender can be the subject of a bot rule. Keep the stricter personal
+// detail check for editable memory proposals, and check the original text
+// for credentials and unsafe directions even when it names a sender.
+function safeNotebookText(text) {
+  const address = /\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g;
+  return text.length <= 700 && !personal.test(text.replace(address, "sender")) &&
+    checkMemorySafety({ content: text }).ok;
+}
+
+// Apply updates in order. Each one adds to the directions before it unless
+// it corrects one of them (standing-rules.js). The composer can join several
+// instructions in one update, and the last paragraph alone does not describe
+// the final request.
+export function notebookExchanges({ userText, finalText, appliedUpdates = [], reviewCorrection }, savedThrough = -1) {
+  const messages = [{ text: userText }, ...appliedUpdates];
+  let entries = [];
+  for (const [index, message] of messages.entries()) {
+    const text = (index ? followUpDirections(message.text) : message.text)?.trim();
+    // Moving or skipping a plan step says nothing about the user's rules.
+    if (index && !text && message.text?.trim()) continue;
+    if (!text || saveWithdrawn(text, true) || temporaryDirection(text, !!index)) return [];
+    if ((message.afterTools ?? 0) <= savedThrough) continue;
+    let afterCorrection = false;
+    for (const part of text.split(/\r?\n+|(?<=[.!?;])\s+/)) {
+      const user = part.trim();
+      if (!user) continue;
+      if (!isRoutineReply(user)) {
+        entries = addDirection(entries, user, { usable: safeNotebookText(user) && !user.includes("?"), afterCorrection });
+      }
+      afterCorrection = onlyCorrects(user);
+    }
+  }
+  entries = entries.map(({ user, reviewOnly }) => ({ user, reviewOnly }));
+  // A reply to a mixed or revised request can repeat one-off or superseded
+  // wording. Don't put it alongside a standing preference in the review.
+  if (reviewCorrection) return entries.filter(entry => !entry.reviewOnly || safeDirection(entry.user));
+  if (!appliedUpdates.length && entries.length === 1 && entries[0].user === userText.trim()) entries[0].reply = finalText;
+  return entries;
 }
 
 // Keep compound names intact. For example, "profit-and-loss" names
@@ -202,7 +231,9 @@ export function correctionSignal(value, { update = false, prior = false, pending
   const enough = direction.length >= 12 && normalized(direction).split(" ").length >= 3;
   const preference = enough && !once && !/\?$/.test(direction) && !/\b(?:typo|spelling mistake)\b/i.test(direction)
     && (durable || (cue || wrong) && specific.test(direction) && (prior || update));
-  if (preference && (!safeDirection(value) || /\r?\n/.test(direction))) return { wrong, direction: "", private: true };
+  if (preference && (!safeDirection(value) || /\r?\n/.test(direction))) {
+    return { wrong, direction: "", private: true, uneditable: safeNotebookText(value.replace(/\r\n/g, "\n")) };
+  }
   return { wrong, direction: preference ? direction : "" };
 }
 
@@ -271,10 +302,31 @@ function guardDirection(ctx, turn, text, signal, update) {
   if (!signal) return false;
   if (signal.wrong) stopLearningReview(ctx);
   const protect = signal.private || temporaryDirection(withoutFileRestrictions(text), update) || notebookInstruction(text) === false;
-  if (protect) holdKnowledge(ctx, temporaryKey(turn.replyRecord.id));
+  if (protect) holdKnowledge(ctx, (signal.uneditable ? uneditableKey : temporaryKey)(turn.replyRecord.id));
   const review = signal.direction && ctx.ui.reviewCorrections;
   if (review) holdKnowledge(ctx, correctionKey(turn.replyRecord.id));
   return protect || review;
+}
+
+// A direction too long or varied for an editable inline proposal still holds
+// automatic learning. Only the user's own words can reach the notebook review.
+// Account for earlier turns too. An unresolved or dismissed offer, undo,
+// privacy restriction (even in an unread update) or unknown hold wins.
+export function notebookDirectionsOnly(ctx, turn) {
+  const record = turn.replyRecord;
+  const signal = turn.reviewedDirection;
+  if (!record || record.correction || turn.suggested || signal?.declined || signal?.requestedTool || signal?.retry ||
+      turn.current.knowledgeDeclined || !ctx.knowledgeHolds.length) return false;
+  // Only lift the single-line restriction. Learning off records nothing.
+  if (![turn.userText, ...(turn.appliedUpdates ?? []).map(update => update.text)]
+    .every(text => safeDirection(text.replace(/\r\n/g, "\n")))) return false;
+  const holds = new Set(ctx.knowledgeHolds);
+  for (const reply of ctx.replyRecords.toReversed()) {
+    if (reply.correction || reply.more || reply.actions.some(action => action.undoneAt)) continue;
+    holds.delete(uneditableKey(reply.id));
+    if (!holds.size) return true;
+  }
+  return false;
 }
 
 // The raw /update command can replace an unread message. Save a

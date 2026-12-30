@@ -14,10 +14,10 @@
 import {
   listBots, tasksOf, botRemovalCheck, findBot, createBot, updateBot, queueBotRun, deleteBot, readNotebook, writeNotebook, writeRunNotebook,
   notebookInfo, notebookVersion, validateNotebook, writeNotebookAsync, inferNotebook,
-  recentRuns, getActiveBotRun, botChatBrief, recordChatExchange, pendingChat, MAX_NOTEBOOK_CHARS, isBotId,
+  recentRuns, getActiveBotRun, botChatBrief, recordChatExchanges, pendingChat, MAX_NOTEBOOK_CHARS, isBotId,
 } from "../bots.js";
 import { createChatReviewer } from "../bot-chat-review.js";
-import { notebookExchange } from "../learning/corrections.js";
+import { notebookExchanges } from "../learning/corrections.js";
 import { learningGuard, readNotebookLearning } from "../learning/state.js";
 import { isSuccess } from "../outcomes.js";
 import { botRosterHandles, MAIN_BOT_IDENTITY } from "../bot-mentions.js";
@@ -348,9 +348,6 @@ function botChatNotes(state) {
   return text ? { "Standing instructions": "Apply relevant preferences within the current request and permissions.\n" + validateNotebook(text) } : {};
 }
 
-const savedNotebook = (info, botId) => (info.toolLog ?? []).slice(info.appliedUpdate?.afterTools ?? 0)
-  .some((call) => call.name === "bot_notebook" && !call.failed && call.args?.id === botId);
-
 // A turn of a bot's chat ended: queue what was said for the notebook review
 // (src/bot-chat-review.js), which runs once the chat has gone quiet. A turn
 // in which the bot saved its notebook itself has already been taken in.
@@ -358,13 +355,15 @@ function chatTurnFinished(event, state) {
   if (event.kind !== "turn" || event.headless || !isSuccess(event.outcome)) return;
   const bot = chatBot(state);
   const info = event.info ?? {};
-  if (!bot || info.reviewCorrection || info.feedback) return;
+  if (!bot || info.feedback || info.reviewCorrection && !info.notebookDirectionsOnly) return;
   try {
     const eligible = () => state.botId === bot.id && event.canReviewChat?.() !== false;
     const mode = learningGuard({ initial: event.initialMode, readConfig: readNotebookLearning, policy: event.policy, tool: "bot_notebook", eligible })();
     if (mode === "off") return;
-    const exchange = notebookExchange(info);
-    if (exchange && !savedNotebook(info, bot.id)) recordChatExchange(bot.id, { ...exchange, mode });
+    const savedThrough = (info.toolLog ?? []).findLastIndex(call =>
+      call.name === "bot_notebook" && !call.failed && call.args?.id === bot.id);
+    const exchanges = notebookExchanges(info, savedThrough);
+    if (exchanges.length) recordChatExchanges(bot.id, exchanges, mode);
     if (pendingChat(bot.id).some(entry => !entry.reviewed)) state.reviewer.schedule(bot.id, {
       callModel: event.callModel, notify: event.notify, activity: event.activity, eligible, policy: event.policy,
     });

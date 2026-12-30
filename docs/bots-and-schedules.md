@@ -352,13 +352,13 @@ Gizmo and each specialist can still recall their own conversations and scheduled
 
 ### Learning from messages
 
-In **Auto** and **Suggest**, a specialist can review completed exchanges after 90 seconds of quiet. Gizmo keeps up to 12 pending exchanges in `~/.orion/bots/<id>.chat.json`, with each side limited to 1,500 characters and likely credentials redacted. If you correct a request while the bot works, only the final applied direction is eligible. The reviewer looks for lasting preferences and corrections. It skips one-time requests and turns that already saved or suggested a change. A stopped, paused or failed task leaves the queue unchanged.
+In **Auto** and **Suggest**, a specialist can review completed exchanges after 90 seconds of quiet. Gizmo keeps up to 12 pending entries in `~/.orion/bots/<id>.chat.json`, with each side limited to 1,500 characters and likely credentials redacted. You can add directions while the bot works. For example, “Always skip newsletters” followed by “Sort by date” keeps both rules. A correction such as “Use a green cover instead” replaces the earlier rule about the cover. When it isn’t clear which rule you mean, the bot keeps them all in the order you gave them. The reviewer looks for lasting preferences and corrections. It skips one-time requests, turns that already suggested a change and directions the bot already saved. A stopped, paused or failed task leaves the queue unchanged.
 
 By default, review proposed standing instructions under **Memory → Pending changes** or on the bot’s **Skills** page, alongside its skill and memory suggestions. Explicitly choosing **Auto** lets the specialist save them with **View** and **Undo** in chat. Undo works while that change is current. Older versions stay available under **Memory → Standing instructions → Versions**.
 
 Each review uses one request from the shared [daily learning limit](configuration.md#learning_daily_limit). A later edit takes precedence over a proposal. **Off** stops new reviews and leaves messages out of the queue. An exchange recorded while proposals needed review still needs it if you later switch to Auto or restart Gizmo.
 
-Unattended runs never receive pending exchanges as instructions. They use the same learning preference for any new lesson. To give a specialist standing instructions yourself, edit them in **Memory** or ask it to save the change.
+Unattended runs never receive pending exchanges as instructions. They use the same learning preference for any new lesson. To give a specialist standing instructions yourself, edit them in **Memory** or ask it to save the change. Do this for a rule that names an email address, because Gizmo leaves personal details out of the review.
 
 ### How scheduled work is stored
 

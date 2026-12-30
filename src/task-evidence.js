@@ -65,6 +65,9 @@ export const isKnowledgeWrite = name => knowledgeWrites.has(name);
 // until the user approves the specific draft. Only keys travel with the
 // session. Temporary directions and unresolved offers use the reply ID.
 export const correctionKey = id => operationHash('correction', { id });
+// A multi-line instruction or named sender can rule out an editable
+// memory suggestion without the user having restricted their bot's task.
+export const uneditableKey = id => operationHash('uneditable', { id });
 export const temporaryKey = id => operationHash('one-off', { id });
 export const reviewKey = id => operationHash('unconfirmed', { id });
 export function savedKnowledgeHolds(value, replies = [], evidence = null) {

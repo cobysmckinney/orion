@@ -3,8 +3,9 @@
 // the same provider and model, and the notice path back to the chat.
 import { changeReply, learnedAction } from "./reply-record.js";
 import { releasedReplyWriter } from "../sessions.js";
-import { notifyRequestFinished } from "../features/index.js";
+import { notifyRequestFinished, runFeatureAction } from "../features/index.js";
 import { isRoutineReply, looksLikeCorrection } from "../learning/digest.js";
+import { notebookDirectionsOnly } from "../learning/corrections.js";
 import { isCompleted } from "../outcomes.js";
 import { readTunables } from "../config.js";
 import { isKnowledgeWrite } from "../task-evidence.js";
@@ -58,10 +59,11 @@ export function installLearningHook(ctx) {
       .map((name) => find(name)?.name).filter(Boolean))];
     // Found by identity: a compaction during the turn moves every index.
     const start = turn.history.indexOf(turn.userMessage);
+    const botChat = runFeatureAction(ctx.featureStates, "currentBotId");
     return { userText: turn.userText, toolLog: turn.toolLog, corrections, usedSkills,
-      // The digest's correction cues can include the original request.
-      // A specialist needs the last instruction actually applied instead.
-      appliedUpdate: current.lastUpdate,
+      // The digest's correction cues can include the original request
+      // out of order. Preserve the applied sequence for specialist chats.
+      ...(botChat && { appliedUpdates: turn.appliedUpdates, notebookDirectionsOnly: notebookDirectionsOnly(ctx, turn) }),
       replyId: turn.replyRecord?.id, feedback: turn.feedback,
       reviewCorrection: !!turn.reviewedDirection || !!turn.suggested || !!current.knowledgeDeclined || ctx.knowledgeHolds.length > 0,
       finalText: finalReply(turn.history, Math.max(0, start)) };
@@ -135,7 +137,10 @@ export function installLearningHook(ctx) {
     };
     // A specialist's idle timer outlives the foreground review. It must
     // not take that review's slot or follow the agent to another chat.
-    const canReviewChat = () => !ctx.closed && sameChat() && !ctx.knowledgeHolds.length &&
+    // A hold that let the user's own directions into the queue does not stop
+    // their review. Any hold added since then does.
+    const allowed = info.notebookDirectionsOnly ? ctx.knowledgeHolds : [];
+    const canReviewChat = () => !ctx.closed && sameChat() && ctx.knowledgeHolds.every(key => allowed.includes(key)) &&
       !ctx.replyRecords.some(reply => reply.id === info.replyId && reply.feedback);
     const initial = current.turn.learning;
     notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, watchReview, canLearn, canReviewChat,
