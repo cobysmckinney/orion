@@ -1350,13 +1350,79 @@ for (const mode of ['native', 'bridge']) {
       return mode === 'native' ? calls('old_destination') : final('edith: old_destination({})');
     }, [custom('old_destination', () => { writes++; return { ok: true }; }, 'mutating')], mockUi(),
     { saveRecovery: state => { if (failApplied && state.taskUpdate?.status === 'applied') throw new Error('fixture disk full'); } });
-    const run = agent.submit('Original'); await entered.promise;
+    const run = agent.submit('Original PDF'); await entered.promise;
     const id = agent.sessionSnapshot().taskEvidence.taskId;
-    await agent.submit(`/update ${id} New destination`);
+    await agent.submit(`/update ${id} Add an Excel workbook alongside the PDF`);
     failApplied = true; release.resolve(); await run;
     assert.equal(writes, 0);
     assert.equal(callsMade, 1);
     assert.equal(agent.sessionSnapshot().taskUpdate.status, 'received');
+    assert.deepEqual(agent.sessionSnapshot().toolGroups, ["artifacts"]);
+    assert(!agent.conversation.some(message => message.follow_up));
+  });
+  test(`${mode} a task update prepares the same tools, memories and skill hints as a fresh request`, async t => {
+    process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\n`);
+    const { saveMemory, deleteMemory, memoryView } = await import("../src/memory.js");
+    const original = "Check the Harbor ferry departure.";
+    const correction = "Make a PDF, Excel workbook and PowerPoint for the North Star invoice schedule.";
+    const skill = join(SKILLS_DIR, "billing-calendar.md");
+    mkdirSync(SKILLS_DIR, { recursive: true });
+    writeFileSync(skill, "# Billing calendar\n\nPrepare the invoice schedule.\n");
+    t.after(() => rmSync(skill, { force: true }));
+    for (const [name, project, description, content] of [
+      ["harbor-trip", "harbor", "Ferry departure", "The ferry leaves at noon."],
+      ["star-billing", "north-star", "Invoice schedule", "Invoices go out on Fridays."],
+    ]) {
+      saveMemory({ name, project, description, content, type: "fact" });
+      t.after(() => deleteMemory(name));
+    }
+
+    const sent = [];
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const api = async (messages, _onText, _signal, options) => {
+      sent.push({ messages, tools: options.tools, generation: memoryView().generation });
+      if (sent.length === 2) { entered.resolve(); await release.promise; }
+      return final();
+    };
+    const fresh = await agentWith(api, [], mockUi(), { disableLearning: true });
+    await fresh.agent.submit(correction);
+    let applied;
+    const { agent } = await agentWith(api, [], mockUi(), { disableLearning: true, saveRecovery(state) {
+      if (!applied && state.taskUpdate?.status === "applied") applied = structuredClone(state);
+    } });
+    const run = agent.submit(original);
+    await entered.promise;
+    await agent.submit(`/update ${agent.sessionSnapshot().taskEvidence.taskId} ${correction}`);
+    release.resolve();
+    await run;
+    assert.equal(sent.length, 3);
+    const [initial, before, after] = sent;
+    assert.equal(before.generation, after.generation);
+    assert.match(before.messages.at(-1).content, /The ferry leaves at noon/);
+    assert.doesNotMatch(before.messages.at(-1).content, /Invoices go out on Fridays/);
+    if (mode === "native") assert(!before.tools.some(tool => ["create_artifact", "write_document"].includes(tool.function.name)));
+    else assert.doesNotMatch(JSON.stringify(before.messages), /(?:create_artifact|write_document) \[/);
+    for (const request of [initial, after]) {
+      for (const name of ["create_artifact", "write_document"]) {
+        if (mode === "native") assert(request.tools.some(tool => tool.function.name === name), name);
+        else assert(JSON.stringify(request.messages).includes(`${name} [`), name);
+      }
+      assert.match(request.messages.at(-1).content, /RECALLED MEMORIES[\s\S]*Invoices go out on Fridays/);
+      assert.doesNotMatch(request.messages.at(-1).content, /The ferry leaves at noon/);
+      assert.match(request.messages.at(-1).content, /SKILL HINTS\n[^\n]*billing-calendar/);
+    }
+    assert.deepEqual(applied.toolGroups, fresh.agent.sessionSnapshot().toolGroups);
+    assert.deepEqual(applied.messages.at(-1).tool_groups, applied.toolGroups);
+    assert.equal(applied.messages.at(-1).content, correction);
+    assert.equal(applied.messages.at(-1).follow_up, true);
+    assert.equal(applied.messages[0].tool_groups, undefined);
+    if (mode === "bridge") {
+      const cached = buildRequestMessages({ history: applied.messages, profile: modelProfile({ kind: "claude" }),
+        toolDefinitions: TOOL_DEFINITIONS, skills: [], taskStart: 0, turnState: { toolGroups: applied.toolGroups } });
+      const text = JSON.stringify(cached);
+      assert(text.includes(correction));
+      for (const group of ["artifacts", "documents"]) assert(text.indexOf(`TOOL GROUP ${group} (`) > text.indexOf(correction));
+    }
   });
   test(`${mode} applies an inference-time task update before a proposed mutation or final answer`, async () => {
     process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\nCONFIRM_TOOLS=0\n`);
