@@ -216,7 +216,7 @@ export function installRootFrame(ctx) {
     // A queued task has no correction target in the previous task, but
     // a one-off instruction or a declined save still needs protection.
     turn.independent = Boolean(independent);
-    noteDirection(ctx, turn, text);
+    noteDirection(ctx, turn, text, turn.userMessage.sent_at);
     if (!linkedTaskId || !turn.history.includes(ctx.taskStartMessage)) ctx.taskStartMessage = turn.history.at(-1);
     turn.startMessage = ctx.taskStartMessage;
     if (quote) turn.history.push(quoteNote(quote));
@@ -459,7 +459,7 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     const priorDirection = turn.reviewedDirection;
     const priorReview = current.reconsider;
     current.reconsider = reconsideration(ctx.activeTaskEvidence, update.text);
-    noteDirection(ctx, turn, update.text, true);
+    noteDirection(ctx, turn, update.text, message.sent_at, true);
     loadMessageTools(turn, message, update.text);
     if (!ctx.checkpoint()) {
       for (const id of message.tool_groups ?? []) turn.toolset.groups.delete(id);

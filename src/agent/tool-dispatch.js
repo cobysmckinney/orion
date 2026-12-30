@@ -347,7 +347,8 @@ export function installToolDispatch(ctx) {
     const deniedBefore = () => !confirmedRetry && root?.policy?.admitProposal?.(root, tool) ||
       refusedBy(ctx.ui.previousDenials) ||
       refusedBy(denials, retry && (confirmedRetry || current.reconsider === review) ? review.keys : null);
-    const recordDecision = answer => {
+    // remembered: the answer also saves a rule, so it approves this call too.
+    const recordDecision = (answer, remembered) => {
       // A parallel tool can use up the budget during a prompt. Still
       // remember the user's refusal unless the proposal itself changed.
       if (!denials || proposalChanged()) return;
@@ -362,7 +363,7 @@ export function installToolDispatch(ctx) {
         const refused = denialKeys();
         evidence.recordRefusal([...refused, ...[selection, equivalent].filter(Boolean)], editTarget, tool.name);
       }
-      if (answer === false || answer === true) root?.policy?.onApprovalDecision?.(root, tool, answer);
+      if (answer === false || answer === true || remembered) root?.policy?.onApprovalDecision?.(root, tool, answer !== false);
     };
     if (deniedBefore()) return userDenial();
     if (toolDisabled(tool.name, managed)) {
@@ -480,13 +481,14 @@ export function installToolDispatch(ctx) {
       const always = offer?.rule ? { allowAlways: true, alwaysScope: offer.scope }
         : { allowAlways: false, ...(offer?.unavailable ? { alwaysUnavailable: offer.unavailable } : {}) };
       if (scoped?.offer) Object.assign(always, { allowTask: scoped.task, allowBot: true, approvalOwner: scoped.name });
+      // Whether the answer is a choice to remember that the prompt offered.
+      const remembers = answer => answer === "always" && Boolean(offer?.rule) ||
+        answer === "task" && Boolean(always.allowTask) || answer === "bot" && Boolean(always.allowBot);
       const approved = await confirmCall(turn, request, { ...context, ...always, approvalReason,
         ...(current.review?.skippedReason && { skippedReason: current.review.skippedReason }), ...(request.risk ? { risk: request.risk } : {}),
         ...(elevated ? { elevated: true } : {}), ...(targets ? { targets } : {}), ...(turn.agent ? { agent: turn.agent.label } : {}) },
-      () => deniedBefore() || proposalRefusal(), recordDecision);
-      if (approved === "always" && offer?.rule || approved === "task" && always.allowTask || approved === "bot" && always.allowBot) {
-        return rememberAfterSuccess(offer, approved);
-      }
+      () => deniedBefore() || proposalRefusal(), answer => recordDecision(answer, remembers(answer)));
+      if (remembers(approved)) return rememberAfterSuccess(offer, approved);
       const superseded = proposalRefusal();
       if (superseded) return superseded;
       if (approved !== true) {

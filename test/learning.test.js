@@ -1819,9 +1819,9 @@ test("an interrupted manual review returns normally with every merge it proposed
   const result = await learner.curateNow({ skills: await sampleSkills(), callModel: model.callModel,
     notify: notice => notices.push(notice) });
   assert.equal(result.interrupted, true);
-  assert.match(result.text, /stopped early.*4 model requests/);
+  assert.match(result.text, /^2 changes queued for review.*stopped early.*4 model requests/);
   assert.doesNotMatch(result.text, /next pass continues|sample-04/);
-  assert.deepEqual(notices.map(({ kind, status }) => [kind, status]), [["curator", "queued"]]);
+  assert.deepEqual(notices, [], "the command shows the returned text itself (#1563)");
   assert.deepEqual(listSuggestions().map(item => item.into), ["sample-00", "sample-02"]);
   for (const name of ["sample-00", "sample-02", "sample-04"]) assert.equal(readSkillFile(name).meta.version, 1);
   assert.deepEqual([learningState().reflections, lastCurated(), curatorOffset()], [1, 0, 0]);
@@ -2409,6 +2409,28 @@ test("the agent rotates comparison groups that fit its resolved model window", a
   assert.equal(second[0], first.at(-1));
   assert.equal(second[1], names[first.length]);
 });
+
+for (const ending of ["Learning is turned off", "the provider fails", "the user stops it"]) {
+  test(`/skills curate names what it queued exactly once when ${ending} during the second merge (#1563)`, async t => {
+    config("LEARNING=suggest\n");
+    await sampleSkills(4);
+    const ui = mockUi();
+    let agent;
+    const reply = twoGroupModel(() => {
+      if (ending === "the provider fails") throw new Error("fixture provider failed");
+      if (ending === "the user stops it") agent.cancel();
+      else config("LEARNING=off\n");
+      return { text: JSON.stringify({ skill: skill() }) };
+    });
+    agent = createAgent(ui, { loadCustomTools: async () => [], executeLlmCall: async messages => final((await reply(messages[0].content)).text) });
+    t.after(() => agent.quit());
+    await agent.start();
+    await agent.submit("/skills curate");
+    const { length } = listSuggestions();
+    const told = JSON.stringify(ui.events).match(/1 change queued for review on the Skills page\. The skill review stopped early\./g) ?? [];
+    assert.deepEqual([length, told.length], [1, 1], JSON.stringify(ui.events));
+  });
+}
 
 test("skills used, edited or removed while a review runs are not archived as unused", async () => {
   const old = new Date(Date.now() - 90 * 86_400_000).toISOString();
