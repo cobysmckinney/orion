@@ -6,24 +6,29 @@ import worker from "../site/worker/worker.js";
 
 const primary = "https://letgizmo.work";
 const legacy = "https://agent.ascii.computer";
+const pages = "https://cobysmckinney.github.io/orion";
+const installers = ["/install.ps1", "/install.sh", "/install.mjs"];
 const config = JSON.parse(readFileSync(new URL("../site/worker/wrangler.jsonc", import.meta.url), "utf8"));
 const root = new URL(`../site/worker/${config.assets.directory}/`, import.meta.url);
 const assets = {
   fetch(request) {
     const path = new URL(request.url).pathname;
     const bytes = readFileSync(new URL(path === "/" ? "index.html" : path.slice(1), root));
-    return new Response(bytes, { headers: { etag: "unmodified" } });
+    return new Response(request.method === "HEAD" ? null : bytes, {
+      headers: { etag: '"unmodified"', "content-length": String(bytes.length) },
+    });
   },
 };
 const serve = (url, options) => worker.fetch(new Request(url, options), { ASSETS: assets });
 
-test("one Worker serves both sites and leaves the GitHub Pages origin behind the existing route", () => {
+test("one Worker serves two custom domains independently of the Pages origin", () => {
   assert.deepEqual(config.routes, [
     { pattern: "letgizmo.work", custom_domain: true },
-    { pattern: "agent.ascii.computer/*", zone_name: "ascii.computer" },
+    { pattern: "agent.ascii.computer", custom_domain: true },
   ]);
-  assert.ok(config.compatibility_flags.includes("global_fetch_private_origin"));
-  assert.ok(config.assets.run_worker_first.includes("/"));
+  for (const route of ["/", "/media/*", "/releases/*", "/content/*", ...installers]) {
+    assert.ok(config.assets.run_worker_first.includes(route));
+  }
   assert.equal(config.assets.binding, "ASSETS");
   assert.equal(root.href, new URL("../site/public/", import.meta.url).href);
 });
@@ -48,16 +53,59 @@ test("both homepages keep sharing, the release link and install commands on the 
   }
 });
 
-test("the Worker serves the same installer bytes, demo and media on both hosts", async () => {
-  const headers = readFileSync(new URL("_headers", root), "utf8");
-  for (const file of ["install.ps1", "install.sh"]) {
-    assert.ok(headers.includes(`/${file}\n  Content-Type: text/plain; charset=utf-8`));
-  }
-  for (const file of ["install.ps1", "install.sh", "install.mjs", "demo/index.html", "og.png", "media/let-gizmo-work.vtt", "media/let-gizmo-work.mp4"]) {
+test("the Worker serves the same demo and media on both hosts", async () => {
+  for (const file of ["demo/index.html", "og.png", "media/let-gizmo-work.vtt", "media/let-gizmo-work.mp4"]) {
     const expected = readFileSync(new URL(file, root));
     for (const origin of [primary, legacy]) {
       const response = await serve(`${origin}/${file}`);
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected);
+    }
+  }
+});
+
+test("both hosts support the initial Safari probe, seeking and suffix requests for the film", async () => {
+  const path = "/media/let-gizmo-work.mp4";
+  const film = readFileSync(new URL(path.slice(1), root));
+  const size = film.length;
+  for (const origin of [primary, legacy]) {
+    const url = origin + path;
+    const head = await serve(url, { method: "HEAD" });
+    assert.equal(head.headers.get("accept-ranges"), "bytes");
+    assert.equal(head.headers.get("content-length"), String(size));
+    assert.equal(head.body, null);
+    for (const [range, start, end] of [["0-1", 0, 1], ["123-199", 123, 199], ["-50", size - 50, size - 1],
+      [`${size - 8}-`, size - 8, size - 1], [`${size - 1}-${size}`, size - 1, size - 1]]) {
+      const response = await serve(url, { headers: { Range: "bytes=" + range, "If-Range": '"unmodified"' } });
+      assert.equal(response.status, 206);
+      assert.equal(response.headers.get("content-range"), `bytes ${start}-${end}/${size}`);
+      assert.equal(response.headers.get("content-length"), String(end - start + 1));
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), film.subarray(start, end + 1));
+    }
+    const beyond = await serve(url, { headers: { Range: `bytes=${size}-` } });
+    assert.equal(beyond.status, 416);
+    assert.equal(beyond.headers.get("content-range"), `bytes */${size}`);
+    for (const headers of [{ Range: "bytes=0-1", "If-Range": '"old"' }, { Range: "bytes=1-2,4-7" }]) {
+      const response = await serve(url, { headers });
+      assert.equal(response.status, 200);
+      assert.equal((await response.arrayBuffer()).byteLength, size);
+    }
+  }
+});
+
+test("only Pages publishes the three installers, even if the Worker deploys from another revision", async t => {
+  const ignored = readFileSync(new URL(".assetsignore", root), "utf8").split("\n");
+  const published = Buffer.from("published by Pages\r\n");
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(published));
+  for (const path of installers) {
+    assert.ok(ignored.includes(path));
+    for (const origin of [primary, legacy]) {
+      const response = await serve(origin + path);
+      const [url, options] = fetch.mock.calls.at(-1).arguments;
+      assert.equal(url, pages + path);
+      assert.equal(options.cache, "no-store");
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      if (path !== "/install.mjs") assert.equal(response.headers.get("content-type"), "text/plain; charset=utf-8");
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), published);
     }
   }
 });
@@ -74,7 +122,7 @@ test("both sites stream signed releases and the old bridge from Pages without fo
     for (const path of ["/releases/stable.json", "/releases/beta.json", "/content/channels/stable.json", "/content/channels/beta.json.sig"]) {
       const response = await serve(`${origin}${path}?ignore=true`, { headers: { Cookie: "example", Authorization: "example" } });
       const [url, options] = fetch.mock.calls.at(-1).arguments;
-      assert.equal(url, legacy + path);
+      assert.equal(url, pages + path);
       assert.equal(options.cache, "no-store");
       assert.equal(response.headers.get("cache-control"), "no-store");
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
@@ -83,7 +131,7 @@ test("both sites stream signed releases and the old bridge from Pages without fo
     const range = await serve(origin + path, { headers: { Range: "bytes=5-" } });
     assert.equal(range.status, 206);
     const [url, options] = fetch.mock.calls.at(-1).arguments;
-    assert.equal(url, legacy + path);
+    assert.equal(url, pages + path);
     assert.equal(options.headers.get("range"), "bytes=5-");
     await serve(origin + path, { method: "HEAD" });
     assert.equal(fetch.mock.calls.at(-1).arguments[1].method, "HEAD");

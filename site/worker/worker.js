@@ -1,4 +1,9 @@
 import { LEGACY_SITE, PRIMARY_SITE, siteOrigin } from '../public/install-command.js';
+import { serveFilm } from './film.js';
+
+// The project's default Pages URL, independent of both Worker domains.
+const PAGES = 'https://cobysmckinney.github.io/orion';
+const INSTALLERS = new Set(['/install.ps1', '/install.sh', '/install.mjs']);
 
 // Keep one canonical URL for search. Link previews and commands shown without
 // JavaScript must work even when the visitor can reach only the older site.
@@ -14,22 +19,28 @@ async function home(request, assets, origin) {
   });
 }
 
-// agent.ascii.computer is a Worker route over the existing GitHub Pages
-// origin. Keep the signed files live across releases, pauses and rollbacks.
-// Stream the bridge archives, which are too large for Workers Static Assets.
-async function releaseFile(request, path) {
-  const manifest = path.startsWith('/releases/') || path.startsWith('/content/channels/');
+// Pages publishes the installers from master and the signed update files
+// from release-state. Stream the large bridge archives without buffering.
+async function publishedFile(request, path) {
+  const mutable = INSTALLERS.has(path) || path.startsWith('/releases/') || path.startsWith('/content/channels/');
   const headers = new Headers();
   for (const name of ['Range', 'If-Range']) {
     if (request.headers.has(name)) headers.set(name, request.headers.get(name));
   }
-  const file = await fetch(LEGACY_SITE + path, {
-    method: request.method, headers, redirect: 'manual', cache: manifest ? 'no-store' : undefined,
+  const file = await fetch(PAGES + path, {
+    method: request.method, headers, redirect: 'manual', cache: mutable ? 'no-store' : undefined,
   });
-  if (file.status >= 300 && file.status < 400) return new Response(null, { status: 502 });
-  if (!manifest) return file;
+  // A Pages custom domain would redirect back to us. Never follow it.
+  if (file.status >= 300 && file.status < 400) {
+    await file.body?.cancel();
+    return new Response(null, { status: 502 });
+  }
+  if (!mutable) return file;
   const response = new Response(file.body, file);
   response.headers.set('Cache-Control', 'no-store');
+  if (file.ok && (path === '/install.ps1' || path === '/install.sh')) {
+    response.headers.set('Content-Type', 'text/plain; charset=utf-8');
+  }
   return response;
 }
 
@@ -40,7 +51,10 @@ export default {
     }
     const { origin, pathname } = new URL(request.url);
     if (pathname === '/') return home(request, env.ASSETS, origin);
-    if (pathname.startsWith('/releases/') || pathname.startsWith('/content/')) return releaseFile(request, pathname);
+    if (pathname.startsWith('/media/') && pathname.endsWith('.mp4')) return serveFilm(request, env.ASSETS);
+    if (INSTALLERS.has(pathname) || pathname.startsWith('/releases/') || pathname.startsWith('/content/')) {
+      return publishedFile(request, pathname);
+    }
     return env.ASSETS.fetch(request);
   },
 };

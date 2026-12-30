@@ -117,7 +117,7 @@ GitHub Actions builds, signs and publishes GitHub Releases. The [website Worker]
 ### Branches
 
 - `next` is the default branch. Pull requests go to it once the suite and the desktop smoke test pass, including changes still waiting to be tried on real hardware. The nightly beta is cut from it.
-- `master` holds only what is released as stable. A stable release merges `next` into `master` and is tagged `v<version>` there; the release workflow stamps the version, so nothing on `master` is bumped. GitHub Pages takes `site/public` from `master`. Deploy the Worker separately when those files change.
+- `master` holds only what is released as stable. A stable release merges `next` into `master` and is tagged `v<version>` there; the release workflow stamps the version, so nothing on `master` is bumped. GitHub Pages publishes the installers from `master`. Deploy the Worker separately when the page, demo or film changes.
 - `package.json` on `next` names the coming line (`27.2.0-beta` while 27.2 is being made). After a line's first stable release, a pull request to `next` moves it to the following line (`node scripts/release-version.js next-line 27.1.0` prints `27.2.0-beta`).
 - A fix for stable is made on `master`, released, and merged into `next` straight away.
 
@@ -151,7 +151,7 @@ From 27.1 a version names a year and a quarter: Wingman 27.1 is the release line
 
 GitHub Actions has built and published releases since the cut-over (phase P5 of [the GitHub Releases plan](github-releases-plan.md)). Setting `FORCE_DRY_RUN` to `'true'` at the top of a workflow makes every run of it a dry run again. A run started by hand is a dry run unless it is given `-f dry_run=false`; scheduled runs are live.
 
-Keep the GitHub Pages custom domain and CNAME for `agent.ascii.computer` behind its Cloudflare route. Both public addresses use this origin for `/releases/` and `/content/`. A release, pause or rollback reaches both through the Pages workflow.
+After the [one-time switch](../site/README.md#deploying-the-site), both public addresses belong to the Worker. Keep Pages at its default `https://cobysmckinney.github.io/orion/` address. A Pages custom domain would redirect requests for the installers, `/releases/` and `/content/` back to the Worker. A release, pause or rollback reaches both sites through the Pages workflow.
 
 - `.github/workflows/release.yml`: a nightly beta from `next` (11:17 UTC, after a green nightly and from the commit it tested, or by hand; nothing when that commit is already released), stable from `master` by hand (`gh workflow run release.yml --ref master -f channel=stable -f dry_run=false`, plus `-f fix=true` for a fix), which waits for the owner in the `stable-approval` environment. Start every stable run on `master` (`--ref master`), a dry run too: that environment lets only `master` deploy, and GitHub checks the branch the run was started on, not the code it checks out. `master` has to hold the release scripts, which it does from 27.1.0 on. It plans from the `release-state` branch (`scripts/release-plan.js`, version from `scripts/release-build.js --print-version`), runs the suite on Linux and Windows, then on Windows in the `signing` environment stages the release (`scripts/release-build.js --stage`), signs its PowerShell scripts with the Artifact Signing action through OIDC (no client secret) and seals it (`--seal --sign`, which refuses a script without a valid signature).
 

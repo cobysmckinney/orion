@@ -2,15 +2,16 @@
 
 One Cloudflare Worker serves [letgizmo.work](https://letgizmo.work/) and
 [agent.ascii.computer](https://agent.ascii.computer/) from the same checkout.
-GitHub Pages publishes the signed update files. Releases themselves are GitHub Releases.
+GitHub Pages publishes the installers and signed update files. Releases
+themselves are GitHub Releases.
 
 | URL | What | From |
 | --- | --- | --- |
 | `/` | the landing page | `site/public/index.html`, `styles.css`, `site.js`, `install-command.js` |
 | `/media/` | the 24-second film and English captions | `site/public/media/` |
 | `/demo/` | interactive replay in the real renderer with sample data | `site/public/demo/` (built) |
-| `/install.ps1`, `/install.sh` | the one-line installers | `site/public/` |
-| `/install.mjs` | the bootstrap that verifies a release and runs its own installer | `site/public/` |
+| `/install.ps1`, `/install.sh` | the one-line installers | Pages, from `site/public/` on `master` |
+| `/install.mjs` | the bootstrap that verifies a release and runs its own installer | Pages, from `site/public/` on `master` |
 | `/releases/<channel>.json` | the signed release information copies from 27.1 read | the `release-state` branch |
 | `/content/` | the release tree copies up to 6.4 read (the bridge) | `release-state` and GitHub Releases |
 
@@ -38,8 +39,10 @@ uses the two-eyed mark, the invoice replay with sample data and an original
 instrumental score. It loads on request. The link opens the MP4 directly
 without JavaScript. After playback, **Try the invoice demo** starts the
 corresponding task. Keep the WebVTT captions, the text alternative and the
-displayed duration in sync when replacing the film. GitHub Pages copies the
-media directly. The desktop release archive leaves it out.
+displayed duration in sync when replacing the film. The Worker handles
+[byte ranges](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)
+for video playback and seeking. Keep the film small because a range request
+reads the whole asset into memory. The desktop release archive leaves it out.
 
 The page follows the system colour scheme and uses system fonts. The colours
 are the custom properties at the top of `styles.css`. The desktop and website
@@ -61,38 +64,62 @@ The installer files are identical. Both scripts still download `install.mjs`
 from `agent.ascii.computer`, and installed copies check that domain for updates
 by default. A network that allows the older site can install and update
 without reaching `letgizmo.work`. Before retiring the older address, migrate
-the bootstrap, updater, release checks and Pages origin, and account for
+the bootstrap, updater and release checks, and account for
 installed copies that still request the old URLs.
 
 ## Deploying the site
 
-Deploy [one Worker](worker/wrangler.jsonc) for both addresses from the same
-Cloudflare account. The Worker serves `site/public/` and streams `/releases/`
-and `/content/` from Pages. A release, pause or rollback needs no Worker
-deployment. This also keeps the 158 MB runtime out of [Workers Static Assets](https://developers.cloudflare.com/workers/platform/limits/),
-which limits individual files to 25 MiB.
+[One Worker](worker/wrangler.jsonc) serves both addresses as Cloudflare
+[custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
+in the same account. It serves the page, demo and film from `site/public/`.
+[`.assetsignore`](public/.assetsignore) leaves out the three installers.
+Those, `/releases/` and `/content/` come from the
+[default Pages address](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages)
+at `https://cobysmckinney.github.io/orion/`. The browser stays on the public
+host. The Worker refuses redirects from Pages.
 
-1. Keep `agent.ascii.computer` as the GitHub Pages custom domain and keep its
-   CNAME pointing to `cobysmckinney.github.io`. Enable Cloudflare proxying on
-   that record. The Worker uses a [route](https://developers.cloudflare.com/workers/configuration/routing/routes/)
-   over this origin. Keep [`global_fetch_private_origin`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public)
-   so release requests reach Pages without looping back to the Worker.
-2. Wrangler registers `letgizmo.work` as a [custom domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/).
-   Check for an existing Worker or conflicting DNS record before switching.
-   Enable HTTPS on both hosts and avoid redirects between them.
-3. Run the checks from the repository root in a clean checkout of the revision
-   to publish. The demo is committed. Check [installer compatibility](#the-installers)
-   and publish all three installer files together.
+This keeps installer changes on `master` and lets a release, pause or rollback
+take effect without a Worker deployment. It also keeps large downloads out
+of [Workers Static Assets](https://developers.cloudflare.com/workers/platform/limits/),
+which limits individual files to 25 MiB. Allow for site and update requests
+in the account's Workers quota.
+
+Run the checks from the repository root in a clean checkout of the revision
+to publish. The built demo is committed.
 
 ```sh
 node --import=./test/helpers/machine-guard.js --test test/site-worker.test.js test/site.test.js test/build-inputs.test.js
 npx wrangler@4 deploy --config site/worker/wrangler.jsonc --dry-run
 ```
 
-When ready, run `npx wrangler@4 deploy --config site/worker/wrangler.jsonc`.
-Repeat when the page, demo or installers change. Check both homepages, film,
-demo and copied commands. Each pair below should return HTTP 200 with matching
-hashes and no redirect.
+**First deployment only.** Plan a short maintenance window outside a release.
+Record the existing DNS and Worker settings for rollback. Lower the old
+record's TTL in advance. While DNS changes propagate, some clients may
+briefly lose access to installs and updates.
+
+1. Confirm both zones are active in Cloudflare. Check which Worker, if any,
+   currently serves `letgizmo.work`. Reuse its name in the configuration if
+   appropriate, or detach the old binding at cutover.
+2. Remove the old Pages CNAME for `agent.ascii.computer` and
+   [remove that custom domain from GitHub Pages](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site#removing-a-custom-domain).
+   Leave Pages and its Actions workflow enabled. Clear conflicting records
+   before attaching the Worker. Keep HTTPS enabled on both public hosts.
+3. Check that the Pages files below return 200 directly. A 301 back to
+   `agent.ascii.computer` means the switch is unfinished. The Worker would
+   return 502 for these paths.
+
+```bash
+set -eo pipefail
+base=https://cobysmckinney.github.io/orion
+for path in install.ps1 install.sh install.mjs releases/stable.json releases/beta.json content/channels/stable.json content/channels/stable.json.sig; do
+  test "$(curl -q -sS -o /dev/null -w '%{http_code}' "$base/$path")" = 200
+done
+```
+
+**Every deployment.** Run `npx wrangler@4 deploy --config site/worker/wrangler.jsonc`
+when the page, demo, film or Worker changes. Check both homepages, film, demo
+and copied commands. Each pair below should have matching hashes and no
+redirect.
 
 ```bash
 set -eo pipefail
@@ -104,9 +131,13 @@ for path in install.ps1 install.sh install.mjs releases/stable.json releases/bet
 done
 ```
 
-To return the old site to Pages alone, remove the Worker route on
-`agent.ascii.computer` and leave its CNAME and Pages custom domain in place.
-Pages serves the last deployed `master` page and installers there.
+To undo a site change, redeploy the previous Worker version. To reverse the
+first cutover, detach the Worker domains and restore the previous bindings.
+Set the Pages custom domain back to `agent.ascii.computer`, restore its
+DNS-only CNAME to `cobysmckinney.github.io` and check HTTPS and the release
+files there. This restores the last Pages deployment from `master`. Restoring
+the Pages custom domain also re-enables its redirect, so do not leave the
+Worker serving installs and updates in that configuration.
 
 ### Publishing the Pages origin
 

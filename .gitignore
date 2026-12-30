@@ -19,6 +19,7 @@ release/
 *.log
 coverage/
 .npm/
+.wrangler/
 .DS_Store
 
 # Optional local copy of the offline design gallery
