@@ -5,7 +5,7 @@
 // (src/main.js; see versions.js), and that launcher only catches a release
 // whose src/main.js cannot be imported. So the guard runs inside the
 // release's own run(argv), first, which works under every launcher already
-// installed. It uses Node built-ins, versions.js and data-dir.js only (a test pins
+// installed. It uses Node built-ins, versions.js, entry-point.js and data-dir.js only (a test pins
 // src/main.js's static imports), so it still runs when the rest of the
 // release is broken.
 //
@@ -70,6 +70,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:f
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { dataDir } from "../data-dir.js";
+import { isEntryPoint } from "../entry-point.js";
 import { channelCommit, installRoot, isCompleteVersion, readActive, registerRunningVersion, releaseCommitOf, validCommit, versionPath, versionsDir, writeLauncherJson } from "./versions.js";
 
 export const UNHEALTHY_STARTS = 2;
@@ -437,13 +438,35 @@ function decide(target, { install, commit, packageRoot, reason, role, dataDir, n
 // The active entry failed before its own guard could run. The launcher
 // knows the destination only after trying the previous entry too (#1123).
 // Keep the notice shown just once across repeated launches of that copy.
-export function recordLoadFallback({ install, commit, role, target }) {
+export function recordLoadFallback({ install, commit, role, target, dataDir = dataDirectory(), now = new Date(), pid, parentPid, isAlive }) {
   const to = target ?? { commit: null, version: releaseVersion(install) };
   globalThis[HANDED_OVER] = { from: commit, to: to.commit };
   if (ELEVATED_ROLES.has(role)) return;
-  const dataDir = dataDirectory();
+  // Unlike a later handover, no release has recorded this start yet.
+  // Count it once here, before even an older target skips its own guard.
+  if (role === "desktop") beginLaunch(role, { install, commit: to.commit, version: to.version,
+    pid, parentPid, now, dataDir, isAlive, deferIfOpen: true });
   if (keptFallback(install, commit, dataDir)?.to.commit === to.commit) return;
-  decide(to, { install, commit, packageRoot: versionPath(install, commit), reason: "start_failed", role, dataDir, now: new Date() });
+  decide(to, { install, commit, packageRoot: versionPath(install, commit), reason: "start_failed", role, dataDir, now });
+}
+
+// Older launchers call the previous release's run(argv) with no indication
+// of the import failure. Only infer it for the install's launcher and the
+// exact copy it would have picked. A different release can also be active
+// because an update finished during startup, so confirm the failed import
+// in this process without starting that release.
+async function oldLauncherFallback(argv, install, commit) {
+  const active = readActive(install), selected = channelCommit(active);
+  if (!selected || selected === commit || !isEntryPoint(pathToFileURL(entryOf(install)), argv[1])) return null;
+  const directory = versionPath(install, selected);
+  if (!isCompleteVersion(directory)) return null;
+  const target = fallbackTarget(install, selected, { active });
+  if (target?.commit !== commit) return null;
+  try { await import(pathToFileURL(entryOf(directory)).href); }
+  catch {
+    if (channelCommit(readActive(install)) === selected) return { commit: selected, target };
+  }
+  return null;
 }
 
 // Starts this release (start(argv, hooks)), or the one before it when it
@@ -487,6 +510,12 @@ export async function launchRelease(argv, { packageRoot, start, dataDir = dataDi
   };
 
   if (!ELEVATED_ROLES.has(role)) {
+    const failed = await oldLauncherFallback(argv, install, commit);
+    if (failed) {
+      registerRunningVersion(install, commit, pid);
+      recordLoadFallback({ install, ...failed, role, dataDir, now: now(), pid, parentPid, isAlive });
+      return start(argv, {});
+    }
     const decision = keptFallback(install, commit, dataDir);
     const target = decision && decidedTarget(decision, install, commit);
     if (target) return handOver(target, argv, { ...context, from: commit });
