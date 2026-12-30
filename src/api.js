@@ -672,8 +672,8 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   // failover gets the original request, and neither changes saved history.
   let historyRetryTarget = null, correctionTarget = null;
   function googleMessages(target, correct = target === correctionTarget) {
-    const items = correct ? googleToolCallCorrection(messages, mode) : messages;
-    return target === historyRetryTarget ? googleToolHistoryAsText(items) : items;
+    const input = target === historyRetryTarget ? googleToolHistoryAsText(messages) : messages;
+    return correct ? googleToolCallCorrection(input, mode) : input;
   }
   function adjustGoogleRequest(target, error) {
     if (mode === "native" && !historyRetryTarget && error.status === 422 && palantirDialect(target.apiUrl) === "google" &&

@@ -74,7 +74,8 @@ const signatureOf = (holder) => googleField(holder, "thought_signature");
 
 // The provider withheld a bad call. Give the model a fresh instruction, never
 // the rejected reply or finishMessage (which can contain arguments). Keep it
-// with the latest user text, before any signed calls and their responses.
+// with the existing instructions, or on user-only routes, put it with the
+// last user message before any signed calls and their responses.
 export function googleToolCallCorrection(messages, mode) {
   const format = mode === "native"
     ? "send just one declared function call matching its schema."
@@ -83,7 +84,10 @@ export function googleToolCallCorrection(messages, mode) {
     "For your next reply, use the results already in this conversation. Do not repeat completed steps. " +
     "If a tool is still needed and allowed, " +
     format + " Escape backslashes, quotes and newlines in JSON strings.";
-  return messages.toSpliced(messages.findLastIndex(message => message.role === "user") + 1, 0, { role: "user", content });
+  const instruction = messages.find(message => message.role === "system" || message.role === "developer");
+  if (instruction) return [...messages, { role: instruction.role, content }];
+  const at = messages.findLastIndex(message => message.role === "user") + 1;
+  return messages.toSpliced(at, 0, { role: "user", content: "\n\n" + content });
 }
 
 // Some Foundry routes accept native declarations and return calls, then
@@ -290,7 +294,7 @@ function responseChunk(response, state) {
   // partial functionCall that would fail the part checks below.
   const reason = candidate.finishReason;
   if (BAD_CALL.has(reason)) {
-    throw Object.assign(new Error(`The model sent a tool call the provider could not accept (${reason}).`),
+    throw Object.assign(new Error(`The model sent a tool call the provider could not accept (${reason}). No calls from that reply ran.`),
       { failureKind: "tool_call_rejected", finishReason: reason, usage: state.usage });
   }
   const delta = {};
