@@ -202,10 +202,9 @@ function learnedEntry(notice, now) {
     learned: { ...(Object.hasOwn(source, 'botId') ? { botId: source.botId } : {}),
       kind: boundedText(source.kind, 20), status: source.status === 'queued' ? 'queued' : 'applied',
       name: boundedText(source.name, 64), version: Number.isSafeInteger(source.version) ? source.version : null,
-      // A learned skill, a bot's notebook update (name: the bot's id) and a
-      // memory the learning loop created (not one it rewrote) can be undone.
+      // An applied memory change needs its own creation or restore version.
       undoable: source.status !== 'queued' && Boolean(source.name) && (['skill', 'notebook'].includes(source.kind) ||
-        (source.kind === 'memory' && source.action === 'created' && Number.isSafeInteger(source.version))), undone: false } };
+        (source.kind === 'memory' && ['created', 'updated'].includes(source.action) && Number.isSafeInteger(source.version))), undone: false } };
 }
 
 function addLearned(chat, event, now) {

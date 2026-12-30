@@ -394,6 +394,51 @@ test("learned memories see the memory index and never overwrite a memory they do
 const meetingDay = { name: "meeting-day", description: "Meeting day", content: "Tuesday", type: "fact" };
 const reschedule = name => ({ action: "save_memory", memory: { ...meetingDay, name, content: "Wednesday", replaces: meetingDay.name } });
 
+const threeFacts = { ...meetingDay, content: "Reports due Tuesday.\nNever reopen locked periods.\nKeep the receipts." };
+for (const name of [meetingDay.name, "new-day"]) {
+  test(`an index-only reflection waits for review and can restore all facts after approving ${name}`, async () => {
+    const { learningView } = await import("../src/desktop/learning-data.js");
+    const { memoriesView, undoLearnedMemoryFromDesktop } = await import("../src/desktop/data.js");
+    const saved = saveMemory(threeFacts, { learnedFrom: "conv-42" });
+    const before = readFileSync(saved.path, "utf8");
+    const learner = createLearner({ readConfig: () => ({ minToolCalls: 1, mode: "auto", dailyLimit: 10 }) });
+    const response = Promise.withResolvers();
+    const notices = [];
+    let prompt;
+    learner.onRequestFinished({ kind: "turn", conversationId: "conv-43", outcome: "Finished", info: { toolLog: [call("read_file")] },
+      callModel: async text => { prompt = text; return response.promise; }, notify: notice => notices.push(notice) });
+    assert.match(prompt, /meeting-day \(fact\): Meeting day/);
+    assert.doesNotMatch(prompt, /locked periods|Keep the receipts/);
+    response.resolve({ text: JSON.stringify(reschedule(name)) });
+    await learner.idle();
+    assert.deepEqual(notices.map(notice => notice.status), ["queued"]);
+    assert.match(notices[0].text, /replacing the memory meeting-day/);
+    assert.equal(readFileSync(saved.path, "utf8"), before);
+    assert.equal(readMemory(saved.name).status, "active");
+    assert.doesNotMatch(JSON.stringify(listSuggestions()), /locked periods|Keep the receipts/);
+    const [item] = learningView().memorySuggestions;
+    assert.equal(item.id, notices[0].suggestionId);
+    assert.equal(item.replaces, saved.name);
+    assert.equal(item.previous.content, threeFacts.content);
+    assert.equal(item.previous.description, threeFacts.description);
+    assert.equal(item.preview, "Wednesday");
+    const approved = approveSuggestion(item.id);
+    assert.equal(approved.status, "applied");
+    assert.deepEqual(listSuggestions(), []);
+    assert.equal(readMemory(name).content, "Wednesday");
+    assert.equal(readMemory(saved.name).status, name === saved.name ? "active" : "replaced");
+    assert.ok(Number.isSafeInteger(approved.version));
+    const active = memoriesView().find(memory => memory.name === name);
+    assert.equal(active.undoVersion, approved.version);
+    assert.doesNotMatch(JSON.stringify(active), /locked periods|Keep the receipts/);
+    await undoLearnedMemoryFromDesktop(name, active.undoVersion);
+    assert.deepEqual(listMemories().map(memory => [memory.name, memory.content, memory.status, memory.learned_from]),
+      [[saved.name, threeFacts.content, "active", "conv-42"]]);
+    assert.equal(readFileSync(saved.path, "utf8"), before);
+    await assert.rejects(undoLearnedMemoryFromDesktop(name, active.undoVersion), /changed|gone/);
+  });
+}
+
 test("another review of an unchanged memory does not queue the same suggestion twice", () => {
   saveMemory(meetingDay);
   const proposal = reschedule("new-day");
@@ -413,11 +458,17 @@ test("a memory suggestion from an older version can still update an active memor
   assert.equal(readMemory(meetingDay.name).content, "Wednesday");
 });
 
-test("approving a learned replacement keeps later corrections, including hand edits without a new timestamp", () => {
+test("approving a learned replacement keeps later corrections, including hand edits without a new timestamp", async () => {
+  const { learningView } = await import("../src/desktop/learning-data.js");
   const saved = saveMemory(meetingDay);
   const pending = [meetingDay.name, "new-day"].map(name => applyProposal(reschedule(name), { mode: "suggest" }).suggestionId);
   assert.doesNotMatch(JSON.stringify(listSuggestions()), /Tuesday/);
   writeFileSync(saved.path, readFileSync(saved.path, "utf8").replace("Tuesday", "Friday"));
+  for (const item of learningView().memorySuggestions) {
+    assert.equal(item.stale, true);
+    assert.equal(item.previous, undefined);
+    assert.doesNotMatch(JSON.stringify(item), /Friday|Tuesday/);
+  }
   for (const id of pending) assert.deepEqual(approveSuggestion(id).reasons, ["stale"]);
   assert.deepEqual(listSuggestions().map(item => item.id), pending);
   assert.equal(readMemory(meetingDay.name).content, "Friday");
@@ -434,6 +485,63 @@ test("an in-place memory suggestion cannot recreate a forgotten fact or rewrite 
   deleteMemory(meetingDay.name);
   assert.deepEqual(approveSuggestion(suggestionId).reasons, ["stale"]);
   assert.equal(readMemory(meetingDay.name), null);
+});
+
+test("a learned update cannot copy an older credential into a restore record", () => {
+  const original = saveMemory(meetingDay);
+  const file = readFileSync(original.path, "utf8").replace("Tuesday", "sk-" + "test".repeat(8));
+  writeFileSync(original.path, file);
+  const proposed = applyProposal(reschedule(meetingDay.name), { mode: "suggest" });
+  assert.deepEqual(approveSuggestion(proposed.suggestionId).reasons, ["memory_refused"]);
+  assert.equal(readFileSync(original.path, "utf8"), file);
+  assert.doesNotMatch(JSON.stringify(listSuggestions()), /sk-test/);
+});
+
+test("the old comparison and an outdated undo cannot overwrite a hand edit", async () => {
+  const { learningView, suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
+  const { memoriesView, undoLearnedMemoryFromDesktop } = await import("../src/desktop/data.js");
+  const { queueSuggestion } = await import("../src/learning/state.js");
+  const original = saveMemory(threeFacts);
+  const { id } = queueSuggestion({ kind: "memory", memory: reschedule(meetingDay.name).memory });
+  const [viewed] = learningView().memorySuggestions;
+  const file = readFileSync(original.path, "utf8");
+  writeFileSync(original.path, file.replace("Tuesday", "Friday"));
+  assert.throws(() => suggestionFromDesktop(id, "approve", null, viewed.revision), /stale/);
+  const [latest] = learningView().memorySuggestions;
+  assert.match(latest.previous.content, /Friday/);
+  assert.deepEqual(suggestionFromDesktop(id, "approve", null, latest.revision).memorySuggestions, []);
+  const [{ undoVersion }] = memoriesView();
+  assert.ok(Number.isSafeInteger(undoVersion));
+  const approved = readFileSync(original.path, "utf8");
+  for (const change of [approved.replace("Wednesday", "Monday"), approved.replace("Friday", "Thursday")]) {
+    writeFileSync(original.path, change);
+    await assert.rejects(undoLearnedMemoryFromDesktop(original.name, undoVersion), /changed/);
+    assert.equal(memoriesView()[0].undoVersion, undefined);
+    assert.equal(readFileSync(original.path, "utf8"), change);
+  }
+});
+
+test("only one prior learned revision is kept, outside recall, and forgetting removes both", async () => {
+  const { undoLearnedMemory } = await import("../src/learning/memory-undo.js");
+  const { deleteMemory, memorySearchTool } = await import("../src/memory.js");
+  const saved = saveMemory(threeFacts);
+  const update = content => applyProposal({ action: "save_memory", memory: { ...meetingDay, replaces: saved.name, content } }, { mode: "auto" });
+  const first = update("Wednesday");
+  assert.doesNotMatch(JSON.stringify(memorySearchTool({ name: saved.name })), /receipts|locked periods/);
+  const second = update("Thursday");
+  assert.doesNotMatch(readFileSync(saved.path, "utf8"), /receipts|locked periods/);
+  assert.throws(() => undoLearnedMemory(saved.name, first.version), /changed/);
+  undoLearnedMemory(saved.name, second.version);
+  assert.equal(readMemory(saved.name).content, "Wednesday");
+  assert.throws(() => undoLearnedMemory(saved.name, first.version), /changed/);
+  const third = update("Friday");
+  saveMemory({ ...meetingDay, name: "new-day", replaces: saved.name, content: "Saturday" });
+  assert.throws(() => undoLearnedMemory(saved.name, third.version), /changed/);
+  deleteMemory("new-day");
+  deleteMemory(saved.name);
+  assert.throws(() => undoLearnedMemory(saved.name, third.version), /changed|gone/);
+  assert.equal(existsSync(saved.path), false);
+  assert.equal(existsSync(saved.path + ".bak"), false);
 });
 
 test("a pending review can only replace the active memory it was shown", async () => {
@@ -519,11 +627,15 @@ test("a learned memory records its conversation, and its notice can undo it whil
   assert.equal(undoLearnedMemory("office-city-2", successor.version).reactivated, "office-city");
   assert.equal(readMemory("office-city").status, "active");
 
-  // Rewritten in place: there is no earlier text to put back, so no Undo is offered.
+  // An in-place learned edit can restore its earlier file, never delete it.
   const rewritten = applyProposal(guess({ name: "office-city", description: "Office city", content: "The office is in Austin.", replaces: "office-city" }), { mode: "auto", sessionId: "conv-44" });
-  assert.deepEqual([rewritten.action, rewritten.version, rewritten.text], ["updated", null, "Gizmo updated a memory: office-city"]);
+  assert.deepEqual([rewritten.action, rewritten.text], ["updated", "Gizmo updated a memory: office-city"]);
+  assert.ok(Number.isSafeInteger(rewritten.version));
   assert.throws(() => undoLearnedMemory("office-city", Date.parse(readMemory("office-city").updated)), /changed after Gizmo saved it/);
   assert.equal(readMemory("office-city").learned_from, "conv-44");
+  assert.deepEqual(undoLearnedMemory("office-city", rewritten.version), { action: "memory_restored", name: "office-city" });
+  assert.equal(readMemory("office-city").content, "The office is in Berlin.");
+  assert.equal(readMemory("office-city").learned_from, undefined);
 
   // A model cannot claim an origin through memory_save.
   const { memorySaveTool } = await import("../src/memory.js");
@@ -1630,11 +1742,12 @@ test("learned notices are sanitized, become a chat row, and can be marked undone
   const row = applyChatEvent(chat, { type: "learned", notice: notebook }).entries.at(-1);
   assert.deepEqual([row.learned.kind, row.learned.name, row.learned.undoable], ["notebook", "b0b0b0b0", true]);
   assert.equal(applyChatEvent(chat, { type: "learned", notice: { ...notebook, kind: "memory" } }).entries.at(-1).learned.undoable, false);
-  // A memory the learning loop created can be undone with its stamp; one it rewrote, or only suggested, cannot.
+  // Creation and update notices can only offer Undo with a saved version.
   const memory = learnedNotice({ kind: "memory", status: "applied", action: "created", name: "uses-helix", version: 1_764_000_000_000, text: "Gizmo saved a memory: uses-helix" }, 10);
   const memoryRow = (notice) => applyChatEvent(chat, { type: "learned", notice }).entries.at(-1).learned;
   assert.deepEqual([memoryRow(memory).kind, memoryRow(memory).undoable, memoryRow(memory).version], ["memory", true, 1_764_000_000_000]);
   assert.equal(memoryRow({ ...memory, action: "updated", version: null }).undoable, false);
+  assert.equal(memoryRow({ ...memory, action: "updated", version: Number.MAX_SAFE_INTEGER }).undoable, true);
   assert.equal(memoryRow({ ...memory, status: "queued", version: null }).undoable, false);
   const store = { ...createStore(), chats: { "chat-aaaaaaaaaaaa": chat } };
   const undone = markLearnedUndone(store, "chat-aaaaaaaaaaaa", entry.id);

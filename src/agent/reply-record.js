@@ -217,7 +217,7 @@ function skillUndo({ name, version }, expectedText) {
 export function learnedAction(learned, corrective = false) {
   const { kind, name, version } = learned;
   const label = displayName(name, 64);
-  const undo = kind === "skill" ? skillUndo(learned) : kind === "memory" && learned.action === "created" &&
+  const undo = kind === "skill" ? skillUndo(learned) : kind === "memory" && ["created", "updated"].includes(learned.action) &&
     Number.isSafeInteger(version) ? { library: kind, name, version } : {};
   return { tool: kind === "skill" ? "save_skill" : kind === "notebook" ? "bot_notebook" : "memory_save",
     label: "Saved " + kind + (label ? " · " + label : ""), at: new Date().toISOString(), state: "completed",

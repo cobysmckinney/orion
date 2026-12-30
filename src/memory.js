@@ -91,6 +91,31 @@ function checkMemoryText(text) {
 const memoryPath = name => join(botKnowledge().memory, `${name}.md`);
 const memoryStore = (name) => libraryStore({ name: "memory", path: memoryPath(name), parse: checkMemoryText, format: checkMemoryText, empty: () => null });
 
+// Keep one prior file in the same atomic write as a learned edit. The
+// optional header is ignored by older readers, omitted from recall and
+// removed by an ordinary save or Forget. Never nest an older undo copy.
+const previousLine = /^---\nlearning_previous: ([a-f0-9]{64}) ("[^\r\n]*")\n/;
+const withoutPrevious = text => text.replace(FRONT_MATTER, header => header.replace(/^learning_previous:[^\r\n]*\r?\n/gm, ""));
+const editDigest = (current, previous) => createHash("sha256").update(current).update("\n").update(previous).digest("hex");
+// A positive safe integer fits the existing undoMemory channel. Keep edit
+// versions distinct from the millisecond stamps that authorize deletion.
+const EDIT_VERSION = 2 ** 52;
+const editVersion = digest => EDIT_VERSION + Number.parseInt(digest.slice(0, 13), 16);
+export const isMemoryEditVersion = version => Number.isSafeInteger(version) && version >= EDIT_VERSION;
+
+function keepMemoryCopy(current, original, saved) {
+  const previous = JSON.stringify(withoutPrevious(original));
+  const digest = editDigest(current, previous);
+  saved.restoreVersion = editVersion(digest);
+  return current.replace(/^---\n/, () => `---\nlearning_previous: ${digest} ${previous}\n`);
+}
+
+function memoryCopy(text) {
+  const match = previousLine.exec(text);
+  if (!match || editDigest(withoutPrevious(text), match[2]) !== match[1]) return null;
+  return { version: editVersion(match[1]), previous: match[2] };
+}
+
 function formatMemory({ content, ...fields }, original) {
   // On a channel switch, earlier versions only know active and replaced.
   // Give them an inactive record with no stale backlink to reactivate it.
@@ -100,7 +125,7 @@ function formatMemory({ content, ...fields }, original) {
     fields.auto_recall = "excluded";
     fields.replaced_by = undefined;
   }
-  return `${formatFrontMatter(fields, original)}\n${content}\n`;
+  return `${formatFrontMatter({ ...fields, learning_previous: undefined }, original)}\n${content}\n`;
 }
 
 // Parsed records keyed by each file's identity, size and change times,
@@ -143,7 +168,10 @@ function memoryEntries() {
     if (prior?.stamp === stamp) { entries.set(name, prior); continue; }
     try {
       const text = memoryStore(name).read();
-      if (text !== null) entries.set(name, { stamp, memory: { ...parseMemory(text, name), name, path } });
+      if (text !== null) {
+        const copy = memoryCopy(text);
+        entries.set(name, { stamp, memory: { ...parseMemory(text, name), name, path, ...(copy && { restoreVersion: copy.version }) } });
+      }
     } catch { /* Leave it out of the cache so the next listing retries the read. */ }
   }
   cache.files = entries;
@@ -238,7 +266,7 @@ const DELETE_FAILED = 'Memory storage failed; nothing was deleted.';
 
 // The proposed memory and the check to run under the file lock.
 function memoryToSave({ name, description, type = "fact", content, provenance, project, application, observed_at, replaces, ...unsupported },
-    { learnedFrom, expectedRevision, reviewedRevision, checkBeforeSave } = {}) {
+    { learnedFrom, expectedRevision, reviewedRevision, checkBeforeSave, keepPrevious = false } = {}) {
   if (Object.keys(unsupported).length) throw new Error('Unsupported memory fields; contradiction invalidation requires host-verified source and value evidence.');
   if (typeof name !== "string" || !NAME_PATTERN.test(name)) throw new Error("name must be lowercase letters, digits and dashes (1-64), like home-address or prefers-short-replies.");
   if (!MEMORY_TYPES.includes(type)) throw new Error(`type must be one of ${MEMORY_TYPES.join(", ")}.`);
@@ -251,7 +279,8 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
   const existing = memories.find((memory) => memory.name === name) ?? null;
   // A memory saved before this check may still hold a secret, which the
   // model only ever sees as <redacted>. Saving that copy back would erase it.
-  if (existing && (holdsSecret(existing.content) || holdsSecret(existing.description)) && (content.includes(REDACTED) || description.includes(REDACTED)))
+  if (existing && (holdsSecret(existing.content) || holdsSecret(existing.description)) &&
+      (keepPrevious || content.includes(REDACTED) || description.includes(REDACTED)))
     throw new Error(`${name} holds text that looks like a credential, which Gizmo hides from the model. The user can edit or forget it on the Memory page.`);
   if (provenance !== undefined && !['user-explicit', 'inferred'].includes(provenance)) throw new Error('Invalid memory provenance; verified observation cannot be declared by a model.');
   scope(project); scope(application); observedDate(observed_at);
@@ -293,7 +322,8 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
     checkRevision(text, revision);
     if (reviewedRevision && existing) checkSuccessor(existing);
     ensureMemoryDir();
-    return formatMemory(memory, text);
+    const next = formatMemory(memory, text);
+    return keepPrevious && existing ? keepMemoryCopy(next, text, saved) : next;
   };
   const saved = { ...memory, path: memoryPath(name), created: !existing };
   if (!replaced || alreadyReplacedByThis) return { saved, lockName: name, change };
@@ -305,6 +335,27 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
     checkSuccessor(replaced);
     memoryStore(name).update(change, { waitMs: 0 });
   } };
+}
+
+// Recheck the exact edit and both halves of its restore copy while holding
+// the memory's lock. A successor can retire the file without changing it.
+export function restoreMemoryEdit(name, version, { async = false } = {}) {
+  const memory = readMemory(name);
+  if (!memory || memory.status !== "active" || !Number.isSafeInteger(version) || memory.restoreVersion !== version) {
+    throw new Error("This memory changed after Gizmo saved it. Edit or forget it on the Memory page.");
+  }
+  const change = text => {
+    const copy = memoryCopy(text);
+    if (copy?.version !== version) throw staleMemory();
+    checkSuccessor(memory);
+    const previous = JSON.parse(copy.previous);
+    if (!previous || typeof previous !== "string" || parseMemory(previous, name).name !== name) throw staleMemory();
+    return checkMemoryText(previous);
+  };
+  const result = { action: "memory_restored", name };
+  if (async) return updateMemoryAsync(name, change).then(() => result).finally(() => invalidateMemoryCache(name));
+  try { memoryStore(name).update(change); return result; }
+  finally { invalidateMemoryCache(name); }
 }
 
 // Deleting B from a chain A <- B <- C must not bring A back as current: C

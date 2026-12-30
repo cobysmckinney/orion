@@ -132,18 +132,20 @@ export function applyProposal(proposal, { mode, sessionId = "", skills = [], see
       const queued = queueSuggestion({ kind: "memory", memory: proposal.memory, sessionId, reason: "", expectedMemoryRevision: target.revision });
       if (!queued) return { status: "rejected", kind: "memory", reasons: ["memory_duplicate"] };
       const result = { status: "queued", kind: "memory", name: proposal.memory.name, suggestionId: queued.id };
-      return { ...result, text: `Gizmo suggests remembering: ${proposal.memory.description}. Review it on the Memory page.` };
+      return { ...result, text: proposal.memory.replaces
+        ? `Gizmo suggests replacing the memory ${proposal.memory.replaces}. Compare both versions on the Memory page.`
+        : `Gizmo suggests remembering: ${proposal.memory.description}. Review it on the Memory page.` };
     }
     let saved;
     try {
       // A guess, with the conversation it was taken from.
       saved = saveMemory({ ...target.memory, provenance: "inferred" },
-        { learnedFrom: sessionId || undefined, reviewedRevision: target.revision ?? null });
+        { learnedFrom: sessionId || undefined, reviewedRevision: target.revision ?? null, keepPrevious: true });
     } catch (error) { return refused("memory", error.code === "ESTALE" ? "stale" : "memory_refused", error.message); }
-    // A memory the loop created can be undone from its notice (version: the
-    // stamp undoLearnedMemory checks); one it rewrote in place cannot.
+    // Creation Undo deletes a new record. An in-place edit carries its own
+    // restore copy and must never be registered for deletion.
     const result = { status: "applied", kind: "memory", action: saved.created ? "created" : "updated", name: saved.name,
-      version: saved.created ? undoStamp(saved) : null };
+      version: saved.created ? undoStamp(saved) : saved.restoreVersion };
     return { ...result, text: noticeText(result) };
   }
   const target = resolveTarget(proposal, skills, seenSkills);
@@ -187,8 +189,12 @@ export function removeApplied(id) {
 function applySuggestion(suggestion, revision) {
   if (suggestion.kind === "notebook") return applyNotebook(suggestion);
   if (suggestion.kind === "memory") {
+    if (revision !== undefined && suggestion.expectedMemoryRevision !== undefined && revision !== suggestion.expectedMemoryRevision) {
+      return refused("memory", "stale", "This comparison is out of date. Review the latest copy on the Memory page.");
+    }
     return applyProposal({ action: "save_memory", memory: suggestion.memory }, { mode: "auto", sessionId: suggestion.sessionId,
-      expectedMemoryRevision: suggestion.expectedMemoryRevision });
+      // Older suggestions may only have the revision shown on the page.
+      expectedMemoryRevision: suggestion.expectedMemoryRevision ?? revision });
   }
   if (suggestion.kind === "archive") return applyArchive(suggestion);
   if (suggestion.kind === "merge") return applyMerge(suggestion, suggestion.sessionId, { revision });
