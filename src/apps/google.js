@@ -78,10 +78,18 @@ function hasMore(result, limit, rows = result.items) {
   return Boolean(result.nextPageToken || result.incompleteSearch) || list(rows).length > limit;
 }
 
+// Google can omit an empty collection. Validate a present page before
+// clipping it or starting any of the per-message requests.
+function identifiedRows(rows = [], validId = id => typeof id === "string" && id.trim()) {
+  if (!Array.isArray(rows)) throw new AppProblem("Google returned an invalid response.");
+  if (rows.some(row => !validId(row?.id))) throw new AppProblem("Invalid Google Workspace ID.");
+  return rows;
+}
+
 async function searchMail({ query, limit }, request) {
   const result = await get(request, MAIL, { q: query, maxResults: limit, fields: "messages(id),nextPageToken" });
   // messages.list only returns IDs. Bound both fan-out and total requests.
-  const ids = list(result.messages).slice(0, limit).map(item => item?.id);
+  const ids = identifiedRows(result.messages, isGmailId).slice(0, limit).map(item => item.id);
   const items = [];
   for (let i = 0; i < ids.length; i += 4) {
     items.push(...await Promise.all(ids.slice(i, i + 4).map(id => message(request, id, false))));
@@ -178,10 +186,10 @@ async function events({ query, parent = "primary", limit }, request) {
     ...range, maxResults: limit, singleEvents: true, orderBy: "startTime",
     fields: "timeZone,nextPageToken,items(id,summary,status,start,end,location,organizer(email),htmlLink)",
   });
-  const items = list(result.items).slice(0, limit).map(event => ({
-    id: text(event?.id), title: text(event?.summary), status: text(event?.status, 32), location: text(event?.location),
-    start: text(event?.start?.dateTime || event?.start?.date, 48), end: text(event?.end?.dateTime || event?.end?.date, 48),
-    allDay: Boolean(event?.start?.date), organizer: text(event?.organizer?.email), url: eventUrl(event?.htmlLink),
+  const items = identifiedRows(result.items).slice(0, limit).map(event => ({
+    id: text(event.id), title: text(event.summary), status: text(event.status, 32), location: text(event.location),
+    start: text(event.start?.dateTime || event.start?.date, 48), end: text(event.end?.dateTime || event.end?.date, 48),
+    allDay: Boolean(event.start?.date), organizer: text(event.organizer?.email), url: eventUrl(event.htmlLink),
   }));
   return { items, ...range, timeZone: text(result.timeZone, 80), more: hasMore(result, limit) };
 }

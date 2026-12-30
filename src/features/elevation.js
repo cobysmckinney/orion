@@ -9,7 +9,7 @@
 // A deny rule still wins, and normal run_shell rules never apply here.
 //
 // Lifecycle: the session closes after ADMIN_IDLE_MINUTES (config, default 15)
-// without commands, on admin_session close, on /new, and when the chat quits.
+// without commands, on admin_session close, on /new or /resume, and when the chat quits.
 import {
   runElevated, elevatedSessionStatus, elevatedSessionLocation, closeElevatedSession, createElevationState, disposeElevationState,
 } from "../elevation.js";
@@ -86,6 +86,8 @@ export default {
       "close the session with admin_session {action: \"close\"} when the admin work is done.",
   createState: ({ agentId, ui } = {}) => createElevationState({ agentId, ui }),
   resetState: (state) => closeElevatedSession(state, "reset"),
+  // A new conversation cannot inherit the previous one's Administrator session.
+  conversationRestored: (state) => closeElevatedSession(state, "reset").catch(() => {}),
   // An elevated session opened in the chat's previous folder ends too.
   workspaceChanged: (state) => closeElevatedSession(state, "reset"),
   disposeState: (state) => disposeElevationState(state, "quit"),

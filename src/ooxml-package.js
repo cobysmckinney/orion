@@ -110,6 +110,20 @@ function descriptorEnd(bytes, dataEnd, { crc, compressed, size }) {
   return start + 12;
 }
 
+// Folders are not parts, so there is no later read to check their contents.
+// A deflated empty stream takes a few bytes and must account for every one.
+function checkEmptyFolder(data, method, size, crc) {
+  if (size || crc) bad();
+  if (method === 0) {
+    if (data.length) bad();
+    return;
+  }
+  let result;
+  try { result = inflateRawSync(data, { info: true, maxOutputLength: 1 }); }
+  catch { bad(); }
+  if (result.buffer.length || result.engine.bytesWritten !== data.length) bad();
+}
+
 function zipDirectory(bytes, check, format) {
   // Do not accept prepended/trailing data, ZIP64, encrypted or overlapping members.
   if (bytes.length < 22 || u32(bytes, bytes.length - 22) !== 0x06054b50) bad();
@@ -120,7 +134,7 @@ function zipDirectory(bytes, check, format) {
   if (count > MAX_PACKAGE_PARTS) tooLarge(`${format} package has ${grouped(count)} files; the extraction limit is ${grouped(MAX_PACKAGE_PARTS)}.`);
   const dirSize = u32(bytes, end + 12), dir = u32(bytes, end + 16);
   if (dir + dirSize !== end) bad();
-  const entries = new Map();
+  const entries = new Map(), seen = new Set();
   let cursor = dir, inflated = 0;
   const ranges = [];
   for (let i = 0; i < count; i++) {
@@ -130,14 +144,17 @@ function zipDirectory(bytes, check, format) {
     const crc = u32(bytes, cursor + 16), compressed = u32(bytes, cursor + 20), size = u32(bytes, cursor + 24);
     const nameLen = u16(bytes, cursor + 28), extra = u16(bytes, cursor + 30), comment = u16(bytes, cursor + 32);
     const offset = u32(bytes, cursor + 42);
-    const unixType = (u32(bytes, cursor + 38) >>> 16) & 0xf000;
+    const attributes = u32(bytes, cursor + 38), unixType = (attributes >>> 16) & 0xf000;
     const next = cursor + 46 + nameLen + extra + comment;
     if (next > end || !nameLen || (flags & ~ALLOWED_FLAGS) || (method !== 0 && method !== 8) ||
-        compressed > bytes.length || offset >= dir || (unixType && unixType !== 0x8000) || u16(bytes, cursor + 34)) bad();
+        compressed > bytes.length || offset >= dir || u16(bytes, cursor + 34)) bad();
     const centralName = bytes.subarray(cursor + 46, cursor + 46 + nameLen);
     checkExtraFields(bytes, cursor + 46 + nameLen, next - comment, false);
-    const name = utf8(centralName);
-    if (!isPackagePartName(name) || entries.has(name)) bad();
+    const name = utf8(centralName), folder = name.endsWith('/');
+    const path = folder ? name.slice(0, -1) : name;
+    if (!isPackagePartName(path) || seen.has(path) || (folder && path.split('/').includes('.'))) bad();
+    if ((unixType && unixType !== (folder ? 0x4000 : 0x8000)) || (!folder && (attributes & 0x10))) bad();
+    seen.add(path);
     if (!localHeaderMatches(bytes, offset, { flags, method, crc, compressed, size, nameLen })) bad();
     const nameEnd = offset + 30 + nameLen;
     const dataStart = nameEnd + u16(bytes, offset + 28);
@@ -146,7 +163,8 @@ function zipDirectory(bytes, check, format) {
     const memberEnd = flags & DESCRIPTOR_FLAG ? descriptorEnd(bytes, dataStart + compressed, { crc, compressed, size }) : dataStart + compressed;
     if (memberEnd > dir) bad();
     ranges.push([offset, memberEnd]);
-    entries.set(name, { method, size, crc, start: dataStart, compressed });
+    if (folder) checkEmptyFolder(bytes.subarray(dataStart, dataStart + compressed), method, size, crc);
+    else entries.set(name, { method, size, crc, start: dataStart, compressed });
     cursor = next;
   }
   ranges.sort((a, b) => a[0] - b[0]);

@@ -1,0 +1,1 @@
+Outlook Inbox rules now use only the From field for an exact address match. They skip messages without a From address and ignore mail sent using your own sign-in or mailbox address, including mail sent on someone else’s behalf.

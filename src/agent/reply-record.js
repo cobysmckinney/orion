@@ -11,6 +11,7 @@ import { isWorkflowRequest } from "../learning/workflow.js";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { readSources } from "../subagents/report.js";
+import { toolResultState } from "../tool-results.js";
 import { partialSource, unavailableSource } from "../source-coverage.js";
 import { MAX_REPLY_ITEMS, displayName, documentFormat, sourceUrl, savedReplies, replySummary } from "../reply-records.js";
 import { resolveAbsPath, isPrivateConfigFile } from "../paths.js";
@@ -134,8 +135,8 @@ function sourceFromCall(record, tool, result, failed, fields, readOnly) {
   }
 }
 
-function actionState(result, failed, readOnly) {
-  if (result.outcome_unknown || result.timed_out || result.timeout || result.cancelled && !result.not_executed) return "unknown";
+function actionState(tool, result, failed, readOnly) {
+  if (toolResultState(result, tool) === "outcome_unknown") return "unknown";
   if (["denied", "blocked", "skipped"].includes(result.approval_status)) return result.approval_status;
   if (result.denied) {
     if (/user denied/i.test(result.error)) return "denied";
@@ -183,7 +184,7 @@ export function observeCall(ctx, turn, tool, result, failed, readOnly) {
     const wroteSkill = tool.name === "save_skill" && result.action === "skill_saved" ||
       tool.name === "update_skill" && result.action === "skill_updated";
     const recorded = wroteSkill || ["memory_created", "memory_updated", "memory_deleted"].includes(result.action);
-    let state = actionState(result, failed, readOnly || recorded || tool.name === "delegate_task");
+    let state = actionState(tool, result, failed, readOnly || recorded || tool.name === "delegate_task");
     const format = documentFormat(tool.name, result.format ?? result.type);
     // Only the built-in writers' own read-back checks can attest to a
     // generated file. Opening a preview alone says nothing about the bytes.
@@ -214,12 +215,17 @@ function skillUndo({ name, version }, expectedText) {
   return {};
 }
 
+// A curator summary describes a separate review, never a save by this reply.
+const learnedTools = new Map([["skill", "save_skill"], ["notebook", "bot_notebook"], ["memory", "memory_save"]]);
 export function learnedAction(learned, corrective = false) {
+  if (learned?.status !== "applied") return null;
   const { kind, name, version } = learned;
+  const tool = learnedTools.get(kind);
+  if (!tool) return null;
   const label = displayName(name, 64);
   const undo = kind === "skill" ? skillUndo(learned) : kind === "memory" && learned.action === "created" &&
     Number.isSafeInteger(version) ? { library: kind, name, version } : {};
-  return { tool: kind === "skill" ? "save_skill" : kind === "notebook" ? "bot_notebook" : "memory_save",
+  return { tool,
     label: "Saved " + kind + (label ? " · " + label : ""), at: new Date().toISOString(), state: "completed",
     ...(corrective && { corrective: true }), ...undo };
 }
@@ -244,9 +250,8 @@ export function changeReply(ctx, id, { correction, learned, undone, action }) {
     }
   }
   if (action) append(reply, reply.actions, action);
-  if (learned?.status === "applied") {
-    append(reply, reply.actions, learnedAction(learned, correction === "saved"));
-  }
+  const saved = learnedAction(learned, correction === "saved");
+  if (saved) append(reply, reply.actions, saved);
   ctx.replyRecords = savedReplies(ctx.replyRecords.map(item => item === prior ? reply : item));
   const updated = ctx.replyRecords.find(item => item.id === id);
   if (updated) ctx.ui.replyChanged?.(replySummary(updated));
