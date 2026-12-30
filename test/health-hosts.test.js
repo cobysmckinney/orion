@@ -258,6 +258,34 @@ test("a baseline saved for one host is what health_check_run on that host compar
   assert.match(none.results[0].error, /No check produced a usable result/);
 });
 
+test("skips and collection errors keep a host's last measurements, even on a partial save", async () => {
+  const baselineDir = join(root, "baselines-unavailable");
+  const path = health.baselinePathFor("web01", { directory: baselineDir });
+  const options = (checks) => ({ runChecks: fakeRun({ web01: checks }).run, baselineDir });
+  const save = (checks) => healthModule.hostBaselines([target("web01")], {}, options(checks));
+  const skipped = await save({ disk_space: "skipped" });
+  assert.equal(skipped.saved, 0);
+  assert.equal(existsSync(path), false);
+  assert.deepEqual(skipped.results[0].not_saved, ["disk_space: disk_space skipped"]);
+
+  await save({ disk_space: "warn", time_sync: "ok", cpu: "ok" });
+  const before = readFileSync(path, "utf8");
+  for (const status of ["skipped", "error"]) {
+    const unchanged = await save({ disk_space: status });
+    assert.equal(unchanged.saved, 0);
+    assert.deepEqual(unchanged.results[0].not_saved, [`disk_space: disk_space ${status}`]);
+    assert.equal(readFileSync(path, "utf8"), before);
+  }
+  const mixed = await save({ disk_space: "skipped", cpu: "fail", time_sync: "error" });
+  assert.equal(mixed.saved, 1);
+  assert.deepEqual(mixed.results[0].checks, ["cpu: fail"]);
+  assert.deepEqual(mixed.results[0].not_saved, ["disk_space: disk_space skipped", "time_sync: time_sync error"]);
+  const { checks } = health.readBaseline(path);
+  assert.deepEqual([checks.disk_space.status, checks.cpu.status, checks.time_sync.status], ["warn", "fail", "ok"]);
+  const next = await healthModule.healthOnHosts([target("web01")], {}, options({ disk_space: "fail" }));
+  assert.deepEqual(next.results[0].baseline.changes.map(change => [change.check, change.type]), [["disk_space", "worsened"]]);
+});
+
 test("health_check_list names the hosts that have a baseline", () => {
   health.saveBaseline({ at: "2026-11-02T00:00:00Z", computer: "web01", results: [{ name: "uptime_reboot", status: "ok", message: "ok" }] }, health.baselinePathFor("web01"));
   assert.deepEqual(feature.handlers.health_check_list().host_baselines, ["web01"]);
