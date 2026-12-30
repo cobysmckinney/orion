@@ -8,6 +8,7 @@
 import { readStoredText, writeStoredText } from './stored-flag.js';
 import { MAX_RESTORE_TEXT, restartRestoreOf } from '../ipc/contract.js';
 import { hasDraftFiles } from './composer-input.js';
+import { boundedText } from './text-format.js';
 
 export const RESTART_RESTORE_KEY = 'orion.restartRestore';
 // A restore older than this is left alone: the restart did not happen.
@@ -20,7 +21,7 @@ export function saveRestartRestore(draft, storage, now = Date.now()) {
   const mode = draft.staging?.mode ?? draft.mode;
   const review = hasDraftFiles(draft) ? 'files'
     : choice || (addressed && addressed !== 'new') ? 'destination' : draft.review;
-  const restore = restartRestoreOf({ chatId, text: typeof text === 'string' ? text.slice(0, MAX_RESTORE_TEXT) : '',
+  const restore = restartRestoreOf({ chatId, text: boundedText(text, MAX_RESTORE_TEXT),
     mode: mode === 'update' ? undefined : mode, review });
   if (restore) writeStoredText(RESTART_RESTORE_KEY, JSON.stringify({ ...restore, at: now }), storage);
   return restore;

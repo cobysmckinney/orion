@@ -476,6 +476,54 @@ async function clickBesideBotSearch(label) {
   }
 }
 
+async function checkMessageLimit(field, paste) {
+  const control = process.platform === 'darwin' ? 4 : 2;
+  const original = 'a'.repeat(99_999);
+  const draft = () => js(`(() => {
+    const field = ${field}, value = field.value;
+    return [value.length, value.isWellFormed(), value.slice(-2), ...field.selection];
+  })()`);
+  const composeStar = async () => {
+    await window.webContents.debugger.sendCommand('Input.imeSetComposition', { text: '🌟', selectionStart: 0, selectionEnd: 2 });
+    await window.webContents.debugger.sendCommand('Input.insertText', { text: '🌟' });
+  };
+  await compose(original);
+  const unchanged = [99_999, true, 'aa', 99_999, 99_999, 'none'];
+  await paste('🌟');
+  assert.deepEqual(await draft(), unchanged, 'one remaining unit cannot hold half an emoji');
+  assert.equal(await js(field + ".value === 'a'.repeat(99999)"), true);
+  await js(field + ".setSelectionRange(99998, 99999, 'backward')");
+  await paste('🌟');
+  const full = [100_000, true, '🌟', 100_000, 100_000, 'none'];
+  assert.deepEqual(await draft(), full, 'replacing the last character makes room for the whole emoji');
+  await press('z', 90, control);
+  assert.deepEqual(await draft(), [99_999, true, 'aa', 99_998, 99_999, 'backward'], 'undo restores the replaced character and selection');
+  assert.equal(await js(field + ".value === 'a'.repeat(99999)"), true);
+  await js(field + '.setSelectionRange(99999, 99999)');
+  await window.webContents.insertText('🌟');
+  assert.deepEqual(await draft(), unchanged, 'typing also respects the limit');
+  await composeStar();
+  assert.deepEqual(await draft(), unchanged, 'a committed IME candidate must fit');
+  await press('z', 90, control | 8);
+  assert.deepEqual(await draft(), full, 'rejected edits leave redo intact');
+  await js(field + '.setSelectionRange(0, 1)');
+  await paste('🌟');
+  assert.deepEqual(await draft(), [100_000, true, '🌟', 0, 1, 'forward'], 'a rejected paste keeps the selection');
+  await composeStar();
+  assert.deepEqual(await draft(), [100_000, true, '🌟', 0, 1, 'forward'], 'an oversized IME replacement keeps the selection');
+  await js(field + '.setSelectionRange(1, 1)');
+  await composeStar();
+  assert.deepEqual(await draft(), [100_000, true, '🌟', 1, 1, 'none'], 'overflow in the middle preserves the rest of the draft');
+  await js(field + '.setSelectionRange(99998, 100000)');
+  await paste('\r\n🌟');
+  assert.deepEqual(await draft(), [99_999, true, 'a\n', 99_999, 99_999, 'none'], 'normalize line endings before trimming the paste');
+  await js(field + '.setSelectionRange(99998, 99999)');
+  await composeStar();
+  assert.deepEqual(await draft(), full, 'an IME candidate that fits is committed');
+  await press('z', 90, control);
+  assert.deepEqual(await draft(), [99_999, true, 'a\n', 99_998, 99_999, 'forward'], 'undo restores the selection before composition');
+}
+
 // Real editing in the renderer, without touching the system clipboard.
 async function checkInlineReferences() {
   const field = "document.getElementById('input')";
@@ -604,6 +652,7 @@ async function checkInlineReferences() {
   assert.equal(await js(field + '.value'), 'ab1\n2', 'a multiline text insertion keeps the line break');
   await press('z', 90, process.platform === 'darwin' ? 4 : 2);
   assert.equal(await js(field + '.value'), 'ab', 'a multiline insertion is one separate edit');
+  await checkMessageLimit(field, paste);
   await compose('');
 }
 

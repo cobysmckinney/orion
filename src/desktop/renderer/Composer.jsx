@@ -706,8 +706,9 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
         onInput={event => {
           const field = event.currentTarget;
           marker.current = null;
-          if (!field.value.trim()) setChoice(null);
-          setText(field.value.slice(0, field.maxLength));
+          const value = field.draftValue;
+          if (!value.trim()) setChoice(null);
+          setText(value);
           trackCursor(field);
           recalled.current = null;
         }}

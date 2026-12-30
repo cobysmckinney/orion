@@ -89,6 +89,20 @@ test("Restart waits for working chats and scheduled runs, including bots", () =>
   assert.equal(restartWaitsMessage(3), "3 tasks are still in progress. Finish or stop all work before restarting.");
 });
 
+test("a capped draft keeps whole characters in both restart copies", () => {
+  for (const room of [0, 1, 2, 3]) {
+    const saved = new Map();
+    const storage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+    const prefix = "a".repeat(MAX_RESTORE_TEXT - room);
+    const handed = saveInWindow({ chatId: CHAT, text: prefix + "🌟字!" }, storage, NOW);
+    const expected = prefix + ["", "", "🌟", "🌟字"][room];
+    for (const draft of [handed, restoreToApply(null, storage, NOW)]) {
+      assert.equal(draft.text.isWellFormed(), true);
+      assert.ok(draft.text === expected);
+    }
+  }
+});
+
 test("the window hands main the restore, and the next window prefers main's and clears its own", () => {
   const saved = new Map();
   const storage = { getItem: (key) => (saved.has(key) ? saved.get(key) : null), setItem: (key, value) => saved.set(key, value) };
@@ -107,10 +121,12 @@ test("Restart and Try again keep the destination and require review of missing f
   const saved = new Map();
   const storage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) };
   const file = { id: "temporary", name: "notes.pdf" };
+  const nearLimit = "x".repeat(MAX_RESTORE_TEXT - 1);
   for (const channel of ["update-restart", "update-retry"]) {
     const check = value => checkArguments(methodForChannel(channel), [value])[0];
     for (const [draft, result] of [
       [{ text: "Read", mode: "queue", attachments: [file] }, { text: "Read", mode: "queue", review: "files" }],
+      [{ text: nearLimit + "🌟", mode: "queue", attachments: [file] }, { text: nearLimit, mode: "queue", review: "files" }],
       [{ text: "Ask", mode: "side" }, { text: "Ask", mode: "side" }],
       [{ text: "", mode: "update", attachments: [file] }, { text: "", review: "files" }],
       [{ text: "Pending", mode: "update", staging: { mode: "queue", ready: Promise.resolve([file]) } },

@@ -2,6 +2,8 @@
 // the composer uses for recall, invitations, saved drafts and dictation.
 // Each direct child is text or a single noneditable reference. Never read
 // or insert HTML, including on paste.
+import { boundedText } from './text-format.js';
+
 const source = node => node.dataset?.raw ?? node.textContent;
 const at = offset => [offset, offset, 'none'];
 const inside = (range, offset) => range.start < offset && offset < range.end;
@@ -68,7 +70,7 @@ if (globalThis.customElements && !customElements.get('message-input')) {
     #undo = [];
     #redo = [];
     #typingEnd = -1;
-    #composing = false;
+    #composition = null;
     #composedText = '';
     #expanded = null;
     #typedRange = null;
@@ -84,20 +86,24 @@ if (globalThis.customElements && !customElements.get('message-input')) {
         this.#collapse();
       });
       this.addEventListener('compositionstart', () => {
-        this.rememberEdit();
-        this.#composing = true;
+        this.#composition = { text: this.value, selection: this.selection };
       });
       this.addEventListener('compositionend', event => {
-        this.#composing = false;
+        const base = this.#composition, text = this.draftValue;
+        const rejected = text === base?.text && text !== this.value;
+        this.#composition = null;
         // An IME may select or replace its candidates several times.
-        // Only the committed text and final caret extend the typed range.
-        if (event.data) this.#trackTyping(event.data);
-        const text = this.value.slice(0, this.maxLength);
+        // A cancelled or rejected candidate must also leave redo intact.
+        if (base && text !== base.text) {
+          this.rememberEdit(base.text, base.selection);
+          if (event.data) this.#trackTyping(event.data);
+        }
         if (text === this.#composedText) this.render(text, this.#ranges);
+        if (rejected) this.setSelectionRange(...base.selection);
       });
       this.addEventListener('beforeinput', event => this.#beforeInput(event));
       this.addEventListener('input', event => {
-        if (this.#composing || !event.inputType) return;
+        if (this.#composition || !event.inputType) return;
         if (['insertText', 'insertReplacementText', 'insertCompositionText'].includes(event.inputType)) {
           this.#trackTyping(event.data ?? '');
         } else if (this.#typedRange && event.inputType.startsWith('delete')) this.#trackTyping('');
@@ -125,6 +131,14 @@ if (globalThis.customElements && !customElements.get('message-input')) {
     get form() { return this.closest('form'); }
     get placeholder() { return this.getAttribute('aria-placeholder'); }
     get maxLength() { return 100000; }
+    // Share the cap between React's input handler and compositionend. A
+    // native IME edit is already in the DOM. Reject an oversized replacement
+    // or mid-draft insertion instead of dropping selected or following text.
+    get draftValue() {
+      const text = this.value, base = this.#composition;
+      if (text.length > this.maxLength && base && base.selection[0] < base.text.length) return base.text;
+      return boundedText(text, this.maxLength);
+    }
     get value() { return Array.from(this.childNodes, source).join(''); }
     set value(text) {
       this.#undo = [];
@@ -214,7 +228,8 @@ if (globalThis.customElements && !customElements.get('message-input')) {
     insert(text, [start, end] = this.selection, typed = false) {
       if (this.readOnly || this.disabled) return;
       const before = this.value;
-      const added = text.replace(/\r\n?/g, '\n').slice(0, Math.max(0, this.maxLength - before.length + end - start));
+      const added = boundedText(text.replace(/\r\n?/g, '\n'), this.maxLength - before.length + end - start);
+      if (text && !added) return;
       const next = before.slice(0, start) + added + before.slice(end);
       if (next === before) { this.setSelectionRange(...at(start + added.length)); return; }
       this.rememberEdit(before, this.selection, typed && added);
@@ -260,7 +275,7 @@ if (globalThis.customElements && !customElements.get('message-input')) {
     render(text, ranges) {
       this.#ranges = ranges;
       this.#composedText = text;
-      if (this.#composing) return;
+      if (this.#composition) return;
       const same = this.value === text;
       const selection = same ? this.selection : at(text.length);
       if (!same) {
@@ -304,7 +319,7 @@ if (globalThis.customElements && !customElements.get('message-input')) {
 
     #collapse() {
       this.#typedRange = null;
-      if (this.#composing || this.#chips.length === this.#ranges.length || this.value !== this.#composedText) return;
+      if (this.#composition || this.#chips.length === this.#ranges.length || this.value !== this.#composedText) return;
       const selection = this.selection;
       this.#expanded = null;
       this.#paint(this.#composedText, this.#ranges);
