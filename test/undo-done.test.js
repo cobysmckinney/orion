@@ -128,6 +128,13 @@ test("a hidden restart leaves every draft alone, a requested one can restore the
   assert.equal(canRestart(), false);
   assert.equal(canRestart(selected), false);
   chat.failedSends = [];
+  chat.attachmentRequests = [7];
+  assert.equal(canRestart(), false, "the old window's file copy is still pending");
+  assert.equal(canRestart(selected), false, "the request cannot be passed to a new process");
+  chat.attachmentRequests = [];
+  store.current.chats["chat-new"] = { hydrated: false, failedSends: [] };
+  assert.equal(canRestart(selected), false, "a hidden chat has not reported its staged files yet");
+  store.current.chats["chat-new"].hydrated = true;
   assert.equal(canRestart(), true);
 });
 

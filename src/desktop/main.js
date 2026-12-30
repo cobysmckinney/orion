@@ -23,7 +23,8 @@ import { isEventTask } from '../event-task.js';
 import { runStartedOf } from '../run-records.js';
 import * as subagents from './subagents-data.js';
 import { createSignInStart } from './autostart.js';
-import { unstageAttachment, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from '../attachments.js';
+import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from '../attachment-limits.js';
+import { stagedView } from './chats/draft-files.js';
 import { listSessions, groupSessionsByConversation } from '../sessions.js';
 import { createSpecialtyQueue } from './bot-specialties.js';
 import { installAutomationHandlers } from './automation-handlers.js';
@@ -664,7 +665,6 @@ function installChatHandlers() {
 // Attachments are stored in the main process, staged per chat; the renderer
 // only ever holds their ids and display names.
 function installAttachmentHandlers() {
-  const stagedView = attachment => ({ id: attachment.id, name: attachment.name, kind: attachment.kind, size: attachment.size });
   // Several files are staged together or not at all (src/attachments.js): a
   // call that fails leaves nothing staged that the renderer was not told of.
   handle('chats:attach-dialog', async chatId => {
@@ -687,7 +687,7 @@ function installAttachmentHandlers() {
     return stagedView(file);
   });
   // The removed file's copy goes with it (#501).
-  handle('chats:remove-attachment', (chatId, id) => unstageAttachment(chats.get(chatId).staged, id));
+  handle('chats:remove-attachment', (chatId, id) => chats.removeAttachment(chatId, id));
 }
 
 // Saved sessions. Saving, resuming and deleting run as commands in a chat,
@@ -889,8 +889,9 @@ function installArtifactHandlers() {
   onQuit(() => { setArtifactHost(null); artifacts.dispose(); });
   handle('artifacts:show', (chatId, id) => { chats.get(chatId); return artifacts.user.show(chatId, id); });
   handle('artifacts:reload', () => artifacts.user.reload());
-  handle('artifacts:stage', createArtifactStager({ chats, displayed: artifacts.displayed, lookup: record,
-    choose: () => dialog.showOpenDialog(window, { title: 'Compare with another file', properties: ['openFile'] }) }));
+  const stageArtifact = createArtifactStager({ chats, displayed: artifacts.displayed, lookup: record,
+    choose: () => dialog.showOpenDialog(window, { title: 'Compare with another file', properties: ['openFile'] }) });
+  handle('artifacts:stage', (chatId, ...args) => chats.get(chatId).draftFiles.copy(() => stageArtifact(chatId, ...args)));
   handle('artifacts:clear', () => artifacts.user.clear());
   handle('artifacts:bounds', value => artifacts.user.setBounds(panelBounds(value, 'artifact')));
   // A copy where the user chooses: the save dialog is shown here.

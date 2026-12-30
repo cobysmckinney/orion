@@ -120,7 +120,9 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
   };
   return {
     push(event) {
-      if (isTransientEvent(event)) return;
+      // Attachment results settle a request from a specific snapshot.
+      // Unlike view hints, they still matter across a conversation reset.
+      if (isTransientEvent(event) || event.type === "attachment-result") return;
       // Only retain output while its step is still part of the snapshot.
       if (event.type === "step-start") live.set(event.id, null);
       if (event.type === "step-progress") {

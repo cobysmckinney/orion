@@ -52,9 +52,11 @@ export function createChat(id) {
     conversation: 0,
     // One-off hints for the view: { nonce, ... } changes when they repeat.
     restoreInput: null, focusRequest: 0, followRequest: 0,
-    // Only the user can retry, restore or discard a rejected send. These
-    // payloads never become hints for a new draft.
+    // Rejected sends and recovered files stay separate from a new draft
+    // until the user explicitly chooses what to do with them.
     failedSends: [],
+    // Only requests started before this renderer took its snapshot.
+    attachmentRequests: [],
     // Gizmo asks to bring an artifact into view: { id, nonce }.
     artifactRequest: null,
   };
@@ -388,10 +390,21 @@ function setTurnUsage(chat, text) {
 // follow-up and a side answer with it).
 function resetChat(chat) {
   return { ...createChat(chat.id), seq: chat.seq, hydrated: chat.hydrated, queue: chat.queue,
-    failedSends: chat.failedSends,
+    failedSends: chat.failedSends, attachmentRequests: chat.attachmentRequests,
     groups: chat.groups === BUILDING ? BUILDING : [],
     commands: chat.commands, meta: chat.meta, model: chat.model, phase: chat.phase, phaseSince: chat.phaseSince,
     focusRequest: chat.focusRequest, followRequest: chat.followRequest + 1, conversation: chat.conversation + 1 };
+}
+
+// The previous renderer's text and intended recipients are unknown. Keep
+// these files separate until the user explicitly restores or discards them.
+function recoverAttachments(chat, files, request) {
+  if (!Array.isArray(files) || !files.length) return chat;
+  const existing = new Set(chat.failedSends.flatMap(item => item.attachments.map(file => file.id)));
+  const attachments = mergeAttachments([], files).filter(file => !existing.has(file.id));
+  if (!attachments.length) return chat;
+  const batch = { id: `files-${chat.id}-${request}`, kind: 'attachments', text: '', attachments, conversation: chat.conversation };
+  return { ...chat, failedSends: [...chat.failedSends, batch] };
 }
 
 // Applies one event of this chat (already known to be in order).
@@ -436,6 +449,11 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
     case 'reply-changed': return changeReceipt(chat, event.receipt);
     case 'learned': return addLearned(chat, event, now);
     case 'artifact': return addArtifact(chat, event, now, replay);
+    case 'attachment-result': {
+      if (!chat.attachmentRequests.includes(event.request)) return chat;
+      const attachmentRequests = chat.attachmentRequests.filter(id => id !== event.request);
+      return recoverAttachments({ ...chat, attachmentRequests }, event.attachments, event.request);
+    }
     case 'restore-input': return offerInput(chat, { text: String(event.text ?? ''), nonce: event.seq ?? now });
     case 'focus': return { ...chat, focusRequest: chat.focusRequest + 1 };
     case 'follow': return { ...chat, followRequest: chat.followRequest + 1 };
@@ -448,11 +466,19 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
 export function receiveChatEvent(chat, event, now = Date.now()) {
   if (!chat.hydrated) {
     if (chat.queue.length >= QUEUE_LIMIT) {
-      if (event.type !== 'reset') return chat;
-      // A reset must get through even if replay will also trim it. Keep
-      // the once-only command list, just as the replay buffer does.
-      const initial = chat.queue.findLast(entry => entry.type === 'initialize');
-      return { ...chat, queue: initial ? [initial, event] : [event] };
+      // Neither the once-only command list nor the host's pending file
+      // requests belong to the conversation being replaced.
+      const keep = entry => entry.type === 'initialize' || entry.type === 'attachment-result';
+      if (event.type === 'reset') {
+        const retained = chat.queue.filter(keep).slice(1 - QUEUE_LIMIT);
+        return { ...chat, queue: [...retained, event] };
+      }
+      if (event.type !== 'attachment-result') return chat;
+      // A full backlog must not strand a request that only this event
+      // can settle. Keep the reset boundary and make room for the result.
+      const index = chat.queue.findLastIndex(entry => entry.type !== 'reset' && !keep(entry));
+      if (index < 0) return chat;
+      return { ...chat, queue: [...chat.queue.toSpliced(index, 1), event] };
     }
     return { ...chat, queue: [...chat.queue, event] };
   }
@@ -491,7 +517,13 @@ export function hydrateChat(chat, snapshot, now = Date.now()) {
   }
   const seq = Number.isFinite(snapshot?.seq) ? snapshot.seq : 0;
   const reset = Math.max(lastReset(events), lastReset(chat.queue));
-  next = { ...next, hydrated: true, queue: [], failedSends: chat.failedSends };
+  next = { ...next, hydrated: true, queue: [], failedSends: chat.failedSends, attachmentRequests: chat.attachmentRequests };
+  // Install pending requests before applying events that beat the snapshot.
+  // Activating a chat again must never resurrect a previously handled batch.
+  if (!chat.hydrated) {
+    next.attachmentRequests = Array.isArray(snapshot?.attachmentRequests) ? snapshot.attachmentRequests : [];
+    next = recoverAttachments(next, snapshot?.stagedAttachments, 'snapshot');
+  }
   for (const event of chat.queue) {
     const through = isTransientEvent(event) ? reset : seq;
     if (Number.isFinite(event.seq) && event.seq <= through) continue;

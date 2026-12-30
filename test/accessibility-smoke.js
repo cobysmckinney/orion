@@ -1363,6 +1363,7 @@ async function checkAttachments() {
   await checkPasteLimits();
   await checkPendingAttachments(select, original, other);
   await checkReturnedFollowUps(select, original, other);
+  await checkRecoveredAttachments();
 }
 
 // A stopped task may hand back instructions while its chat is hidden.
@@ -1415,6 +1416,57 @@ async function checkReturnedFollowUps(select, original, other) {
     }
   } finally {
     await js('orion.chats.cancel = a11yDemo.cancel; delete a11yDemo.cancel');
+  }
+}
+
+// A fresh window gets only names and attachment IDs. It cannot infer what
+// text or recipients the previous window intended to send with them.
+async function checkRecoveredAttachments() {
+  const previous = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  const files = 'a11yDemo.files';
+  const batches = "document.querySelectorAll('#composer .failed-send')";
+  const chips = "document.querySelectorAll('#composer .attachment-chip')";
+  const id = await js(`(async () => {
+    a11yDemo.enableAttachments();
+    const known = new Set((await orion.chats.list()).chats.map(chat => chat.id));
+    const snapshot = ${files}.originalSnapshot = orion.chats.snapshot;
+    orion.chats.snapshot = async id => {
+      const view = await snapshot(id);
+      return known.has(id) ? view : { ...view, attachmentRequests: [77],
+        stagedAttachments: [{ id: 'extra', name: 'extra.txt', size: 5, kind: 'text' }] };
+    };
+    return (await orion.chats.create()).id;
+  })()`);
+  try {
+    await until(`${batches}.length === 1 && ${batches}[0].textContent.includes('extra.txt') &&
+      !!document.querySelector('#composer .attachment-note')`, 'unclaimed files are separate while a send is pending');
+    assert.deepEqual(await js(`Array.from(${batches}[0].querySelectorAll('button'), button => button.textContent)`),
+      ['Restore', 'Discard'], 'a batch with no message cannot be retried');
+    assert.equal(await js(`${chips}.length`), 0);
+    await js(`${files}.paste(Array.from({ length: 10 }, (_, i) => 'file-' + i))`);
+    await nextPaint();
+    assert.equal(await js(`${files}.reads`), 0, 'recovered files count toward the paste limit');
+    await compose('Unrelated draft');
+    await until(`${batches}[0].querySelector('button').disabled`, 'Restore will not overwrite new text');
+    await js(`a11yDemo.deliver({ type: 'attachment-result', request: 77, chatId: '${id}', seq: 1000,
+      attachments: [{ id: 'returned', name: 'returned.txt', size: 4, kind: 'text' }] })`);
+    await until(`${batches}.length === 2 && ${batches}[1].textContent.includes('returned.txt') &&
+      !document.querySelector('#composer .attachment-note')`, 'an interrupted send returns its files separately');
+    await check('Unsent attachments after a reload', { keys: false });
+    await click('#send');
+    await until(`${files}.sent.length === 1 && !${batches}[0].querySelector('button').disabled`, 'only the new text was sent');
+    assert.deepEqual(await js(`${files}.sent[0]`), { id, text: 'Unrelated draft', ids: [] });
+    await click('.failed-send-actions button:last-child');
+    await until(`${batches}.length === 1 && ${batches}[0].textContent.includes('returned.txt')`, 'one batch discarded');
+    assert.deepEqual(await js(`${files}.removed`), [[id, 'extra']]);
+    await click('.failed-send-actions button:first-child');
+    await until(`!${batches}.length && ${chips}.length === 1`, 'selected batch restored');
+    await send('Read the returned file');
+    assert.deepEqual(await js(`${files}.sent[1]`), { id, text: 'Read the returned file', ids: ['returned'] });
+  } finally {
+    await js(`orion.chats.snapshot = ${files}.originalSnapshot; ${files}.restore();
+      orion.chats.activate('${previous}').then(() => orion.chats.close('${id}'))`);
+    await until(`!!document.querySelector('[data-chat-id="${previous}"].selected')`, 'return to earlier chat');
   }
 }
 

@@ -1465,6 +1465,10 @@ try {
       // panel in the next window brings it back as well (#962).
       await until("!document.querySelector('#sidebar.collapsed')");
       await until("!!document.getElementById('restart-review') && document.getElementById('send').disabled");
+      // This fixture reloads only the renderer. The same host still has
+      // the file, so it should be offered separately from the restart text.
+      const recovered = "[...document.querySelectorAll('.failed-send')].find(item => item.textContent.includes('restart.txt'))";
+      await until(`${recovered}?.querySelector('button').disabled && !document.querySelector('.attachment-chip')`);
       await key({ key: 'Enter' }, "document.getElementById('input')");
       await js("document.getElementById('composer').requestSubmit()");
       assert.equal(await js("document.getElementById('input').value"), draft, 'neither Enter nor submit can drop the missing file');
@@ -1481,6 +1485,11 @@ try {
       await js("document.querySelector('.failed-send-text').closest('.failed-send').querySelector('.failed-send-actions button:nth-child(2)').click()");
       await until("document.getElementById('input').value === 'Check the dates' && !document.querySelector('.failed-send-text')");
       await fill('#input', '');
+      await until(`${recovered}?.querySelector('button').disabled === false`);
+      await js(`${recovered}.querySelector('button').click()`);
+      await until("document.querySelector('.attachment-chip .attachment-name')?.textContent === 'restart.txt' && !document.querySelector('.failed-send')");
+      await js("document.querySelector('.attachment-chip button').click()");
+      await until("!document.querySelector('.attachment-chip')");
     } finally {
       ipcMain.removeHandler('orion:update-restart');
       ipcMain.handle('orion:update-restart', () => { throw new Error('No update is ready to start.'); });

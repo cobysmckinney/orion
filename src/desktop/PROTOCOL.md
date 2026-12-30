@@ -915,12 +915,14 @@ batched per chat). Events without `chatId` are global.
 | `artifact` | `{ artifact, show, card }` a document the chat created or showed (`Artifact`, see Artifacts). Keep the chat's list of artifacts by `id` (a later event for the same `id` is its new version). `card: true`: add its card to the reply in progress, shown under the answer; one card per artifact in a reply, with its newest version. `show: true`: open the Artifacts panel on it, for a live event only (not one from a snapshot). After a `/resume`, the conversation's artifacts arrive again with `show` and `card` false. A `reset` empties the list. |
 | `admin-session` | `{ active }` the chat's elevated session started (`true`) or ended (`false`); also reflected in `ChatSummary.admin` |
 | `reset` | conversation replaced (`/new`, `/resume`); clear the chat view |
+| `attachment-result` | `{ request, attachments }` settles an attachment request pending at the time of a snapshot. Only a window whose initial snapshot listed the request should use it. The files are newly staged copies or files a send or queue write did not accept. An empty list settles the request without restoring anything. Omitted from replay. |
 | `activity` | `{ text, level, at }` a line of the Activity log (`activity-event.js`). `level`: `detail` (startup paths, tool calls, raw usage: folded away), `info`, `warning` or `error` (the last two are counted as problems); anything else reads as `info`. `at`: when it happened, in milliseconds since the epoch; a line without it takes its arrival time. Render `text` as plain text. |
 | `activity-visible`, `reasoning-visible`, `restore-input`, `focus`, `follow` | view hints, as before. `restore-input` `{ text }` replaces the message box's text. |
 
 ## Replay
 
-`Snapshot = { chatId, seq, events, truncated }`: the chat's buffered events since
+`Snapshot = { chatId, seq, events, truncated, stagedAttachments, attachmentRequests }`
+includes the chat's buffered events since
 its last `reset`, oldest first, preceded by the chat's `initialize` event (its
 command list is sent once, at start) (consecutive `append`s merged; one-off hints
 `restore-input`, `focus`, `follow`, `activity-visible`, `open-help`, `open-schedule` and `side` answers omitted). Bounded to 5000
@@ -936,6 +938,13 @@ events for the chat. After applying the snapshot, it applies buffered history
 newer than `snapshot.seq`. For the one-off hints and side answers omitted from
 replay, it keeps live events after the last `reset` in either stream, even if
 their sequence is already covered by the snapshot. Each event applies once.
+
+On the first snapshot, offer `stagedAttachments` as a separate unsent batch
+that the user can restore or discard. Each file has only `{ id, name, kind, size }`.
+Files reserved by a send or queue write cannot be removed or reused until
+the host releases them. Keep the opaque request numbers in `attachmentRequests`
+until their `attachment-result` events arrive, including any buffered during
+hydration. The window that started a request handles its own IPC result.
 
 ## Limits and process-wide resources
 

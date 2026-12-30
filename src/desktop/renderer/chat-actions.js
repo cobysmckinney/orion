@@ -51,6 +51,9 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   // Restart can bring back one composer's draft. A hidden update must
   // leave every draft alone, including drafts in other chats.
   const canRestart = useCallback(restoreId => storeRef.current.list.every(({ id }) => {
+    // A reload may still be discovering staged files in a hidden chat.
+    const chat = storeRef.current.chats[id];
+    if (chat?.hydrated === false || chat?.attachmentRequests?.length) return false;
     const draft = savedDraft(id);
     return id === restoreId ? !draft?.failedCount : !hasUnsent(draft);
   }), []);

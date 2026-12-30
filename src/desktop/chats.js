@@ -24,7 +24,7 @@ import { createModelDone } from "./chats/model-done.js";
 import { bounded, quitChat } from "./chats/shared.js";
 import { isFailure } from "../outcomes.js";
 import { FOLLOW_UP } from "../ui-roles.js";
-import { MAX_ATTACHMENTS } from "../attachment-limits.js";
+import { createDraftFiles } from "./chats/draft-files.js";
 import { stageDesktopAttachments } from "./attachment-staging.js";
 import { acceptsAttachments, MAX_TASK_TEXT_CHARS, parseInput, parseResume, TASK_BUSY } from "../message-input.js";
 import { combineFollowUps } from "./task-update.js";
@@ -425,6 +425,9 @@ export function createChatManager(options) {
     // the close may be cancelled (another chat is working), and the agents
     // quit in quitAll or the drain once it is not.
     const requestExit = () => { if (!chat.closing && !quitting) onExitRequest(); };
+    chat.draftFiles = createDraftFiles(chat, event => {
+      if (!quitting && !chat.closing) forward(chat, event);
+    });
     chat.ui = createUI((event) => forward(chat, event), requestExit);
     chat.agent = createAgent(chat.ui, {
       ...agentDependencies, processHooks: false, requestExit,
@@ -685,7 +688,7 @@ export function createChatManager(options) {
 
   function snapshot(chatId) {
     const chat = get(chatId);
-    return { chatId: chat.id, seq: chat.seq, ...chat.replay.view() };
+    return { chatId: chat.id, seq: chat.seq, ...chat.replay.view(), ...chat.draftFiles.snapshot() };
   }
 
   function activate(chatId) {
@@ -762,18 +765,24 @@ export function createChatManager(options) {
     const chat = get(chatId);
     if (quitting) return [];
     const { signal } = chat.attachmentController;
-    const { canceled, filePaths } = await choose();
-    if (canceled || signal.aborted || quitting || chat.closing || chats.get(chatId) !== chat) return [];
-    return stageAttachments(chatId, { paths: filePaths });
+    return chat.draftFiles.copy(async () => {
+      const { canceled, filePaths } = await choose();
+      if (canceled || signal.aborted || quitting || chat.closing || chats.get(chatId) !== chat) return [];
+      return copyAttachments(chat, { paths: filePaths });
+    });
+  }
+
+  function copyAttachments(chat, input) {
+    return stageDesktopAttachments(chat.staged, input, { signal: chat.attachmentController.signal, copy: options.copyAttachments });
   }
 
   async function stageAttachments(chatId, input) {
     const chat = getForInput(chatId);
-    const { signal } = chat.attachmentController;
-    chat.copying++;
-    try {
-      return await stageDesktopAttachments(chat.staged, input, { signal, copy: options.copyAttachments });
-    } finally { chat.copying--; }
+    return chat.draftFiles.copy(() => copyAttachments(chat, input));
+  }
+
+  function removeAttachment(chatId, id) {
+    return getForInput(chatId).draftFiles.remove(id);
   }
 
   // A normal clear needs no prompt. An unsaved message or an unsent browser
@@ -794,15 +803,19 @@ export function createChatManager(options) {
   // A command can reject its arguments after looking up a workflow. Keep
   // the staged files until a turn accepts them, without waiting for a reply.
   async function submitDraft(chatId, text, attachmentIds = [], invitees, handoff) {
-    await whenStarted(chatId);
     const chat = getForInput(chatId);
+    const claim = chat.draftFiles.reserve(attachmentIds);
+    try { return await sendDraft(chat, text, claim, invitees, handoff); }
+    finally { claim?.release(); }
+  }
+
+  async function sendDraft(chat, text, claim, invitees, handoff) {
+    const chatId = chat.id;
+    await whenStarted(chatId);
+    if (getForInput(chatId) !== chat) throw new Error("That conversation is closed.");
     if (typeof text !== "string" || text.length > 100_000) throw new Error("Enter a message under 100,000 characters.");
-    if (!Array.isArray(attachmentIds) || attachmentIds.length > MAX_ATTACHMENTS ||
-        new Set(attachmentIds).size !== attachmentIds.length || attachmentIds.some(id => !chat.staged.has(id))) {
-      throw new Error("An attachment is no longer available. Attach it again.");
-    }
-    const board = draftBoard(chats, bots, chat, text, invitees, handoff, attachmentIds.length > 0);
-    if (!attachmentIds.length) {
+    const board = draftBoard(chats, bots, chat, text, invitees, handoff, Boolean(claim));
+    if (!claim) {
       if (!text.trim()) throw new Error("Enter a message.");
       const { command, argument } = parseInput(text.trim());
       if (command === "/new") {
@@ -821,10 +834,9 @@ export function createChatManager(options) {
       return;
     }
     if (!acceptsAttachments(text)) throw new Error("This command does not use attachments. The files are still in your draft.");
-    const files = attachmentIds.map(id => chat.staged.get(id));
     const taken = Promise.withResolvers();
-    const { done } = submit(chatId, text, files, () => {
-      for (const id of attachmentIds) chat.staged.delete(id);
+    const { done } = submit(chatId, text, claim.files, () => {
+      claim.accept();
       taken.resolve(true);
     }, board);
     done.then(() => taken.resolve(false), taken.reject);
@@ -1799,7 +1811,7 @@ export function createChatManager(options) {
     // pin metadata for every chat waiting to restore, including other bots.
     historyChats: botId => [...chats.values()].filter(chat => !chat.closing && chat.botId === botId),
     outreachReady, prepareOutreach, postFollowUp,
-    pickAttachments, stageAttachments, submitDraft, taskQueues, freshConversation, reviewAction,
+    pickAttachments, stageAttachments, removeAttachment, submitDraft, taskQueues, freshConversation, reviewAction,
     list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
     openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, forgetMissingBots,
     botRunFinished: reports.botRunFinished, deliverBotReports: reports.deliverBotReports, anyWorking, anyTaskRunning, assertNoneWorking, providersInUse, settingsChat, afterSettingsChange, quitAll, debugState,

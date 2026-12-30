@@ -42,8 +42,9 @@ function FailedText({ text }) {
     : <details><summary>{preview}{preview.length < text.length && '…'}</summary>{full}</details>;
 }
 
-// These are separate messages, never chips on the current draft. Retry
-// repeats the original operation, including its exact list of recipients.
+// Retry needs the original message and recipients. After a reload only
+// the attachments are known, so they need explicit review in a new draft.
+const unsentKinds = { side: 'question', update: 'follow-up', queue: 'queued request', attachments: 'attachments' };
 function FailedSends({ items, occupied, busy, waiting, turn, conversation, onSend, onRestore, onDiscard }) {
   if (!items.length) return null;
   return <ul className="failed-sends" aria-label="Unsent messages">
@@ -54,17 +55,16 @@ function FailedSends({ items, occupied, busy, waiting, turn, conversation, onSen
       const changed = ended || item.conversation !== conversation;
       const locked = Boolean(item.pending) || waiting;
       const files = item.attachments.map(file => file.name).join(', ');
-      const kind = item.kind === 'side' ? 'question' : item.kind === 'update' ? 'follow-up' : item.kind === 'queue' ? 'queued request' : 'message';
       return <li key={item.id} className="failed-send">
         <div className="failed-send-preview">
-          {command ? <b>Skill command</b> : <strong>Unsent {kind}</strong>}
+          {command ? <b>Skill command</b> : <strong>Unsent {unsentKinds[item.kind] ?? 'message'}</strong>}
           <FailedText text={item.text} />
           {files && <span className="caption"><Icon name="clip" size={13} /> {files}</span>}
           {item.invitees?.length > 0 && <span className="caption">Invited bots: {item.invitees.length}</span>}
           {item.workLabel && <span className="caption">Follow up with {item.workLabel}</span>}
         </div>
         <div className="wrap-row failed-send-actions">
-          {!command && <Button small disabled={locked || changed || (busy && item.kind === 'submit')} onClick={() => onSend(item, 'retry')}>
+          {!command && item.kind !== 'attachments' && <Button small disabled={locked || changed || (busy && item.kind === 'submit')} onClick={() => onSend(item, 'retry')}>
             {item.pending === 'retry' ? 'Retrying…' : 'Retry'}
           </Button>}
           {message && !changed && <Button small disabled={locked || busy} onClick={() => onSend(message, 'send')}>
@@ -246,7 +246,7 @@ function FolderChip({ folder, locked, preview }) {
 // recall; read when an arrow is pressed, not on every streamed frame.
 // onFailed: a send was rejected, whether or not this composer is still on screen.
 export function Composer({ chatId, chats = [], busy, waiting, covered, answering = false, commands, sentHistory = () => [], saved, onDraft, onSubmit, onUpdate, onSide, sideOpen = false, onCloseSide, onStop, onError, draft, attachRequest, inputRef, recipient = BRAND, profiles, groups, botId,
-  failedSends = [], onFailed, onResolve, onRestored, turn, conversation, conversationId, hasQueue, onRules,
+  failedSends = [], hydrated = true, recoveringFiles = false, onFailed, onResolve, onRestored, turn, conversation, conversationId, hasQueue, onRules,
   done = false, folder = null, workspaceMismatch = false }) {
   const [chosenMode, setChosenMode] = useState(saved?.mode ?? 'update');
   const [review, setReview] = useState(saved?.review);
@@ -262,7 +262,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   // opt into composing a separate, queued task without answering it.
   const canQueueAside = !!(answering && waiting && busy && conversationId);
   const blocked = workspaceMismatch || waiting && !(canQueueAside && queueing);
-  const filesLocked = blocked || busy && !conversationId;
+  const filesLocked = blocked || busy && !conversationId || !hydrated;
   const [text, setText] = useState(saved?.text ?? '');
   const [restoring, setRestoring] = useState(null);
   // Live words are a preview. Only a finished recording changes the draft
@@ -310,6 +310,9 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   // Register synchronously: one paste can start several reads before React
   // renders, and requestSubmit() can bypass a disabled Send button.
   const addAttachments = (load, count) => {
+    // Wait until any files from the previous window have been accounted
+    // for. Otherwise our own copy could appear in the initial snapshot.
+    if (!hydrated) { onError(new Error(BUSY_ATTACH_MESSAGE)); return; }
     const destination = { chatId, conversation, conversationId, addressed: turn || 'new', mode: busy && conversationId ? 'queue' : mode };
     pendingFiles.current = stageDraftFiles(pendingFiles.current, destination, load, onError, count);
     setStaging(pendingFiles.current);
@@ -573,7 +576,8 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       recalled.current = null;
       setCursor(-1);
       setSelected(0);
-      setChosenMode(item.kind === 'queue' || item.kind === 'side' ? item.kind : 'update');
+      const queue = item.kind === 'queue' || (item.kind === 'attachments' && busy && conversationId);
+      setChosenMode(queue ? 'queue' : item.kind === 'side' ? 'side' : 'update');
       setChoice(item.choice ?? null);
       setText(item.text);
       setAttachments(item.attachments);
@@ -692,6 +696,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     <Invitations invited={invited} recipients={recipients} problem={problem} attachments={attachments.length} returning={target.returning} onRemove={removeBot} />
     {showTarget && <FollowUpBar choices={choices} target={target} recipient={recipient} attached={!!attachments.length} onChoose={chooseWork} />}
     <AttachmentChips attachments={attachments} note={queue ? 'These files go only with this queued task.' : busy || aside ? STAGED_ATTACHMENTS_NOTE : ''} onRemove={removeAttachment} />
+    {recoveringFiles && <p className="attachment-note caption" role="status">Gizmo is finishing an earlier attachment request.</p>}
     {staging && <p className="attachment-note caption" role="status">Adding files… Wait until they’re ready to send.</p>}
     <div className="composer-tools">
       <message-input id="input" ref={input} role="textbox" aria-multiline="true" contentEditable={blocked || dictating ? 'false' : 'plaintext-only'}

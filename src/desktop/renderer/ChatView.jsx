@@ -473,6 +473,7 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
       <div className="composer-dock">
         <Composer key={chat.id} chatId={chat.id} chats={chats} busy={busy} waiting={waiting} workspaceMismatch={workspaceMismatch}
           covered={covered} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}
+          hydrated={chat.hydrated} recoveringFiles={chat.attachmentRequests.length > 0}
           failedSends={chat.failedSends} conversationId={summary?.conversationId} hasQueue={!!summary?.pending} turn={chat.currentTurn} conversation={chat.conversation}
           onFailed={payload => actions.sendFailed(chat.id, payload)} onResolve={(...args) => actions.resolveSend(chat.id, ...args)}
           onRestored={(nonce, occupied) => actions.inputRestored(chat.id, nonce, occupied)}
