@@ -519,6 +519,28 @@ export async function runSsh(host, command, options = {}) {
   return { host: host.name, error: "No shell to run the command in.", duration_ms: 0 };
 }
 
+// Exit 255 can also mean the connection was lost after dispatch, even if
+// the command was silent. Only a single, explicit setup failure with no
+// stdout is evidence that the client could not start the command.
+function sshExit255(host, { output, stderr = "", output_truncated }) {
+  const reason = stderr.trim();
+  if (!output && !output_truncated && reason.length <= 500) {
+    const address = host.address.toLowerCase();
+    const denied = /^(?:\S+@(\S+): )?Permission denied \([\w.,@-]+\)\.?$/i.exec(reason);
+    if (denied && (!denied[1] || denied[1].toLowerCase() === address)) {
+      return { connect_failed: true, error: `${reason} Gizmo uses key authentication only (BatchMode).` };
+    }
+    if (/^Host key verification failed\.$/i.test(reason)) {
+      return { connect_failed: true, error: `${reason} The host key must already be known.` };
+    }
+    const failure = /^ssh: (?:Could not resolve hostname|connect to host) (\S+)(?: port (\d+))?: .+$/i.exec(reason);
+    if (failure && failure[1].toLowerCase() === address && (!host.port || !failure[2] || Number(failure[2]) === host.port)) {
+      return { connect_failed: true, error: reason };
+    }
+  }
+  return { outcome_unknown: true, error: "SSH exited with code 255. The remote outcome is unknown. Check the host before retrying." };
+}
+
 function runSshWith(host, command, { timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, signal, spawnProcess = spawn, onOutput, shell } = {}) {
   if (spawnProcess === spawn) refuseLiveRemoteUnderTests("SSH");
   return new Promise((resolve) => {
@@ -551,7 +573,7 @@ function runSshWith(host, command, { timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, sign
       else if (code == null) { result.outcome_unknown = true; result.error = "SSH ended without an exit code. The remote outcome is unknown."; }
       else {
         result.exit_code = code;
-        if (code === 255) result.error = `ssh could not connect or authenticate: ${stderr.trim().split(/\r?\n/).slice(-2).join(" ").slice(0, 300) || "exit 255"}. Gizmo uses key authentication only (BatchMode); the host key must already be known.`;
+        if (code === 255) Object.assign(result, sshExit255(host, result));
       }
       resolve(result);
     }
