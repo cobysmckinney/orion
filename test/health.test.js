@@ -310,6 +310,40 @@ test("baseline save merges partial runs", () => {
   assert.deepEqual(health.readBaseline(path), baseline);
 });
 
+test("service drift uses every stopped service in run arrays, saved baselines and history", async () => {
+  const check = health.BUILTIN_CHECKS.find(entry => entry.name === "services");
+  const services = Array.from({ length: 51 }, (_, i) => `Service${String(i + 1).padStart(2, "0")}`);
+  function run(names) {
+    const data = { services: names.map(name => ({ name, state: "Stopped" })) };
+    const results = [health.finishCheck(check, { data }, { isAdmin: true, thresholds: T })];
+    return { at: "2026-11-01T00:00:00Z", computer: "pc", summary: health.summarize(results), results };
+  }
+  const baselinePath = join(root, "services-baseline.json");
+  const historyDir = join(root, "services-history");
+  const before = run(services);
+  health.saveBaseline(before, baselinePath);
+  const baseline = health.readBaseline(baselinePath);
+  assert.deepEqual(baseline.checks.services.items, services);
+  const restarted = run(services.slice(0, 50));
+  const drift = (reference, current) => health.diffResults(reference, current).map(({ type, added, removed }) => ({ type, added, removed }));
+  assert.deepEqual(drift(baseline.checks, restarted.results), [{ type: "drift", added: [], removed: ["Service51"] }]);
+  const old = { services: { ...baseline.checks.services, items: services.slice(0, 50) } };
+  assert.deepEqual(drift(old, before.results), [], "a name missing from an older capped baseline is not necessarily new");
+  assert.deepEqual(drift(before.results, old), [], "a partial inventory cannot establish a restart");
+  assert.deepEqual(drift(restarted.results, before.results), [{ type: "drift", added: ["Service51"], removed: [] }]);
+  for (const extra of ["AService", "ZService"]) {
+    const after = run([extra, ...services]);
+    const expected = [{ type: "drift", added: [extra], removed: [] }];
+    assert.deepEqual(drift(baseline.checks, after.results), expected);
+    assert.deepEqual(drift(before.results, after.results), expected);
+  }
+  const job = { id: "services", name: "Services", health: { notify: "changes" } };
+  const scheduled = data => health.runScheduledHealth(job, { baselinePath, historyDir, runChecks: async () => data });
+  assert.equal((await scheduled(before)).notify, null);
+  assert.deepEqual(health.lastHistoryRun(job.id, { directory: historyDir }).results.services.items, services);
+  assert.match((await scheduled(restarted)).notify, /running again .*Service51/);
+});
+
 test("a run and its baseline record the PowerShell edition, and a comparison says when they differ", async () => {
   // The edition comes back with the built-in checks' batch.
   const run = await health.runHealthChecks({ checks: ["disk_space"], customChecks: [], platform: "win32",

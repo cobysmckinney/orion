@@ -19,7 +19,7 @@ import { defineStore, jsonObjectParser, readJsonOr } from "./core/store.js";
 import { HOST_NAME_PATTERN } from "./hosts.js";
 import { mapLimit } from "./map-limit.js";
 import { runPowerShellJson } from "./powershell-json.js";
-import { fetchEvents, groupEvents } from "./windows-events.js";
+import { fetchEvents, groupEvents, LEVELS } from "./windows-events.js";
 import { readOnlyCommandProblem, powerShellReadOnlyProblem } from "./read-only-commands.js";
 import { PS_IS_ADMIN, pendingRebootReasons, LOCAL_ADMIN_MEMBERS } from "./windows-probes.js";
 
@@ -40,7 +40,6 @@ export const MAX_JOB_HOST_ENTRIES = 50;
 export const MAX_JOB_HOSTS = 30;
 const HOST_CONCURRENCY = 5;
 const MAX_RUNS_PER_HISTORY_FILE = 500;
-const MAX_ITEMS = 50;
 const MAX_CUSTOM_CHECKS = 50;
 const MAX_COMMAND_CHARS = 4_000;
 const BATCH_TIMEOUT_MS = 180_000;
@@ -206,14 +205,12 @@ export function evaluateCertificates(data, t, now = Date.now()) {
     ...(truncated || unreadable ? {} : { items: [...lapsed, ...expiring].map(label) }) };
 }
 
-function evaluateEventErrors(data, t) {
-  const groups = asArray(data?.groups);
-  const critical = Number(data?.by_level?.critical ?? 0);
-  const errors = Number(data?.by_level?.error ?? 0);
-  const status = critical > 0 || errors >= t.event_error_warn ? "warn" : "ok";
-  const top = groups.slice(0, 10).map((group) => ({ log: group.log, provider: group.provider, id: group.id, level: group.level, count: group.count, message: String(group.message ?? "").slice(0, 160) }));
-  return { status, message: `${critical} critical and ${errors} error events in System/Application in the last ${t.event_hours}h${data?.truncated ? " (sample limit reached)" : ""}`,
-    metrics: { critical, errors, groups: groups.length, top }, items: groups.filter((group) => group.level === "critical").map((group) => `${group.log}: ${group.provider}/${group.id}`) };
+function evaluateEventErrors({ groups, totals, sources, truncated }, t) {
+  const { critical = 0, error: errors = 0 } = totals.by_level;
+  const status = critical > 0 || errors >= t.event_error_warn || truncated ? "warn" : "ok";
+  const top = groups.map(({ log, provider, id, level, count, message }) => ({ log, provider, id, level, count, message: message.slice(0, 160) }));
+  return { status, message: `${critical} critical and ${errors} error events in System/Application in the last ${t.event_hours}h${truncated ? " (sample limit reached)" : ""}`,
+    metrics: { critical, errors, groups: totals.groups, top, truncated }, items: sources };
 }
 
 export function evaluateTimeSync(data, t, now = Date.now()) {
@@ -423,11 +420,17 @@ const DRIFT_LABELS = {
 const BUILTIN_NAMES = new Set(BUILTIN_CHECKS.map((check) => check.name));
 
 async function runEventErrors({ thresholds, signal, run, remote }) {
-  const fetched = await fetchEvents({ logs: ["System", "Application"], levels: [1, 2], providers: [], eventIds: [],
+  const fetched = await fetchEvents({ logs: ["System", "Application"], levels: [LEVELS.critical, LEVELS.error], providers: [], eventIds: [],
     start: new Date(Date.now() - thresholds.event_hours * 3_600_000).toISOString(), end: null, maxEvents: 5_000 }, { signal, run, remote });
   if (fetched.error) return fetched.needs_admin ? { needs_admin: true } : { error: fetched.error };
-  const { groups, totals } = groupEvents(fetched.events, { groupBy: "provider_id", top: 50 });
-  return { data: { groups, by_level: totals.by_level, truncated: fetched.truncated } };
+  // A rare critical source can fall outside the most frequent groups. Use
+  // the actual critical records, including which log each was found in.
+  const sources = new Set();
+  for (const event of fetched.events) {
+    if (event.level === LEVELS.critical) sources.add(`${event.log}: ${event.provider}/${event.id}`);
+  }
+  const { groups, totals } = groupEvents(fetched.events, { top: 10 });
+  return { data: { groups, totals, sources: [...sources].sort(), truncated: fetched.truncated } };
 }
 
 // ---------------------------------------------------------------------------
@@ -648,9 +651,7 @@ export function finishCheck(check, raw, { isAdmin, thresholds, now = Date.now() 
   if (raw.needs_admin || raw.data?.needs_admin) return { ...base, status: "skipped", needs_admin: true, message: "needs admin", metrics: {} };
   if (raw.data?.not_applicable) return { ...base, status: "skipped", message: String(raw.data.not_applicable), metrics: {} };
   try {
-    const result = check.evaluate(raw.data, thresholds, now);
-    if (result.items) result.items = result.items.slice(0, MAX_ITEMS);
-    return { ...base, ...result };
+    return { ...base, ...check.evaluate(raw.data, thresholds, now) };
   } catch (error) {
     return { ...base, status: "error", message: `Could not evaluate: ${error.message}`, metrics: {} };
   }
@@ -746,7 +747,7 @@ export const isMeasurement = (result) => Object.hasOwn(SEVERITY, result.status);
 
 function compactResult(result) {
   const compact = { status: result.status, message: String(result.message ?? "").slice(0, 300) };
-  if (result.items) compact.items = result.items.slice(0, MAX_ITEMS);
+  if (result.items) compact.items = result.items;
   if (result.metrics && Object.keys(result.metrics).length) compact.metrics = result.metrics;
   if (result.needs_admin) compact.needs_admin = true;
   return compact;
@@ -754,6 +755,13 @@ function compactResult(result) {
 
 function compactResults(results) {
   return Object.fromEntries(results.map((result) => [result.name, compactResult(result)]));
+}
+
+// Absence is evidence only in a complete inventory. Older baselines can
+// contain fewer identities than their recorded service or member count.
+function incompleteItems(name, result) {
+  return result.metrics?.truncated || (name === "services" && result.metrics?.stopped > result.items.length)
+    || (name === "local_admins" && result.metrics?.count > result.items.length);
 }
 
 // Reference and current are { name: { status, message, items? } } maps (or
@@ -779,8 +787,8 @@ export function diffResults(reference, current) {
     if (was && Array.isArray(was.items) && Array.isArray(now.items) && isMeasurement(now) && isMeasurement(was)) {
       const old = new Set(was.items);
       const fresh = new Set(now.items);
-      const added = now.items.filter((item) => !old.has(item));
-      const removed = was.items.filter((item) => !fresh.has(item));
+      const added = incompleteItems(name, was) ? [] : now.items.filter((item) => !old.has(item));
+      const removed = incompleteItems(name, now) ? [] : was.items.filter((item) => !fresh.has(item));
       if (added.length || removed.length) {
         const [addLabel, removeLabel] = DRIFT_LABELS[name] ?? ["added", "removed"];
         const parts = [];
