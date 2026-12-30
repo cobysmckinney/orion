@@ -183,8 +183,9 @@ const ACTION_STATES = new Set(['not_executed', 'failed', 'outcome_unknown', 'sub
 // MAX_ARCHIVED verified receipts, and the oldest go first when it is full.
 // A dropped action that was not verified is counted (droppedUnresolved): a
 // task that forgot an unresolved action is never reported as Verified.
-// Each subagent run keeps its own record of the same size (startChild); the
-// task's record keeps the latest MAX_SUBRECORDS of them.
+// Each subagent run keeps its own record of the same size (startChild).
+// Keep the latest MAX_SUBRECORDS unless more are still running, up to the
+// saved record limit.
 const MAX_ACTIONS = 100;
 const MAX_ARCHIVED = 100;
 const MAX_SUBRECORDS = 20;
@@ -654,21 +655,24 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     // This record and, for the task's own record, its subagents' records.
     records() { return isRoot ? familyRecords() : [ledger]; },
     droppedUnresolved() { return droppedUnresolved; },
-    // A new record for one subagent run, kept with the task's record. The
-    // oldest finished subagent records go once there are MAX_SUBRECORDS; what
-    // they left unresolved is counted as dropped.
+    // A helper can close while a timed-out call is still working. Keep its
+    // record for duplicate checks and recovery until the call also settles.
+    hasPendingCalls() { return inFlight.size > 0 || unreturned.size > 0; },
     startChild() {
       if (!isRoot) return family.root.startChild();
-      const child = createTaskEvidence(`${taskId.slice(0, 50)}-s${++family.nextChild}`, null, undefined, family);
-      family.children.push(child);
-      family.live.add(child);
-      for (let i = 0; family.children.length > MAX_SUBRECORDS && i < family.children.length;) {
+      for (let i = 0; family.children.length >= MAX_SUBRECORDS && i < family.children.length;) {
         const old = family.children[i];
-        if (family.live.has(old)) { i++; continue; }
+        if (family.live.has(old) || old.hasPendingCalls()) { i++; continue; }
         family.children.splice(i, 1);
         droppedUnresolved += old.ownUnresolved().length + old.droppedUnresolved();
         verifiedCount += old.snapshot().verifiedCount + old.actions.filter(action => action.state === 'verified').length;
       }
+      if (family.children.length >= MAX_SAVED_SUBRECORDS) {
+        throw new Error(`Task evidence capacity reached: ${MAX_SAVED_SUBRECORDS} helpers still have work in progress, so no new helper was started.`);
+      }
+      const child = createTaskEvidence(`${taskId.slice(0, 50)}-s${++family.nextChild}`, null, undefined, family);
+      family.children.push(child);
+      family.live.add(child);
       return child;
     },
     // The subagent run this record belongs to has ended.
