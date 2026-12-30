@@ -112,40 +112,50 @@ briefly lose access to installs and updates.
    subdomains are unaffected.
    The Worker also upgrades HTTP requests that reach its script. Static
    assets can be served before the script runs.
-3. Check that the Pages files below return 200 directly. A 301 back to
-   `agent.ascii.computer` means the switch is unfinished. The Worker would
-   return 502 for these paths.
+3. Before attaching the Worker, require a direct 200 from
+   `https://cobysmckinney.github.io/orion/` for each of `install.ps1`,
+   `install.sh`, `install.mjs`, `releases/stable.json`, `releases/beta.json`,
+   `content/channels/stable.json` and `content/channels/stable.json.sig`.
+   A 301 back to `agent.ascii.computer` means the switch is unfinished. The
+   Worker would return 502 for these paths even with a working homepage.
 
-```bash
-set -eo pipefail
-base=https://cobysmckinney.github.io/orion
-for path in install.ps1 install.sh install.mjs releases/stable.json releases/beta.json content/channels/stable.json content/channels/stable.json.sig; do
-  test "$(curl -q -sS -o /dev/null -w '%{http_code}' "$base/$path")" = 200
-done
+```sh
+node scripts/verify-site.js --pages-only
 ```
 
 **Every deployment.** Run `npx wrangler@4 deploy --config site/worker/wrangler.jsonc`
-when the page, demo, film or Worker changes. Check both homepages, film, demo
-and copied commands. Check that command-line clients get files without a
-browser challenge. HTTP should upgrade to HTTPS on the same host. HTTPS
-should return the same bytes as Pages without a redirect.
+when the page, demo, film or Worker changes.
 
-```bash
-set -eo pipefail
-base=https://cobysmckinney.github.io/orion
-for host in letgizmo.work agent.ascii.computer; do
-  target=$(curl -q -sSI -o /dev/null -w '%{http_code} %{redirect_url}' "http://$host/install.sh")
-  test "$target" = "301 https://$host/install.sh"
-done
-for path in install.ps1 install.sh install.mjs releases/stable.json releases/beta.json content/channels/stable.json content/channels/stable.json.sig; do
-  expected=$(curl -q -fsSL --max-redirs 0 "$base/$path" | shasum -a 256)
-  for host in letgizmo.work agent.ascii.computer; do
-    echo "Checking $host/$path"
-    actual=$(curl -q -fsSL --max-redirs 0 "https://$host/$path" | shasum -a 256)
-    test "$actual" = "$expected"
-  done
-done
+### Site release gate
+
+After each deployment, run the following read-only check from the clean
+checkout you deployed. **Wait for it to pass before sharing the site or
+announcing the release.** The offline tests in `test/site-worker.test.js`
+exercise the check with a stand-in Pages origin. Live routing still needs
+this separate check.
+
+```sh
+node scripts/verify-site.js
 ```
+
+It repeats the direct Pages checks. On **both** `letgizmo.work` and
+`agent.ascii.computer` it requires all of the following.
+
+- HTTP requests for the homepage and `/install.sh` return a 301 to HTTPS
+  with the same host, path and query. All seven HTTPS files return 200
+  without redirects and match Pages byte for byte.
+- The homepage names `https://letgizmo.work/` as canonical. Its Open Graph
+  URL, advertised PNG and install commands use the visitor's host. The
+  footer links to both sites and the stable release.
+- The advertised `/og.png`, page scripts and styles, `/demo/` and its built
+  assets, `/media/let-gizmo-work.vtt` captions and `/media/let-gizmo-work.mp4`
+  film match the checkout. The film advertises byte ranges and answers
+  `Range: bytes=0-1` with 206, the right Content-Range and the first two bytes.
+
+Open each site in a browser, play the film, try the demo and check the
+copied commands. Record the revision, time and result for both hosts.
+If a check fails, stop and fix the failing URL or roll back, then rerun
+the gate.
 
 To undo a site change, redeploy the previous Worker version. To reverse the
 first cutover, detach the Worker domains and restore the previous bindings.
