@@ -19,7 +19,7 @@ import { machineFolder, machineTaskPaths, queryUpdateTask, readTaskStatus, regis
   UPDATE_TASK_NAME, UPDATE_TASK_SECURITY, updateTaskAction, updateTaskXml, writeTaskStatus } from "../src/update/system-task.js";
 import { cleanInbox, copyInboxBlob, ensureUpdateInbox, inboxDownloads, inboxEnvelope, inboxRecordPath, INBOX_CAP_BYTES, putInboxBlob, putInboxEnvelope,
   removeOwnInboxFiles, verifiedInbox, verifiedRunningFolder } from "../src/update/update-inbox.js";
-import { runUpdate, runUpdateTask, UP_TO_DATE } from "../src/update/update-cli.js";
+import { parseUpdateArguments, runUpdate, runUpdateTask, UP_TO_DATE } from "../src/update/update-cli.js";
 import { machineFolders, windowsSystemTool } from "../src/windows-system.js";
 
 const windowsOnly = { skip: process.platform !== "win32" && "Windows paths, junctions and file IDs" };
@@ -170,9 +170,12 @@ test("registering the task: a definition in the install folder, removed after; u
   assert.equal(registerUpdateTask(newer, common), "registered");
   // Turned off by an administrator (schtasks /change /disable): left so, unless one asks for it.
   tasks.state.task = tasks.state.task.replace("<Enabled>true</Enabled>\r\n    <Hidden>", "<Enabled>false</Enabled>\r\n    <Hidden>");
+  const disabled = tasks.state.task;
   assert.equal(queryUpdateTask(common).enabled, false);
   assert.equal(registerUpdateTask(PATHS, common), "disabled");
   assert.equal(registerUpdateTask(newer, common), "disabled");
+  assert.equal(tasks.state.task, disabled, "even a runtime change leaves the disabled definition intact");
+  assert.equal(tasks.state.created.length, 2, "no registration attempted while disabled");
   assert.equal(registerUpdateTask(newer, { ...common, force: true }), "registered");
   assert.equal(queryUpdateTask(common).enabled, true);
 
@@ -574,7 +577,22 @@ test("the task refuses to run a copy, or a runtime, outside Program Files\\Wingm
   assert.equal(readTaskStatus(root), null, "nothing written");
 });
 
-test("an update an administrator approves turns the task on; update-task on, off and status", windowsOnly, async (t) => {
+test("machine setup uses update-task on with an option older releases can skip", async (t) => {
+  const tools = standIn();
+  const runtimeDirectory = folder(t);
+  const setup = ["on", "--runtime-dir", runtimeDirectory, "--keep-disabled"];
+  // Older releases accept 'on' and pass the rest to the ordinary update parser.
+  const warnings = [];
+  const parsed = parseUpdateArguments(setup.slice(1), { warn: (line) => warnings.push(line) });
+  assert.equal(parsed.runtimeDirectory, runtimeDirectory);
+  assert.deepEqual(warnings, ["Gizmo: ignoring --keep-disabled, which this release does not know."]);
+  const options = { root: folder(t), write: () => {}, platform: "win32", run: tools.run, folders: { programFiles: PF, programData: "C:\\ProgramData" } };
+  assert.equal(await runUpdateTask(["on", "--keep-disabled"], options), 2, "--runtime-dir is required");
+  assert.equal(await runUpdateTask(setup, options), 1, "machine installation still required");
+  assert.deepEqual(tools.calls, []);
+});
+
+test("an update and machine setup preserve a disabled task until an administrator explicitly turns it on", windowsOnly, async (t) => {
   const { folders, root, runtime, runtimeDirectory, env, inbox } = machine(t);
   const tools = standIn();
   const lines = [];
@@ -585,12 +603,20 @@ test("an update an administrator approves turns the task on; update-task on, off
   assert.equal(verifiedInbox(root, folders), inbox);
   // Turned off by an administrator: an update does not turn it on again.
   tools.state.task = tools.state.task.replace("<Enabled>true</Enabled>\r\n    <Hidden>", "<Enabled>false</Enabled>\r\n    <Hidden>");
+  const disabled = tools.state.task;
   lines.length = 0;
   await runUpdate(["--runtime-dir", runtimeDirectory], { root, write: (line) => lines.push(line), install, platform: "win32", run: tools.run, env, folders, execPath: runtime });
   assert.ok(lines.includes("Automatic updates stay off: an administrator turned the Gizmo Update task off."), lines.join("\n"));
-  // update-task on: an administrator asks for it.
+  // Both a repair and an unattended reinstall that found the copy up to date run setup.
   lines.length = 0;
   const cli = (args) => runUpdateTask(args, { root, write: (line) => lines.push(line), env, folders, platform: "win32", run: tools.run, execPath: runtime });
+  const setup = ["on", "--runtime-dir", runtimeDirectory, "--keep-disabled"];
+  assert.equal(await cli(setup), 0);
+  assert.match(lines[0], /^Automatic updates stay off/);
+  assert.equal(tools.state.task, disabled);
+  assert.equal(tools.state.created.length, 1);
+  // update-task on: an administrator asks for it.
+  lines.length = 0;
   assert.equal(await cli(["on", "--runtime-dir", runtimeDirectory]), 0);
   assert.match(lines.join("\n"), /^Automatic updates are on: Windows installs/);
   assert.equal(queryUpdateTask({ run: tools.run, platform: "win32", env }).enabled, true);
@@ -602,5 +628,9 @@ test("an update an administrator approves turns the task on; update-task on, off
   assert.deepEqual([status.task.exists, status.task.enabled, status.inbox], [true, true, inbox]);
   assert.equal(await cli(["off"]), 0);
   assert.equal(tools.state.task, null);
+  lines.length = 0;
+  assert.equal(await cli(setup), 0);
+  assert.match(lines[0], /^Automatic updates are on/);
+  assert.equal(queryUpdateTask({ run: tools.run, platform: "win32" }).enabled, true, "setup creates a missing task");
   assert.equal(await cli(["restart"]), 2);
 });

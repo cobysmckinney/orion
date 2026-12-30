@@ -866,7 +866,10 @@ test("install.ps1 installs under Program Files as an administrator, running only
   assert.ok(installer.indexOf("'      if ($lockRunning) { try { Lock-RunningFolder $running } catch { } }',") > installer.indexOf("$task.WaitForExit()"), "after update-task on moved the records");
   // Then the Wingman Update task (#729): the installed copy's own launcher on
   // the runtime under Program Files, only after install.mjs succeeded.
-  assert.match(installer, /\$taskLauncher = Join-Path \$directory 'src\\main\.js'\r?\n\s+\$taskArguments = \(@\(\$taskLauncher, 'update-task', 'on', '--runtime-dir', \$runtimes\)/);
+  assert.match(installer, /\$taskLauncher = Join-Path \$directory 'src\\main\.js'\r?\n\s+\$taskArguments = \(@\(\$taskLauncher, 'update-task', 'on', '--runtime-dir', \$runtimes, '--keep-disabled'\)/,
+    "use the action older releases accept and ask new releases to keep a disabled task off");
+  assert.equal(installer.match(/'update-task'/g)?.length, 1, "repairs and up-to-date reinstalls use the same command");
+  assert.match(installer, /elseif \(\$taskSaid\.StartsWith\('Automatic updates stay off'\)\) \{ Write-Host '[^']*administrator[^']*'/);
   assert.ok(installer.includes("\"      if (($(ConvertTo-Literal $taskLauncher) -ieq (Join-Path `$orionFolder 'app\\src\\main.js')) -and ($(ConvertTo-Literal $runtime.Path) -like (Join-Path `$orionFolder 'electron\\*\\electron.exe'))) {\","),
     "only the launcher and runtime under the Program Files Windows names");
   assert.ok(installer.includes("\"        `$task = Start-Process -FilePath $(ConvertTo-Literal $runtime.Path) -ArgumentList $(ConvertTo-Literal $taskArguments) -NoNewWindow -PassThru"), installer);
