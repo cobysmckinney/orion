@@ -126,10 +126,11 @@ test("a window a run's page opens long after its last action is still the run's 
 });
 
 // A download as Electron's will-download hands it over.
-function downloadFrom(contents, name) {
+function downloadFrom(contents, name, overrides = {}) {
   const item = Object.assign(new EventEmitter(), {
     getFilename: () => name, getTotalBytes: () => 10, getReceivedBytes: () => 10, setSavePath(path) { this.path = path; },
     cancels: 0, cancel() { this.cancels++; this.emit("done", {}, "cancelled"); },
+    ...overrides,
   });
   sessionEvents.emit("will-download", { preventDefault() { item.prevented = true; } }, item, contents);
   return item;
@@ -577,6 +578,111 @@ test("wait_for download after a second action cannot return the first action's f
   } finally { browser.dispose(); }
 });
 
+test("a rejected download destination reaches the action, wait and owning chat's list (#1263)", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "download-refused"),
+    computerForChat: chat => chat === "missing" ? { folder: join(fixture, "absent-bot-folder") } : null });
+  try {
+    for (const chat of ["refused", "missing"]) {
+      browser.showChat(chat);
+      const url = `https://${chat}.example/`;
+      const { tab } = await browser.run("open", { url }, { chat });
+      const contents = contentsOf(url);
+      const first = chat === "refused" && downloadFrom(contents, "first.csv");
+      if (first) first.emit("done", {}, "completed");
+      let item, attempts = 0;
+      contents.onCommand = async method => {
+        if (method === "Input.dispatchKeyEvent" && !item) {
+          item = downloadFrom(contents, "../report.csv", {
+            setSavePath(path) { attempts++; throw new Error(`private reason at ${path}`); },
+          });
+        }
+        return {};
+      };
+      const action = await browser.run("press", { tab, key: "Enter" }, { chat });
+      assert.equal(item.prevented, true);
+      assert.equal(attempts, first ? 1 : 0, "an unavailable bot folder never falls back to another destination");
+      assert.equal(item.listenerCount("done"), 0);
+      assert.equal(action.downloads?.length, 1);
+      const [failed] = action.downloads;
+      assert.equal(failed.name, "report.csv");
+      assert.equal(failed.state, "interrupted");
+      assert.equal(failed.bytes, 0);
+      assert.match(failed.error, /destination|folder/i);
+      assert.doesNotMatch(failed.error, /private reason|absent-bot-folder|report\.csv/);
+      assert.equal("path" in failed, false);
+      assert.equal(action.downloads_note, undefined);
+      const waited = await browser.run("wait_for", { tab, download: true, timeout_ms: 1 }, { chat });
+      assert.equal(waited.satisfied, true);
+      assert.deepEqual(waited.download, failed);
+      assert.equal(waited.note, undefined);
+      const { downloads } = await browser.run("downloads", {}, { chat });
+      assert.deepEqual(downloads[0], { ...failed, tab });
+      assert.equal(downloads.length, first ? 2 : 1);
+      if (first) assert.equal(downloads[1].path, first.path);
+      const [shown] = browser.view().downloads;
+      assert.equal(shown.state, failed.state);
+      assert.equal(browser.user.cancelDownload(shown.id), false);
+      assert.throws(() => browser.user.showDownload(shown.id), /not available/);
+    }
+    assert.deepEqual((await browser.run("downloads", {}, { chat: "another" })).downloads, []);
+  } finally { browser.dispose(); }
+});
+
+test("a rejected popup download stays with its opener's action even while another tab is busy", { skip }, async t => {
+  const { browser, caller, open, wait, start } = downloadRace(t, "rejected-popup");
+  const opener = open("export"), other = open("other");
+  const finish = await start(opener), finishOther = await start(other);
+  const popup = await pageOpens(opener.contents, "https://export.example/report");
+  const popupTab = browser.view().activeTabId;
+  const item = downloadFrom(popup, "report.csv", { setSavePath() { throw new Error("private reason"); } });
+  assert.equal(item.prevented, true);
+  assert.equal((await finishOther()).downloads, undefined);
+  const [failed] = (await finish()).downloads;
+  assert.equal(failed.state, "interrupted");
+  assert.match(failed.error, /destination/);
+  assert.equal("path" in failed, false);
+  assert.deepEqual((await wait(opener.tab)).download, failed);
+  assert.deepEqual((await wait(popupTab)).download, failed);
+  assert.equal((await wait(other.tab)).download, undefined);
+  assert.deepEqual((await browser.run("downloads", {}, caller)).downloads, [{ ...failed, tab: popupTab }]);
+});
+
+test("the downloads list only gives a path for a completed file (#1263)", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "download-paths") });
+  try {
+    const url = "https://files.example/";
+    const { tab } = await browser.run("open", { url });
+    const contents = contentsOf(url);
+    for (const state of ["progressing", "cancelled", "interrupted", "completed"]) {
+      const item = downloadFrom(contents, `${state}.csv`);
+      if (state !== "progressing") item.emit("done", {}, state);
+      const [listed] = (await browser.run("downloads", {})).downloads;
+      assert.equal(listed.tab, tab);
+      assert.equal(listed.state, state);
+      if (state === "completed") assert.equal(listed.path, item.path);
+      else assert.equal("path" in listed, false, state);
+    }
+  } finally { browser.dispose(); }
+});
+
+test("a full list of ongoing downloads still records a late destination failure (#1263)", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "download-busy") });
+  try {
+    const url = "https://busy.example/";
+    const { tab } = await browser.run("open", { url });
+    const contents = contentsOf(url);
+    for (let i = 0; i < 20; i++) downloadFrom(contents, `active-${i}.csv`);
+    await browser.run("press", { tab, key: "Enter" });
+    const refused = downloadFrom(contents, "late.csv", { setSavePath() { throw new Error("refused"); } });
+    assert.equal(refused.prevented, true);
+    const waited = await browser.run("wait_for", { tab, download: true, timeout_ms: 1 });
+    assert.equal(waited.satisfied, true);
+    assert.equal(waited.download.name, "late.csv");
+    assert.match(waited.download.error, /destination/);
+    assert.equal(browser.view().downloads.filter(item => item.state === "progressing").length, 20);
+  } finally { browser.dispose(); }
+});
+
 test("closing a chat or ending a run stops only its unfinished downloads, including a late start", { skip }, async () => {
   const browser = createBrowserManager({ profilePath: join(fixture, "download-lifetime") });
   try {
@@ -602,6 +708,7 @@ test("closing a chat or ending a run stops only its unfinished downloads, includ
     assert.deepEqual([first.cancels, second.cancels, finished.cancels], [1, 0, 0]);
     assert.deepEqual((await browser.run("downloads", {}, { chat: "a" })).downloads, [], "a new profile starts with an empty list");
     assert.equal(downloadFrom(undefined, "unowned.pdf").prevented, true);
+    assert.deepEqual((await browser.run("downloads", {})).downloads, [], "unowned and late events leave no download record");
     browser.endChat("b");
     assert.equal(second.cancels, 1);
   } finally { browser.dispose(); }

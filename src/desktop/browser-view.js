@@ -184,28 +184,38 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // A late or unowned response must never fall back to the shared profile.
     const from = contents && [...tabs.values()].find(tab => !tab.unloaded && tab.view.webContents === contents);
     if (disposed || !from || contents.isDestroyed()) { event.preventDefault(); return; }
+    // The popup can start its transfer after the opener's call returns.
+    // Capture the action even if Electron rejects the destination and
+    // discards the item without a done event.
+    const action = from.downloadAction;
+    const entry = { id: `d${nextDownload++}`, name: "download", state: "progressing", received: 0, total: 0,
+      tab: from.id, scope: from.scope, action,
+      host: hostOf(linkAddress(safeCall(() => item.getURL()))),
+      byAgent: Boolean(from.run || agentCaused(from) || (action && action.tab !== from.id)) };
     // Refuse the download if the bot's folder is unavailable. A different
     // bot's folder or the user's Downloads would be the wrong destination.
-    let path;
     try {
+      entry.name = safeFileName(item.getFilename());
+      entry.total = item.getTotalBytes();
       const folder = profiles.downloads(from.scope, app.getPath("downloads"));
-      path = uniquePath(folder, safeFileName(item.getFilename()), candidate => downloadPathTaken(candidate, downloads));
+      const path = uniquePath(folder, entry.name, candidate => downloadPathTaken(candidate, downloads));
       item.setSavePath(path);
-    } catch { event.preventDefault(); return; }
-    // The source tab and the action that led to it are fixed here. A
-    // popup can start its transfer long after the opener's call returned.
-    const action = from.downloadAction;
-    const entry = { id: `d${nextDownload++}`, name: basename(path), path, state: "progressing", received: 0, total: item.getTotalBytes(),
-      tab: from.id, scope: from.scope, action,
-      // Where it came from (the site, for the panel's list), and whether
-      // Gizmo's action started it.
-      host: hostOf(linkAddress(safeCall(() => item.getURL()))), byAgent: Boolean(from.run || agentCaused(from) || (action && action.tab !== from.id)) };
+      entry.path = path;
+      entry.name = basename(path);
+    } catch {
+      event.preventDefault();
+      entry.state = "interrupted";
+      entry.error = "Gizmo could not set the download destination. Check that the Downloads folder is available and writable.";
+    }
+    // Keep this result even when every older download is still in progress.
+    trimDownloads(downloads, MAX_DOWNLOADS - 1);
     downloads.unshift(entry);
     from.driver.navigationEvent("download");
-    trimDownloads(downloads, MAX_DOWNLOADS);
-    downloadItems.set(entry.id, item);
-    item.on("updated", () => { entry.received = item.getReceivedBytes(); entry.total = item.getTotalBytes(); publishSoon(); });
-    item.once("done", (_done, state) => { downloadItems.delete(entry.id); entry.state = state; entry.received = item.getReceivedBytes(); publish(); });
+    if (entry.state === "progressing") {
+      downloadItems.set(entry.id, item);
+      item.on("updated", () => { entry.received = item.getReceivedBytes(); entry.total = item.getTotalBytes(); publishSoon(); });
+      item.once("done", (_done, state) => { downloadItems.delete(entry.id); entry.state = state; entry.received = item.getReceivedBytes(); publish(); });
+    }
     publish();
   }
 
@@ -1525,7 +1535,10 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
 
   // A download as the agent is told of it: its name, state and size, and
   // where it is once complete. Never its contents.
-  const agentDownload = ({ name, path, state, received, total }) => ({ name, state, bytes: received, ...(total ? { total_bytes: total } : {}), ...(state === "completed" ? { path } : {}) });
+  const agentDownload = ({ name, path, state, received, total, error }) => ({
+    name, state, bytes: received, ...(total ? { total_bytes: total } : {}),
+    ...(state === "completed" ? { path } : {}), ...(error ? { error } : {}),
+  });
 
   function downloadNote(entries) {
     const waiting = entries.some((entry) => entry.state === "progressing");
@@ -1600,7 +1613,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     if (operation === "status") return { ok: true, available: true, tabs: agentTabs(scope).length, opened_by_orion: agentOpened(scope), max_tabs: maxChatTabs, panel_open: panelBounds !== null };
     if (operation === "tabs") return { ok: true, tabs: agentTabs(scope).map(describeTab) };
     if (operation === "downloads") {
-      return { ok: true, downloads: downloads.filter((entry) => entry.scope === scope).map(({ name, path, state, received, total, tab }) => ({ name, path, state, bytes: received, ...(total ? { total_bytes: total } : {}), ...(tab ? { tab } : {}) })) };
+      const own = downloads.filter(entry => entry.scope === scope);
+      return { ok: true, downloads: own.map(entry => ({ ...agentDownload(entry), tab: entry.tab })) };
     }
     if (BOOKMARK_OPERATIONS.has(operation)) return bookmarkOperation(operation, args, scope);
     if (operation === "open") {
