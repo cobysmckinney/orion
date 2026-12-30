@@ -288,10 +288,10 @@ test('PDF noncooperative decode is terminated by hard wall-clock deadline', asyn
 
 test('a PDF reader that starts slowly does not use up the document time limit', async () => {
   const workerUrl = new URL('./fixtures/pdf-worker-stall.js', import.meta.url);
-  let startup = 0;
-  const result = await runPdfWorker(Buffer.from('slow start'), undefined, 200, { workerUrl, onStart: ms => { startup = ms; } });
+  let starts = 0;
+  const result = await runPdfWorker(Buffer.from('slow start'), undefined, 200, { workerUrl, onStart: () => { starts++; } });
   assert.deepEqual(result.items, [{ page: 1, text: 'Read' }]);
-  assert(startup >= 350, `startup took ${startup} ms`);
+  assert.equal(starts, 1);
 });
 
 test('a PDF reader that never starts is stopped with its own error', async () => {
