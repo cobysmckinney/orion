@@ -128,22 +128,39 @@ export function teamScope() {
 
 const currentGeneration = (data, generation) => (data.generation ?? null) === generation;
 
-// A question on the board belongs only to its two participants. Failed
-// invitations, cancelled boards and private task details never reach here.
-export function recordTeamTask({ ids, followUps, partial, generation = teamState().generation }, eligible) {
-  return store.updateAsync(data => {
+// Count a task once per pair, even for questions in both directions.
+// Only the updated revisions are candidates for this task's idle chat.
+export async function recordTeamTask({ exchanges, generation = teamState().generation }, eligible) {
+  let recorded;
+  await store.updateAsync(data => {
     if (data.scope === "off" || !currentGeneration(data, generation) || !eligible()) return;
     const bots = speakers();
-    const participants = ids.filter(id => bots.has(id));
-    if (participants.length < 2) return;
-    for (const pairIds of combinations(participants)) {
-      const pair = find(data, pairIds) ?? initial(pairIds);
-      const followed = followUps.some(([a, b]) => pairIds.includes(a) && pairIds.includes(b));
-      data = replace(data, { ...pair, tasks: pair.tasks + 1, partial: pair.partial + Number(partial),
-        followUps: pair.followUps + Number(followed) });
+    const existing = new Map(data.pairs.map(pair => [key(pair.ids), pair]));
+    const changes = new Map();
+    for (const { sender, recipient, partial, followUp } of exchanges) {
+      if (sender === recipient || !bots.has(sender) || !bots.has(recipient)) continue;
+      const ids = [sender, recipient].sort();
+      const name = key(ids);
+      const pair = existing.get(name) ?? initial(ids);
+      // Counting a task changes the pair's revision, never its roles'.
+      const next = changes.get(name) ?? { ...pair, id: randomUUID(), tasks: pair.tasks + 1,
+        ...(pair.agreed && { agreementId: agreementId(pair) }) };
+      if (partial) next.partial = pair.partial + 1;
+      if (followUp) next.followUps = pair.followUps + 1;
+      changes.set(name, next);
     }
-    return data;
+    if (!changes.size) return;
+    const pairs = [...changes.values()];
+    recorded = new Set(pairs.map(pair => pair.id));
+    // Keep every untouched revision in order. A pending discussion
+    // still needs its original id when it comes back to save.
+    for (const [name, pair] of existing) {
+      if (pairs.length >= MAX_PAIRS) break;
+      if (!changes.has(name)) pairs.push(pair);
+    }
+    return { ...data, pairs };
   });
+  return recorded;
 }
 
 // Start with partners who have worked together, then walk the rest of
@@ -161,12 +178,12 @@ function* introductions(pairs, bots) {
   }
 }
 
-function choosePair({ pairs, introductionCursor = 0 }, ids, bots, attempts) {
+function choosePair({ pairs, introductionCursor = 0 }, recorded, bots, attempts) {
   const available = pair => !pair.suggested && !attempts.includes(attempt(pair.ids));
   // A shared task still prefers the partners who have waited longest
   // for a discussion. It cannot advance the solo introduction queue.
-  if (ids) {
-    const eligible = pairs.filter(pair => pair.ids.every(id => bots.has(id) && ids.includes(id)) && available(pair));
+  if (recorded) {
+    const eligible = pairs.filter(pair => recorded.has(pair.id) && pair.ids.every(id => bots.has(id)) && available(pair));
     const pair = eligible.sort((a, b) => a.lastChat - b.lastChat || b.tasks - a.tasks || b.followUps - a.followUps)[0];
     return { pair };
   }
@@ -183,15 +200,15 @@ function choosePair({ pairs, introductionCursor = 0 }, ids, bots, attempts) {
 
 // Claim the pair before either model request. Two windows or processes
 // cannot start the same conversation or each spend the whole daily cap.
-export async function claimTeamChat(ids, now, eligible, generation = teamState().generation) {
+export async function claimTeamChat(recorded, now, eligible, generation = teamState().generation) {
   let claim = null;
   await store.updateAsync(data => {
-    if (!currentGeneration(data, generation) || data.scope === "off" || (!ids && data.scope !== "all") || !eligible()) return;
+    if (!currentGeneration(data, generation) || data.scope === "off" || (!recorded && data.scope !== "all") || !eligible()) return;
     const day = new Date(now).toISOString().slice(0, 10);
     const attempts = data.day === day && Array.isArray(data.attempts) ? data.attempts : [];
     if (attempts.length >= CHATS_PER_DAY) return;
     const bots = speakers();
-    const { pair, introductionCursor } = choosePair(data, ids, bots, attempts) ?? {};
+    const { pair, introductionCursor } = choosePair(data, recorded, bots, attempts) ?? {};
     if (!pair) return;
     const { conversations, tasks, followUps, partial, agreed } = pair;
     const i = conversations % 2;

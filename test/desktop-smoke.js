@@ -4110,9 +4110,10 @@ try {
   // Exercise a real pending pair without waiting for idle time or asking
   // a provider. Only validated choices can come back from the window.
   const teamwork = await import('../src/learning/teamwork.js');
-  const ids = ['main', 'b1b1b1b1'];
-  await teamwork.recordTeamTask({ ids, partial: false, followUps: [] }, () => true);
-  const pair = await teamwork.claimTeamChat(ids, Date.now(), () => true);
+  const recorded = await teamwork.recordTeamTask({ exchanges: [
+    { sender: 'main', recipient: 'b1b1b1b1', partial: false, followUp: false },
+  ] }, () => true);
+  const pair = await teamwork.claimTeamChat(recorded, Date.now(), () => true);
   assert.ok(await teamwork.saveTeamChat(pair, { first: 'compare', second: 'verify' }, Date.now(), () => 'suggest'));
   await tabKey('model-details', 'ArrowUp');
   await until("document.activeElement?.id === 'settings-tab-behavior' && !!document.querySelector('#settings-panel-behavior [data-setting=MAX_WORKING_CHATS]')");

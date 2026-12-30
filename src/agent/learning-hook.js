@@ -133,7 +133,7 @@ export function installLearningHook(ctx) {
     if (ctx.dependencies.teamChats && ctx.chatId && request.userMessage && !event.headless && !turn.independent &&
         !current.lastUpdate && !info.reviewCorrection && !info.feedback && isCompleted(outcome) &&
         (!turn.boardNote || turn.teamTask)) {
-      offerTeamChat(turn.teamTask && { ...turn.teamTask, partial: outcome === "Partial" }, info.replyId);
+      offerTeamChat(turn.teamTask, info.replyId);
     }
   }
 

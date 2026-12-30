@@ -8,6 +8,7 @@ import { agentFixture, removeTree } from "./helpers/fixture-home.js";
 
 agentFixture("teamwork");
 const { CONFIG_DIR } = await import("../src/constants.js");
+const { MAX_BOTS } = await import("../src/bot-tasks.js");
 const { saveConfig } = await import("../src/config.js");
 const { addApprovalRule } = await import("../src/approvals.js");
 const { createBot, updateBot, deleteBot, deleteBotAsync } = await import("../src/bots.js");
@@ -15,7 +16,7 @@ const { withBotKnowledge } = await import("../src/bot-knowledge.js");
 const { reserveTeamDialogue, takeReflectionSlot } = await import("../src/learning/state.js");
 const { createTeamChats } = await import("../src/learning/team-chats.js");
 const { teamworkView, setTeamScope, decideTeamwork, teamState, teamGuidance,
-  recordTeamTask, claimTeamChat, releaseTeamChat, forgetTeamBot } = await import("../src/learning/teamwork.js");
+  recordTeamTask, claimTeamChat, currentTeamChat, releaseTeamChat, forgetTeamBot } = await import("../src/learning/teamwork.js");
 const file = join(CONFIG_DIR, "learning", "teamwork.json");
 const stored = () => readFileSync(file, "utf8");
 const day = 86_400_000;
@@ -29,7 +30,9 @@ beforeEach(() => {
   b = make("Writer").id;
 });
 
-const board = (ids = [a, b]) => ({ ids, partial: false, followUps: [] });
+const board = ([sender, ...recipients] = [a, b]) => ({
+  exchanges: recipients.map(recipient => ({ sender, recipient, partial: false, followUp: false })),
+});
 const replies = [
   { focus: "draft", message: "I can draft the text. Can you check the facts?" },
   { focus: "verify", message: "I can check the facts and flag any gaps." },
@@ -52,13 +55,18 @@ function fixture(t, options = {}) {
 
 test("history is per pair and the next discussion reverses speakers with the previous roles", async t => {
   const f = fixture(t);
-  f.offer({ board: { ids: [a, b, "main"], partial: true, followUps: [[a, b], [b, a]] } });
+  f.offer({ board: { exchanges: [
+    ...board(["main", a, b]).exchanges,
+    { sender: a, recipient: b, partial: true, followUp: true },
+    { sender: b, recipient: a, partial: false, followUp: true },
+  ] } });
   assert.equal(await f.flush(), "saved");
   const pairs = teamworkView().pairs;
   assert.equal(pairs.length, 3);
   for (const pair of pairs) {
     const specialistPair = !pair.members.some(bot => bot.id === "main");
-    assert.deepEqual([pair.tasks, pair.partial, pair.followUps, pair.conversations], [1, 1, +specialistPair, +specialistPair]);
+    assert.deepEqual([pair.tasks, pair.partial, pair.followUps, pair.conversations],
+      [1, +specialistPair, +specialistPair, +specialistPair]);
   }
   assert.doesNotMatch(stored(), /Analyst|Writer|Private role|draft the text|check the facts/);
   const { members } = pairs.find(pair => pair.agreed);
@@ -138,6 +146,52 @@ test("issued roles survive count updates but not a new agreement with the same w
   assert.equal(active(b), "");
   assert.equal(refresh()(a), "");
   assert.equal(refresh()(b), "");
+});
+
+test("unrelated pairs keep their counters, revisions and pending discussions", async () => {
+  const eligible = () => true;
+  await recordTeamTask(board(), eligible);
+  const original = await recordTeamTask(board(), eligible);
+  const claim = await claimTeamChat(original, epoch, eligible);
+  const [before] = teamworkView().pairs;
+  const recorded = await recordTeamTask({ exchanges: [
+    { sender: "main", recipient: a, partial: true, followUp: false },
+    { sender: "main", recipient: b, partial: false, followUp: false },
+  ] }, eligible);
+  const pairs = teamworkView().pairs;
+  assert.equal(pairs.length, 3);
+  assert.deepEqual(pairs.find(pair => pair.id === before.id), before);
+  assert.equal(currentTeamChat(claim), true);
+  assert.equal(recorded.size, 2);
+  assert.equal(recorded.has(before.id), false);
+  // The older pair has more tasks. Even on a new day, only this
+  // board's actual exchanges can be selected for a new discussion.
+  const next = await claimTeamChat(recorded, epoch + day, eligible);
+  assert.ok(next.pair.ids.includes("main"));
+  assert.equal(next.history.partial, Number(next.pair.ids.includes(a)));
+  await recordTeamTask(board([b, a]), eligible);
+  assert.equal(currentTeamChat(claim), false, "a new task for this pair supersedes its discussion");
+});
+
+test("a broadcast updates only the assignments in a full history from an older install", async () => {
+  const guests = [a, b, ...Array.from({ length: MAX_BOTS - 2 }, (_, i) => make("Bot" + i).id)];
+  const everyone = ["main", ...guests];
+  const exchanges = everyone.flatMap((_id, index) => board(everyone.slice(index)).exchanges);
+  const all = await recordTeamTask({ exchanges }, () => true);
+  assert.equal(all.size, everyone.length * guests.length / 2);
+  const previous = JSON.parse(stored()).pairs;
+  const broadcast = board(everyone);
+  broadcast.exchanges[0].partial = true;
+  const recorded = await recordTeamTask(broadcast, () => true);
+  const updated = JSON.parse(stored()).pairs;
+  assert.equal(updated.length, previous.length);
+  assert.equal(recorded.size, guests.length);
+  const unrelated = pairs => pairs.filter(pair => !pair.ids.includes("main"));
+  assert.deepEqual(unrelated(updated), unrelated(previous));
+  for (const pair of updated.filter(pair => pair.ids.includes("main"))) {
+    assert.ok(recorded.has(pair.id) && !all.has(pair.id));
+    assert.deepEqual([pair.tasks, pair.partial, pair.followUps], [2, Number(pair.ids.includes(a)), 0]);
+  }
 });
 
 test("Suggest requires an explicit choice, preserves the old roles and refuses stale actions", async t => {
@@ -224,14 +278,15 @@ test("refused reservations in two windows leave both daily attempts available af
 });
 
 test("releasing an unstarted attempt preserves other pairs and the same pair on a new UTC day", async () => {
-  await recordTeamTask(board([a, b, "main"]), () => true);
-  const first = await claimTeamChat([a, b], epoch, () => true);
-  await claimTeamChat([b, "main"], epoch, () => true);
+  const pair = await recordTeamTask(board([a, b]), () => true);
+  const otherPair = await recordTeamTask(board([b, "main"]), () => true);
+  const first = await claimTeamChat(pair, epoch, () => true);
+  await claimTeamChat(otherPair, epoch, () => true);
   const [, other] = JSON.parse(stored()).attempts;
   await releaseTeamChat(first);
   assert.deepEqual(JSON.parse(stored()).attempts, [other]);
-  const late = await claimTeamChat([a, b], epoch, () => true);
-  assert.ok(await claimTeamChat([a, b], epoch + day, () => true));
+  const late = await claimTeamChat(pair, epoch, () => true);
+  assert.ok(await claimTeamChat(pair, epoch + day, () => true));
   const tomorrow = stored();
   await releaseTeamChat(late);
   assert.equal(stored(), tomorrow);
@@ -388,7 +443,7 @@ test("foreground work stops a dialogue without losing the completed board's coun
   const f = fixture(t);
   for (let i = 0; i < 3; i++) await recordTeamTask(board(), () => true);
   let busy = false;
-  f.offer({ board: { ids: [a, b], partial: true, followUps: [[a, b]] },
+  f.offer({ board: { exchanges: [{ sender: a, recipient: b, partial: true, followUp: true }] },
     canRecord: () => true, current: () => !busy });
   busy = true;
   assert.equal(await f.flush(), "skipped");
@@ -471,10 +526,10 @@ test("forget, deletion and a scope change win against late replies", async t => 
   }
   assert.equal(teamworkView().pairs.length, 0);
   assert.ok(!stored().includes(a));
-  await recordTeamTask(board([b, "main"]), () => true);
+  const recorded = await recordTeamTask(board([b, "main"]), () => true);
   deleteBot(b);
   assert.ok(!stored().includes(b));
-  assert.equal(await claimTeamChat([b, "main"], epoch, () => true), null);
+  assert.equal(await claimTeamChat(recorded, epoch, () => true), null);
 });
 
 test("a new deny rule between turns blocks the reply and prevents future exchanges", async t => {
@@ -576,6 +631,16 @@ test("rejected handles use neither daily allowance and do not block eligible par
   assert.equal(takeReflectionSlot(2), false);
 });
 
+test("a board with no eligible exchanges never starts an unrelated introduction", async t => {
+  const f = fixture(t);
+  await setTeamScope("all");
+  const blocked = make("Instructions").id;
+  f.offer({ board: board([a, blocked]) });
+  assert.equal(await f.flush(), "skipped");
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(teamworkView().pairs, []);
+});
+
 test("a sensitive rename pauses hints, preserves Forget and leaves other partners eligible", async t => {
   const f = fixture(t);
   f.offer();
@@ -590,7 +655,7 @@ test("a sensitive rename pauses hints, preserves Forget and leaves other partner
   assert.equal(teamGuidance(original.members)(b), "", "even a stale board cannot use the old hint");
   assert.equal(teamGuidance(paused.members)(b), "");
   f.tomorrow();
-  f.offer({ board: board([a, b, "main"]) });
+  f.offer({ board: board([b, a, "main"]) });
   assert.equal(await f.flush(), "saved");
   assert.ok(f.calls.every(call => !call.prompt.includes(secret) && !call.prompt.includes("Bot~")));
   const [other, unchanged] = teamworkView().pairs;

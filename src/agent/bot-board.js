@@ -557,7 +557,7 @@ export async function startBotBoard(ctx, turn, offered) {
   const replies = new Set();
 
   function ask(sender, target, post) {
-    questions.set(post, { sender, target });
+    questions.set(post, { sender });
     if (!pending.has(target)) pending.set(target, []);
     pending.get(target).push(post);
   }
@@ -624,9 +624,25 @@ export async function startBotBoard(ctx, turn, offered) {
     return savedBotHandoff(handoff, reply, lead.id);
   };
 
-  const participants = new Set([lead.id]);
   board.hintSlots = new Map();
   board.guidance = () => "";
+
+  // Track the assignment and direct questions only after the guest ran.
+  // A declined invitation leaves no record of the proposed partner.
+  function recordExchanges(member, followUp, incoming, partial) {
+    const recipient = member.id;
+    const task = turn.teamTask ??= { exchanges: [], generation };
+    // A guest finishing its draft after hearing back from a peer is
+    // still working on the original assignment from the lead.
+    if (board.assigned.has(recipient) && (!followUp || !incoming.length)) {
+      task.exchanges.push({ sender: lead.id, recipient, partial, followUp: false });
+    }
+    for (const post of incoming) {
+      const { sender, unanswered } = questions.get(post);
+      task.exchanges.push({ sender, recipient, partial: partial || !!unanswered, followUp: true });
+    }
+  }
+
   const calls = new WeakMap();
   let budget, leadSpace, followUps = true;
   // A lead or guest can add seats one at a time. Probe the proposed team
@@ -699,9 +715,12 @@ export async function startBotBoard(ctx, turn, offered) {
     // Cancelling the parent request throws before reaching this point.
     if (previous) board.contacted.add(member.id);
     const result = postOf(report);
-    if (result.message) participants.add(member.id);
-    else for (const post of incoming) unanswered(post, member);
-    if (result.status !== "complete") turn.current.helpersPartial = true;
+    if (!result.message) {
+      for (const post of incoming) unanswered(post, member);
+    }
+    const partial = result.status !== "complete";
+    recordExchanges(member, followUp, incoming, partial);
+    if (partial) turn.current.helpersPartial = true;
     const post = { from: tag(member), ...result };
     posts.push(post);
     // A second question for a guest already queued for approval must
@@ -827,12 +846,7 @@ export async function startBotBoard(ctx, turn, offered) {
     askedByLead.add(post);
     ask(lead.id, member.id, post);
     const { post: reply } = await respond(member, true, signal, step);
-    updateTeamTask();
     return reply;
-  }
-  function updateTeamTask() {
-    if (participants.size > 1) turn.teamTask = { ids: [...participants], generation,
-      followUps: [...questions.values()].filter(({ target }) => participants.has(target)).map(({ sender, target }) => [sender, target]) };
   }
   function fitOutstanding() {
     if (!outstanding || !budget) return;
@@ -842,7 +856,6 @@ export async function startBotBoard(ctx, turn, offered) {
     leadSpace = Math.min(budget.lead, ctx.rootRequestRoom(probe, turn.history, budget.lead));
   }
   function refreshBoard() {
-    updateTeamTask();
     if (posts.length || outstanding || invitations.notices.length) turn.boardNote = boardNote;
     // Each new seat gets its own approval and fit check. It does not
     // require space for a second reply from an existing guest.

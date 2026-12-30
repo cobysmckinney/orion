@@ -18,11 +18,14 @@ export function teamLearningAllowed(policy = machinePolicy()) {
 
 async function exchange(job, signal, now) {
   const eligible = () => !signal.aborted && job.current() && teamLearningAllowed(job.policy);
-  if (!await job.recorded || !eligible()) return "skipped";
+  // Only a solo task can introduce a new pair. A board with no
+  // eligible exchanges cannot fall back to an introduction.
+  const pairIds = await job.recorded;
+  if ((job.recorded && !pairIds) || !eligible()) return "skipped";
   return job.withModel(signal, async call => {
     const { dailyLimit } = readLearningConfig();
     if (!eligible() || dailyLimit < 2) return "skipped";
-    const claim = await claimTeamChat(job.ids, now(), eligible, job.generation);
+    const claim = await claimTeamChat(pairIds, now(), eligible, job.generation);
     if (!claim) return "skipped";
     let reserved = false;
     try {
@@ -105,8 +108,8 @@ export function createTeamChats({ idleMs = 90_000, now = Date.now, changed = () 
     const mode = readLearningConfig().mode;
     const canRecord = job.canRecord ?? job.current;
     const recorded = board ? recordTeamTask({ ...board, generation }, () => canRecord() && teamLearningAllowed(job.policy))
-      .then(saved => { if (saved) changed(); return !!saved; }).catch(() => false) : true;
-    if (board || !pending?.ids) pending = { ...job, mode, generation, ids: board?.ids, recorded };
+      .then(saved => { if (saved) changed(); return saved; }).catch(() => false) : null;
+    if (board || !pending?.recorded) pending = { ...job, mode, generation, recorded };
     schedule();
   }
 

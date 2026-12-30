@@ -122,7 +122,9 @@ When you use **All**, Gizmo may share shorter excerpts between bots or skip foll
 
 ## How bots learn to work together
 
-After a shared task, Gizmo waits for 90 seconds of quiet in the desktop app. One pair can then chat about how to divide the next job. For example, @Inbox might offer to flag urgent requests and @Research might offer to check the facts. When you invite them together again, each sees those roles as suggestions. Your new request takes priority.
+After a shared task, Gizmo waits for 90 seconds of quiet in the desktop app. One pair can then chat about how to divide the next job. For example, if @Inbox asked @Research a question, @Inbox might offer to flag urgent requests and @Research might offer to check the facts. When you invite them together again, each sees those roles as suggestions. Your new request takes priority.
+
+Gizmo counts the lead’s assignments and questions between bots. Each pair gets one count per task, even if both bots ask questions. Inviting everyone with **All** leaves unrelated pairs’ histories alone. An incomplete exchange counts against just that pair.
 
 In **Settings → Behavior → Teamwork**, expand a pair to see its roles and how many tasks it has finished in full since saving them. The bots use recent outcomes to decide whether to keep the split or try a different one.
 
