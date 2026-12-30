@@ -1,0 +1,1 @@
+If you reopen Gizmo while an earlier window finishes work in the background, only the new window can confirm a successful start. This keeps automatic recovery available if the new window fails to open.

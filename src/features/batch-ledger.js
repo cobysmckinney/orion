@@ -17,10 +17,11 @@
 import { existsSync, lstatSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { isAbsolute, dirname, extname, parse } from "node:path";
-import { resolveAbsPath, canonicalPath, describeProtection } from "../paths.js";
+import { resolveAbsPath, canonicalPath, sameFile, describeProtection } from "../paths.js";
 import { destinationRefusal, rememberDestination, replaceableFile, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
 import { collectCsvBatch } from "../document-extraction.js";
-import { createBatch, resumeBatch, interpretBatch, accountBatch, reconcileBatchEffect, bindBatchSource, LINKED_TOOLS } from "./batch-accounting.js";
+import { createBatch, resumeBatch, interpretBatch, accountBatch, reconcileBatchEffect, reconcileBatchEvidence,
+  bindBatchSource, LINKED_TOOLS, SOURCE_PARAMETER_KEYS } from "./batch-accounting.js";
 import { batchField } from "./session-fields.js";
 
 const INPUT_KEYS = ['path', 'id_column', 'method_version', 'parameters', 'revision', 'results', 'max_items', 'start'];
@@ -66,11 +67,11 @@ function batchInput(args, { taskId, signal }) {
   let parameters;
   try { parameters = JSON.parse(args.parameters); } catch { throw new Error('Invalid batch parameters: not valid JSON.'); }
   if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters) ||
-      ['source_sha256', 'source_path_sha256', 'id_column'].some(key => Object.hasOwn(parameters, key))) throw new Error('Invalid batch parameters.');
+      SOURCE_PARAMETER_KEYS.some(key => Object.hasOwn(parameters, key))) throw new Error('Invalid batch parameters.');
   const { source, sha } = collectCsvBatch(args, { signal });
-  return { taskId, methodVersion: args.method_version,
-    parameters: { ...parameters, source_sha256: sha,
-      source_path_sha256: createHash('sha256').update(resolveAbsPath(args.path)).digest('hex'), id_column: args.id_column }, source };
+  return { taskId, methodVersion: args.method_version, parameters, source,
+    sourceFields: { source_sha256: sha, source_path_sha256: createHash('sha256').update(resolveAbsPath(args.path)).digest('hex'),
+      id_column: args.id_column } };
 }
 
 const validDestination = (path) => typeof path === 'string' && isAbsolute(path) && path.length <= 4096 && !/[\x00-\x1f\x7f]/.test(path);
@@ -120,6 +121,7 @@ function fileLink(tool, row, sourceArgs, signal) {
   }
   // Reject aliases for this action before reserving its ID. Other rows may
   // have invalid destinations without blocking an independent valid row.
+  if (sameFile(destination, resolveAbsPath(sourceArgs.path))) throw new Error('Batch destination must not be the source CSV.');
   if (pathHasSymlink(destination)) throw new Error('Batch destination contains a symlink.');
   try {
     const stats = lstatSync(destination);
@@ -155,7 +157,7 @@ const handlers = {
       const input = batchInput(args, context);
       const started = state.ledger ? resumeBatch(state.ledger, input) : createBatch(input);
       // Later calls may name only the revision: the ledger keeps the source.
-      const next = bindBatchSource(started, { path: resolveAbsPath(args.path), idColumn: args.id_column, parameters: JSON.parse(args.parameters) });
+      const next = bindBatchSource(started, { path: resolveAbsPath(args.path), idColumn: args.id_column, parameters: input.parameters });
       context.signal.throwIfAborted();
       state.ledger = next;
       return { action: 'batch_started', ...batchStatus(next) };
@@ -244,7 +246,7 @@ function exportTarget({ output_path: value, overwrite }, sourcePath) {
   const target = resolveAbsPath(value);
   const protection = describeProtection(target);
   if (protection) throw new Error(protection);
-  if (sourcePath && canonicalPath(target) === canonicalPath(resolveAbsPath(sourcePath))) throw new Error('output_path must not be the source CSV.');
+  if (sourcePath && sameFile(target, resolveAbsPath(sourcePath))) throw new Error('output_path must not be the source CSV.');
   if (pathHasSymlink(target)) throw new Error('output_path contains a symbolic link.');
   let stats = null;
   try { stats = lstatSync(target); } catch (err) { if (err.code !== 'ENOENT') throw err; }
@@ -287,7 +289,9 @@ const csvCell = value => {
 // One line per source row, in source order: its ID (under the source's ID
 // column name), decision, label and the recorded effect of its linked call.
 export function resultsCsv(ledger) {
-  const lines = [[ledger.binding.idColumn, 'decision', 'label', 'effect'],
+  const { idColumn } = ledger.binding;
+  const columns = ['decision', 'label', 'effect'].map(name => name === idColumn ? `result_${name}` : name);
+  const lines = [[idColumn, ...columns],
     ...ledger.rows.map(row => [row.id, row.decision, row.label ?? '', row.effect?.state ?? ''])];
   return `${lines.map(cells => cells.map(csvCell).join(',')).join('\r\n')}\r\n`;
 }
@@ -329,10 +333,8 @@ const dispatch = {
   // Each row's effect follows its linked action's recorded outcome.
   afterEvidence(evidence, { state }) {
     if (!state.ledger) return;
-    for (const row of state.ledger.rows) {
-      const action = evidence.actions.find(item => item.id === row.effect?.actionId);
-      if (action) state.ledger = reconcileBatchEffect(state.ledger, row.id, action);
-    }
+    const next = reconcileBatchEvidence(state.ledger, evidence.actions);
+    if (next !== state.ledger) state.ledger = next;
   },
 };
 
@@ -411,8 +413,12 @@ export default {
   session: {
     ...batchField,
     save: state => state?.ledger ?? null,
-    restore(state, value, { taskId }) {
-      if (state) state.ledger = value != null && value.taskId === taskId ? value : null;
+    restore(state, value, { taskId, taskEvidence }) {
+      if (!state) return;
+      state.ledger = value != null && value.taskId === taskId ? value : null;
+      // A correction may be the very first call after resuming an older
+      // ledger that counted an unchanged edit as applied.
+      if (state.ledger && taskEvidence) dispatch.afterEvidence(taskEvidence, { state });
     },
   },
   createState: () => ({ ledger: null }),

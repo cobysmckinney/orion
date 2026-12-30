@@ -3,6 +3,7 @@
 // without closing the tab, and later open it again behind its normal queue.
 import { isWebUrl } from "../browser/operations.js";
 import { recordDiagnostic } from "../diagnostics.js";
+import { notExecuted } from "../tool-results.js";
 
 export const BLANK = "about:blank";
 
@@ -14,24 +15,43 @@ export function detachView(tab) {
   try { host.contentView.removeChildView(tab.view); } catch { /* the window is going */ }
 }
 
-export function createTabLifecycle({ tabs, downloads, maxLoadedTabs, viewScope, chatWorking, livePage, reconnect, placeAll, publishSoon }) {
+export function createTabLifecycle({ tabs, downloads, maxLoadedTabs, restoreTimeoutMs = 20_000, viewScope, chatWorking, livePage, reconnect, placeAll, publishSoon }) {
   // A pending address belongs only to the page that was opening when it
   // was requested. A tab woken after unloading has a different page.
-  async function loadWhenReady(tab, url, { restore = false } = {}) {
+  async function loadWhenReady(tab, url, restore = null) {
     const view = tab.view;
-    const pending = { url };
+    const reloading = tab.reloading;
+    const pending = restore ?? { url };
     tab.pendingAddress = pending;
+    let loaded = false;
     try {
       await tab.ready;
       if (tab.pendingAddress !== pending || !livePage(tab, view)) return;
+      if (reloading) pending.landing = Promise.withResolvers();
       if (restore) await tab.restorePage(url);
       else await view.webContents.loadURL(url);
-    } catch { /* a navigation can be cancelled; did-fail-load reports errors */ }
-    finally { if (tab.pendingAddress === pending) tab.pendingAddress = null; }
+      loaded = true;
+    } catch (error) {
+      // A redirect may commit on either side of the original load's
+      // rejection. Wait for a main-frame result, still bounded by wake.
+      if (pending.landing && tab.pendingAddress === pending && (error?.code === "ERR_ABORTED" || error?.errno === -3)) {
+        loaded = (await Promise.race([pending.landing.promise, reloading.loaded.promise])) === true;
+      }
+    }
+    // A new address entered in the panel takes over the restore queue.
+    // Only that address can release it, even if the old load settles last.
+    if (tab.pendingAddress !== pending) return;
+    tab.pendingAddress = null;
+    if (!reloading || tab.reloading !== reloading || !livePage(tab, view)) return;
+    if (!loaded) {
+      tab.opening = false;
+      publishSoon();
+    }
+    reloading.loaded.resolve(loaded ? undefined : notExecuted("The page could not be restored. Navigate to it again.", { tab: tab.id }));
   }
 
   const loadedCount = () => [...tabs.values()].filter((tab) => !tab.unloaded && !tab.view.webContents.isDestroyed()).length;
-  const downloading = (tab) => downloads.some((entry) => entry.state === "progressing" && (entry.tab === tab.id || entry.via === tab.id));
+  const downloading = (tab) => downloads.some((entry) => entry.state === "progressing" && (entry.tab === tab.id || entry.action?.tab === tab.id));
 
   // A tab that may be unloaded: of a chat out of view that is not working,
   // and with nothing waiting in it. A run's tabs and the chat in view's never are.
@@ -89,11 +109,25 @@ export function createTabLifecycle({ tabs, downloads, maxLoadedTabs, viewScope, 
       // background work still needs the page to finish loading (#995).
       const reloading = { url, title, loaded: Promise.withResolvers(), show: Promise.withResolvers() };
       tab.reloading = reloading;
-      tab.queue = reloading.loaded.promise.then(() => {
+      const timer = setTimeout(() => {
+        reloading.loaded.resolve(notExecuted("Restoring the page timed out. Navigate to it again.", { tab: tab.id, timed_out: true }));
+        // Never stop a newer navigation. If preparation is still in
+        // progress this also prevents the expired restore from starting.
+        if (tab.pendingAddress !== reloading || !livePage(tab)) return;
+        tab.pendingAddress = null;
+        tab.opening = false;
+        try { contents.stop(); } catch { /* the page went away */ }
+        publishSoon();
+      }, restoreTimeoutMs);
+      tab.queue = reloading.loaded.promise.then(failure => {
+        clearTimeout(timer);
+        // Every call queued during this restore keeps its own reference
+        // to it. The next call after it ends gets a fresh chance.
+        reloading.failure = failure;
         reloading.show.resolve();
         if (tab.reloading === reloading) tab.reloading = null;
       });
-      loadWhenReady(tab, url, { restore: true }).then(reloading.loaded.resolve);
+      void loadWhenReady(tab, url, reloading);
     }
     placeAll();
     publishSoon();

@@ -9,6 +9,7 @@
 import { zipParts } from "../ooxml-package.js";
 import { xmlTree, child, children, path, descendants, textOf, relationshipsOf, integer } from "./xml-tree.js";
 import { OFFICE_THEME_COLORS } from "./office-colors.js";
+import { sliceProblem } from "./chart-values.js";
 
 const MAX_PREVIEW_SLIDES = 300;
 const MAX_ELEMENTS = 400;
@@ -249,6 +250,7 @@ const CHART_KINDS = { barChart: "bar", bar3DChart: "bar", lineChart: "line", lin
 // A chart shows at most this many points per series; a point index the file
 // states past it (or past the cache's own ptCount) is skipped.
 const MAX_CHART_POINTS = 10_000;
+const MAX_CHART_SERIES = 24;
 
 // A series can hold literal points or the cached values of a reference.
 // Both forms use the same point indexes and bounds.
@@ -267,14 +269,11 @@ const chartPoints = (holder) => {
 
 const numericPoint = (text) => text?.trim() && Number.isFinite(Number(text)) ? Number(text) : null;
 
-// The first plot of a chart part: its kind, categories and series.
-export function chartOf(xml, look, check) {
-  const space = xmlTree(xml, check);
-  const plotArea = path(space, "chart", "plotArea");
-  const plot = plotArea?.children.find((item) => CHART_KINDS[item.name]);
-  if (!plot) return null;
+// Keep each plot's axes, categories and series together. A target line can
+// have a different scale from the bars it crosses.
+function plotOf(plot, items, look) {
   const kind = CHART_KINDS[plot.name];
-  const series = children(plot, "ser").slice(0, 24).map((item, index) => {
+  const series = items.map((item, index) => {
     const values = chartPoints(child(item, kind === "scatter" ? "yVal" : "val")).map(numericPoint);
     const axis = child(item, kind === "scatter" ? "xVal" : "cat");
     const properties = child(item, "spPr");
@@ -287,13 +286,12 @@ export function chartOf(xml, look, check) {
       color: (["line", "scatter"].includes(kind) ? stroke : null) ?? (color && color !== "none" ? color : null),
       pointColors: Array.from({ length: values.length }, (_unused, at) => { const fill = points.get(at); return fill && fill !== "none" ? fill : null; }) };
   });
-  if (!series.length) return null;
   const longest = series.reduce((best, item) => (item.categories.length > best.length ? item.categories : best), []);
   const count = Math.min(Math.max(longest.length, ...series.map((item) => item.values.length)), MAX_CHART_POINTS);
-  const title = path(space, "chart", "title");
-  return { kind, horizontal: child(plot, "barDir")?.attrs.val === "bar", stacked: /stacked/i.test(child(plot, "grouping")?.attrs.val ?? ""),
-    hole: integer(child(plot, "holeSize")?.attrs.val, kind === "doughnut" ? 50 : 0), title: title ? descendants(title, "t").map(textOf).join("") : "",
-    legend: path(space, "chart", "legend") ? (path(space, "chart", "legend", "legendPos")?.attrs.val ?? "r") : null,
+  const grouping = child(plot, "grouping")?.attrs.val;
+  return { kind, horizontal: child(plot, "barDir")?.attrs.val === "bar", grouping, stacked: grouping === "stacked" || grouping === "percentStacked",
+    axisIds: children(plot, "axId").map(axis => axis.attrs.val).filter(present),
+    hole: integer(child(plot, "holeSize")?.attrs.val, kind === "doughnut" ? 50 : 0),
     categories: Array.from({ length: count }, (_unused, at) => longest[at] ?? String(at + 1)),
     series: series.map((item) => {
       const length = kind === "scatter" ? Math.max(item.categories.length, item.values.length) : count;
@@ -305,6 +303,33 @@ export function chartOf(xml, look, check) {
       }
       return result;
     }) };
+}
+
+export function chartOf(xml, look, check) {
+  const space = xmlTree(xml, check);
+  const plotArea = path(space, "chart", "plotArea");
+  const plots = [];
+  let remaining = MAX_CHART_SERIES, truncated = false;
+  for (const node of plotArea?.children ?? []) {
+    if (!node.name.endsWith("Chart")) continue;
+    const items = children(node, "ser");
+    if (!items.length) continue;
+    if (!Object.hasOwn(CHART_KINDS, node.name) || !remaining) { truncated = true; continue; }
+    if (items.length > remaining) truncated = true;
+    const plot = plotOf(node, items.slice(0, remaining), look);
+    remaining -= plot.series.length;
+    plots.push(plot);
+  }
+  if (!plots.length) return null;
+  // The SVG draws one plot. Prefer the bars under an overlay in either
+  // document order, and make the limitation visible on the chart itself.
+  const shown = plots.find(plot => plot.kind === "bar") ?? plots[0];
+  const title = path(space, "chart", "title");
+  const partial = plots.length > 1 || truncated;
+  return { ...shown, plots, truncated,
+    warning: sliceProblem(shown.kind, shown.series) || (partial ? "Partial chart preview. Open in PowerPoint to see all series." : ""),
+    title: title ? descendants(title, "t").map(textOf).join("") : "",
+    legend: path(space, "chart", "legend") ? (path(space, "chart", "legend", "legendPos")?.attrs.val ?? "r") : null };
 }
 
 // --- A part's shapes ------------------------------------------------------------
@@ -376,7 +401,11 @@ function elementsOf(tree, context, { skipPlaceholders = false } = {}) {
     if (chartTarget && zip.names.includes(chartTarget)) {
       let chart = null;
       try { chart = chartOf(zip.read(chartTarget), look, check); } catch { /* shown as a placeholder */ }
-      if (chart) { elements.push({ type: "chart", ...frame, chart }); return; }
+      if (chart) {
+        if (chart.warning) warnings.add(chart.warning);
+        elements.push({ type: "chart", ...frame, chart });
+        return;
+      }
     }
     elements.push({ type: "placeholder", ...frame, label: chartTarget ? "Chart" : "Diagram or embedded object" });
     if (!chartTarget) warnings.add("Diagrams and embedded objects are not drawn in the preview.");
@@ -450,6 +479,7 @@ const paragraphText = (paragraph) => `${"  ".repeat(paragraph.level)}${paragraph
 // Returns { text, truncated } with text of at most `limit` characters.
 export function presentationOutline(deck, limit = 20_000) {
   const lines = [];
+  let truncated = false;
   deck.slides.forEach((slide, index) => {
     lines.push(`Slide ${index + 1}${slide.hidden ? " (hidden)" : ""}`);
     for (const element of slide.elements) {
@@ -457,24 +487,27 @@ export function presentationOutline(deck, limit = 20_000) {
       else if (element.type === "table") for (const row of element.rows) lines.push(`| ${row.cells.map((cell) => cell.paragraphs.map(paragraphText).join(" ")).join(" | ")} |`);
       else if (element.type === "chart") {
         const { chart } = element;
-        const heading = `Chart (${chart.kind})${chart.title ? `: ${chart.title}` : ""}`;
-        if (chart.kind === "scatter") {
-          lines.push(`${heading}. Points (x, y)`);
-          for (const series of chart.series) {
-            const points = series.values.map((value, at) => `(${series.xValues[at] ?? ""}, ${value ?? ""})`);
-            lines.push(`  ${series.name}: ${points.join(", ")}`);
+        for (const plot of chart.plots ?? [chart]) {
+          const heading = `Chart (${plot.kind})${chart.title ? `: ${chart.title}` : ""}`;
+          if (plot.kind === "scatter") {
+            lines.push(`${heading}. Points (x, y)`);
+            for (const series of plot.series) {
+              const points = series.values.map((value, at) => `(${series.xValues[at] ?? ""}, ${value ?? ""})`);
+              lines.push(`  ${series.name}: ${points.join(", ")}`);
+            }
+          } else {
+            lines.push(`${heading}. Categories: ${plot.categories.join(", ")}`);
+            for (const series of plot.series) lines.push(`  ${series.name}: ${series.values.map((value) => value ?? "").join(", ")}`);
           }
-        } else {
-          lines.push(`${heading}. Categories: ${chart.categories.join(", ")}`);
-          for (const series of chart.series) lines.push(`  ${series.name}: ${series.values.map((value) => value ?? "").join(", ")}`);
         }
+        if (chart.truncated) { lines.push("[Some chart series could not be read.]"); truncated = true; }
       } else if (element.type === "image") lines.push("[picture]");
     }
     if (slide.notes) lines.push(`Notes: ${slide.notes}`);
     lines.push("");
   });
   const text = lines.join("\n").trimEnd();
-  return text.length > limit ? { text: text.slice(0, limit), truncated: true } : { text, truncated: false };
+  return { text: text.slice(0, limit), truncated: truncated || text.length > limit };
 }
 
 // bytes: the file. Resolves nothing asynchronous; throws when the file is

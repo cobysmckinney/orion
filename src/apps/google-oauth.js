@@ -14,17 +14,30 @@ const SIGN_IN_MS = 10 * 60_000;
 const TOKEN_MS = 30_000;
 const REFRESH_EARLY_MS = 60_000;
 
+// Only fixed descriptions of temporary failures can reach a brief or
+// watch. Neither a provider's response body nor a transport error is safe.
+export function googleRetryReason(reason) {
+  switch (reason) {
+    case "rate_limited": return "Google is limiting requests.";
+    case "timeout": return "Google did not respond in time.";
+    case "unavailable": return "Google Workspace is temporarily unavailable.";
+    default: return "";
+  }
+}
+
+const temporary = reason => new AppProblem(googleRetryReason(reason) + " Try again later.", reason);
+
 function checkGroups(groups) {
   if (!Array.isArray(groups) || !groups.length || groups.length > scopeUrls.size ||
       new Set(groups).size !== groups.length || ![...groups].every(id => scopeUrls.has(id))) {
-    throw new AppProblem("Choose one or more Google Workspace permissions.");
+    throw new AppProblem("Choose one or more Google Workspace permissions.", "permissions");
   }
 }
 
 function clientInfo(clientId, clientSecret) {
   if (typeof clientId !== "string" || !/^[a-zA-Z0-9_-]{1,256}\.apps\.googleusercontent\.com$/.test(clientId) ||
       typeof clientSecret !== "string" || !/^[a-zA-Z0-9_.~-]{1,256}$/.test(clientSecret)) {
-    throw new AppProblem("Choose the JSON file for a Google OAuth Desktop app client.");
+    throw new AppProblem("Choose the JSON file for a Google OAuth Desktop app client.", "invalid");
   }
   return { clientId, clientSecret };
 }
@@ -113,24 +126,33 @@ async function authorizationCode({ clientId, groups, challenge, openExternal, si
 
 async function postToken(form, signal, fetchImpl) {
   const deadline = requestSignal(signal, TOKEN_MS);
-  let response, payload;
+  let response, payload, retry;
   try {
     response = await waitOrAbort(fetchImpl("https://oauth2.googleapis.com/token", {
       method: "POST", redirect: "error", credentials: "omit", signal: deadline,
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
       body: new URLSearchParams(form).toString(),
     }), deadline);
-    const { bytes, truncated } = await waitOrAbort(readLimited(response, 65_536), deadline);
-    if (!truncated) payload = JSON.parse(bytes.toString("utf8"));
-  } catch {
+    // An empty response or an intermediary's error page is common here.
+    // Neither can tell us whether the saved grant is still valid.
+    if (response.status === 429) retry = "rate_limited";
+    else if (response.status === 408) retry = "timeout";
+    else if (response.status >= 500) retry = "unavailable";
+    if (retry) response.body?.cancel().catch(() => {});
+    else {
+      const { bytes, truncated } = await waitOrAbort(readLimited(response, 65_536), deadline);
+      if (!truncated) payload = JSON.parse(bytes.toString("utf8"));
+    }
+  } catch (error) {
     checkCancelled(signal);
-    if (deadline.aborted) throw new AppProblem("Google did not respond in time. Try again.");
-    throw new AppProblem("Could not complete Google authorization. Check your connection and try again.");
+    throw temporary(deadline.aborted || error?.name === "TimeoutError" ? "timeout" : "unavailable");
   }
   checkCancelled(signal);
+  if (retry) throw temporary(retry);
   if (!response.ok || !payload || payload.error) {
-    if (payload?.error === "invalid_grant") throw new AppProblem("Google access expired or was revoked. Sign in again.");
-    throw new AppProblem("Google authorization failed. Check your Desktop app client and sign in again.");
+    if (payload?.error === "invalid_grant") throw new AppProblem("Google access expired or was revoked. Sign in again.", "expired");
+    if (!payload || ["temporarily_unavailable", "server_error"].includes(payload.error)) throw temporary("unavailable");
+    throw new AppProblem("Google authorization failed. Check your Desktop app client and sign in again.", "invalid");
   }
   return payload;
 }
@@ -141,16 +163,16 @@ async function exchange(client, grant, groups, signal, fetchImpl) {
   checkCancelled(signal);
   const reply = await postToken({ client_id: client.clientId, client_secret: client.clientSecret, ...grant }, signal, fetchImpl);
   const refreshToken = reply.refresh_token ?? grant.refresh_token;
-  if (!isToken(refreshToken)) throw new AppProblem("Google did not grant offline access. Sign in again and allow access.");
-  if (!isToken(reply.access_token) || !Number.isSafeInteger(reply.expires_in) || reply.expires_in < 1 ||
+  if (!grant.refresh_token && !isToken(refreshToken)) throw new AppProblem("Google did not grant offline access. Sign in again and allow access.", "permissions");
+  if (!isToken(refreshToken) || !isToken(reply.access_token) || !Number.isSafeInteger(reply.expires_in) || reply.expires_in < 1 ||
       (reply.token_type !== undefined && (typeof reply.token_type !== "string" || reply.token_type.toLowerCase() !== "bearer"))) {
-    throw new AppProblem("Google returned invalid sign-in details. Sign in again.");
+    throw new AppProblem("Google returned invalid sign-in details. Try again later.");
   }
   // A user may grant only some services. Never add an unselected grant,
   // even if the same client has previously been used for other services.
   const scopes = new Set(typeof reply.scope === "string" ? reply.scope.split(/\s+/) : []);
   const granted = grant.refresh_token && reply.scope === undefined ? groups : groups.filter(id => scopes.has(scopeUrls.get(id)));
-  if (!granted.length) throw new AppProblem("No selected Google Workspace permissions were granted. Sign in again.");
+  if (!granted.length) throw new AppProblem("No selected Google Workspace permissions were granted. Sign in again.", "permissions");
   return { ...client, accessToken: reply.access_token, refreshToken, expiresAt: Date.now() + Math.min(reply.expires_in, 86_400) * 1000, granted };
 }
 
@@ -168,7 +190,7 @@ export async function googleAccess(credential, { signal, fetchImpl = globalThis.
   checkCancelled(signal);
   const client = clientInfo(credential?.clientId, credential?.clientSecret);
   checkGroups(credential.granted);
-  if (!isToken(credential.refreshToken)) throw new AppProblem("Sign in to Google again to allow offline access.");
+  if (!isToken(credential.refreshToken)) throw new AppProblem("Sign in to Google again to allow offline access.", "expired");
   if (isToken(credential.accessToken) && Number.isSafeInteger(credential.expiresAt) && credential.expiresAt > Date.now() + REFRESH_EARLY_MS) {
     return credential;
   }
