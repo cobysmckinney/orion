@@ -26,6 +26,14 @@ const bindingValid = binding => keys(binding, ['path', 'idColumn', 'parameters']
   (() => { try { parametersHash(binding.parameters); return true; } catch { return false; } })();
 const copyBinding = binding => frozen({ path: binding.path, idColumn: binding.idColumn, parameters: frozen({ ...binding.parameters }) });
 
+// Only immutable ledgers built here have an index. A saved ledger must pass
+// validation again, including the one-action-per-row check, before reuse.
+const rowsByAction = new WeakMap();
+function indexedLedger(state, index = new Map()) {
+  rowsByAction.set(state, index);
+  return frozen(state);
+}
+
 export function createBatch({ taskId, methodVersion, parameters, source }) {
   if (!idValid(taskId) || !idValid(methodVersion) || !Array.isArray(source) || source.length > 100 ||
       source.some(row => !keys(row, ['id', 'content']) || !idValid(row.id) || typeof row.content !== 'string' || row.content.length > 8000)) {
@@ -34,12 +42,13 @@ export function createBatch({ taskId, methodVersion, parameters, source }) {
   const sourceIds = source.map(row => row.id);
   if (new Set(sourceIds).size !== sourceIds.length) throw new Error('Duplicate batch source ID.');
   const sourceDigests = source.map(row => hash(row.content));
-  return frozen({ version: 1, batchId: randomUUID(), taskId, methodVersion, parametersRevision: parametersHash(parameters),
+  return indexedLedger({ version: 1, batchId: randomUUID(), taskId, methodVersion, parametersRevision: parametersHash(parameters),
     sourceIds: frozen(sourceIds), sourceDigests: frozen(sourceDigests), inputRevision: fingerprint(sourceIds, sourceDigests),
     cursor: 0, rows: frozen(sourceIds.map(id => frozen({ id, decision: 'untouched' }))) });
 }
 
 export function validateBatch(state) {
+  if (rowsByAction.has(state)) return state;
   if (!keys(state, ['version', 'batchId', 'taskId', 'methodVersion', 'parametersRevision', 'sourceIds', 'sourceDigests', 'inputRevision', 'cursor', 'rows', 'binding']) ||
       (state.binding !== undefined && !bindingValid(state.binding)) ||
       state.version !== 1 || (state.batchId !== undefined && !/^[a-f0-9-]{36}$/.test(state.batchId)) || !idValid(state.taskId) || !idValid(state.methodVersion) ||
@@ -50,6 +59,7 @@ export function validateBatch(state) {
   if (state.inputRevision !== fingerprint(state.sourceIds, state.sourceDigests)) throw new Error('Batch input revision mismatch.');
   if (!Array.isArray(state.rows) || state.rows.length !== state.sourceIds.length) throw new Error('Batch rows disagree with source.');
   let interpreted = 0;
+  const byAction = new Map();
   const rows = state.rows.map((row, index) => {
     if (!keys(row, ['id', 'decision', 'label', 'effect']) || row.id !== state.sourceIds[index] ||
         !['untouched', 'defer', 'propose'].includes(row.decision) ||
@@ -59,17 +69,19 @@ export function validateBatch(state) {
         !['not_executed', 'unknown', 'applied', 'verified'].includes(row.effect.state) || !row.effect.actionId.startsWith(`${state.taskId}:`))) {
       throw new Error('Invalid batch effect receipt.');
     }
+    if (row.effect) {
+      if (byAction.has(row.effect.actionId)) throw new Error('Duplicate batch action receipt.');
+      byAction.set(row.effect.actionId, index);
+    }
     if (row.decision !== 'untouched') interpreted++;
     return frozen({ id: row.id, decision: row.decision, ...(row.label !== undefined ? { label: row.label } : {}),
       ...(row.effect !== undefined ? { effect: frozen({ ...row.effect }) } : {}) });
   });
   if (state.cursor !== interpreted) throw new Error('Batch cursor disagrees with interpreted rows.');
-  const effects = rows.map(row => row.effect?.actionId).filter(Boolean);
-  if (new Set(effects).size !== effects.length) throw new Error('Duplicate batch action receipt.');
-  return frozen({ version: 1, ...(state.batchId ? { batchId: state.batchId } : {}), taskId: state.taskId, methodVersion: state.methodVersion,
+  return indexedLedger({ version: 1, ...(state.batchId ? { batchId: state.batchId } : {}), taskId: state.taskId, methodVersion: state.methodVersion,
     parametersRevision: state.parametersRevision, sourceIds: frozen([...state.sourceIds]),
     sourceDigests: frozen([...state.sourceDigests]), inputRevision: state.inputRevision,
-    cursor: interpreted, rows: frozen(rows), ...(state.binding !== undefined ? { binding: copyBinding(state.binding) } : {}) });
+    cursor: interpreted, rows: frozen(rows), ...(state.binding !== undefined ? { binding: copyBinding(state.binding) } : {}) }, byAction);
 }
 
 // The ledger with its source binding stored (batch_begin), so later calls
@@ -109,11 +121,8 @@ export function interpretBatch(state, requestedIds, response) {
     rows: prior.rows.map(row => byId.has(row.id) ? { ...byId.get(row.id) } : row) });
 }
 
-// Only the host dispatch/evidence boundary may call this with an action receipt.
-export function reconcileBatchEffect(state, id, action) {
-  const prior = validateBatch(state);
-  const row = prior.rows.find(item => item.id === id);
-  if (!row || row.decision !== 'propose' || !action?.id?.startsWith(`${prior.taskId}:`) ||
+function rowWithReceipt(taskId, row, action) {
+  if (!row || row.decision !== 'propose' || !action?.id?.startsWith(`${taskId}:`) ||
       !LINKED_TOOLS.includes(action.name) || row.effect && row.effect.actionId !== action.id && row.effect.state !== 'not_executed') {
     throw new Error('Batch row/action receipt mismatch.');
   }
@@ -121,8 +130,36 @@ export function reconcileBatchEffect(state, id, action) {
   if (row.effect?.state === 'verified' && next !== 'verified' || row.effect?.state === 'applied' && !['applied', 'verified'].includes(next)) {
     throw new Error('Batch action receipt cannot regress.');
   }
-  return validateBatch({ ...prior, rows: prior.rows.map(item => item.id === id
-    ? { ...item, effect: { actionId: action.id, state: next } } : item) });
+  if (row.effect?.actionId === action.id && row.effect.state === next) return row;
+  return frozen({ ...row, effect: frozen({ actionId: action.id, state: next }) });
+}
+
+// Binding an action may change the row's action ID. Recheck uniqueness.
+export function reconcileBatchEffect(state, id, action) {
+  const prior = validateBatch(state);
+  const row = prior.rows.find(item => item.id === id);
+  const next = rowWithReceipt(prior.taskId, row, action);
+  if (row === next) return prior;
+  return validateBatch({ ...prior, rows: prior.rows.map(item => item === row ? next : item) });
+}
+
+// Evidence can change an existing receipt in place, even on a delegated
+// read. It cannot rebind a row, so the same index serves the new ledger.
+export function reconcileBatchEvidence(state, actions) {
+  const prior = validateBatch(state);
+  const byAction = rowsByAction.get(prior);
+  if (!byAction.size) return prior;
+  let rows;
+  for (const action of actions) {
+    const index = byAction.get(action.id);
+    if (index === undefined) continue;
+    const row = prior.rows[index];
+    const next = rowWithReceipt(prior.taskId, row, action);
+    if (row === next) continue;
+    rows ??= prior.rows.slice();
+    rows[index] = next;
+  }
+  return rows ? indexedLedger({ ...prior, rows: frozen(rows) }, byAction) : prior;
 }
 
 export function accountBatch(state) {

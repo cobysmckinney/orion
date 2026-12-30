@@ -3,7 +3,7 @@
 import { describeArrival, documentNames } from "../automatic-work.js";
 import { botComputer, checkBotFolder } from "../bot-computer.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotJob, ownerOf } from "../bot-tasks.js";
-import { notebookUpdatedAt, readNotebook } from "../bots.js";
+import { notebookAuthor, notebookUpdatedAt, readNotebook } from "../bots.js";
 import { checkEventRead, checkFolder, eventFolder, folderSnapshot } from "../event-files.js";
 import { isEventTask } from "../event-task.js";
 import { isReplyWatch } from "../outlook-watch.js";
@@ -41,9 +41,18 @@ export function assignmentReason(bot, now, chat) {
 export function notebookReason(bot, now, chat) {
   if (!isBotJob(bot)) return null;
   const observed = notebookUpdatedAt(bot.id);
-  if (!observed || now - observed < IDLE_MS || now - observed > REVIEW_HORIZON ||
-      (chat && recentExchange(chat.agent.conversation)?.at >= observed - IDLE_MS)) return null;
-  const evidence = excerpt(readNotebook(bot.id), 1200);
+  if (!observed || now - observed < IDLE_MS || now - observed > REVIEW_HORIZON) return null;
+  const notebook = readNotebook(bot.id);
+  const exchange = chat && recentExchange(chat.agent.conversation);
+  if (exchange) {
+    const author = notebookAuthor(bot.id, notebook);
+    // A slow turn or delayed review can save its notes long after the
+    // request. Only unlinked chat records need the old timing heuristic.
+    if (author?.replyId) {
+      if (chat.agent.hasReply(author.replyId)) return null;
+    } else if ((!author || author.by === "chat" || author.by === "review") && exchange.at >= observed - IDLE_MS) return null;
+  }
+  const evidence = excerpt(notebook, 1200);
   if (!evidence) return null;
   return { source: "updated notebook", owner: ownerKey(bot), observed, evidence,
     key: fingerprint(ownerKey(bot), "notebook", observed, evidence) };

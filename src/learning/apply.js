@@ -8,6 +8,8 @@ import { saveLearnedSkill, readSkillFile, archiveSkill, skillMatches, skillSnaps
 import { reflectedSkillText } from "./digest.js";
 import { queueSuggestion, findSuggestion, takeSuggestion, sameMemoryFact } from "./state.js";
 import { rememberLearnedMemory } from "./memory-undo.js";
+import { botKnowledge } from "../bot-knowledge.js";
+import { writeNotebook } from "../bots.js";
 
 const STOP_WORDS = new Set(["a", "an", "and", "the", "to", "of", "for", "in", "on", "with", "or", "use", "when", "it", "is", "by", "from", "this", "that", "your", "my"]);
 const tokens = (text) => new Set(String(text ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 1 && !STOP_WORDS.has(word)));
@@ -197,6 +199,7 @@ export function removeApplied(id) {
 }
 
 function applySuggestion(suggestion, revision) {
+  if (suggestion.kind === "notebook") return applyNotebook(suggestion);
   if (suggestion.kind === "memory") {
     return applyProposal({ action: "save_memory", memory: suggestion.memory }, { mode: "auto", sessionId: suggestion.sessionId,
       expectedMemoryRevision: suggestion.expectedMemoryRevision });
@@ -204,6 +207,16 @@ function applySuggestion(suggestion, revision) {
   if (suggestion.kind === "archive") return applyArchive(suggestion);
   if (suggestion.kind === "merge") return applyMerge(suggestion, suggestion.sessionId, { revision });
   return applyReviewedSkill(suggestion, revision);
+}
+
+function applyNotebook({ botId, notebook, expectedNotebookRevision, replyId }) {
+  if (!botId || botId !== botKnowledge().id || !Number.isSafeInteger(expectedNotebookRevision) ||
+      typeof notebook !== "string" || !notebook.trim()) {
+    return refused("notebook", "invalid", "This suggestion does not match this bot’s notebook.");
+  }
+  const written = writeNotebook(botId, notebook, { by: "review", replyId }, expectedNotebookRevision);
+  if (written.conflict !== undefined) return refused("notebook", "stale", "The notebook changed after this update was suggested. Review the latest notes.");
+  return { status: "applied", kind: "notebook", action: "updated", name: botId, version: written.noticeVersion, text: "Updated the notebook." };
 }
 
 function refused(kind, reason, error) {

@@ -18,6 +18,7 @@ const { finishReply } = await import("../src/api.js");
 const { final } = await import("./helpers/model-replies.js");
 const { TOOL_DEFINITIONS, isReadOnlyTool } = await import("../src/tool-definitions.js");
 const { collectCsvBatch } = await import("../src/document-extraction.js");
+const { createTaskEvidence } = await import("../src/task-evidence.js");
 const features = await import("../src/features/index.js");
 const { accountBatch, validateBatch, createBatch } = await import("../src/features/batch-accounting.js");
 const ledgerFeature = (await import("../src/features/batch-ledger.js")).default;
@@ -270,6 +271,21 @@ for (const existing of [true, false]) {
   });
 }
 
+test("batch_export recognizes another hard link to the source CSV before approval", async () => {
+  const { handlers, revision, context, source, states } = proposedLedger("source-identity");
+  const output = join(workspace, "hardlinked-source.csv");
+  fs.linkSync(source, output);
+  const bytes = readFileSync(source);
+  const args = { revision, output_path: output, overwrite: true };
+  const assessment = await features.assessFeatureTool({ name: "batch_export", args }, { ...context, featureStates: states });
+  for (const result of [assessment.blocked, await handlers.batch_export(args, context)]) {
+    assert.equal(result.not_executed, true);
+    assert.match(result.error, /not be the source CSV/);
+  }
+  assert.deepEqual(readFileSync(source), bytes);
+  assert.deepEqual(readFileSync(output), bytes);
+});
+
 test("batch_export refuses a competing writer without reporting a partial export", async t => {
   const { handlers, revision, context } = proposedLedger("appeared");
   const output = join(workspace, "concurrent.csv");
@@ -353,6 +369,20 @@ test("a browser form submission bound to a row shows as applied, or unknown when
   assert.equal(ledger.rows[0].effect.state, "applied");
   assert.equal(ledger.rows[1].effect.state, "unknown");
   assert.deepEqual(accountBatch(ledger), { collected: 3, interpreted: 3, proposed: 2, applied: 1, verified: 0, deferred: 1, untouched: 0 });
+  // The raw states differ from the row states even on an unchanged pass.
+  const actions = [
+    { id: "task-browser-rows:1", name: "browser", state: "submitted" },
+    { id: "task-browser-rows:2", name: "browser", state: "outcome_unknown" },
+  ];
+  features.notifyFeatureEvidence(states, { actions }, context);
+  assert.equal(states["batch-ledger"].ledger, ledger);
+  actions[0].state = "verified";
+  features.notifyFeatureEvidence(states, { actions }, context);
+  const checked = states["batch-ledger"].ledger;
+  assert.equal(checked.rows[0].effect.state, "verified");
+  assert.equal(checked.rows[1], ledger.rows[1]);
+  assert.equal(checked.rows[1].effect.state, "unknown");
+  assert.deepEqual(accountBatch(checked), { ...accountBatch(ledger), verified: 1 });
   // An unknown row is never acted on again automatically, nor a deferred one.
   assert.equal(linkedCall(setup, submit("t2"), "task-browser-rows:3", "submitted").refused.blocked_by_batch, true);
   assert.equal(linkedCall(setup, submit("t3"), "task-browser-rows:4", "submitted").refused.blocked_by_batch, true);
@@ -361,6 +391,44 @@ test("a browser form submission bound to a row shows as applied, or unknown when
   assert.equal(features.prepareFeatureCall(states, stale, context).refused.not_executed, true);
   assert.equal(features.checkFeatureCall(states, { name: "run_shell", args: { command: "x", batch_link: link("t1") } }, {}, { ...context, actionId: null }).not_executed, true);
 });
+
+for (const size of [10, 100]) {
+  test(`replaying ${size} receipts keeps the ledger and delegated verification replaces only the changed row`, () => {
+    const taskId = `task-replay-${size}`;
+    const evidence = createTaskEvidence(taskId);
+    const source = Array.from({ length: size }, (_, i) => ({ id: `r${i}`, content: `item ${i}` }));
+    const initial = createBatch({ taskId, methodVersion: "write-v1", parameters: {}, source });
+    const rows = source.map(({ id }, i) => {
+      const args = { path: join(workspace, `replay-${size}-${id}.txt`) };
+      const action = evidence.begin("edit_file", args);
+      evidence.record("edit_file", args, { revision: String(i).padStart(64, "0") }, "mutating", action.id);
+      return { id, decision: "propose", label: "write", effect: { actionId: action.id, state: "applied" } };
+    });
+    const ledger = validateBatch({ ...initial, cursor: size, rows });
+    const states = { "batch-ledger": { ledger } };
+    const replay = () => features.notifyFeatureEvidence(states, evidence, { taskId });
+    for (let pass = 0; pass < 6; pass++) replay();
+    assert.equal(states["batch-ledger"].ledger, ledger);
+
+    const index = size / 2;
+    const action = evidence.actions[index];
+    const child = evidence.startChild();
+    child.record("read_file", { filename: action.target }, { revision: action.expectedRevision });
+    child.close();
+    assert.equal(action.state, "verified");
+    replay();
+    const updated = states["batch-ledger"].ledger;
+    assert.notEqual(updated, ledger);
+    assert.equal(updated.rows[index].effect.state, "verified");
+    assert.equal(ledger.rows[index].effect.state, "applied");
+    assert.ok(Object.isFrozen(updated) && Object.isFrozen(updated.rows) && Object.isFrozen(updated.rows[index]) && Object.isFrozen(updated.rows[index].effect));
+    for (let i = 0; i < size; i++) if (i !== index) assert.equal(updated.rows[i], ledger.rows[i]);
+    assert.deepEqual(accountBatch(updated), { ...accountBatch(ledger), verified: 1 });
+    assert.deepEqual(validateBatch(JSON.parse(JSON.stringify(updated))), updated);
+    replay();
+    assert.equal(states["batch-ledger"].ledger, updated);
+  });
+}
 
 test("a batch_link on a call that only looks is refused before it runs", () => {
   const setup = proposedLedger("browser-look");
