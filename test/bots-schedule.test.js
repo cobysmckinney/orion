@@ -1141,6 +1141,22 @@ test("a chat review keeps the queued exchange if another writer wins the noteboo
   assert.equal(bots.pendingChat(id).length, 1);
 });
 
+test("notebook approval checks the original revision under lock, even for identical text", async t => {
+  const { suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
+  const { id } = bots.createBot({ name: "Shared", mission: "Sort mail." });
+  bots.writeNotebook(id, "From user");
+  bots.recordChatExchange(id, { user: "Skip newsletters" });
+  const result = await reviewBotChat(id, { readConfig: () => ({ mode: "suggest", dailyLimit: 1 }),
+    callModel: async () => ({ text: "NOTEBOOK:\nFrom review" }) });
+  assert.equal(result.status, "queued");
+  beforeNotebookLock(t, id, () => {
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(BOTS_DIR, `${id}.md`), later, later);
+  });
+  assert.throws(() => data.forBot(suggestionFromDesktop)(id, result.suggestionId, "approve"), /stale/);
+  assert.equal(bots.readNotebook(id), "From user");
+});
+
 test("a notebook save does not recreate a bot removed while waiting for the lock", async (t) => {
   const { id } = bots.createBot({ name: "Shared", mission: "Sort mail." });
   beforeNotebookLock(t, id, () => bots.deleteBot(id));

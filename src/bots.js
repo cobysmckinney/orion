@@ -41,6 +41,7 @@ import { clipLine } from "./plain-text.js";
 import { reportExcerpt, REPORT_NOTICE, UNSAVED_REPORT_NOTICE, REPORT_PAGE_CHARS } from "./run-report-text.js";
 import { executionLine } from "./run-outcome.js";
 import { isBotId } from "./bot-tasks.js";
+import { isReplyId } from "./reply-records.js";
 import { checkSpecialty } from "./bot-profile.js";
 export { isBotId, BOT_ID_PATTERN } from "./bot-tasks.js";
 import { refusedStepsLine } from "./approval-wording.js";
@@ -390,6 +391,7 @@ const VERSION_HEADER = /^<!-- (?:gizmo|orion|wingman|edith)-notebook (\{.*\}) --
 function checkAuthor(author) {
   const by = NOTEBOOK_AUTHORS.includes(author?.by) ? author.by : "chat";
   const entry = { by };
+  if ((by === "chat" || by === "review") && isReplyId(author?.replyId)) entry.replyId = author.replyId;
   if (by === "run" && isRunStart(author?.run)) entry.run = author.run;
   if (by === "restore" && Number.isSafeInteger(author?.from) && author.from > 0) entry.from = author.from;
   return entry;
@@ -401,7 +403,7 @@ function versionNumbers(id) {
   catch { return []; }
 }
 
-// One stored version: { version, at, by, run?, from?, text }, or null.
+// One stored version: { version, at, by, run?, from?, replyId?, text }, or null.
 function readVersion(id, version) {
   let stored;
   try { stored = readFileSync(join(historyDirectory(id), `${version}.md`), "utf8"); } catch { return null; }
@@ -411,6 +413,14 @@ function readVersion(id, version) {
   const author = checkAuthor(meta);
   const at = typeof meta.at === "string" && !Number.isNaN(Date.parse(meta.at)) ? meta.at : null;
   return { version, at, ...author, text: (header ? stored.slice(header[0].length) : stored).trim() };
+}
+
+// History is best effort. Never attribute different text to an older
+// turn if its replacement was saved without a matching history entry.
+export function notebookAuthor(id, text) {
+  const version = versionNumbers(id).at(-1);
+  const latest = version && readVersion(id, version);
+  return latest?.text === text ? checkAuthor(latest) : null;
 }
 
 function writeVersion(id, version, author, text, at) {
@@ -482,7 +492,7 @@ function notebookVersionsByRun(id) {
 // notebook's lock. A run, a review and the Bots page can all write at once.
 // The desktop waits for that lock asynchronously. The previous copy has
 // its own lock for older writers, which never hold the notebook lock too.
-function changeNotebook(id, choose, { desktop = false, expect = null } = {}) {
+function changeNotebook(id, choose, { desktop = false, expect = null, waitMs } = {}) {
   const store = notebookStore(notebookPath(id));
   let result;
   let recordChange;
@@ -496,7 +506,10 @@ function changeNotebook(id, choose, { desktop = false, expect = null } = {}) {
     }
     const { text, author, expected = null } = choose(current);
     const notebook = validateNotebook(text);
-    if (expected !== null && current !== expected && (author?.by === "review" || current !== notebook)) {
+    // A run merges against the text it saw. A review, including one
+    // approved later, belongs to a particular revision (0 if empty).
+    const observed = typeof expected === "number" ? notebookStamp(id, current) : current;
+    if (expected !== null && observed !== expected && (author?.by === "review" || current !== notebook)) {
       result = { changed: false, conflict: current };
       return;
     }
@@ -504,7 +517,7 @@ function changeNotebook(id, choose, { desktop = false, expect = null } = {}) {
     if (!result.changed) return;
     const written = notebookStat(id)?.mtime.toISOString() ?? null;
     // Even an empty notebook is a real Undo target.
-    previousNotebookStore(id).replace(current ? `${current}\n` : "", desktop ? { waitMs: 0 } : {});
+    previousNotebookStore(id).replace(current ? `${current}\n` : "", { waitMs: desktop ? 0 : waitMs });
     recordChange = () => {
       const version = recordNotebookVersion(id, current, notebook, author, written);
       if (version) result.version = version;
@@ -515,7 +528,7 @@ function changeNotebook(id, choose, { desktop = false, expect = null } = {}) {
     store.remove();
     recordChange();
   }
-  const options = { afterWrite: () => recordChange() };
+  const options = { waitMs, afterWrite: () => recordChange() };
   if (desktop) return store.updateAsync(change, options).then(() => result);
   store.update(change, options);
   return result;
@@ -526,9 +539,12 @@ function writeResult({ text, ...result }) {
 }
 
 // Replaces the notebook, keeping the version it replaces for undo and the
-// new one in the history. author: { by, run? } (NOTEBOOK_AUTHORS).
+// new one in the history. author: { by, run?, replyId? } (NOTEBOOK_AUTHORS).
 export function writeNotebook(id, text, author = { by: "chat" }, expected = null) {
-  return writeResult(changeNotebook(id, () => ({ text, author, expected })));
+  // Review and approval can run on the desktop thread. If a writer is
+  // busy, leave the chat or the suggestion pending for a later attempt.
+  const waitMs = author?.by === "review" ? 0 : undefined;
+  return writeResult(changeNotebook(id, () => ({ text, author, expected }), { waitMs }));
 }
 
 export async function writeNotebookAsync(id, text, author = { by: "chat" }, expect = null) {
@@ -753,7 +769,7 @@ function readPendingChat(id) {
   catch (error) { throw new Error(`Could not read the bot's queued chat (${error.code ?? "read failed"}); it was left unchanged.`, { cause: error }); }
 }
 
-// The queued exchanges, oldest first: [{ at, user, reply }]. A queue that
+// The queued exchanges, oldest first: [{ at, user, reply, replyId? }]. A queue that
 // cannot be read is shown to runs and reviews as empty and left as it is.
 export function pendingChat(id) {
   try { return readPendingChat(id); } catch { return []; }
@@ -776,7 +792,7 @@ function changePendingChat(id, change) {
 }
 
 // Queues one exchange of the bot's chat. Returns the queue.
-export function recordChatExchange(id, { user, reply }, now = Date.now()) {
+export function recordChatExchange(id, { user, reply, replyId }, now = Date.now()) {
   requireBot(id);
   const said = exchangeText(user);
   if (!said) return pendingChat(id);
@@ -787,7 +803,7 @@ export function recordChatExchange(id, { user, reply }, now = Date.now()) {
     // two windows writing in the same millisecond get distinct cutoffs.
     const previous = exchanges.at(-1);
     const at = new Date(previous ? Math.max(now, Date.parse(previous.at) + 1) : now).toISOString();
-    return [...exchanges, { at, user: said, reply: answer }].slice(-MAX_PENDING_EXCHANGES);
+    return [...exchanges, { at, user: said, reply: answer, ...(isReplyId(replyId) && { replyId }) }].slice(-MAX_PENDING_EXCHANGES);
   });
 }
 
