@@ -8,7 +8,7 @@ import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
 import { pdfFixture } from "./fixtures/pdf-package.js";
 import { xlsxZip } from "./fixtures/xlsx-package.js";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -1009,6 +1009,33 @@ test("offline warnings read CSS in styles and SVG, leaving script, prose and quo
     <style>@import 'print.css';`), ["wide (2).png", "filters.svg#glow", "print.css"]);
 });
 
+for (const [html, ...addresses] of [
+  ['<style>a{background:image-set("a.png" 1x)}</style>', "a.png"],
+  ['<svg><script href="https://x.test/a.js"></script></svg>', "https://x.test/a.js"],
+  ['<body background="bg.png">', "bg.png"],
+  ['<iframe srcdoc="&lt;img src=https://x.test/a.png&gt;"></iframe>', "https://x.test/a.png"],
+  ['<!--><img src="a.png">', "a.png"],
+  ['<svg><title/><image href="a.png"/></svg>', "a.png"],
+  ["<style>a{background:url(a\\(1\\).png)}</style>", "a(1).png"],
+  // The same forms, spelled another way or with something beside them.
+  [`<style>a{background:-webkit-image-set('a.png' 1x, "b.avif" type("image/avif") 2x, url(c.png) 3x); quotes:"d.png"}</style>`, "a.png", "b.avif", "c.png"],
+  ['<style>a{background:image-set("data:image/png;base64,AA" 1x, "#part" 2x)} b::after{content:"text.png"}</style>'],
+  ['<style>a{background:image-set("a.png" 1x} b::after{content:"text.png"}</style>', "a.png"],
+  ['<div style="background:image-set(&quot;a.png&quot; 1x)"></div>', "a.png"],
+  ['<svg><script xlink:href="old.js" href="new.js"/><image href="a.png"/></svg>', "new.js", "a.png"],
+  ['<script href="ignored.js"></script><svg></svg><script href="ignored.js"></script>'],
+  ['<table background="t.png"><tr background="r.png"><td background="d.png"></table><p background="ignored.png">', "t.png", "r.png", "d.png"],
+  [`<iframe src="unused.html" srcdoc="<style>a{background:url(a.png)}</style><a href='next.html'>Next</a>"></iframe>`, "a.png"],
+  ['<iframe src="page.html"></iframe>', "page.html"],
+  ['<!---><img src="a.png"><!-- <img src="old.png"> -->', "a.png"],
+  ['<svg><title>Chart</title><image href="a.png"/></svg><title><img src="text.png"></title>', "a.png"],
+  ['<svg><style/><image href="a.png"/><foreignObject><title/><img src="text.png"></title></foreignObject></svg>', "a.png"],
+  ["<svg><image href=a/></svg><title><img src=text.png></title>", "a/"],
+  ['<style>a{background:url(a\\20 b.png)} b{background:url("c\\2e png")}</style>', "a b.png", "c.png"],
+]) {
+  test(`the offline warning for ${html} (#1567)`, () => assert.deepEqual(externalReferences(html), addresses));
+}
+
 async function saveOfflineArtifact(t, type, html) {
   const state = feature.createState({ ui: {} });
   const bytes = type === "pdf" ? pdfFixture() : Buffer.from(html);
@@ -1106,6 +1133,10 @@ test("finding a page's external references takes time linear in its length (#386
   assert.deepEqual(externalReferences(`<style>@import ${"/* */".repeat(590_000)}"late.css";</style>`), ["late.css"]);
   assert.deepEqual(externalReferences(`<!-- ${"<img src=x>".repeat(250_000)}`), []);
   assert.deepEqual(externalReferences(`<img alt="${" src=".repeat(500_000)}" src="https://example.com/late.png">`), ["https://example.com/late.png"]);
+  assert.deepEqual(externalReferences(`<style>a{background:url(${"\\(".repeat(1_400_000)}`), []);
+  assert.deepEqual(externalReferences(`<style>${"image-set(".repeat(290_000)}</style>`), []);
+  assert.deepEqual(externalReferences("<svg>".repeat(300_000) + "</foreignObject>".repeat(90_000)), []);
+  assert.deepEqual(externalReferences("<iframe/srcdoc=".repeat(190_000)), []);
   assert.ok(Date.now() - started < 10_000, "three million characters of crafted markup finish quickly");
   // Ordinary pages read as before: the first src of each tag, links, style addresses; upper-case names and spacing allowed.
   assert.deepEqual(externalReferences(`<IMG data-x=1 SRC = " https://a.example/1.png"><img/src=//b.example/2.png><video poster=x src='https://c.example/v.mp4'>` +
@@ -1289,7 +1320,7 @@ test("create_artifact writes the file, lists it and tells the interface; a refus
   const revised = await createArtifactTool({ type: "html", title: "Page", path: page.path, overwrite: true, html: "<p>again</p>" }, context);
   assert.deepEqual([revised.action, revised.id, revised.not_loaded], ["artifact_updated", "a1", undefined], revised.error);
   assert.equal(readFileSync(page.path, "utf8"), "<p>again</p>");
-  assert.deepEqual(shown, [["a1", "html", 1, true, true], ["a2", "xlsx", 1, true, true], ["a3", "pptx", 1, true, true], ["a3", "pptx", 2, true, true], ["a1", "html", 2, true, true]]);
+  assert.deepEqual(shown, [["a1", "html", 1, true, true], ["a2", "xlsx", 1, true, true], ["a3", "pptx", 1, true, true], ["a3", "pptx", 1, true, true], ["a1", "html", 2, true, true]]);
   // Replacing the workbook is a new version of the same artifact.
   const replaced = await documents.handlers.write_document({ path: book.path, overwrite: true, sheets: [{ name: "Data", rows: [["B", 4]] }] }, { featureStates: { artifacts: state }, ui });
   assert.deepEqual([replaced.action, shown.at(-1)], ["document_replaced", ["a2", "xlsx", 2, true, true]], replaced.error);
@@ -1320,6 +1351,41 @@ test("create_artifact writes the file, lists it and tells the interface; a refus
   feature.resetState(state);
   assert.deepEqual(feature.actions.artifacts(state), []);
   assert.equal(feature.session.save(state), null);
+});
+
+test("showing a file again keeps its version unless its bytes changed (#1555)", async () => {
+  const state = feature.createState({ ui: {} });
+  const path = join(fixture, "shown-again.html");
+  writeFileSync(path, "<p>Total 42</p>");
+  const show = async () => { await showArtifactTool({ path }, { state }); return { ...store.findArtifact(state, "a1") }; };
+  const first = await show();
+  utimesSync(path, new Date(1_000), new Date(1_000));
+  assert.deepEqual(await show(), first, "new dates alone are not a new version");
+  // The same holds after the conversation was saved and opened again.
+  store.restoreArtifacts(state, store.validateSavedArtifacts(JSON.parse(JSON.stringify(store.saveArtifacts(state)))));
+  assert.deepEqual(await show(), first);
+  writeFileSync(path, "<p>Total 43</p>");
+  const changed = await show();
+  assert.equal(changed.bytes, first.bytes);
+  assert.equal(changed.version, first.version + 1);
+  // Writing it is a new version even with the same content, as before.
+  const written = await createArtifactTool({ type: "html", title: "Page", path, overwrite: true, html: "<p>Total 43</p>" }, { state });
+  assert.equal(written.ok, true, written.error);
+  assert.equal(store.findArtifact(state, "a1").version, changed.version + 1);
+  assert.equal((await show()).version, changed.version + 1, "showing what was just written changes nothing");
+  // A saved revision that is not one is dropped, and the file still loads.
+  const [record] = store.saveArtifacts(state);
+  assert.equal(store.validateSavedArtifacts([{ ...record, revision: "old" }])[0].revision, undefined);
+  // Without a known revision (a file that cannot be read whole), nothing says it is the same.
+  assert.equal(store.registerArtifact(state, { kind: "html", path, shown: true }).version, changed.version + 2);
+});
+
+test("a stopped show lists nothing", async () => {
+  const state = feature.createState({ ui: {} });
+  const path = join(fixture, "stopped.html");
+  writeFileSync(path, "<p>x</p>");
+  await assert.rejects(showArtifactTool({ path }, { state, signal: AbortSignal.abort() }), { name: "AbortError" });
+  assert.deepEqual(store.listArtifacts(state), []);
 });
 
 test("a failed preview never turns a saved document into a failed write or a successful display", async () => {
@@ -1695,6 +1761,24 @@ test("an artifact joins the conversation: listed once, a card in its reply, show
   assert.deepEqual([rebuilt.artifacts.length, rebuilt.artifactRequest, rebuilt.entries.map((entry) => entry.role)], [1, null, ["ARTIFACT"]]);
   // A new conversation in the chat has none.
   assert.deepEqual(applyChatEvent(chat, { type: "reset" }).artifacts, []);
+});
+
+test("each reply that shows a file has its card, also when the file is unchanged (#1555)", () => {
+  const { createChat, hydrateChat, receiveChatEvent } = chatStore;
+  const shown = { type: "artifact", artifact: { id: "a1", kind: "html", title: "Report", name: "report.html", bytes: 20, version: 1, updatedAt: 1 }, show: true, card: true, previewOnly: true };
+  // The second reply shows it twice, as when the bot repeats a call.
+  const events = [{ type: "run-start" }, shown, { type: "finished", outcome: "Finished" },
+    { type: "run-start" }, shown, shown, { type: "finished", outcome: "Finished" }].map((event, index) => ({ ...event, seq: index + 1 }));
+  const live = events.reduce((chat, event) => receiveChatEvent(chat, event, 1000 + event.seq), { ...createChat("chat-000000000001"), hydrated: true });
+  // A chat opened later is rebuilt from its events, whichever release sent them.
+  const rebuilt = hydrateChat(createChat("chat-000000000001"), { seq: events.length, events }, 5000);
+  for (const chat of [live, rebuilt]) {
+    const cards = chat.entries.filter((entry) => entry.role === "ARTIFACT");
+    assert.deepEqual(cards.map((entry) => entry.turnId), ["turn-1", "turn-4"], "one card in each reply");
+    assert.equal(new Set(cards.map((entry) => entry.id)).size, 2, "each with its own id");
+    assert.deepEqual(chat.groups.map((group) => artifactCards(group.entries).map((item) => item.title)), [["Report"], ["Report"]]);
+    assert.equal(chat.artifacts.length, 1, "still one file");
+  }
 });
 
 test("a request to show an artifact opens the panel only while its chat is on screen (#402)", () => {

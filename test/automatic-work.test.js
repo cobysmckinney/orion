@@ -647,6 +647,82 @@ for (const change of ["editing its instructions", "pausing it"]) {
   });
 }
 
+// A run that ends without reporting leaves its recovery checkpoint behind.
+// Its process is still busy with a model reply when its owner gives up on it.
+async function silentRun(t, bot, outcome, mission) {
+  const waiting = Promise.withResolvers(), reply = Promise.withResolvers();
+  let ended;
+  t.after(async () => { reply.resolve(final("Too late.")); await ended; });
+  const provider = recordingProvider(final());
+  let calls = 0;
+  const api = async () => {
+    if (!calls++) return callsWith("file_info", { path: "." });
+    waiting.resolve();
+    return reply.promise;
+  };
+  const { scheduler } = runner(t, provider, { async runJob(job, { automatic, timeoutMs }) {
+    ended = runJobHere(job.id, { limitMs: timeoutMs, ...(automatic && { automatic }),
+      createAgent: (ui, deps) => createAgent(ui, { ...deps, processHooks: false, executeLlmCall: api }) });
+    await Promise.race([waiting.promise, ended]);
+    return { outcome, ...(outcome === "Timed out" && { timeoutMs }) };
+  } });
+  if (mission) await scheduler.startMission(bot, mission, () => true);
+  else { queueBotRun(bot.id); await scheduler.tick(); }
+  const { listSessions } = await import("../src/sessions.js");
+  const left = listSessions().filter(entry => entry.scheduled === bot.id);
+  assert.equal(left.length, 1);
+  assert.equal(left[0].recovery, true);
+  const run = lastRun(bot.id);
+  assert.deepEqual([run.outcome, run.session, run.automatic], [outcome, null, mission?.key]);
+  return left[0].id;
+}
+async function recalls(bot, id, query) {
+  const { default: learning } = await import("../src/features/learning.js");
+  const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+  return withBotKnowledge(bot.id, async () => {
+    const found = (await learning.handlers.session_search({ query })).results.some(result => result.session_id === id);
+    const read = await learning.handlers.session_read({ session_id: id });
+    if (read.error) assert.match(read.error, /No readable saved session/);
+    assert.equal(found, !read.error, "search and read agree");
+    return found;
+  });
+}
+const inHistory = async (bot, id) => (await import("../src/sessions.js")).listSessions().some(entry => entry.id === id && entry.scheduled === bot.id);
+
+for (const outcome of ["Interrupted", "Crashed", "Timed out"]) {
+  test(`an automatic run that ended as ${outcome} is recalled only while its permission holds (#1549)`, async t => {
+    const bot = make({ mission: "Summarize the quarterly budget notes." });
+    const id = await silentRun(t, bot, outcome, missionFor(bot));
+    assert.equal(await recalls(bot, id, "quarterly budget"), true);
+    updateBot(bot.id, { mission: "Only list the action items." });
+    assert.equal(await recalls(bot, id, "quarterly budget"), false);
+    assert.equal(await inHistory(bot, id), true, "the user's own History keeps it");
+  });
+
+  test(`a run the user asked for that ended as ${outcome} stays recallable (#1549)`, async t => {
+    const bot = make({ mission: "Summarize the quarterly budget notes." });
+    const id = await silentRun(t, bot, outcome);
+    updateBot(bot.id, { mission: "Only list the action items." });
+    assert.equal(await recalls(bot, id, "quarterly budget"), true);
+  });
+}
+
+test("a session saved before it named its automatic run needs a run record that permits it (#1549)", async () => {
+  const { saveSession } = await import("../src/sessions.js");
+  const { bot, key, save } = await finishedRun(0);
+  const saved = first => saveSession({ messages: [{ role: "user", content: first }, { role: "assistant", content: "Quarterly budget minutes." }] },
+    { scheduledJob: bot.id, scheduledBot: bot.id }).id;
+  const automatic = "AUTOMATIC BOT ASSIGNMENT\nPerform the useful local step now.";
+  const cutOff = saved(automatic), finished = saved(automatic), asked = saved('BOT RUN: "Minutes", run 1.');
+  save(5, { outcome: "Interrupted", automatic: key, sessionId: null });
+  save(1, { reply: "Quarterly budget minutes.", automatic: key, sessionId: finished });
+  const recalled = async () => { const out = []; for (const id of [cutOff, finished, asked]) out.push(await recalls(bot, id, "budget")); return out; };
+  assert.deepEqual(await recalled(), [false, true, true]);
+  updateBot(bot.id, { mission: "Only list the action items." });
+  assert.deepEqual(await recalled(), [false, false, true]);
+  assert.equal(await inHistory(bot, cutOff), true);
+});
+
 // The bot's open chat, as the window has it after a start.
 async function openChat(bot, { lastPostId, listSaved = true } = {}) {
   const { createBotReports } = await import("../src/desktop/chats/bot-reports.js");

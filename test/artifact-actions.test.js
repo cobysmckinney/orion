@@ -266,3 +266,14 @@ test('workbook drafts distinguish advice from a values-only export, including se
   assert.throws(() => filePrompt('export', '', 'html'), /Choose/);
   assert.match(filePrompt('revise', '', 'pptx'), /revised version/);
 });
+
+test('while the window is closing a preview starts nothing new and lets running work finish (#1569)', async t => {
+  const { previewContext } = await import('../src/desktop/artifact-actions.js');
+  const { chats, source, record } = await host(t);
+  const { check, unchanged } = previewContext({ chats, displayed: () => source, lookup: () => record }, ...args);
+  chats.draining = true;
+  assert.throws(() => check(), /Wait for this conversation/);
+  assert.throws(() => unchanged(), /Wait for this conversation/);
+  assert.equal(check({ running: true }), record);
+  assert.equal(unchanged(true), record);
+});
