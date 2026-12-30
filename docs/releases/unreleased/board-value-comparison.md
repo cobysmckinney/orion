@@ -1,0 +1,1 @@
+When independent bots check the same fact, Gizmo now notices when they give different currencies ("USD 95" and "EUR 95") or different times on one day, and no longer reports a disagreement between "3 PM" and "3:00".

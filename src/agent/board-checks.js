@@ -8,6 +8,7 @@
 // delivered whole, it may add one note with those, and only what the answer
 // lacks. The outcome is Partial for a gap in them, whatever the answer says.
 import { datesIn, sameDate } from "./reported-dates.js";
+import { sameCurrency, sameTimes, withoutTimes } from "./reported-values.js";
 
 // "Up to date" asks for no date, and "before the due date" sets a time limit.
 const otherDates = /\b(?:up|out)[- ]?(?:to|of)[- ]?date\b|\bto date\b|\b(?:by|before|until|after|ahead of|in time for|since) (?:(?:the|our|its|their|that|this|a) )?(?:\w+ )?(?:date|deadline)\b/gi;
@@ -89,21 +90,24 @@ export function recordReport(board, member, report, result) {
 const factWords = value => new Set(value.normalize("NFKC").toLowerCase().replace(/(\d),(?=\d{3}\b)/g, "$1")
   .split(/[^\p{L}\p{N}.]+/u).map(word => word.replace(/^\.+|\.+$/g, "")).filter(word => word && !/^(?:the|an?|is|are|was|about|of)$/.test(word)));
 
-// "$1,200.00" is "$1200", and "9:00 AM" is "09:00". "3:00" may be either half.
+// "$1,200.00" is "$1200", and "3 PM" is "3" when nobody else says which half.
 const halfDay = /(\d)\s?[ap]\.?m\b\.?/gi;
 const plainValue = value => value.normalize("NFKC").replace(/(?<![\d.,])(\d[\d,]*)\.00?(?![\d.])/g, "$1")
   .replace(/\b(\d{1,2})(?::(\d\d))?\s?([ap])\.?m\b\.?/gi, (_match, hour, minutes = "00", half) => hour % 12 + (/p/i.test(half) ? 12 : 0) + ":" + minutes)
   .replace(/\b0(?=\d:\d\d)/g, "");
 
-// "120" and "120 seats" are one value, and so are two spellings of a date.
+// "120" and "120 seats" are one value, and so are two spellings of a date,
+// a time or a currency. Two currencies or two times never are.
 function sameValue(a, b) {
-  if ((a.search(halfDay) < 0) !== (b.search(halfDay) < 0) && plainValue(a.replace(halfDay, "$1")) === plainValue(b.replace(halfDay, "$1"))) return true;
-  [a, b] = [plainValue(a), plainValue(b)];
+  const times = sameTimes(a, b);
+  if (times === false || !sameCurrency(a, b)) return false;
   const [first, second] = [datesIn(a), datesIn(b)];
   if (first.length === 1 && second.length === 1) return sameDate(first[0], second[0]) !== false;
-  const [left, right] = [factWords(a), factWords(b)];
+  if (times) [a, b] = [withoutTimes(a), withoutTimes(b)];
+  else if ((a.search(halfDay) < 0) !== (b.search(halfDay) < 0) && plainValue(a.replace(halfDay, "$1")) === plainValue(b.replace(halfDay, "$1"))) return true;
+  const [left, right] = [factWords(plainValue(a)), factWords(plainValue(b))];
   const numbers = words => [...words].filter(word => /\d/.test(word)).sort().join(" ");
-  if (numbers(left) || numbers(right)) return numbers(left) === numbers(right);
+  if (times || numbers(left) || numbers(right)) return numbers(left) === numbers(right);
   return left.isSubsetOf(right) && [...right.difference(left)].every(word => !/^(?:no|not|never)$/.test(word)) ||
     right.isSubsetOf(left) && [...left.difference(right)].every(word => !/^(?:no|not|never)$/.test(word));
 }

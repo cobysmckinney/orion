@@ -54,7 +54,16 @@ test("repeating one source or confirming only one of two required facts cannot s
 
 test("findings agree across notations, and only then", () => {
   for (const [a, b, same] of [["$1,200.00", "$1200", true], ["9:00 AM", "09:00", true], ["3:00 PM", "15:00", true], ["3:00 PM", "3:00", true], ["3:00 PM", "3:00 AM", false],
-    ["3 PM", "4:00", false], ["1.000 €", "1 €", false], ["12:30 AM", "0:30", true], ["Version 27.1.0", "Version 27.1", false]]) {
+    ["3 PM", "4:00", false], ["1.000 €", "1 €", false], ["12:30 AM", "0:30", true], ["Version 27.1.0", "Version 27.1", false],
+    // Two currencies differ. "$" may be any dollar, and a bare number names none.
+    ["USD 95", "EUR 95", false], ["$95", "€95", false], ["95 dollars", "95 euros", false], ["A$95", "US$95", false], ["95 CHF", "CAD 95", false],
+    ["95", "USD 95", true], ["$95", "USD 95", true], ["€95", "95 euros", true], ["Top 10", "10 seats", true],
+    // One day at two times is two answers. A date alone says nothing about the time.
+    ["March 14, 9 AM", "March 14, 6 PM", false], ["2027-03-14 09:00", "March 14, 9 AM", true], ["March 14", "March 14, 9 AM", true],
+    // "3:00" may be either half of the day. A leading zero is a 24-hour
+    // clock, so "03:00" is 3 AM and never 3 PM.
+    ["3 PM", "3:00", true], ["3 PM", "15:00", true], ["3 PM", "3", true], ["03:00", "3 AM", true], ["03:00", "3:00 AM", true], ["03:00", "3:00", true],
+    ["03:00", "3 PM", false], ["03:00", "3:00 PM", false], ["3:00", "15:00", false], ["9 AM to 5 PM", "9:00-17:00", true], ["9 AM to 5 PM", "9 AM to 6 PM", false]]) {
     const board = { checks: planChecks("Verify the facts independently."), evidence: new Map(), requests: new Map() };
     for (const [id, value] of [["A", a], ["B", b]]) recordReport(board, { id, handle: id }, { findings: [{ key: "Fact", value }], gaps: [] }, { status: "complete", message: "Done." });
     assert.equal(assessBoard(board).conflicts.size === 0, same, a + " | " + b);
