@@ -5,6 +5,7 @@
 // (a finished turn, the sidebar) skip re-rendering while one turn streams.
 import { TURN_ROLES, groupByTurn, settleRunningSteps, appendCapped, splitTurn, formatElapsed, replyFlow } from './turns.js';
 import { appendTail, LIVE_TAIL_CHARS } from '../step-progress.js';
+import { isTransientEvent } from '../chats/replay-buffer.js';
 import { isBotId } from '../../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
 import { sourceDetails, taskSources } from '../../task-sources.js';
@@ -446,7 +447,13 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
 // were already applied (or are part of its snapshot) and are dropped.
 export function receiveChatEvent(chat, event, now = Date.now()) {
   if (!chat.hydrated) {
-    if (chat.queue.length >= QUEUE_LIMIT) return chat;
+    if (chat.queue.length >= QUEUE_LIMIT) {
+      if (event.type !== 'reset') return chat;
+      // A reset must get through even if replay will also trim it. Keep
+      // the once-only command list, just as the replay buffer does.
+      const initial = chat.queue.findLast(entry => entry.type === 'initialize');
+      return { ...chat, queue: initial ? [initial, event] : [event] };
+    }
     return { ...chat, queue: [...chat.queue, event] };
   }
   if (Number.isFinite(event.seq) && event.seq <= chat.seq) return chat;
@@ -465,8 +472,11 @@ function beginsInsideRun(events) {
   return false;
 }
 
-// Rebuilds a chat from its snapshot, then applies the live events that
-// arrived while the snapshot was on its way and are newer than it.
+const lastReset = events => events.findLast(event => event.type === 'reset')?.seq ?? 0;
+
+// A snapshot's sequence counts even the hints and side answers it omits.
+// Recover those from this window's live queue only, after the last reset.
+// A trimmed snapshot may have lost the reset the queue still has.
 export function hydrateChat(chat, snapshot, now = Date.now()) {
   let next = { ...createChat(chat.id), groups: BUILDING, reasoning: chat.reasoning, conversation: chat.conversation };
   const events = Array.isArray(snapshot?.events) ? snapshot.events : [];
@@ -480,8 +490,14 @@ export function hydrateChat(chat, snapshot, now = Date.now()) {
     next = applyChatEvent(next, event, now, true);
   }
   const seq = Number.isFinite(snapshot?.seq) ? snapshot.seq : 0;
-  next = { ...next, seq, hydrated: true, queue: [], failedSends: chat.failedSends };
-  for (const event of chat.queue) next = receiveChatEvent(next, event, now);
+  const reset = Math.max(lastReset(events), lastReset(chat.queue));
+  next = { ...next, hydrated: true, queue: [], failedSends: chat.failedSends };
+  for (const event of chat.queue) {
+    const through = isTransientEvent(event) ? reset : seq;
+    if (Number.isFinite(event.seq) && event.seq <= through) continue;
+    next = receiveChatEvent(next, event, now);
+  }
+  next.seq = Math.max(seq, next.seq);
   next.groups = groupByTurn(next.entries);
   // Text handed back to the message box before the snapshot came (the
   // draft a restart brings back, #736) is the window's, not the snapshot's.

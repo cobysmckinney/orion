@@ -19,6 +19,7 @@
     "src/core/error-stack.js": "53146ddcbe81c8490687c384144902df939e380bf48264f72dda5625a538d755",
     "src/daily-brief.js": "fba662a01dd4dfa37cc7dbf73d66d66c5f91f05051109b72b9ec1467ff0f70a3",
     "src/desktop/activity-event.js": "4e586d48cb98d3a5dc4feba55a32aac32d45ee9b2024ef8dd1f166c7f2d1062d",
+    "src/desktop/chats/replay-buffer.js": "a85154175eecafb6a67454e7c5f0a0cace3b15d15a4b4b61e20f37a47fd31d67",
     "src/desktop/icons/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "src/desktop/index.html": "8168c44fed2adec6f804f9c859439752977beee40bc4d8fe32bca5c081018605",
     "src/desktop/ipc/contract.js": "e2065713b55f89c1d470eb9126da7594e874d84b40eaf24c7c308655398ae4cc",
@@ -120,7 +121,7 @@
     "src/desktop/renderer/briefing.js": "aecdd717608fb87e7ab50c18940dbd0813dbde6c261242bc4ee8888b00e277cb",
     "src/desktop/renderer/browser-panel-view.js": "d2f94e63e259c767c549ed7a6e8af05a8e99f6396592afa027f333dcb794f5f7",
     "src/desktop/renderer/chat-actions.js": "2812b555bc47b01ab42bd899fc21cd4989372a851bd1083baa0c6baab955ec35",
-    "src/desktop/renderer/chat-store.js": "9e32346d296334e6a19f72e880eb45eb78b2b678b9aefd3731c465ed0b178882",
+    "src/desktop/renderer/chat-store.js": "b1cdbf5dd565c206f804b07922e13c2857aa2467b978364c264e2aec21e36dd8",
     "src/desktop/renderer/clipboard.js": "8d63be2f2c31c27602226a4ffe1375711a9632725e3de76b01ad432e2c79fdfc",
     "src/desktop/renderer/composer-input.js": "5664541c427054ad3500c956baafcf449bd46cf6c69a909a01afed24cf6e9cb5",
     "src/desktop/renderer/connections-view.js": "6fb6ca3f8c1b6d267760b89274ce08589117da3e333e8370e108e2fe90c0801b",
@@ -213,7 +214,7 @@
   },
   "outputs": {
     "assets/index.css": "f61816feb9383f38068872ced7d0bbad13e3aaef3b58e0612a97d65af63c26a2",
-    "assets/index.js": "44cc5d64d0c8859279ee1452a72681a9ce2675105d80bcc0594e3896c9e46d22",
+    "assets/index.js": "9d7768a39fc70082ad1fe44882cd51981a24d8d2e84963a2e25162ab0f495292",
     "assets/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "aa4ddf2037fef9f67b5e4e0b74ad21aea0e003b0067a18bd7cce77b5ff088a60"

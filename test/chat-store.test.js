@@ -9,10 +9,11 @@ import { fixtureHome } from "./helpers/fixture-home.js";
 fixtureHome("chat-store");
 for (const key of ["API_URL", "API_KEY", "MODEL", "MODEL_RUNTIME"]) delete process.env[key];
 const {
-  createStore, createChat, receiveEvent, receiveEvents, hydrate, selectChat, localError, runInProgress, chatsNeedingSnapshot, unsentInput, pendingRestore,
+  createStore, createChat, receiveEvent, receiveEvents, hydrate, selectChat, localError, runInProgress, chatsNeedingSnapshot, snapshotTargets, unsentInput, pendingRestore,
   failedSend, resolveFailedSend, inputRestored, applyChatEvent, chatStatusView, chatTitle, relativeTime, foldSummary, outcomeView, turnDuration, stepParts,
   outputPreview, approvalView, liveLabel, RISK_CATEGORIES,
 } = await import("../src/desktop/renderer/chat-store.js");
+const { createReplayBuffer } = await import("../src/desktop/chats/replay-buffer.js");
 const { childSteps, groupByTurn, replyFlow, splitTurn } = await import("../src/desktop/renderer/turns.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { RISK_CATEGORIES: CLASSIFIER_RISK_CATEGORIES, classifyCommand } = await import("../src/command-safety.js");
@@ -173,6 +174,94 @@ test("a returning follow-up and a restart draft are both recoverable in either o
     assert.deepEqual(resolved.chats[B].failedSends, []);
     assert.equal(pendingRestore(resolved.chats[B]).text, "My draft");
   }
+});
+
+test("a delayed snapshot covers the sequence but omits live draft restoration and the start of a side answer", () => {
+  const file = { id: "a1", name: "agenda.txt" };
+  let store = receiveEvent(createStore(), status([summary(A), summary(B)]));
+  store = unsentInput(store, B, "", 40, [file]);
+  store = receiveEvents(store, [
+    ev(B, "restore-input", { text: "Read the agenda" }),
+    ev(B, "side", { id: 7, phase: "start", question: "When?" }),
+  ]);
+  store = hydrate(store, B, { chatId: B, seq: 2, events: [] });
+  store = receiveEvents(store, [
+    ev(B, "side", { id: 7, phase: "delta", text: "Tomorrow" }),
+    ev(B, "side", { id: 7, phase: "done" }),
+  ]);
+  assert.deepEqual(pendingRestore(store.chats[B]), { text: "Read the agenda", attachments: [file], nonce: 1, ifEmpty: true });
+  assert.deepEqual(store.chats[B].side, { id: 7, question: "When?", text: "Tomorrow", error: "", status: "done" });
+  assert.equal(store.chats[B].seq, 4);
+  assert.equal(store.chats[A].side, null);
+  assert.equal(pendingRestore(store.chats[A]), null);
+});
+
+test("retrying a snapshot recovers a side answer once, without repeating history or replaying it in a new window", () => {
+  const replay = createReplayBuffer();
+  let store = receiveEvent(createStore(), status([summary(A)]));
+  const initial = [
+    ev(A, "initialize", { commands: ["/help"] }),
+    ev(A, "side", { id: 2, phase: "start", question: "Why?" }),
+    ev(A, "side", { id: 2, phase: "delta", text: "Be" }),
+  ];
+  store = receiveEvents(store, initial);
+  assert.equal(snapshotTargets(chatsNeedingSnapshot(store), A, new Set([A])).shown, null);
+  const duringRetry = [
+    ev(A, "side", { id: 2, phase: "delta", text: "cause." }),
+    ev(A, "side", { id: 2, phase: "done" }),
+    ev(A, "message", { entry: { id: 9, role: "SYSTEM", text: "Ready" } }),
+  ];
+  for (const event of [...initial, ...duringRetry]) replay.push(event);
+  store = receiveEvents(store, [initial.at(-1), ...duringRetry]);
+  assert.equal(snapshotTargets(chatsNeedingSnapshot(store), A, new Set()).shown, A);
+  const snapshot = { ...replay.view(), chatId: A, seq: 6 };
+  store = hydrate(store, A, snapshot);
+  assert.equal(store.chats[A].side.text, "Because.");
+  assert.equal(store.chats[A].side.status, "done");
+  assert.deepEqual(store.chats[A].entries.map(row => row.text), ["Ready"]);
+  assert.deepEqual(store.chats[A].queue, []);
+  assert.equal(store.chats[A].seq, 6);
+  assert.equal(receiveEvent(store, initial[1]), store);
+  const fresh = receiveEvent(createStore(), status([summary(A)]));
+  assert.equal(hydrate(fresh, A, snapshot).chats[A].side, null);
+});
+
+test("only live hints after the last reset survive loading, even when replay trimmed the reset", () => {
+  const old = [ev(A, "restore-input", { text: "Old draft" }), ev(A, "side", { id: 1, phase: "start", question: "Old?" })];
+  const reset = ev(A, "reset");
+  const current = ev(A, "message", { entry: { id: 1, role: "SYSTEM", text: "New chat" } });
+  const replay = createReplayBuffer({ events: 1, chars: 1000 });
+  for (const event of [...old, reset, current]) replay.push(event);
+  assert.deepEqual(replay.view().events, [current]);
+  const before = receiveEvents(receiveEvent(createStore(), status([summary(A)])), old);
+  for (const [queued, snapshot] of [
+    [[], { events: [reset], seq: reset.seq }],
+    [[reset], { events: [reset], seq: reset.seq }],
+    [[reset, current], { ...replay.view(), seq: current.seq }],
+    [[reset], { events: [], seq: 2 }],
+  ]) {
+    const chat = hydrate(receiveEvents(before, queued), A, snapshot).chats[A];
+    assert.equal(chat.side, null);
+    assert.equal(pendingRestore(chat), null);
+    assert.equal(chat.seq, Math.max(reset.seq, snapshot.seq));
+  }
+  const events = [reset, current, ev(A, "restore-input", { text: "New draft" }), ev(A, "side", { id: 2, phase: "start", question: "New?" })];
+  const chat = hydrate(receiveEvents(before, events), A, { ...replay.view(), seq: events.at(-1).seq }).chats[A];
+  assert.equal(pendingRestore(chat).text, "New draft");
+  assert.equal(chat.side.question, "New?");
+});
+
+test("a full loading queue cannot hide a reset and carry old drafts into a different conversation", () => {
+  const store = receiveEvent(createStore(), status([summary(A)]));
+  // Fill the backlog directly to avoid copying it twenty thousand times.
+  const queue = Array.from({ length: 20_000 }, () => ev(A, "restore-input", { text: "Old draft" }));
+  const full = { ...store, chats: { [A]: { ...store.chats[A], queue } } };
+  const reset = ev(A, "reset");
+  const answer = ev(A, "side", { id: 1, phase: "start", question: "New?" });
+  const waiting = receiveEvents(full, [reset, answer]);
+  const chat = hydrate(waiting, A, { events: [], truncated: true, seq: answer.seq }).chats[A];
+  assert.equal(pendingRestore(chat), null);
+  assert.equal(chat.side.question, "New?");
 });
 
 test("rejections stay intact and separate from the current draft, a late file and each other", () => {

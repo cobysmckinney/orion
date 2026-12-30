@@ -926,9 +926,11 @@ rebuilds the same state: the latest `initialize`, `meta`, `state`, `plan`,
 `usage`, `reasoning-visible` and `continuation`; the `run-start` of a run whose `finished` was
 not dropped (every step in a snapshot follows its `run-start`) and the
 `step-start` of its steps still running (at most 64); a `prompt` not yet
-dismissed; and a `follow-up` still `queued`. To switch
-views without gaps: buffer live events for the chat, apply the snapshot, then
-apply buffered events with `seq > snapshot.seq` (the renderer's chat store does this).
+dismissed; and a `follow-up` still `queued`. While loading, the renderer buffers live
+events for the chat. After applying the snapshot, it applies buffered history
+newer than `snapshot.seq`. For the one-off hints and side answers omitted from
+replay, it keeps live events after the last `reset` in either stream, even if
+their sequence is already covered by the snapshot. Each event applies once.
 
 ## Limits and process-wide resources
 
