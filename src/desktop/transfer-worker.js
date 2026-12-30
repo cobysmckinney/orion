@@ -4,12 +4,12 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { checkDesktopImport, exportForDesktop, finishDesktopImport, reviewDesktopImport } from '../data-transfer.js';
 
-function transfer({ kind, folder, includeKeys, review, ownProcesses }) {
+function transfer({ kind, folder, includeKeys, review, ownProcesses, schedulingOff }) {
   switch (kind) {
     case 'export': return exportForDesktop(folder, includeKeys);
     case 'preview': return reviewDesktopImport(folder);
     case 'check': return checkDesktopImport({ folder, review });
-    case 'import': return finishDesktopImport({ folder, review, ownProcesses });
+    case 'import': return finishDesktopImport({ folder, review, ownProcesses, schedulingOff });
     default: throw new Error('Unknown transfer action.');
   }
 }

@@ -275,6 +275,14 @@ export function detachScheduleProcesses(data) {
   return changed;
 }
 
+// How many tasks and bots in a schedule file would start by themselves: on,
+// with a next run. A transfer counts them before and after a move.
+export function activeTaskCount(text, now = Date.now()) {
+  const data = JSON.parse(text);
+  detachScheduleProcesses(data);
+  return parseScheduleFile(JSON.stringify(data)).jobs.map(job => endIfPast(job, now)).filter(job => job?.enabled && job.next_run_at).length;
+}
+
 const scheduleStores = new Map();
 function scheduleStore(path) {
   let store = scheduleStores.get(path);
