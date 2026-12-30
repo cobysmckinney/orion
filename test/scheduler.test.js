@@ -324,6 +324,23 @@ test('the scheduler reports active work immediately, including failed starts, an
   } finally { loop.stop(); await loop.idle(); }
 });
 
+test('a quit confirmation identifies one run even when the same job runs again', async () => {
+  schedule.updateJobs(() => [job('repeat')]);
+  const snapshots = [];
+  const loop = scheduler.startScheduler({ runJob: async () => {
+    snapshots.push(loop.runTokens);
+    return { outcome: 'Finished', quiet: true };
+  } });
+  try {
+    await loop.tick();
+    schedule.queueJobRun('repeat');
+    await loop.tick();
+    assert.deepEqual(snapshots.map(tokens => tokens.length), [1, 1]);
+    assert.notEqual(snapshots[0][0], snapshots[1][0]);
+    assert.deepEqual(loop.runTokens, []);
+  } finally { loop.stop(); await loop.idle(); }
+});
+
 test('only one alert overlaps a task and Quit stops and accounts for both children', async () => {
   const trigger = (id, action) => job(id, { kind: 'event', event: { source: 'gmail', action } });
   const prompt = job('long'), action = trigger('aaaaaaaa', 'run'), ping = trigger('bbbbbbbb', 'notify');
@@ -346,12 +363,15 @@ test('only one alert overlaps a task and Quit stops and accounts for both childr
   try {
     await entered.promise;
     assert.equal(loop.runCount, 2);
+    const shown = loop.runTokens;
+    assert.equal(new Set(shown).size, 2);
     assert.deepEqual(started.slice().sort(), [ping.id, prompt.id]);
     await loop.tick();
     let reserved = false;
     await loop.startMission({}, {}, () => { reserved = true; });
     assert.equal(reserved, false);
     assert.equal(started.length, 2);
+    assert.deepEqual(loop.runTokens, shown, 'the same active runs retain their identities across checks');
     assert.equal(schedule.findJob(action.id).next_run_at, action.next_run_at);
     assert.equal(schedule.findJob(second.id).next_run_at, second.next_run_at);
     loop.stop({ endRun: true });

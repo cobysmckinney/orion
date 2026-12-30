@@ -1713,20 +1713,33 @@ export function createChatManager(options) {
     return saved;
   }
 
-  // A setup import needs a clean shutdown, including the final saves. Even
-  // a failed save must still release every chat and its recovery record.
-  // After agents release those records, another window may already own
-  // them. A second quit can retry cleanup, never those writes.
+  // A refused close must leave the chats and their recovery records live.
+  // Only commit to quitting once both saves succeed, or when the caller
+  // must quit anyway. From then on, neither quitAll nor a background
+  // handoff may repeat the writes: another window may own the records.
   let savedBeforeQuit = true;
-  async function quitAll({ timeoutMs = 15_000 } = {}) {
-    teamChats?.cancel();
-    if (!quitting) {
-      const saved = keepIdleConversations();
-      const listed = !restored || !store || persistList();
-      savedBeforeQuit = saved && listed;
-      quitting = true;
-      handoffs.stopWatching();
+  function prepareQuit({ allowDiscard = false } = {}) {
+    if (quitting) return savedBeforeQuit;
+    const saved = keepIdleConversations();
+    // Don't replace a good list with a reference to a missing checkpoint.
+    const listed = !restored || !store || ((saved || allowDiscard) && persistList());
+    savedBeforeQuit = saved && listed;
+    if (!savedBeforeQuit && !allowDiscard) {
+      recordChat("quit_save_failed");
+      return false;
     }
+    // Only a confirmed close counts as leaving a chat Gizmo marked Done.
+    try { windowLeft(); } catch { /* best effort */ }
+    quitting = true;
+    teamChats?.cancel();
+    handoffs.stopWatching();
+    return savedBeforeQuit;
+  }
+
+  // A forced quit must still release every chat. A failed save or partial
+  // cleanup cannot authorize an import or a restart.
+  async function quitAll({ timeoutMs = 15_000 } = {}) {
+    prepareQuit({ allowDiscard: true });
     const results = await bounded(Promise.allSettled([...chats.values()].map(quitChat)), timeoutMs);
     if (savedBeforeQuit && results?.every(result => result.status === "fulfilled")) return true;
     recordChat("quit_incomplete");
@@ -1752,9 +1765,9 @@ export function createChatManager(options) {
   });
   const handoffs = createBackgroundHandoff({
     chats, background, pollMs: backgroundPollMs, now, loadSession, isWorking, hasTask, titleOf, reportRun, recordChat,
-    persistList, emitStatus, keepIdleConversations, ensureStarted, run, restoreConversation,
+    persistList, emitStatus, ensureStarted, run, restoreConversation,
     isConfigured: () => configured, activeChatId: () => activeChatId,
-    markQuitting: () => { quitting = true; teamChats?.cancel(); },
+    prepareQuit: () => prepareQuit({ allowDiscard: true }),
   });
 
   return {
@@ -1769,7 +1782,7 @@ export function createChatManager(options) {
     list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
     openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, forgetMissingBots,
     botRunFinished: reports.botRunFinished, deliverBotReports: reports.deliverBotReports, anyWorking, anyTaskRunning, assertNoneWorking, providersInUse, settingsChat, afterSettingsChange, quitAll, debugState,
-    drain: handoffs.drain, runningTasks,
+    prepareQuit, drain: handoffs.drain, runningTasks,
     get draining() { return handoffs.draining; },
   };
 }
