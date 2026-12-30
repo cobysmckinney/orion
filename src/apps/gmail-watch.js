@@ -7,6 +7,7 @@ import { WATCH_MINUTES, WATCH_MODES, watchTiming } from '../outlook-watch.js';
 import { CLOCK_TOLERANCE_MS, finishWatch, headerText, InboxUnavailable, messageStamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
 import { appService } from './index.js';
 import { isGmailId } from './google.js';
+import { googleRetryReason } from './google-oauth.js';
 import { AppProblem } from './request.js';
 
 const incomplete = 'Could not check the whole Gmail thread. Check the mailbox before trying again.';
@@ -16,16 +17,27 @@ const disabled = 'Save the Google connection on this computer and allow schedule
 const grant = 'Reconnect Google Workspace with Gmail access in Settings → Accounts.';
 const missing = 'Connect Google Workspace with Gmail access and allow scheduled reads in Settings → Accounts.';
 
+// Renewal and Inbox reads have the same retry policy. A confirmed grant
+// failure still wins if the outer check also reaches its timeout.
+function retryReason(error, signal) {
+  if (error instanceof AppProblem) return googleRetryReason(error.reason);
+  return signal?.aborted || error?.name === 'TimeoutError' ? googleRetryReason('timeout') : '';
+}
+
 function problem(error) {
+  const retry = retryReason(error);
+  if (retry) return retry + ' Try again later.';
   if (error instanceof AppProblem) {
     switch (error.reason) {
       case 'changed': case 'expired': return changed;
+      case 'invalid_client': return 'Check your Google Desktop app client, then reconnect Google Workspace in Settings → Accounts.';
       case 'disabled': return disabled;
       case 'permissions': return grant;
       case 'unconfigured': return missing;
       case 'storage': return 'Unlock secure storage and check the Google connection in Settings → Accounts.';
     }
   }
+  if (error instanceof InboxUnavailable) return 'Gmail is temporarily unavailable. Try again later.';
   return [permission, SCHEDULE_BLOCKED].includes(error?.message) ? error.message : incomplete;
 }
 
@@ -80,8 +92,20 @@ function metadata(row, threadId) {
   return { stamp: messageStamp(row.id), from, sender: address(sender), at, sent };
 }
 
+// A failed header request can be retried. An expired grant or an
+// incomplete set of messages still requires the user's attention.
+async function readHeaders(service, account, selection, check) {
+  const signal = AbortSignal.timeout(45000);
+  try {
+    return await service.gmailHeaders(account, selection, { signal, check });
+  } catch (error) {
+    if (retryReason(error, signal)) throw new InboxUnavailable();
+    throw error;
+  }
+}
+
 async function readThread(service, account, threadId, check, now) {
-  const messages = await service.gmailHeaders(account, { threadId }, { signal: AbortSignal.timeout(45000), check });
+  const messages = await readHeaders(service, account, { threadId }, check);
   const rows = messages.map(message => metadata(message, threadId)).filter(Boolean);
   const checked = now();
   if (!rows.length || rows.some(row => row.at > checked + CLOCK_TOLERANCE_MS) ||
@@ -104,16 +128,7 @@ export function gmailInbox(expected, { service = appService, policy = machinePol
   const account = check(expected);
   const self = mailbox(address(account.address));
   async function read(since) {
-    let messages;
-    const signal = AbortSignal.timeout(45000);
-    try {
-      messages = await service.gmailHeaders(account, { inboxSince: since }, { signal, check: () => check(account) });
-    } catch (error) {
-      if (signal.aborted || (error instanceof AppProblem && ['timeout', 'unavailable', 'rate_limited'].includes(error.reason))) {
-        throw new InboxUnavailable();
-      }
-      throw error;
-    }
+    const messages = await readHeaders(service, account, { inboxSince: since }, () => check(account));
     return messages.flatMap(message => {
       const row = metadata(message, message.threadId);
       if (!row || row.sent || !message.labelIds.includes('INBOX') ||
@@ -205,7 +220,7 @@ export async function checkGmail(job, { service = appService, now = Date.now, up
     try { checkRules(policy); service.gmailAccount(watch.account); }
     catch (error) { return problem(error); }
   }
-  let match, gap;
+  let match, gap, unavailable;
   try {
     if (!validWatch(watch, start) || job.schedule !== 'every ' + watch.minutes + 'm') throw new Error(incomplete);
     const rows = await readThread(service, watch.account, watch.id, check, now);
@@ -216,6 +231,9 @@ export async function checkGmail(job, { service = appService, now = Date.now, up
     match = rows.some(row => !row.sent && !watch.baseline.includes(row.stamp) &&
       row.at >= watch.started && row.at <= watch.deadline && mailbox(row.from) !== self &&
       (!row.sender || mailbox(row.sender) !== self));
-  } catch (error) { gap = problem(error); }
-  return finishWatch(job, { start, checked: now(), match, gap, link: gmailLink(watch.id), label: 'Gmail', update, accessProblem });
+  } catch (error) {
+    unavailable = error instanceof InboxUnavailable;
+    if (!unavailable) gap = problem(error);
+  }
+  return finishWatch(job, { start, checked: now(), match, gap, unavailable, link: gmailLink(watch.id), label: 'Gmail', update, accessProblem });
 }

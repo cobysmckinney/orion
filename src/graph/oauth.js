@@ -18,6 +18,7 @@ const SIGN_IN_TIMEOUT_MS = 10 * 60_000;
 const DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 // Answers that mean "the user has to sign in again", not "try again later".
 const INTERACTION_ERRORS = new Set(["invalid_grant", "interaction_required", "login_required", "consent_required"]);
+const REQUEST_REFUSED = new Set(["access_denied", "invalid_client", "invalid_request", "invalid_scope", "unauthorized_client", "unsupported_grant_type"]);
 
 // A sign-in refused because the organization's administrator has to approve
 // a permission first (AADSTS65001 and relatives), by its code or wording.
@@ -26,12 +27,22 @@ export function isAdminConsentError(error) {
 }
 
 export class GraphAuthError extends Error {
-  constructor(message, { code = "", codes = [], interactionRequired = false } = {}) {
+  #status;
+  constructor(message, { code = "", codes = [], interactionRequired = false, status = 0 } = {}) {
     super(message);
     this.name = "GraphAuthError";
     this.code = code;
     this.codes = codes;
     this.interactionRequired = interactionRequired;
+    this.#status = status;
+  }
+
+  // The token endpoint can return a provider code, a bare HTTP error,
+  // or both. Never infer availability from the provider's description.
+  get temporary() {
+    if (this.interactionRequired || REQUEST_REFUSED.has(this.code) || this.#status === 401 || this.#status === 403) return false;
+    return (this.code === "network" && !this.#status) || this.code === "temporarily_unavailable" || this.code === "server_error" ||
+      this.#status === 408 || this.#status === 429 || this.#status >= 500;
   }
 }
 
@@ -143,7 +154,7 @@ function describeAuthError(payload, status = 0) {
   const code = typeof payload?.error === "string" && payload.error ? payload.error.slice(0, 80) : `http_${status}`;
   const codes = Array.isArray(payload?.error_codes) ? payload.error_codes.filter(Number.isSafeInteger).slice(0, 5) : [];
   const description = cleanDescription(payload?.error_description);
-  return new GraphAuthError(description || `Microsoft sign-in answered ${code}.`, { code, codes, interactionRequired: INTERACTION_ERRORS.has(code) });
+  return new GraphAuthError(description || `Microsoft sign-in answered ${code}.`, { code, codes, status, interactionRequired: INTERACTION_ERRORS.has(code) });
 }
 
 async function identityJson(response) {
