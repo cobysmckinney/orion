@@ -823,6 +823,42 @@ for (const mode of ["native", "bridge"]) {
     assert.equal(agent.conversation.at(-1).content, "Combined.");
   });
 
+  test("@All fits several long follow-ups without losing the original replies in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const bots = ["Inbox", "Research", "Calendar"].map(make);
+    const text = "@All check the plan.";
+    const board = invitedBots(text, null, bots.map(bot => bot.id));
+    const questions = bots.map(bot => ["ask_bot", { bot: "@" + bot.name, question: "Confirm the amount." }]);
+    const draft = name => ("Reply from " + name + ".").padEnd(5_700, "x") + " End of " + name;
+    let asked = false;
+    const { agent, requests } = await setup(t, ({ bot }, index) => {
+      if (!bot && index === 1) return answer("Ready.");
+      if (bot) return answer(asked ? draft(bot) : "Checked by " + bot);
+      if (asked) return answer("Combined.");
+      asked = true;
+      return mode === "native" ? calls(...questions)
+        : answer(questions.map(([name, args]) => callTool(mode, name, args).message.content).join("\n"));
+    });
+    await agent.submit(text);
+    for (const room of [14_000, 80_000]) {
+      const limit = requests[0].chars + room;
+      await agent.submit("/new");
+      saveConfig({ MAX_CONTEXT_CHARS: limit });
+      asked = false;
+      const before = requests.length;
+      await agent.submit(text, { board });
+      assert.equal(requests.length - before, bots.length * 2 + 2);
+      const lead = requests.at(-1);
+      assert.ok(lead.chars <= limit);
+      for (const bot of bots) {
+        assert.ok(lead.text.includes("Reply from " + bot.name));
+        if (room === 80_000) assert.ok(lead.text.includes(draft(bot.name)));
+        assert.ok(agent.conversation.some(message => message.content?.includes(draft(bot.name))));
+      }
+      assert.equal(agent.conversation.at(-1).content, "Combined.");
+    }
+  });
+
   test("@All measures the lead's actual " + mode + " request and makes room for everyone before sending", async t => {
     process.env.TOOL_MODE = mode;
     const bots = Array.from({ length: MAX_BOTS }, (_, i) => make("Bot" + i));

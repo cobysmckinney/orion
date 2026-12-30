@@ -633,7 +633,17 @@ export function installToolDispatch(ctx) {
         const sent = referenceLargeResult(withGroupNote(withRepeatNote(turn, tool, whole), loadedGroups.get(tool)),
           { conversationId: ctx.conversationId, tool: tool.name });
         telemetry.toolFinished(tool, sent, durationMs);
-        history[resultStart + index] = toolResultMessage(tool, sent, mode);
+        const message = toolResultMessage(tool, sent, mode);
+        history[resultStart + index] = message;
+        // A frame can offer a shorter request-only copy of a result that
+        // is also visible elsewhere. Keep the full receipt in history.
+        const preview = turn.policy?.resultPreview?.(tool, sent);
+        if (preview) {
+          const shorter = toolResultMessage(tool, preview, mode);
+          if (shorter.content.length < message.content.length) {
+            (turn.resultPreviews ??= new WeakMap()).set(message, shorter);
+          }
+        }
         if (isToolFailure(result) && !result.blocked_by_verification && !readOnly(turn, tool)) sequenceFailure ||= tool.name;
       }
       unsaved = true;

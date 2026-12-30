@@ -563,9 +563,17 @@ export async function startBotBoard(ctx, turn, offered) {
     };
   }
 
+  // A broadcast already includes these replies in the lead's bounded
+  // board. A batch of long answers need not fit a second time as tools.
+  function resultPreview(tool, result) {
+    if (!budget || tool.name !== ASK || !result?.from || !result.message || result.error) return;
+    const { message, ...receipt } = result;
+    return { ...receipt, note: "See the bot board for this reply. Long posts may be excerpted." };
+  }
+
   // Each retry has its own step. Dispatch passes this exact argument
   // object to the handler, even when several calls name the same bot.
-  turn.policy = { ...turn.policy, takeReply, prepareCalls(_turn, tools) {
+  turn.policy = { ...turn.policy, takeReply, resultPreview, prepareCalls(_turn, tools) {
     for (const tool of tools) {
       if (tool.name !== ASK || tool.invalid) continue;
       const member = members.find(candidate => tag(candidate) === tool.args?.bot);

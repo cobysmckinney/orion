@@ -192,7 +192,9 @@ export function installRequestBuilder(ctx) {
     if (turn.depth === 0 && !turn.memoryGeneration) await prepareRequestMemory(turn);
     // An earlier round may have run out of space for the guest list.
     if (turn.invitationHint) turn.omitInvitations = false;
-    let { build } = turn.requestContext();
+    let context = turn.requestContext();
+    let previews;
+    const build = (items, probe) => context.build(previews ? items.map(item => previews.get(item) ?? item) : items, probe);
     // Loaded tool groups can change between rounds, so this is per request.
     const providerTools = turn.toolset.requestTools().provider;
     const measuredTools = mode === "native" ? providerTools : null;
@@ -220,20 +222,26 @@ export function installRequestBuilder(ctx) {
     function fitInvitations(items, refresh = false) {
       if (refresh || turn.omitInvitations) {
         turn.omitInvitations = false;
-        build = turn.requestContext().build;
+        context = turn.requestContext();
       }
-      const request = outgoing(items);
+      let request = outgoing(items);
+      // Try the full results first. Only this outgoing request uses the
+      // shorter copies, including any measurements made during compaction.
+      if (!previews && turn.resultPreviews && (request.omitted || request.chars > tunables.maxContextChars)) {
+        previews = turn.resultPreviews;
+        request = outgoing(items);
+      }
       const fits = request.chars <= tunables.maxContextChars;
       if (!turn.invitationHint || (fits && !request.omitted)) return request;
-      const withGuests = build;
+      const withGuests = context;
       turn.omitInvitations = true;
-      build = turn.requestContext().build;
+      context = turn.requestContext();
       const smaller = outgoing(items);
       // If neither layout can carry the image, the omission notice
       // already fits beside the list. Dropping the list gains nothing.
       if (fits && smaller.omitted) {
         turn.omitInvitations = false;
-        build = withGuests;
+        context = withGuests;
         return request;
       }
       return smaller;
