@@ -38,6 +38,9 @@ export function createChat(id) {
     held: [],
     phase: 'Starting', phaseSince: 0, busy: false,
     prompt: null, plan: [], sessionUsage: '', commands: [], meta: null, model: '', unknownWindow: null,
+    // A partial answer belongs only to the live question, never to the
+    // composer, restart record or the host's replayable prompt event.
+    questionDraft: null,
     activity: [], reasoning: false,
     // A follow-up sent while the task runs, until Gizmo reads it: { text }.
     followUp: null,
@@ -453,8 +456,8 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
     case 'turn-files': return setTurnFiles(chat, event);
     case 'activity': return addActivity(chat, activityEntry(`activity-${chat.id}-${event.seq ?? now}`, event, now));
     case 'reasoning-visible': return { ...chat, reasoning: Boolean(event.visible) };
-    case 'prompt': return { ...chat, prompt: event };
-    case 'dismiss-prompt': return chat.prompt?.id === event.id ? { ...chat, prompt: null } : chat;
+    case 'prompt': return { ...chat, prompt: event, questionDraft: matchingAnswer(chat, event) };
+    case 'dismiss-prompt': return chat.prompt?.id === event.id ? { ...chat, prompt: null, questionDraft: null } : chat;
     case 'reset': return resetChat(chat);
     case 'reply-changed': return changeReceipt(chat, event.receipt);
     case 'learned': return addLearned(chat, event, now);
@@ -548,6 +551,7 @@ export function hydrateChat(chat, snapshot, now = Date.now()) {
     next.restoreInput = chat.restoreInput;
     if (fromQueue) next = offerInput(next, fromQueue);
   }
+  next.questionDraft = matchingAnswer(chat, next.prompt);
   return next;
 }
 
@@ -628,6 +632,23 @@ export function hydrate(store, chatId, snapshot, now = Date.now()) {
 export function selectChat(store, chatId) {
   if (!store.chats[chatId] || store.selectedChatId === chatId) return store;
   return { ...store, selectedChatId: chatId };
+}
+
+// Only ask_user has an ordinary free-text answer. Setup, editors and
+// credential prompts keep their input inside the mounted card.
+export function canDraftAnswer(prompt) {
+  return prompt?.kind === 'question' && Number.isSafeInteger(prompt.id) && !prompt.secret && !prompt.sensitive;
+}
+
+function matchingAnswer(chat, prompt) {
+  return canDraftAnswer(prompt) && chat.questionDraft?.id === prompt.id ? chat.questionDraft : null;
+}
+
+export function draftAnswer(store, chatId, id, text) {
+  const chat = store.chats[chatId];
+  if (!canDraftAnswer(chat?.prompt) || chat.prompt.id !== id || typeof text !== 'string') return store;
+  if ((chat.questionDraft?.text ?? '') === text) return store;
+  return updateChat(store, chatId, current => ({ ...current, questionDraft: text ? { id, text } : null }));
 }
 
 // Whether a run of this chat is writing its reply now.

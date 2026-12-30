@@ -5,7 +5,7 @@ import { useLoader } from './ui.jsx';
 import { botRoster, welcomeSchedule } from './bots-view.js';
 import { scheduleLoadError } from './schedule-view.js';
 import { receiveEvents, hydrate, selectChat, localError, setReasoning, chatsNeedingSnapshot, snapshotTargets, markLearnedUndone, dismissSide, inputRestored, unsentInput,
-  errorNeedsToast, failedSend, resolveFailedSend } from './chat-store.js';
+  errorNeedsToast, failedSend, resolveFailedSend, draftAnswer } from './chat-store.js';
 
 const api = window.orion;
 const TOAST_MS = 6000;
@@ -15,6 +15,7 @@ export function storeReducer(store, action) {
     case 'events': return receiveEvents(store, action.events, action.now);
     case 'hydrate': return hydrate(store, action.chatId, action.snapshot, action.now);
     case 'select': return selectChat(store, action.chatId);
+    case 'draft-answer': return draftAnswer(store, action.chatId, action.id, action.text);
     case 'error': return localError(store, action.chatId, action.text, action.now);
     case 'reasoning': return setReasoning(store, action.chatId, action.visible);
     case 'drawer': return { ...store, drawerOpen: action.open ?? !store.drawerOpen };

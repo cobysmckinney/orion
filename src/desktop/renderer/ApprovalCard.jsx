@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CloseButton } from './Icons.jsx';
-import { approvalView } from './chat-store.js';
+import { approvalView, canDraftAnswer } from './chat-store.js';
 import { Button, SettingsLink } from './ui.jsx';
 import { usePromptFocus } from './focus-policy.js';
 
@@ -206,12 +206,15 @@ function AlwaysAllowStep({ prompt, view, onAnswer, onBack }) {
 // Setup choices, text and editor prompts share the same controls as
 // ask_user. Its suggestions are optional and the free-text field stays
 // available, so focus only goes to a choice in a standalone picker.
-function QuestionCard({ prompt, onAnswer }) {
+function QuestionCard({ prompt, onAnswer, draft, onDraft }) {
   const { kind } = prompt;
   const asking = kind === 'question';
   const choice = kind === 'choice';
   const items = (asking || choice) && Array.isArray(prompt.items) ? prompt.items : [];
-  const [value, setValue] = useState(asking ? '' : prompt.initial || '');
+  const [local, setLocal] = useState(asking ? '' : prompt.initial || '');
+  const keep = canDraftAnswer(prompt) && onDraft;
+  const value = keep ? (draft?.id === prompt.id ? draft.text : '') : local;
+  const setValue = keep || setLocal;
   const cardRef = useRef(null);
   const first = useRef(null);
   const armed = usePromptFocus(prompt.id, cardRef, first);
@@ -242,8 +245,8 @@ function QuestionCard({ prompt, onAnswer }) {
   </section>;
 }
 
-export function PromptCard({ prompt, onAnswer, onCredential }) {
+export function PromptCard({ prompt, onAnswer, onCredential, draft, onDraft }) {
   if (prompt.kind === 'credential') return <CredentialCard key={prompt.id} prompt={prompt} onCredential={onCredential} />;
-  const Card = prompt.kind !== 'confirm' ? QuestionCard : ApprovalCard;
-  return <Card key={`${prompt.kind}:${prompt.id}`} prompt={prompt} onAnswer={onAnswer} />;
+  if (prompt.kind === 'confirm') return <ApprovalCard key={prompt.id} prompt={prompt} onAnswer={onAnswer} />;
+  return <QuestionCard key={`${prompt.kind}:${prompt.id}`} prompt={prompt} onAnswer={onAnswer} draft={draft} onDraft={onDraft} />;
 }

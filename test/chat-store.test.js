@@ -11,7 +11,7 @@ for (const key of ["API_URL", "API_KEY", "MODEL", "MODEL_RUNTIME"]) delete proce
 const {
   createStore, createChat, receiveEvent, receiveEvents, hydrate, selectChat, localError, runInProgress, chatsNeedingSnapshot, snapshotTargets, unsentInput, pendingRestore,
   failedSend, resolveFailedSend, inputRestored, applyChatEvent, chatActivity, chatStatusView, chatTitle, relativeTime, foldSummary, outcomeView, turnDuration, stepParts,
-  outputPreview, approvalView, liveLabel, RISK_CATEGORIES,
+  outputPreview, approvalView, liveLabel, RISK_CATEGORIES, draftAnswer,
 } = await import("../src/desktop/renderer/chat-store.js");
 const { createReplayBuffer, REPLAY_LIMITS } = await import("../src/desktop/chats/replay-buffer.js");
 const { childSteps, groupByTurn, replyFlow, splitTurn } = await import("../src/desktop/renderer/turns.js");
@@ -613,6 +613,83 @@ test("approvals are kept per chat and cleared only by their own dismissal", () =
   store = receiveEvent(store, ev(A, "dismiss-prompt", { id: 4 }));
   assert.equal(store.chats[A].prompt, null);
   assert.equal(store.chats[B].prompt.label, "y", "chat B still waits");
+});
+
+test("two pending questions with the same id keep separate drafts through chat switches and background dismissals", () => {
+  const a = ev(A, "prompt", { id: 4, kind: "question", label: "When?" });
+  const b = ev(B, "prompt", { id: 4, kind: "question", label: "Where?" });
+  let store = receiveEvents(twoChats(), [a, b]);
+  store = draftAnswer(store, A, 4, "  Tomorrow at ");
+  store = selectChat(store, B);
+  store = draftAnswer(store, B, 4, "The library");
+  store = receiveEvent(store, ev(A, "dismiss-prompt", { id: 9 }));
+  store = selectChat(store, A);
+  assert.deepEqual(store.chats[A].questionDraft, { id: 4, text: "  Tomorrow at " });
+  assert.equal(store.chats[A].restoreInput, null, "a partial reply cannot go to the composer");
+  assert.equal(store.draftRevision, 0, "the composer draft store is unchanged");
+  assert.equal(Object.hasOwn(a, "questionDraft"), false, "the replay event stays clean");
+  store = selectChat(store, B);
+  store = receiveEvent(store, ev(A, "dismiss-prompt", { id: 4 }));
+  assert.equal(store.chats[A].questionDraft, null);
+  assert.deepEqual(store.chats[B].questionDraft, { id: 4, text: "The library" });
+  assert.equal(draftAnswer(store, A, 4, "late edit"), store);
+  assert.equal(draftAnswer(store, B, 9, "wrong question"), store);
+  assert.equal(draftAnswer(store, B, 4, "").chats[B].questionDraft, null);
+});
+
+test("question drafts stay only with the same live, ordinary question", () => {
+  const question = ev(A, "prompt", { id: 1, kind: "question", label: "Where?" });
+  const store = draftAnswer(receiveEvent(twoChats(), question), A, 1, "At home");
+  const snapshot = { seq: question.seq, events: [question] };
+  assert.equal(hydrate(store, A, snapshot).chats[A].questionDraft.text, "At home");
+  assert.equal(hydrate(twoChats(), A, snapshot).chats[A].questionDraft, null, "a fresh window has no draft");
+  assert.equal(hydrate(store, A, { seq: 10, events: [] }).chats[A].questionDraft, null);
+  assert.equal(receiveEvent(store, ev(A, "reset")).chats[A].questionDraft, null);
+  const replacement = receiveEvent(store, ev(A, "prompt", { id: 2, kind: "question" }));
+  assert.equal(replacement.chats[A].questionDraft, null);
+  assert.equal(draftAnswer(replacement, A, 1, "late edit"), replacement);
+  const closed = receiveEvent(store, status([summary(B)]));
+  assert.equal(draftAnswer(closed, A, 1, "late edit"), closed);
+  for (const fields of [{ kind: "credential" }, { kind: "input", secret: true }, { kind: "question", secret: true },
+    { kind: "question", sensitive: true }, { kind: "confirm" }, { kind: "editor" }, { kind: "choice" }]) {
+    const other = receiveEvent(store, ev(A, "prompt", { id: 1, ...fields }));
+    assert.equal(other.chats[A].questionDraft, null);
+    assert.equal(draftAnswer(other, A, 1, "private"), other);
+  }
+});
+
+test("a question draft, a restart review and recovered attachments stay separate through hydration", () => {
+  const question = ev(A, "prompt", { id: 1, kind: "question", label: "When?" });
+  const file = { id: "copy", name: "agenda.pdf" };
+  const snapshot = { seq: question.seq, events: [question], stagedAttachments: [file] };
+  let store = receiveEvent(createStore(), status([summary(A), summary(B)]));
+  store = unsentInput(store, A, "Review later", 22, [], { mode: "queue", review: "files" });
+  store = draftAnswer(hydrate(store, A, snapshot), A, 1, "Thursday");
+  store = hydrate(selectChat(store, B), A, snapshot);
+  assert.equal(store.chats[A].questionDraft.text, "Thursday");
+  const chat = receiveEvent(store, ev(A, "dismiss-prompt", { id: 1 })).chats[A];
+  assert.equal(chat.questionDraft, null);
+  assert.equal(chat.restoreInput.text, "Review later");
+  assert.equal(chat.restoreInput.review, "files");
+  assert.deepEqual(chat.failedSends.flatMap(item => item.attachments), [file]);
+});
+
+test("the host clears the draft on an answer, Skip or expiry while a different chat is open", async () => {
+  let store = twoChats();
+  const ui = createDesktopUI(({ type, ...fields }) => { store = receiveEvent(store, ev(A, type, fields)); });
+  for (const result of ["Wednesday", null, "expired"]) {
+    const controller = new AbortController();
+    const answer = ui.askUser({ question: "Which day?", signal: controller.signal });
+    const { id } = store.chats[A].prompt;
+    store = draftAnswer(selectChat(store, A), A, id, "Wed");
+    store = selectChat(store, B);
+    if (result === "expired") controller.abort();
+    else assert.equal(ui.answer(id, result), true);
+    assert.equal(await answer, result === "expired" ? null : result);
+    assert.equal(store.chats[A].prompt, null);
+    assert.equal(store.chats[A].questionDraft, null);
+  }
+  ui.close();
 });
 
 test("risky approvals list each finding, hide the duplicated warning lines and default to Deny", () => {

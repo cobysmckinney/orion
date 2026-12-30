@@ -699,8 +699,47 @@ async function checkPaperclipMessages() {
   }
 }
 
-// A centered composer has much less space below it at large text sizes.
-// Its menus must fit in the chat, even when the toolbar wraps.
+async function checkQuestionDrafts() {
+  const other = await js("orion.bots.view().then(data => data.bots[0].id)");
+  const selected = "document.querySelector('[data-chat-id].selected').dataset.chatId";
+  const field = "document.getElementById('prompt-input')";
+  const select = async id => {
+    await click(botRow(id) + ' .chat-open');
+    await until(`!!document.querySelector('${botRow(id)}.selected') && !!document.getElementById('input')`, 'the chosen chat opens');
+  };
+  const ask = async (chatId, kind, text) => {
+    await js(`a11yDemo.deliver({ type: 'prompt', chatId: '${chatId}', id: 4, kind: '${kind}', secret: ${kind === 'input'}, label: 'Test question' })`);
+    await until(`!!${field}`, 'the answer field appears');
+    await js(`${field}.focus()`);
+    await window.webContents.insertText(text);
+    assert.equal(await js(`${field}.value`), text);
+  };
+  const dismiss = (chatId, id = 4) => js(`a11yDemo.deliver({ type: 'dismiss-prompt', chatId: '${chatId}', id: ${id} })`);
+  const first = await js(selected);
+  await ask(first, 'question', 'Thursday');
+  await select(other);
+  const second = await js(selected);
+  await ask(second, 'question', 'Friday');
+  await dismiss(first, 9);
+  await select('main');
+  await until(`!!${field}`, 'Gizmo’s question returns');
+  assert.equal(await js(`${field}.value`), 'Thursday', 'the same question kept its own reply');
+  assert.equal(await js("document.getElementById('input').value"), '', 'the reply stays out of the message box');
+  await select(other);
+  await dismiss(first);
+  assert.equal(await js(`${field}.value`), 'Friday', 'dismissing the other question leaves this reply alone');
+  await select('main');
+  assert.equal(await js(`!!${field}`), false, 'a background dismissal removed the question');
+  await ask(first, 'input', 'temporary');
+  await select(other);
+  await dismiss(second);
+  await select('main');
+  await until(`!!${field}`, 'the private prompt returns');
+  assert.equal(await js(`${field}.value`), '', 'a masked entry stays in its original field only');
+  await dismiss(first);
+  await until(`!${field}`, 'the private prompt closes');
+}
+
 async function checkWelcomeCounts() {
   const specialist = await js("orion.bots.view().then(data => data.bots[0].id)");
   await js(`(() => {
@@ -738,6 +777,8 @@ async function checkWelcomeCounts() {
   await until("!document.querySelector('.managed-notice') && !document.querySelector('#welcome')?.textContent.includes('Eligible task')", 'the original brief returns');
 }
 
+// A centered composer has much less space below it at large text sizes.
+// Its menus must fit in the chat, even when the toolbar wraps.
 async function checkNewChat() {
   await until("!!document.getElementById('mode-chip') && !!document.getElementById('bot-panel-toggle')", 'the chat controls load');
   assert.equal(await js("document.querySelectorAll('#composer .model-trigger').length"), 0, 'the composer has no model picker');
@@ -2889,6 +2930,7 @@ async function run() {
   await checkWelcomeCounts();
   await checkSentReferences();
   await checkPaperclipMessages();
+  await checkQuestionDrafts();
   await checkBotGroups();
   await checkBotPanel();
   await checkBotHistory();

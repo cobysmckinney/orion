@@ -107,6 +107,16 @@ test("End session checks the specialist's latest draft, restored input, attachme
   assert.deepEqual(errors, []);
 });
 
+test("a question's reply stays out of the composer draft used for an update restart", { skip }, () => {
+  const { store, render } = windowWithChats();
+  const selected = store.current.selectedChatId;
+  store.current.chats[selected] = { failedSends: [], restoreInput: null, questionDraft: { id: 7, text: "Partial reply" } };
+  const { chatActions, savedDraft } = render();
+  assert.equal(savedDraft(selected), undefined);
+  chatActions.saveDraft(selected, { text: "A separate request", mode: "queue" });
+  assert.deepEqual(savedDraft(selected), { text: "A separate request", mode: "queue" });
+});
+
 test("a hidden restart leaves every draft alone, a requested one can restore the selected draft (#1166)", { skip }, () => {
   const { store, render } = windowWithChats();
   const selected = store.current.selectedChatId;

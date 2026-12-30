@@ -319,6 +319,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     revealFile: (chatId, fileId) => { api.chats.revealFile(chatId, fileId).catch(error => report(error, chatId)); },
     clearDirectory: chatId => { api.chats.clearDirectory(chatId).catch(error => report(error, chatId)); },
     settle, deleteChat, rename,
+    draftAnswer: (chatId, id, text) => dispatch({ type: 'draft-answer', chatId, id, text }),
     answer: (chatId, requestId, value) => { api.chats.answer(chatId, requestId, value).catch(error => report(error, chatId)); },
     answerCredential: (chatId, requestId, value) => { api.chats.answerCredential(chatId, requestId, value).catch(error => report(error, chatId)); },
     keep: (chatId, kept) => api.chats.keep(chatId, kept).catch(error => report(error, chatId)),

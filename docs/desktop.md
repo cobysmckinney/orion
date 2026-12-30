@@ -128,7 +128,7 @@ If the original folder is gone, open **Task queue** and compare the previous and
 
 Open a step on the checklist to inspect its status, result or reason for waiting. For a pending step, suggest skipping it, move it or add instructions. **Pause before step** stops before the next action, which can be earlier than the selected step. It cannot take back work already in progress. Use **Resume task** when ready. Plan changes are requests to the bot. All normal checks and approvals still apply.
 
-If Gizmo needs information, it asks in the chat and marks the bot as waiting for you. Answer the card above the message box. Skipping a question lets the bot continue with a stated assumption. Choose **Allow once** for a single action. Where **Allow for longer…** is available, review who can use the [permission](approvals.md#approval-rules), what it covers and how long it lasts.
+If Gizmo needs information, it asks in the chat and marks the bot as waiting for you. Answer the card above the message box. You can switch chats and finish an answer when you return. The window keeps it in memory only while that question is open. Password and credential fields clear when you switch away. Skipping a question lets the bot continue with a stated assumption. Choose **Allow once** for a single action. Where **Allow for longer…** is available, review who can use the [permission](approvals.md#approval-rules), what it covers and how long it lasts.
 
 Stop cancels a task. Cancelling does not undo an action already sent, or prove it did not happen: check uncertain effects.
 

@@ -468,6 +468,7 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
         <QueuedFollowUp followUp={chat.followUp} reader={bot?.name} />
         </ChatReferences.Provider>
         {chat.prompt && <ErrorBoundary area="prompt"><PromptCard prompt={chat.prompt} onAnswer={value => actions.answer(chat.id, chat.prompt.id, value)}
+          draft={chat.questionDraft} onDraft={text => actions.draftAnswer(chat.id, chat.prompt.id, text)}
           onCredential={value => actions.answerCredential(chat.id, chat.prompt.id, value)} /></ErrorBoundary>}
       </div>
     </div>

@@ -224,6 +224,16 @@ test("only a free-form question pairs suggestions with a typed answer", () => {
   assert.match(card("editor", { initial: "Draft" }), /<textarea[^>]*maxLength="100000"[^>]*>Draft<\/textarea>.*>Save</);
 });
 
+test("only the original ordinary question gets a partial answer on remount", () => {
+  const draft = { id: 4, text: "Half an answer" };
+  const card = fields => markup(PromptCard, { prompt: { id: 4, kind: "question", ...fields }, draft, onDraft: NOOP, onAnswer: NOOP });
+  assert.match(card({}), /id="prompt-input"[^>]+value="Half an answer"/);
+  for (const fields of [{ id: 5 }, { secret: true }, { sensitive: true }, { kind: "credential" },
+    { kind: "input", secret: true }, { kind: "editor" }, { kind: "choice" }, { kind: "confirm" }]) {
+    assert.doesNotMatch(card(fields), /Half an answer/);
+  }
+});
+
 test("an approval, a question and a credential request show the model's words as text, never as markup", () => {
   const hostile = '<img src=x onerror="alert(1)"><b>bold</b>';
   const approval = { ...prompt, id: 91, title: hostile, label: `$ echo ${hostile}`, description: hostile, risk: null, allowAlways: false };
