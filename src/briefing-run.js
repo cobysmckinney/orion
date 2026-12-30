@@ -138,10 +138,10 @@ function microsoftSource(connection) {
     const check = graphStatus(response);
     const root = pageKey(path, query, true);
     const pending = waitingFor(key);
-    const previous = chainFor(key) ?? (pending ? null : chains.get(root));
-    if (previous) {
-      // Only a fresh read of the exact link supersedes its earlier
-      // standalone search. A retry also replaces all its descendants.
+    const previous = chainFor(key) ?? chains.get(root);
+    if (previous && previous !== pending) {
+      // Only the exact link can extend a pending chain. When it does,
+      // discard a separate read of that cursor even if its $top differed.
       if (pending) chains.delete(root);
       const index = previous.keys.indexOf(key);
       for (const old of previous.keys.splice(Math.max(0, index))) record(source, old, null);
