@@ -652,16 +652,18 @@ test("chat exchanges are queued per bot: bounded, redacted, cleared up to a poin
   assert.equal(queued.length, bots.MAX_PENDING_EXCHANGES);
   assert.equal(queued[0].user, "message 3");
   assert.equal(queued.at(-1).reply, `reply ${bots.MAX_PENDING_EXCHANGES + 2}`);
-  // Long text is cut and anything that looks like a credential never reaches the file.
-  bots.recordChatExchange(bot.id, { user: `use key sk-${"a1B2".repeat(12)} ${"x".repeat(3000)}`, reply: "ok" }, start + 60_000);
+  // Long text is split and anything that looks like a credential never reaches the file.
+  bots.recordChatExchange(bot.id, { user: `use key sk-${"a1B2".repeat(12)} ${"x ".repeat(1000)}Use green instead.`, reply: "y".repeat(3000) }, start + 60_000);
   const raw = readFileSync(join(BOTS_DIR, `${bot.id}.chat.json`), "utf8");
   assert.ok(!raw.includes("a1B2a1B2"));
-  assert.ok(bots.pendingChat(bot.id).at(-1).user.length <= 1500);
   // Clearing keeps what was queued after the point that was taken in.
   bots.clearPendingChat(bot.id, queued.at(-1).at);
-  assert.equal(bots.pendingChat(bot.id).length, 1);
+  const long = bots.pendingChat(bot.id);
+  assert.equal(long.length, 2);
+  assert.ok(long.every(entry => entry.user.length <= 1500 && entry.reply.length <= 1500));
+  assert.match(long[1].user, /Use green instead\.$/, "the end of a long message can correct its start");
   bots.clearPendingChat(bot.id, "not a date");
-  assert.equal(bots.pendingChat(bot.id).length, 1);
+  assert.equal(bots.pendingChat(bot.id).length, 2);
   bots.deleteBot(bot.id);
   assert.ok(!existsSync(join(BOTS_DIR, `${bot.id}.chat.json`)));
 });
@@ -779,144 +781,104 @@ test("a finished chat queues only the directions it applied, for review and neve
   const prompt = bots.botRunPrompt(bot);
   assert.doesNotMatch(prompt, /newsletters|report say|blue cover|receipts|statements|calendars|bills|Understood|FROM YOUR CHAT/);
   const queued = bots.pendingChat(bot.id);
-  assert.deepEqual(queued.map(entry => entry.user), ["What did the report say?", "Use a blue cover today.", "Instead, skip newsletters."]);
+  // What the bot saved itself is context for the messages waiting before it.
+  assert.deepEqual(queued.map(entry => [entry.user, !!entry.context]), [["What did the report say?", false], ["Use a blue cover today.", false],
+    ["Skip receipts.", true], ["Skip statements.\n\nInstead, skip newsletters.", false], ["Skip calendars.", true], ["Skip bills.", true]]);
   assert.match(reviewPrompt(bot, "", queued), /What did the report say\?[\s\S]*blue cover today[\s\S]*Instead, skip newsletters/);
   bots.writeNotebook(bot.id, "- Skip newsletters.");
   assert.match(bots.botRunPrompt(bot), /Skip newsletters\./);
 });
 
-test("a specialist distinguishes standing filters and sorting rules from instructions for the current task", () => {
+// What the review is given after a chat: every message, whole and in order.
+function reviewAfter(turns) {
   const { bot, state } = boundChat();
-  const standing = ["Do not show cancelled deliveries.", "Skip expense reports.", "Sort by date.",
-    "I prefer a short summary.", "Always flag mail from alerts@example.test."];
-  const single = ["Use the file I just sent.", "Include the Q3 figures.", "Keep going.", "Sort the attached file.",
-    "Skip the next invoice.", "Don't include the Q4 chart.", "Why do you always skip the totals?"];
-  for (const userText of [...standing, ...single]) {
+  for (const [userText, ...updates] of turns) {
     const { event } = chatTurn("NO CHANGE", { userText });
+    if (updates.length) event.info.appliedUpdates = updates.map(text => ({ text }));
     botsFeature.onRequestFinished(event, { state });
   }
   state.reviewer.close();
   const queue = bots.pendingChat(bot.id);
-  assert.deepEqual(queue.map(entry => entry.user), [...standing, ...single]);
-  assert.deepEqual(queue.filter(entry => entry.reviewOnly).map(entry => entry.user), single);
-  const prompt = bots.botRunPrompt(bot), review = reviewPrompt(bot, "", queue);
-  for (const text of [...standing, ...single]) {
-    assert.ok(review.includes(text), text);
-    assert.ok(!prompt.includes(text), text);
+  const prompt = reviewPrompt(bot, "", queue), run = bots.botRunPrompt(bot);
+  let at = 0;
+  for (const { user } of queue) {
+    assert.ok((at = prompt.indexOf(user, at)) >= 0, user);
+    assert.ok(!run.includes(user), user);
   }
-});
-
-test("the same live update can add several rules and leave its one-off request for review", () => {
-  const { bot, state } = boundChat();
-  const { event } = chatTurn("NO CHANGE", { userText: "Always skip newsletters." });
-  event.info.appliedUpdates = [{ text: "Also sort by date.\r\n\r\nDon't include receipts.\n\nStop including offers.\n\nInclude the Q3 figures." }];
-  botsFeature.onRequestFinished(event, { state });
-  state.reviewer.close();
-  const queue = bots.pendingChat(bot.id);
-  assert.equal(queue.length, 2, "one standing entry and one review-only entry");
-  assert.match(queue[0].user, /Always skip newsletters[\s\S]*Also sort by date[\s\S]*Don't include receipts[\s\S]*Stop including offers/);
-  assert.equal(queue[0].reviewOnly, undefined);
-  assert.equal(queue[1].user, "Include the Q3 figures.");
-  assert.doesNotMatch(reviewPrompt(bot, "", queue), /Understood/);
-  assert.doesNotMatch(bots.botRunPrompt(bot), /newsletters|by date|receipts|offers|Q3 figures/);
-});
-
-test("revising a preference after an addition leaves the unrelated rule in place", () => {
-  const { bot, state } = boundChat();
-  const { event } = chatTurn("NO CHANGE", { userText: "Always use an orange cover." });
-  event.info.appliedUpdates = [{ text: "Also sort by date." }, { text: "Use a green cover instead." }];
-  botsFeature.onRequestFinished(event, { state });
-  state.reviewer.close();
-  const prompt = reviewPrompt(bot, "", bots.pendingChat(bot.id));
-  assert.match(prompt, /Also sort by date/);
-  assert.match(prompt, /Use a green cover instead/);
-  assert.doesNotMatch(prompt, /orange cover/);
-});
-
-// What one finished chat leaves for the notebook review: the rules that can
-// hold for later runs, in order, and the single requests.
-function directionsAfter([userText, ...updates]) {
-  const { bot, state } = boundChat();
-  const { event } = chatTurn("NO CHANGE", { userText });
-  event.info.appliedUpdates = updates.map(text => ({ text }));
-  botsFeature.onRequestFinished(event, { state });
-  state.reviewer.close();
-  const queue = bots.pendingChat(bot.id);
-  const said = reviewOnly => queue.filter(entry => !!entry.reviewOnly === reviewOnly).flatMap(entry => entry.user.split("\n\n"));
-  const prompt = bots.botRunPrompt(bot), seen = reviewPrompt(bot, "", queue);
-  for (const text of queue.flatMap(entry => entry.user.split("\n\n"))) {
-    assert.ok(seen.includes(text), text);
-    assert.ok(!prompt.includes(text), text);
-  }
-  return { rules: said(false), review: said(true) };
-}
-const skipNews = "Always skip newsletters.";
-const orange = "Always use an orange cover.";
-
-for (const added of ["Always sort by date", "Never include promotions", "From now on, sort by date", "Sort by date too",
-  "Then sort by date", "Skip receipts", "Actually, skip receipts", "No, always skip receipts",
-  "Always skip newsletters from Acme", "Actually, don't skip newsletters from Acme"]) {
-  test(`"${added}" adds to an earlier rule during a task`, () => {
-    assert.deepEqual(directionsAfter([skipNews, added]), { rules: [skipNews, added], review: [] });
-  });
+  return queue.map(entry => entry.user);
 }
 
-for (const request of ["Skip the second page", "Omit the appendix", "Skip Monday's meeting", "Skip Monday\u2019s meeting",
-  "Then skip the second page", "Omit appendix B", "Skip page 2", "Skip slides 3 and 4", "Don't include John's notes",
-  "Skip my next call", "Exclude the March invoices", "Skip the appendix instead", "Actually, omit the appendix"]) {
-  test(`"${request}" is one request, alone or after a standing rule`, () => {
-    assert.deepEqual(directionsAfter([request]), { rules: [], review: [request] });
-    assert.deepEqual(directionsAfter([skipNews, request]), { rules: [skipNews], review: [request] });
-  });
-}
-
-test("rules, requests and corrections in several paragraphs keep their order and affect only what they name", () => {
-  const cases = [
-    // The same rules the other way round, and all in one update.
-    [["Always sort by date.", skipNews], ["Always sort by date.", skipNews]],
-    [["Review my inbox.", "Always sort by date.\n\nNever include promotions.\r\n\r\nOmit the appendix."],
-      ["Always sort by date.", "Never include promotions."], ["Review my inbox.", "Omit the appendix."]],
-    [[skipNews, "Always sort by date.\n\nNever include promotions.\n\nActually, sort by sender."],
-      [skipNews, "Never include promotions.", "Actually, sort by sender."]],
-    [[skipNews, "Actually, also sort by date."], [skipNews, "Actually, also sort by date."]],
-    // Two corrections in a row.
-    [[skipNews, orange, "Use a green cover instead.", "Actually, use a blue cover."], [skipNews, "Actually, use a blue cover."]],
-    // Corrections that name no earlier rule.
-    [[skipNews, "Always sort by date.", "Actually, use a green cover."], [skipNews, "Always sort by date."], ["Actually, use a green cover."]],
-    [[skipNews, "That's wrong."], [skipNews], ["That's wrong."]],
-    [[skipNews, "You missed the totals."], [skipNews], ["You missed the totals."]],
-    // Corrections that don't settle which rule, or how much of it, they change.
-    [["Always use an orange cover for logs.", "Always use a red cover for invoices.", "Use a green cover instead."],
-      ["Always use an orange cover for logs.", "Always use a red cover for invoices.", "Use a green cover instead."]],
-    [["Always use an orange cover and skip newsletters.", "Use a green cover instead."],
-      ["Always use an orange cover and skip newsletters.", "Use a green cover instead."]],
-    [[orange, "Actually, use a green cover for invoices."], [orange, "Actually, use a green cover for invoices."]],
-    [["Always use a spelling checker.", "Always use a grammar checker."], ["Always use a spelling checker.", "Always use a grammar checker."]],
-    [["Always skip red items.", "Always skip green items."], ["Always skip red items.", "Always skip green items."]],
-    // An exception for one task leaves the rule in place.
-    [[orange, "Actually, use a green cover today."], [orange], ["Actually, use a green cover today."]],
-    [[skipNews, "Include newsletters."], [skipNews], ["Include newsletters."]],
-    // Neither a nudge nor a change to the plan is a change to the rules.
-    [["Skip letters.", "Continue"], ["Skip letters."]],
-    [[skipNews, "For the current plan, move step 2 before step 1 if dependencies allow.\nKeep required checks and approvals. Update the plan and explain any blockers."],
-      [skipNews]],
-  ];
-  const wrong = [];
-  for (const [said, rules, review = []] of cases) {
-    try { assert.deepEqual(directionsAfter(said), { rules, review }); } catch (error) { wrong.push(`${said.join(" / ")}\n${error.message}`); }
+test("the notebook review gets rules, corrections and requests whole and in order, never a rule without what followed", () => {
+  const news = "Always skip newsletters.", orange = "Always use an orange cover.";
+  for (const said of [
+    [news, "Always sort by date.\n\nNever include promotions.\n\nActually, sort by sender."],
+    [orange, "Also sort by date.", "Use a green cover instead."],
+    ["Always use a table for short lists.", "Always use a table for long lists."],
+    ["Always use express shipping for small orders.", "Always use express shipping for large orders."],
+    ["Always use small print for red labels.", "Always use small print for blue labels."],
+    [news, "Omit the appendix.", "Then sort by date."],
+    [news, "That's wrong. Keep them."],
+    [news, "Include newsletters."],
+  ]) {
+    assert.deepEqual(reviewAfter([said]), said);
+    assert.deepEqual(reviewAfter(said.map(text => [text])), said);
   }
-  assert.deepEqual(wrong, []);
+  // Neither a nudge nor a change to the plan says anything about the rules.
+  const plan = "For the current plan, move step 2 before step 1 if dependencies allow.\nKeep required checks and approvals. Update the plan and explain any blockers.";
+  assert.deepEqual(reviewAfter([[news, "Continue", plan]]), [news]);
 });
 
-test("a correction still replaces the one rule it corrects", () => {
-  for (const [said, rules] of [
-    ...["Use a green cover instead.", "Always use a green cover.", "Actually, make the cover green.", "Use a green cover rather than orange.",
-      "Never use an orange cover."].map(text => [[orange, text], [text]]),
-    ...["Skip receipts instead.", "Instead of newsletters, skip receipts.", "Never skip newsletters.", "Stop skipping newsletters.",
-      "Actually, include newsletters."].map(text => [[skipNews, text], [text]]),
-    [["Always sort by date.", "Sort by sender, not date."], ["Sort by sender, not date."]],
-    [["Always call me Sam.", "Actually, call me Alex."], ["Actually, call me Alex."]],
-  ]) assert.deepEqual(directionsAfter(said), { rules, review: [] }, said.join(" / "));
+test("a one-time limit or a withdrawal of an earlier rule reaches the review as context, not as a lesson", () => {
+  for (const limit of ["That was only for this report.", "Just this once.", "Never mind.", "Cancel that.", "Forget that."]) {
+    assert.deepEqual(reviewAfter([["Always use an orange cover."], [limit]]), ["Always use an orange cover.", limit]);
+    // With nothing waiting before it a one-time limit is dropped.
+    if (/this/.test(limit)) assert.deepEqual(reviewAfter([[limit]]), []);
+  }
+  const { bot, state } = boundChat();
+  const { event } = chatTurn("NO CHANGE", { userText: "Only this time, use a yellow cover." });
+  bots.recordChatExchange(bot.id, { user: "Always use a green cover." });
+  botsFeature.onRequestFinished(event, { state });
+  state.reviewer.close();
+  assert.match(reviewPrompt(bot, "", bots.pendingChat(bot.id)), /USER: Always use a green cover\.\n\[[^\]]+\] USER \(context only\): Only this time/);
+});
+
+test("a full queue drops separate requests before an unreviewed rule, and never the message that changes one", () => {
+  const rule = "Always use an orange cover.";
+  const requests = ["Omit the appendix.", "Skip the second page.", "Skip Monday's meeting.", "Send a copy to the warehouse.",
+    "Include the Q3 figures.", "Use the file I just sent.", "What did the report say?", "Thanks!"];
+  const corrections = ["Forget that rule.", "Change it to green.", "Make the cover green.", "Green would look better.", "No, green.",
+    "Skip the orange one.", "Switch to a green cover.", "Include the first color again."];
+  const fill = (...said) => {
+    const bot = bots.createBot({ name: "Full queue", mission: "Do it." });
+    for (const user of said) bots.recordChatExchange(bot.id, { user });
+    return bots.pendingChat(bot.id).map(entry => entry.user);
+  };
+  const rules = Array.from({ length: bots.MAX_PENDING_EXCHANGES - 2 }, (_, index) => `Always check shelf ${index}.`);
+  for (const request of requests) {
+    assert.deepEqual(fill(rule, request, ...rules, "Sort by date."), [rule, ...rules, "Sort by date."], request);
+  }
+  for (const correction of corrections) {
+    assert.deepEqual(fill(rule, correction, ...rules, "Sort by date."), [correction, ...rules, "Sort by date."], correction);
+  }
+  // A flood of requests leaves the rule in place. So does a flood of replies.
+  assert.equal(fill(rule, ...Array.from({ length: 30 }, (_, index) => `Send the invoice to desk ${index}.`))[0], rule);
+  assert.equal(fill(rule, ...Array(30).fill("Thanks!"))[0], rule);
+  // Entries already reviewed go first.
+  const bot = bots.createBot({ name: "Reviewed", mission: "Do it." });
+  bots.markChatReviewed(bot.id, bots.recordChatExchange(bot.id, { user: "Always skip offers." })[0].at);
+  for (const user of [rule, "Omit the appendix.", ...rules]) bots.recordChatExchange(bot.id, { user });
+  assert.deepEqual(bots.pendingChat(bot.id).map(entry => entry.user), [rule, "Omit the appendix.", ...rules]);
+});
+
+test("privacy wording keeps the whole exchange out of the queue", () => {
+  for (const wording of ["Don't save this.", "Off the record.", "This is off the record.", "Keep this confidential.", "Please keep that private.",
+    "Don't add this to your notebook.", "Leave your notebook alone.", "Keep this between us."]) {
+    assert.deepEqual(reviewAfter([["Always skip invoices.", wording]]), [], wording);
+    assert.deepEqual(reviewAfter([[`${wording} Always skip invoices.`]]), [], wording);
+    assert.deepEqual(reviewAfter([["Always skip letters."], [`Always skip invoices. ${wording}`]]), ["Always skip letters."], wording);
+  }
+  const kept = "Always keep confidential reports in the private folder.";
+  assert.deepEqual(reviewAfter([[kept]]), [kept]);
 });
 
 test("added rules stay out of the queue when the chat is stopped, paused, failed or private", () => {
@@ -924,7 +886,7 @@ test("added rules stay out of the queue when the chat is stopped, paused, failed
   bots.recordChatExchange(bot.id, { user: "Sort by sender." });
   const before = readFileSync(join(BOTS_DIR, `${bot.id}.chat.json`), "utf8");
   const finish = (outcome, ...updates) => {
-    const { event } = chatTurn("NO CHANGE", { userText: skipNews });
+    const { event } = chatTurn("NO CHANGE", { userText: "Always skip newsletters." });
     event.info.appliedUpdates = updates.map(text => ({ text }));
     botsFeature.onRequestFinished({ ...event, outcome }, { state });
   };
@@ -979,7 +941,7 @@ test("a multi-paragraph update can contain multiple safe rules even when it cann
   await agent.submit("/update Always skip newsletters.\n\nAlways sort by date.");
   reply.resolve(final("Old reply."));
   await run;
-  assert.deepEqual(bots.pendingChat(bot.id).filter(entry => !entry.reviewOnly).map(entry => entry.user), ["Always skip newsletters.\n\nAlways sort by date."]);
+  assert.deepEqual(bots.pendingChat(bot.id).map(entry => entry.user), ["Review the inbox.", "Always skip newsletters.\n\nAlways sort by date."]);
   assert.equal(agent.sessionSnapshot().replyRecords.at(-1).correction, undefined);
   assert.equal(bots.readNotebook(bot.id), "");
 });
@@ -1275,10 +1237,10 @@ test("the review stays out of the way: not during a turn, not when learning is o
   assert.equal(bots.pendingChat(bot.id).length, 1);
   assert.deepEqual(slow.seen.activity, [], "a stopped review is not reported as a failure");
 
-  // The bot saved its notebook in the turn itself: nothing more to queue.
+  // The bot saved its notebook in the turn itself: only context for the message before it.
   const saved = chatTurn("NO CHANGE", { userText: "Skip receipts.", toolLog: [{ name: "bot_notebook", args: { id: bot.id }, failed: false }] });
   botsFeature.onRequestFinished(saved.event, { state });
-  assert.equal(bots.pendingChat(bot.id).length, 1);
+  assert.deepEqual(bots.pendingChat(bot.id).map(entry => !!entry.context), [false, true]);
   assert.equal(state.reviewer.pending, true, "what was queued before is still reviewed");
   state.reviewer.close();
   assert.equal(state.reviewer.pending, false);
@@ -1286,7 +1248,7 @@ test("the review stays out of the way: not during a turn, not when learning is o
   // Unattended runs and chats with no bot queue nothing.
   botsFeature.onRequestFinished(chatTurn("NO CHANGE", { headless: true }).event, { state });
   botsFeature.onRequestFinished(chatTurn("NO CHANGE").event, { state: botsFeature.createState() });
-  assert.equal(bots.pendingChat(bot.id).length, 1);
+  assert.equal(bots.pendingChat(bot.id).length, 2);
 
   // LEARNING=off: no background model call. Queued chat stays untouched.
   const off = createChatReviewer({ readConfig: () => ({ mode: "off" }) });
@@ -1294,7 +1256,7 @@ test("the review stays out of the way: not during a turn, not when learning is o
   off.schedule(bot.id, quiet.event);
   assert.equal(await off.flush(), null);
   assert.equal(quiet.seen.prompts.length, 0);
-  assert.equal(bots.pendingChat(bot.id).length, 1);
+  assert.equal(bots.pendingChat(bot.id).length, 2);
   off.close();
   await botChatReviewsIdle();
 });

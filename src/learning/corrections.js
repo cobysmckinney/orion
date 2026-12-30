@@ -6,7 +6,6 @@ import { followUpDirections } from "../message-input.js";
 import { privacyWords, noLearning, saveWithdrawn } from "./retention.js";
 import { isRoutineReply, looksLikeCorrection } from "./digest.js";
 import { checkMemorySafety } from "./safety.js";
-import { addDirection, onlyCorrects } from "./standing-rules.js";
 import { readLearningConfig } from "./state.js";
 import { listMemories } from "../memory.js";
 import { isSuccess } from "../outcomes.js";
@@ -66,36 +65,37 @@ function safeNotebookText(text) {
     checkMemorySafety({ content: text }).ok;
 }
 
-// Apply updates in order. Each one adds to the directions before it unless
-// it corrects one of them (standing-rules.js). The composer can join several
-// instructions in one update, and the last paragraph alone does not describe
-// the final request.
-export function notebookExchanges({ userText, finalText, appliedUpdates = [], reviewCorrection }, savedThrough = -1) {
-  const messages = [{ text: userText }, ...appliedUpdates];
-  let entries = [];
-  for (const [index, message] of messages.entries()) {
+// The user's own messages of one finished turn, whole and in order, for the
+// notebook review. The reviewer decides what a later message changes. Never
+// drop an earlier one here because its wording looks superseded. context: the
+// message was handled already or applied once. It can explain what changed
+// but is no lesson itself.
+export function notebookExchanges({ userText, finalText, appliedUpdates = [], restricted }, savedThrough = -1) {
+  if (restricted) return [];
+  const entries = [];
+  let once = false;
+  for (const [index, message] of [{ text: userText }, ...appliedUpdates].entries()) {
     const text = (index ? followUpDirections(message.text) : message.text)?.trim();
     // Moving or skipping a plan step says nothing about the user's rules.
     if (index && !text && message.text?.trim()) continue;
-    if (!text || saveWithdrawn(text, true) || temporaryDirection(text, !!index)) return [];
-    if ((message.afterTools ?? 0) <= savedThrough) continue;
-    let afterCorrection = false;
-    for (const part of text.split(/\r?\n+|(?<=[.!?;])\s+/)) {
-      const user = part.trim();
-      if (!user) continue;
-      if (!isRoutineReply(user)) {
-        entries = addDirection(entries, user, { usable: safeNotebookText(user) && !user.includes("?"), afterCorrection });
-      }
-      afterCorrection = onlyCorrects(user);
-    }
+    // An update such as "never mind" withdraws this turn. As a message of
+    // its own it is about an earlier one, which may be waiting for review.
+    const withdraws = index > 0 || /\b(?:sav(?:e|ing)|stor(?:e|ing)|remember|memory|notebook|notes?)\b/i.test(text);
+    if (!text || saveWithdrawn(text, withdraws) || noLearning(withoutRecallQuestions(privacyWords(text))) ||
+        protectedKnowledge(text) || notebookInstruction(text) === false) return [];
+    once ||= temporaryDirection(text, !!index);
+    if (!isRoutineReply(text)) entries.push({ user: text, ...((message.afterTools ?? 0) <= savedThrough && { context: true }) });
   }
-  entries = entries.map(({ user, reviewOnly }) => ({ user, reviewOnly }));
-  // A reply to a mixed or revised request can repeat one-off or superseded
-  // wording. Don't put it alongside a standing preference in the review.
-  if (reviewCorrection) return entries.filter(entry => !entry.reviewOnly || safeDirection(entry.user));
-  if (!appliedUpdates.length && entries.length === 1 && entries[0].user === userText.trim()) entries[0].reply = finalText;
+  if (once) return entries.map(({ user }) => ({ user, context: true }));
+  // A reply to a revised request can repeat wording from before the change.
+  if (!appliedUpdates.length && entries.length && !entries[0].context) entries[0].reply = finalText;
   return entries;
 }
+
+// Context is kept only to explain an earlier message. It never needs the
+// personal details or unsafe wording that keep a message out of review.
+export const asContext = ({ user }) => ({ context: true,
+  user: safeDirection(user.replace(/\r?\n/g, " ")) ? user : "(Left out because of its content. It may change what was said before.)" });
 
 // Keep compound names intact. For example, "profit-and-loss" names
 // one skill and does not start a new instruction after "profit".
@@ -326,11 +326,15 @@ export function notebookDirectionsOnly(ctx, turn) {
   const record = turn.replyRecord;
   const signal = turn.reviewedDirection;
   if (!record || record.correction || turn.suggested || signal?.declined || signal?.requestedTool || signal?.retry ||
-      turn.current.knowledgeDeclined || !ctx.knowledgeHolds.length) return false;
+      turn.current.knowledgeDeclined) return false;
+  // "Actually, use green" is too short to offer inline. Nothing else has
+  // handled it, so it doesn't settle the turn.
+  if (!ctx.knowledgeHolds.length && (!signal || signal.direction || signal.wrong || signal.private)) return false;
   // Only lift the single-line restriction. Learning off records nothing.
   if (![turn.userText, ...(turn.appliedUpdates ?? []).map(update => update.text)]
     .every(text => safeDirection(text.replace(/\r\n/g, "\n")))) return false;
   const holds = new Set(ctx.knowledgeHolds);
+  if (!holds.size) return true;
   for (const reply of ctx.replyRecords.toReversed()) {
     if (reply.correction || reply.more || reply.actions.some(action => action.undoneAt)) continue;
     holds.delete(uneditableKey(reply.id));

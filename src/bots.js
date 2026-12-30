@@ -32,6 +32,7 @@ import { readJobs, updateJobs, updateJobsAsync, addJob, addJobAsync, findJob, qu
 import { isRunStart, listRunStems, readRun as readRunRecord, runStartedOf, runStem, summarizeRun } from "./run-records.js";
 import { removeScheduledJob, removeScheduledJobAsync } from "./scheduler.js";
 import { containsSecret, redactText } from "./learning/redact.js";
+import { trimQueue } from "./learning/chat-queue.js";
 import { forgetTeamBot } from "./learning/teamwork.js";
 import { lineDiff } from "./learning/skill-file.js";
 import { recordDiagnostic } from "./diagnostics.js";
@@ -787,10 +788,28 @@ export function runReportPost(run = {}) {
 export const MAX_PENDING_EXCHANGES = 12;
 const EXCHANGE_CHARS = 1_500;
 
-const exchangeText = (value) => {
-  const text = redactText(String(value ?? "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")).trim();
+const exchangeText = (value) => redactText(String(value ?? "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")).trim();
+const replyText = (value) => {
+  const text = exchangeText(value);
   return text.length > EXCHANGE_CHARS ? `${text.slice(0, EXCHANGE_CHARS - 1)}…` : text;
 };
+
+// A long message continues in further entries. Cutting it off could lose the
+// sentence at its end that corrects the rule at its start.
+function messageParts(value) {
+  const parts = [];
+  let rest = exchangeText(value);
+  while (rest.length > EXCHANGE_CHARS) {
+    const space = Math.max(rest.lastIndexOf(" ", EXCHANGE_CHARS), rest.lastIndexOf("\n", EXCHANGE_CHARS));
+    const end = space > EXCHANGE_CHARS / 2 ? space : EXCHANGE_CHARS;
+    parts.push(rest.slice(0, end).trim());
+    rest = rest.slice(end).trim();
+  }
+  return rest ? [...parts, rest] : parts;
+}
+
+// A message that waits for a review of its own, not context for another.
+export const awaitsReview = (entry) => !entry.reviewed && !entry.context;
 
 const validExchange = (entry) => entry && typeof entry === "object" && typeof entry.user === "string" && entry.user &&
   typeof entry.reply === "string" && typeof entry.at === "string" && !Number.isNaN(Date.parse(entry.at));
@@ -804,7 +823,7 @@ function readPendingChat(id) {
   catch (error) { throw new Error(`Could not read the bot's queued chat (${error.code ?? "read failed"}); it was left unchanged.`, { cause: error }); }
 }
 
-// The queued exchanges, oldest first: [{ at, user, reply }]. A queue that
+// The queued exchanges, oldest first: [{ at, user, reply, context? }]. A queue that
 // cannot be read is shown to reviews as empty and left as it is.
 export function pendingChat(id) {
   try { return readPendingChat(id); } catch { return []; }
@@ -826,27 +845,14 @@ function changePendingChat(id, change) {
   return exchanges;
 }
 
-// A single turn can contain both standing directions and one-off requests.
-// Queue them together under the same lock so a review sees all of them.
-// reviewOnly marks wording that is no rule by itself. It stays apart from
-// the rules, so the review reads a one-off request as its own message.
+// Queues the messages of one turn together under the same lock, so a review
+// sees all of them, whole and in order. An entry with context: true was
+// handled already. It is kept only behind a message that waits for review, to
+// show what the user said after it.
 export function recordChatExchanges(id, entries, mode = readNotebookLearning().mode, now = Date.now()) {
   requireBot(id);
-  const additions = [];
-  for (const { user, reply, reviewOnly } of entries) {
-    const said = exchangeText(user);
-    if (!said) continue;
-    // Keep adjacent directions of the same kind together. A paragraph
-    // with twelve sentences needn't evict the bot's whole queue.
-    const prior = additions.at(-1);
-    if (prior && !reply && !prior.reply && !!prior.reviewOnly === !!reviewOnly &&
-        prior.user.length + 2 + said.length <= EXCHANGE_CHARS) {
-      prior.user += "\n\n" + said;
-    } else {
-      additions.push({ user: said, reply: exchangeText(reply), ...(reviewOnly && { reviewOnly: true }) });
-      if (additions.length > MAX_PENDING_EXCHANGES) additions.shift();
-    }
-  }
+  const additions = entries.flatMap(({ user, reply, context }) => messageParts(user).map((part, index, parts) =>
+    ({ user: part, reply: index === parts.length - 1 ? replyText(reply) : "", ...(context && { context: true }) })));
   if (!additions.length) return pendingChat(id);
   return changePendingChat(id, (exchanges) => {
     requireBot(id);
@@ -857,8 +863,11 @@ export function recordChatExchanges(id, entries, mode = readNotebookLearning().m
     // two windows writing in the same millisecond get distinct cutoffs.
     const previous = exchanges.at(-1);
     const start = previous ? Math.max(now, Date.parse(previous.at) + 1) : now;
-    return [...exchanges, ...additions.map((entry, index) =>
-      ({ at: new Date(start + index).toISOString(), ...entry, mode }))].slice(-MAX_PENDING_EXCHANGES);
+    const queue = [...exchanges];
+    for (const [index, entry] of additions.entries()) {
+      if (!entry.context || queue.some(awaitsReview)) queue.push({ at: new Date(start + index).toISOString(), ...entry, mode });
+    }
+    return queue.length === exchanges.length ? exchanges : trimQueue(queue, MAX_PENDING_EXCHANGES);
   });
 }
 
@@ -895,7 +904,7 @@ export function markChatReviewed(id, through) {
 }
 
 export function chatExchangeLines(exchanges) {
-  return exchanges.map((entry) => `[${new Date(entry.at).toLocaleString()}] USER: ${entry.user}` +
+  return exchanges.map((entry) => `[${new Date(entry.at).toLocaleString()}] USER${entry.context ? " (context only)" : ""}: ${entry.user}` +
     (entry.reply ? `\n  BOT: ${clipLine(entry.reply, EXCHANGE_CHARS)}` : "")).join("\n");
 }
 
