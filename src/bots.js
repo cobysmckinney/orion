@@ -31,6 +31,7 @@ import { readJobs, updateJobs, updateJobsAsync, addJob, addJobAsync, findJob, qu
 import { isRunStart, listRunStems, readRun as readRunRecord, runStartedOf, runStem, summarizeRun } from "./run-records.js";
 import { removeScheduledJob, removeScheduledJobAsync } from "./scheduler.js";
 import { containsSecret, redactText } from "./learning/redact.js";
+import { forgetTeamBot } from "./learning/teamwork.js";
 import { lineDiff } from "./learning/skill-file.js";
 import { recordDiagnostic } from "./diagnostics.js";
 import { defineStore, writeWholeFile } from "./core/store.js";
@@ -289,6 +290,8 @@ export function deleteBot(id, check) {
   for (const store of botStores(id)) withStoreLock(store.path(), store.remove);
   removeTreeSync(historyDirectory(id));
   withStoreLock(root, () => removeTreeSync(root));
+  try { forgetTeamBot(id); }
+  catch { recordDiagnostic("teamwork_cleanup_failed", {}); }
   return removed;
 }
 
@@ -303,6 +306,8 @@ export async function deleteBotAsync(id, check) {
   await withStoreLockAsync(root, () => {});
   await removeTree(historyDirectory(id));
   await removeTree(root);
+  try { await forgetTeamBot(id, true); }
+  catch { recordDiagnostic("teamwork_cleanup_failed", {}); }
   return removed;
 }
 

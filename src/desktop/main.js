@@ -13,6 +13,8 @@ import { providerReachable } from '../provider-reachable.js';
 import * as data from './data.js';
 import { machinePolicy } from '../machine-policy.js';
 import * as learning from './learning-data.js';
+import { createTeamChats } from '../learning/team-chats.js';
+import { teamworkView, setTeamScope, decideTeamwork } from '../learning/teamwork.js';
 import { createDesktopTransfers } from './data-move.js';
 import { createPstackImporter, pstackCatalog } from './pstack.js';
 import * as bots from './bots-data.js';
@@ -403,10 +405,12 @@ const attention = createAttentionNotifier({
 // The window's own preferences (./preferences.js): automatic Done and
 // whether usage figures show.
 const preferences = createPreferences();
+const teamChats = createTeamChats({ changed: () => sendEvent({ type: 'teamwork-changed' }) });
 const writePreferences = orderedSettingsWriter(write => write());
 // The bot has already been deleted. A settings failure must not report
 // that the deletion failed, or remove any other bot from its group.
 async function onBotDeleted(id) {
+  teamChats.cancel();
   try { await writePreferences(() => preferences.forgetBot(id)); }
   catch { globalActivity('The bot was deleted, but its group, pin and appearance settings could not be updated.', 'warning'); }
   sendEvent({ type: 'schedule-changed' });
@@ -428,6 +432,7 @@ function runAutoDone() {
 function createChats() {
   const manager = createChatManager({
     createAgent, send: sendEvent,
+    agentDependencies: { teamChats },
     createUI: (send, close) => createDesktopUI(send, close, onBotDeleted),
     store: createChatListStore(OPEN_CHATS_PATH),
     background: createBackgroundRegistry(),
@@ -706,6 +711,7 @@ function installSettingsHandlers() {
     if (!Object.keys(changes).length) return settingsSnapshot();
     // Another process's lock on the settings file is waited for without holding up the window.
     await saveConfigAsync(withSearchKeyOwner(changes, readSavedConfig()));
+    if (changes.LEARNING) teamChats.cancel();
     if (changes.MODEL && chats.configured) await chats.command(settingsChat().id, `/model ${changes.MODEL}`);
     else if (changes.MODEL) process.env.MODEL = changes.MODEL;
     chats.afterSettingsChange();
@@ -1019,6 +1025,15 @@ function installDataHandlers(scheduler) {
   handle('pstack-install', data.forBot(pstack.install));
   // Learning loop: suggestions, history, undo/restore, mode. See learning-data.js.
   handle('learning', data.forBot(learning.learningView));
+  handle('teamwork', teamworkView);
+  handle('teamwork-scope', scope => {
+    teamChats.cancel();
+    return setTeamScope(scope);
+  });
+  handle('teamwork-decide', (id, decision) => {
+    if (decision === 'forget') teamChats.cancel();
+    return decideTeamwork(id, decision);
+  });
   handle('learning-history', data.forBot(learning.historyView));
   handle('learning-undo', data.forBot(learning.undoFromDesktop));
   handle('learning-restore', data.forBot(learning.restoreVersionFromDesktop));

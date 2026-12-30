@@ -1,0 +1,1 @@
+Bots you invite together can chat while Gizmo is idle and agree on roles for next time. Open **Settings → Behavior → Teamwork** to review what each pair has learned, let bots introduce themselves after solo tasks, forget a pair or turn the conversations off. Each exchange reserves two requests from your daily learning limit. Gizmo keeps no transcript of these conversations.

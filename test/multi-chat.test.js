@@ -46,11 +46,11 @@ async function until(condition, label = "condition", timeoutMs = 10_000) {
 // A manager whose model replies through `reply(messages, signal)`; every
 // event the renderer would receive is kept in `events`.
 // `more` is passed to the manager as it is (now, onExitRequest, ...).
-async function managerWith(reply, { tools = [], maxWorking = 4, store = null, bots = null, ...more } = {}) {
+async function managerWith(reply, { tools = [], maxWorking = 4, store = null, bots = null, teamChats, ...more } = {}) {
   const events = [];
   const manager = createChatManager({
     createAgent, send: (event) => events.push(event), store, maxWorking, bots, ...more,
-    agentDependencies: { executeLlmCall: (messages, _onText, signal) => reply(messages, signal), loadCustomTools: async () => tools },
+    agentDependencies: { teamChats, executeLlmCall: (messages, _onText, signal) => reply(messages, signal), loadCustomTools: async () => tools },
   });
   const first = manager.start();
   await until(() => manager.configured && manager.get(first).agent.ready, "first chat start");
@@ -62,6 +62,34 @@ async function newChat(manager) {
   return id;
 }
 const statusOf = (manager, id) => manager.list().chats.find((chat) => chat.id === id)?.status;
+
+test("a quota continuation interrupts teamwork until every chat is quiet again", async t => {
+  let paused = false, limited = false, continuing = false;
+  const teamChats = { pause() { paused = true; }, resume() { paused = false; }, offer() {}, cancel() {} };
+  const gate = Promise.withResolvers();
+  const { manager, first } = await managerWith(async (messages, signal) => {
+    if (userSaid(messages, "Check after the quota reset")) {
+      if (!limited) {
+        limited = true;
+        throw Object.assign(new Error("Limit reached"), { usageLimit: true, resumeAt: new Date(Date.now() - 59_500) });
+      }
+      continuing = true;
+      await abortable(gate.promise, signal);
+    }
+    return final("Done.");
+  }, { teamChats });
+  t.after(() => { gate.resolve(); return manager.quitAll(); });
+  const second = await newChat(manager);
+  await manager.submit(first, "Check after the quota reset").done;
+  assert.equal(paused, false);
+  await until(() => continuing, "automatic continuation");
+  assert.equal(paused, true);
+  await manager.submit(second, "Another job").done;
+  assert.equal(paused, true, "finishing another chat cannot restart the idle timer");
+  gate.resolve();
+  await until(() => !manager.anyWorking() && !paused, "idle after continuation");
+});
+
 // A bot's run record, as the scheduler writes it.
 function writeBotRun(botId, started, outcome, report) {
   const directory = join(SCHEDULE_RUNS_DIR, botId);

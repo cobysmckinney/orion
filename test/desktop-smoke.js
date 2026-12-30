@@ -775,6 +775,7 @@ try {
     assert.equal(await js("document.querySelectorAll('.board-post').length"), 4);
     assert.ok(await js("document.querySelector('.board-post')?.textContent.includes('<b>quoted</b>')"));
     assert.equal(await js("!!document.querySelector('.board-post b')"), false);
+    await until("window.orion.learning.teamwork().then(view => view.pairs.length === 3 && view.pairs.every(pair => pair.tasks > 0))");
     await shot('bot-board');
 
     // No composer guests. The lead picks the suggested specialist, then
@@ -3748,11 +3749,44 @@ try {
   await fill(searchSettings, 'token price');
   await key({ key: 'Enter' }, settingsField);
   await until("document.activeElement?.id === 'settings-prices-title' && document.querySelector('.settings-tabs details').open");
+  // Exercise a real pending pair without waiting for idle time or asking
+  // a provider. Only validated choices can come back from the window.
+  const teamwork = await import('../src/learning/teamwork.js');
+  const ids = ['main', 'b1b1b1b1'];
+  await teamwork.recordTeamTask({ ids, partial: false, followUps: [] }, () => true);
+  const pair = await teamwork.claimTeamChat(ids, Date.now(), () => true);
+  assert.ok(await teamwork.saveTeamChat(pair, { first: 'compare', second: 'verify' }, Date.now(), () => 'suggest'));
   await tabKey('model-details', 'ArrowUp');
   await until("document.activeElement?.id === 'settings-tab-behavior' && !!document.querySelector('#settings-panel-behavior [data-setting=MAX_WORKING_CHATS]')");
   assert.equal(await js("!!document.querySelector('[data-setting=RECOVERY_ENABLED], [data-setting=CONFIRM_TOOLS], [data-setting=AGENTS_ENABLED]')"), false);
   assert.equal(await js("window.orion.getSettings().then(value => value.recoveryEnabled === false)"), false);
   await shot('settings-behavior');
+  const scope = '#settings-teamwork select';
+  const teamRow = '#settings-teamwork .row-head';
+  await until("document.querySelector('#settings-teamwork select')?.value === 'shared'");
+  await clickBot(teamRow);
+  await until("document.querySelector('#settings-teamwork .row-body')?.textContent.includes('Suggested roles')");
+  assert.equal(await js("document.querySelectorAll('#settings-teamwork .team-role').length"), 2);
+  await js("document.querySelector('#settings-teamwork').scrollIntoView({ block: 'center' })");
+  await shot('teamwork-roles');
+  await clickBot('#settings-teamwork .row-actions button');
+  await until("!document.querySelector('#settings-teamwork .tag')");
+  await clickBot(teamRow);
+  await until("document.querySelector('#settings-teamwork .row-body')?.textContent.includes('Saved roles')");
+  assert.deepEqual(teamwork.teamworkView().pairs[0].agreed, ['weigh options and trade-offs', 'check claims against sources']);
+  await clickBot('#settings-teamwork .row-actions button');
+  await until("document.querySelector('#settings-teamwork .row-head')?.getAttribute('aria-expanded') === 'false'");
+  assert.equal(teamwork.teamworkView().pairs[0].agreed, null);
+  await clickBot(teamRow);
+  for (const value of ['off', 'all', 'shared']) {
+    await fill(scope, value);
+    await until(`document.querySelector('#settings-teamwork select:not(:disabled)')?.value === '${value}'`);
+    assert.equal(teamwork.teamScope(), value);
+  }
+  await clickBot('#settings-teamwork .danger-button');
+  await clickBot('#settings-teamwork .danger-button.armed');
+  await until("!document.querySelector('#settings-teamwork .row-head')");
+  assert.equal(teamwork.teamworkView().pairs.length, 0);
   await js("document.getElementById('settings-tab-permissions').click()");
   await until("document.getElementById('settings-tab-permissions')?.getAttribute('aria-selected') === 'true'");
   await js("document.querySelector('.settings-tabs details').open = false");

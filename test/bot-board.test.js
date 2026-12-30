@@ -23,6 +23,8 @@ const { saveSession } = await import("../src/sessions.js");
 const { isReplyRole } = await import("../src/ui-roles.js");
 const { measureRequest } = await import("../src/context.js");
 const { workspaceDirectory, workspaceConversation } = await import("../src/workspace.js");
+const { createTeamChats } = await import("../src/learning/team-chats.js");
+const { teamworkView, setTeamScope } = await import("../src/learning/teamwork.js");
 
 beforeEach(() => {
   process.env.TOOL_MODE = "native";
@@ -59,6 +61,101 @@ async function setup(t, respond, { approval, ...dependencies } = {}) {
   await agent.start();
   t.after(() => agent.quit());
   return { agent, requests, events };
+}
+
+test("an idle exchange is separate from the chat and helps just these two bots next time", async t => {
+  const inbox = make("Inbox"), research = make("Research");
+  writeNotebook(inbox.id, "Hidden notebook contents");
+  const teamChats = createTeamChats();
+  t.after(() => teamChats.cancel());
+  const { agent, requests, events } = await setup(t, (_request, index) => [
+    answer("A confidential post."),
+    calls(["ask_bot", { bot: "@Inbox", question: "Which deadline?" }]),
+    answer("A confidential date."),
+    answer("The private answer."),
+    answer(JSON.stringify({ focus: "triage", message: "I can flag urgent mail. Can you check the details?" })),
+    answer(JSON.stringify({ focus: "verify", message: "I can verify the details before we reply." })),
+  ][index - 1] ?? answer("Done."), { chatId: "chat-000000000001", teamChats });
+  const invite = async bot => {
+    const text = "Check the sensitive request with @" + bot.name;
+    await agent.submit(text, { board: invitedBots(text, null, [bot.id]) });
+  };
+  await invite(inbox);
+  assert.equal(requests.length, 4);
+  const before = structuredClone(agent.conversation);
+  assert.equal(await teamChats.flush(), "saved");
+  assert.equal(requests.length, 6);
+  assert.deepEqual(agent.conversation, before);
+  for (const req of requests.slice(4)) {
+    assert.deepEqual(req.tools, []);
+    assert.equal(req.messages.length, 1);
+    assert.doesNotMatch(req.text, /confidential|sensitive request|private answer|Hidden notebook|own mission|Which deadline|Research/);
+  }
+  assert.match(requests[4].text, /You are @Inbox, speaking to @Gizmo/);
+  assert.match(requests[5].text, /I can flag urgent mail/);
+  assert.doesNotMatch(JSON.stringify(events), /I can flag urgent mail|I can verify the details/);
+  const [pair] = teamworkView().pairs;
+  assert.deepEqual([pair.tasks, pair.followUps, pair.conversations], [1, 1, 1]);
+  await invite(inbox);
+  for (const req of requests.slice(6)) assert.match(req.text, /@Inbox can flag urgent requests and @Gizmo can check claims against sources/);
+  assert.equal(await teamChats.flush(), "skipped");
+  assert.equal(teamworkView().pairs[0].tasks, 2);
+  await invite(research);
+  await agent.submit("Reply on your own.");
+  for (const req of requests.slice(8)) assert.doesNotMatch(req.text, /Past teamwork suggestions/);
+  await setTeamScope("off");
+  await invite(inbox);
+  assert.doesNotMatch(requests.at(-1).text, /Past teamwork suggestions/);
+});
+
+test("only contributing guests reach teamwork after a lead invites a bot mid-task", async t => {
+  const guest = make("Calendar"), declined = make("Inbox");
+  const offers = [];
+  const { agent, requests } = await setup(t, (_request, index) => answer([
+    "@Calendar, what time is free?", "@Inbox, can you check?", "Only Calendar replied.",
+  ][index - 1]), {
+    chatId: "chat-000000000001",
+    teamChats: { offer: job => offers.push(job.board) },
+    approval: async tool => tool.args.bot === "@Calendar",
+  });
+  const text = "Check the time.";
+  const board = botChatDirectory.invitationOptions(text, null);
+  await agent.submit(text, { board });
+  assert.deepEqual(requests.map(r => r.bot), [null, "Calendar", null]);
+  assert.deepEqual(offers.map(task => task.ids), [[board.lead.id, guest.id]]);
+  assert.deepEqual(offers[0].followUps, []);
+  assert.ok(!JSON.stringify(offers).includes(declined.id));
+});
+
+test("solo work only introduces partners when enabled, and no private text reaches either speaker", async t => {
+  make("Research");
+  const teamChats = createTeamChats();
+  t.after(() => teamChats.cancel());
+  const { agent, requests } = await setup(t, ({ text }) => {
+    if (!text.includes("speaking to @")) return answer("Private answer.");
+    return answer(text.includes("Proposal from @")
+      ? '{"focus":"review","message":"I can look for gaps."}'
+      : '{"focus":"research","message":"I can find relevant sources."}');
+  }, { chatId: "chat-000000000001", teamChats });
+  await agent.submit("A private solo task.");
+  assert.equal(await teamChats.flush(), undefined);
+  await setTeamScope("all");
+  await agent.submit("A second private solo task.");
+  assert.equal(await teamChats.flush(), "saved");
+  assert.equal(requests.length, 4);
+  for (const req of requests.slice(2)) assert.doesNotMatch(req.text, /private solo task|Private answer|own mission/);
+  assert.equal(teamworkView().pairs[0].tasks, 0);
+});
+
+for (const flag of ["headless", "readOnly"]) {
+  test(flag + " requests cannot queue introductions", async t => {
+    let offered = false;
+    const { agent } = await setup(t, () => answer("Done."), {
+      chatId: "chat-000000000001", [flag]: true, teamChats: { offer: () => { offered = true; } },
+    });
+    await agent.submit("Check the calendar.");
+    assert.equal(offered, false);
+  });
 }
 
 for (const mode of ["native", "bridge"]) {

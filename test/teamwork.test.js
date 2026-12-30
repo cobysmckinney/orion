@@ -1,0 +1,335 @@
+// Real stores, fake time and two short scripted model replies. No network,
+// personal config, bot profiles or timers survive a test.
+import test, { beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { agentFixture, removeTree } from "./helpers/fixture-home.js";
+
+agentFixture("teamwork");
+const { CONFIG_DIR } = await import("../src/constants.js");
+const { saveConfig } = await import("../src/config.js");
+const { addApprovalRule } = await import("../src/approvals.js");
+const { createBot, updateBot, deleteBot, deleteBotAsync } = await import("../src/bots.js");
+const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+const { reserveTeamDialogue, takeReflectionSlot } = await import("../src/learning/state.js");
+const { createTeamChats } = await import("../src/learning/team-chats.js");
+const { teamworkView, setTeamScope, decideTeamwork, teamGuidance, recordTeamTask, claimTeamChat, forgetTeamBot } =
+  await import("../src/learning/teamwork.js");
+const file = join(CONFIG_DIR, "learning", "teamwork.json");
+const stored = () => readFileSync(file, "utf8");
+const day = 86_400_000;
+const epoch = Date.UTC(2026, 11, 15);
+let a, b;
+const make = name => createBot({ name, mission: "Private role for " + name });
+beforeEach(() => {
+  removeTree(CONFIG_DIR);
+  saveConfig({ LEARNING: "auto", LEARNING_DAILY_LIMIT: "20" });
+  a = make("Analyst").id;
+  b = make("Writer").id;
+});
+
+const board = (ids = [a, b]) => ({ ids, partial: false, followUps: [] });
+const replies = [
+  { focus: "draft", message: "I can draft the text. Can you check the facts?" },
+  { focus: "verify", message: "I can check the facts and flag any gaps." },
+];
+function fixture(t, options = {}) {
+  let now = epoch;
+  const calls = [], changes = [];
+  const chats = createTeamChats({ now: () => now, changed: () => changes.push(teamworkView()), ...options });
+  t.after(() => chats.cancel());
+  const offer = (overrides = {}, respond = index => replies[index]) => {
+    let index = 0;
+    chats.offer({ board: board(), chatId: "one", current: () => true,
+      withModel: (_signal, run) => run(async (prompt, signal) => {
+        calls.push({ prompt, signal });
+        return { text: JSON.stringify(await respond(index++, signal)) };
+      }), ...overrides });
+  };
+  return { ...chats, calls, changes, offer, tomorrow: () => { now += day; } };
+}
+
+test("history is per pair and the next discussion reverses speakers with the previous roles", async t => {
+  const f = fixture(t);
+  f.offer({ board: { ids: [a, b, "main"], partial: true, followUps: [[a, b], [b, a]] } });
+  assert.equal(await f.flush(), "saved");
+  const pairs = teamworkView().pairs;
+  assert.equal(pairs.length, 3);
+  for (const pair of pairs) {
+    const specialistPair = !pair.members.some(bot => bot.id === "main");
+    assert.deepEqual([pair.tasks, pair.partial, pair.followUps, pair.conversations], [1, 1, +specialistPair, +specialistPair]);
+  }
+  assert.doesNotMatch(stored(), /Analyst|Writer|Private role|draft the text|check the facts/);
+  const { members } = pairs.find(pair => pair.agreed);
+  const [first, second] = members;
+  const advice = teamGuidance([...members, { id: "main", handle: "Gizmo" }]);
+  assert.ok(advice(first.id).includes("@" + first.handle + " can write a first draft"));
+  assert.equal(advice("main"), "");
+  assert.equal(teamGuidance([first])(first.id), "");
+  f.tomorrow();
+  updateBot(first.id, { name: "Renamed" });
+  await withBotKnowledge(second.id, async () => {
+    f.offer({ board: board([b, a]) });
+    assert.equal(await f.flush(), "saved");
+  });
+  assert.ok(f.calls[2].prompt.startsWith("You are @" + second.handle + ", speaking to @Renamed"));
+  assert.match(f.calls[2].prompt, /1 conversations, 2 shared tasks, 1 follow-ups, 1 partial results/);
+  assert.match(f.calls[2].prompt, /took verify, @Renamed took draft/);
+  assert.match(f.calls[2].prompt, /Since that split: 1 tasks, 0 follow-ups, 0 partial results/);
+  const [newRoles] = teamworkView().pairs;
+  assert.deepEqual(newRoles.agreed, ["check claims against sources", "write a first draft"]);
+  assert.equal(newRoles.canUndo, true);
+  const [restored] = (await decideTeamwork(newRoles.id, "undo")).pairs;
+  assert.deepEqual(restored.agreed, ["write a first draft", "check claims against sources"]);
+  assert.equal(restored.canUndo, false);
+  assert.equal(restored.tasks, 2);
+  await assert.rejects(decideTeamwork(restored.id, "undo"), /Invalid/);
+});
+
+test("Suggest requires an explicit choice, preserves the old roles and refuses stale actions", async t => {
+  saveConfig({ LEARNING: "suggest" });
+  const f = fixture(t);
+  f.offer();
+  assert.equal(await f.flush(), "saved");
+  const [pending] = teamworkView().pairs;
+  assert.ok(pending.suggested);
+  assert.equal(teamGuidance(pending.members)(a), "");
+  f.tomorrow();
+  f.offer();
+  assert.equal(await f.flush(), "skipped");
+  await assert.rejects(decideTeamwork(pending.id, "approve"), /changed/);
+  const id = teamworkView().pairs[0].id;
+  await setTeamScope("off");
+  await assert.rejects(decideTeamwork(id, "approve"), /Turn learning/);
+  await setTeamScope("shared");
+  const [accepted] = (await decideTeamwork(id, "approve")).pairs;
+  assert.deepEqual(accepted.agreed, pending.suggested);
+  assert.ok(teamGuidance(accepted.members)(a));
+  await assert.rejects(decideTeamwork(id, "dismiss"), /changed/);
+  f.offer();
+  assert.equal(await f.flush(), "saved");
+  const [next] = teamworkView().pairs;
+  assert.ok(next.suggested);
+  assert.deepEqual(next.agreed, accepted.agreed);
+  const [dismissed] = (await decideTeamwork(next.id, "dismiss")).pairs;
+  assert.equal(dismissed.suggested, null);
+  assert.deepEqual(dismissed.agreed, accepted.agreed);
+  assert.deepEqual((await decideTeamwork(dismissed.id, "forget")).pairs, []);
+  assert.ok(!stored().includes(a) && !stored().includes(b));
+  assert.equal(teamGuidance(accepted.members)(a), "");
+});
+
+test("only All bots enables introductions, at most once per pair and twice per UTC day across windows", async t => {
+  const f = fixture(t), g = fixture(t);
+  f.offer({ board: null });
+  assert.equal(await f.flush(), undefined);
+  await setTeamScope("all");
+  f.offer();
+  g.offer();
+  assert.deepEqual((await Promise.all([f.flush(), g.flush()])).sort(), ["saved", "skipped"]);
+  assert.equal(f.calls.length + g.calls.length, 2);
+  f.offer({ board: null });
+  assert.equal(await f.flush(), "saved");
+  assert.equal(teamworkView().pairs[0].tasks, 0);
+  g.offer({ board: null });
+  assert.equal(await g.flush(), "skipped");
+  g.tomorrow();
+  g.offer({ board: null });
+  assert.equal(await g.flush(), "saved");
+  assert.equal(teamworkView().pairs.length, 3);
+  g.tomorrow();
+  g.offer({ board: null });
+  assert.equal(await g.flush(), "skipped", "everyone has met");
+});
+
+test("the real idle callback waits for quiet and cannot run while another chat is working", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const recorded = Promise.withResolvers(), saved = Promise.withResolvers();
+  const f = fixture(t, { changed() {
+    if (teamworkView().pairs[0]?.conversations) saved.resolve();
+    else recorded.resolve();
+  } });
+  f.pause();
+  f.offer();
+  await recorded.promise;
+  t.mock.timers.tick(100_000);
+  assert.equal(f.calls.length, 0);
+  f.resume();
+  t.mock.timers.tick(89_999);
+  assert.equal(f.calls.length, 0);
+  f.pause();
+  f.resume();
+  t.mock.timers.tick(90_000);
+  await saved.promise;
+  assert.equal(f.calls.length, 2);
+  const [pair] = teamworkView().pairs;
+  const [undone] = (await decideTeamwork(pair.id, "undo")).pairs;
+  assert.equal(undone.agreed, null);
+  assert.equal(undone.conversations, 1);
+});
+
+test("the idle queue yields to foreground work, coalesces and does not recurse", async t => {
+  const f = fixture(t);
+  await setTeamScope("all");
+  f.pause();
+  f.offer();
+  f.offer({ board: null, chatId: "two" });
+  assert.equal(await f.flush(), undefined);
+  f.resume();
+  assert.equal(await f.flush(), "saved");
+  assert.deepEqual(teamworkView().pairs[0].members.map(m => m.id), [a, b].sort());
+  assert.equal(await f.flush(), undefined);
+  f.tomorrow();
+  f.offer({}, index => { f.pause(); return replies[index]; });
+  assert.equal(await f.flush(), "cancelled");
+  assert.equal(f.calls.length, 3);
+  assert.equal(f.calls[2].signal.aborted, true);
+  f.resume();
+  f.offer();
+  f.cancel("one");
+  assert.equal(await f.flush(), undefined);
+  assert.equal(teamworkView().pairs[0].conversations, 1);
+});
+
+test("closed chats, policy restrictions, disabled learning and a low daily limit prevent exchanges", async t => {
+  const f = fixture(t);
+  for (const key of ["disabledTools", "requireApproval"]) {
+    for (const name of ["delegate_task", "ask_bot"]) {
+      f.offer({ policy: { disabledTools: [], requireApproval: [], [key]: [name] } });
+      assert.equal(await f.flush(), undefined);
+    }
+  }
+  f.offer({ current: () => false });
+  assert.equal(await f.flush(), "skipped");
+  saveConfig({ LEARNING: "off" });
+  f.offer();
+  assert.equal(await f.flush(), undefined);
+  assert.deepEqual(teamworkView().pairs, []);
+  saveConfig({ LEARNING: "auto", LEARNING_DAILY_LIMIT: "1" });
+  f.offer();
+  assert.equal(await f.flush(), "skipped");
+  assert.equal(f.calls.length, 0);
+  assert.equal(takeReflectionSlot(1), true);
+  assert.equal(await reserveTeamDialogue(2), false);
+  assert.equal(await withBotKnowledge(a, () => reserveTeamDialogue(3)), true);
+  assert.equal(takeReflectionSlot(3), false);
+});
+
+test("forget, deletion and a scope change win against late replies", async t => {
+  const f = fixture(t);
+  for (const interrupt of [
+    () => decideTeamwork(teamworkView().pairs[0].id, "forget"),
+    () => setTeamScope("off"),
+    () => deleteBotAsync(a),
+  ]) {
+    f.tomorrow();
+    await setTeamScope("shared");
+    f.offer({}, async index => {
+      if (index === 1) await interrupt();
+      return replies[index];
+    });
+    assert.equal(await f.flush(), "skipped");
+    assert.ok(teamworkView().pairs.every(pair => !pair.conversations && !pair.agreed));
+  }
+  assert.equal(teamworkView().pairs.length, 0);
+  assert.ok(!stored().includes(a));
+  await recordTeamTask(board([b, "main"]), () => true);
+  deleteBot(b);
+  assert.ok(!stored().includes(b));
+  assert.equal(await claimTeamChat([b, "main"], epoch, () => true), null);
+});
+
+test("a new deny rule between turns blocks the reply and prevents future exchanges", async t => {
+  const f = fixture(t);
+  f.offer({}, () => {
+    addApprovalRule({ tool: "ask_bot", decision: "deny" });
+    return replies[0];
+  });
+  assert.equal(await f.flush(), "unchanged");
+  assert.equal(f.calls.length, 1);
+  f.tomorrow();
+  f.offer();
+  assert.equal(await f.flush(), undefined);
+  assert.equal(teamworkView().pairs[0].conversations, 0);
+});
+
+test("removal waits behind the very first pending write for a pair", async () => {
+  // Both updates yield before locking. An unlocked check for existing
+  // history would miss the earlier writer and leave the just-deleted pair.
+  const writing = recordTeamTask(board(), () => true);
+  const removing = forgetTeamBot(a, true);
+  await Promise.all([writing, removing]);
+  assert.deepEqual(JSON.parse(stored()).pairs, []);
+});
+
+test("rejected handles use neither daily allowance and do not block eligible partners", async t => {
+  saveConfig({ LEARNING_DAILY_LIMIT: "2" });
+  const blocked = make("Instructions").id;
+  const f = fixture(t);
+  for (const id of [a, b]) {
+    f.offer({ board: board([id, blocked]) });
+    assert.equal(await f.flush(), "skipped");
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(existsSync(file), false, "no attempt or history for filtered speakers");
+  f.offer({ board: board([a, blocked, b]) });
+  assert.equal(await f.flush(), "saved");
+  assert.equal(f.calls.length, 2);
+  assert.equal(JSON.parse(stored()).attempts.length, 1);
+  assert.equal(takeReflectionSlot(2), false);
+});
+
+test("a sensitive rename pauses hints, preserves Forget and leaves other partners eligible", async t => {
+  const f = fixture(t);
+  f.offer();
+  assert.equal(await f.flush(), "saved");
+  const [original] = teamworkView().pairs;
+  assert.ok(teamGuidance(original.members)(b));
+  const secret = "abcdef0123456789".repeat(2);
+  updateBot(a, { name: secret });
+  const [paused] = teamworkView().pairs;
+  assert.equal(paused.members.find(m => m.id === a).masked, true);
+  assert.ok(!JSON.stringify(paused).includes(secret));
+  assert.equal(teamGuidance(original.members)(b), "", "even a stale board cannot use the old hint");
+  assert.equal(teamGuidance(paused.members)(b), "");
+  f.tomorrow();
+  f.offer({ board: board([a, b, "main"]) });
+  assert.equal(await f.flush(), "saved");
+  assert.ok(f.calls.every(call => !call.prompt.includes(secret) && !call.prompt.includes("Bot~")));
+  const [other, unchanged] = teamworkView().pairs;
+  assert.deepEqual(other.members.map(bot => bot.id), [b, "main"]);
+  assert.equal(unchanged.id, original.id);
+  assert.equal(unchanged.tasks, 1);
+  const remaining = await decideTeamwork(unchanged.id, "forget");
+  assert.deepEqual(remaining.pairs, [other]);
+  assert.ok(!stored().includes(a));
+});
+
+test("masked partners can resume under a safe name without losing a pending suggestion", async t => {
+  saveConfig({ LEARNING: "suggest" });
+  const f = fixture(t);
+  f.offer();
+  assert.equal(await f.flush(), "saved");
+  const [pair] = teamworkView().pairs;
+  updateBot(a, { name: "Instructions" });
+  await assert.rejects(decideTeamwork(pair.id, "approve"), /Rename/);
+  updateBot(a, { name: "Analysis" });
+  const [accepted] = (await decideTeamwork(pair.id, "approve")).pairs;
+  assert.match(teamGuidance(accepted.members)(b), /@Analysis/);
+});
+
+test("the first bad reply stops the chat, and a corrupted record fails closed", async t => {
+  const f = fixture(t);
+  f.offer({}, () => ({ focus: "invented", message: "I can invent roles." }));
+  assert.equal(await f.flush(), "unchanged");
+  assert.equal(f.calls.length, 1);
+  assert.equal(teamworkView().pairs[0].conversations, 0);
+  const data = JSON.parse(stored());
+  data.pairs[0].agreed = ["draft", "constructor"];
+  writeFileSync(file, JSON.stringify(data));
+  assert.deepEqual(teamworkView(), { scope: "off", pairs: [] });
+  await assert.rejects(setTeamScope("any"), /Invalid/);
+  f.offer();
+  assert.equal(await f.flush(), undefined);
+});
