@@ -73,7 +73,13 @@ export function draftBoard(chats, bots, chat, text, invitees, selection, attache
     const board = last?.direct && bots.invitationOptions(text, chat.botId, true);
     return board ? { ...board, candidates: [], lastContributors: last } : null;
   }
-  if (selection === "named" && ids.length) return { ...bots.invitedBots(text, chat.botId, ids, assignments), candidates: [] };
+  if (selection === "named" && ids.length) {
+    // A renamed author no longer matches the draft it wrote, so it starts
+    // fresh. Say so instead of letting it revise something it never saw.
+    const board = bots.invitedBots(text, chat.botId, ids, assignments);
+    const authors = available(chat)?.members ?? [];
+    return { ...board, candidates: [], withoutWork: board.members.filter(({ id }) => authors.some(author => author.id === id)).map(member => member.handle) };
+  }
   if (!text.trim() || text.trimStart().startsWith("/") ||
       (ids.length && (selection?.chatId !== chat.id || !selection.botIds?.every(id => ids.includes(id))))) {
     throw new Error("Check the bot invitations in this message.");

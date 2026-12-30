@@ -596,6 +596,10 @@ export async function startBotBoard(ctx, turn, offered) {
     turn.sink.activity(reason, "warning");
     return;
   }
+  if (board.withoutWork?.length) {
+    const names = board.withoutWork.map(handle => "@" + handle).join(", ");
+    turn.sink.activity(`The settings of ${names} changed after the last draft, so this starts without it. Include the draft in your message if it is needed.`, "warning");
+  }
   // A quick thank-you is not a new assignment. Keep the last shared
   // draft without inviting anyone or carrying a second copy of it.
   if (board.lastContributors && turn.userMessage.content.trim() === board.text && acknowledgesWork(board.text)) {

@@ -18,7 +18,7 @@ const { groupDuties, forgetGroupDuties, workflowSettings, manageProcedure } = aw
 const { forBot } = await import("../src/desktop/data.js");
 const { createAgent } = await import("../src/agent.js");
 const { completedHandoff } = await import("../src/bot-handoff.js");
-const { createBot, updateBot, writeNotebook, pendingChat } = await import("../src/bots.js");
+const { createBot, deleteBot, updateBot, writeNotebook, pendingChat } = await import("../src/bots.js");
 const { createChatManager } = await import("../src/desktop/chats.js");
 const { botChatDirectory } = await import("../src/desktop/bots-data.js");
 const { loadSession, serializeSession, saveSession } = await import("../src/sessions.js");
@@ -397,6 +397,27 @@ test("an edit addressed to a new guest shares no earlier work or invitations bey
   await until(() => summary(main).status === "idle");
   assert.deepEqual(requests.map(r => r.bot), ["Writer", null, "Desk", null]);
   assert.doesNotMatch(requests[2].text, /Private draft|Your earlier work|Available to invite/);
+});
+
+test("an edit for a bot renamed since its draft says that it starts without the draft", async t => {
+  addApprovalRule({ tool: "ask_bot", operation: "invite", decision: "allow" });
+  for (const renamed of [true, false]) {
+    const writer = make("Writer"), desk = make("Desk");
+    const { main, manager, requests, events, send, choices, summary } = await setup(t, [writer, desk], (_bot, _text, i) =>
+      ["Private draft.", "Ready.", "Revised.", "Done."][i - 1]);
+    await send(main, "@Writer draft a note.", [writer.id]);
+    // Desk never worked on the draft, so there is nothing to say about it.
+    const bot = renamed ? Object.assign(writer, updateBot(writer.id, { name: "Scribe" })) : desk;
+    const edit = "@" + bot.name + " make it shorter.";
+    const { handoff } = mentionedFollowUp(choices(main), botMentions(edit, botRosterHandles([writer, desk])), edit);
+    await manager.submitDraft(...checkArguments(submit, [main, edit, [], [bot.id], handoff]));
+    await until(() => summary(main).status === "idle");
+    assert.deepEqual(requests.map(request => request.bot), ["Writer", null, bot.name, null]);
+    assert.doesNotMatch(requests[2].text, /Private draft/);
+    const notices = events.filter(event => event.type === "activity" && event.text.includes("starts without it"));
+    assert.deepEqual(notices.map(event => [event.level, /@Scribe changed after the last draft.*Include the draft/.test(event.text)]), renamed ? [["warning", true]] : []);
+    for (const { id } of [writer, desk]) deleteBot(id);
+  }
 });
 
 test("a direct conversation needs an explicit choice and sends only the last visible answer back to its author", async t => {

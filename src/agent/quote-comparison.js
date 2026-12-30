@@ -17,11 +17,24 @@ const key = text => text.toLowerCase();
 
 export function compareDelivery(text, evidence = "") {
   const priced = /\b(?:prices?|costs?|totals?|fees?|cheaper|lowest|cheapest|delivered|delivery|freight|shipping)\b/i.test(text) ||
-    /(?:USD|EUR|GBP|[$€£])\s*\d/i.test(text + " " + evidence);
+    /(?:USD|EUR|GBP|[$€£])\s*\d/i.test(codeFirst(text + " " + evidence));
   return (offers.test(text) && (priced || sellers.test(text)) || sellers.test(text) && priced) && compare.test(text) &&
     !/\b(?:quote|offer|bid) (?:dates?|deadlines?|versions?)\b/i.test(text) &&
     !/\b(?:(?:excluding?|ignore|without|omit|disregard) (?:all |the )?(?:delivery|shipping|fees)|(?:pickup|collection|unit price|base price|speed|quality) only|fastest|earliest|shortest)\b/i.test(text);
 }
+
+// "106 USD", "106 dollars" and "113,50 €" are the same amounts written the
+// other way round. An amount that already has its symbol in front keeps it.
+const names = { usd: "USD", dollar: "USD", dollars: "USD", bucks: "USD", eur: "EUR", euro: "EUR", euros: "EUR", gbp: "GBP", pound: "GBP", pounds: "GBP",
+  $: "USD", "€": "EUR", "£": "GBP" };
+const after = /(?<![\p{L}\p{N}.,$€£]|(?:USD|EUR|GBP|[$€£])\s?)(\d[\d.,]*)\s?(USD|EUR|GBP|dollars?|bucks|euros?|pounds?|[$€£](?!\s?\d))(?![\p{L}\p{N}])/giu;
+export function codeFirst(text) {
+  return text.replace(after, (_match, number, unit) => {
+    const decimal = /^\d{1,3}(?:\.\d{3})*,\d{1,2}$/.test(number) ? number.replaceAll(".", "").replace(",", ".") : number;
+    return names[unit.toLowerCase()] + " " + decimal;
+  }).replace(/(€\s?\d{1,3}(?:\.\d{3})*),(\d{2})(?!\d)/g, (_match, whole, cents) => whole.replaceAll(".", "") + "." + cents);
+}
+export const answerAmounts = text => amounts(codeFirst(text));
 
 function amounts(text) {
   return Array.from(text.matchAll(money), match => {
@@ -59,7 +72,7 @@ function readQuote(text, index) {
   if (prices.length > 2 || prices.some(p => !Number.isSafeInteger(p.cents) || p.cents > 99_999_999_999 || p.symbol !== prices[0].symbol) ||
       variable.test(text) || /(?:-|−)\s*[$€£]|\b(?:from|up to)\s+(?:USD|EUR|GBP|[$€£])/i.test(text)) return { uncertain: true };
   const [{ symbol, cents: first }, second] = prices;
-  const item = { id: id || "Offer " + index, symbol };
+  const item = { id: id || "Offer " + index, symbol, ...(!id && { unnamed: true }) };
   if (second) {
     if (!delivery || included.test(text) || /\b(?:including|includes?|included|total|already|or)\b/i.test(text) ||
         !/(?:\+|\b(?:plus|fee|extra|add|mandatory|charge|and)\b)/i.test(text)) return { uncertain: true };
@@ -77,7 +90,7 @@ function readQuote(text, index) {
 // A changed amount still needs reconciliation if both versions are given.
 function offerRows(post, index) {
   const { message, previous } = typeof post === "string" ? { message: post } : post;
-  const read = text => rows(text).map(row => readQuote(row, index++)).filter(Boolean);
+  const read = text => rows(codeFirst(text)).map(row => readQuote(row, index++)).filter(Boolean);
   if (!previous) return read(message);
   const prior = read(previous), latest = read(message);
   for (const row of prior) {
@@ -120,7 +133,7 @@ export function deliveredTotals(posts) {
       symbol ??= row.symbol;
       if (!row.id) { extra.push(row); continue; }
       const id = key(row.id);
-      if (!items.has(id)) items.set(id, { id: row.id });
+      if (!items.has(id)) items.set(id, { id: row.id, ...(row.unnamed && { unnamed: true }) });
       merge(items.get(id), row);
     }
   }
@@ -136,7 +149,12 @@ export function deliveredTotals(posts) {
   if (conflict) return { gap: "Delivery terms or prices conflict. Confirm the current supplier quotes before choosing." };
   if (uncertain) return { gap: "Delivery terms and comparable totals need confirmation before choosing." };
   const missing = values.filter(item => item.total === undefined);
-  if (missing.length) return { gap: "Missing delivery terms or base price for " + missing.slice(0, 4).map(item => item.id).join(", ") + "." };
+  if (missing.length) {
+    // A delivered price below every other known base wins whatever is missing.
+    const least = item => item.total ?? item.base ?? 0;
+    const sure = values.find(item => item.total !== undefined && values.every(other => other === item || least(other) > item.total));
+    return { gap: "Missing delivery terms or base price for " + missing.slice(0, 4).map(item => item.id).join(", ") + ".", missing, values, symbol, sure };
+  }
   if (values.length < 2 || values.length > 8) return { gap: "Comparable delivered totals are missing. Confirm all quotes and delivery fees." };
   const low = Math.min(...values.map(item => item.total));
   const winners = values.filter(item => item.total === low);
@@ -151,6 +169,7 @@ export function deliveredTotals(posts) {
 // Check the actual answer, including the chosen offer. Repeating both
 // figures with the wrong conclusion is not a successful comparison.
 export function reportsWinner(answer, result) {
+  answer = codeFirst(answer);
   const prices = amounts(answer);
   const text = answer.replaceAll("*", "");
   if (!result.values.every(item => prices.some(price => price.symbol === result.symbol && price.cents === item.total))) return false;
