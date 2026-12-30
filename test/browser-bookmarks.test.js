@@ -198,20 +198,34 @@ test("listing bookmarks only looks; saving one never asks; removing one follows 
 
 test("the panel's view of the saved pages", () => {
   const list = panel.bookmarksOf([
-    { id: "b2", url: "https://docs.example/guide", title: "Guide <b>now</b>", note: "Read before the review", by: "agent" },
+    { id: "b2", url: "https://docs.example/guide", title: "Guide <b>now</b>", note: "Read before the review", folder: "Projects", by: "agent" },
     { id: "b1", url: "https://shop.example/orders", title: "  ", note: null, by: "user" },
     { id: "bookmark-3", url: "https://x.example/" }, { id: "b4", url: "not an address" }, { id: "b5" }, null,
   ]);
   assert.deepEqual(list, [
-    { id: "b2", url: "https://docs.example/guide", title: "Guide <b>now</b>", note: "Read before the review", folder: "", byAgent: true },
+    { id: "b2", url: "https://docs.example/guide", title: "Guide <b>now</b>", note: "Read before the review", folder: "Projects", byAgent: true },
     { id: "b1", url: "https://shop.example/orders", title: "shop.example", note: "", folder: "", byAgent: false },
   ]);
   assert.deepEqual(panel.bookmarksOf("x"), []);
   // The row says where a bookmark leads, whatever its title claims.
   assert.equal(panel.bookmarkDetail(list[0]), "docs.example · Read before the review");
   assert.equal(panel.bookmarkDetail(list[1]), "shop.example");
-  assert.deepEqual(panel.filterBookmarks(list, "REVIEW guide").map((bookmark) => bookmark.id), ["b2"]);
-  assert.deepEqual(panel.filterBookmarks(list, "shop.example").map((bookmark) => bookmark.id), ["b1"]);
+  const ids = rows => rows.map(row => row.id);
+  for (const [query, expected] of [
+    ["PROJECTS guide", ["b2"]], ["projects orders", []], ["projects", ["b2"]], ["now", ["b2"]],
+    ["orders", ["b1"]], ["review", ["b2"]], ["REVIEW guide", ["b2"]], ["shop.example", ["b1"]],
+    ["  Docs.example  now\tREVIEW projects ", ["b2"]],
+  ]) {
+    assert.deepEqual(ids(list.filter(bookmark => bookmarkMatches(bookmark, query))), expected, `tool: ${query}`);
+    assert.deepEqual(ids(panel.filterBookmarks(list, query)), expected, `panel: ${query}`);
+    const suggestions = panel.suggestionRows(query, { bookmarks: list }).filter(row => row.kind === "bookmark");
+    assert.deepEqual(ids(suggestions), expected, `suggestions: ${query}`);
+  }
+  for (const filter of ["folder:Projects", "agent"]) {
+    const selected = panel.bookmarksIn(list, filter);
+    assert.deepEqual(ids(panel.filterBookmarks(selected, "projects")), ["b2"]);
+    assert.deepEqual(panel.filterBookmarks(selected, "orders"), []);
+  }
   assert.equal(panel.filterBookmarks(list, "   "), list);
   assert.deepEqual(panel.filterBookmarks(list, "nothing"), []);
   // A tab says whether its page is saved; only a web page can be.
@@ -232,6 +246,22 @@ function bookmarkBrowser(name) {
   const tabOf = (id) => browser.view().tabs.find((tab) => tab.id === id);
   return { browser, store, lists, tabOf };
 }
+
+test("the address bar limits bookmarks after matching the same folders as the browser tool (#1322)", { skip }, async () => {
+  const { browser, store } = bookmarkBrowser("bookmark-search");
+  try {
+    for (let i = 1; i <= 5; i++) store.save({ url: `https://docs.example/${i}`, title: "Guide", folder: "Projects" });
+    store.save({ url: "https://shop.example/orders", title: "Orders" });
+    const bookmarks = panel.bookmarksOf(browser.user.bookmarks());
+    const query = "PROJECTS guide";
+    const result = await browser.run("bookmarks", { query });
+    assert.deepEqual(result.bookmarks.map(item => item.id), ["b5", "b4", "b3", "b2", "b1"]);
+    assert.deepEqual(panel.filterBookmarks(bookmarks, query), bookmarks.slice(1));
+    const suggested = panel.suggestionRows(query, { bookmarks }).filter(row => row.kind === "bookmark");
+    assert.deepEqual(suggested.map(row => row.id), ["b5", "b4", "b3", "b2"]);
+    assert.deepEqual((await browser.run("bookmarks", { query: "projects orders" })).bookmarks, []);
+  } finally { browser.dispose(); }
+});
 
 test("one malformed saved date cannot prevent Gizmo listing the other bookmarks", { skip }, async () => {
   writeFileSync(join(fixture, "saved-dates.json"), JSON.stringify({ bookmarks: [

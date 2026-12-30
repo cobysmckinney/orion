@@ -43,7 +43,8 @@ import { validPanelBounds } from "./zoom.js";
 import { fillApprovalText, typedText } from "../browser/fill-form.js";
 import { uploadApprovalText } from "../browser/upload-approval.js";
 import { hostOf, reloadTab, showHistoryMenu, showTabMenu, showPageMenu } from "./browser-navigation.js";
-import { createBookmarkStore, bookmarkMatches, MAX_LISTED_BOOKMARKS } from "../browser/bookmarks.js";
+import { createBookmarkStore, MAX_LISTED_BOOKMARKS } from "../browser/bookmarks.js";
+import { filterBookmarks } from "../browser/bookmark-search.js";
 import { activityOf, targetName } from "../browser/activity.js";
 import { createBrowserProfiles } from "./browser-profiles.js";
 import { BLANK, createPageRestoration, createTabLifecycle, detachView } from "./browser-tab-lifecycle.js";
@@ -557,7 +558,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   async function bookmarkOperation(operation, args, scope) {
     if (operation === "bookmarks") {
       const all = bookmarks.list();
-      const matching = args.query === undefined ? all : all.filter((bookmark) => bookmarkMatches(bookmark, args.query));
+      const matching = filterBookmarks(all, args.query);
       return { ok: true, bookmarks: matching.slice(0, MAX_LISTED_BOOKMARKS).map(agentBookmark), total: all.length,
         ...(matching.length > MAX_LISTED_BOOKMARKS ? { note: `Showing the newest ${MAX_LISTED_BOOKMARKS} of ${matching.length}; narrow them with query.` } : {}) };
     }
