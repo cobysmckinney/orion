@@ -51,7 +51,10 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
   // briefly for the actual page load, then reports only that it asked. No
   // close, superseding selection, or late callback can confirm another file.
   function confirmPreview(chatId, record, signal) {
-    if (disposed || !usable() || signal?.aborted) return "requested";
+    if (disposed || signal?.aborted) return "requested";
+    // Also in a minimized window, which must not come back with old content.
+    if (outdated(chatId, record)) loadAgain(chatId, record.id);
+    if (!usable()) return "requested";
     // Showing a file again that is already on view loads nothing new.
     if (onView(chatId, record)) return record.kind === "pdf" ? "requested" : "shown";
     return new Promise(resolve => {
@@ -75,10 +78,25 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
     return Boolean(source && record.revision && source.revision === record.revision && sameFile(source.record, record));
   }
 
+  // The panel is on this record but shows an error or other content than it
+  // names. A file shown again unchanged keeps its version, so the renderer
+  // has no reason to load it (#1555).
+  function outdated(chatId, record) {
+    if (!shown?.settled || shown.chatId !== chatId || !sameFile(shown.record, record)) return false;
+    return Boolean(shown.problem || (record.revision && shown.source?.revision !== record.revision));
+  }
+
+  // Loads the page from here and sends the renderer its new state. The
+  // panel's controls stay, with any note being typed. A load the user
+  // started meanwhile answers for itself.
+  function loadAgain(chatId, id) {
+    load(chatId, id).then(state => { if (state) send({ type: "artifact-view", state }); }, () => { /* no longer listed: the panel has moved on */ });
+  }
+
+  const waitingFor = (chatId, record) => [...waiting].filter(entry => entry.chatId === chatId && sameFile(entry.record, record));
+
   function report(chatId, record, status) {
-    for (const entry of waiting) {
-      if (entry.chatId === chatId && sameFile(entry.record, record)) entry.finish(status);
-    }
+    for (const entry of waitingFor(chatId, record)) entry.finish(status);
   }
 
   // A closed chat can disappear while the worker reads a file.
@@ -144,7 +162,7 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
     closePreview();
     loading = new AbortController();
     const { signal } = loading;
-    shown = { chatId, id, kind: record.kind, version: record.version };
+    shown = { chatId, id, kind: record.kind, version: record.version, record };
     try {
       await artifacts.ready;
       if (signal.aborted) return null;
@@ -165,10 +183,14 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
       const current = await artifactStamp(record.path);
       if (signal.aborted) return null;
       if (!currentFile(chatId, record)) { closePreview(); return null; }
+      // Shown again while an earlier state of the file was opening. This ends
+      // with the bot's short wait, however often the file changes.
+      if (current !== identity && waitingFor(chatId, record).length) return load(chatId, id);
       // Main alone keeps the source and its identity at preview time.
       // The renderer receives only the public fields in viewState().
       if (!shown.problem && current !== identity) shown.problem = "The file changed while opening. Reload it before reviewing.";
       if (!shown.problem) shown.source = { chatId, record, identity, revision: result.revision };
+      shown.settled = true;
       // A successful navigation to Chromium's PDF viewer does not tell us
       // whether the viewer decoded and displayed any pages.
       const confirmed = record.kind !== "pdf" && attached && usable();
@@ -176,7 +198,7 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
     } catch (error) {
       if (signal.aborted) return null;
       recordDiagnostic("artifact_load_failed", { kind: record.kind, error });
-      shown.problem = "The document could not be loaded.";
+      Object.assign(shown, { problem: "The document could not be loaded.", settled: true });
       report(chatId, record, "failed");
     }
     return viewState();
