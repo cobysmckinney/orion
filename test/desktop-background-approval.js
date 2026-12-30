@@ -112,7 +112,8 @@ export async function checkSkippedStep({ window, fixture, js, until, waitFor, cl
   await until(`!!${review}?.querySelector("[aria-expanded]")`);
   await js(`${review}.querySelector("[aria-expanded]").click()`);
   await includes(`${review}.querySelector(".review-details")?.textContent`, explanation);
-  assert.match(await js(`${review}.querySelector(".receipt-list").textContent`), /Count\.txt/);
+  // A task's record keeps Windows paths in lower case, so this name does too.
+  assert.match(await js(`${review}.querySelector(".receipt-list").textContent`), process.platform === 'win32' ? /count\.txt/ : /Count\.txt/);
   assert.doesNotMatch(await js(`${review}.textContent`), /Review proposal|Approve and continue/);
   await js(`${review}.querySelector(".page-actions button").click()`);
   await includes(value, explanation);
