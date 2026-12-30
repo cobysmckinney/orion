@@ -88,6 +88,30 @@ test("the streaming Markdown view matches a full render at every step", () => {
   assert(steps > 10_000);
 });
 
+test("reference positions survive streamed blocks, CRLF, emphasis and escaped table cells", () => {
+  const source = [
+    "# One @Review", "", "~~~~text", "@Review", "~~~", "```", "@Review", "~~~~", "",
+    "- **Ask @Review now**", "  | Name | Who |", "  | --- | --- |",
+    "  | a \\| b @Review |@Review|", "", "After @Review",
+  ].join("\r\n");
+  const target = new FakeElement("div");
+  const seen = new Set();
+  const view = createMarkdownView(target, {
+    inline(line, offset) {
+      assert.equal(source.slice(offset, offset + line.length), line);
+      return (node, text, from) => {
+        assert.equal(source.slice(offset + from, offset + from + text.length), text);
+        for (const match of text.matchAll(/@Review/g)) seen.add(offset + from + match.index);
+      };
+    },
+  });
+  for (let end = 1; end <= source.length; end++) view.update(source.slice(0, end));
+  const positions = [...source.matchAll(/@Review/g)].map(match => match.index);
+  assert.deepEqual([...seen], [positions[0], ...positions.slice(3)], "only text outside the full fence reaches the renderer");
+  assert.equal(target.html, fullRender(source));
+  assert.match(target.html, /<td>a \| b @Review<\/td><td>@Review<\/td>/);
+});
+
 test("the streaming view recovers when the text is replaced rather than extended", () => {
   const target = new FakeElement("div");
   const view = createMarkdownView(target);

@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { botExpression } from './bot-appearance.js';
 import { BRAND } from './brand.js';
 import { BotAvatar } from './BotAvatar.jsx';
@@ -6,7 +6,7 @@ import { Icon } from './Icons.jsx';
 import { ReplyDetails } from './ReplyDetails.jsx';
 import { Author, MessageActions, TaskSources } from './Message.jsx';
 import { Button, CopyButton, useClock, usePreferences } from './ui.jsx';
-import { Markdown } from './Markdown.jsx';
+import { Markdown, ReplyReferences } from './Markdown.jsx';
 import { Briefing } from './Briefing.jsx';
 import { replyMarkdown } from './copy-markdown.js';
 import { childSteps, formatElapsed, formatStepDuration, replyFlow, splitTurn, thinkingDuration } from './turns.js';
@@ -165,14 +165,18 @@ const FILE_KINDS = { created: 'Created', changed: 'Changed', moved: 'Moved here'
 // selects it in the file manager; nothing is opened).
 function ReplyFiles({ files, onReveal }) {
   if (!files?.files?.length) return null;
+  const Row = onReveal ? 'button' : 'div';
   return <section className="reply-files" aria-label="Files from this reply">
     <h2 className="reply-files-head hstack"><Icon name="folder" size={14} /> Files</h2>
     <ul>
-      {files.files.map(file => <li key={file.id} className="reply-file hstack">
-        <span className="reply-file-name truncate" title={file.folder ? `${file.name} in ${file.folder}` : file.name}>{file.name}</span>
-        <span className="reply-file-kind caption">{FILE_KINDS[file.kind] ?? ''}</span>
-        {file.folder && <span className="reply-file-folder truncate caption">{file.folder}</span>}
-        {onReveal && <Button variant="text" small onClick={() => onReveal(file.id)} aria-label={`Show in folder · ${file.name}`}>Show in folder</Button>}
+      {files.files.map(file => <li key={file.id}>
+        <Row className="reply-file hstack" title={file.folder ? `${file.name} in ${file.folder}` : file.name}
+          type={onReveal ? 'button' : undefined} onClick={onReveal && (() => onReveal(file.id))}>
+          <span className="reference-chip" data-kind="file"><span className="reply-file-name truncate">{file.name}</span></span>
+          <span className="reply-file-kind caption">{FILE_KINDS[file.kind] ?? ''}</span>
+          {file.folder && <span className="reply-file-folder truncate caption">{file.folder}</span>}
+          {onReveal && <span className="reply-file-reveal caption">Show in folder</span>}
+        </Row>
       </li>)}
     </ul>
     {files.more > 0 && <p className="reply-files-more caption">and {files.more} more</p>}
@@ -201,6 +205,8 @@ export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, 
   // Artifact cards are shown under the answer, not in the flow of the work.
   const entries = replyFlow(all);
   const { work, answer } = splitTurn(entries);
+  const files = turn.files?.files;
+  const references = useMemo(() => files?.length ? { files, onReveal: onRevealFile } : null, [files, onRevealFile]);
   // Reasoning alone has nothing to list unless it is shown.
   const listed = work.some(entry => entry.role !== 'THINKING' || (showReasoning && entry.text.trim()));
 
@@ -226,7 +232,7 @@ export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, 
     </Author>
     {(active || (open && listed)) && <WorkList work={listed ? work : []} entries={entries} endAt={endAt} active={active}
       showReasoning={showReasoning} status={status} since={Math.max(phaseSince ?? 0, turn.startedAt)} />}
-    <Answer entries={answer} active={active} />
+    <ReplyReferences.Provider value={references}><Answer entries={answer} active={active} /></ReplyReferences.Provider>
     {!active && answer.length > 0 && turn.sources?.length > 0 && <TaskSources sources={turn.sources} />}
     <Artifacts entries={all} onOpen={onOpenArtifact} />
     {!active && all.length > 0 && <>

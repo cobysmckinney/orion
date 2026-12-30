@@ -90,5 +90,5 @@ test("the narrow chat layout follows the chat column's width, not the window's",
   const windowRules = /@media \(max-width: 760px\) \{([\s\S]*?)\n\}/.exec(rules)?.[1] ?? "";
   assert.doesNotMatch(windowRules, /\.chat-header|#conversation|\.chat-tools/, "the window query keeps only the sidebar, panels and drawer");
   // A long placeholder never wraps out of the message box.
-  assert.match(rules, /#input::placeholder \{[^}]*white-space: nowrap/);
+  assert.match(rules, /#input\[data-empty\]::before \{[^}]*white-space: nowrap/);
 });

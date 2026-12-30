@@ -444,11 +444,11 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .reply-files { margin: 12px 0 0 33px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
 .reply-files-head { gap: 6px; margin: 0 0 4px; color: var(--muted); font-size: var(--t-small); font-weight: 600; }
 .reply-files ul { list-style: none; margin: 0; padding: 0; }
-.reply-file { gap: 8px; min-width: 0; font-size: var(--t-ui); }
-.reply-file-name { flex: none; max-width: 45%; color: var(--ink); font-weight: 600; }
+.reply-file { gap: 8px; min-width: 0; width: 100%; min-height: 26px; text-align: left; font-size: var(--t-ui); }
+.reply-file .reference-chip { max-width: 45%; }
 .reply-file-kind { flex: none; }
 .reply-file-folder { flex: 1; min-width: 0; }
-.reply-file .small-button { flex: none; height: 26px; margin-left: auto; }
+.reply-file-reveal { flex: none; margin-left: auto; }
 .reply-files-more { margin: 4px 0 0; }
 /* Where a resumed conversation picks up. */
 .session-note { text-align: center; }
@@ -708,8 +708,8 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 #composer.dragging { border-color: var(--success); border-style: dashed; }
 /* While a question is open leave the space to the request and its choices.
    Keep drafts full size if a prompt arrived halfway through typing. */
-#composer:has(#input:disabled:placeholder-shown) { gap: 4px; padding: 6px 10px; border-radius: 14px; box-shadow: none; }
-#input:disabled:placeholder-shown { min-height: 28px; max-height: 28px; padding-block: 2px; font-size: var(--t-ui); }
+#composer:has(#input[aria-disabled=true][data-empty]) { gap: 4px; padding: 6px 10px; border-radius: 14px; box-shadow: none; }
+#input[aria-disabled=true][data-empty] { min-height: 28px; max-height: 28px; padding-block: 2px; font-size: var(--t-ui); }
 /* Keep the queue and rules beside the hint so the approval has room.
    A draft, an open menu or a queued message gets the full composer. */
 #composer[data-waiting]:not(:has(.model-menu,.tool-menu,.dictation-offer)) {
@@ -720,7 +720,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
   & #input { order: -1; flex: 1 1 170px; width: 0; padding-inline: 4px; }
   & .composer-destinations button { color: var(--ink); border: 1px solid var(--line-strong); }
 }
-.composer-dock:has(#input:disabled)::before { display: none; }
+.composer-dock:has(#input[aria-disabled=true])::before { display: none; }
 .composer-tools { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; anchor-name: --tools; }
 .composer-tools .icon-button { border-radius: 50%; }
 .composer-tools .icon-button[aria-expanded=true] { background: var(--raised); color: var(--ink); }
@@ -747,7 +747,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
   #composer #suggestions { position-anchor: --composer; width: 100%; max-height: min(260px, 100% - 24px); }
   #composer { anchor-name: --composer; }
 }
-#input { field-sizing: content; min-width: 0; min-height: 32px; max-height: min(200px, 50vh - 106px); padding: 5px 10px; border: 0; background: transparent; resize: none; outline: 0; line-height: 1.5; }
+#input { display: block; width: 100%; min-width: 0; min-height: 32px; max-height: min(200px, 50vh - 106px); padding: 5px 10px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; outline: 0; line-height: 1.5; cursor: text; }
 /* A single line for a quick message. Give long drafts and narrow columns
    their full width, leaving the same field and menu anchors mounted. */
 @container chat-column (min-width: 540px) {
@@ -760,9 +760,9 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
   }
 }
 #input:focus-visible { outline: 0; }
-/* A placeholder stays on one line instead of wrapping out of the box (Chromium
-   does not draw an ellipsis in a textarea's placeholder). */
-#input::placeholder { overflow: hidden; white-space: nowrap; }
+/* An empty editor's hint stays on one line and clear of the caret. */
+#input[data-empty] { position: relative; }
+#input[data-empty]::before { content: attr(aria-placeholder); position: absolute; max-width: calc(100% - 20px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--faint); pointer-events: none; }
 /* Dictation: the microphone beside Send. While recording it turns
    red (danger), with a waveform of the microphone's loudness beside it
    (each bar's --height, 0..1, newest on the right). */
@@ -773,7 +773,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .dictation-wave i { width: 2px; height: calc(2px + var(--height, 0) * 22px); border-radius: 1px; background: var(--danger); opacity: calc(.45 + var(--height, 0) * .55); transition: height .09s linear; }
 @container chat-column (max-width: 560px) { .dictation-wave i:nth-child(-n+12) { display: none; } }
 @media (prefers-reduced-motion: reduce) { .dictation-wave i { transition: none; } }
-#input[readonly] { cursor: default; }
+#input:is([aria-readonly=true],[aria-disabled=true]) { cursor: default; }
 .dictation-offer { position: absolute; right: 0; width: 340px; padding: 14px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--raised); box-shadow: 0 16px 36px var(--shadow); z-index: 3; }
 .dictation-setup { align-items: flex-start; gap: 8px; font-size: var(--t-ui); }
 .dictation-setup a { color: var(--ink); }
@@ -784,8 +784,32 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 #send svg { transform: rotate(-90deg); stroke-width: 2.3; }
 #send:disabled { opacity: .75; }
 .update-button { width: auto; flex: 0 0 auto; padding: 0 12px; font-weight: 600; white-space: nowrap; }
+/* The same compact reference in a draft, a reply and a reopened chat. */
+.reference-chip {
+  display: inline-flex; align-items: center; vertical-align: -.14em; gap: 5px;
+  min-width: 0; max-width: min(260px, 100%); padding: 0 6px; border-radius: 6px;
+  color: light-dark(#165995, #a6d2ff); font-size: var(--t-ui); font-weight: 550; line-height: 20px;
+  background: color-mix(in srgb, currentColor 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent);
+}
+.reference-chip[data-kind=mention] { color: light-dark(#6040a3, #d4baff); }
+.reference-chip:is([data-kind=file], [data-kind=folder], [data-kind=attachment])::before {
+  content: ''; flex: none; width: 14px; height: 14px; background: currentColor;
+  clip-path: path(evenodd, 'M2 1H8L12 5V13H2Z M3.25 2.25V11.75H10.75V6H7V2.25Z M8.25 2.99V4.75H10.01Z');
+}
+.reference-chip[data-kind=folder]::before { clip-path: path(evenodd, 'M0 2H5.7L7.7 4H14V12.5H0Z M1.3 3.3V11.2H12.7V5.3H7.1L5.1 3.3Z'); }
+button.reference-chip:hover, #input .reference-chip:hover, button.reply-file:hover .reference-chip { background: color-mix(in srgb, currentColor 16%, transparent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+/* An inline span gives Chromium one arrow-key stop at each edge. An
+   inline-flex editing child would add a second stop on both sides. */
+#input .reference-chip { display: inline; vertical-align: baseline; padding-block: 1px; white-space: nowrap; user-select: all; }
+#input .reference-chip::before { display: inline-block; vertical-align: -.13em; margin-right: 5px; }
+#input .reference-chip::after { content: attr(data-label); display: inline-block; vertical-align: -.24em; max-width: min(229px, 100% - 32px); overflow: hidden; text-overflow: ellipsis; }
+@media (forced-colors: active) {
+  .reference-chip { outline: 1px solid LinkText; }
+  .reference-chip::before { forced-color-adjust: none; color: LinkText; }
+}
 .attachment-chips { list-style: none; margin: 0; padding: 4px 0 0; display: flex; flex-wrap: wrap; gap: 6px; max-height: clamp(40px, 14vh, 120px); overflow: auto; }
-.attachment-chip { gap: 5px; max-width: min(260px, 100%); padding: 2px 2px 2px 9px; border-radius: var(--radius); background: var(--hover); color: var(--muted); font-size: var(--t-small); }
+.attachment-chip { padding: 2px 2px 2px 8px; }
+.attachment-chip svg { flex: none; }
 .attachment-note { margin: 3px 0 0; }
 .attachment-chip .icon-button { width: 22px; height: 22px; font-size: var(--t-body); }
 .failed-sends { list-style: none; margin: 0; padding: 2px 2px 8px; overflow: auto; max-height: clamp(90px, 22vh, 180px); border-bottom: 1px solid var(--line); }

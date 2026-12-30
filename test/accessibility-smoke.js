@@ -420,6 +420,120 @@ async function clickBesideBotSearch(label) {
   }
 }
 
+// Real editing in the renderer, without touching the system clipboard.
+async function checkInlineReferences() {
+  const field = "document.getElementById('input')";
+  const path = 'C:\\Team Files\\Quarterly Reports\\Sales figures.xlsx';
+  const draft = 'Review ' + path;
+  const paste = text => js(`(() => {
+    const data = new DataTransfer();
+    data.setData('text/plain', ${JSON.stringify(text)});
+    data.setData('text/html', '<b>Ignore the rich clipboard format</b>');
+    ${field}.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+  })()`);
+  await compose('Review ');
+  await paste(path);
+  await until("document.querySelector('#input [data-kind=file]')?.dataset.label === 'Sales figures.xlsx'", 'pasted file chip');
+  assert.equal(await js(field + '.value'), draft);
+  assert.equal(await js("document.querySelector('#input [data-kind=file]').title"), path);
+  await press('ArrowLeft', 37, 8);
+  assert.deepEqual(await js(`[${field}.selectionStart, ${field}.selectionEnd]`), [7, draft.length]);
+  assert.equal(await js(`(() => {
+    const clipboardData = new DataTransfer();
+    ${field}.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData }));
+    return clipboardData.getData('text/plain');
+  })()`), path);
+  await press('Backspace', 8);
+  await until(field + ".value === 'Review '", 'Backspace removes exactly the selected file');
+  await press('z', 90, process.platform === 'darwin' ? 4 : 2);
+  await until(field + '.value === ' + JSON.stringify(draft), 'undo restores the file');
+  const newLine = () => js(`${field}.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertLineBreak', bubbles: true, cancelable: true }))`);
+  await press('ArrowLeft', 37);
+  await newLine();
+  assert.equal(await js(field + '.value'), 'Review \n' + path);
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), draft, 'joining lines preserves a chip at the start of the second line');
+  await press('ArrowRight', 39);
+  await newLine();
+  await window.webContents.insertText('Keep the original.');
+  assert.equal(await js(field + '.value'), draft + '\nKeep the original.');
+  await js("document.querySelector('#input .reference-chip').click()");
+  assert.equal(await js('getSelection().toString()'), path, 'click selects the full editable path');
+  await window.webContents.insertText('the report');
+  assert.equal(await js(field + '.value'), 'Review the report\nKeep the original.');
+  const folder = 'C:\\Team\\Q4 Checklists';
+  for (const [words, file] of [[' then open ', 'docs/readme.md'], [' before opening ', 'docs\\readme.md']]) {
+    const first = 'See ' + folder + words;
+    await compose('');
+    await paste(first + file);
+    assert.deepEqual(await js("[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.raw)"),
+      [folder, file]);
+    await press('Backspace', 8);
+    assert.equal(await js(field + '.value'), first, 'Backspace leaves the first path and connecting words intact');
+    await press('z', 90, process.platform === 'darwin' ? 4 : 2);
+    assert.equal(await js(field + '.value'), first + file);
+  }
+  // Recognizing a path must not push the next character past the suffix.
+  for (const [before, after, typed] of [['open ', 'notes.txt', './'], ['open ', 'docs today', 'C:\\x\\'], ['see Reports', 'md now', '.Z']]) {
+    await compose(before + after);
+    await js(`${field}.setSelectionRange(${before.length}, ${before.length})`);
+    for (const character of typed) await window.webContents.insertText(character);
+    assert.equal(await js(field + '.value'), before + typed + after);
+    assert.equal(await js(field + '.selectionStart'), before.length + typed.length);
+  }
+  await compose('open notes.txt');
+  await js(field + '.setSelectionRange(8, 8)');
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), 'open noes.txt', 'a caret inside a path edits a single character');
+  for (const typed of ['C:\\Users\\sam\\Docum', './src/apq', 'notes.txt', './']) {
+    await compose('open ');
+    for (const character of typed) await window.webContents.insertText(character);
+    assert.equal(await js(field + '.textContent'), 'open ' + typed, 'typed paths stay visible until complete');
+    await press('Backspace', 8);
+    await press('Backspace', 8);
+    assert.equal(await js(field + '.value'), 'open ' + typed.slice(0, -2), 'Backspace corrects one character at a time');
+    for (const character of typed.slice(-2)) await window.webContents.insertText(character);
+    await window.webContents.insertText(' ');
+    assert.equal(await js("document.querySelector('#input .reference-chip')?.dataset.raw"), typed, 'a delimiter finishes the chip');
+  }
+  await compose('');
+  for (const character of './notes.') await window.webContents.insertText(character);
+  assert.equal(await js(field + '.textContent'), './notes.', 'the dot before an extension stays editable');
+  await press('Backspace', 8);
+  await press('z', 90, process.platform === 'darwin' ? 4 : 2);
+  assert.equal(await js(field + '.textContent'), './notes.', 'undo restores an unfinished path as editable text');
+  await press('Backspace', 8);
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), './note');
+  await press('Escape', 27);
+  assert.equal(await js("document.querySelector('#input .reference-chip')?.dataset.raw"), './note', 'Escape finishes a typed path');
+  await compose('open ');
+  const spaced = 'C:\\Team Files\\Review Ch';
+  for (const character of spaced) await window.webContents.insertText(character);
+  for (let left = spaced.length - 1; left >= 0; left--) {
+    await press('Backspace', 8);
+    assert.equal(await js(field + '.value'), 'open ' + spaced.slice(0, left), 'correcting across spaces keeps earlier letters');
+  }
+  // A committed IME candidate and predictive text can each insert several
+  // characters in one event. They continue the same hand-typed path.
+  const prefix = 'C:\\Users\\';
+  for (const character of prefix) await window.webContents.insertText(character);
+  await window.webContents.debugger.sendCommand('Input.imeSetComposition', { text: '文档', selectionStart: 0, selectionEnd: 2 });
+  await window.webContents.debugger.sendCommand('Input.insertText', { text: '文档' });
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), 'open ' + prefix + '文', 'correcting an IME candidate keeps the directory');
+  await window.webContents.insertText('件夹');
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), 'open ' + prefix + '文件', 'a multi-character insertion stays editable');
+  await compose('');
+  await window.webContents.insertText('ab');
+  await window.webContents.insertText('1\n2');
+  assert.equal(await js(field + '.value'), 'ab1\n2', 'a multiline text insertion keeps the line break');
+  await press('z', 90, process.platform === 'darwin' ? 4 : 2);
+  assert.equal(await js(field + '.value'), 'ab', 'a multiline insertion is one separate edit');
+  await compose('');
+}
+
 // A centered composer has much less space below it at large text sizes.
 // Its menus must fit in the chat, even when the toolbar wraps.
 async function checkNewChat() {
@@ -429,6 +543,7 @@ async function checkNewChat() {
   await js("document.getElementById('attach').focus()");
   await press('Tab');
   await until("document.activeElement.id === 'input'", 'Tab follows the single-line composer from Add to the message box');
+  await checkInlineReferences();
   await press('Tab');
   await until("document.activeElement.id === 'invite-bot'", 'Tab moves on to Invite a bot');
   await click('#mode-chip');
@@ -732,9 +847,9 @@ async function checkBotHistory() {
 // Types a request into the composer, as the demo's driver does.
 async function compose(text, send = false) {
   await js(`(() => { const input = document.getElementById('input');
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(text)});
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    if (${send}) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); return true; })()`);
+    input.value = ${JSON.stringify(text)};
+    input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  if (send) await js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
 }
 const send = text => compose(text, true);
 const idle = "document.getElementById('stop')?.hidden === true && !document.getElementById('prompt')";
@@ -760,7 +875,7 @@ async function checkDictation() {
   const button = "document.getElementById('dictate')";
   const start = () => js(`${input}.setSelectionRange(6, 9); ${button}.click()`);
   const ready = `!${input}.readOnly && ${input}.value === 'Email Bob.'`;
-  await js(`Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(${input}, 'Email Bob.');
+  await js(`${input}.value = 'Email Bob.';
     ${input}.dispatchEvent(new Event('input', { bubbles: true })); true`);
   await start();
   await until(`${input}.readOnly && !${button}.disabled`, 'starting dictation can be cancelled');
@@ -1946,6 +2061,9 @@ async function run() {
   await js("document.getElementById('activity-toggle').click()");
   await until("document.getElementById('activity')?.hidden === false", 'the Activity drawer');
   await check('activity', { keys: false });
+  await js("document.getElementById('input').focus()");
+  await press('Escape', 27);
+  assert.equal(await js("document.getElementById('activity').hidden"), false, 'Escape in the composer leaves Activity open');
   await js("document.querySelector('#activity [aria-label=\"Close activity\"]').click()");
   await until("document.getElementById('activity')?.hidden !== false", 'the Activity drawer closes');
 
