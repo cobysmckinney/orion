@@ -13,6 +13,7 @@ import crypto from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, basename, sep } from "node:path";
 import { fixtureHome, baseConfig, modelEnv, removeTree, fileWriter, spyOnFs } from "./helpers/fixture-home.js";
+import { watchWorkerFs } from "./helpers/worker-fs.js";
 
 // Isolate the home folder and the start directory before any module reads them.
 const { root: fixture, workspace } = fixtureHome("file-tools", { workspace: "home", env: modelEnv });
@@ -772,10 +773,12 @@ test("read_file refuses a file growing past the checked size and does not cache 
   assert.equal(readFileTool({ path }).content, "first second");
 });
 
-test("read_file reuses a large file's index across pages within a shared size limit", (t) => {
+test("read_file reuses a large file's index across pages within a shared size limit", async t => {
   // Four 8.1 MB files exceed the total, even though the cache normally keeps four.
   const content = ("x".repeat(99) + "\n").repeat(81_000);
-  const paths = [0, 1, 2, 3].map(i => file(`paged-${i}.log`, content));
+  const root = folder("paged");
+  const write = fileWriter(root);
+  const paths = [0, 1, 2, 3].map(i => write(`paged-${i}.log`, content));
   const page = path => readFileTool({ path, start_line: 60_000, max_lines: 1 });
   for (const path of paths) assert.equal(page(path).content, content.slice(0, 100));
   const reads = spyOnFs(t, "openSync");
@@ -785,6 +788,101 @@ test("read_file reuses a large file's index across pages within a shared size li
     assert.equal(page(paths[0]).content, content.slice(0, 100));
     assert.equal(reads.spy.mock.callCount(), 1, "only the oldest file was evicted");
   } finally { reads.restore(); }
+
+  const opens = watchWorkerFs(t, new URL("../src/document-worker.js", import.meta.url), "openSync", root);
+  const context = { signal: new AbortController().signal, onOutput() {} };
+  const read = (path, start_line = 1) => TOOL_REGISTRY.read_file({ path, start_line, max_lines: 20 }, context);
+  const first = await read(paths[0]);
+  assert.equal(first.next_start, 21);
+  const next = await read(paths[0], first.next_start);
+  assert.equal(next.content, content.slice(2_000, 4_000));
+  assert.equal(next.revision, first.revision);
+  assert.equal(opens.count(), 1, "the worker reused the decoded file and index");
+
+  // Same byte count, new contents. Set a distinct time even on coarse file systems.
+  const changed = ("z".repeat(99) + "\n").repeat(81_000);
+  writeFileSync(paths[0], changed);
+  const modified = new Date("2020-01-01T00:00:00Z");
+  fs.utimesSync(paths[0], modified, modified);
+  const rewritten = await read(paths[0], next.next_start);
+  assert.equal(rewritten.content, changed.slice(4_000, 6_000));
+  assert.notEqual(rewritten.revision, first.revision);
+  assert.equal(rewritten.revision, crypto.createHash("sha256").update(changed).digest("hex"));
+  assert.equal(opens.count(), 2);
+  for (const path of paths.slice(1)) assert.equal((await read(path)).total_lines, 81_000);
+  assert.equal((await read(paths[1], 60_000)).content, content.slice(0, 2_000));
+  assert.equal(opens.count(), 5, "the second large file still fits in the worker");
+  assert.equal((await read(paths[0], 60_000)).revision, rewritten.revision);
+  assert.equal(opens.count(), 6, "the worker evicted only the oldest file");
+
+  await t.test("an interrupted read leaves extraction and the next queued read usable", async () => {
+    const dense = write("dense.log", Buffer.alloc(6_000_000, "x\n"));
+    const stop = new AbortController();
+    const entered = opens.pauseNext();
+    const active = TOOL_REGISTRY.read_file({ path: dense, max_lines: 20 }, { signal: stop.signal });
+    assert.equal(await Promise.race([entered, active]), "ok");
+    // The extraction queue can still make progress while the read is blocked.
+    const csv = fileWriter(folder("document"))("order.csv", "id,name\n1,order");
+    const extracted = await Promise.race([TOOL_REGISTRY.extract_document({ path: csv }, context), active]);
+    assert.deepEqual(extracted.items[0].cells, ["1", "order"]);
+    const waiting = new AbortController();
+    const skip = () => TOOL_REGISTRY.read_file({ path: dense }, { signal: waiting.signal });
+    const skipped = skip();
+    waiting.abort();
+    assert.match((await skipped).error, /cancelled/);
+    assert.match((await skip()).error, /cancelled/);
+    assert.equal(opens.count(), 7, "a cancelled queued read never opens the file");
+    const queued = read(dense);
+    setTimeout(() => stop.abort(), 1);
+    assert.deepEqual(await active, { path: dense, error: "File read cancelled." });
+    opens.release();
+    const recovered = await queued;
+    assert.equal(recovered.total_lines, 3_000_000);
+    assert.equal(recovered.content, "x\n".repeat(20));
+    assert.equal((await read(dense, 2_999_981)).revision, recovered.revision);
+    assert.equal(opens.count(), 8, "a fresh worker served both pages after cancellation");
+  });
+});
+
+test("a cold dense read leaves the host timer free and returns the original byte revision", async () => {
+  const bytes = Buffer.alloc(30_000_000, "012345678\r");
+  const path = fileWriter(folder("dense-timer"))("dense.log", bytes);
+  let fired = false;
+  const timer = setTimeout(() => { fired = true; }, 1);
+  try {
+    const first = await TOOL_REGISTRY.read_file({ path, max_lines: 20 });
+    assert.ok(fired, "the host timer ran before the first page arrived");
+    assert.equal(first.total_lines, 3_000_000);
+    assert.equal(first.content, "012345678\r".repeat(20));
+    assert.equal(first.eol, "CR");
+    assert.equal(first.revision, crypto.createHash("sha256").update(bytes).digest("hex"));
+  } finally { clearTimeout(timer); }
+});
+
+test("the read worker restores the workspace and rechecks chat and bot access on every page", async () => {
+  const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+  const own = "reader-owner", bot = "12345678";
+  const results = join(constants.TOOL_RESULTS_DIR, own);
+  const skills = join(constants.BOTS_DIR, bot, "skills");
+  mkdirSync(results, { recursive: true });
+  mkdirSync(skills, { recursive: true });
+  fileWriter(results)("note.txt", "chat\r\nresult");
+  fileWriter(skills)("note.txt", "bot\rskill");
+  const read = (directory, conversationId, id, start_line = 1) =>
+    runInWorkspace({ directory, conversationId }, () => withBotKnowledge(id, () =>
+      TOOL_REGISTRY.read_file({ filename: "note.txt", start_line, max_lines: 1 }, { signal: new AbortController().signal })));
+  const [chat, skill, otherChat, otherBot, main] = await Promise.all([
+    read(results, own, null), read(skills, own, bot), read(results, "another-chat", null, 2),
+    read(skills, own, "87654321", 2), read(skills, own, null, 2),
+  ]);
+  assert.equal(chat.content, "chat\r\n");
+  assert.equal(skill.content, "bot\r");
+  for (const denied of [otherChat, otherBot, main]) {
+    assert.match(denied.error, /private/);
+    assert.equal(denied.content, undefined);
+  }
+  assert.equal((await read(results, own, null, chat.next_start)).content, "result");
+  assert.equal((await read(skills, own, bot, skill.next_start)).content, "skill");
 });
 
 // 9 and 10. find_files runs in the worker; searches stop before the kill timer.

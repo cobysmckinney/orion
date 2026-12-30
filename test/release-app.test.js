@@ -40,7 +40,8 @@ test("the source archive contains one application bundle, its launcher, worker e
   for (const path of ["src/main.js", "src/update/boot-guard.js", "src/update/versions.js", "src/desktop/launch.js",
     "src/desktop/dist/index.html", "src/desktop/dist/assets/index.js", "src/desktop/dist/assets/pcm-capture-worklet.js",
     "src/desktop/preload.cjs", "src/desktop/crashed.html", "src/desktop/icons/orion.ico", "src/desktop/electron-runtime.json",
-    "src/apps/key-worker.js", "src/desktop/history-worker.js", "src/desktop/run-summary-worker.js", "src/list-files-worker.js",
+    "src/apps/key-worker.js", "src/desktop/history-worker.js", "src/desktop/run-summary-worker.js",
+    "src/list-files-worker.js", "src/document-worker.js",
     "src/script-check-worker.ps1", "src/skills/ask_bot.md", "src/dictation/parakeet-model.json", "src/dictation/worker.js",
     "src/desktop/pdf-print-main.js", "src/pdf-worker.js", "src/artifacts/preview-worker.js", "src/session-writer.js", "scripts/install-orion.ps1", "README.md"]) {
     assert.ok(paths.includes(path), path);
@@ -203,6 +204,24 @@ test("the installed listing worker pages by size without the checkout", async ()
   assert.equal(first.error, undefined);
   assert.equal(first.files[0].name, "beta");
   assert.equal((await list(first.next_start)).files[0].name, "alpha");
+});
+
+test("the installed file read worker can return successive pages without the checkout", async () => {
+  const { modules } = await load(APPLICATION);
+  const { TOOL_REGISTRY } = await modules["tools.js"]();
+  const path = join(root, "read.csv");
+  writeFileSync(path, "ID,Invoice,Invoice\r\n1,paid,paid");
+  const context = { signal: new AbortController().signal };
+  const read = start_line => TOOL_REGISTRY.read_file({ path, start_line, max_lines: 1 }, context);
+  const first = await read(1);
+  assert.equal(first.error, undefined);
+  assert.equal(first.content, "ID,Invoice,Invoice\r\n");
+  const found = await TOOL_REGISTRY.extract_document({ path, query: "invoice" }, context);
+  assert.equal(found.error, undefined);
+  assert.deepEqual(found.matches.map(hit => hit.location.column_index), [2, 3]);
+  const next = await read(first.next_start);
+  assert.equal(next.content, "1,paid,paid");
+  assert.equal(next.revision, first.revision);
 });
 
 test("the installed report reader can serve multiple views without the checkout", async () => {

@@ -8,7 +8,9 @@ Gizmo loads the browser, bots, connected apps, Microsoft Graph and Windows admin
 
 ### read_file(path, start_line, max_lines)
 
-Reads and pages local text. Returns the SHA-256 revision of the complete raw file and its line endings (LF, CRLF, mixed, none), even on paged reads. Content keeps its original line terminators. While lines remain, `next_start` is the `start_line` of the next page. UTF-16 and windows-1252 files are read as text; a PDF or Office file gets a pointer to `extract_document`.
+Reads and pages local text. Returns the SHA-256 revision of the complete raw file and its line endings (LF, CRLF, CR, mixed, none), even on paged reads. Content keeps its original line terminators. While lines remain, `next_start` is the `start_line` of the next page. UTF-16 and windows-1252 files are read as text. A PDF or Office file gets a pointer to `extract_document`.
+
+You can stop a read while Gizmo prepares the first page. Later pages can reuse the line index while the file’s identity, size and timestamps stay the same. If the revision changes between pages, start again to read a consistent copy.
 
 ### list_files(path, sort, start, max_items)
 
