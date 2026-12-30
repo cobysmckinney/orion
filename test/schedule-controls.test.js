@@ -8,6 +8,8 @@ import { localWatchTime, watchDeadline } from '../src/outlook-watch.js';
 
 const { Briefing } = await import('../src/desktop/renderer/Briefing.jsx');
 const { ReplyWatch, WatchDetails } = await import('../src/desktop/renderer/OutlookWatch.jsx');
+const { MailWatchChooser, MailWatchPreview } = await import('../src/desktop/renderer/MailWatch.jsx');
+const { EventTrigger } = await import('../src/desktop/renderer/EventTrigger.jsx');
 const { TaskEditor } = await import('../src/desktop/renderer/BotEditor.jsx');
 const { EventDetails } = await import('../src/desktop/renderer/EventTrigger.jsx');
 const { SettingsPanel } = await import('../src/desktop/renderer/SettingsPanel.jsx');
@@ -145,6 +147,35 @@ test('inbox starters preview the selected sources, saved coverage and editable i
   const report = text.replace('## Meeting prep\n- None\n', '');
   assert.match(markup(Briefing, { text: report, entry: job }), /Watch for a reply/);
   assert.equal(briefParts(report), null, 'unmarked reports keep the original section requirements');
+});
+
+test('Watch mail asks which kind first and keeps folder and task triggers in their own editor', () => {
+  const chooser = markup(MailWatchChooser, { owner });
+  assert.match(chooser, /aria-label="Watch mail".*This conversation.*New messages matching a filter/s);
+  assert.doesNotMatch(chooser, /watch-mailbox|watch-fields|<form|<select|type="submit"/);
+  const events = mailOnly => markup(EventTrigger, { owner: { ...owner, tasks: [] }, mailOnly, api: {} });
+  const mail = events(true);
+  assert.match(mail, /New messages matching a filter.*value="outlook".*value="gmail"/s);
+  assert.doesNotMatch(mail, /value="file"|value="task"|Choose folder/);
+  assert.match(mail, /<button type="submit"[^>]*disabled=""/);
+  const other = events(false);
+  assert.match(other, /New event trigger.*value="file".*value="task".*Choose folder/s);
+  assert.doesNotMatch(other, /value="outlook"|value="gmail"/);
+});
+
+test('previews distinguish a bounded conversation from repeated alerts or tasks on new matches', () => {
+  const preview = props => markup(MailWatchPreview, { account: 'team@example.org', minutes: 60, ...props });
+  for (const [mode, notice] of [['reply', 'Alert on a reply'], ['deadline', 'Alert if still waiting'], ['both', 'Alert once']]) {
+    const reply = preview({ mode, deadline: 'Friday at noon' });
+    assert.match(reply, /team@example.org.*Every hour.*first reply or Friday at noon.*No model runs.*deadline stays fixed.*during the pause/s);
+    assert.ok(reply.includes(notice), notice);
+    assert.doesNotMatch(reply, /after each match|paused are skipped/);
+  }
+  const alert = preview({ minutes: 5 });
+  assert.match(alert, /Every 5 minutes.*after each match.*No model runs.*paused are skipped.*between checks.*50 messages before filtering.*20 new matches/s);
+  const task = preview({ run: true });
+  assert.match(task, /Only new matches start a model task.*matching headers and message IDs/s);
+  assert.doesNotMatch(task, /No model runs|deadline stays fixed/);
 });
 
 test('the brief chooses the Gmail tab but cannot start a watch before a validated choice arrives', () => {

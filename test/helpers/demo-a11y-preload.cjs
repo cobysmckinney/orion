@@ -40,6 +40,10 @@ function wrap(value) {
     choice: 'conversation', title: 'Quarterly contract and delivery details for the regional planning team',
     from: 'vendor@example.org', received: new Date().toISOString(),
   }] });
+  const source = value.events.source;
+  value.events.source = async (...args) => args[1] === 'outlook'
+    ? { choice: 'inbox', label: 'dev@example.org', workspace: 'Work' }
+    : source(...args);
   return value;
 }
 

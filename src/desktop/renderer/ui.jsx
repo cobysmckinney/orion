@@ -19,6 +19,14 @@ export function Button({ id, type = 'button', variant = 'outline', small, classN
   </button>;
 }
 
+export function Destination({ icon, label, detail, onClick }) {
+  return <button className="bot-destination hstack" type="button" onClick={onClick}>
+    <Icon name={icon} size={18} />
+    <span className="vstack"><span>{label}</span>{detail && <small className="caption">{detail}</small>}</span>
+    <Icon name="chevron" size={15} />
+  </button>;
+}
+
 export function FormError({ children }) {
   return children ? <p className="form-error" role="alert">{children}</p> : null;
 }

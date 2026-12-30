@@ -14,6 +14,7 @@ import { EditorDialog } from './EditorForm.jsx';
 import { SchedulerLine, ScheduleFileNotice } from './ScheduleParts.jsx';
 import { ScheduleRow } from './ScheduleRow.jsx';
 import { ReplyWatch } from './OutlookWatch.jsx';
+import { MailWatchChooser } from './MailWatch.jsx';
 import { EventTrigger } from './EventTrigger.jsx';
 import { isHealthJob } from './schedule-view.js';
 import { orion, botChatAfterSave, FOLDER_SETTINGS, libraryOwnerProps } from './bots-view.js';
@@ -100,7 +101,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
   const { entries, profiles } = bots;
   const target = botEditorTarget(focus, entries);
   const [draft, setDraft] = useState(() => focus?.taskDraft ? { number: 0, initial: focus.taskDraft.blank ? null : focus.taskDraft,
-    watch: focus.taskDraft.watch, event: focus.taskDraft.event } : null);
+    watch: focus.taskDraft.watch && (focus.taskDraft.context ? 'reply' : 'choose'), event: focus.taskDraft.event } : null);
   const editorNumber = useRef(0);
   const closeTask = () => setDraft(null);
   const editTask = (entry, owner) => {
@@ -203,7 +204,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
             catch (error) { await Promise.all([tasks.reload(), bots.reload()]); throw error; }
           }} />}
       {!profile.runsDisabled && <div className="task-shortcuts">
-        <Button small icon="clock" onClick={() => setDraft({ watch: true })}>Watch for a reply</Button>
+        <Button small icon="clock" onClick={() => setDraft({ watch: 'choose' })}>Watch mail</Button>
         <Button small icon="bell" onClick={() => setDraft({ event: true })}>New event trigger</Button>
         {!briefing && <Button small onClick={() => startBrief(false)}>Check my inbox</Button>}
       </div>}
@@ -215,9 +216,11 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
   return <main className="page bots-page" aria-label="Bot settings">
     {data && <ScheduleFileNotice notice={data.scheduler?.fileNotice} />}
     {editor()}
-    {draft?.watch && profile && <ReplyWatch owner={profile} scheduler={data?.scheduler} context={draft.initial?.context} onCancel={closeTask}
+    {draft?.watch === 'choose' && profile && <MailWatchChooser owner={profile} onChoose={watch => setDraft({ watch })} onCancel={closeTask} />}
+    {draft?.watch === 'reply' && profile && <ReplyWatch owner={profile} scheduler={data?.scheduler} context={draft.initial?.context} onCancel={closeTask}
       onSave={view => { tasks.setData(view); closeTask(); }} />}
-    {draft?.event && profile && <EventTrigger api={api} owner={profile} scheduler={data?.scheduler} onCancel={closeTask}
+    {(draft?.event || draft?.watch === 'filter') && profile && <EventTrigger api={api} owner={profile} mailOnly={draft.watch === 'filter'}
+      scheduler={data?.scheduler} onCancel={closeTask}
       onSave={view => { tasks.setData(view); closeTask(); }} />}
     {draft && !draft.watch && !draft.event && profile && <EditorDialog key={draft.number} className="task-dialog"
       label={draft.entry ? 'Edit task' : draft.initial?.brief ? 'Check my inbox' : 'New task'} onCancel={closeTask}>

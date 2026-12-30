@@ -266,14 +266,23 @@ Open **Snooze or check again later** for two other options.
 
 Gizmo remembers the same item across briefs, even if the check time changes. An updated item, such as a meeting at a different time, reappears. The decision list stores fingerprints and status, without copying the item text, source links or drafts.
 
+### Watch mail
+
+Open **Tasks** or **Activity** on the bot you want to use. **Watch mail** offers two choices. Opening this menu reads no mail.
+
+- **This conversation** opens the [reply picker](#watch-for-an-outlook-or-gmail-reply). For example, choose the thread where you asked a vendor for a quote and set a Friday deadline. A different thread with the same subject won’t end the watch. A reply during a pause can still count when you resume. No model runs.
+- **New messages matching a filter** opens an [inbox trigger](#set-up-an-event-trigger). For example, a subject filter for “Quote” can catch messages from both threads. The trigger keeps watching after a match. Choose an alert or a task. Resuming skips messages that arrived while paused unless you choose to review them.
+
+Before saving, check the account, interval, response and when the watch ends. A brief’s **Watch for a reply** shortcut goes straight to the conversation picker.
+
 ### Set up an event trigger
 
-For a specific rule, choose **New event trigger** in **Bot settings → Tasks**. You can also open **Activity** above the chat, or ask the bot, “Ping me whenever a PDF arrives in my Invoices folder.” In chat, review the bot, source and response before approving.
+In **Bot settings → Tasks** or **Activity**, choose **New event trigger** for a folder, a connected app or a task result. For email, choose **Watch mail → New messages matching a filter**. You can also ask the bot, “Ping me whenever a PDF arrives in my Invoices folder.” In chat, review the bot, source and response before approving.
 
 Choose what counts as an event.
 
 - **New file in a folder** watches for new filenames directly in the selected folder. Set **Filename ends with** to `.pdf` to watch just PDFs. Edits to an existing filename don’t count. Gizmo skips subfolders, links, dotfiles and common temporary files. It checks after a folder change and rescans every five minutes.
-- **New Outlook email** and **New Gmail message** check the saved account’s Inbox every 5, 15, 30 or 60 minutes. [Connect the account](#watch-for-an-outlook-or-gmail-reply) first. You can match an exact **From** address, part of a subject, or both. Matching ignores case. The check reads headers only. A sender address alone doesn’t establish who sent a message.
+- **New Outlook email** and **New Gmail message** check the saved account’s Inbox every 5, 15, 30 or 60 minutes. [Connect the account](#watch-for-an-outlook-or-gmail-reply) first. You can match an exact **From** address, part of a subject, or both. Leave both blank to match every new inbox message. Switching mailboxes clears the draft, including any approval choice. Matching ignores case. The check reads headers only. A sender address alone doesn’t establish who sent a message.
 - **Connected app change** watches one Linear issue. [Connect Linear](connected-apps.md) and allow scheduled reads for this bot. Check the account, enter an issue key such as `ENG-42`, choose **Look up statuses** and select a **Target status**. Choose 5, 15, 30 or 60 minutes between checks. In chat, try “Ping me when Linear issue ENG-42 moves to Done.”
 - **Another task finishes** watches a scheduled task belonging to this bot. Choose **Succeeded** or **Needs review**. A skipped step can mean a result needs review even when the task finished. You can’t chain event triggers.
 
@@ -313,7 +322,7 @@ Gizmo also pauses if more than 20 matches arrive in one check, a folder exceeds 
 ### Watch for an Outlook or Gmail reply
 
 1. Save the connection on this computer under **Settings → Accounts**. For Outlook, sign in to [Microsoft 365](microsoft-365.md). For Gmail, [connect Google Workspace](connected-apps.md#google-workspace) with Gmail access and turn on **Allow scheduled reads**.
-2. Choose **Tasks → Watch for a reply** or use that action on a brief. Pick **Outlook** or **Gmail**, check the account and select a conversation. Search by subject if needed. Outlook lists conversations from up to 50 messages and Gmail from up to 20. A matching brief link can highlight a conversation in the current results. Check the sender and subject before saving.
+2. Choose **Tasks → Watch mail → This conversation** or **Watch for a reply** on a brief. Pick **Outlook** or **Gmail**, check the account and select a conversation. Search by subject if needed. Outlook lists conversations from up to 50 messages and Gmail from up to 20. A matching brief link can highlight a conversation in the current results. Check the sender and subject before saving.
 3. Choose **Reply received**, **Still waiting at deadline** or **Reply or deadline**. The last option alerts you once, whichever happens first. Set an interval from five minutes to one day and a local deadline within 90 days. Review the next time and maximum number of checks, then confirm. The initial read establishes which messages are already there.
 
 Gizmo reads headers and compares message identifiers locally, without calling a model or changing mail. It ignores drafts, sent copies and messages from your own address. Each successful check updates **Last checked**. An incoming reply or the deadline ends the watch. The final report links to the thread when available. Only the chosen event or a problem sends a notification.

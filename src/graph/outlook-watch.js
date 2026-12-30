@@ -4,6 +4,7 @@ import { machinePolicy, SCHEDULE_BLOCKED, toolDisabled } from '../machine-policy
 import { addJobAsync, findJob, updateJobsAsync } from '../schedule.js';
 import { WATCH_MODES } from '../outlook-watch.js';
 import { CLOCK_TOLERANCE_MS, finishWatch, headerText as clean, InboxUnavailable, messageStamp as stamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
+import { MAX_INBOX_MESSAGES } from '../event-task.js';
 import { sameGraphAccount } from './session.js';
 import { sendGraphRequest } from './request.js';
 import { sharedGraphConnection } from './connection.js';
@@ -89,8 +90,8 @@ export function outlookInbox(expected, { connection = sharedGraphConnection(), s
   async function read(since) {
     const self = await selfAddresses(get, account);
     const result = await get(path, { $select: 'id,receivedDateTime,isDraft,from,sender,subject',
-      $filter: 'receivedDateTime ge ' + new Date(since).toISOString(), $top: 50 });
-    if (!Array.isArray(result.items) || result.next_link || result.items.length > 50) throw new Error(incomplete);
+      $filter: 'receivedDateTime ge ' + new Date(since).toISOString(), $top: MAX_INBOX_MESSAGES });
+    if (!Array.isArray(result.items) || result.next_link || result.items.length > MAX_INBOX_MESSAGES) throw new Error(incomplete);
     return result.items.flatMap(row => {
       if (typeof row?.isDraft !== 'boolean') throw new Error(incomplete);
       // A delegate can send on another mailbox's behalf. Either address

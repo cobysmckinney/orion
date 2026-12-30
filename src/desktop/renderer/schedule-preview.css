@@ -16,8 +16,8 @@
 .schedule-preview-facts dt { color: var(--faint); }
 .schedule-preview-facts dd { margin: 0; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
 .schedule-preview-facts .is-warning dd { color: var(--attention); }
-.task-dialog:has(.brief-sources) { scroll-padding-bottom: 88px; }
-.task-dialog:has(.brief-sources) .editor-actions {
+.task-dialog:has(.brief-sources, .mail-watch-preview) { padding-bottom: 0; scroll-padding-bottom: 88px; }
+.task-dialog:has(.brief-sources, .mail-watch-preview) .editor-actions {
   position: sticky;
   bottom: 0;
   padding-block: 12px;

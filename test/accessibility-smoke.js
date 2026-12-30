@@ -2893,6 +2893,10 @@ async function checkBotProfiles() {
   await checkTaskEditor('main', 'Gizmo');
   await js("document.querySelector('.task-shortcuts button').focus()");
   await press(' ', 32);
+  const choiceFocused = label => `document.activeElement.matches('.mail-watch-chooser .bot-destination') && document.activeElement.textContent.startsWith('${label}')`;
+  await until(choiceFocused('This conversation'), 'watch type receives focus');
+  await check('watch mail choices', { keys: false });
+  await press(' ', 32);
   await until("!!document.querySelector('.watch-fields select')", 'Outlook conversation picker');
   await js(`(() => {
     const field = document.querySelector('.watch-fields select');
@@ -2908,6 +2912,18 @@ async function checkBotProfiles() {
   await check('Outlook reply watch', { keys: false });
   await press('Escape', 27);
   await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.task-shortcuts button')", 'Escape returns to the watch shortcut');
+  await press(' ', 32);
+  await until(choiceFocused('This conversation'), 'choose another watch');
+  await press('Tab');
+  await until(choiceFocused('New messages matching a filter'), 'tab to filtered messages');
+  await press(' ', 32);
+  await until("!!document.querySelector('.event-fields .mail-watch-preview')", 'mail filter preview');
+  await check('filtered inbox alert', { keys: false });
+  await click('.event-response button:last-child');
+  await until("!!document.querySelector('.event-fields textarea')", 'task instructions');
+  await check('filtered inbox task', { keys: false });
+  await press('Escape', 27);
+  await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.task-shortcuts button')", 'Escape returns from the inbox filter');
   await click('.task-shortcuts button:last-child');
   await until("document.querySelector('.task-dialog textarea')?.value.includes('Decide today')", 'inbox check');
   await check('one-time inbox check', { keys: false });

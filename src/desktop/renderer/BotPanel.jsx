@@ -13,7 +13,7 @@ import { TaskThread } from './TaskThread.jsx';
 import { taskTitle } from './task-thread.js';
 import { describeSchedule } from './schedule-view.js';
 import { eventLabel } from '../../event-task.js';
-import { Button, FormError, Toggle, usePreferences } from './ui.jsx';
+import { Button, Destination, FormError, Toggle, usePreferences } from './ui.jsx';
 
 // Details belong to one visit to a chat. Answer links and notifications
 // open a specific result here, without changing the bot or the draft.
@@ -32,14 +32,6 @@ export function useBotPanel({ available, chatId, owner, showChatRequest }) {
   const showActivity = useCallback(() => setRequest(value => value && { chatId: value.chatId, owner: value.owner }), []);
   return { open: Boolean(panel), toggle: available ? toggle : null, close,
     thread: panel?.taskId ? panel : null, showResult, showActivity };
-}
-
-function Destination({ icon, label, detail, onClick }) {
-  return <button className="bot-destination hstack" type="button" onClick={onClick}>
-    <Icon name={icon} size={18} />
-    <span className="vstack"><span>{label}</span>{detail && <small className="caption">{detail}</small>}</span>
-    <Icon name="chevron" size={15} />
-  </button>;
 }
 
 function FollowUpSetting({ bot, scheduler, onPreferences, onClose, allow, saving }) {
@@ -103,8 +95,12 @@ function BotActivity({ chatId, bot, onClose, onManage, onRead, onSchedule, onOpe
       </div>)}
       {tasks.length > 5 && <button type="button" className="bot-panel-more" aria-expanded={all}
         onClick={() => setAll(!all)}>{all ? 'Show fewer' : 'Show all ' + tasks.length}</button>}
-      {!bot.runsDisabled && <Destination icon="bell" label="New event trigger" detail="Get a ping or run a task"
-        onClick={() => actions.taskDraft(bot.id, { event: true })} />}
+      {!bot.runsDisabled && <>
+        <Destination icon="clock" label="Watch mail" detail="One conversation or an inbox filter"
+          onClick={() => actions.taskDraft(bot.id, { watch: true })} />
+        <Destination icon="bell" label="New event trigger" detail="Watch a folder, app or another task"
+          onClick={() => actions.taskDraft(bot.id, { event: true })} />
+      </>}
     </div>
     <FormError>{error}</FormError>
     <h3>Files and websites</h3>

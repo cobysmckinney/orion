@@ -462,7 +462,7 @@ async function withOutlookMailbox(check, reads = 4) {
         receivedDateTime: new Date().toISOString(), from: { emailAddress: { address: 'vendor@example.org' } },
         parentFolderId: 'inbox', webLink: 'https://outlook.office.com/mail/inbox/id/one' }] });
     };
-    await check();
+    await check(requests);
     assert.deepEqual(requests, Array(reads).fill('GET'));
   } finally {
     session.status = status;
@@ -513,7 +513,7 @@ async function withGmailMailbox(check, expected = ['messages', 'messages/other',
       options.check();
       return GOOGLE_APP.gmailHeaders(request, selection);
     };
-    await check();
+    await check(requests);
     assert.deepEqual(requests, expected);
   } finally {
     Object.assign(appService, { gmailAccount, gmailHeaders, directory });
@@ -3921,7 +3921,17 @@ try {
       assert.notEqual(await js("document.querySelector('.watch-fields select').value"), 'thread-quote');
       await fill('.watch-fields select:has([value=both])', 'both');
       await fill('.watch-fields select:has([value="15"])', '15');
-      await shotAcross('watch-gmail');
+      await shotAcross('watch-gmail', null, async () => {
+        assert.ok(await js(`(() => {
+          const dialog = document.querySelector('.task-dialog');
+          const actions = dialog.querySelector('.editor-actions');
+          return dialog.scrollWidth <= dialog.clientWidth + 1 &&
+            Math.abs(actions.getBoundingClientRect().bottom - dialog.getBoundingClientRect().bottom) < 3;
+        })()`), 'the sticky buttons sit at the dialog edge, with no preview text below them');
+      });
+      await js("const watchDialog = document.querySelector('.task-dialog'); watchDialog.scrollTop = watchDialog.scrollHeight");
+      await until("document.querySelector('.mail-watch-preview').getBoundingClientRect().bottom <= document.querySelector('.task-dialog .editor-actions').getBoundingClientRect().top");
+      await shot('watch-gmail-preview');
       await click('.task-dialog [type=submit]');
       await until("!document.querySelector('.task-dialog[open]')");
       const saved = readJobs().find(job => job.kind === 'gmail');
@@ -3938,8 +3948,16 @@ try {
       await until(`!document.querySelector('${row}')`);
       assert.equal(readJobs().some(job => job.id === saved.id), false);
     });
-    await withOutlookMailbox(async () => {
+    await withOutlookMailbox(async requests => {
       await click('.task-shortcuts button:first-child');
+      await until("!!document.querySelector('.mail-watch-chooser[open]')");
+      assert.equal(await js("document.querySelector('.task-shortcuts button').textContent.trim()"), 'Watch mail');
+      assert.equal(await js("!!document.querySelector('.watch-mailbox, .event-fields')"), false);
+      await shotAcross('watch-mail', null, async () => {
+        assert.equal(await js("document.querySelector('.mail-watch-chooser').scrollWidth <= document.querySelector('.mail-watch-chooser').clientWidth"), true);
+      });
+      assert.equal(requests.length, 0, 'opening Watch mail must not fetch conversations');
+      await click('.mail-watch-chooser .bot-destination:first-child');
       await until("document.querySelector('.task-dialog select')?.options.length === 2");
       const choice = await js("document.querySelector('.task-dialog select').options[1].value");
       assert.notEqual(choice, 'private');
@@ -3948,6 +3966,9 @@ try {
       await fill('.task-dialog select:has([value=deadline])', 'deadline');
       await fill('.task-dialog select:has([value="15"])', '15');
       assert.match(await js("document.querySelector('.task-dialog').textContent"), /work@example.org.*Quote for delivery/s);
+      await until("document.querySelector('.mail-watch-preview')?.textContent.includes('Every 15 minutes')");
+      assert.match(await js("document.querySelector('.mail-watch-preview').textContent"),
+        /work@example.org.*first reply.*still waiting at the deadline.*No model.*during the pause/s);
       await shot('watch-thread');
       await click('.task-dialog [type=submit]');
       await until("!document.querySelector('.task-dialog[open]')");
