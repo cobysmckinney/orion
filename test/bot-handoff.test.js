@@ -337,24 +337,42 @@ test("only the author of a shared draft is selected, and switching to another co
   assert.doesNotMatch(requests[3].text, /Dear Sam/);
 });
 
-test("retrying a failed edit uses the chosen contributor even when another bot wrote the draft", async t => {
-  const writer = make("Writer"), research = make("Research");
-  const draft = "Dear Sam, can we discuss the new plans for our community center on Thursday afternoon?";
-  const { main, requests, send, choices, target } = await setup(t, [writer, research], (_bot, _text, i) => {
-    if (i === 4) throw new Error("Research unavailable.");
-    return [draft, "Supporting source 71.", draft, "", "Research couldn't finish.", "Source 72.", "Updated."][i - 1];
+for (const restore of [false, true]) {
+  test("retrying a failed edit keeps the chosen contributor and direction " + (restore ? "after restore" : "in the same chat"), async t => {
+    const writer = make("Writer"), research = make("Research");
+    const draft = "Dear Sam, can we discuss the new plans for our community center on Thursday afternoon?";
+    let unavailable = true;
+    const { main, manager, requests, send, choices, target } = await setup(t, [writer, research], (bot, _text, i) => {
+      if (i <= 3) return [draft, "Supporting source 71.", draft][i - 1];
+      if (unavailable && bot) throw new Error("Research unavailable.");
+      return unavailable ? "Research couldn't finish." : bot ? "Source 72." : "Updated.";
+    });
+    await send(main, "@Writer draft a letter. @Research check the date.", [writer.id, research.id]);
+    const other = choices(main).find(item => item.label === "Research");
+    await send(main, "Check Friday as well.", undefined, other.key);
+    const saved = () => loadSession(manager.get(main).agent.recoveryId);
+    for (const retry of ["Could you try again?", "Actually, try again.", "Now retry.", "Retry."]) {
+      if (restore) {
+        const copy = saveSession(saved());
+        await send(main, "/new");
+        await send(main, "/resume " + copy.id);
+      }
+      assert.deepEqual(target(main, "Make it friendlier.").handoff.botIds, [writer.id]);
+      assert.deepEqual(target(main, "Try again with a different date.").handoff.botIds, [writer.id]);
+      assert.deepEqual(target(main, retry).handoff.botIds, [research.id], retry);
+      unavailable = retry !== "Retry.";
+      const start = requests.length;
+      await send(main, retry);
+      assert.deepEqual(requests.slice(start).map(item => item.bot), ["Research", null]);
+      const brief = JSON.parse(requests[start].text).map(message => message.content).join("\n");
+      assert.match(brief, /Supporting source 71/);
+      assert.match(brief, /"requestedEdit":"Check Friday as well\."/);
+      assert.doesNotMatch(brief, /Dear Sam/);
+      if (unavailable) assert.equal(saved().botHandoff.members.find(item => item.id === research.id).retryRequest, "Check Friday as well.");
+    }
+    assert.equal(saved().botHandoff.retryAfter, undefined);
   });
-  await send(main, "@Writer draft a letter. @Research check the date.", [writer.id, research.id]);
-  const other = choices(main).find(item => item.label === "Research");
-  await send(main, "Check Friday as well.", undefined, other.key);
-  assert.deepEqual(target(main, "Make it friendlier.").handoff.botIds, [writer.id]);
-  assert.deepEqual(target(main, "Could you try again?").handoff.botIds, [research.id]);
-  await send(main, "Could you try again?");
-  assert.equal(requests[5].bot, "Research");
-  assert.match(requests[5].text, /Supporting source 71/);
-  assert.match(requests[5].text, /Check Friday as well/);
-  assert.doesNotMatch(requests[5].text, /Dear Sam/);
-});
+}
 
 test("a shared assignment remains a team choice, with separate earlier contributions", async t => {
   const writer = make("Writer"), editor = make("Editor");

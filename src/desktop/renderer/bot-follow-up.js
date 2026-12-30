@@ -3,7 +3,7 @@
 // Leave other topics and ambiguous requests to the lead. The picker
 // works for any wording or language.
 import { containsSecret } from '../../learning/redact.js';
-import { isBotRetry } from '../../bot-mentions.js';
+import { botFollowUpRequest, isBotRetry } from '../../bot-mentions.js';
 
 // Match an instruction to the lead, not words the user is asking it to
 // put in a draft (for example, “a flyer that says no specialists needed”).
@@ -22,7 +22,6 @@ function workAlone(text) {
 }
 
 const separate = /\b(?:new (?:task|topic|question|subject|request|project|conversation)|unrelated|start (?:over|fresh)|something else|separately|different (?:task|topic|question)|change (?:of )?subject)\b/i;
-const opening = /^(?:(?:ok(?:ay)?|thanks?|actually|also|now|then|so|please|and|instead|yes|no|let['’]s|(?:can|could|would|will) (?:you|we)|i(?:['’]d| would) like (?:you )?to|i want (?:you )?to)[\s,.!:-]+)+/i;
 const edit = /^(?:revise|rewrite|rework|redo|edit|change|tweak|adjust|improve|fix|polish|rephrase|shorten|expand|trim|simplify|tighten|update|translate|make|keep|use|turn|take out|remove|cut|drop|add|mention|include|replace|swap|move|leave out|reword|put|switch|give|try)\b/i;
 const reference = /\b(?:in (?:it|that|this)|instead|again|original|previous|earlier|same|above|draft|version|greeting|salutation|sign[- ]?off|wording|tone|paragraph|sentence|opening|closing|ending|intro|outro|second line|first line|last line|subject line)\b/i;
 const style = /^(?:a (?:bit|little) |even )?(?:(?:more|less) (?:formal|casual|concise|friendly|direct|professional|personal|detail|specific|stiff|salesy|wordy)|shorter|longer|warmer|friendlier|clearer|simpler|punchier|softer|stronger|briefer|too (?:long|short|formal|casual))\b/i;
@@ -44,7 +43,7 @@ export function followUpIntent(text) {
   if (!value || value.startsWith('/')) return null;
   if (workAlone(value)) return 'solo';
   if (value.length > 800 || /(?:^|[\s,(])@/u.test(value) || separate.test(value) || containsSecret(value)) return null;
-  const request = value.replace(opening, '');
+  const request = botFollowUpRequest(value);
   if (style.test(request) || continuation.test(request)) return 'continue';
   if (!edit.test(request) || newSubject.test(request) || newAction.test(request)) return null;
   if (reference.test(request) || editPronoun.test(request) || styleChange(request) ||
