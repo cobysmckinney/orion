@@ -2,8 +2,7 @@
 // Gizmo's own event log is the unrelated ../event-log.js).
 import { queryEventLog, listEventLogs, DEFAULT_MAX_EVENTS, MAX_EVENTS_CAP } from "../windows-events.js";
 import { writeOutputFile } from "../output-files.js";
-import { remoteTargets } from "../remote.js";
-import { mapLimit } from "../map-limit.js";
+import { remoteTargets, collectOnHosts, hostCollectionResult } from "../remote.js";
 import { toolDefinition, param } from "./tool-definition.js";
 
 const definitions = [
@@ -31,17 +30,16 @@ const definitions = [
 
 // event_log_query, on this machine or on inventory hosts (the same query
 // script runs remotely through Invoke-Command; one result per host).
-async function eventLogQuery(args = {}, { signal } = {}) {
+async function eventLogQuery(args = {}, { signal, run } = {}) {
   const { host, ...query } = args;
-  if (host === undefined) return queryEventLog(query, { signal, writeOutput: writeOutputFile });
+  const options = { signal, run, writeOutput: writeOutputFile };
+  if (host === undefined) return queryEventLog(query, options);
   let targets;
   try { targets = remoteTargets(host); } catch (error) { return { error: error.message }; }
-  if (targets.length === 1 && !targets[0].remote && !targets[0].error) return queryEventLog(query, { signal, writeOutput: writeOutputFile });
-  const results = await mapLimit(targets, 4, async (target) => {
-    if (target.error) return { host: target.name, error: target.error };
-    return { host: target.name, ...(await queryEventLog(query, { signal, writeOutput: writeOutputFile, remote: target.remote })) };
-  });
-  return { hosts: results.length, results };
+  if (targets.length === 1 && !targets[0].remote && !targets[0].error) return queryEventLog(query, options);
+  const results = await collectOnHosts(targets, target => queryEventLog(query, { ...options, remote: target.remote }));
+  const queried = results.filter(row => Number.isSafeInteger(row.matched)).length;
+  return hostCollectionResult(results, queried, "No host returned an event log result. See the results for each host.");
 }
 
 export default {
