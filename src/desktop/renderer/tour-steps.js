@@ -30,7 +30,7 @@ export const TOUR_STEPS = [
   { id: 'bots-and-tasks', since: '27.1.0', newsOnly: true, area: 'sidebar', target: '#new-bot', title: 'Create a bot and schedule tasks',
     body: 'Choose a name and a face. Right-click the bot to open Bot settings for templates, instructions and computer options. Select the bot’s name above the conversation to see scheduled tasks and its library.' },
   { id: 'invite-bots', since: '27.1.0', newsOnly: true, area: 'chat', target: '#composer', title: 'Invite another bot with @',
-    body: 'Type @ and pick a bot to help with this request. Invited bots see the message and posts on a shared board. Earlier messages and attachments stay out of it. Your bot gives you one reply.' },
+    body: 'Type @ to invite a bot. When a bot suggests a guest, allow it once or choose Always allow for future invitations. Guests see this message and board posts. Earlier messages and attachments stay with your bot.' },
   { id: 'panel', since: '27.1.0', newsOnly: true, area: 'chat', target: '#browser-toggle', title: 'Browse alongside your bot',
     body: 'Open Browser to watch or take over a page. The bot’s name shows whose tabs you’re looking at. Right-click the bot and choose Computer to give it separate sign-ins and a local folder.' },
   { id: 'settings-regrouped', since: '27.1.0', newsOnly: true, area: 'sidebar', target: '#settings', title: 'Find a setting',

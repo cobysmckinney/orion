@@ -1,0 +1,78 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { matchSpecialists } from "../src/bot-specialists.js";
+
+const roles = [
+  { id: "general", name: "Ash", prompt: "Help with requests I send here. Ask what I need before starting a task." },
+  { id: "desk", name: "Mica", prompt: "Diagnose network connectivity, routers and Wi-Fi configuration." },
+  { id: "meeting", name: "Cedar", prompt: "Manage the calendar, meeting rooms, appointments and available times." },
+  { id: "orders", name: "Dune", prompt: "Track package shipments, shipping carriers and delivery schedules for our warehouse." },
+  { id: "accounts", name: "Maple", prompt: "Review supplier invoices, match purchase orders and check payment terms." },
+];
+const match = (text, bots = roles) => matchSpecialists(text, bots, new AbortController().signal);
+
+test("a specialist's role can match under an unrelated name, and the hint uses just the user's words", async () => {
+  const message = "What are the payment terms for the supplier invoice?";
+  const expected = [{ id: "accounts", topics: ["payment", "terms", "supplier"] }];
+  assert.deepEqual(await match(message), expected);
+  const renamed = roles.map(bot => ({ ...bot, name: "New name" }));
+  assert.deepEqual(await match(message, renamed), expected);
+  const reassigned = renamed.map(bot => ({ ...bot, prompt: "Compare airline fares." }));
+  assert.deepEqual(await match(message, reassigned), []);
+});
+
+test("the local model recognizes a paraphrase without copying anything out of the matching role", async () => {
+  assert.deepEqual(await match("How do I connect to wireless internet?"), [{ id: "desk", topics: [] }]);
+  assert.deepEqual(await match("When will my parcel arrive?"), [{ id: "orders", topics: [] }]);
+});
+
+test("a question about a free time can find an unnamed calendar, without routing free products to it", async () => {
+  const bots = [
+    { id: "calendar", name: "Fern", prompt: "Manage the meeting calendar and look for scheduling conflicts." },
+    { id: "travel", name: "Rowan", prompt: "Plan work trips and compare flights, hotels and train fares." },
+  ];
+  for (const text of ["Is Tuesday at noon free?", "Am I available at 2pm tomorrow?", "When are my next appointments?",
+    "Is next Tuesday at 12 free?", "Is 3:30 p.m. available?", "Is 15:00 free?", "Is the 14th free?",
+    "Am I still free tomorrow?", "Do I have free time next week?"]) {
+    const [first] = await match(text, bots);
+    assert.equal(first?.id, "calendar", text);
+    assert.ok(first.topics.every(word => text.includes(word)));
+  }
+  for (const text of ["Is this app free?", "How do I free up space?", "Is parking on Sunday free?", "Is shipping on Monday free?"]) {
+    assert.ok(!(await match(text, bots)).some(bot => bot.id === "calendar"), text);
+  }
+  assert.equal((await match("Are train tickets free on Tuesday?", bots))[0]?.id, "travel");
+});
+
+test("an inbox request prefers the mail specialist over a writer who happens to draft emails", async () => {
+  const bots = [
+    { id: "writer", name: "Rook", prompt: "Turn rough notes into clear emails and reports. Keep my tone and ask before sharing." },
+    { id: "inbox", name: "Iris", prompt: "Review new mail, flag important messages and draft replies for me to check." },
+  ];
+  assert.equal((await match("Check my inbox for urgent messages.", bots))[0]?.id, "inbox");
+  assert.equal((await match("Draft a professional email from these rough notes.", bots))[0]?.id, "writer");
+});
+
+test("a second role can cover another part of a request, but an identical role does not duplicate a suggestion", async () => {
+  const sameJob = { ...roles.at(-1), id: "duplicate" };
+  const matches = await match("Check the supplier invoice and the shipment delivery date.", [...roles, sameJob]);
+  assert.deepEqual(new Map(matches.map(bot => [bot.id, bot.topics])), new Map([
+    ["accounts", ["supplier", "invoice"]], ["orders", ["shipment", "delivery"]],
+  ]));
+});
+
+test("a handle, a number, or everyday wording alone is not a specialty", async () => {
+  for (const text of ["@Cedar", "4 + 2", "What time is it?", "Can you help me with a task?", "Tell me a joke.", "Hello!"]) {
+    assert.deepEqual(await match(text), [], text);
+  }
+});
+
+test("an ordinary action alone does not turn a reporting bot into a poetry specialist", async () => {
+  const reporter = { id: "status", name: "Ash", prompt: "Write the weekly status report." };
+  assert.deepEqual(await match("Write a poem about autumn.", [reporter]), []);
+  assert.equal((await match("Write the weekly status report.", [reporter]))[0]?.id, "status");
+});
+
+test("a stopped request cannot return a recommendation", async () => {
+  await assert.rejects(matchSpecialists("Check supplier invoices.", roles, AbortSignal.abort()), { name: "AbortError" });
+});

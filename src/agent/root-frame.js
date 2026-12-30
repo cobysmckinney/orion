@@ -375,6 +375,7 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     ctx.dropDoneSignal();
     turn.verificationFollowUp = false;
     Object.assign(turn, repetitionState());
+    turn.invitationHint = "";
     if (turn.boardNote) {
       turn.boardNote = () => "The bot board closed when the user updated the request. No new invitations were sent.";
       turn.toolset = ctx.rootToolset();

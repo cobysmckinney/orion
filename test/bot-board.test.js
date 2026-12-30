@@ -2,16 +2,23 @@
 // throwaway home. Never touch a live account, browser profile or provider.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { agentFixture, removeTree } from "./helpers/fixture-home.js";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
 
-agentFixture("bot-board");
-const { CONFIG_DIR } = await import("../src/constants.js");
+const { workspace } = agentFixture("bot-board");
+const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
-const { invitedBots } = await import("../src/desktop/bots-data.js");
+const { invitedBots, botChatDirectory } = await import("../src/desktop/bots-data.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
 const { finishReply } = await import("../src/api.js");
-const { createBot, writeNotebook, pendingChat } = await import("../src/bots.js");
+const { createBot, updateBot, writeNotebook, pendingChat } = await import("../src/bots.js");
+const { storeAttachmentFromBytes } = await import("../src/attachments.js");
+const { addApprovalRule, decideApproval, loadApprovalRules, readApprovalRules, removeApprovalRule } = await import("../src/approvals.js");
+const { saveSession } = await import("../src/sessions.js");
+const { isReplyRole } = await import("../src/ui-roles.js");
+const { measureRequest } = await import("../src/context.js");
 const { workspaceDirectory, workspaceConversation } = await import("../src/workspace.js");
 
 beforeEach(() => {
@@ -24,16 +31,24 @@ const calls = (...tools) => finishReply({ role: "assistant", content: null, tool
   id: "call-" + name + index, type: "function", function: { name, arguments: JSON.stringify(args) },
 })) }, "tool_calls");
 const make = name => createBot({ name, mission: name + " own mission" });
+const allowInvitations = { tool: "ask_bot", operation: "invite", decision: "allow" };
+const callTool = (mode, name, args) => mode === "native" ? calls([name, args]) : answer(`orion: ${name}(${JSON.stringify(args)})`);
+
+function contextLimit(limit, extra = "") {
+  const config = baseConfig.replace("TOOL_MODE=native", "TOOL_MODE=" + process.env.TOOL_MODE);
+  writeFileSync(CONFIG_PATH, config + "MAX_CONTEXT_CHARS=" + limit + "\n" + extra);
+}
 
 async function setup(t, respond, { approval, ...dependencies } = {}) {
   const requests = [], events = [];
   const ui = createDesktopUI(event => events.push(event));
   ui.confirmTool = approval ?? (async () => false);
   const agent = createAgent(ui, { processHooks: false, loadCustomTools: async () => [], ...dependencies,
-    executeLlmCall: async (messages, _stream, signal, options) => {
+    executeLlmCall: async (messages, stream, signal, options) => {
       const text = JSON.stringify(messages);
       const bot = /GIZMO BOT BOARD\\nYou are @(\w+)/.exec(text)?.[1] ?? null;
-      const request = { bot, messages, text, signal, tools: options.tools?.map(tool => tool.function.name),
+      const request = { bot, messages, text, signal, stream, chars: measureRequest(messages, options.mode === "native" ? options.tools : null).chars,
+        tools: options.tools?.map(tool => tool.function.name),
         cwd: workspaceDirectory(), conversation: workspaceConversation() };
       requests.push(request);
       return respond(request, requests.length);
@@ -42,6 +57,84 @@ async function setup(t, respond, { approval, ...dependencies } = {}) {
   t.after(() => agent.quit());
   return { agent, requests, events };
 }
+
+for (const mode of ["native", "bridge"]) {
+  test("an unnamed role match is offered before tools, without exposing private instructions in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const lead = make("Planning");
+    createBot({ name: "Fern", mission: "Manage calendar appointments and room bookings." });
+    const specialist = createBot({ name: "Maple", mission: "Check supplier invoices and payment terms. Private route F71." });
+    writeNotebook(specialist.id, "The payment term is 46 days.");
+    const text = "What are the payment terms for the Northstar supplier invoice?";
+    const approvals = [];
+    const { agent, requests } = await setup(t, ({ bot, text: prompt }) => {
+      if (bot) return answer("46 days.");
+      if (prompt.includes("46 days.")) return answer("Payment is due in 46 days.");
+      const match = /Likely specialist[^:]*: (@[\w-]+)/.exec(prompt);
+      return answer(match ? match[1] + ", what are the payment terms?" : "I don't know.");
+    }, { approval: async tool => { approvals.push(tool.args.bot); return true; } });
+    agent.featureAction("bindBotChat", lead.id);
+    await agent.submit(text, { board: botChatDirectory.invitationOptions(text, lead.id) });
+    assert.deepEqual(approvals, ["@Maple"]);
+    assert.deepEqual(requests.map(r => r.bot), [null, "Maple", null]);
+    assert.match(requests[0].text, /before (?:doing|using|starting)/i);
+    assert.match(requests[0].text, /past result.*saved report first.*read_scheduled_result.*bot_get/);
+    assert.doesNotMatch(requests[0].text, /Private route|F71|46 days|room bookings/);
+    assert.match(requests[1].text, /Private route F71.*46 days/);
+    assert.doesNotMatch(requests[1].text, /Planning own mission|room bookings/);
+    assert.doesNotMatch(requests[2].text, /Likely specialist|Private route|F71/);
+    assert.deepEqual(agent.conversation.map(m => m.content), [text, "Payment is due in 46 days."]);
+  });
+}
+
+test("a selected guest gets the same advice for complementary work, and a refusal ends the suggestion", async t => {
+  const writer = make("Writer");
+  const specialist = createBot({ name: "Cedar", mission: "Track package shipments and delivery schedules for our warehouse." });
+  writeNotebook(specialist.id, "Warehouse private note.");
+  make("Other");
+  const text = "@Writer, draft an update on the package shipment and delivery schedule.";
+  const prompts = [];
+  const { agent, requests } = await setup(t, ({ bot }) => answer(bot ? "@Cedar, when is delivery?" : "The delivery date is unconfirmed."), {
+    approval: async tool => { prompts.push(tool.args.bot); return false; },
+  });
+  await agent.submit(text, { board: invitedBots(text, null, [writer.id]) });
+  assert.deepEqual(requests.map(r => r.bot), ["Writer", null]);
+  assert.deepEqual(prompts, ["@Cedar"]);
+  assert.match(requests[0].text, /Likely specialist[^:]*: @Cedar/);
+  assert.doesNotMatch(requests[0].text, /our warehouse|Warehouse private note/);
+  assert.match(requests[1].text, /declined the invitation to @Cedar/);
+  assert.doesNotMatch(requests[1].text, /Likely specialist|Warehouse private note/);
+});
+
+test("the lead can still ask Gizmo by name without treating the general assistant as a specialist", async t => {
+  const lead = make("Inbox");
+  const text = "Review unread mail.";
+  const board = botChatDirectory.invitationOptions(text, lead.id);
+  const match = t.mock.method(board, "specialists");
+  const { agent, requests } = await setup(t, () => answer("No new mail."));
+  agent.featureAction("bindBotChat", lead.id);
+  await agent.submit(text, { board });
+  assert.equal(match.mock.callCount(), 0);
+  assert.match(requests[0].text, /Available to invite: @Gizmo/);
+  assert.doesNotMatch(requests[0].text, /ask the most relevant specialist/);
+});
+
+test("a task correction during local matching retires the suggestion before any bot can act", { timeout: 10000 }, async t => {
+  const guest = make("Calendar");
+  const text = "Check my calendar.";
+  const board = botChatDirectory.invitationOptions(text, null);
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  t.mock.method(board, "specialists", async () => { started.resolve(); return finish.promise; });
+  const { agent, requests } = await setup(t, () => answer("Changed course."));
+  const work = agent.submit(text, { board });
+  await started.promise;
+  await agent.submit("/update Only tell me the day.");
+  finish.resolve([{ id: guest.id, topics: ["calendar"] }]);
+  await work;
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].text, /Only tell me the day/);
+  assert.doesNotMatch(requests[0].text, /Likely specialist|Available to invite/);
+});
 
 test("a specialist invites two bots, one asks the other a question, and the lead gets their shared posts", async t => {
   const lead = make("Writing"), inbox = make("Inbox"), research = make("Research");
@@ -84,6 +177,559 @@ test("a specialist invites two bots, one asks the other a question, and the lead
   await agent.submit("Another question.");
   assert.doesNotMatch(requests.at(-1).text, /It is noon|Deadline is Tuesday|BOT BOARD/);
   assert.equal(requests.at(-1).tools.includes("ask_bot"), false);
+});
+
+test("a guest can invite a new bot with a leading @ and the lead can follow up with it", async t => {
+  const writer = make("Writing"), inbox = make("Inbox"), calendar = make("Calendar");
+  for (const bot of [writer, inbox, calendar]) writeNotebook(bot.id, bot.name + " private note");
+  const approvals = [];
+  const { agent, requests, events } = await setup(t, (_request, index) => [
+    answer("Previous private answer."),
+    answer("@calendar, can you check the time? The email says Tuesday."),
+    answer("Tuesday at noon."),
+    calls(["ask_bot", { bot: "@Calendar", question: "Which time zone?" }]),
+    answer("Pacific time."),
+    answer("Tuesday at noon Pacific."),
+  ][index - 1] ?? answer("Unexpected"), {
+    approval: async (tool, options) => { approvals.push({ tool, options }); return true; },
+  });
+  agent.featureAction("bindBotChat", writer.id);
+  await agent.submit("Private history.");
+  const text = "When is the event, @Inbox?";
+  const board = invitedBots(text, writer.id, [inbox.id]);
+  const file = storeAttachmentFromBytes("private-agenda.txt", Buffer.from("private agenda"));
+  await agent.submit("Private browser note.\n" + text, { board, plainText: true, attachments: [file] });
+  assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", "Calendar", null, "Calendar", null]);
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].options.allowAlways, true);
+  assert.deepEqual(readApprovalRules().rules, [], "Allow once leaves no invitation permission");
+  assert.match(approvals[0].tool.effect.what, /@Inbox.*@Calendar/);
+  assert.match(approvals[0].tool.approval_text, /can you check the time/);
+  assert.match(requests[1].text, /@Calendar/);
+  assert.doesNotMatch(requests[1].text, /Calendar private note|Calendar own mission/);
+  for (const request of [requests[2], requests[4]]) {
+    assert.ok(request.text.includes(text));
+    assert.match(request.text, /The email says Tuesday/);
+    assert.match(request.text, /Calendar private note/);
+    assert.match(request.text, /Calendar own mission/);
+    assert.doesNotMatch(request.text, /Private browser note|Private history|Previous private answer|Inbox private note|Writing private note|private-agenda/);
+    assert.equal(request.conversation, null);
+    assert.ok(!request.tools.includes("ask_bot") && !request.tools.includes("delegate_task"));
+  }
+  assert.match(requests[3].text, /Tuesday at noon/);
+  assert.match(requests[3].text, /private-agenda/);
+  assert.match(requests[4].text, /Which time zone/);
+  assert.match(requests[5].text, /Pacific time/);
+  assert.deepEqual(events.filter(e => e.type === "step-start").map(e => e.speaker), [inbox.id, calendar.id, calendar.id]);
+  assert.deepEqual(board.members.map(bot => bot.id), [inbox.id], "the original invitation list is unchanged");
+});
+
+test("new guests join after the selected bots, share the four places and cannot start an endless exchange", async t => {
+  const [inbox, editor] = ["Inbox", "Editor", "Calendar", "Research", "Extra"].map(make);
+  const asked = [];
+  const { agent, requests } = await setup(t, (_request, index) => answer([
+    "@Calendar, please check the date with @Extra.",
+    "@Calendar, check this too.",
+    "@Research, is the date public?",
+    "@Inbox, is this the right event?",
+    "@Extra, join from my follow-up.",
+    "Here is the answer.",
+  ][index - 1] ?? "Unexpected"), { approval: async tool => { asked.push(tool.args.bot); return true; } });
+  const text = "Check with @Inbox and @Editor";
+  await agent.submit(text, { board: invitedBots(text, null, [inbox.id, editor.id]) });
+  assert.deepEqual(asked, ["@Calendar", "@Research"]);
+  assert.deepEqual(requests.map(r => r.bot), ["Inbox", "Editor", "Calendar", "Research", "Inbox", null]);
+  assert.match(requests[2].text, /check this too/);
+  assert.doesNotMatch(requests[3].text, /Available to invite/);
+  assert.match(requests[4].text, /last post/);
+  assert.match(requests.at(-1).text, /Available for one follow-up via ask_bot: @Editor, @Calendar, @Research/);
+});
+
+test("a declined bot never gets a turn or a second prompt, even if addressed again", async t => {
+  const inbox = make("Inbox");
+  make("Calendar");
+  const text = "Check the date with @Inbox";
+  const board = invitedBots(text, null, [inbox.id]);
+  const load = t.mock.method(board, "approvedMember");
+  let prompts = 0;
+  const { agent, requests } = await setup(t, () => answer("@Calendar, any openings?"), {
+    approval: async () => { prompts++; return false; },
+  });
+  await agent.submit(text, { board });
+  assert.equal(prompts, 1);
+  assert.equal(load.mock.callCount(), 0);
+  assert.deepEqual(requests.map(r => r.bot), ["Inbox", null]);
+  assert.match(requests.at(-1).text, /declined the invitation to @Calendar/);
+  assert.doesNotMatch(requests.at(-1).text, /Available to invite: @Calendar/);
+});
+
+test("approving an invitation cannot pass it to a replacement bot with the same handle", async t => {
+  const guest = make("Calendar");
+  const text = "Can anyone check Tuesday?";
+  const { agent, requests } = await setup(t, (_request, index) => answer(index === 1 ? "@Calendar, please check." : "I couldn't check."), {
+    approval: async () => {
+      updateBot(guest.id, { name: "Renamed" });
+      make("Calendar");
+      return true;
+    },
+  });
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.deepEqual(requests.map(r => r.bot), [null, null]);
+  assert.match(requests[1].text, /@Calendar is no longer available/);
+  assert.ok(!requests[1].tools.includes("ask_bot"));
+});
+
+test("only the leading address of a first post can invite a bot, never an example, a group or a follow-up", async t => {
+  const inbox = make("Inbox"), calendar = make("Calendar");
+  await createPreferences().set({ botGroups: [{ id: "group-12345678", name: "Team", botIds: [calendar.id] }] });
+  let prompts = 0;
+  const posts = ["I asked @Calendar.", "> @Calendar", "\\@Calendar", "`@Calendar`", "@Calendar.com", "@Unknown @Calendar",
+    "@Team", "@Inbox", "@Gizmo", "@Calendar, will you join?"];
+  const { agent, requests } = await setup(t, ({ bot, text }) => {
+    if (bot) return answer(posts.shift() ?? "Unexpected.");
+    if (posts.length === 1 && !text.includes("Which day?")) return calls(["ask_bot", { bot: "@Inbox", question: "Which day?" }]);
+    return answer("Done.");
+  }, { approval: async () => { prompts++; return true; } });
+  const text = "Consult @Inbox";
+  for (let count = posts.length - 1; count > 0; count--) {
+    await agent.submit(text, { board: invitedBots(text, null, [inbox.id]) });
+  }
+  assert.equal(posts.length, 0);
+  assert.equal(prompts, 0);
+  assert.ok(requests.every(r => r.bot !== "Calendar" && r.bot !== "Gizmo"));
+});
+
+test("the bridge lead can invite Gizmo and its guest can ask one peer for help", async t => {
+  process.env.TOOL_MODE = "bridge";
+  const lead = make("Writing");
+  make("Inbox");
+  const text = "Review the quote.";
+  const asked = [];
+  const { agent, requests } = await setup(t, (_request, index) => answer([
+    "@Gizmo, can you help?", "@Inbox, what is the price?", "It is $4.", "The quote is $4.",
+  ][index - 1] ?? "Unexpected"), { approval: async tool => { asked.push(tool.args.bot); return true; } });
+  agent.featureAction("bindBotChat", lead.id);
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, lead.id) });
+  assert.deepEqual(asked, ["@Gizmo", "@Inbox"]);
+  assert.deepEqual(requests.map(r => r.bot), [null, "Gizmo", "Inbox", null]);
+  assert.match(requests.at(-1).text, /It is \$4/);
+  assert.deepEqual(agent.conversation.map(item => item.content), [text, "The quote is $4."]);
+});
+
+test("Always allow covers nested invitations and later chats until the rule is removed", async t => {
+  make("Inbox");
+  make("Calendar");
+  const prompts = [];
+  const approval = async (tool, options) => {
+    prompts.push(tool.args.bot);
+    assert.equal(options.allowAlways, true);
+    assert.match(options.alwaysScope, /bot invitations in every desktop chat/);
+    return prompts.length === 1 ? "always" : false;
+  };
+  const text = "When is the workshop?";
+  const board = () => botChatDirectory.invitationOptions(text, null);
+  // A specialist may have only a partial answer and need a second guest.
+  // The invitation itself succeeded as soon as its post reached the board.
+  const first = await setup(t, (_r, i) => [
+    answer("@Inbox, please check the private invite."),
+    calls(["submit_report", { status: "partial", summary: "@Calendar, can you confirm the time?" }]),
+    answer("Tuesday at noon."), answer("It’s Tuesday at noon."),
+  ][i - 1], { approval });
+  await first.agent.submit(text, { board: board() });
+  assert.deepEqual(first.requests.map(r => r.bot), [null, "Inbox", "Calendar", null]);
+  assert.deepEqual(prompts, ["@Inbox"]);
+  const { rules, details } = readApprovalRules();
+  assert.equal(rules.length, 1);
+  assert.deepEqual(rules[0], { ...allowInvitations, note: rules[0].note });
+  assert.match(rules[0].note, /^From an approval, \d{4}-\d\d-\d\d$/);
+  for (const name of ["ask_bot", "delegate_task", "bot_run"]) {
+    const decision = decideApproval({ name, args: { bot: "@Inbox" } }, { rules: loadApprovalRules().rules, confirmTools: true });
+    assert.equal(decision.decision, "ask", name);
+  }
+
+  make("Travel");
+  const second = await setup(t, (_r, i) => answer([
+    "@Travel, where is it?", "Room 12.", "It’s in Room 12.", "@Inbox, check again.", "No update.",
+  ][i - 1]), { approval });
+  await second.agent.submit(text, { board: board() });
+  assert.deepEqual(second.requests.map(r => r.bot), [null, "Travel", null]);
+  assert.deepEqual(prompts, ["@Inbox"]);
+  removeApprovalRule(0, details[0].id);
+  await second.agent.submit("Any changes?", { board: botChatDirectory.invitationOptions("Any changes?", null) });
+  assert.deepEqual(prompts, ["@Inbox", "@Inbox"]);
+  assert.deepEqual(second.requests.slice(3).map(r => r.bot), [null, null]);
+});
+
+test("broad allowances do not opt the user into sharing a message with new guests", async t => {
+  make("Inbox");
+  for (const tool of ["*", "delegate_task", "ask_bot"]) addApprovalRule({ tool, decision: "allow" });
+  addApprovalRule({ tool: "*", operation: "invite", decision: "allow" });
+  let prompts = 0;
+  const { agent, requests } = await setup(t, () => answer("@Inbox, please help."), {
+    approval: async () => { prompts++; return false; },
+  });
+  const text = "Review the quote.";
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.equal(prompts, 1);
+  assert.deepEqual(requests.map(r => r.bot), [null, null]);
+});
+
+for (const tool of ["ask_bot", "delegate_task"]) {
+  for (const managed of [false, true]) {
+    test(`${managed ? "managed review" : "an Ask rule"} for ${tool} overrides saved invitations`, async t => {
+      make("Inbox");
+      addApprovalRule(allowInvitations);
+      if (!managed) addApprovalRule({ tool, decision: "ask" });
+      const approvals = [];
+      const { agent, requests } = await setup(t, () => answer("@Inbox, please help."), {
+        machinePolicy: { managed, disabledTools: [], requireApproval: managed ? [tool] : [] },
+        approval: async (request, options) => { approvals.push({ request, options }); return "always"; },
+      });
+      const text = "Review the quote.";
+      await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+      assert.equal(approvals.length, 1);
+      assert.equal(approvals[0].options.allowAlways, false);
+      assert.equal(approvals[0].request.reviewRequired, true);
+      assert.deepEqual(requests.map(r => r.bot), [null, null], "a forged Always cannot approve a mandatory prompt");
+    });
+  }
+}
+
+test("an approval rule changed during a guest reply cannot be overwritten by Always allow", async t => {
+  make("Inbox");
+  make("Calendar");
+  const block = { tool: "ask_bot", operation: "invite", decision: "deny" };
+  const { agent, requests, events } = await setup(t, ({ bot }, i) => {
+    if (bot === "Inbox") addApprovalRule(block);
+    return answer(["@Inbox, check the date.", "@Calendar, what time?", "No confirmation."][i - 1]);
+  }, { approval: async () => "always" });
+  const text = "Review the date.";
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", null]);
+  assert.deepEqual(readApprovalRules().rules, [block]);
+  assert.match(requests.at(-1).text, /rules blocked the invitation to @Calendar/);
+  assert.ok(events.some(event => event.type === "message" && /approval rules changed during the invitation/.test(event.entry.text)));
+});
+
+test("a guest that cannot finish never creates a standing permission", async t => {
+  make("Inbox");
+  const { agent, requests, events } = await setup(t, ({ bot }, i) => {
+    if (bot) throw new Error("Guest unavailable");
+    return answer(i === 1 ? "@Inbox, check the date." : "No confirmation.");
+  }, { approval: async () => "always" });
+  const text = "Review the date.";
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", null]);
+  assert.deepEqual(readApprovalRules().rules, []);
+  assert.ok(events.some(event => event.type === "message" && /guest didn’t post a reply/.test(event.entry.text)));
+});
+
+test("another chat enabling invitations while the guest replies keeps its rule and reports the effective permission", async t => {
+  make("Inbox");
+  const existing = { ...allowInvitations, note: "Saved in another chat" };
+  const { agent, events } = await setup(t, ({ bot }, i) => {
+    if (bot) addApprovalRule(existing);
+    return answer(i === 1 ? "@Inbox, when is the event?" : "Tuesday.");
+  }, { approval: async () => "always" });
+  const text = "Review the date.";
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.deepEqual(readApprovalRules().rules, [existing]);
+  assert.ok(events.some(event => event.type === "message" && /Automatic bot invitations are on/.test(event.entry.text)));
+});
+
+test("a correction during the guest reply explains why Always allow was not saved", { timeout: 10000 }, async t => {
+  make("Inbox");
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const { agent, events } = await setup(t, ({ bot }, i) => {
+    if (bot) { started.resolve(); return finish.promise; }
+    return answer(i === 1 ? "@Inbox, when is the event?" : "Updated.");
+  }, { approval: async () => "always" });
+  const text = "Review the date.";
+  const work = agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  await started.promise;
+  await agent.submit("/update Use the new plan instead.");
+  finish.resolve(answer("Tuesday."));
+  await work;
+  assert.deepEqual(readApprovalRules().rules, []);
+  assert.ok(events.some(event => event.type === "message" && /didn’t save.*The request changed/.test(event.entry.text)));
+});
+
+test("automatic invitations still check identity and respect a block added after the lead starts", async t => {
+  const inbox = make("Inbox");
+  make("Calendar");
+  addApprovalRule(allowInvitations);
+  const { agent, requests } = await setup(t, (_r, i) => {
+    if (i === 1) { updateBot(inbox.id, { name: "Renamed" }); make("Inbox"); }
+    if (i === 2) addApprovalRule({ tool: "delegate_task", decision: "deny" });
+    return answer(["@Inbox, check the date.", "@Calendar, what time?", "No confirmation."][i - 1]);
+  });
+  const text = "Review the date.";
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.deepEqual(requests.map(r => r.bot), [null, null, null]);
+  assert.match(requests[1].text, /@Inbox is no longer available/);
+  assert.match(requests[2].text, /rules blocked the invitation to @Calendar/);
+});
+
+test("a rule that blocks invitations while approval is open wins over Allow once", async t => {
+  make("Calendar");
+  const text = "Check availability.";
+  const { agent, requests } = await setup(t, (_request, index) => answer(index === 1 ? "@Calendar, free?" : "No check."), {
+    approval: async () => { addApprovalRule({ tool: "ask_bot", decision: "deny" }); return true; },
+  });
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.deepEqual(requests.map(r => r.bot), [null, null]);
+  assert.match(requests[1].text, /rules blocked the invitation/);
+});
+
+test("a standing denial keeps new guests off the list for both the lead and selected bots", async t => {
+  const inbox = make("Inbox");
+  make("Calendar");
+  addApprovalRule({ tool: "ask_bot", decision: "deny" });
+  const { agent, requests } = await setup(t, () => answer("Tuesday."));
+  const text = "What day is it?";
+  const board = botChatDirectory.invitationOptions(text, null);
+  const match = t.mock.method(board, "specialists");
+  await agent.submit(text, { board });
+  assert.equal(match.mock.callCount(), 0);
+  const addressed = text + " @Inbox";
+  await agent.submit(addressed, { board: invitedBots(addressed, null, [inbox.id]) });
+  assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", null]);
+  for (const request of requests) assert.doesNotMatch(request.text, /Available to invite/);
+});
+
+test("a failed stream starting with @ keeps its incomplete text visible without an invite", async t => {
+  make("Inbox");
+  const { agent, events, requests } = await setup(t, ({ stream }) => {
+    stream("@Other, a draft in progress");
+    throw new Error("Lost connection");
+  });
+  const text = "Write a draft.";
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.equal(requests.length, 1);
+  const partial = events.filter(event => event.type === "append").map(event => event.text).join("");
+  assert.match(partial, /@Other, a draft in progress.*INCOMPLETE/s);
+  assert.doesNotMatch(JSON.stringify(agent.conversation), /draft in progress/);
+});
+
+for (const mode of ["native", "bridge"]) {
+  test("only the combined reply reaches the chat when a lead streams an invitation in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    make("Inbox");
+    make("Calendar");
+    const { agent, events, requests } = await setup(t, ({ stream }, index) => {
+      const chunks = [[" ", "@In", "box, help?"], ["Tuesday."], ["@Other", ", Tuesday."]][index - 1];
+      for (const chunk of chunks) stream(chunk);
+      return answer(chunks.join(""));
+    }, { approval: async () => true });
+    const text = "Find the date.";
+    await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+    assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", null]);
+    const replies = events.filter(e => e.type === "message" && isReplyRole(e.entry.role));
+    assert.equal(replies.length, 1);
+    const visible = events.filter(e => e.type === "append" && e.id === replies[0].entry.id).map(e => e.text).join("");
+    assert.equal(visible, "@Other, Tuesday.");
+    assert.equal(agent.conversation.at(-1).content, "@Other, Tuesday.");
+  });
+
+  test("a pending image takes priority over the guest list only if that makes it fit in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    make("Inbox");
+    const path = join(workspace, "calendar.png");
+    writeFileSync(path, Buffer.concat([Buffer.from("89504e470d0a1a0a0000000d4948445200000002000000020806000000", "hex"), Buffer.alloc(16)]));
+    const text = "Check the calendar.";
+    async function attempt(limit, invite = false) {
+      if (limit) contextLimit(limit);
+      const { agent, requests } = await setup(t, (_request, index) => {
+        if (index === 1) return callTool(mode, "view_image", { path });
+        return answer(index === 2 && invite ? "@Inbox, what day?" : "Tuesday.");
+      }, { approval: async () => true });
+      await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+      return requests;
+    }
+    const [, full] = await attempt();
+    assert.match(full.text, /image_url/);
+    assert.match(full.text, /Available to invite: @Inbox/);
+    const [, tight] = await attempt(full.chars - 100);
+    assert.match(tight.text, /image_url/);
+    assert.doesNotMatch(tight.text, /Available to invite/);
+    const short = await attempt(full.chars - 2500, true);
+    assert.match(short[1].text, /image from the previous step could not be attached/);
+    assert.ok(short[1].text.includes("Available to invite: @Inbox"));
+    assert.deepEqual(short.map(r => r.bot), [null, null, "Inbox", null]);
+    assert.doesNotMatch(short[2].text, /calendar\.png|image_url/);
+    assert.ok(short.every(request => request.chars <= full.chars - 2500));
+  });
+}
+
+test("a restored correction predating the new message does not cancel its guests", async t => {
+  const inbox = make("Inbox");
+  const taskId = "calendar-task", objective = "Look up the time.";
+  const saved = saveSession({ messages: [{ role: "user", content: objective }], toolMode: "native",
+    taskEvidence: { version: 1, taskId, objective, actions: [], observations: [] },
+    openTask: { taskId, outcome: "Stopped" }, taskUpdate: { taskId, text: "Use Pacific time.", status: "received" } });
+  const { agent, requests } = await setup(t, () => answer("Noon."));
+  await agent.submit("/resume " + saved.id);
+  const text = "Check again with @Inbox.";
+  await agent.submit(text, { board: invitedBots(text, null, [inbox.id]) });
+  assert.equal(agent.sessionSnapshot().taskUpdate.status, "applied");
+  assert.deepEqual(requests.map(r => r.bot), ["Inbox", null]);
+  assert.doesNotMatch(requests[0].text, /Use Pacific time/);
+  assert.match(requests[1].text, /Use Pacific time/);
+});
+
+test("an ordinary request still fits when only the optional invitation hint is too large", async t => {
+  make("Inbox");
+  const text = "Review this text. " + "x".repeat(20_000);
+  const first = await setup(t, () => answer("Done."));
+  await first.agent.submit(text);
+  const limit = first.requests[0].chars + 100;
+  contextLimit(limit);
+  const { agent, requests } = await setup(t, () => answer("Done."));
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0].chars <= limit);
+  assert.ok(requests[0].text.includes(text));
+  assert.doesNotMatch(requests[0].text, /Available to invite/);
+});
+
+for (const mode of ["native", "bridge"]) {
+  for (const method of ["deterministic", "model"]) {
+    test(`a lead can invite a guest after ${method} compaction in ${mode}`, async t => {
+      process.env.TOOL_MODE = mode;
+      make("Inbox");
+      const limit = 72_000;
+      contextLimit(limit, "KEEP_RECENT_MESSAGES=1\nCOMPACTION=" + method + "\n");
+      const messages = Array.from({ length: 50 }, (_, i) => [
+        { role: "user", content: "Previous question " + i },
+        { role: "assistant", content: "Previous answer " + i + "x".repeat(1500) },
+      ]).flat();
+      const saved = saveSession({ messages, toolMode: mode });
+      const replies = ["@Inbox, check the date?", "Tuesday.", "It is Tuesday."];
+      if (method === "model") replies.unshift("The earlier conversation was about dates.");
+      const { agent, requests, events } = await setup(t, () => answer(replies.shift()), { approval: async () => true });
+      await agent.submit("/resume " + saved.id);
+      const text = "Check the date.";
+      await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+      assert.ok(events.some(e => e.type === "activity" && e.text.startsWith("Context compacted (" + method)));
+      const turns = requests.slice(method === "model" ? 1 : 0);
+      assert.ok(turns[0].chars < limit - 1000);
+      assert.ok(turns[0].text.includes("Available to invite: @Inbox"));
+      assert.deepEqual(turns.map(r => r.bot), [null, "Inbox", null]);
+      assert.ok(turns.every(request => request.chars <= limit));
+    });
+  }
+}
+
+test("a correction to an ordinary chat withdraws the offer without claiming a board was in use", { timeout: 10000 }, async t => {
+  make("Inbox");
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const { agent, requests } = await setup(t, (_request, index) => {
+    if (index !== 1) return answer("New direction.");
+    started.resolve();
+    return finish.promise;
+  });
+  const text = "Check the time.";
+  const work = agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  await started.promise;
+  await agent.submit("/update Only tell me the day.");
+  finish.resolve(answer("@Inbox, check it?"));
+  await work;
+  assert.deepEqual(requests.map(r => r.bot), [null, null]);
+  assert.match(requests[0].text, /Available to invite/);
+  assert.doesNotMatch(requests[1].text, /Available to invite|board closed|check it\?/);
+});
+
+test("a correction while a lead invitation waits closes the board before sharing", { timeout: 10000 }, async t => {
+  make("Inbox");
+  const text = "Check the message.";
+  const opened = Promise.withResolvers(), decision = Promise.withResolvers();
+  const { agent, requests } = await setup(t, (_request, index) => answer(index === 1 ? "@Inbox, look up the date." : "Using the new direction."), {
+    approval: () => { opened.resolve(); return decision.promise; },
+  });
+  const work = agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  await opened.promise;
+  await agent.submit("/update Use the new plan instead.");
+  decision.resolve("always");
+  await work;
+  assert.deepEqual(readApprovalRules().rules, []);
+  assert.deepEqual(requests.map(r => r.bot), [null, null]);
+  assert.match(requests[1].text, /Use the new plan instead/);
+  assert.doesNotMatch(requests[1].text, /look up the date|Available to invite/);
+  assert.ok(!requests[1].tools.includes("ask_bot"));
+});
+
+test("Stop cancels an unanswered invitation and a late approval cannot start the guest", { timeout: 10000 }, async t => {
+  make("Inbox");
+  const opened = Promise.withResolvers(), decision = Promise.withResolvers();
+  const { agent, requests, events } = await setup(t, ({ stream }, index) => {
+    if (index !== 1) return answer("New answer.");
+    stream("@Inbox, check this.");
+    return answer("@Inbox, check this.");
+  }, {
+    approval: () => { opened.resolve(); return decision.promise; },
+  });
+  const text = "Check this message.";
+  const work = agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  await opened.promise;
+  agent.cancel();
+  await work;
+  assert.equal(agent.busy, false);
+  assert.ok(!events.some(event => event.type === "message" && isReplyRole(event.entry.role)));
+  decision.resolve("always");
+  await agent.submit("Different message.");
+  assert.deepEqual(readApprovalRules().rules, []);
+  assert.deepEqual(requests.map(r => r.bot), [null, null]);
+  assert.doesNotMatch(requests[1].text, /@Inbox, check this/);
+  assert.ok(!requests[1].tools.includes("ask_bot"));
+});
+
+test("guest findings and a lead reply accompanying a tool call never issue invitations", async t => {
+  const inbox = make("Inbox");
+  make("Calendar");
+  let prompts = 0;
+  const { agent, requests } = await setup(t, (_request, index) => {
+    if (index === 1) return calls(["submit_report", { status: "complete", summary: "",
+      findings: [{ key: "@Calendar", value: "quoted from the page" }] }]);
+    if (index === 2) return finishReply({ ...calls(["ask_bot", { bot: "@Inbox", question: "Can you confirm?" }]).message,
+      content: "@Calendar, an example alongside a tool call." }, "tool_calls");
+    return answer("Confirmed.");
+  }, { approval: async () => { prompts++; return true; } });
+  const text = "Consult @Inbox";
+  await agent.submit(text, { board: invitedBots(text, null, [inbox.id]) });
+  assert.match(requests[1].text, /@Calendar quoted from the page/);
+  assert.deepEqual(requests.map(r => r.bot), ["Inbox", null, "Inbox", null]);
+  assert.equal(prompts, 0);
+});
+
+for (const [restriction, options] of [
+  ["unattended", { headless: true }],
+  ["delegation excluded", { excludeTools: new Set(["delegate_task"]) }],
+  ["ask_bot disabled", { machinePolicy: { managed: true, disabledTools: ["ask_bot"], requireApproval: [] } }],
+]) {
+  test("no invitation offered or run when " + restriction, async t => {
+    make("Inbox");
+    addApprovalRule(allowInvitations);
+    let prompts = 0;
+    const { agent, requests } = await setup(t, () => answer("@Inbox, help."), {
+      ...options, approval: async () => { prompts++; return true; },
+    });
+    const text = "Check availability.";
+    const board = botChatDirectory.invitationOptions(text, null);
+    const match = t.mock.method(board, "specialists");
+    await agent.submit(text, { board });
+    assert.equal(match.mock.callCount(), 0);
+    assert.deepEqual(requests.map(r => r.bot), [null]);
+    assert.doesNotMatch(requests[0].text, /Available to invite/);
+    assert.equal(prompts, 0);
+  });
+}
+
+test("slash commands, file-only drafts and a single bot do not offer a board", () => {
+  assert.equal(botChatDirectory.invitationOptions("Check it.", null), null);
+  make("Inbox");
+  for (const text of ["", "  ", "/continue", "  /learn @Inbox"]) {
+    assert.equal(botChatDirectory.invitationOptions(text, null), null);
+  }
 });
 
 test("a group shares one message with each other member once and the lead combines their posts", async t => {
@@ -175,13 +821,12 @@ test("the lead can ask for one follow-up and cannot expand the board or loop", a
 for (const mode of ["native", "bridge"]) {
   test("a corrected follow-up keeps the invited bot’s work under the call that ran in " + mode, async t => {
     process.env.TOOL_MODE = mode;
-    const ask = (name, args) => mode === "native" ? calls([name, args]) : answer(`orion: ${name}(${JSON.stringify(args)})`);
     const inbox = make("Inbox");
     const { agent, requests, events } = await setup(t, (_request, index) => [
       answer("I will check."),
-      ask("ask_bot", { bot: "@Inbox", question: " " }),
-      ask("ask_bot", { bot: "@Inbox", question: "Are you signed in?" }),
-      ask("graph_status", {}),
+      callTool(mode, "ask_bot", { bot: "@Inbox", question: " " }),
+      callTool(mode, "ask_bot", { bot: "@Inbox", question: "Are you signed in?" }),
+      callTool(mode, "graph_status", {}),
       answer("No account is connected."),
       answer("The inbox is offline."),
     ][index - 1] ?? answer("Unexpected"));
@@ -247,7 +892,7 @@ test("a correction retires outstanding invitations and discards the outdated pos
   assert.equal(requests[1].tools.includes("ask_bot"), false);
 });
 
-test("a failed collaborator shares no raw error, and an uninvited mention cannot add a bot", async t => {
+test("a failed collaborator shares no raw error, and another guest needs permission to add a bot", async t => {
   const first = make("Inbox"), next = make("Research");
   make("Secret");
   const { agent, requests } = await setup(t, ({ bot }) => {
@@ -257,6 +902,7 @@ test("a failed collaborator shares no raw error, and an uninvited mention cannot
   const text = "Ask @Inbox and @Research";
   await agent.submit(text, { board: invitedBots(text, null, [first.id, next.id]) });
   assert.deepEqual(requests.map(request => request.bot), ["Inbox", "Research", null]);
+  assert.match(requests.at(-1).text, /declined the invitation to @Secret/);
   for (const req of requests.slice(1)) {
     assert.match(req.text, /could not finish/);
     assert.doesNotMatch(req.text, /Raw provider details must stay out/);

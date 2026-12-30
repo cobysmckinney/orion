@@ -109,6 +109,51 @@ test("two chats run at once with independent conversations, events and recovery 
   await manager.quitAll({ timeoutMs: 2000 });
 });
 
+test("a lead bot can propose an @ invitation in an ordinary desktop chat before anyone else is on the board", async t => {
+  const { createBot, deleteBot } = await import("../src/bots.js");
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const lead = createBot({ name: "Planner", mission: "Plan meetings." });
+  const guest = createBot({ name: "Time Keeper", mission: "Check calendars." });
+  const requests = [];
+  const { manager, events } = await managerWith(async messages => {
+    requests.push(JSON.stringify(messages));
+    return final(["@Time-Keeper, which date works?", "Thursday works.", "Let's meet Thursday.", "New answer."][requests.length - 1] ?? "Unexpected.");
+  }, { bots: botChatDirectory });
+  t.after(async () => {
+    await manager.quitAll({ timeoutMs: 2000 });
+    for (const bot of [lead, guest]) deleteBot(bot.id);
+  });
+  const { id } = manager.openBot(lead.id);
+  await manager.whenStarted(id);
+  await manager.handBackNote(id, "Private browser hand-back.");
+  await manager.submitDraft(id, "Find a meeting date.");
+  await until(() => statusOf(manager, id) !== "working", "invitation approval");
+  assert.equal(statusOf(manager, id), "awaiting_approval");
+  assert.equal(requests.length, 1);
+  assert.match(requests[0], /@Time-Keeper/);
+  const prompt = chatEvents(events, id).findLast(event => event.type === "prompt");
+  assert.equal(prompt.kind, "confirm");
+  assert.match(prompt.effect.what, /@Planner.*@Time-Keeper/);
+  assert.match(prompt.label, /which date works/);
+  assert.equal(prompt.allowAlways, true);
+  assert.match(prompt.alwaysScope, /bot invitations in every desktop chat/);
+  assert.equal(manager.answer(id, prompt.id, "approve"), true);
+  await until(() => statusOf(manager, id) === "idle", "combined reply");
+  assert.equal(requests.length, 3);
+  assert.match(requests[1], /GIZMO BOT BOARD.*You are @Time-Keeper/);
+  assert.match(requests[1], /Find a meeting date/);
+  assert.match(requests[1], /which date works/);
+  assert.doesNotMatch(requests[1], /Private browser hand-back|Plan meetings/);
+  assert.match(requests[2], /Thursday works/);
+  assert.ok(chatEvents(events, id).some(e => e.type === "step-start" && e.speaker === guest.id));
+  const history = manager.get(id).agent.conversation;
+  assert.equal(history.at(-1).content, "Let's meet Thursday.");
+  assert.doesNotMatch(JSON.stringify(history), /which date works|Thursday works/);
+  await manager.submitDraft(id, "A different task.");
+  await until(() => statusOf(manager, id) === "idle", "next reply");
+  assert.doesNotMatch(requests[3], /which date works|Thursday works/);
+});
+
 test("approvals are per chat: answering or cancelling one never touches the other", async () => {
   await askBefore("fixture_write");
   const ran = [];

@@ -32,15 +32,21 @@ Type **@** in any bot’s message box and choose **Admin Team**. Try “@Admin-T
 
 ## Invite bots to a message
 
-Try “@Inbox find the latest quote. @Research check the warranty. Write a recommendation.” You can start with Gizmo or any specialist, including a bot with its own schedule.
+Start with Gizmo or any specialist and ask for what you need. You don’t have to name a bot. For example, ask “When is the supplier invoice due?” If you have a bot that checks invoices, the lead bot can ask it first. Gizmo compares your message with bot names and instructions on this computer to suggest a match. The lead can work on its own if no one fits. You can also ask it to work alone.
+
+To pick the guests yourself, try “@Inbox find the latest quote. @Research check the warranty. Write a recommendation.”
 
 1. Type **@** or select **@** in the message box. Start typing a name. Pick a bot or group with the arrow keys and Enter or Tab. Escape closes the list.
 2. Check the names above the message. You can invite up to four other bots in total. The current bot leads the discussion. Mentioning a group member separately still invites that bot only once. Use **×** to remove a mention. To write a handle as plain text, put a backslash before it, as in `\@Inbox`.
 3. Send the message. The invited bots can read connected sources, post findings and ask each other for a follow-up. The bot you started with combines their work into one answer and handles any changes under your usual approval rules. Open the steps beside the reply to read the board.
 
-Only this message and the board posts are shared automatically. Files, browser hand-backs and earlier messages stay with the lead bot. Each invited bot uses its own instructions and notebook. It can use read-only web search, public pages and Microsoft 365 where connected. It cannot use your browser, change a file, send mail or invite more bots. The board runs inside Gizmo and uses your configured model service. Each bot can contribute once and reply once, so asking several bots can take more time and use more model requests.
+The lead bot and guests in their first post can ask a specialist to help with a part of the task. For example, Inbox might ask “@Calendar, is Tuesday at noon free?” Only the first handle at the start of a bot’s post can invite someone. You choose groups yourself.
 
-**Stop** cancels the whole request. A follow-up you type while the bot is working closes outstanding invitations. Invite the bots again in a new message if needed. Slash commands, bot replies and scheduled tasks cannot start a board.
+By default, Gizmo shows you who would join and the question. Choose **Allow once** for this request or **Don’t allow** to continue without that guest. To skip future prompts, choose **Always allow… → Always allow for all bots**. After the guest replies successfully, lead bots and guests can invite other bots automatically in any desktop chat, including bots you create later. To ask again, open **Settings → Rules** and remove **Bot invitations**. Blocks and required reviews still apply.
+
+Guests see your message and the board posts. Files, browser hand-backs and earlier messages stay with the lead bot. Each guest uses its own instructions and notebook. It can use read-only web search, public pages and Microsoft 365 where connected. It cannot use your browser, change a file or send mail. The board runs inside Gizmo and uses your configured model service. The four-guest limit includes bots added along the way. Each bot can contribute once and reply once, so asking several bots can take more time and use more model requests.
+
+**Stop** cancels the whole request. A follow-up you type while the bot is working closes outstanding invitations. Invite the bots again in a new message if needed. Slash commands and scheduled tasks cannot start a board.
 
 ## Customize a face
 

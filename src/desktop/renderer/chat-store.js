@@ -880,11 +880,13 @@ export function approvalView(prompt) {
   const agent = text(prompt?.agent, 40);
   const details = approvalDetails(text(prompt?.label, MAX_APPROVAL_LABEL), { agent, risky, targets });
   const required = prompt?.reviewRequired === true;
-  const careful = risky || required || Boolean(targets?.reasons.length);
   const allowAlways = prompt?.allowAlways === true && !elevated && !required;
   // What, Where, Undo and Why (src/approval-wording.js): the same lines the
   // terminal shows; none when the call could not be described.
   const effect = effectView(prompt?.effect);
+  // Sharing is irreversible. Keep the exact question in view and focus
+  // Don't allow even when the user can opt into automatic invitations.
+  const careful = risky || required || effect?.kind === 'invite_bot' || Boolean(targets?.reasons.length);
   return {
     effect, lines: effect ? effectLines(effect, prompt?.reason) : [],
     tool: text(prompt?.tool, 120), description: text(prompt?.description, 300), details, risky,

@@ -151,6 +151,21 @@ export function installTurnLoop(ctx) {
           view.discard();
           continue;
         }
+        // A short, tool-free reply can be a question for another frame.
+        // The policy held its text back. Do not publish or save it as an
+        // answer, or count the parent's work while the other frame runs.
+        const handoff = !tools.length && policy.takeReply?.(turn, reply, round);
+        if (handoff) {
+          // The policy owns this complete reply even if the handoff is
+          // cancelled. Never replay it as incomplete streamed text.
+          committed = true;
+          turn.protocolRetries = 0;
+          work.pause();
+          try { await handoff(); } finally { work.resume(); }
+          checkTurn(turn);
+          policy.interrupt?.(turn, round);
+          continue;
+        }
         view.finish(reply.text, tools.length > 0);
         turn.history.push(storableAssistantMessage(reply.message));
         committed = true;

@@ -1,5 +1,5 @@
-// Only an ordinary message from the composer can invite bots. Both sides
-// of the desktop bridge resolve exactly the same words before sharing it.
+// Both sides of the desktop bridge agree on the bots chosen in a draft.
+// A bot's own @handle proposal uses the same parser and needs approval.
 export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true });
 export const MAX_INVITES = 4;
 

@@ -312,7 +312,8 @@ export function knownToolNames() {
     personal = readdirSync(TOOLS_DIR, { withFileTypes: true }).filter(entry => entry.isFile() && /\.m?js$/i.test(entry.name))
       .map(entry => entry.name.replace(/\.m?js$/i, ''));
   } catch {}
-  return [...new Set([...ALL_TOOL_DEFINITIONS.map(definition => definition.function.name), ...personal])].sort();
+  // ask_bot is added to the toolset only while a board is open.
+  return [...new Set([...ALL_TOOL_DEFINITIONS.map(definition => definition.function.name), 'ask_bot', ...personal])].sort();
 }
 
 export function permissionsView() {

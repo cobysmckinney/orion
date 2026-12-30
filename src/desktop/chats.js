@@ -762,7 +762,7 @@ export function createChatManager(options) {
         new Set(attachmentIds).size !== attachmentIds.length || attachmentIds.some(id => !chat.staged.has(id))) {
       throw new Error("An attachment is no longer available. Attach it again.");
     }
-    const board = invitees?.length ? bots.invitedBots(text, chat.botId, invitees) : null;
+    const board = invitees?.length ? bots.invitedBots(text, chat.botId, invitees) : bots?.invitationOptions?.(text, chat.botId);
     if (!attachmentIds.length) {
       if (!text.trim()) throw new Error("Enter a message.");
       const { command, argument } = parseInput(text.trim());
