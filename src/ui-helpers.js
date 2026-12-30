@@ -267,6 +267,8 @@ export function createResponseView(ui, hideHostRequests = true) {
       showProse(line);
       line = "";
     },
+    // The host's own words, after a finished reply.
+    append(text) { show(text); },
     discard() {
       if (entry) ui.append(entry, "\n[INCOMPLETE - not saved to model history]");
     },

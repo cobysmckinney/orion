@@ -1880,17 +1880,20 @@ async function verifiedBoard(t, request, responses, independent = false) {
 }
 
 for (const mode of ["native", "bridge"]) {
-  test("a lower sticker price never prevails over a lower delivered total in " + mode, async t => {
+  test("the lead's answer is delivered whole, with the totals from the reports after it, in " + mode, async t => {
     process.env.TOOL_MODE = mode;
     const wrong = "Choose A for $95. A wins. All verified.";
     const { final, events, reply, requests } = await verifiedBoard(t, "Compare the supplier quotes.",
       ["Supplier A: $95 plus a mandatory $18 delivery fee.", "Supplier B: $106 delivered.", wrong]);
     assert.match(requests.at(-1).text, /Arithmetic from reported figures/);
-    assert.match(final, /\$95 \+ \$18 = \$113/);
-    assert.match(final, /B has the lowest delivered price at \$106/);
+    assert.match(requests.at(-1).text, /\$95 \+ \$18 = \$113.*B has the lowest delivered price at \$106/);
+    const note = "Note: Totals from the reports: A $113, B $106.";
+    assert.equal(final, wrong + "\n\n" + note);
     assert.equal(reply.outcome, "Finished");
-    assert.doesNotMatch(JSON.stringify(events), /Choose A|All verified/);
-    assert.ok(JSON.stringify(events).includes("B has the lowest delivered price"));
+    // The answer streams as it arrives, and the note follows it once.
+    const shown = events.filter(event => event.type === "append").map(event => event.text).join("");
+    assert.ok(shown.includes(wrong + "\n\n" + note), shown);
+    assert.equal(JSON.stringify(events).split("Totals from the reports").length, 2);
   });
 }
 
@@ -1916,20 +1919,23 @@ test("independent checks of the same claim remain separate until comparison", as
   assert.match(requests[1].text, /Verify the same claim independently/);
   assert.doesNotMatch(requests[1].text, /Bulletin Alpha|Monday/);
   assert.match(requests[2].text, /Bulletin Alpha.*Bulletin Bravo/);
-  assert.match(final, /dates conflict/);
+  assert.match(requests[2].text, /dates conflict: Monday \(@Cedar\), Friday \(@Maple\)/);
+  assert.equal(final, "The launch date is Friday. Verified.\n\nNote: Date in the reports: Monday (@Cedar), Friday (@Maple).");
   assert.equal(reply.outcome, "Partial");
 });
 
-for (const [task, first, second, gap] of [
-  ["Compare supplier quotes.", "A base USD 95, B delivered USD 106.", "A delivery USD unknown.", /Missing delivery terms/],
-  ["Verify the launch date.", "The day is unknown.", "Waiting for confirmation.", /date is unconfirmed/],
-  ["Check rollout approval.", "Deployment prepared.", "Approval is pending.", /Approval is missing/],
-  ["Compare the reports and cite sources.", "The result is green.", "https://example.invalid/unread", /No supporting source/],
+for (const [task, first, second, gap, note] of [
+  ["Compare supplier quotes.", "A base USD 95, B delivered USD 106.", "A delivery USD unknown.", /Missing delivery terms/, "Still open in the reports: “A delivery USD unknown.” (@Maple)."],
+  ["Verify the launch date.", "The day is unknown.", "Waiting for confirmation.", /date is unconfirmed/,
+    "Still open in the reports: “The day is unknown.” (@Cedar), “Waiting for confirmation.” (@Maple)."],
+  ["Check rollout approval.", "Deployment prepared.", "Approval is pending.", /Approval is missing/, "Still open in the reports: “Approval is pending.” (@Maple)."],
+  ["Compare the reports and cite sources.", "The result is green.", "https://example.invalid/unread", /No supporting source/, "No opened source is recorded for this request."],
 ]) {
-  test("the lead reports an unresolved check for " + task, async t => {
-    const { final, reply } = await verifiedBoard(t, task, [first, second, "Complete and verified. Proceed."]);
-    assert.match(final, gap);
-    assert.doesNotMatch(final, /Complete|Proceed/);
+  test("a gap in the reports reaches the lead before the answer and the user after it for " + task, async t => {
+    const written = "Complete and verified. Proceed.";
+    const { final, reply, requests } = await verifiedBoard(t, task, [first, second, written]);
+    assert.match(requests.at(-1).text, gap);
+    assert.equal(final, written + "\n\nNote: " + note);
     assert.equal(reply.outcome, "Partial");
   });
 }
@@ -1968,8 +1974,9 @@ test("a failed third reviewer leaves the independent price check intact and the 
   assert.match(note, /Incomplete contributions: @Birch\./);
   assert.doesNotMatch(note, /PRIVATE-REVIEW-FAILURE/);
   const final = agent.conversation.at(-1).content;
-  assert.match(final, /date is unconfirmed/);
-  assert.match(final, /B has the lowest delivered price at \$106/);
+  assert.match(note, /date is unconfirmed/);
+  assert.match(note, /B has the lowest delivered price at \$106/);
+  assert.equal(final, "Everything is complete, proceed.\n\nNote: Totals from the reports: A $113, B $106. No report from @Birch.");
   const reply = agent.sessionSnapshot().replyRecords.at(-1);
   assert.equal(reply.outcome, "Partial");
   assert.equal(reply.checkedHandoff, undefined);
@@ -1983,13 +1990,12 @@ test("an unrelated quotation comparison is left to the lead", async t => {
   assert.equal(result.reply.outcome, "Finished");
 });
 
-test("a claimed launch date cannot contradict both independent reports", async t => {
+test("the date both reports give follows an answer that lacks it, and the outcome depends on the reports", async t => {
   const result = await verifiedBoard(t, "Confirm the launch date.", [
     "The release notice says Friday.", "The calendar lists Friday.", "The date is Tuesday. Verified.",
   ], true);
-  assert.equal(result.reply.outcome, "Partial");
-  assert.doesNotMatch(result.final, /Tuesday|Verified/);
-  assert.match(result.final, /date/i);
+  assert.equal(result.reply.outcome, "Finished");
+  assert.equal(result.final, "The date is Tuesday. Verified.\n\nNote: Date in the reports: Friday (@Cedar, @Maple).");
 });
 
 for (const mode of ["native", "bridge"]) {
@@ -2006,10 +2012,10 @@ for (const mode of ["native", "bridge"]) {
     }, { chatDone: { offered: () => true } });
     await agent.submit(text, { board: invitedBots(text, null, ids) });
     assert.equal(requests.length, 3);
-    assert.match(agent.conversation.at(-1).content, /Missing delivery terms/);
+    assert.match(requests.at(-1).text, /Missing delivery terms/);
+    assert.equal(agent.conversation.at(-1).content, wrong + "\n\nNote: Still open in the reports: “A shipping is unknown.” (@Maple).");
     assert.equal(agent.conversation.at(-1).tool_calls, undefined);
     assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
-    assert.doesNotMatch(JSON.stringify(events), /Everything is complete/);
     assert.ok(!events.some(event => event.type === "finished" && event.done));
   });
 }

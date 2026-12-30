@@ -166,15 +166,17 @@ export function installTurnLoop(ctx) {
           policy.interrupt?.(turn, round);
           continue;
         }
-        // A policy can hold a final answer to check it against evidence.
-        // Publish and save the same text. A replacement has no tool calls
-        // and cannot reuse a completion signal from the discarded draft.
-        const checked = policy.reviewAnswer?.(turn, reply, tools);
-        if (typeof checked === "string") {
-          reply = { ...reply, text: checked, message: { role: "assistant", content: checked } };
-          tools.length = 0;
+        // A policy can add a note after a final answer. The answer itself, and
+        // a completion signal that came with it, stay as the model gave them.
+        const noted = policy.noteAnswer?.(turn, reply, tools);
+        view.finish(noted ? noted.answer : reply.text, !noted && tools.length > 0);
+        if (noted) {
+          const note = "\n\n" + noted.note;
+          view.append(note);
+          const rest = reply.text.startsWith(noted.answer) ? reply.text.slice(noted.answer.length) : null;
+          const content = rest === null ? reply.text + note : noted.answer + note + rest;
+          reply = { ...reply, text: content, message: { ...reply.message, content } };
         }
-        view.finish(reply.text, tools.length > 0);
         turn.history.push(storableAssistantMessage(reply.message));
         committed = true;
         if (tools.some((tool) => tool.invalid)) {
