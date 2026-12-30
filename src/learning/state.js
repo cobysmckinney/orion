@@ -63,6 +63,12 @@ function countReflections(state, limit, slots) {
   return { ...state, day, reflections: count + slots };
 }
 
+// Avoid preparing or queuing a review when the allowance is already spent.
+// Another chat can take the last slot, so dispatch still checks under lock.
+export function reflectionSlotAvailable(limit) {
+  return limit > 0 && withBotKnowledge(null, () => !!countReflections(readState(), limit, 1));
+}
+
 export function takeReflectionSlot(limit) {
   return withBotKnowledge(null, () => !!stateStore().update(state => countReflections(state, limit, 1)));
 }

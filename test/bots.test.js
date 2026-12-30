@@ -853,6 +853,29 @@ test("the review stays out of the way: not during a turn, not when learning is o
   await botChatReviewsIdle();
 });
 
+test("a notebook review rechecks learning after waiting for the shared provider", async t => {
+  const { bot, state } = boundChat();
+  t.after(() => state.reviewer.close());
+  const { event, seen } = chatTurn("NO CHANGE");
+  const ready = Promise.withResolvers();
+  let waiting = false;
+  event.withModel = async (_signal, send) => { waiting = true; await ready.promise; return send(); };
+  botsFeature.onRequestFinished(event, { state });
+  const pending = state.reviewer.flush();
+  assert.equal(waiting, true);
+  assert.deepEqual(seen.prompts, []);
+  const { CONFIG_PATH } = await import("../src/constants.js");
+  writeFileSync(CONFIG_PATH, "LEARNING=off\n");
+  ready.resolve();
+  assert.equal(await pending, null);
+  assert.deepEqual(seen.prompts, []);
+  assert.deepEqual(seen.activity, []);
+  assert.equal(bots.pendingChat(bot.id).length, 1);
+  writeFileSync(CONFIG_PATH, "LEARNING=auto\n");
+  assert.equal((await state.reviewer.flush()).status, "unchanged");
+  assert.equal(seen.prompts.length, 1);
+});
+
 test("the review runs by itself once the chat has been quiet", async () => {
   const { bot } = boundChat();
   bots.recordChatExchange(bot.id, { user: "Skip receipts.", reply: "OK." });

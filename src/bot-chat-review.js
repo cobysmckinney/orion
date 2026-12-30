@@ -117,7 +117,7 @@ export function botChatReviewsIdle() { return Promise.allSettled([...inflight]).
 // The reviewer of one chat (one agent). options: idleMs, readConfig (tests).
 //   schedule(botId, hooks)  after a turn of the bot's chat: review once the
 //                           chat has been quiet for idleMs. hooks: { callModel,
-//                           notify, activity } of the finished request.
+//                           withModel, notify, activity } of the finished request.
 //   pause()                 a turn is starting: no review alongside it
 //   flush()                 review now (resolves the result, or null)
 //   close()                 the chat is closing
@@ -142,8 +142,14 @@ export function createChatReviewer({ idleMs = REVIEW_IDLE_MS, readConfig = readL
     const controller = new AbortController();
     state.controller = controller;
     try {
-      const result = await reviewBotChat(botId, { callModel: hooks.callModel, signal: controller.signal });
-      report(result, hooks);
+      const { signal } = controller;
+      const send = () => {
+        signal.throwIfAborted();
+        if (readConfig().mode === "off") return null;
+        return reviewBotChat(botId, { callModel: hooks.callModel, signal });
+      };
+      const result = await (hooks.withModel ? hooks.withModel(signal, send) : send());
+      if (result) report(result, hooks);
       return result;
     } catch (error) {
       if (!controller.signal.aborted) {

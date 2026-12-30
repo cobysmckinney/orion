@@ -5,13 +5,13 @@
 // never overlap, are bounded per day, and are cancelled when the agent quits.
 import { recordDiagnostic } from "../diagnostics.js";
 import { botKnowledge } from "../bot-knowledge.js";
-import { readLearningConfig, takeReflectionSlot, lastCurated } from "./state.js";
+import { readLearningConfig, reflectionSlotAvailable, takeReflectionSlot, lastCurated } from "./state.js";
 import { qualifyTurn, buildDigest, resolvedFailures, workCalls } from "./digest.js";
 import { reflectionPrompt, parseReflection, reviewChars, configuredReviewBudget } from "./reflect.js";
 import { applyProposal } from "./apply.js";
 import { recordSkillUse } from "./skill-store.js";
 import { runCurator } from "./curator.js";
-import { listMemories } from "../memory.js";
+import { memoryView } from "../memory.js";
 import { isCompleted, isFailure } from "../outcomes.js";
 
 export const REFLECTION_MAX_TOKENS = 2_000;
@@ -51,12 +51,9 @@ function recordUsage(info) {
 
 function activeMemories(priorMemoryNames) {
   try {
-    const stored = listMemories();
-    // Reserve every existing name, even if its row won't fit. Keep only
-    // names and the revisions of displayed rows while the reply is pending.
-    for (const memory of stored) priorMemoryNames.add(memory.name);
-    return stored.filter((memory) => memory.status === "active" && memory.auto_recall !== "off");
-  } catch (error) { recordDiagnostic("learning_memories_failed", { error }); return []; }
+    const { memories, generation } = memoryView({ reserveNames: priorMemoryNames });
+    return { memories: memories.filter(memory => memory.status === "active"), generation };
+  } catch (error) { recordDiagnostic("learning_memories_failed", { error }); return { memories: [] }; }
 }
 
 // A cancelled command may only show "cancelled", and the weekly pass
@@ -64,7 +61,7 @@ function activeMemories(priorMemoryNames) {
 function reportPartialCuration(event, result) {
   for (const { name, version, text } of result.updates ?? []) {
     event.notify?.({ kind: "skill", status: "applied", action: "updated", name, version,
-      text: `The skill review stopped after ${result.requests} model requests. ${text} Undo restores ${name}. Restore archived skills separately on the Skills page.` });
+      text: `The skill review stopped after ${result.requests} model requests. Undo restores ${name}. Restore archived skills separately on the Skills page. ${text}` });
   }
   if (result.archived.length || result.suggested) {
     event.notify?.({ kind: "curator", status: result.archived.length ? "applied" : "queued", action: "curated",
@@ -84,6 +81,20 @@ function focusLines(info, reason) {
   return lines;
 }
 
+// Keep the generation and the checks for applying a reply, without retaining
+// the memory bodies while the review waits for the provider.
+function prepareReflection(info, skills, reason, limit) {
+  const usedSkillContents = skills.filter(skill => info.usedSkills?.includes(skill.name));
+  const priorMemoryNames = new Set();
+  const reviewedMemories = new Map();
+  const seenSkills = [];
+  const { memories, generation } = activeMemories(priorMemoryNames);
+  const instructions = reflectionPrompt("", { focus: focusLines(info, reason) });
+  const digest = buildDigest(info, { skills, usedSkillContents, memories,
+    reviewedMemories, seenSkills, maxChars: limit - reviewChars(instructions) });
+  return { prompt: instructions + digest, generation, priorMemoryNames, reviewedMemories, seenSkills };
+}
+
 // options.readConfig: settings source (tests).
 export function createLearner({ readConfig = readLearningConfig } = {}) {
   const state = { running: null, controller: null, turnsSinceMemory: 0, nudged: false, closed: false };
@@ -92,19 +103,33 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     const controller = new AbortController();
     state.controller = controller;
     const started = Date.now();
+    let dispatched = false;
     try {
-      const usedSkillContents = (event.skills ?? []).filter((skill) => info.usedSkills?.includes(skill.name));
-      const priorMemoryNames = new Set();
-      const reviewedMemories = new Map();
-      const seenSkills = [];
-      const limit = (event.reviewBudget ?? configuredReviewBudget)();
-      const instructions = reflectionPrompt("", { focus: focusLines(info, reason) });
-      const digest = buildDigest(info, { skills: event.skills ?? [], usedSkillContents, memories: activeMemories(priorMemoryNames),
-        reviewedMemories, seenSkills, maxChars: limit - reviewChars(instructions) });
-      const prompt = instructions + digest;
-      if (reviewChars(prompt) > limit) return { status: "skipped", reasons: ["context"] };
-      const reply = await event.callModel(prompt, controller.signal, { maxTokens: REFLECTION_MAX_TOKENS });
+      const reviewBudget = event.reviewBudget ?? configuredReviewBudget;
+      const limit = reviewBudget();
+      const { prompt, generation, priorMemoryNames, reviewedMemories, seenSkills } =
+        prepareReflection(info, event.skills ?? [], reason, limit);
+      const chars = reviewChars(prompt);
+      if (!generation || chars > limit) return null;
+      // The provider may have been busy in another chat. Recheck the
+      // prepared request before sending any old memory text or taking a slot.
+      const send = () => {
+        controller.signal.throwIfAborted();
+        const current = readConfig();
+        if (current.mode === "off" || (info.headless && !current.scheduled) || event.canLearn?.() === false) return null;
+        if (generation !== memoryView().generation || chars > reviewBudget()) return null;
+        controller.signal.throwIfAborted();
+        if (current.mode === "suggest") initialMode = "suggest";
+        if (!takeReflectionSlot(current.dailyLimit)) {
+          recordDiagnostic("learning_skipped", { kind: "daily_limit" });
+          return null;
+        }
+        dispatched = true;
+        return event.callModel(prompt, controller.signal, { maxTokens: REFLECTION_MAX_TOKENS });
+      };
+      const reply = await (event.withModel ? event.withModel(controller.signal, send) : send());
       controller.signal.throwIfAborted();
+      if (!reply) return null;
       if (event.canLearn?.() === false) return { status: "skipped", reasons: ["user_review"] };
       const proposal = parseReflection(reply?.text);
       // Like curation, a review may lose permission while it runs, never gain it.
@@ -123,9 +148,10 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       }
       return result;
     } catch (error) {
+      if (controller.signal.aborted) return null;
       recordDiagnostic("learning_reflection_failed", { kind: reason, error });
-      if (!controller.signal.aborted) event.activity?.("Learning: the background review failed; nothing was changed.");
-      return { status: "failed" };
+      event.activity?.("Learning: the background review failed; nothing was changed.");
+      return dispatched ? { status: "failed" } : null;
     } finally {
       if (state.controller === controller) state.controller = null;
     }
@@ -139,12 +165,14 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     }
     curating.add(owner);
     try {
-      const result = await runCurator({ skills: event.skills ?? [], mode: config.mode, dailyLimit: config.dailyLimit, signal,
+      const result = await runCurator({ skills: event.skills ?? [], mode: config.mode, signal, withModel: event.withModel,
+        readDailyLimit: () => readConfig().dailyLimit,
         reviewBudget: event.reviewBudget,
         onPartial: event.notify ? result => reportPartialCuration(event, result) : undefined,
         readMode: () => {
           const latest = readConfig();
-          return (!weekly || latest.curateWeekly) && event.canLearn?.() !== false ? latest.mode : "off";
+          if (weekly && (!latest.curateWeekly || (event.headless && !latest.scheduled))) return "off";
+          return event.canLearn?.() === false ? "off" : latest.mode;
         },
         callModel: (prompt, signal) => event.callModel(prompt, signal, { maxTokens: REFLECTION_MAX_TOKENS * 2 }) });
       if (!result) {
@@ -177,7 +205,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
   }
 
   // event: { kind, outcome, headless, info, conversationId, skills,
-  //          callModel(prompt, signal, { maxTokens }), notify(notice), activity(text) }
+  //          withModel(signal, run), callModel(prompt, signal, { maxTokens }), notify(notice), activity(text) }
   // Returns { started, reason } at once; the reflection runs in the background.
   function onRequestFinished(event) {
     if (state.closed || event.kind !== "turn") return { started: false, reason: "not_a_task" };
@@ -198,12 +226,15 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       return { started: false, reason };
     }
     if (state.running) { recordDiagnostic("learning_skipped", { kind: "busy" }); return { started: false, reason: "busy" }; }
-    if (!takeReflectionSlot(config.dailyLimit)) { recordDiagnostic("learning_skipped", { kind: "daily_limit" }); return { started: false, reason: "daily_limit" }; }
+    if (!reflectionSlotAvailable(config.dailyLimit)) {
+      recordDiagnostic("learning_skipped", { kind: "daily_limit" });
+      return { started: false, reason: "daily_limit" };
+    }
     const unwatch = event.watchReview?.();
     const run = (async () => {
       try {
-        await reflect(event, info, reason, config.mode);
-        if (!state.closed && event.canLearn?.() !== false) await maybeCurate(event, readConfig());
+        const review = await reflect(event, info, reason, config.mode);
+        if (review && !state.closed && event.canLearn?.() !== false) await maybeCurate(event, readConfig());
       } finally {
         state.running = null;
         unwatch?.();

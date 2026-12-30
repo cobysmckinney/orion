@@ -870,6 +870,36 @@ test("curator passes take a daily slot first, curateNow counts against the limit
   assert.equal(learningState().reflections, 2, "a request that started still counts");
 });
 
+test("an exhausted allowance skips preparation, and a cancelled wait cannot start weekly curation", async () => {
+  const { takeReflectionSlot } = await import("../src/learning/state.js");
+  const learner = createLearner({ readConfig: () => ({ mode: "auto", minToolCalls: 1, dailyLimit: 1, curateWeekly: true }) });
+  const gate = Promise.withResolvers();
+  const calls = [];
+  const event = { kind: "turn", outcome: "Finished", skills: await sampleSkills(2), info: { toolLog: [call("read_file")] },
+    withModel: async (_signal, send) => { await gate.promise; return send(); },
+    callModel: async prompt => { calls.push(prompt); return { text: '{"merges":[]}' }; } };
+  assert.equal(learner.onRequestFinished(event).started, true);
+  learner.cancel();
+  gate.resolve();
+  await learner.idle();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(learningState(), {});
+  assert.equal(takeReflectionSlot(1), true);
+  assert.deepEqual(learner.onRequestFinished(event), { started: false, reason: "daily_limit" });
+});
+
+test("a narrower window while waiting for a comparison leaves the allowance and rotation untouched", async () => {
+  queueSkills(24);
+  let limit = 100_000;
+  const calls = [];
+  await assert.rejects(runCurator({ skills: readUserSkills(), reviewBudget: () => limit,
+    withModel: (_signal, send) => { limit = MIN_CONTEXT_CHARS; return send(); },
+    callModel: async prompt => { calls.push(prompt); return { text: '{"merges":[]}' }; } }), /input limit changed/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(learningState(), {});
+  assert.equal(curatorOffset(), 0);
+});
+
 // --- Safety --------------------------------------------------------------------------------
 
 test("unsafe skills are rejected: secrets, approval bypass, Gizmo settings, built-in names, oversize", () => {
@@ -1274,6 +1304,34 @@ function twoGroupModel(fail = () => ({ text: "invalid second merge" })) {
     return { text: JSON.stringify({ skill: skill() }) };
   };
 }
+
+test("a stopped merge names the Undo target and archive recovery before a long list of sources", async () => {
+  const { saveSkillText } = await import("../src/learning/skill-store.js");
+  const into = "active-schedule-procedure";
+  const from = Array.from({ length: 8 }, (_, index) => ("schedule-" + index).padEnd(61, "x"));
+  for (const name of [into, ...from, "other-task", "similar-task"]) {
+    saveSkillText({ name, description: "Local checklist.", body: "Check the schedule." });
+  }
+  const notices = [];
+  const learner = createLearner({ readConfig: () => ({ mode: "auto", dailyLimit: 1 }) });
+  const model = curatorModel({ merges: [{ into, from }, { into: "other-task", from: ["similar-task"] }],
+    skill: prompt => {
+      if (prompt.includes("### other-task")) throw new Error("second merge failed");
+      return skill();
+    } });
+  await assert.rejects(learner.curateNow({ skills: readUserSkills(), notify: notice => notices.push(notice),
+    callModel: model.callModel }), /second merge failed/);
+  assert.equal(notices.length, 1);
+  const notice = learnedNotice(notices[0], 1);
+  assert.equal(notice.text.length, 300);
+  assert.match(notice.text, /stopped after 3 model requests/);
+  assert.match(notice.text, /Undo restores active-schedule-procedure\. Restore archived skills separately on the Skills page\./);
+  assert.ok(notices[0].text.includes(from.at(-1)));
+  const chat = applyChatEvent({ ...createChat("chat-aaaaaaaaaaaa"), hydrated: true }, { type: "learned", notice });
+  const { undoable, name, version } = chat.entries.at(-1).learned;
+  assert.deepEqual([undoable, name, version], [true, into, 2]);
+  assert.equal(lastCurated(), 0);
+});
 
 test("an invalid second weekly merge reports the saved first merge with Undo and keeps the group due", async t => {
   const { undoFromDesktop, unarchiveFromDesktop } = await import("../src/desktop/learning-data.js");
@@ -1866,6 +1924,154 @@ function scriptedAgent({ rounds = 5, reflect, beforeReply, dependencies = {} } =
   const agent = createAgent(ui, { executeLlmCall: api, loadCustomTools: async () => [custom("check_spooler", () => ({ content: "Running" }))], ...dependencies });
   return { agent, ui, sent };
 }
+
+function reviewSettings({ mode = "auto", weekly = 1, limit = 3, context = 100_000 } = {}) {
+  config(`LEARNING=${mode}\nLEARNING_CURATE_WEEKLY=${weekly}\nLEARNING_MIN_TOOL_CALLS=1\nLEARNING_DAILY_LIMIT=${limit}\nMAX_CONTEXT_CHARS=${context}\n`);
+}
+
+// Two real chats share a provider. A foreground turn can finish while the
+// other chat holds the background slot. Release only the indicated request.
+async function competingChats(t, held, merges = []) {
+  const gates = new Map(held.map(name => [name, Promise.withResolvers()]));
+  const calls = [], prompts = [];
+  const agents = [];
+  t.after(async () => {
+    for (const gate of gates.values()) gate.resolve();
+    await Promise.all(agents.map(agent => agent.quit()));
+    await learningIdle();
+  });
+  async function start(chat) {
+    let step = 0, merge = 0;
+    async function respond(request, prompt, reply) {
+      const name = chat + " " + request;
+      calls.push(name);
+      prompts.push(prompt);
+      await gates.get(name)?.promise;
+      return final(JSON.stringify(reply));
+    }
+    const instance = scriptedAgent({ dependencies: { executeLlmCall: async messages => {
+      const prompt = messages[0]?.content;
+      if (isReflection(messages)) return respond("reflection", prompt, { action: "none" });
+      if (prompt?.startsWith("GIZMO SKILL CURATOR: MERGE")) return respond("merge " + ++merge, prompt, { skill: skill() });
+      if (prompt?.startsWith("GIZMO SKILL CURATOR")) return respond("comparison", prompt, { merges });
+      return step++ === 0 ? toolCall("check_spooler") : final();
+    } } });
+    agents.push(instance.agent);
+    await instance.agent.start();
+    return instance;
+  }
+  const a = await start("A"), b = await start("B");
+  await a.agent.submit("Check the first schedule.");
+  await new Promise(setImmediate);
+  await b.agent.submit("Check the second schedule.");
+  return { a, b, calls, prompts, release: async name => {
+    gates.get(name).resolve();
+    await new Promise(setImmediate);
+  } };
+}
+
+for (const change of ["quit", "off", "weekly off", "lower limit", "another review", "unchanged"]) {
+  test(`a queued weekly comparison checks permission and charges only at dispatch · ${change}`, async t => {
+    reviewSettings();
+    await sampleSkills(2);
+    const { a, calls, release } = await competingChats(t, ["A reflection", "B reflection"]);
+    assert.deepEqual(calls, ["A reflection"]);
+    await release("A reflection");
+    assert.deepEqual(calls, ["A reflection", "B reflection"]);
+    const waiting = learningState();
+    if (change === "quit") await a.agent.quit();
+    if (change === "quit" || change === "weekly off") reviewSettings({ weekly: 0 });
+    if (change === "off") reviewSettings({ mode: "off" });
+    if (change === "lower limit") reviewSettings({ limit: 2 });
+    if (change === "another review") {
+      const { takeReflectionSlot } = await import("../src/learning/state.js");
+      assert.equal(takeReflectionSlot(3), true, "waiting has not reserved the last slot");
+    }
+    await release("B reflection");
+    await learningIdle();
+    const expected = ["A reflection", "B reflection"];
+    if (change === "unchanged") expected.push("A comparison");
+    assert.deepEqual(calls, expected);
+    assert.equal(learningState().reflections, change === "another review" ? 3 : expected.length);
+    assert.equal(Boolean(learningState().lastCurateAttempt), change === "unchanged");
+    assert.equal(Boolean(lastCurated()), change === "unchanged");
+    assert.equal(waiting.reflections, 2);
+    assert.equal(waiting.lastCurateAttempt, undefined);
+  });
+}
+
+for (const change of ["quit", "off", "withdrawal", "lower limit"]) {
+  test(`a queued reflection spends no review if it cannot start · ${change}`, async t => {
+    reviewSettings({ weekly: 0 });
+    const { b, calls, release } = await competingChats(t, ["A reflection"]);
+    const waiting = learningState();
+    if (change === "quit") await b.agent.quit();
+    if (change === "withdrawal") await b.agent.submit("Do not remember this.");
+    if (change === "off") reviewSettings({ weekly: 0, mode: "off" });
+    if (change === "lower limit") reviewSettings({ weekly: 0, limit: 1 });
+    await release("A reflection");
+    await learningIdle();
+    assert.deepEqual(calls, ["A reflection"]);
+    assert.equal(learningState().reflections, 1);
+    assert.equal(waiting.reflections, 1);
+  });
+}
+
+for (const change of ["Forget", "disable recall", "edit", "unchanged"]) {
+  test(`a queued reflection checks the memory generation before sending · ${change}`, async t => {
+    const { deleteMemory, memoryRevision, setMemoryRecall } = await import("../src/memory.js");
+    reviewSettings({ weekly: 0 });
+    const saved = saveMemory(meetingDay);
+    const { calls, prompts, release } = await competingChats(t, ["A reflection"]);
+    assert.deepEqual(calls, ["A reflection"]);
+    assert.match(prompts[0], /meeting-day \(fact\): Meeting day/);
+    if (change === "Forget") deleteMemory(meetingDay.name);
+    if (change === "disable recall") await setMemoryRecall(meetingDay.name, memoryRevision(readMemory(meetingDay.name)), false);
+    if (change === "edit") writeFileSync(saved.path, readFileSync(saved.path, "utf8").replace("Meeting day", "New meeting day"));
+    await release("A reflection");
+    await learningIdle();
+    assert.deepEqual(calls, change === "unchanged" ? ["A reflection", "B reflection"] : ["A reflection"]);
+    if (change === "unchanged") assert.match(prompts[1], /meeting-day \(fact\): Meeting day/);
+    assert.equal(learningState().reflections, calls.length);
+  });
+}
+
+test("a queued reflection that exceeds the new serialized budget is skipped without a charge", async t => {
+  const { saveSkillText } = await import("../src/learning/skill-store.js");
+  reviewSettings({ weekly: 0 });
+  for (let i = 0; i < 72; i++) saveSkillText({ name: "check-queue-" + i, description: '"'.repeat(150), body: "Check the schedule." });
+  const { calls, prompts, release } = await competingChats(t, ["A reflection"]);
+  assert.deepEqual(calls, ["A reflection"]);
+  assert.ok(prompts[0].length < MIN_CONTEXT_CHARS && requestChars(prompts[0]) > MIN_CONTEXT_CHARS);
+  reviewSettings({ weekly: 0, context: MIN_CONTEXT_CHARS });
+  await release("A reflection");
+  await learningIdle();
+  assert.deepEqual(calls, ["A reflection"]);
+  assert.equal(learningState().reflections, 1);
+});
+
+test("a queued second merge respects a weekly opt-out and counts only the requests sent", async t => {
+  reviewSettings();
+  await sampleSkills(4);
+  const groups = [{ into: "sample-00", from: ["sample-01"] }, { into: "sample-02", from: ["sample-03"] }];
+  const { a, calls, release } = await competingChats(t, ["A merge 1", "B reflection"], groups);
+  const sent = ["A reflection", "A comparison", "A merge 1"];
+  assert.deepEqual(calls, sent);
+  await release("A merge 1");
+  sent.push("B reflection");
+  assert.deepEqual(calls, sent);
+  assert.equal(readSkillFile("sample-00").meta.version, 2);
+  reviewSettings({ weekly: 0 });
+  await release("B reflection");
+  await learningIdle();
+  assert.deepEqual(calls, sent);
+  assert.equal(learningState().reflections, 3);
+  assert.equal(lastCurated(), 0);
+  assert.equal(readSkillFile("sample-02").meta.version, 1);
+  const notices = a.ui.events.filter(event => event[0] === "learned").map(event => event[1]);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].text, /2 model requests/);
+});
 
 test("a qualifying task triggers exactly one non-blocking reflection that learns a skill", async () => {
   let release;
