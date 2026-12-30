@@ -45,8 +45,8 @@ function callsWith(...specs) {
   return finishReply({ role: "assistant", content: null, tool_calls: specs.map(([name, args = {}]) => ({ id: `id-${++callId}`, type: "function", function: { name, arguments: JSON.stringify(args) } })) }, "tool_calls");
 }
 const report = (fields) => callsWith(["submit_report", { status: "complete", summary: "Done.", ...fields }]);
-async function agentWith(api, ui = mockUi()) {
-  const agent = createAgent(ui, { executeLlmCall: api, loadCustomTools: async () => [] });
+async function agentWith(api, ui = mockUi(), tools = []) {
+  const agent = createAgent(ui, { executeLlmCall: api, loadCustomTools: async () => tools });
   await agent.start();
   return { agent, ui };
 }
@@ -256,6 +256,57 @@ test("Gizmo's failed edit is settled by a subagent's later edit of the same file
   assert(!second.events.some((event) => event[0] === "message" && /Failed or did not run/.test(String(event[2]))));
   two.agent.quit();
 });
+
+for (const [scenario, status, proceed] of [
+  ["failed", "failed", false],
+  ["blocked", "blocked", false],
+  ["missed edit", "partial", false],
+  ["unknown effect", "partial", false],
+  ["refused retry", "partial", false],
+  ["missing citation", "partial", true],
+  ["retried edit", "complete", true],
+]) {
+  test(`a worker's report gates the next change in the same reply: ${scenario} (#1106)`, async t => {
+    const path = `sequence-${scenario}.txt`;
+    const directory = `after-${scenario}`;
+    writeFileSync(join(workspace, path), "old text\n");
+    const reply = callsWith(["delegate_task", { agent: "worker", task: "Make the changes" }],
+      ["make_directory", { path: directory }]);
+    const redo = redoingWorker(path);
+    const rootReplies = scenario === "refused retry" ? [callsWith(["change_record"]), reply] : [reply];
+    const { api } = router({
+      root: () => rootReplies.shift() ?? final(),
+      child: sub => {
+        if (scenario === "failed") throw new Error("Could not start the task");
+        if (scenario === "blocked") return report({ status: "blocked" });
+        if (scenario === "missing citation") return report({ findings: [{ key: "test", value: "value", refs: ["unread"] }] });
+        if (scenario === "retried edit") return redo(sub);
+        if (sub.rounds) return report();
+        if (scenario === "missed edit") return callsWith(["edit_file", { path, old_str: "absent", new_str: "new" }]);
+        return callsWith(["change_record"]);
+      },
+    });
+    const change = { name: "change_record", execute: () => ({ outcome_unknown: true }),
+      definition: { type: "function", effect: "mutating", function: { name: "change_record", description: "Fixture",
+        parameters: { type: "object", properties: {}, additionalProperties: false } } } };
+    const { agent } = await agentWith(api, mockUi(), [change]);
+    t.after(() => agent.quit());
+    await agent.submit("Ask a worker, then create a folder");
+    const [result] = reports(agent);
+    assert.equal(result.status, status);
+    if (scenario === "unknown effect") assert.equal(result.changes[0].state, "outcome_unknown");
+    if (scenario === "refused retry") {
+      assert.equal(result.blocked_retries, 1);
+      assert.deepEqual(result.changes, []);
+    }
+    if (scenario === "missed edit") assert.equal(result.changes[0].state, "not_executed");
+    if (scenario === "retried edit") assert.equal(result.changes[0].retried, true);
+    const receipts = agent.conversation.filter(message => message.role === "tool").slice(-2);
+    assert.deepEqual(receipts.map(message => message.tool_call_id), reply.message.tool_calls.map(call => call.id));
+    assert.equal(existsSync(join(workspace, directory)), proceed);
+    assert.equal(JSON.parse(receipts[1].content).not_executed ?? false, !proceed);
+  });
+}
 
 // ------------------------------------------------------ access and budget --
 

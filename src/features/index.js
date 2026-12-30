@@ -183,6 +183,10 @@
 //                JPEG file the call produced for the model to look at (a page
 //                screenshot). It is sent with the next model request only and
 //                never stored in the conversation.
+//   wait:        { toolName: (args, result) => "unmet" | "waiting" | null }.
+//                For a successful read with a boolean satisfied field,
+//                "unmet" means a prerequisite is missing. "waiting" also
+//                allows polling ongoing work again. Both stop later changes.
 //   observation: { toolName: (args, result) => key | null }, optional. A call
 //                that looks at something that changes (a browser tab's
 //                outline or text) names what it looked at; a later
@@ -243,6 +247,7 @@ import optionalSkills from "./optional-skills.js";
 import { loadWindowsAdminPack } from "./windows-admin.js";
 import { declareInteractiveWebRoute } from "../web-routing.js";
 import { declareToolPresentations } from "../tool-presentation.js";
+import { declareToolWaits } from "../tool-results.js";
 import { declareApprovalFormats } from "../ui-helpers.js";
 import { declareCommandTools } from "../approvals.js";
 import { declareJobKinds } from "../schedule.js";
@@ -280,7 +285,10 @@ declareInteractiveWebRoute(FEATURES.find((feature) => feature.webRoute)?.webRout
 // How each feature's tool calls read (see `present` above). Declared for every
 // feature imported here, even one unavailable in this process: a label is
 // plain metadata, and a saved conversation may show that feature's steps.
-for (const feature of ALL_FEATURES) declareToolPresentations(feature.present);
+for (const feature of ALL_FEATURES) {
+  declareToolPresentations(feature.present);
+  declareToolWaits(feature.wait);
+}
 
 // How the approvals of feature tools read and are decided (formatApproval and
 // shellCommand on their definitions), and what list_scheduled_tasks shows of

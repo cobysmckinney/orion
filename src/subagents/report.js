@@ -5,6 +5,7 @@
 // evidence, never from the model's own account.
 import { resolveAbsPath } from "../paths.js";
 import { wasRetried } from "../task-evidence.js";
+import { isToolFailure, unsettledChange } from "../tool-results.js";
 import { toolDefinition, param } from "../features/tool-definition.js";
 
 export const SUBMIT_REPORT_NAME = "submit_report";
@@ -48,7 +49,7 @@ function pathForms(ref) {
 // (a Map kept for the run) links that file back to its URLs, so extracting
 // it makes the URLs citable too.
 export function readSources(tool, result, downloads = null) {
-  if (!result || typeof result !== "object" || result.error) return [];
+  if (!result || typeof result !== "object" || isToolFailure(result, tool)) return [];
   const args = tool.args ?? {};
   let ref = null;
   if (tool.name === "read_file" && typeof result.content === "string") ref = args.path ?? args.filename;
@@ -152,7 +153,7 @@ export function buildReport(outcome, { profile, observed, changes, blockedRetrie
   }
   // Effects the host could not confirm keep the task from being complete.
   // An attempt the subagent then redid is not one of them.
-  const unsettled = changes.filter((change) => change.state !== "verified" && change.state !== "submitted" && !change.retried);
+  const unsettled = changes.filter(unsettledChange);
   if (unsettled.length) gaps.push(`${unsettled.length} change${unsettled.length === 1 ? "" : "s"} by this subagent failed, did not run, or had an unknown outcome.`);
   if (blockedRetries > 0) {
     gaps.push(`${blockedRetries} change${blockedRetries === 1 ? " was" : "s were"} not run: a matching earlier change has an unknown effect. Inspect its target before retrying.`);
@@ -167,6 +168,8 @@ export function buildReport(outcome, { profile, observed, changes, blockedRetrie
     findings,
     gaps: gaps.slice(0, MAX_GAPS + 10),
     changes,
+    // A refused retry has no action of its own in changes.
+    ...(blockedRetries > 0 && { blocked_retries: blockedRetries }),
     source_verification: "tool_result_only",
     ...stats,
   };
