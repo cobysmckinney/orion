@@ -1,1 +1,1 @@
-When several bots work together, both partners see the same role suggestion. Inviting another bot partway through a task keeps the roles already shared.
+When several bots work together, both partners see the same role suggestion, even if another chat finishes while they work. If space is tight, Gizmo skips new suggestions to leave room for everyone’s answer.

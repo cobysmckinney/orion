@@ -111,6 +111,30 @@ test("a four-person board spends both partners' hint slots together, newest agre
   assert.equal(stored(), saved, "hint selection is local to the board");
 });
 
+test("issued roles survive count updates but not a new agreement with the same words", async t => {
+  const f = fixture(t);
+  f.offer();
+  assert.equal(await f.flush(), "saved");
+  const [original] = teamworkView().pairs;
+  const slots = new Map();
+  const issued = teamGuidance(original.members, { slots })(a);
+  assert.ok(issued);
+  const refresh = () => teamGuidance(original.members, { slots, available: [] });
+  for (let i = 0; i < 2; i++) {
+    await recordTeamTask(board(), () => true);
+    assert.equal(refresh()(a), issued);
+    assert.equal(refresh()(b), issued);
+  }
+  await assert.rejects(decideTeamwork(original.id, "forget"), /changed/);
+  await decideTeamwork(teamworkView().pairs[0].id, "forget");
+  f.tomorrow();
+  f.offer();
+  assert.equal(await f.flush(), "saved");
+  assert.equal(teamGuidance(original.members)(a), issued);
+  assert.equal(refresh()(a), "");
+  assert.equal(refresh()(b), "");
+});
+
 test("Suggest requires an explicit choice, preserves the old roles and refuses stale actions", async t => {
   saveConfig({ LEARNING: "suggest" });
   const f = fixture(t);
