@@ -345,7 +345,8 @@ function postOf(report) {
     ...report.gaps].filter(Boolean).join("\n").trim();
   if (!text) return blocked("This bot returned no findings.");
   if (report.truncated || text.length > MAX_BOT_POST) {
-    return { status: "partial", truncated: true, message: text.slice(0, MAX_BOT_POST - 1).toWellFormed() + "…" };
+    const message = text.length > MAX_BOT_POST ? excerpt(text, MAX_BOT_POST - 1) : text;
+    return { status: "partial", truncated: true, message };
   }
   return { status: report.status, message: text };
 }

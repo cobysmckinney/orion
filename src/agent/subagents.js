@@ -23,6 +23,7 @@ import { createAgentToolHandlers } from "../agent-tools.js";
 import { buildRequestMessages, toolResultMessage } from "../protocol.js";
 import { CLIENT_NOTE_PREFIX, measureRequest, fitActiveTurn, leanResults } from "../context.js";
 import { memoryIndexText } from "../memory.js";
+import { MAX_BOT_POST } from "../bot-handoff.js";
 import { featureContextCategories } from "../features/index.js";
 import { readProviders, matchModel, providerToolMode, isProviderDisabled } from "../providers.js";
 import { recordDiagnostic } from "../diagnostics.js";
@@ -444,13 +445,7 @@ export function installSubagents(ctx) {
     }
     const stats = { rounds: child.stats.rounds, tool_calls: child.stats.tool_calls, duration_ms: Date.now() - started };
     const report = buildReport(outcome, { profile, observed: child.observed, changes: changesFrom(child.taskEvidence, child.ownActions),
-      blockedRetries: child.blockedRetries, stats });
-    // The report limit can truncate even a plain final answer. A reader
-    // may use an excerpt, but it cannot stand in for a completed draft.
-    if (boardMessage && String(outcome.submission?.summary ?? "").trim().length > report.summary.length) {
-      report.truncated = true;
-      if (report.status === "complete") report.status = "partial";
-    }
+      blockedRetries: child.blockedRetries, stats, postLimit: boardMessage ? MAX_BOT_POST : undefined });
     recordDiagnostic("subagent_finished", { kind: profile.builtIn ? profile.name : "custom", outcome: report.status,
       rounds: stats.rounds, tool_calls: stats.tool_calls, duration_ms: stats.duration_ms, depth: child.depth });
     if (!boardMessage) child.sink.activity(`Finished (${report.status}) after ${stats.rounds} replies and ${stats.tool_calls} tool calls`);
