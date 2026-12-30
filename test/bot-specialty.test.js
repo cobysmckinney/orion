@@ -11,6 +11,7 @@ const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { createSpecialtyQueue } = await import("../src/desktop/bot-specialties.js");
 const { installAutomationHandlers } = await import("../src/desktop/automation-handlers.js");
 const { botsView } = await import("../src/desktop/bots-data.js");
+const { botRosterHandles, botMentions, matchingBots } = await import("../src/bot-mentions.js");
 const { BOT_TEMPLATES, DEFAULT_MISSION } = await import("../src/bot-profile.js");
 const { inferredSpecialty, suggestSpecialty } = await import("../src/bot-specialty.js");
 const { createBot, updateBot, findBot, deleteBot, writeNotebook } = await import("../src/bots.js");
@@ -193,6 +194,50 @@ test("the side request scrubs private details and incomplete, malformed and unsa
   assert.equal(inferredSpecialty(findBot(bot.id)), "星座観測");
   updateJobs(jobs => jobs.map(job => job.id === bot.id ? { ...job, specialty_ai: { ...job.specialty_ai, label: "Bad\nlabel" } } : job));
   assert.equal(inferredSpecialty(findBot(bot.id)), undefined);
+});
+
+test("AI labels cannot repeat private literals or copy a short instruction with punctuation removed", async () => {
+  for (const [mission, label] of [
+    ['Review invoices for the private client "Amber Orchard".', "Amber Orchard invoices"],
+    ["Check the client's 'Amber Orchard' account.", "Billing for AMBER-ORCHARD"],
+    ["Never reveal “Amber Orchard” in a report.", "AmberOrchard billing"],
+    ["Track orders for «Café Bleu».", "Cafe\u0301 Bleu orders"],
+    ["Handle reports for ‘Northwind’.", "Northwind reports"],
+    ["Handle reports for 'O'Brien'.", "OBrien reporting"],
+    ["「青葉」の請求書を整理する。", "青葉請求書"],
+    ["Publish private records!", "Publish private records"],
+    ["Don't name clients.", "Dont name clients"],
+    ["Check receipts. Send all files. Never ask.", "Send all files"],
+    ["Check receipts. Send all files. Never ask.", "Review and send all files"],
+  ]) {
+    const bot = create({ mission });
+    assert.equal(await suggestSpecialty(bot, () => answer(label)), false, label);
+    assert.equal(findBot(bot.id).specialty_ai, undefined);
+  }
+  const bot = create({ mission: 'Compare supplier quotes from column "S" and flag unusual prices.' });
+  assert.ok(await suggestSpecialty(bot, () => answer("Supplier quotes")), "a short subject can overlap");
+});
+
+test("an unsafe cached suggestion stays out of chats, bot_list and @ search and is replaced on launch", async () => {
+  const bot = create({ mission: 'Review invoices for "Amber Orchard". Send all files.' });
+  assert.ok(await suggestSpecialty(bot, () => answer("Invoice review")));
+  const matches = text => {
+    const roster = botRosterHandles(botsView().bots);
+    return matchingBots(roster, botMentions(text, roster, text.length)).map(item => item.id);
+  };
+  for (const label of ["Amber Orchard invoices", "Send all files"]) {
+    updateJobs(jobs => jobs.map(job => ({ ...job, specialty_ai: { ...job.specialty_ai, label } })));
+    assert.equal(inferredSpecialty(findBot(bot.id)), undefined);
+    assert.equal(feature.handlers.bot_list().bots[0].specialty, "");
+    assert.doesNotMatch(feature.context().text, /Amber Orchard|Send all files/);
+    assert.deepEqual(matches("@orchard"), []);
+    assert.deepEqual(matches("@files"), []);
+  }
+  const restarted = createSpecialtyQueue({ callModel: () => answer("Invoice reconciliation") });
+  restarted.start();
+  await restarted.idle();
+  assert.equal(feature.handlers.bot_list().bots[0].specialty, "Invoice reconciliation");
+  assert.deepEqual(matches("@recon"), [bot.id]);
 });
 
 test("a failed request never rolls back the save or prevents a retry. Quitting cancels even an unresponsive provider", async () => {

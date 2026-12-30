@@ -32,13 +32,39 @@ function promptFor(mission) {
   ].join("\n");
 }
 
-// Refuse a redistributed instruction, including a quoted command the
-// profile tried to pass off as a label. Short subject names can overlap.
+// Compare words without letting punctuation, accents or case hide a copy.
+// Keep the original spelling for display.
+function comparisonText(text) {
+  return text.normalize("NFKD").toLowerCase().replace(/[\p{M}\p{Cf}]/gu, "")
+    .replace(/(?<=\p{L})['’](?=\p{L})/gu, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function includesQuotedText(role, mission) {
+  // Apostrophes inside words do not open or close a quotation.
+  const quoted = /"[^"]+"|“[^”]+”|„[^“]+“|«[^»]+»|「[^」]+」|『[^』]+』|`[^`]+`|(?<![\p{L}\p{M}\p{N}])['‘].*?['’](?![\p{L}\p{M}\p{N}])/gu;
+  const compact = role.replaceAll(" ", "");
+  for (const [literal] of mission.normalize("NFKC").matchAll(quoted)) {
+    const name = comparisonText(literal).replaceAll(" ", "");
+    if (!name) continue;
+    // A single letter (e.g. column "A") must match a whole word.
+    if (name.length === 1 ? role.split(" ").includes(name) : compact.includes(name)) return true;
+  }
+  return false;
+}
+
+// A subject like "supplier quotes" can overlap. Reject three consecutive
+// copied words and private literals even when the model adds its own words.
 function copiesInstructions(label, mission) {
-  const role = label.toLowerCase();
-  const text = mission.trim().toLowerCase();
-  if (text === role || (role.split(" ").length >= 4 && text.includes(role))) return true;
-  return [...text.matchAll(/["'“‘`]([^"'”’`\n]+)["'”’`]/gu)].some(match => match[1].trim() === role);
+  const role = comparisonText(label);
+  const text = comparisonText(mission);
+  if (role === text || includesQuotedText(role, mission)) return true;
+  const parts = role.split(" ");
+  const padded = ` ${text} `;
+  for (let i = 0; i + 2 < parts.length; i++) {
+    if (padded.includes(` ${parts[i]} ${parts[i + 1]} ${parts[i + 2]} `)) return true;
+  }
+  return false;
 }
 
 // Keep the checks on read too. A malformed optional field must never
