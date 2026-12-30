@@ -96,7 +96,7 @@
     "src/desktop/renderer/Splash.jsx": "e8379eaa8558a2edfab2d3c22ad06fb7e13ac5b2e5413b00bdb95e02c86d1e27",
     "src/desktop/renderer/SubagentsSettings.jsx": "86f5d1880c068294aa168da8f73d084beabebe8d39ec3548883aca1b4a9e6fb3",
     "src/desktop/renderer/SuggestionInput.jsx": "7f5fd0c1c6d61769da042dfe92ec092d383c63f2c9061ded34f8004b65c21439",
-    "src/desktop/renderer/TaskQueue.jsx": "3d43cee60b3c92cb6cbaaeb1f0ee6e9503fc6097901e9c31c301dc67249c8060",
+    "src/desktop/renderer/TaskQueue.jsx": "d62e5e8009c5b61119eccc8621345cd78336a81533e3929f1ae92b3dfc063ec8",
     "src/desktop/renderer/TaskThread.jsx": "f8fb68accaedf0a4fa492dfbf2a070190aa1b1bac6d0c15a793ec8cb3bd63811",
     "src/desktop/renderer/TeamworkSettings.jsx": "e823cd06d59c98c7f3fc79eb2dbed8cea539e544e3054f5914594ce947e0cc23",
     "src/desktop/renderer/Tour.jsx": "d103c18dad70904f329eff9f2b57da64679a16f5e1a67b7b9dd5c457e9dbb6e0",
@@ -223,9 +223,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-DCrhcrev.js": "a8101e13ce2ac4a0b59e68c712524e4e1c4642cfbda9c2d8b9f8de1150e97e70",
+    "assets/index-DTHmBzb0.js": "f822e1be9491b4c82803b9a5f4704ace4ef86ccc4d169ad8dee251bab9b713df",
     "assets/index-ueosE1R6.css": "e4458977b2a17b98788af6f1cb1fededd0724dd4f2d04bfdcbf03697c3be0dfd",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "237e865122c4795fadeb5dccdfa8e217d46f85f79ea095d2da178096527a1440"
+    "index.html": "f8cd8477c8182591f5247129f0bee28cd6f4d073867e216415de3e68012562b5"
   }
 }

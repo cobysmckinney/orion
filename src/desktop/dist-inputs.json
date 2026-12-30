@@ -87,7 +87,7 @@
     "src/desktop/renderer/Splash.jsx": "e8379eaa8558a2edfab2d3c22ad06fb7e13ac5b2e5413b00bdb95e02c86d1e27",
     "src/desktop/renderer/SubagentsSettings.jsx": "86f5d1880c068294aa168da8f73d084beabebe8d39ec3548883aca1b4a9e6fb3",
     "src/desktop/renderer/SuggestionInput.jsx": "7f5fd0c1c6d61769da042dfe92ec092d383c63f2c9061ded34f8004b65c21439",
-    "src/desktop/renderer/TaskQueue.jsx": "3d43cee60b3c92cb6cbaaeb1f0ee6e9503fc6097901e9c31c301dc67249c8060",
+    "src/desktop/renderer/TaskQueue.jsx": "d62e5e8009c5b61119eccc8621345cd78336a81533e3929f1ae92b3dfc063ec8",
     "src/desktop/renderer/TaskThread.jsx": "f8fb68accaedf0a4fa492dfbf2a070190aa1b1bac6d0c15a793ec8cb3bd63811",
     "src/desktop/renderer/TeamworkSettings.jsx": "e823cd06d59c98c7f3fc79eb2dbed8cea539e544e3054f5914594ce947e0cc23",
     "src/desktop/renderer/Tour.jsx": "d103c18dad70904f329eff9f2b57da64679a16f5e1a67b7b9dd5c457e9dbb6e0",
@@ -213,7 +213,7 @@
   },
   "outputs": {
     "assets/index.css": "f61816feb9383f38068872ced7d0bbad13e3aaef3b58e0612a97d65af63c26a2",
-    "assets/index.js": "537abaf735c629d386b7d56957ab5b45de4b0fc65d365d2bbcbd7c52d8ae8b09",
+    "assets/index.js": "44cc5d64d0c8859279ee1452a72681a9ce2675105d80bcc0594e3896c9e46d22",
     "assets/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "aa4ddf2037fef9f67b5e4e0b74ad21aea0e003b0067a18bd7cce77b5ff088a60"

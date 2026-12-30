@@ -109,7 +109,7 @@ export default [
   }),
   chats('taskQueue', 'chats:task-queue', {
     params: [chat()], returns: 'Task queue',
-    notes: 'Pending messages for the active conversation. Files are shown by name only.',
+    notes: 'Pending messages for the active conversation. Files are shown by name only. Each item has an opaque revision covering its instructions and file references. Edits still require the queue revision.',
   }),
   chats('enqueue', 'chats:enqueue', {
     params: [chat(), arg('conversationId', v.string({ nonBlank: true, max: 160 })), arg('id', v.string({ pattern: 'REPLY_ID' })),

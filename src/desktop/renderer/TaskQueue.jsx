@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { api } from './chat-actions.js';
-import { Button, ConfirmButton, useLoader } from './ui.jsx';
+import { Button, ConfirmButton, CopyButton, useLoader } from './ui.jsx';
 import { Icon } from './Icons.jsx';
 import { EditorDialog, EditorForm, useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
@@ -15,17 +15,31 @@ const holds = {
   folder: 'This chat opened in a different folder. Check the tasks and attachments before using it. You can also remove them.',
 };
 
-function QueueEditor({ item, save, close }) {
+function QueueEditor({ item, revision, request, save, close }) {
   const [text, setText] = useState(item.text);
-  return <EditorForm onSubmit={() => save(text)} onCancel={close} submitLabel="Save task" savingLabel="Saving…"
-    submitDisabled={!text.trim() && !item.files.length}>
+  // Keep the original item and draft across refreshes. Only borrow a newer
+  // queue revision when this exact task is still waiting, unchanged.
+  const current = request.data?.items.find(entry => entry.id === item.id);
+  const pending = current?.status === 'pending';
+  const conflict = !pending || !item.revision || item.revision !== current.revision;
+  const blocked = conflict || !!request.error || (!text.trim() && !item.files.length);
+  return <EditorForm onSubmit={() => !blocked && save(text)} onCancel={close} submitLabel="Save task" savingLabel="Saving…"
+    submitDisabled={blocked} actions={conflict && text && <CopyButton text={text} label="Copy draft" />}>
     <h2>Edit queued task</h2>
     <label className="field">
       <span>Instructions</span>
       <textarea autoFocus rows={7} maxLength={50000} value={text} onChange={event => setText(event.target.value)} />
-      {!!item.files.length && <small>Attached to this task · {item.files.join(', ')}</small>}
+      {!conflict && !!item.files.length && <small>Attached to this task · {item.files.join(', ')}</small>}
     </label>
-    <p className="subtext">Only pending tasks can change. Pause the queue first to keep this task from starting.</p>
+    <LoadError request={request} label="queued tasks" />
+    {conflict ? <>
+      <p role="alert">{pending ? 'This task or its files changed.' : 'This task is no longer pending.'} Copy your draft before cancelling.</p>
+      {pending && <details><summary>Current task</summary>
+        {current.text && <p className="queue-instructions">{current.text}</p>}
+        {!!current.files.length && <p>Files · {current.files.join(', ')}</p>}
+      </details>}
+    </> : !request.error && request.data.revision !== revision ? <p role="status">The queue changed. This task is unchanged.</p> :
+      <p className="subtext">Only pending tasks can change. Pause the queue first to keep this task from starting.</p>}
   </EditorForm>;
 }
 
@@ -33,11 +47,11 @@ function QueueDialog({ chatId, pending, close }) {
   const request = useLoader(() => api.chats.taskQueue(chatId), pending?.revision, chatId);
   const [edit, setEdit] = useState(null);
   const queue = request.data;
-  const apply = async (action, id = null, text = '', revision = queue.revision) => {
+  const apply = async (action, id = null, text = '') => {
     const files = action === 'pick' ? await api.chats.attachDialog(chatId) : [];
     if (action === 'pick' && !files.length) return;
     try {
-      const changed = await api.chats.editQueue(chatId, revision, action === 'pick' ? 'files' : action, id, text, files.map(file => file.id));
+      const changed = await api.chats.editQueue(chatId, queue.revision, action === 'pick' ? 'files' : action, id, text, files.map(file => file.id));
       request.setData(changed);
       setEdit(null);
       // Resuming can immediately surface an approval. Return focus to
@@ -45,14 +59,14 @@ function QueueDialog({ chatId, pending, close }) {
       if (action === 'resume') close();
     } catch (error) {
       await Promise.allSettled(files.map(file => api.chats.removeAttachment(chatId, file.id)));
-      request.reload();
+      await request.reload();
       throw error;
     }
   };
   const { run, saving, error } = useSubmission(apply);
   const cancel = () => { if (!saving) { if (edit) setEdit(null); else close(); } };
   return <EditorDialog label="Task queue" className="task-dialog queue-dialog" onCancel={cancel}>
-    {edit ? <QueueEditor item={edit} close={cancel} save={text => apply('edit', edit.id, text, edit.revision)} /> :
+    {edit ? <QueueEditor item={edit.item} revision={edit.revision} request={request} close={cancel} save={text => apply('edit', edit.item.id, text)} /> :
       <>
         <div className="spread">
           <h2>Task queue</h2>
@@ -83,7 +97,7 @@ function QueueDialog({ chatId, pending, close }) {
               {!!item.files.length && <p className="caption">Files · {item.files.join(', ')}</p>}
               <div className="wrap-row">
                 {item.status === 'pending' && <>
-                  <Button small disabled={saving} onClick={() => setEdit({ ...item, revision: queue.revision })}>Edit</Button>
+                  <Button small disabled={saving} onClick={() => setEdit({ item, revision: queue.revision })}>Edit</Button>
                   <Button small disabled={saving} onClick={() => run('pick', item.id)}>{item.files.length ? 'Replace files…' : 'Attach files…'}</Button>
                   {!!item.files.length && !!item.text && <Button small disabled={saving} onClick={() => run('files', item.id)}>Clear files</Button>}
                   {queue.items.length > 1 && <>

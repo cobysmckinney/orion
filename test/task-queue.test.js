@@ -100,6 +100,43 @@ test("a busy chat can queue, edit, reorder and cancel independent tasks with the
   assert.equal(calls.length, 3);
 });
 
+test("an item revision survives another task finishing but detects edits and same-name file replacements", async t => {
+  const gate = Promise.withResolvers();
+  const queued = Promise.withResolvers();
+  let calls = 0;
+  const { manager, id, chat, add, edit, view } = await desktop(t, async () => {
+    await (++calls === 1 ? gate : queued).promise;
+    return final("Done");
+  });
+  const original = manager.submit(id, "Start").done;
+  await until(() => calls === 1);
+  await add("First in line");
+  const attach = content => stageAttachmentFromBytes(chat.staged, "report.txt", Buffer.from(content)).id;
+  await add("Summarize", [attach("first")]);
+  gate.resolve();
+  await original;
+  await until(() => calls === 2);
+  await edit("pause");
+  const before = view();
+  const item = before.items[1];
+  assert.match(item.revision, /^[a-f0-9]{64}$/);
+  assert.deepEqual(item.files, ["report.txt"]);
+  queued.resolve();
+  await until(() => chat.pending?.count === 1);
+  const after = view();
+  assert.notEqual(after.revision, before.revision);
+  assert.deepEqual(after.items, [item]);
+  await assert.rejects(manager.taskQueues.edit(id, before.revision, "edit", item.id, "Stale", []), /queue changed/);
+  const edited = await edit("edit", item, "Revised");
+  assert.notEqual(edited.items[0].revision, item.revision);
+  const replaced = await edit("files", item, "", [attach("second")]);
+  const anotherCopy = await edit("files", item, "", [attach("second")]);
+  assert.notEqual(replaced.items[0].revision, edited.items[0].revision);
+  assert.notEqual(anotherCopy.items[0].revision, replaced.items[0].revision);
+  assert.deepEqual({ ...anotherCopy.items[0], revision: item.revision, text: item.text }, item);
+  assert.equal(calls, 2);
+});
+
 test("a changed attachment blocks the queue until reviewed, including after an app restart", async t => {
   let saved = null;
   const store = { load: () => structuredClone(saved), save: data => { saved = structuredClone(data); } };

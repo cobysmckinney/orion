@@ -137,6 +137,9 @@ export function queueView(queue, { owner, host, folder }) {
     { from: queue.folder, to: folder, check: folderCheck(queue.revision, folder) } : null;
   return { revision: queue.revision, paused, ...(review && { review }), items: queue.items.map((item, index) => ({
     id: item.id, text: item.text, files: item.files.map(file => file.name), addedAt: item.addedAt,
+    // A new copy can have the same display name. Compare the full references
+    // without giving the renderer their storage paths or content hashes.
+    revision: fileRevision(JSON.stringify(item)),
     status: !index && item.claim ? stale ? "uncertain" : "running" : "pending",
   })) };
 }
