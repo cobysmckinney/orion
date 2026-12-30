@@ -83,7 +83,7 @@ async function waitUntil(condition, ms, interval = 25) {
 //   onStatus(summary)              after every chats:status event
 //   onRun(event)                   a chat's task started or ended (src/desktop/attention.js):
 //                                  { type: "start", chatId } or { type: "finished", chatId,
-//                                  title, outcome, background, reason }; titles and
+//                                  title, outcome, background, reason, covered? }; titles and
 //                                  outcomes only, never conversation text
 //   background                     src/desktop/background.js registry: chats
 //                                  that keep working after the window closes
@@ -134,8 +134,18 @@ export function createChatManager(options) {
   // Restoring a saved session takes time. A later selection, even of the
   // current bot, should win while that work finishes in the background.
   let openingToShow = null;
-  // Whether the window shows the chat rather than a page over it (setInView).
+  // A selection can sit behind History or a whole-window Browser or Files
+  // panel. It counts as read only when the window is also in front.
   let chatInView = true;
+  const chatOnScreen = () => chatInView && onScreen() === true;
+  const visibleChatId = () => chatOnScreen() ? activeChatId : null;
+
+  function acknowledgeVisibleChat() {
+    const chat = chats.get(activeChatId);
+    if (!chat?.unseen || !chatOnScreen()) return false;
+    chat.unseen = false;
+    return true;
+  }
 
   // The limit is read (from ~/.edith/config, in the desktop) when a message is
   // sent and after a settings change; status events reuse that value instead
@@ -332,14 +342,14 @@ export function createChatManager(options) {
         chat.finishedQueueTurn = true;
         // Automatic continuations do not come through run().
         if (!chat.submitting) queueMicrotask(() => afterRun(chat));
-        chat.unseen = chat.id !== activeChatId;
+        chat.unseen = chat.id !== visibleChatId();
         // A chat finishing without a window cannot be seen: no Done by Gizmo.
         modelDoneRule.finished(chat, event.done === true && !handoffs.drainingChat(chat.id));
         chat.lastActivity = now();
         persistList();
         // A task finishing without a window is reported once it is saved (finishInBackground).
         if (!handoffs.drainingChat(chat.id)) {
-          reportRun({ type: "finished", chatId: chat.id, title: titleOf(chat), outcome: event.outcome, background: false, reason: null });
+          reportRun({ type: "finished", chatId: chat.id, title: titleOf(chat), outcome: event.outcome, background: false, reason: null, covered: !chatInView });
         }
         break;
       default: return;
@@ -621,9 +631,8 @@ export function createChatManager(options) {
       }
     }
     if (!activeChatId) activeChatId = createChat().id;
-    // The handoffs above were noted before the active chat was known. The
-    // window opens on that chat, so what it finished is not unseen.
-    chats.get(activeChatId).unseen = false;
+    // The handoffs above were noted before the active chat was known.
+    acknowledgeVisibleChat();
     handoffs.commitHandoffs(records);
     handoffs.watchBackground();
   }
@@ -926,12 +935,11 @@ export function createChatManager(options) {
     return recent(open.filter((chat) => !chat.botId)) ?? recent(open);
   }
 
-  // Every selection sees the result and starts the agent if needed, including
-  // the automatic selection when the previous item is done or closed.
+  // This also runs for automatic selection when the previous chat closes.
   function showChat(chat) {
     openingToShow = null;
     activeChatId = chat.id;
-    chat.unseen = false;
+    acknowledgeVisibleChat();
     startWhenNeeded(chat);
   }
 
@@ -1008,7 +1016,7 @@ export function createChatManager(options) {
     return "";
   }
   const modelDoneRule = createModelDone({
-    enabled: modelDoneOn, onScreen: () => chatInView && onScreen(), browserWaiting, activeChatId: () => activeChatId, blocked: modelDoneBlocked,
+    enabled: modelDoneOn, onScreen: chatOnScreen, browserWaiting, activeChatId: () => activeChatId, blocked: modelDoneBlocked,
     settle: (chat) => {
       settle(chat.id, true, { byModel: true });
       // The window offers Undo, as for a Done the user chose.
@@ -1033,16 +1041,17 @@ export function createChatManager(options) {
     noteShownChat();
     const shown = activeChatId === null ? null : chats.get(activeChatId);
     if (shown) modelDoneRule.shown(shown);
+    if (acknowledgeVisibleChat()) emitStatus();
   }
 
   // The renderer shows the chat (true) or a page over it, such as Settings
   // or History (false): opening a page leaves the chat.
   function setInView(showing) {
     if (typeof showing !== "boolean") throw new Error("Invalid view state.");
-    if (showing === chatInView) return showing;
+    if (!showing && !chatInView) return false;
     chatInView = showing;
-    const shown = activeChatId === null ? null : chats.get(activeChatId);
-    if (shown) showing ? modelDoneRule.shown(shown) : modelDoneRule.left(shown);
+    if (showing) windowShown();
+    else modelDoneRule.left(chats.get(activeChatId));
     return showing;
   }
 
@@ -1569,7 +1578,7 @@ export function createChatManager(options) {
     // The outreach record already prevents replay. Leave the saved report
     // marker intact in case a previous on-demand run still needs confirming.
     if (!chat.agent.postMessage({ label: FOLLOW_UP, note, text, artifactId })) return false;
-    chat.unseen = chat.id !== activeChatId;
+    chat.unseen = chat.id !== visibleChatId();
     chat.lastOutcome = null;
     chat.lastActivity = now();
     const listed = persistList();
@@ -1765,7 +1774,7 @@ export function createChatManager(options) {
   });
 
   const reports = createBotReports({
-    chats, bots, botChat, isWorking, isQuitting: () => quitting, activeChatId: () => activeChatId, now, emitStatus,
+    chats, bots, botChat, isWorking, isQuitting: () => quitting, activeChatId: visibleChatId, now, emitStatus,
     // A report saved in the already listed conversation is reachable even
     // if saving the new title or activity time fails.
     persistList: (chat) => !store || persistList() ||
@@ -1774,7 +1783,7 @@ export function createChatManager(options) {
   const handoffs = createBackgroundHandoff({
     chats, background, pollMs: backgroundPollMs, now, loadSession, isWorking, hasTask, titleOf, reportRun, recordChat,
     persistList, emitStatus, keepIdleConversations, ensureStarted, run, restoreConversation,
-    isConfigured: () => configured, activeChatId: () => activeChatId,
+    isConfigured: () => configured, activeChatId: visibleChatId,
     markQuitting: () => { markQuitting(); teamChats?.cancel(); },
   });
 

@@ -234,6 +234,8 @@ export function App() {
 
   useChatEvents(dispatch, setToast);
   useSnapshots(store, dispatch);
+  // Report a restored whole-window panel before ready() selects a chat.
+  useEffect(() => { api.chats.inView?.(page === 'chat' && !solo)?.catch?.(() => {}); }, [page, solo]);
   const start = useCallback(async () => {
     const { activeChatId, restore: handed } = await api.ready();
     const view = await api.chats.list();
@@ -324,8 +326,6 @@ export function App() {
   });
   // Gizmo marked a chat Done: the notice offers Undo (#748).
   useEffect(() => { if (store.doneByOrion) handlers.showDoneByOrion(store.doneByOrion); }, [store.doneByOrion]);
-  // Leaving the chat for a page (Settings, Usage, ...) counts as leaving it.
-  useEffect(() => { api.chats.inView?.(page === 'chat')?.catch?.(() => {}); }, [page]);
   const activity = useMemo(() => {
     const own = (chat?.activity ?? []).filter(entry => chat?.reasoning || entry.role !== 'THINKING');
     return [...store.globalActivity, ...own].sort((a, b) => a.at - b.at);

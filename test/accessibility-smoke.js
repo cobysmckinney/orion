@@ -1043,6 +1043,7 @@ async function checkDictationPanels() {
         } else await click('#panel-wide');
         await until(`!!document.getElementById('panel-chat')?.offsetHeight && !${button}.offsetHeight`, `${panel} covers the composer`);
         await nextPaint();
+        assert.equal(await js("a11yDemo.chatVisible"), false, `${panel} alone leaves chat results unread`);
         assert.deepEqual(await resources(), released, `${panel} releases the microphone and context without waiting for startup`);
         await until(`${button}.disabled && ${idle}`, 'hiding the controls discards only the preview and stops the timer');
         if (starting) await js(`${mic}.worklet.resolve()`);
@@ -1050,6 +1051,7 @@ async function checkDictationPanels() {
         else await click('#panel-chat');
         await until(`innerWidth >= 1180 && ${split} && ${idle}`, `the original draft returns beside ${panel}`);
         await nextPaint();
+        assert.equal(await js("a11yDemo.chatVisible"), true, `the chat is visible beside ${panel}`);
         assert.deepEqual(await resources(), released, 'no late connection, second release or restart on return');
       }
     }

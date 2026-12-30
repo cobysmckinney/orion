@@ -341,6 +341,21 @@ test("after a restart the chat on screen is not marked unseen; the others that f
   assert.equal(summaryOf(next.manager, other).status, "done");
   await next.manager.quitAll({ timeoutMs: 2000 });
 });
+
+test("a restored window with a panel covering the chat leaves its background result unread (#1158)", async () => {
+  const { listPath } = setup();
+  const id = "chat-010101010101";
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id }] });
+  const background = { others: () => [{ pid: 3001, alive: false, chats: [{ id, done: false }] }], remove() {} };
+  const { manager } = processOver(listPath, { background });
+  manager.setInView(false);
+  assert.equal(manager.start(), id);
+  await until(() => settledDown(manager), "the background result is restored");
+  assert.equal(summaryOf(manager, id).status, "error");
+  manager.setInView(true);
+  assert.equal(summaryOf(manager, id).status, "idle");
+});
+
 test("a chat that only shows a picker is not background work when the window closes (#161)", async () => {
   const env = twoProcesses();
   const gate = deferred();

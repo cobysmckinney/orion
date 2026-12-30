@@ -54,9 +54,9 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `close(chatId)` | `{ closed, sessionId, activeChatId }` | End session keeps a specialist open while busy, with staged files or browser notes, or if its messages and reports could not be saved. The window checks drafts and failed sends first. Closing a general chat cancels work (bounded, 5 s) and saves a checkpoint. Closing the active chat activates the most recently used remaining chat (open ones first). Closing the last chat opens a new one. |
 | `rename(chatId, title)` | `ChatSummary` | Sets a custom title (kept across restarts). |
 | `settle(chatId, settled = true)` | `{ settled, activeChatId }` | Marks the work Done or, with `false`, brings it back (Undo). Completing the active session opens an empty one with Gizmo. Rejects for a specialist, while the session is busy or when it has no conversation. Sending a message in a finished session brings it back. When Gizmo needs room for more work, the oldest finished session closes if it is idle and off screen. |
-| `inView(showing)` | `showing` | Whether the window shows the chat (`true`) or a page over it, such as Settings or Usage (`false`): a boolean, validated in the preload and main. Showing a page leaves the chat, which may let Gizmo mark it Done (see Done by Gizmo). |
+| `inView(showing)` | `showing` | Whether the window shows the chat (`true`) or a page or whole-window panel covers it (`false`). Covering the chat counts as leaving it, which may let Gizmo mark it Done (see Done by Gizmo). |
 | `delete(chatId)` | `{ deleted, activeChatId }` | Delete in the chat's menu, after the renderer has asked the user: closes the chat without saving it and deletes every saved record of its conversation. The active chat is replaced by a new chat first. Rejects for a bot's chat or while the chat works; rejects after closing when a record could not be deleted. |
-| `activate(chatId)` | `Snapshot` | Marks the chat shown (clears `done`/unseen) and returns its snapshot. |
+| `activate(chatId)` | `Snapshot` | Selects the chat and returns its snapshot. Clears unseen results only when the chat is visible in a focused window. |
 | `snapshot(chatId)` | `Snapshot` | Without changing the active chat. |
 | `openSession(sessionId, here = false)` | `ChatSummary` | Opens a saved conversation in a new chat, or activates the chat that already has it open. Asked again while that chat is still opening, it resolves (or rejects) with the first call. `here` resumes a session from another workspace in this one (otherwise rejects with `...different workspace...`). |
 | `newConversation(chatId)` | ChatSummary | Start a separate general chat or save an idle specialist conversation and begin a fresh one with the same owner. |
@@ -853,11 +853,12 @@ batched per chat). Events without `chatId` are global.
   session (`run_shell_elevated`); the header shows "Admin session" with a close
   button (`closeAdmin`).
   `awaitingApproval` is the badge count. `done`/`error` are unseen results of a
-  chat that finished while not active (`error` = an outcome that failed or did
+  chat that finished out of view (`error` = an outcome that failed or did
   not end properly (`isFailure` in `src/outcomes.js`: `Needs attention`,
   `Failed`, `Timed out` and the others it rates as bad, and any word it does
-  not know), or a failed start); `activate` returns it to `idle`, and so does becoming the
-  active chat because the one shown was settled or closed. `working` counts
+  not know), or a failed start). An unseen result returns to `idle` when the
+  chat is visible in a focused window, including after automatic selection
+  when another chat was settled or closed. `working` counts
   working + awaiting chats. `sessionId` is the chat's current recovery record
   (null until it has a conversation); for a chat not started since launch
   (`ready: false`, `status: 'idle'`) it is the session it will reopen.
@@ -949,8 +950,9 @@ choice, or its task ends. A notification carries the chat's title and the
 kind of help needed or how the task ended. It omits replies, prompt text,
 web addresses and certificate details. Clicking it brings the
 window forward on that chat (`show-chat`); with no window it opens Gizmo
-again. Nothing fires while the window is focused; focusing it resets what was
-already told. Bots' unattended runs never reach it (the scheduler notifies
+again. A failed task also gets a notification without a taskbar flash if a
+page or whole-window panel covers the chat in a focused window. Focusing the
+window resets what was already told. Bots' unattended runs never reach it (the scheduler notifies
 for them). `notifyChats: false` turns all of it off. On Windows, Electron's
 notifications are used once a Start Menu shortcut carries Gizmo's
 AppUserModelID (`src/desktop/app-identity.js`); until then the notification
@@ -1001,7 +1003,7 @@ A window opened while another process is finishing chats restores them with
   `true`; the chat stays `background` until that process reports it.
 - When the task ends, `background` becomes `false`, the conversation is
   restored from its recovery record, and the chat is `unseen` unless it is
-  the active one. A SYSTEM message says why if it did not simply finish:
+  visible in a focused window. A SYSTEM message says why if it did not simply finish:
   it needed an answer after the window closed, it was stopped, or the other
   process exited first. Those cases (other than a stop) set `outcome` to
   `Needs attention`.

@@ -9,6 +9,11 @@ let api;
 const listeners = new Set();
 
 function wrap(value) {
+  const inView = value.chats.inView;
+  value.chats.inView = showing => {
+    window.a11yDemo.chatVisible = showing;
+    return inView(showing);
+  };
   const onEvent = value.chats.onEvent;
   value.chats.onEvent = (callback) => {
     listeners.add(callback);

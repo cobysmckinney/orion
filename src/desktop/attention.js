@@ -1,6 +1,7 @@
 // Tells the user when a chat needs them while Gizmo is not in front: a chat
 // starts waiting for an approval, answer or browser input, or a task ends (also a task that
 // ends after the window closed and this process finished it alone).
+// A failure behind a page or a whole-window panel also gets a notice.
 //
 // It flashes the taskbar entry and raises one notification per chat per run,
 // with the chat's title and how the task ended: never reply or prompt text.
@@ -11,6 +12,8 @@
 //   notify({ title, body, chatId })   one OS notification
 //   enabled()     Settings, General: "Tell me when a chat needs me"
 //   windowless()  this process finishes chats after its window closed
+
+import { isFailure } from "../outcomes.js";
 
 const APPROVAL = "awaiting_approval";
 
@@ -77,8 +80,8 @@ export function createAttentionNotifier({ attending, flash, notify, enabled = ()
       notified.delete(event.chatId);
       if (!on()) return;
       if (event.background) { raise(event.chatId, event.title, outcomeText(event.outcome, event.reason)); return; }
-      if (!away()) return;
-      safely(flash);
+      if (away()) safely(flash);
+      else if (!event.covered || !event.outcome || !isFailure(event.outcome)) return;
       // One notification per run: a run that already asked for an approval
       // while the user was away does not notify again for its end.
       if (!alreadyTold) raise(event.chatId, event.title, outcomeText(event.outcome));
