@@ -62,7 +62,10 @@ export function installLearningHook(ctx) {
     return { userText: turn.userText, toolLog: turn.toolLog, corrections, usedSkills,
       // The digest's correction cues can include the original request
       // out of order. Preserve the applied sequence for specialist chats.
-      ...(botChat && { appliedUpdates: turn.appliedUpdates, notebookDirectionsOnly: notebookDirectionsOnly(ctx, turn) }),
+      ...(botChat && { appliedUpdates: turn.appliedUpdates, notebookDirectionsOnly: notebookDirectionsOnly(ctx, turn),
+        // Includes a restriction in an update that was replaced before it was
+        // read. Text that only can't be edited inline is no restriction.
+        restricted: !!turn.reviewedDirection?.private && turn.reviewedDirection.uneditable === undefined }),
       replyId: turn.replyRecord?.id, feedback: turn.feedback,
       reviewCorrection: !!turn.reviewedDirection || !!turn.suggested || !!current.knowledgeDeclined || ctx.knowledgeHolds.length > 0,
       finalText: finalReply(turn.history, Math.max(0, start)) };

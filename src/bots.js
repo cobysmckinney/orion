@@ -900,10 +900,35 @@ export function runReportPost(run = {}) {
 export const MAX_PENDING_EXCHANGES = 12;
 const EXCHANGE_CHARS = 1_500;
 
-const exchangeText = (value) => {
-  const text = redactText(String(value ?? "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")).trim();
+const exchangeText = (value) => redactText(String(value ?? "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")).trim();
+const replyText = (value) => {
+  const text = exchangeText(value);
   return text.length > EXCHANGE_CHARS ? `${text.slice(0, EXCHANGE_CHARS - 1)}…` : text;
 };
+
+// Stands in for words the queue may not keep. A review must know that the user
+// said something after a rule, even when it cannot know what.
+export const WITHHELD = "(The user withdrew, restricted or said something here that was not kept. It may change anything said before it.)";
+const PART_LEFT_OUT = "(Part of this message was left out here. It may change anything said before it.)\n";
+
+// A long message takes two entries, its start and its end, so one paste
+// cannot push out the messages before it. Whatever was left out is marked.
+// replyId: the saved reply that a lesson from this message is shown under.
+function messageEntries({ user, reply, replyId, context, withheld }) {
+  if (withheld) return [{ user: WITHHELD, reply: "", context: true }];
+  const text = exchangeText(user);
+  const extra = { ...(isReplyId(replyId) && { replyId }), ...(context && { context: true }) };
+  if (!text) return [];
+  if (text.length <= EXCHANGE_CHARS) return [{ user: text, reply: replyText(reply), ...extra }];
+  const all = text.length <= 2 * EXCHANGE_CHARS;
+  const end = all ? text.slice(EXCHANGE_CHARS) : PART_LEFT_OUT + text.slice(PART_LEFT_OUT.length - EXCHANGE_CHARS);
+  return [{ user: text.slice(0, EXCHANGE_CHARS), reply: "", ...extra }, { user: end, reply: replyText(reply), ...extra }];
+}
+// A review that cannot see everything may suggest a lesson, never save it.
+const incomplete = (entry) => entry.user === WITHHELD || entry.user.startsWith(PART_LEFT_OUT);
+
+// A message that waits for a review of its own, not context for another.
+export const awaitsReview = (entry) => !entry.reviewed && !entry.context;
 
 const validExchange = (entry) => entry && typeof entry === "object" && typeof entry.user === "string" && entry.user &&
   typeof entry.reply === "string" && typeof entry.at === "string" && !Number.isNaN(Date.parse(entry.at));
@@ -917,7 +942,7 @@ function readPendingChat(id) {
   catch (error) { throw new Error(`Could not read the bot's queued chat (${error.code ?? "read failed"}); it was left unchanged.`, { cause: error }); }
 }
 
-// The queued exchanges, oldest first: [{ at, user, reply, replyId? }]. A queue that
+// The queued exchanges, oldest first: [{ at, user, reply, replyId?, context? }]. A queue that
 // cannot be read is shown to reviews as empty and left as it is.
 export function pendingChat(id) {
   try { return readPendingChat(id); } catch { return []; }
@@ -939,40 +964,41 @@ function changePendingChat(id, change) {
   return exchanges;
 }
 
-// A single turn can contain both standing directions and one-off requests.
-// Queue them together under the same lock so a review sees all of them.
-// reviewOnly marks wording that is no rule by itself. It stays apart from
-// the rules, so the review reads a one-off request as its own message.
-export function recordChatExchanges(id, entries, mode = readNotebookLearning().mode, now = Date.now()) {
+// Queues the messages of one turn together under the same lock, so a review
+// sees all of them in order. An entry with context: true was handled already.
+// It is kept only behind a message that waits for review, to show what the
+// user said after it. With learning off no words are kept. replaces: when the
+// entry that openChatTurn put in for these messages was added.
+export function recordChatExchanges(id, entries, mode = readNotebookLearning().mode, now = Date.now(), replaces) {
   requireBot(id);
-  const additions = [];
-  for (const { user, reply, replyId, reviewOnly } of entries) {
-    const said = exchangeText(user);
-    if (!said) continue;
-    // Keep adjacent directions of the same kind together. A paragraph
-    // with twelve sentences needn't evict the bot's whole queue.
-    const prior = additions.at(-1);
-    if (prior && !reply && !prior.reply && prior.replyId === replyId && !!prior.reviewOnly === !!reviewOnly &&
-        prior.user.length + 2 + said.length <= EXCHANGE_CHARS) {
-      prior.user += "\n\n" + said;
-    } else {
-      additions.push({ user: said, reply: exchangeText(reply), ...(isReplyId(replyId) && { replyId }), ...(reviewOnly && { reviewOnly: true }) });
-      if (additions.length > MAX_PENDING_EXCHANGES) additions.shift();
-    }
-  }
-  if (!additions.length) return pendingChat(id);
-  return changePendingChat(id, (exchanges) => {
+  const additions = entries.flatMap(messageEntries);
+  if (!additions.length && !replaces) return pendingChat(id);
+  return changePendingChat(id, (current) => {
     requireBot(id);
+    const exchanges = current.some(entry => entry.at === replaces) ? current.filter(entry => entry.at !== replaces) : current;
     // The idle timer may run in a different mode, even after a restart.
     mode = learningMode(mode, readNotebookLearning().mode);
-    if (mode === "off") return exchanges;
     // Reviews clear through a timestamp. Assign it under the queue lock so
     // two windows writing in the same millisecond get distinct cutoffs.
     const previous = exchanges.at(-1);
     const start = previous ? Math.max(now, Date.parse(previous.at) + 1) : now;
-    return [...exchanges, ...additions.map((entry, index) =>
-      ({ at: new Date(start + index).toISOString(), ...entry, mode }))].slice(-MAX_PENDING_EXCHANGES);
+    const queue = [...exchanges];
+    const said = mode === "off" && additions.length ? messageEntries({ withheld: true }) : additions;
+    for (const [index, entry] of said.entries()) {
+      if (entry.context && !queue.some(awaitsReview) || entry.user === WITHHELD && queue.at(-1).user === WITHHELD) continue;
+      queue.push({ at: new Date(start + index).toISOString(), ...entry, mode: incomplete(entry) ? "suggest" : mode });
+    }
+    return queue.length === exchanges.length ? exchanges : queue.slice(-MAX_PENDING_EXCHANGES);
   });
+}
+
+// A turn is starting. Until it finishes, or if it never does (a quit, a
+// crash, /new), a waiting rule already shows that the user said more. Returns
+// when the entry was added, or null if none was needed.
+export function openChatTurn(id) {
+  const before = pendingChat(id).at(-1)?.at;
+  const last = recordChatExchanges(id, [{ withheld: true }]).at(-1);
+  return last && last.at !== before ? last.at : null;
 }
 
 // Queues one exchange of the bot's chat. Returns the queue.
@@ -1008,7 +1034,7 @@ export function markChatReviewed(id, through) {
 }
 
 export function chatExchangeLines(exchanges) {
-  return exchanges.map((entry) => `[${new Date(entry.at).toLocaleString()}] USER: ${entry.user}` +
+  return exchanges.map((entry) => `[${new Date(entry.at).toLocaleString()}] USER${entry.context ? " (context only)" : ""}: ${entry.user}` +
     (entry.reply ? `\n  BOT: ${clipLine(entry.reply, EXCHANGE_CHARS)}` : "")).join("\n");
 }
 

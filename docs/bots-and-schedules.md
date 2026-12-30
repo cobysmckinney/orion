@@ -427,11 +427,17 @@ Gizmo and each specialist can still recall their own conversations and scheduled
 
 ### Learning from messages
 
-In **Auto** and **Suggest**, a specialist can review completed exchanges after 90 seconds of quiet. Gizmo keeps up to 12 pending entries in `~/.orion/bots/<id>.chat.json`, with each side limited to 1,500 characters and likely credentials redacted. You can add directions while the bot works. For example, “Always skip newsletters” followed by “Sort by date” keeps both rules. A correction such as “Use a green cover instead” replaces the earlier rule about the cover. When it isn’t clear which rule you mean, the bot keeps them all in the order you gave them. The reviewer looks for lasting preferences and corrections. It skips one-time requests, turns that already suggested a change and directions the bot already saved. A stopped, paused or failed task leaves the queue unchanged.
+In **Auto** and **Suggest**, a specialist can review completed exchanges after 90 seconds of quiet. Gizmo keeps up to 12 pending entries in `~/.orion/bots/<id>.chat.json` with likely credentials redacted. A message longer than 3,000 characters keeps its start and its end, and the gap is marked. Replies are cut to 1,500 characters. When the list is full, the oldest entry goes first.
+
+You can add directions while the bot works. The reviewer reads your messages in the order you sent them, and later words win. After “Always use an orange cover”, saying “Change it to green” or “Forget that rule” leaves no orange rule to save. “Always use a table for short lists” and “Always use a table for long lists” can both be saved. If the reviewer can’t tell which rule you changed, it’s told to leave the rules in question out.
+
+The reviewer looks for lasting preferences and corrections and skips one-time requests. If Gizmo already offered your correction for approval, or the bot saved it, the reviewer sees it only to understand what changed. Messages such as “Don’t save this”, “Off the record”, “Keep this confidential” or “Leave your notebook alone” keep the whole exchange out.
+
+If the list already holds messages when you ask Gizmo not to save something, stop a task or turn learning off, it adds only a note that you said something more. Your words stay out. The same happens if the task fails, pauses or never finishes. The reviewer is told to leave out any earlier rule you may have changed, and a change it proposes with such a note or gap always waits for your approval, even in **Auto**. Say a rule again if you still want it.
 
 By default, review proposed standing instructions under **Memory → Pending changes** or on the bot’s **Skills** page, alongside its skill and memory suggestions. Explicitly choosing **Auto** lets the specialist save them with **View** and **Undo** in chat. Undo works while that change is current. Older versions stay available under **Memory → Standing instructions → Versions**.
 
-Each review uses one request from the shared [daily learning limit](configuration.md#learning_daily_limit). A later edit takes precedence over a proposal. **Off** stops new reviews and leaves messages out of the queue. An exchange recorded while proposals needed review still needs it if you later switch to Auto or restart Gizmo.
+Each review uses one request from the shared [daily learning limit](configuration.md#learning_daily_limit). A later edit takes precedence over a proposal. **Off** stops new reviews and keeps your words out of the queue. An exchange recorded while proposals needed review still needs it if you later switch to Auto or restart Gizmo.
 
 Unattended runs never receive pending exchanges as instructions. They use the same learning preference for any new lesson. To give a specialist standing instructions yourself, edit them in **Memory** or ask it to save the change. Do this for a rule that names an email address, because Gizmo leaves personal details out of the review.
 
