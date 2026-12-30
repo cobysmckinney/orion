@@ -61,12 +61,28 @@ async function submit(args, { signal, headless, scheduled, subagent } = {}) {
   return readReceipt(response, report.digest);
 }
 
+function limitReached(response) {
+  const message = "The shared Gizmo issue limit was reached. No issue was filed.";
+  // Only the relay's whole seconds, bounded by the longest rolling window.
+  // Older relays can omit the header. Never echo unexpected header text.
+  const header = response.headers.get("Retry-After");
+  if (!/^[1-9]\d{0,4}$/.test(header) || Number(header) > 86_400) return refused(message);
+  const seconds = Number(header);
+  const wait = new Intl.DurationFormat("en", { style: "long" }).format({
+    hours: Math.floor(seconds / 3600), minutes: Math.floor(seconds / 60) % 60, seconds: seconds % 60,
+  });
+  return {
+    ...refused(`${message} Wait at least ${wait}. Trying again requires a new request and a new approval.`),
+    retry_after_seconds: seconds,
+  };
+}
+
 async function readReceipt(response, digest) {
   try {
     const { bytes, truncated } = await readLimited(response, 512);
     if (truncated) return uncertain();
     const receipt = JSON.parse(bytes.toString("utf8"));
-    if (response.status === 429 && receipt.error === "limited") return refused("The Gizmo issue limit was reached. No issue was filed.");
+    if (response.status === 429 && receipt.error === "limited") return limitReached(response);
     if (response.status === 400 && receipt.error === "invalid") return refused("The reporting service rejected this report. No issue was filed.");
     if (response.status === 409 && receipt.error === "changed") return refused("The reporting service uses different wording. No issue was filed. Check for a Gizmo update.");
     if (response.status === 503 && receipt.error === "unavailable") return refused("The Gizmo reporting service is unavailable. No issue was filed.");

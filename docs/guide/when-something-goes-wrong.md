@@ -30,7 +30,7 @@ Gizmo shows you the full title and body of a **public GitHub issue**. Review it 
 
 Gizmo builds the report from fixed choices and its release number. It can describe steps, symptoms and expected results without copying anything from your chat, files or logs. If the choices don’t fit, Gizmo should explain what it can’t describe. Keep sensitive information and security vulnerabilities out of public reports.
 
-Gizmo returns a link to the new issue or to a matching recent report. If it loses the reply, check the issue list before asking it to try again.
+Gizmo returns a link to the new issue or to a matching recent report. If the shared submission limit is reached, Gizmo shows how long to wait before asking again. It won’t retry on its own. If Gizmo loses the reply, check the issue list before asking it to try again.
 
 ## Debug packs
 

@@ -7,8 +7,8 @@ import { fileIssue } from "./github.js";
 const PATH = new URL(FEEDBACK_URL).pathname;
 const MAX_BYTES = 2048;
 const DAY = 86_400_000;
-const reply = (status, data) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
-const failure = (status, error) => reply(status, { error });
+const reply = (status, data, headers) => Response.json(data, { status, headers: { "Cache-Control": "no-store", ...headers } });
+const failure = (status, error, headers) => reply(status, { error }, headers);
 
 export async function receiveFeedback(request, env) {
   const url = new URL(request.url);
@@ -29,6 +29,15 @@ export async function receiveFeedback(request, env) {
   } catch { return failure(502, "unknown"); }
 }
 
+// The fifth most recent attempt must be ten minutes old and the fortieth
+// must be a day old. A refusal still has a timestamp even without a digest.
+function retryAfterSeconds(recent, now) {
+  const times = recent.map(entry => entry.at).sort((a, b) => a - b);
+  const opensAt = (limit, windowMs) => times.length >= limit ? times.at(-limit) + windowMs : now;
+  const next = Math.max(now, opensAt(5, 600_000), opensAt(40, DAY));
+  return Math.ceil((next - now) / 1000);
+}
+
 // Use synchronous storage up to the first await. A simultaneous submission
 // sees the reservation, even if the first GitHub request is still in flight.
 export async function submitFeedback(payload, kv, env) {
@@ -46,7 +55,8 @@ export async function submitFeedback(payload, kv, env) {
   const recent = (kv.get("recent") ?? []).filter(entry => entry.at > now - DAY);
   const previous = recent.find(entry => entry.digest === digest);
   if (previous) return previous.number ? reply(200, { number: previous.number, digest }) : failure(502, "unknown");
-  if (recent.length >= 40 || recent.filter(entry => entry.at > now - 600_000).length >= 5) return failure(429, "limited");
+  const wait = retryAfterSeconds(recent, now);
+  if (wait > 0) return failure(429, "limited", { "Retry-After": String(wait) });
   kv.put("recent", [...recent, { digest, at: now }]);
 
   const { status, number } = await fileIssue(report, env);

@@ -90,12 +90,18 @@ curl -i -H 'Content-Type: application/json' --data '{}' https://feedback.ascii.c
   tracing and body capture off. Never forward incoming headers.
 - A single [Durable Object](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/)
   reserves each new submission before contacting GitHub. Global caps are
-  five attempts per ten minutes and forty per day. Storage holds at most
+  five attempts in any ten minutes and forty in any 24 hours. Storage holds at most
   forty timestamps with report checksums and confirmed issue numbers where
   available. Entries expire from consideration after 24 hours and are
   pruned on the next reservation. No sender identifier is needed.
-- A new issue returns 201 and an identical recent issue returns 200 with
-  the existing number. A changed preview returns 409, a full quota 429,
-  and an unavailable installation or definite GitHub refusal 503. A
-  pending or uncertain write returns 502. Its reservation stays in place
-  to prevent duplicates. Check the tracker before attempting another post.
+- A new issue returns 201. An identical recent issue returns 200 with the
+  existing number, even at the limit. A pending or uncertain write returns
+  502 and keeps its reservation to prevent duplicates. Check the tracker
+  before attempting another post. A changed preview returns 409.
+- An unavailable installation or definite GitHub refusal returns 503. Only
+  the timestamp remains, so the attempt counts against both limits and
+  the same report can be submitted again with fresh approval.
+- A full window returns 429 with `Retry-After` set to the seconds until
+  both limits allow a new attempt, rounded up. This response consumes no
+  attempts. The next opening is shared, so another sender may use it first.
+  Gizmo shows the wait and never schedules a retry.

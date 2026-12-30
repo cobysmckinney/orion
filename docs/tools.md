@@ -10,7 +10,7 @@ Gizmo loads the browser, bots, connected apps, Microsoft Graph and Windows admin
 
 The `feedback` group prepares a public issue for Gizmo’s own tracker on request. Choose `bug` with an `observed` symptom or `feature` with an optional `benefit`. Both can include a surface, an option, up to six preceding steps in order and an expected result. Bugs can also include frequency, when the problem began, impact and a tested workaround. Every field uses predefined choices. There are no fields for prose, links, attachments, recipients or credentials.
 
-Gizmo shows the issue for [one-time approval](approvals.md) and sends the choices, product release and preview checksum to `https://feedback.ascii.computer/v1/issues`. The service checks the wording and posts through its GitHub App. Success returns the issue number and link with `issue_created` or `issue_already_filed`. On an uncertain outcome, check the tracker before requesting another submission.
+Gizmo shows the issue for [one-time approval](approvals.md) and sends the choices, product release and preview checksum to `https://feedback.ascii.computer/v1/issues`. The service checks the wording and posts through its GitHub App. Success returns the issue number and link with `issue_created` or `issue_already_filed`. When the shared limit is reached, Gizmo reports the wait in `retry_after_seconds` if the service supplies it. A retry needs a new request and approval. On an uncertain outcome, check the tracker before requesting another submission.
 
 ## Files
 

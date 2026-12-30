@@ -147,6 +147,27 @@ test("each review belongs to one interactive dispatch with unchanged input and a
   assert.equal(calls.mock.callCount(), 0);
 });
 
+test("the shared limit shows the wait and another submission needs a new approval", async t => {
+  const calls = t.mock.method(globalThis, "fetch", async (_url, init) =>
+    Response.json({ number: 456, digest: JSON.parse(init.body).digest }, { status: 201 }));
+  calls.mock.mockImplementationOnce(async () =>
+    Response.json({ error: "limited" }, { status: 429, headers: { "Retry-After": "540" } }));
+  const limited = await run(bug);
+  assert.equal(limited.prompts.length, 1);
+  assert.match(limited.result, /No issue was filed/);
+  assert.match(limited.result, /9 minutes/);
+  assert.match(limited.result, /new approval/i);
+  assert.equal(calls.mock.callCount(), 1);
+  const declined = await run(bug, { answer: () => false });
+  assert.equal(declined.prompts.length, 1);
+  assert.equal(calls.mock.callCount(), 1);
+  const retried = await run(bug);
+  assert.equal(retried.prompts.length, 1);
+  assert.equal(retried.prompts[0].options.allowAlways, false);
+  assert.match(retried.result, /issue_created/);
+  assert.equal(calls.mock.callCount(), 2);
+});
+
 test("a refusal differs from a lost or malformed receipt and no error can inject output or cause a retry", async t => {
   let response;
   const calls = t.mock.method(globalThis, "fetch", async () => {
@@ -165,11 +186,26 @@ test("a refusal differs from a lost or malformed receipt and no error can inject
   for (const [status, error] of [[400, "invalid"], [409, "changed"], [429, "limited"], [503, "unavailable"]]) {
     const result = await send(Response.json({ error, detail: privateText }, { status }));
     assert.equal(result.not_executed, true);
+    const timed = await send(Response.json({ error }, { status, headers: { "Retry-After": "12" } }));
+    assert.equal(timed.retry_after_seconds, status === 429 ? 12 : undefined);
+  }
+  const limited = value => Response.json({ error: "limited" }, { status: 429, headers: value ? { "Retry-After": value } : {} });
+  const untimed = await send(limited());
+  assert.equal(untimed.not_executed, true);
+  assert.equal(untimed.retry_after_seconds, undefined);
+  for (const value of [privateText, "0", "-1", "1.5", "1e2", "10, 20", "86401", "9".repeat(100)]) {
+    assert.deepEqual(await send(limited(value)), untimed);
+  }
+  for (const [seconds, display] of [[1, /1 second\b/], [3661, /1 hour.*1 minute.*1 second\b/], [86400, /24 hours/]]) {
+    const result = await send(limited(String(seconds)));
+    assert.equal(result.retry_after_seconds, seconds);
+    assert.match(result.error, display);
   }
   const offline = await send(new TypeError(privateText, { cause: { code: "ENOTFOUND" } }));
   assert.equal(offline.not_executed, true);
   assert.match(offline.error, /Nothing was sent/);
   for (const bad of [new TypeError(privateText, { cause: { code: "ECONNRESET" } }), new Response(privateText),
+    Response.json({ error: "unknown" }, { status: 429, headers: { "Retry-After": "12" } }),
     Response.json({ error: "unknown" }, { status: 502 }),
     Response.json({ number: 1, digest: "mismatch" }), Response.json({ number: 0, digest: prepareReport(bug, version).digest }),
     Response.json({ number: 1, digest: prepareReport(bug, version).digest, data: "x".repeat(512) })]) {

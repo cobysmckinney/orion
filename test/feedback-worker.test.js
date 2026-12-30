@@ -176,3 +176,74 @@ test("submission caps are shared across all senders and expire without an identi
   assert.equal((await send()).status, 201);
   assert.equal(entries().length, 1);
 });
+
+async function expectLimited(response, seconds) {
+  assert.equal(response.status, 429);
+  assert.deepEqual(await response.json(), { error: "limited" });
+  assert.equal(response.headers.get("retry-after"), String(seconds));
+  assert.equal(response.headers.get("cache-control"), "no-store");
+}
+
+// A burst can block submissions alone, outlast the daily limit or expire well before it.
+const firstSevenBatches = [0, 10, 20, 30, 40, 50, 60];
+for (const { batches, opens } of [
+  { batches: [0], opens: 10 },
+  { batches: [...firstSevenBatches, 70], opens: 1440 },
+  { batches: [...firstSevenBatches, 1439], opens: 1449 },
+]) {
+  test(`after five refusals at minute ${batches.at(-1)} the shared limit opens at minute ${opens}`, async t => {
+    const start = Date.now();
+    let now = start, healthy = false;
+    t.mock.method(Date, "now", () => now);
+    const { send, calls, entries } = relay(t, {
+      issue: input => healthy ? created(input) : new Response(null, { status: 422 }),
+    });
+    const first = { headers: { ...headers, "CF-Connecting-IP": "192.0.2.1" } };
+    const other = { headers: { ...headers, "CF-Connecting-IP": "192.0.2.2" } };
+    const recovered = feature("Resume");
+    for (const minute of batches) {
+      now = start + minute * 60_000;
+      for (let i = 0; i < 5; i++) {
+        const refused = await send(report.payload, first);
+        assert.equal(refused.status, 503);
+        assert.equal(refused.headers.has("retry-after"), false);
+      }
+    }
+    healthy = true;
+    const retry = () => send(recovered.payload, other);
+    await expectLimited(await retry(), (opens - batches.at(-1)) * 60);
+    if (opens > 1440) {
+      now = start + 86_400_000;
+      await expectLimited(await retry(), 540);
+    }
+    now = start + opens * 60_000 - 1;
+    await expectLimited(await retry(), 1);
+    const attempts = batches.length * 5;
+    assert.equal(calls.length, attempts * 2);
+    assert.equal(entries().length, attempts);
+    assert.ok(entries().every(entry => !entry.digest && !entry.number));
+    now = start + opens * 60_000;
+    assert.equal((await retry()).status, 201);
+    const replay = await send(recovered.payload, first);
+    assert.equal(replay.status, 200);
+    assert.deepEqual(await replay.json(), { number: 123, digest: recovered.digest });
+    assert.equal(calls.length, attempts * 2 + 2);
+  });
+}
+
+test("a full window still identifies confirmed and uncertain duplicates before checking the limit", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const unknown = feature("Start");
+  const { send, calls } = relay(t, {
+    issue: input => input.title === unknown.title ? new Response(null, { status: 500 }) : created(input),
+  });
+  assert.equal((await send()).status, 201);
+  now += 1_001;
+  assert.equal((await send(unknown.payload)).status, 502);
+  for (const action of ["Stop", "Run", "Resume"]) assert.equal((await send(feature(action).payload)).status, 201);
+  await expectLimited(await send(feature("Open").payload), 599);
+  assert.equal((await send()).status, 200);
+  assert.equal((await send(unknown.payload)).status, 502);
+  assert.equal(calls.length, 10);
+});
