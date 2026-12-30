@@ -34,12 +34,12 @@ function folder(t, prefix = "orion-task-") {
 
 // Task Scheduler and icacls as the code calls them (by their System32 path):
 // one task, and every call recorded.
-function standIn({ icaclsStatus = 0, createStatus = 0 } = {}) {
+function standIn({ icaclsStatus = 0, createStatus = 0, deleteFailure = null, queryFailure = null } = {}) {
   const calls = [];
   const state = { task: null, created: [] };
-  const run = (program, args) => {
+  const run = (program, args, options) => {
     const tool = win32.basename(program).toLowerCase();
-    calls.push({ tool, program, args });
+    calls.push({ tool, program, args, options });
     if (tool === "icacls.exe") {
       // The update's temporary folder (src/update/admin-temp.js) is read back
       // as icacls saves it: what it was given, administrators only.
@@ -48,8 +48,10 @@ function standIn({ icaclsStatus = 0, createStatus = 0 } = {}) {
       return { status: icaclsStatus, stdout: "", stderr: icaclsStatus ? "Access is denied." : "" };
     }
     assert.equal(tool, "schtasks.exe", `only icacls and schtasks run: ${program}`);
-    if (args[0] === "/query") return state.task ? { status: 0, stdout: state.task, stderr: "" } : { status: 1, stdout: "", stderr: "ERROR: The system cannot find the file specified.\r\n" };
+    if (args[0] === "/query") return queryFailure ?? (state.task ? { status: 0, stdout: state.task, stderr: "" } :
+      { status: 1, stdout: "", stderr: "ERROR: The system cannot find the file specified.\r\n" });
     if (args[0] === "/create") {
+      if (state.task && !args.includes("/f")) return { status: 1, stderr: "Task already exists." };
       const file = args[args.indexOf("/xml") + 1];
       const bytes = readFileSync(file);
       state.created.push({ file, bytes });
@@ -58,7 +60,11 @@ function standIn({ icaclsStatus = 0, createStatus = 0 } = {}) {
       state.task = bytes.subarray(2).toString("utf16le").replaceAll("&quot;", "\"");
       return { status: 0, stdout: "SUCCESS", stderr: "" };
     }
-    if (args[0] === "/delete") { state.task = null; return { status: 0, stdout: "", stderr: "" }; }
+    if (args[0] === "/delete") {
+      if (deleteFailure) return deleteFailure;
+      state.task = null;
+      return { status: 0, stdout: "", stderr: "" };
+    }
     if (args[0] === "/run") return state.task ? { status: 0, stdout: "SUCCESS", stderr: "" } : { status: 1, stdout: "", stderr: "ERROR: The system cannot find the file specified." };
     throw new Error(`unexpected schtasks ${args.join(" ")}`);
   };
@@ -191,6 +197,63 @@ test("a definition Windows refuses is said, and still removed", (t) => {
   const tasks = standIn({ createStatus: 1 });
   assert.throws(() => registerUpdateTask(PATHS, { definitionFolder, run: tasks.run, platform: "win32", env: {} }), /Windows did not register the update task: ERROR: Access is denied\./);
   assert.deepEqual(readdirSync(definitionFolder), []);
+});
+
+test("an inconclusive query permits creation without overwriting a possibly disabled task", (t) => {
+  const tools = standIn({ queryFailure: { status: 1, stderr: "Unrecognized scheduler message" } });
+  const common = { definitionFolder: folder(t), run: tools.run, platform: "win32" };
+  assert.equal(queryUpdateTask(common).error, "Unrecognized scheduler message");
+  assert.equal(registerUpdateTask(PATHS, common), "registered", "localized absence need not prevent a new install");
+  const disabled = tools.state.task.replace("<Enabled>true</Enabled>\r\n    <Hidden>", "<Enabled>false</Enabled>\r\n    <Hidden>");
+  tools.state.task = disabled;
+  assert.throws(() => registerUpdateTask(PATHS, common), /Task already exists/);
+  assert.equal(tools.state.task, disabled);
+  const create = tools.calls.at(-1);
+  assert.equal(create.args.includes("/f"), false);
+  assert.equal(create.options.stdio[0], "ignore", "no interactive replacement");
+  assert.deepEqual(readdirSync(common.definitionFolder), []);
+});
+
+test("update-task off needs a successful delete or confirmation that the task is already absent", async (t) => {
+  const root = folder(t);
+  const xml = updateTaskXml(PATHS);
+  const denied = { status: 1, stderr: Buffer.from("ERROR: Access is denied.\r\n") };
+  const missing = { status: 1, stderr: "ERROR: The system cannot find the file specified.\r\n" };
+  const timeout = { status: null, error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) };
+  const unavailable = { status: null, error: Object.assign(new Error("no scheduler"), { code: "ENOENT" }) };
+  assert.equal(removeUpdateTask({ platform: "linux", run: assert.fail }), false);
+  assert.equal(await runUpdateTask(["off"], { root, platform: "linux", run: assert.fail, write: (line) => assert.match(line, /only for Windows/) }), 1);
+  for (const [reason, deleteFailure, queryFailure] of [
+    ["access denied on both operations", denied, denied],
+    ["task still present", denied, null],
+    ["timeout", timeout, timeout],
+    ["scheduler unavailable", unavailable, unavailable],
+    ["unrecognized response", denied, { status: 1, stderr: "" }],
+    ["interrupted query", denied, { ...missing, error: timeout.error }],
+    ["terminated query", denied, { ...missing, signal: "SIGTERM" }],
+    ["ambiguous response", denied, { ...missing, stderr: missing.stderr + "ERROR: Access is denied." }],
+    ["delete process error despite zero status", { status: 0, error: timeout.error }, denied],
+  ]) {
+    const tools = standIn({ deleteFailure, queryFailure });
+    tools.state.task = xml;
+    const lines = [];
+    const options = { root, platform: "win32", run: tools.run, write: (line) => lines.push(line) };
+    assert.equal(await runUpdateTask(["off"], options), 1, reason);
+    assert.doesNotMatch(lines.join("\n"), /Automatic updates are off/, reason);
+    assert.match(lines.join("\n"), /could not confirm/i, reason);
+    assert.equal(tools.state.task, xml, reason);
+    assert.deepEqual(tools.calls.map(({ args }) => args), [["/delete", "/tn", UPDATE_TASK_NAME, "/f"], ["/query", "/tn", UPDATE_TASK_NAME, "/xml", "ONE"]]);
+    if (queryFailure) assert.equal(queryUpdateTask(options).exists, null, reason);
+  }
+  for (const [name, initial, deleteFailure] of [["removed", xml, null], ["already absent", null, missing], ["confirmed after timeout", null, timeout]]) {
+    const tools = standIn({ deleteFailure });
+    tools.state.task = initial;
+    const lines = [];
+    assert.equal(await runUpdateTask(["off"], { root, platform: "win32", run: tools.run, write: (line) => lines.push(line) }), 0, name);
+    assert.match(lines[0], /^Automatic updates are off/, name);
+    assert.equal(tools.state.task, null, name);
+    assert.deepEqual(tools.calls.map(({ args }) => args[0]), deleteFailure ? ["/delete", "/query"] : ["/delete"], name);
+  }
 });
 
 test("the task's status file is written whole and read field by field", (t) => {

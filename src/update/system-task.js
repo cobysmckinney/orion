@@ -201,18 +201,28 @@ function elementText(xml, name) {
   return match ? match[1].trim() : null;
 }
 
-// The registered task: { exists, enabled, definition: { description,
-// command, arguments } } (enabled and definition null when it is missing or
-// this account may not read it).
-export function queryUpdateTask({ run = spawnSync, platform = process.platform } = {}) {
-  const missing = { exists: false, enabled: null, definition: null };
-  if (platform !== "win32") return missing;
-  const result = run(schtasks(), ["/query", "/tn", UPDATE_TASK_NAME, "/xml", "ONE"], { windowsHide: true, timeout: 30_000 });
-  if (result.error || result.status !== 0) return missing;
+const missingTask = () => ({ exists: false, enabled: null, definition: null });
+const succeeded = (result) => !result.error && !result.signal && result.status === 0;
+
+// schtasks uses exit 1 for both access denied and a missing task. Only a
+// complete, recognized missing-task reply confirms absence. Unrecognized
+// messages (including localized ones) leave the state unknown.
+function taskFromQuery(result) {
+  if (!succeeded(result)) {
+    if (!result.error && !result.signal && result.status === 1 && !textOf(result.stdout).trim() &&
+        textOf(result.stderr).trim() === "ERROR: The system cannot find the file specified.") return missingTask();
+    return { exists: null, enabled: null, definition: null, error: said(result) };
+  }
   const xml = textOf(result.stdout);
   const settings = elementText(xml, "Settings") ?? "";
   return { exists: true, enabled: elementText(settings, "Enabled") !== "false",
     definition: { description: elementText(xml, "Description"), command: elementText(xml, "Command"), arguments: elementText(xml, "Arguments") } };
+}
+
+// exists is null, with an error, when Windows could not tell us.
+export function queryUpdateTask({ run = spawnSync, platform = process.platform } = {}) {
+  if (platform !== "win32") return missingTask();
+  return taskFromQuery(run(schtasks(), ["/query", "/tn", UPDATE_TASK_NAME, "/xml", "ONE"], { windowsHide: true, timeout: 30_000 }));
 }
 
 // Whether a registered task already runs what paths would.
@@ -239,18 +249,23 @@ export function registerUpdateTask(paths, { definitionFolder, run = spawnSync, p
   // UTF-16 with its byte-order mark, as the definition says.
   writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(updateTaskXml(paths), "utf16le")]), { flag: "wx" });
   try {
-    const result = run(schtasks(), ["/create", "/tn", UPDATE_TASK_NAME, "/xml", file, "/f"], { windowsHide: true, timeout: 60_000 });
-    if (result.error || result.status !== 0) throw new Error(`Windows did not register the update task: ${said(result)}`);
+    // An unreadable task might be disabled. Routine setup can still create
+    // a missing task on localized Windows, but may never approve replacement.
+    const replace = force || current.exists !== null;
+    const result = run(schtasks(), ["/create", "/tn", UPDATE_TASK_NAME, "/xml", file, ...(replace ? ["/f"] : [])],
+      { windowsHide: true, timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
+    if (!succeeded(result)) throw new Error(`Windows did not register the update task: ${said(result)}`);
   } finally { rmSync(file, { force: true }); }
   return "registered";
 }
 
 // Removes the task (the uninstaller's elevated steps do the same).
-// Returns true when it is gone.
+// A clean delete confirms removal. Otherwise require positive confirmation
+// that it is absent, including when the task was already gone.
 export function removeUpdateTask({ run = spawnSync, platform = process.platform } = {}) {
-  if (platform !== "win32") return true;
+  if (platform !== "win32") return false;
   const result = run(schtasks(), ["/delete", "/tn", UPDATE_TASK_NAME, "/f"], { windowsHide: true, timeout: 30_000 });
-  return result.status === 0 || !queryUpdateTask({ run, platform }).exists;
+  return succeeded(result) || queryUpdateTask({ run, platform }).exists === false;
 }
 
 // Starts the task now (any signed-in user may). { started, error }.
