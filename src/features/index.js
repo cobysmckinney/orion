@@ -89,8 +89,9 @@
 //                the approval decision, like the run_shell parse preflight:
 //                findings make the call ask (shown as risks), details are shown
 //                in the approval text, blocked refuses the call unrun.
-//   assess:      { toolName: async (args, { headless, signal }) => assessment },
-//                optional approval-time checks (see assessFeatureTool)
+//   assess:      { toolName: async (args, { headless, signal, chatId }) => assessment },
+//                optional approval-time checks (see assessFeatureTool);
+//                chatId is the asking desktop chat, null elsewhere
 //   location:    { toolName: (args, { state }) => path | null | undefined },
 //                optional. For a tool that keeps a current directory of its
 //                own (the persistent session of run_shell): where this call's
@@ -263,6 +264,8 @@ import feedback from "./feedback.js";
 import trackers from "./trackers.js";
 import gizmo from "./gizmo.js";
 import gizmoOpen from "./gizmo-open.js";
+import gizmoChange from "./gizmo-change.js";
+import conversations from "./conversations.js";
 import { loadWindowsAdminPack } from "./windows-admin.js";
 import { declareInteractiveWebRoute } from "../web-routing.js";
 import { declareToolPresentations } from "../tool-presentation.js";
@@ -279,7 +282,7 @@ const admin = await loadWindowsAdminPack();
 // is first: its "batch" group keeps its place at the top of the catalog.
 // New features go last, so the tools before them keep their place.
 const ALL_FEATURES = [batchLedger, shellSession, admin.scriptCheck, admin.health, admin.windowsEvents, learning,
-  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills, feedback, trackers, gizmo, gizmoOpen].filter(Boolean);
+  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills, feedback, trackers, gizmo, gizmoOpen, gizmoChange, conversations].filter(Boolean);
 
 // Whether a feature declaration supports a platform (see `platforms` above).
 export function supportsPlatform(feature, platform = process.platform) {

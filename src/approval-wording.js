@@ -72,6 +72,8 @@ const EFFECT_TITLES = Object.freeze({
   share: "Gizmo wants to share something",
   delete_item: "Gizmo wants to delete something in Microsoft 365",
   change_account: "Gizmo wants to change your Microsoft 365 data",
+  change_setting: "Gizmo wants to change a setting",
+  organize_conversations: "Gizmo wants to organize your conversations",
 });
 export const EFFECT_KINDS = Object.freeze(Object.keys(EFFECT_TITLES));
 const UNDOABLE = new Set(["yes", "no", "unknown"]);

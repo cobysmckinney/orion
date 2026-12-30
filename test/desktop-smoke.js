@@ -5370,6 +5370,25 @@ try {
   await until("document.querySelector('#settings-panel-general #text-size')?.contains(document.activeElement)");
   await settled();
   assert.equal(openSetting('theme').opened, false, 'another page already covers the chat');
+  // An approved change (#1541) reaches the open page and the window at once.
+  const { gizmoHost } = await import('../src/self/host.js');
+  const chosen = label => `document.querySelector('#settings-panel-general [aria-label="${label}"] [aria-pressed=true]')?.textContent`;
+  const before = window.webContents.getZoomLevel();
+  assert.equal(await gizmoHost().settings.save('text_size', gizmoHost().settings.read('text_size'), 'large'), 'large');
+  await until(`${chosen('Text size')} === 'Large'`);
+  assert.equal(window.webContents.getZoomLevel(), 1);
+  await gizmoHost().settings.save('text_size', 'large', 'default');
+  await until(`${chosen('Text size')} === 'Default'`);
+  assert.equal(window.webContents.getZoomLevel(), before);
+  const theme = gizmoHost().settings.read('theme');
+  await gizmoHost().settings.save('theme', theme, 'dark');
+  await until(`${chosen('Theme')} === 'Dark'`);
+  assert.equal(nativeTheme.themeSource, 'dark');
+  await gizmoHost().settings.save('theme', 'dark', theme);
+  await gizmoHost().settings.save('notifications', gizmoHost().settings.read('notifications'), 'off');
+  await until("document.querySelector('#settings-panel-general [data-setting=NOTIFY_CHATS] input, input[data-setting=NOTIFY_CHATS]')?.checked === false");
+  await gizmoHost().settings.save('notifications', 'off', 'on');
+  assert.ok(gizmoHost().conversations, 'the organizer is registered');
   await clickBot('#place-back');
   await until("!!document.getElementById('input')");
 

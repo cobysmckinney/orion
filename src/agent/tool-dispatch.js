@@ -390,7 +390,8 @@ export function installToolDispatch(ctx) {
     }
     // Feature checks (run_remote: target hosts, read-only hosts, production,
     // fan-out, unattended runs). A refusal never runs anything.
-    const assessment = denied ? null : await assessFeatureTool(tool, { headless: isHeadless(), signal: context.signal, featureStates: ctx.featureStates });
+    const assessment = denied ? null : await assessFeatureTool(tool, { headless: isHeadless(), signal: context.signal, featureStates: ctx.featureStates,
+      chatId: context.chatId });
     checkTurn(turn);
     if (assessment?.blocked) {
       recordDiagnostic("approval", { tool: tool.name, decision: "refused", source: "policy" });

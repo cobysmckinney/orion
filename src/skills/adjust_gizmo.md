@@ -15,7 +15,7 @@ Work out whether the user wants an explanation, a fix or a setting. Never ask fo
 1. Load the gizmo group and call gizmo_status. Look for a cause there first: paused schedules, an administrator’s limit, a reached usage limit, a waiting update or a repeated problem.
 2. Look up the setting with gizmo_settings and a few words. It gives the value, the default, where the value came from and the Settings page.
 3. For how something works or how to repair it, search gizmo_help, then read the matching topic and section.
-4. Explain the cause and give the exact place to change it. If open_gizmo_settings is available and the user wants to go there, open it. If it reports that the user is busy, name the page.
+4. Explain the cause and give the exact place to change it. If open_gizmo_settings is available and the user wants to go there, open it. If it reports that the user is busy, name the page. If the change-gizmo group exists and covers the setting, you can propose the change instead. The user approves it.
 
 ## Pitfalls
 

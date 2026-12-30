@@ -35,4 +35,7 @@ export const LABS = Object.freeze([
   { id: "self-knowledge", name: "Ask Gizmo about itself",
     description: "Lets Gizmo read its own settings, status and manual, and open the right Settings page for you.",
     issue: 1540, since: "27.3", review: "2027-03-31" },
+  { id: "self-changes", name: "Let Gizmo change itself",
+    description: "Lets Gizmo change a few display settings and organize your conversations, asking you each time.",
+    issue: 1541, since: "27.3", review: "2027-03-31" },
 ]);
