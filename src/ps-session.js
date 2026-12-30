@@ -365,6 +365,17 @@ function decodePayload(text) {
   try { return JSON.parse(Buffer.from(text, "base64").toString("utf8")); } catch { return null; }
 }
 
+// A marker ends the stream, but only a command exit code confirms completion.
+// A stopped pipeline reports null, and the host itself can report an error
+// after the command has already made changes.
+function decodeCommandReply(payload) {
+  const reply = decodePayload(payload);
+  if (reply?.error) return typeof reply.error === "string" ? { error: reply.error } : null;
+  if (reply?.stopped === true) return reply.exit_code === null ? reply : null;
+  if (reply?.stopped !== undefined && reply.stopped !== false) return null;
+  return Number.isSafeInteger(reply?.exit_code) ? reply : null;
+}
+
 // Splits one output stream of the host into per-request text. Text that
 // arrives while no request is waiting (late output from background
 // processes) is dropped and counted: the next result says that it arrived.
@@ -842,6 +853,7 @@ export class PowerShellSession {
       const live = liveShellOutput(onOutput);
       const startedAt = Date.now();
       let reply = null;
+      let sent = false;
       let stdoutDone = false;
       let stderrDone = false;
       let stopReason = null;
@@ -877,14 +889,17 @@ export class PowerShellSession {
           shell: this.#options.label,
           session: "persistent",
           cwd: reply?.cwd ?? this.#cwd,
-          exit_code: !lost && !stopReason && typeof reply?.exit_code === "number" ? reply.exit_code : null,
+          exit_code: lost || stopReason ? null : reply?.exit_code ?? null,
           stdout: "",
           stderr: "",
           duration_ms: Date.now() - startedAt,
         };
         capture.applyTo(result, { header: fullOutputHeader(result) });
         const notes = [];
-        if (stopReason === "cancelled") {
+        if (!sent) {
+          result.not_executed = true;
+          result.error = "The PowerShell session ended before the command could be sent. Nothing ran.";
+        } else if (stopReason === "cancelled") {
           result.cancelled = true;
           result.error = lost
             ? "Command was cancelled; it did not stop in time, so the session process tree was terminated. Any partial output above is incomplete."
@@ -896,11 +911,10 @@ export class PowerShellSession {
             : `Command exceeded the ${timeoutMs}ms timeout; the pipeline was stopped and processes it started were terminated. Session state was kept. Increase timeout_ms or run a faster command.`;
         } else if (lost) {
           result.error = "The PowerShell session process ended during this command; its outcome is unknown.";
-        } else if (!reply) {
-          result.error = "The PowerShell session did not report a result for this command.";
-        } else if (reply.error) {
-          result.error = String(reply.error);
+        } else if (result.exit_code === null) {
+          result.error = reply?.error ?? "The PowerShell session did not report a valid exit code. The command's outcome is unknown.";
         }
+        if (sent && result.exit_code === null) result.outcome_unknown = true;
         if (idleChars) {
           result.background_output = true;
           notes.push(backgroundOutputNote(idleChars));
@@ -942,19 +956,18 @@ export class PowerShellSession {
       host.stdout.expect({
         id,
         onText: (text) => { capture.append("stdout", text); live("stdout", text); },
-        onMarker: (payload) => { reply = decodePayload(payload); stdoutDone = true; checkDone(); },
+        onMarker: (payload) => { reply = decodeCommandReply(payload); stdoutDone = true; checkDone(); },
       });
       host.stderr.expect({
         id,
         onText: (text) => { capture.append("stderr", text); live("stderr", text); },
         onMarker: () => { stderrDone = true; checkDone(); },
       });
-      host.onExit = () => { if (this.#host === host) this.#host = null; finish(!stdoutDone); };
+      host.onExit = () => { if (this.#host === host) this.#host = null; finish(!reply); };
       signal?.addEventListener("abort", onAbort, { once: true });
       timer = setTimeout(() => requestStop("timed_out"), timeoutMs);
-      if (!this.#send(host, { op: "run", id, script: buildSessionScript(command, cwd) })) {
-        this.#kill(host, "lost").then(() => finish(true));
-      }
+      sent = this.#send(host, { op: "run", id, script: buildSessionScript(command, cwd) });
+      if (!sent) abandon();
     });
   }
 

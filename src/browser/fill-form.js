@@ -10,13 +10,17 @@ const SHOWN_CHARS = 200;
 // Which value a field carries: "text", "options" or "checked".
 export const fillKind = (field) => (field.text !== undefined ? "text" : field.options !== undefined ? "options" : "checked");
 
+// The text to enter stays out of the preflight. A textarea counts CRLF
+// as one line break.
+export const textSize = (text, replace) => ({ chars: text.length, textareaChars: text.replace(/\r\n/g, "\n").length, replace });
+
 // What the page agent's inspectFill is asked: each field's control and kind.
-// The text to enter stays here; the page is only asked whether it would fit.
 export function fillQuestion(fields, submitRef) {
   return {
     fields: fields.map((field) => {
       const kind = fillKind(field);
-      return { ref: field.ref, kind, ...(kind === "options" ? { options: field.options } : kind === "checked" ? { checked: field.checked } : {}) };
+      return { ref: field.ref, kind, ...(kind === "options" ? { options: field.options } : kind === "checked" ? { checked: field.checked }
+        : textSize(field.text, field.replace ?? true)) };
     }),
     ...(submitRef === undefined ? {} : { submit: submitRef }),
   };

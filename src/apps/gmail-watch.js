@@ -4,9 +4,10 @@ import { decideApproval, loadApprovalRules } from '../approvals.js';
 import { machinePolicy, SCHEDULE_BLOCKED, toolDisabled } from '../machine-policy.js';
 import { addJobAsync, findJob, updateJobsAsync } from '../schedule.js';
 import { WATCH_MINUTES, WATCH_MODES, watchTiming } from '../outlook-watch.js';
-import { finishWatch, headerText, InboxUnavailable, messageStamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
+import { CLOCK_TOLERANCE_MS, finishWatch, headerText, InboxUnavailable, messageStamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
 import { appService } from './index.js';
 import { isGmailId } from './google.js';
+import { googleRetryReason } from './google-oauth.js';
 import { AppProblem } from './request.js';
 
 const incomplete = 'Could not check the whole Gmail thread. Check the mailbox before trying again.';
@@ -17,9 +18,12 @@ const grant = 'Reconnect Google Workspace with Gmail access in Settings → Acco
 const missing = 'Connect Google Workspace with Gmail access and allow scheduled reads in Settings → Accounts.';
 
 function problem(error) {
+  const retry = googleRetryReason(error?.name === 'TimeoutError' ? 'timeout' : error instanceof AppProblem && error.reason);
+  if (retry) return retry + ' Try again later.';
   if (error instanceof AppProblem) {
     switch (error.reason) {
       case 'changed': case 'expired': return changed;
+      case 'invalid_client': return 'Check your Google Desktop app client, then reconnect Google Workspace in Settings → Accounts.';
       case 'disabled': return disabled;
       case 'permissions': return grant;
       case 'unconfigured': return missing;
@@ -80,9 +84,6 @@ function metadata(row, threadId) {
   return { stamp: messageStamp(row.id), from, sender: address(sender), at, sent };
 }
 
-// Gmail timestamps come from a different clock. A small offset should
-// not stop monitoring. Never move the user's deadline or the local clock.
-const CLOCK_TOLERANCE_MS = 90_000;
 async function readThread(service, account, threadId, check, now) {
   const messages = await service.gmailHeaders(account, { threadId }, { signal: AbortSignal.timeout(45000), check });
   const rows = messages.map(message => metadata(message, threadId)).filter(Boolean);

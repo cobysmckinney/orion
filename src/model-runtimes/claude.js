@@ -95,13 +95,23 @@ function claudeContent(input, marked) {
 export async function claudeReply(input, options, dependencies = {}) {
   const state = dependencies.breakpointState ?? breakpointState;
   const marked = !state.refused && Boolean(input.blocks?.some(block => block.cache));
+  if (!marked) return claudeAttempt(input, options, dependencies, false);
+  // A second attempt starts a new answer. Once the first has reached the
+  // transcript or reasoning view, only future requests can drop the mark.
+  let emitted = false;
+  const forward = send => value => {
+    if (value) emitted = true;
+    send(value);
+  };
   try {
-    return await claudeAttempt(input, options, dependencies, marked);
+    return await claudeAttempt(input, { ...options, onText: forward(options.onText), onReasoning: forward(options.onReasoning) },
+      dependencies, true);
   } catch (error) {
     // The SDK may also end the stream with the API's error as its message.
-    if (!marked || !(error?.breakpointRefused || /cache_control/.test(String(error?.message ?? '')))) throw error;
+    if (!(error?.breakpointRefused || /cache_control/.test(String(error?.message ?? '')))) throw error;
     state.refused = true;
     recordDiagnostic('runtime_cache_breakpoint', { provider: 'claude', phase: 'refused' });
+    if (emitted) throw error;
     return claudeAttempt(input, options, dependencies, false);
   }
 }

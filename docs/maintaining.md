@@ -15,7 +15,7 @@ Node.js 24 or newer. Run `npm ci` once, then:
 | `npm start scheduler` | The headless scheduler. |
 | `npm run debug` | Save a debug pack (`node src/main.js debug`). |
 | `npm test` | The test suite. |
-| `npm run test:desktop` | The desktop smoke test: the real Electron window with an isolated home and a local fake provider (`test/desktop-smoke.js`). `-- --setup` starts without configuration and goes through first-run setup. Its checks use the page's own focus, so it passes with another window in front; `-- --os-focus` (CI) also checks what needs the operating system's focus (the system clipboard, typing into a page), and `-- --window-in-front` puts a window of its own in front of the app's to check that. |
+| `npm run test:desktop` | Runs the real Electron window with an isolated home and a local fake provider (`test/desktop-smoke.js`). `-- --setup` goes through first-run setup. `-- --window-in-front` checks that the test works behind another window. `-- --os-focus` checks typing into a page and, only on an isolated GitHub-hosted runner, the native clipboard. Local copy checks use a page stub. |
 | `npm run test:desktop -- --events` | Create a trigger, pause and resume it, and drop a PDF into an isolated folder. Wait for the scheduler to alert the right bot without a user message. Open its report and verify that the unsent draft survives. The folder dialog and system notification are stubbed. |
 | `npm run design:review` | Generate a standalone [Gizmo gallery](../design/README.md) from the built website demo with sample work in both themes. Add `-- --check` to open every scene without saving captures. |
 | `npm run test:a11y` | The accessibility check (`test/accessibility-smoke.js`, #759) loads the built website demo (`site/public/demo`) in a sandboxed desktop window with network requests blocked. On each screen (the active bot, its menus, Activity, a risky approval, Browser, every sidebar place, each Settings tab and first-run setup's screens) it runs axe-core's WCAG 2.0–2.2 A and AA rules and best practices in the dark and the light theme and fails on a serious or critical issue; runs the naming rules again with every `title` removed, so no control is named only by its tooltip; checks the page does not scroll sideways at 200% zoom; and tabs through the screen, failing on a focus stop that is not shown. Run `npm run build:site` first. It is not a screen-reader test and not a conformance statement. |
@@ -36,6 +36,8 @@ Run `npm run disk` to inspect this checkout. To remove the listed packages, run 
 Release bundles, test output and npm caches are counted when present and left alone. The command never scans Gizmo's user data, other worktrees or installed versions.
 
 ## Tests
+
+An isolated home still shares the desktop clipboard. Run native copy checks only on a disposable desktop. The hosted `--os-focus` checks use the page stub if the clipboard has mixed or unreadable formats or changes between clicks. They restore plain text or an empty clipboard only while the exact test copy is still present.
 
 Standalone fixtures call `useFixtureHome` from `scripts/fixture-environment.js` before importing Gizmo, including the settings registry. This clears inherited data-folder overrides and enables the test guards for the process and its children. A temporary home alone still shares the account’s macOS Keychain or Linux Secret Service. Use an in-memory backend for tests that need a credential store.
 
@@ -72,6 +74,10 @@ After `npm ci`, run `npm run build:release` to preview the distribution in `rele
 A clean Linux job runs `npm ci --ignore-scripts` and `npm run build:release -- --prepare` on the committed tree. Rolldown builds one application module, `src/orion.js`, and collects dependency notices. The Linux test job builds a second copy independently. Windows requires matching digests before staging, then checks the source and both outputs with `--prepared release/compiled`. The signed manifests cover all the staged files and archives. The signing jobs never need to import Rolldown.
 
 Keep the launcher and boot guard independent so a broken bundle can roll back. The installer, Electron processes and worker threads need their own paths. Register new entries in `scripts/release-app.js`, use literal dynamic imports for code loaded on demand, and check the installed copy. The package still includes the sandboxed preload, renderer, microphone worklet, signed PowerShell scripts, manual, skills and runtime pins. Its smaller lockfile covers PDF.js and the local dictation runtime. A change to the files kept from these packages also changes the dependency archive recipe.
+
+Updates leave the original launcher in place. If the active entry fails during import, a launcher with #1123 records the copy that actually starts, including the install copy if the previous entry also fails. On an older installation, a previous release with the fix can confirm the failed import and record the fallback when the launcher calls its `run(argv)`.
+
+If both the launcher and the copy it starts predate the fix, the broken entry cannot help. Its static imports fail before any of its code runs. Those installations gain this protection once a working release with the fix becomes the fallback. Launchers that always return to the original install copy on import failure (including 6.4) need a new installation to cover this case.
 
 ### Actions storage
 
@@ -113,6 +119,8 @@ The manual is `README.md` and `docs/*.md`. The desktop Help page and the termina
 ## Releases
 
 GitHub Actions builds, signs and publishes GitHub Releases. The [website Worker](../site/README.md#deploying-the-site) serves `letgizmo.work` and `agent.ascii.computer` and streams update files from GitHub Pages. Copies from 27.1 read `https://agent.ascii.computer/releases/<channel>.json`. Copies up to 6.4 read `/content/`, a copy of the [release tree](#the-release-tree-and-manifests) that Pages serves as a bridge. See [Publishing a release](../site/README.md#publishing-a-release).
+
+After deploying the website, run `node scripts/verify-site.js` from the deployed revision. Both live hosts must pass the [site release gate](../site/README.md#site-release-gate) before sharing the site or announcing the release.
 
 ### Branches
 

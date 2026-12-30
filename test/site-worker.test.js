@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { verifySite } from "../scripts/verify-site.js";
 import { installCommand } from "../site/public/install-command.js";
 import worker from "../site/worker/worker.js";
 
@@ -13,7 +14,7 @@ const root = new URL(`../site/worker/${config.assets.directory}/`, import.meta.u
 const assets = {
   fetch(request) {
     const path = new URL(request.url).pathname;
-    const bytes = readFileSync(new URL(path === "/" ? "index.html" : path.slice(1), root));
+    const bytes = readFileSync(new URL(path.slice(1) + (path.endsWith("/") ? "index.html" : ""), root));
     return new Response(request.method === "HEAD" ? null : bytes, {
       headers: { etag: '"unmodified"', "content-length": String(bytes.length) },
     });
@@ -164,4 +165,92 @@ test("missing releases stay missing, and the Worker never follows a redirect or 
   const response = await serve(url);
   assert.equal(response.status, 502);
   assert.equal(response.headers.get("location"), null);
+});
+
+// Exercise the operator's live check offline. Both the verifier and the
+// actual Worker read the same Pages fixture, independently of the checkout.
+const publishedPaths = [...installers, "/releases/stable.json", "/releases/beta.json",
+  "/content/channels/stable.json", "/content/channels/stable.json.sig"];
+function cutover(t) {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    assert.ok(publishedPaths.some(path => url === pages + path), url);
+    return new Response(Buffer.from(`Pages file ${url}\r\n`));
+  });
+  const run = (change = () => {}, pagesOnly = false) => verifySite({
+    pagesOnly, log() {},
+    async fetchImpl(url, options) {
+      assert.equal(options.redirect, "manual");
+      assert.ok(options.signal instanceof AbortSignal);
+      const range = options.headers?.Range;
+      requests.push([options.method, url, range]);
+      const response = url.startsWith(pages + "/") ? await fetch(url, options) : await serve(url, options);
+      return change(url, response, range) ?? response;
+    },
+  });
+  return { requests, run };
+}
+
+test("the cutover gate checks Pages alone before setup and all published paths on both live hosts afterward", async t => {
+  const { requests, run } = cutover(t);
+  await run(undefined, true);
+  const direct = publishedPaths.map(path => ["GET", pages + path, undefined]);
+  assert.deepEqual(requests, direct);
+  requests.length = 0;
+  await run();
+  assert.deepEqual(requests.slice(0, direct.length), direct);
+  for (const site of [primary, legacy]) {
+    const requested = (method, address, range) => requests.some(([m, url, r]) => m === method && address === url && range === r);
+    assert.ok(requested("HEAD", site.replace("https:", "http:") + "/install.sh"));
+    assert.ok(requested("GET", site.replace("https:", "http:") + "/?ref=cutover"));
+    for (const path of [...publishedPaths, "/", "/og.png", "/demo/", "/media/let-gizmo-work.vtt", "/media/let-gizmo-work.mp4"]) {
+      assert.ok(requested("GET", site + path), site + path);
+    }
+    assert.ok(requests.some(([, url]) => url.startsWith(site + "/demo/assets/") && url.endsWith(".js")));
+    assert.ok(requested("GET", site + "/media/let-gizmo-work.mp4", "bytes=0-1"));
+  }
+});
+
+test("the cutover gate rejects redirects, HTML challenges, proxy errors and a change of even one byte", async t => {
+  const { run } = cutover(t);
+  for (const [target, replacement, error] of [
+    [pages + "/install.sh", Response.redirect(legacy, 301), /install.sh.*expected HTTP 200, got 301/],
+    [pages + "/releases/beta.json", new Response("<html>Challenge</html>"), /beta.json.*web page/],
+    ["http://letgizmo.work/install.sh", Response.redirect(legacy + "/install.sh", 301), /must redirect to https:\/\/letgizmo.work/],
+    ["http://agent.ascii.computer/?ref=cutover", Response.redirect(legacy + "/", 301), /must redirect to .*ref=cutover/],
+    [primary + "/install.mjs", new Response(null, { status: 502 }), /install.mjs.*got 502/],
+    [legacy + "/releases/stable.json", Response.redirect(primary + "/releases/stable.json"), /stable.json.*got 302/],
+    [legacy + "/content/channels/stable.json.sig", new Response(`Pages file ${pages}/content/channels/stable.json.sig\n`), /stable.json.sig differs from Pages/],
+  ]) {
+    await assert.rejects(run(url => url === target ? replacement : undefined), error);
+  }
+});
+
+test("the cutover gate checks the canonical address, host-specific preview and commands on the older site", async t => {
+  const { run } = cutover(t);
+  const html = await (await serve(legacy)).text();
+  for (const [from, to, error] of [
+    ['rel="canonical"', 'rel="alternate"', /canonical/],
+    [`content="${legacy}/"`, `content="${primary}/"`, /og:url/],
+    [`${legacy}/og.png`, `${primary}/og.png`, /og:image/],
+    [`irm ${legacy}`, `irm ${primary}`, /windows install command/],
+    ['href="/releases/stable.json"', 'href="/"', /missing footer link/],
+  ]) {
+    await assert.rejects(run(url => url === legacy + "/" ? new Response(html.replace(from, to)) : undefined), error);
+  }
+});
+
+test("the cutover gate rejects missing or stale media, a broken demo and incorrect two-byte film probes", async t => {
+  const { run } = cutover(t);
+  for (const path of ["/og.png", "/media/let-gizmo-work.vtt", "/demo/", "/media/let-gizmo-work.mp4"]) {
+    await assert.rejects(run(url => url === primary + path ? new Response("wrong asset") : undefined), /differs from this checkout/);
+  }
+  await assert.rejects(run(url => url.startsWith(legacy + "/demo/assets/") ? new Response(null, { status: 404 }) : undefined), /got 404/);
+  await assert.rejects(run((url, response, range) => range ? new Response("xx", response) : undefined), /invalid response to bytes=0-1/);
+  for (const [replacement, error] of [
+    [new Response("whole file"), /expected HTTP 206, got 200/],
+    [new Response(new Uint8Array(2), { status: 206, headers: { "content-range": "bytes 0-1/42" } }), /invalid response to bytes=0-1/],
+  ]) {
+    await assert.rejects(run((url, response, range) => range && url.startsWith(legacy) ? replacement : undefined), error);
+  }
 });

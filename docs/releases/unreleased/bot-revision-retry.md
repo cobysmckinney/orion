@@ -1,0 +1,1 @@
+If a bot drops out while revising a shared draft, **Try again** and **Continue** bring back the selected contributors and their last completed work. A lookup by the lead no longer loses that draft when you reopen the chat.

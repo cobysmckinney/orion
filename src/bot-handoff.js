@@ -5,6 +5,8 @@ import { isBotRetry, MAIN_BOT_IDENTITY, MAX_INVITES } from "./bot-mentions.js";
 import { isBotId } from "./bot-tasks.js";
 import { isSuccess } from "./outcomes.js";
 import { containsSecret } from "./learning/redact.js";
+import { isToolResultMessage } from "./context.js";
+import { isHostRequestStart } from "./host-requests.js";
 
 export const MAX_BOT_POST = 6_000;
 const MAX_BRIEF = 2_000;
@@ -34,6 +36,7 @@ export function savedBotHandoff(value, reply, leadId) {
     } else {
       if (id === value.leadId || !safeText(work, MAX_BOT_POST) || (request !== undefined && !safeText(request, MAX_BRIEF))) return null;
       checked.push({ ...identity(member), ...(request && { request }), work, ...(partial === true && { partial: true }),
+        ...(value.retryAfter && member.retrySelected === true && { retrySelected: true }),
         ...(value.retryAfter && safeText(retryRequest, MAX_BRIEF) && { retryRequest }) });
     }
     seen.add(id);
@@ -117,6 +120,32 @@ export function retryDirection(board, member) {
   if (board.retryHandoff?.retryAfter && isBotRetry(board.text)) return member.retryRequest;
 }
 
+// A selected contributor can become unavailable before receiving the edit.
+// Older handoffs identify only the recipients who received it.
+export function retryMembers(handoff) {
+  return handoff.retryAfter ? handoff.members.filter(member => member.retrySelected || member.retryRequest) : [];
+}
+
+// Walk back over complete lookup rounds only. A change, uncertain action,
+// host note or unrelated answer ends the chain. Session readers can check
+// the host's receipts without loading the agent's tool registry.
+export function beforeRevisionLookups(messages, end, reply) {
+  if (!isToolResultMessage(messages[end - 1])) return end;
+  if (reply.more || reply.actions.some(action => action.state !== "failed")) return -1;
+  while (isToolResultMessage(messages[end - 1])) {
+    const last = end;
+    const role = messages[end - 1].role;
+    while (messages[end - 1]?.role === role && isToolResultMessage(messages[end - 1])) end--;
+    const request = messages[end - 1];
+    if (request?.role !== "assistant") return -1;
+    const count = role === "tool" ? request.tool_calls?.length
+      : request.content?.split(/\r?\n/).filter(isHostRequestStart).length;
+    if (count !== last - end) return -1;
+    end--;
+  }
+  return end;
+}
+
 // Only a standalone acknowledgement may be skipped when looking back
 // for the last actual work. A new request after "thanks" starts a turn.
 export function acknowledgesWork(text) {
@@ -137,10 +166,11 @@ export function failedHandoff(board, replyId) {
   if (!last || (board.members.length && !board.contacted.size)) return null;
   const { acknowledgedBy, ...source } = last;
   const members = last.members.map(member => {
-    const { retryRequest, ...prior } = member;
-    if (!board.contacted.has(member.id)) return prior;
-    const request = retryDirection(board, member) ?? board.text;
-    return safeText(request, MAX_BRIEF) ? { ...prior, retryRequest: request } : prior;
+    const { retrySelected, retryRequest, ...prior } = member;
+    const contacted = board.contacted.has(member.id);
+    if (!contacted && !board.previous?.some(selected => selected.id === member.id)) return prior;
+    const request = retryDirection(board, member) ?? (contacted ? board.text : undefined);
+    return { ...prior, retrySelected: true, ...(safeText(request, MAX_BRIEF) && { retryRequest: request }) };
   });
   return { ...source, members, retryAfter: replyId };
 }
