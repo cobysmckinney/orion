@@ -10,8 +10,9 @@ import { BriefSources } from './SchedulePreview.jsx';
 import { briefFields, FOLLOW_UP_SCOPE, isBriefFollowUp, isDailyBrief } from '../../daily-brief.js';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
+import { templateSpecialty, MAX_SPECIALTY_CHARS } from '../../bot-profile.js';
 import { DEFAULT_WHEN, canBecomeBot, describeSchedule, isHealthJob, scheduleFrom } from './schedule-view.js';
-import { BOT_STARTERS, DEFAULT_MISSION, editorForm } from './bot-editor.js';
+import { BOT_STARTERS, DEFAULT_MISSION, editorForm, specialtyPreview } from './bot-editor.js';
 
 // Templates are instruction drafts. Switching presets must keep the
 // identity the user chose and restore any edits when they switch back.
@@ -43,26 +44,49 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
     if (draft) draft.current = form === initial ? null : { form };
   }, [draft, form]);
   const [expanded, setExpanded] = useState(false);
+  const [addingInstructions, setAddingInstructions] = useState(false);
   const creating = !entry || duplicate;
   const template = form.label ?? BOT_STARTERS.find(item => item.instructions === initial.instructions)?.label ?? 'Custom';
   const change = fields => setForm(previous => ({ ...previous, ...fields }));
   const closePreview = () => setExpanded(false);
   const cancel = () => { if (draft) draft.current = null; onCancel(); };
+  const mission = form.instructions.trim() || DEFAULT_MISSION;
+  const automatic = specialtyPreview(mission, creating ? null : entry.item);
+  const specialtyHint = form.specialty.trim()
+    ? 'All bots see this label. Clear it for automatic suggestions.'
+    : templateSpecialty(mission) ? 'All bots see this label. Enter your own to replace it.'
+      : 'Your AI provider reads saved instructions. All bots see the label.';
   const nameField = <Field label="Bot name">
     <input {...input('name')} maxLength={MAX_NAME_CHARS} required pattern=".*\S.*"
       autoFocus={creating} autoComplete="off" placeholder="Name your bot" />
   </Field>;
+  const specialtyField = <Field label="Specialty (optional)" hint={specialtyHint}>
+    <input {...input('specialty')} name="specialty" maxLength={MAX_SPECIALTY_CHARS} autoComplete="off"
+      placeholder={automatic} />
+    <span className="sr-only" aria-live="polite">{!form.specialty.trim() && automatic}</span>
+  </Field>;
+  const instructionsField = <Field label="Instructions (optional)">
+    <textarea rows={creating ? 2 : 5} {...input('instructions')} autoFocus={addingInstructions} maxLength={limits?.mission ?? MAX_PROMPT_CHARS}
+      placeholder={creating ? 'e.g. Compare supplier quotes and flag price changes.' : DEFAULT_MISSION} />
+  </Field>;
   const picker = <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
-    compact={creating} onExpand={() => setExpanded(true)}>{creating && nameField}</AvatarPicker>;
+    compact={creating} onExpand={() => setExpanded(true)}>
+    {creating && <>
+      {nameField}
+      {!specialist && !duplicate && (addingInstructions || restored?.instructions ? instructionsField :
+        <Button className="add-instructions" small variant="text" icon="plus" onClick={() => setAddingInstructions(true)}>Add instructions</Button>)}
+      {specialtyField}
+    </>}
+  </AvatarPicker>;
   const submit = async () => {
     setSaved(null);
     // A new visit starts fresh while Create is pending. Only restore a
     // refused submission if another editor hasn't since claimed the slot.
     const pending = {};
     if (draft) draft.current = pending;
-    const { name, instructions, look, approvalMode, computer } = form;
+    const { name, specialty, look, approvalMode, computer } = form;
     try {
-      await onSave({ name: name.trim(), instructions: instructions.trim() || DEFAULT_MISSION, look, approvalMode, computer });
+      await onSave({ name: name.trim(), specialty: specialty.trim(), instructions: mission, look, approvalMode, computer });
       setRestored(null);
       if (!creating) setSaved(form);
     } catch (error) {
@@ -79,7 +103,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
       </>}>
       {restored && <div className="page-note spread">
         <span role="status">Draft restored</span>
-        <Button small variant="text" onClick={() => { setForm(initial); setRestored(null); }}>Start over</Button>
+        <Button small variant="text" onClick={() => { setForm(initial); setRestored(null); setAddingInstructions(false); }}>Start over</Button>
       </div>}
       {duplicate && <p className="page-note">The copy starts with a fresh notebook, skills and memory. Messages and scheduled tasks stay with the original bot.</p>}
       <div className="bot-form">
@@ -97,14 +121,12 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
               <h3>Appearance</h3>
               {picker}
             </section>
-            {nameField}
+            <div className="bot-identity-fields">{nameField}{specialtyField}</div>
             <div className="profile-templates vstack">
               <span>Instruction template</span>
               <Starters form={form} selected={template} onChoose={change} />
             </div>
-            <Field label="Instructions (optional)">
-              <textarea rows={5} {...input('instructions')} maxLength={limits?.mission ?? 8000} placeholder={DEFAULT_MISSION} />
-            </Field>
+            {instructionsField}
             {onBrief && template === 'Briefing' && <div>
               <Button className="profile-brief" small icon="clock" onClick={onBrief}>Set up a daily brief</Button>
             </div>}

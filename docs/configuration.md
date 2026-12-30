@@ -256,7 +256,7 @@ How long one model call may wait for the first part of its reply, in millisecond
 
 ### REQUEST_RETRIES
 
-Retries of a model call after a transient failure. The SDK's own retries are off, so this is the one budget, and Gizmo never replays a reply after showing its text or reasoning. Moving off a provider whose usage limit is used up does not count.
+Retries of a model call after a transient failure. A request for a [corrected Gemini tool call](providers.md#google-gemini-api) also uses one retry. The SDK's own retries are off, so this is the one budget, and Gizmo never replays a reply after showing its text or reasoning. Moving off a provider whose usage limit is used up does not count.
 
 *Default: 3 · Values: a whole number from 0 to 8*
 

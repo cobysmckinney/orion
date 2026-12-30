@@ -40,6 +40,8 @@ const destinations = [
   ['general', 'window', 'Window and notifications', 'close closing windows mode quit background keep working tasks'],
   ['general', 'dictation', 'Dictation', 'mic microphone voice typing input speak speech text audio download language stop when i pause filler words recognition remove dictate'],
   ['behavior', 'scheduling', 'Scheduled tasks', 'scheduler enabled schedule schedules scheduling recurring pause all stop background runs running reminders'],
+  ['behavior', 'automatic-follow-ups', 'Let bots message me first', 'proactive automatic follow ups follow-up reach out initiate mute pings check in'],
+  ['behavior', 'automatic-actions', 'Let bots take action on their own', 'proactive automatic actions autonomy unattended draft checklist assignment work without triggers'],
   ['behavior', 'MAX_WORKING_CHATS', 'Concurrent tasks', 'max working chats parallel simultaneous requests bots limit'],
   ['behavior', 'show-usage', 'Show usage under replies', 'cost display totals conversation menu messages'],
   ['models', 'providers', 'AI model and providers', 'add edit api key token model server connect endpoint api url codex claude openai routing load balance balancing across provider quota fallback'],
@@ -58,11 +60,12 @@ const destinations = [
   ['model-details', 'prices', 'Token prices', 'usage and cost estimates price input cached output stream counts mtok per ask'],
   ['subagents', 'subagents', 'Subagents', 'delegate delegation helper agent roles profiles tools use'],
   ['web', '', 'Web search', 'provider engine key api url brave tavily searxng duckduckgo address'],
-  ['permissions', '', 'Rules', 'permissions allow always block deny shell command approval tool saved'],
+  ['permissions', '', 'Rules', 'permissions allow always block deny shell command approval tool saved automatic bot invitations'],
   ['system', 'storage', 'Storage', 'local data folder location logs event diagnostics debug packs files downloads outputs reports history size'],
   ['system', 'transfer', 'Import and export', 'export import data backup restore transfer migrate include api keys'],
   ['subagents', 'custom-tools', 'Custom tools', 'personal extensions'],
   ['behavior', 'learning', 'Learning', 'learn memory skills auto suggest work mistakes stop'],
+  ['behavior', 'teamwork', 'Teamwork', 'bots pairs relationships background conversations chat collaborate shared tasks roles handoffs'],
 ];
 
 // Treat common phrases and configuration keys alike. Use the original

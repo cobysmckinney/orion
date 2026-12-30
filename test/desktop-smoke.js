@@ -4,6 +4,8 @@
 // --review exercises the cross-bot list, run receipts, Undo and schedule preview.
 // --artifacts runs just the focused Files panel checks after setup.
 // --continuity covers reply details, saved preferences, workflows, plans and queues.
+// --events checks event setup, background detection and a linked alert before the first message.
+// --actions checks a private checklist. Add --mission for an isolated specialist run.
 // Screenshots: set ORION_TEST_SCREENSHOT_DIR, or pass --screenshots.
 // Focus: checks use the page's own focus (document.activeElement), so the
 // run passes with another window in front, such as another session's smoke
@@ -109,6 +111,7 @@ const say = (response, text) => sse(response, { choices: [{ index: 0, delta: { c
 // The model's side of the browser checks: each step follows the result of
 // the one before (the tab id from open, a ref from the snapshot).
 let screenshotSeen = false;
+let cancellationPending = false;
 // A tab of the user's that the scheduled run must not see.
 let smokeOtherTab = 't1';
 // The tab the user takes over while Gizmo reads it ("Pause check", #848).
@@ -231,6 +234,7 @@ function artifactScript(messages, response) {
   return say(response, `Made the documents: ${refused}, PDF of ${pages} pages, ${warned}.`);
 }
 
+let plannerSuggestions = 0, startupSuggestions = 0;
 function fakeProvider(request, response, body, models) {
   if (request.url.startsWith('/site/login') || request.url.startsWith('/site/account')) {
     const signIn = new URL(request.url, 'http://smoke').searchParams.get('user');
@@ -263,6 +267,34 @@ function fakeProvider(request, response, body, models) {
   }
   const lastUser = messages.findLast(message => message.role === 'user')?.content;
   const lastText = typeof lastUser === 'string' ? lastUser : JSON.stringify(lastUser ?? '');
+  if (lastText.startsWith('GIZMO FOLLOW-UP DECISION')) {
+    const facts = JSON.parse(lastText.split('\n').at(-1));
+    const first = facts.source === 'new assignment' && facts.evidence.includes('board slides');
+    if (first && process.argv.includes('--actions')) {
+      const act = process.argv.includes('--mission') ? { action: 'mission', instruction: 'Prepare board slides' }
+        : { action: 'checklist', title: 'Board meeting checklist', items: ['Check the launch date.', 'Confirm the forecast.'] };
+      return say(response, JSON.stringify({ decision: 'act', evidence: 'board slides', ...act }));
+    }
+    return say(response, JSON.stringify(first ? { decision: 'message', evidence: 'board slides',
+      message: 'For tomorrow’s board slides, should I use the April or May forecast?' } : { decision: 'quiet' }));
+  }
+  if (messages.some(message => String(message.content).includes('AUTOMATIC BOT ASSIGNMENT'))) {
+    const results = new Set(messages.map(message => message.tool_call_id));
+    if (!results.has('call_work')) return toolCall(response, 'call_work', 'make_directory', { path: 'Work' });
+    if (!results.has('call_outline')) return toolCall(response, 'call_outline', 'edit_file',
+      { path: 'Work/Outline.md', old_str: '', new_str: 'Launch timeline and open decisions' });
+    if (!results.has('call_check')) return toolCall(response, 'call_check', 'read_file', { path: 'Work/Outline.md' });
+    return say(response, 'I prepared an outline for tomorrow.');
+  }
+  if (lastText.startsWith('GIZMO BOT SPECIALTY')) {
+    if (lastText.includes('Check the supplier portal for new orders.')) {
+      startupSuggestions++;
+      return say(response, JSON.stringify({ specific: true, specialty: 'Order intake' }));
+    }
+    const planner = lastText.includes('Manage my calendar and schedule meetings.');
+    if (planner) plannerSuggestions++;
+    return say(response, JSON.stringify({ specific: planner, specialty: planner ? 'Meeting coordination' : '' }));
+  }
   if (continuityResponse(messages, lastText, response, { say, toolCall })) return;
   if (lastText.includes('Did the monitor drop below $300 yet?') || messages.some(message => message.tool_call_id === 'call_price')) {
     const priceTask = /- ([0-9a-f]{8}) Morning price check/.exec(messages.map(message => message.content).join('\n'))?.[1];
@@ -287,6 +319,29 @@ function fakeProvider(request, response, body, models) {
     ].join('\n'));
   }
   const answeredTool = messages.some(message => message.role === 'tool' && message.tool_call_id === 'call_risky');
+  if (lastText.includes('Check in with @All')) {
+    const speaker = /GIZMO BOT BOARD\nYou are @([\w-]+)\./.exec(lastText)?.[1];
+    if (speaker) return say(response, speaker + ' checked in.');
+    const everyone = ['Gizmo', 'Morning-inbox-summary', 'Supplier-portal-bot', 'Price-watch-bot', 'Calendar'];
+    return say(response, everyone.every(name => body.includes(name + ' checked in.'))
+      ? 'Everyone checked in.' : 'Missing a check-in.');
+  }
+  const quoteDraft = 'The quote dates from Monday. Please confirm the price before placing your order.';
+  if (lastText.includes('Make it warmer for the buyer.')) {
+    if (lastText.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.') && lastText.includes(quoteDraft)) {
+      return say(response, 'Thanks for checking! The quote is from Monday.');
+    }
+    return say(response, lastText.includes('Thanks for checking!') ? 'The original author revised the quote.' : 'Missing the author’s revision.');
+  }
+  if (lastText.includes('Check the vendor quote date')) {
+    if (lastText.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) {
+      return say(response, lastText.includes('The vendor posted it on Monday.') ? quoteDraft : '@Supplier-portal-bot, when was the quote posted?');
+    }
+    if (lastText.includes('GIZMO BOT BOARD\nYou are @Supplier-portal-bot.')) return say(response, 'The vendor posted it on Monday.');
+    if (lastText.includes(quoteDraft)) return say(response, quoteDraft);
+    const specialist = /Likely specialists[^:]*: (@[\w-]+)/.exec(lastText)?.[1];
+    return say(response, specialist ? specialist + ', can you check the quote date?' : 'No specialist suggested.');
+  }
   if (lastText.includes('Check orders with @Admin-Team')) {
     if (lastText.includes('GIZMO BOT BOARD\nYou are @Supplier-portal-bot.')) return say(response, 'Three orders arrived.');
     if (lastText.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) return say(response, 'Each order costs $4.');
@@ -299,6 +354,7 @@ function fakeProvider(request, response, body, models) {
       return say(response, text.includes('when was it updated?') ? 'The quote was updated today.' : 'The <b>quoted</b> price is $4.');
     }
     if (text.includes('GIZMO BOT BOARD\nYou are @Gizmo.')) {
+      if (text.includes('The quote was updated today.')) return say(response, 'I confirmed the quote is current.');
       return say(response, text.includes('price is $4') ? '@Price-watch-bot when was it updated?' : 'Missing the price.');
     }
     return say(response, text.includes('The quote was updated today.') ? 'The quote is current.' : 'Missing an update.');
@@ -340,6 +396,8 @@ function fakeProvider(request, response, body, models) {
   if (lastText.includes('Wait for cancellation') && !answeredTool) {
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     response.write(': waiting\n\n');
+    cancellationPending = true;
+    response.once('close', () => { cancellationPending = false; });
     return;
   }
   if (lastText.includes('Run the risky command') && !answeredTool) {
@@ -398,7 +456,7 @@ async function withOutlookMailbox(check) {
 
 // Only the account and the transport are fixtures. The Google request
 // builder, choice validation, IPC, scheduler and cancel flow are real.
-async function withGmailMailbox(check) {
+async function withGmailMailbox(check, expected = ['messages', 'messages/other', 'messages/quote', 'threads/thread-quote']) {
   const { appService } = await import('../src/apps/index.js');
   const { GOOGLE_APP } = await import('../src/apps/google.js');
   const { gmailAccount, gmailHeaders } = appService;
@@ -431,7 +489,7 @@ async function withGmailMailbox(check) {
       return GOOGLE_APP.gmailHeaders(request, selection);
     };
     await check();
-    assert.deepEqual(requests, ['messages', 'messages/other', 'messages/quote', 'threads/thread-quote']);
+    assert.deepEqual(requests, expected);
   } finally {
     Object.assign(appService, { gmailAccount, gmailHeaders });
   }
@@ -488,9 +546,17 @@ writeFileSync(join(fixture, '.edith/schedule.json'), JSON.stringify({ jobs: [{
   id: 'b0b0b0b0', kind: 'bot', name: 'Supplier portal bot', schedule: null, prompt: 'Check the supplier portal for new orders.', workspace: fixture,
   allow_computer: true, enabled: true, created_at: '2026-09-20T10:00:00.000Z', next_run_at: null,
   last_run_at: '2026-09-21T09:00:00.000Z', last_status: 'Finished', runs: 3 }, {
-  id: 'b1b1b1b1', kind: 'bot', name: 'Price watch bot', schedule: null, prompt: 'Report the widget price.', workspace: fixture,
+  id: 'b1b1b1b1', kind: 'bot', name: 'Price watch bot', specialty: 'Supplier quotes', schedule: null, prompt: 'Report the widget price.', workspace: fixture,
   allow_computer: false, enabled: true, created_at: '2026-09-20T10:00:00.000Z', next_run_at: null,
-  last_run_at: '2026-09-21T09:00:00.000Z', last_status: 'Finished', runs: 1 }] }));
+  last_run_at: '2026-09-21T09:00:00.000Z', last_status: 'Finished', runs: 1 },
+  ...process.argv.includes('--events') || process.argv.includes('--actions') ? [{
+    id: 'b2b2b2b2', kind: 'bot', name: 'Launch planner', schedule: null, prompt: 'Prepare board slides for tomorrow.', workspace: fixture,
+    allow_computer: false, enabled: true, created_at: new Date(Date.now() - 600_000).toISOString(), next_run_at: null,
+    last_run_at: null, last_status: null, runs: 0 }] : []] }));
+if (process.argv.includes('--mission')) {
+  const { changeBotComputer } = await import('../src/bots.js');
+  await changeBotComputer('b2b2b2b2', { ownFolder: true, ownBrowser: false }, () => {});
+}
 // A run of the second bot that its chat has not been given yet.
 mkdirSync(join(fixture, '.edith/schedule-runs/b1b1b1b1'), { recursive: true });
 writeFileSync(join(fixture, '.edith/schedule-runs/b1b1b1b1/2026-09-21T09-00-00-000Z.md'),
@@ -545,6 +611,7 @@ try {
   const errors = [];
   window.webContents.on('console-message', ({ level, message }) => { if (level === 'error') errors.push(message); });
   const js = code => window.webContents.executeJavaScript(code);
+  const refreshSchedule = () => window.webContents.send('orion:event', { type: 'schedule-changed' });
   // An error nothing caught in the main process (this script's fake provider
   // included) ends the run at once with that error, rather than as a step
   // that never finishes. One thrown on purpose shows the app keeps working:
@@ -593,11 +660,19 @@ try {
     assert.ok(await js("!document.querySelector('.creation-dialog :is(.bot-starters, textarea, .bot-computer-options, .custom-color)')"));
     await fill('.bot-editor input', 'My planner');
     assert.ok(await js("document.querySelector('.bot-editor').checkValidity()"), 'a name is enough for a bot');
+    await clickBot('.bot-editor .add-instructions');
+    await until("document.activeElement.matches('.bot-editor textarea')");
+    await fill('.bot-editor textarea', 'Manage my calendar and schedule meetings.');
+    await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'AI suggests on save'");
+    await fill('.bot-editor input[name=specialty]', 'Weekly planning');
     await clickBot('#place-back');
     await clickBot('#settings');
     await until("!!document.querySelector('.settings-tabs')");
     await key({ key: 'n', ctrlKey: true });
     await until("document.querySelector('.bot-editor input')?.value === 'My planner'");
+    assert.equal(await js("document.querySelector('.bot-editor input[name=specialty]').value"), 'Weekly planning');
+    assert.equal(await js("document.querySelector('.bot-editor textarea').value"), 'Manage my calendar and schedule meetings.');
+    await fill('.bot-editor input[name=specialty]', '');
     assert.ok(await js("document.querySelector('.creation-dialog:modal .avatar-shapes')?.clientHeight > 0"), 'the creator offers a visible shape picker');
     await clickBot('.preview-button');
     await key({ key: 'n', ctrlKey: true });
@@ -635,13 +710,24 @@ try {
   async function checkInstructionTemplates() {
     assert.deepEqual(await js("[...document.querySelectorAll('.bot-starters button')].map(b => b.textContent)"),
       ['Inbox', 'Writing', 'Research', 'Briefing', 'Custom']);
+    const specialty = '.bot-editor input[name=specialty]';
+    assert.equal(await js(`document.querySelector('${specialty}').value`), '');
+    assert.equal(await js(`document.querySelector('${specialty}').placeholder`), 'Meeting coordination');
+    await shot('bot-specialty-ai');
+    await fill('.bot-editor textarea', 'Track outstanding invoices for the team.');
+    await until(`document.querySelector('${specialty}').placeholder === 'AI suggests on save'`);
+    assert.ok(await js(`document.querySelector('${specialty}').getBoundingClientRect().bottom <= innerHeight`));
+    await shot('bot-specialty-preview');
     await fill('.bot-editor textarea', 'Check the smoke fixture.');
+    assert.equal(await js(`document.querySelector('${specialty}').placeholder`), 'AI suggests on save');
     const name = await js("document.querySelector('.bot-editor input').value");
     await clickBot('.bot-appearance .avatar-colors [aria-label=Pink]');
     const selectedColor = "document.querySelector('.bot-appearance .avatar-colors [aria-pressed=true]')?.ariaLabel";
     await until(`${selectedColor} === 'Pink'`);
     await clickBot('.bot-starters button:nth-child(3)');
     await until("document.querySelector('.bot-editor textarea').value.startsWith('Compare sources')");
+    assert.match(await js(`document.querySelector('${specialty}').placeholder`), /Research/);
+    await fill(specialty, 'Project planning');
     await fill('.bot-editor textarea', 'Compare these sources.');
     await clickBot('.bot-starters button:nth-child(4)');
     await clickBot('.bot-fields .profile-brief');
@@ -659,6 +745,7 @@ try {
     await until("document.querySelector('.bot-editor textarea').value === 'Compare these sources.'");
     await clickBot('.bot-starters button:last-child');
     await until("document.querySelector('.bot-editor textarea').value === 'Check the smoke fixture.'");
+    assert.equal(await js(`document.querySelector('${specialty}').value`), 'Project planning');
     assert.equal(await js("document.querySelector('.bot-editor input').value"), name);
     assert.equal(await js(selectedColor), 'Pink', 'switching templates keeps the chosen appearance');
   }
@@ -668,12 +755,21 @@ try {
     await js(`${node}.click()`);
   };
 
-  // A specialist invites another specialist and the main bot. Only
-  // explicit composer invitations cross the bridge. Their contributions
+  // A specialist invites another specialist and the main bot. Their contributions
   // fold into one reply and the optional board stays plain text.
   async function checkBotBoard() {
     const input = "document.getElementById('input')";
     await js(input + ".focus()");
+    // Even before there is a contributor, the user can see and undo a
+    // work-alone instruction. Quoting text for an assignment is different.
+    await fill('#input', 'Draft a flyer that says no specialists needed.');
+    assert.equal(await js("!!document.querySelector('.follow-up-bar')"), false);
+    await fill('#input', 'Work alone.');
+    await until("document.getElementById('continue-with')?.textContent === 'Updated form bot only'");
+    await clickBot('#continue-with');
+    await clickBot('.follow-up-menu [role=menuitem]');
+    await until("!document.querySelector('.follow-up-bar') && " + input + ".value === 'Work alone.'");
+    await fill('#input', '');
     await fill('#input', 'Draft @Price-watch-bot actual plan and @Price-watch-bot later.');
     assert.equal(await js("document.querySelectorAll('#input [data-kind=mention]').length"), 2);
     await js(input + ".setSelectionRange(23, 29, 'backward')");
@@ -688,6 +784,10 @@ try {
     assert.deepEqual(await js(selection), [6, 12, 'backward']);
     await fill('#input', 'Review the price with @pr');
     await until("document.querySelector('#suggestions.bot-options strong')?.textContent === 'Price watch bot'");
+    await fill('#input', 'Review the price with @quotes');
+    await until("document.querySelector('#suggestions.bot-options [role=option]')?.textContent.includes('Supplier quotes')");
+    assert.equal(await js("!!document.querySelector('.invited-bots')"), false, 'a specialty match alone never shares a message');
+    await shot('bot-specialty');
     await key({ key: 'Tab' }, input);
     await until(`${input}.value === 'Review the price with @Price-watch-bot '`);
     await clickBot('#invite-bot');
@@ -723,10 +823,11 @@ try {
     assert.equal(await js("document.querySelectorAll('.work-summary .board-team .bot-avatar').length"), 2);
     assert.ok(await js("[...document.querySelectorAll('#messages .answer')].at(-1).textContent.includes('The quote is current.')"));
     await clickBot('.work-summary:has(.board-team)');
-    await until("document.querySelectorAll('.step .step-icon .bot-avatar').length === 3");
-    assert.equal(await js("document.querySelectorAll('.board-post').length"), 3);
+    await until("document.querySelectorAll('.step .step-icon .bot-avatar').length === 4");
+    assert.equal(await js("document.querySelectorAll('.board-post').length"), 4);
     assert.ok(await js("document.querySelector('.board-post')?.textContent.includes('<b>quoted</b>')"));
     assert.equal(await js("!!document.querySelector('.board-post b')"), false);
+    await until("window.orion.learning.teamwork().then(view => view.pairs.length === 3 && view.pairs.every(pair => pair.tasks > 0))");
     await shot('bot-board');
     await watchClipboard(async copied => {
       await window.webContents.executeJavaScript(`${sent}.querySelector('[data-kind=folder]').click()`, true);
@@ -734,7 +835,7 @@ try {
       await window.webContents.executeJavaScript(`${sent}.querySelector('[data-kind=file]').click()`, true);
       assert.ok(await copiedBecomes(copied, text => text === 'docs/readme.md'), 'a second chip copies only the relative path');
       await window.webContents.executeJavaScript(`${sent}.querySelector('.message-actions button').click()`, true);
-      assert.ok(await copiedBecomes(copied, text => text === request), 'the whole message keeps paths and handles');
+      assert.ok(await copiedBecomes(copied, text => clipboardLines(text) === request), 'the whole message keeps paths and handles');
     });
     const examples = '~~~text\n@Price-watch-bot docs/readme.md\n~~~\n\n| Example |\n| --- |\n|@Price-watch-bot|\n\n```txt\nexample.txt';
     await fill('#input', examples);
@@ -751,6 +852,109 @@ try {
     assert.equal(await js(`${sent}.querySelector('pre:last-of-type code').textContent.trim()`), 'example.txt', 'Copy code excludes the attachment');
     assert.deepEqual(await js(`[...${sent}.querySelectorAll('.reference-chip')].map(chip => [chip.dataset.kind, chip.textContent])`),
       [['attachment', 'Q4 notes.txt']], 'the file stays outside the open fence and formatting cannot create recipients');
+
+    // No composer guests. The lead picks the suggested specialist, then
+    // that guest asks for another. Check both questions before approval.
+    await send('Check the vendor quote date for the widget price');
+    for (const [sender, target, question] of [
+      ['Updated-form-bot', 'Price-watch-bot', 'can you check the quote date?'],
+      ['Price-watch-bot', 'Supplier-portal-bot', 'when was the quote posted?'],
+    ]) {
+      await until(`document.getElementById('prompt-label')?.textContent.includes(${JSON.stringify(question)}) && document.getElementById('confirm')?.ariaDisabled !== 'true'`);
+      assert.equal(await js("document.getElementById('prompt-title').textContent"), 'Invite another bot?');
+      const effect = await js("document.getElementById('approval-effect').textContent");
+      assert.ok(effect.includes(`@${sender} wants to invite @${target}`), effect);
+      assert.equal(await js("document.getElementById('always').textContent"), 'Always allow…');
+      assert.equal(await js("document.getElementById('prompt').getAttribute('aria-details')"), 'prompt-label');
+      await shot('bot-invites-' + target);
+      if (target === 'Price-watch-bot') await clickBot('#confirm');
+      else {
+        await clickBot('#always');
+        await until("document.getElementById('always-confirm')?.getAttribute('aria-disabled') === 'false'");
+        assert.match(await js("document.getElementById('always-scope').textContent"), /bot invitations in every desktop chat/);
+        assert.match(await js("document.getElementById('always-confirm-effect').textContent"), /its own work.*Other messages, attachments and browser notes/);
+        assert.doesNotMatch(await js("document.getElementById('prompt').textContent"), /scheduled work/);
+        await clickBot('#always-confirm');
+      }
+    }
+    await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The quote dates from Monday.') && " + idle);
+    assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
+
+    // A guest's successful invitation authorizes future leads and guests.
+    // Both must join without a second prompt. Remove the saved rule in Settings.
+    const count = "[...document.querySelectorAll('#messages .answer')].filter(node => node.textContent.includes('The quote dates from Monday.')).length";
+    const before = await js(count);
+    await send('Check the vendor quote date for the widget price again');
+    await until(`${count} > ${before} && ${idle}`);
+    assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
+    await clickBot('#settings');
+    await clickBot('#settings-tab-permissions');
+    const row = "[...document.querySelectorAll('#settings-permissions .rule-row')].find(node => node.querySelector('strong')?.textContent === 'Bot invitations')";
+    await until(`!!${row}`);
+    await js(`${row}.querySelector('.text-button').click()`);
+    await until(`!!${row}.querySelector('.armed')`);
+    await js(`${row}.querySelector('.armed').click()`);
+    await until(`!${row}`);
+    await clickBot('#place-back');
+    await until("!!document.getElementById('input') && " + idle);
+
+    // The author got the answer back from Supplier. Review the private
+    // follow-up in the composer, send it solo or keep the author.
+    await fill('#input', 'Make it warmer for the buyer.');
+    const choice = "document.getElementById('continue-with')";
+    await until(choice + "?.textContent === 'With Price watch bot'");
+    await shot('edit-with-author');
+    await clickBot('.follow-up-chip .icon-button');
+    await until(choice + "?.textContent === 'Updated form bot only'");
+    await clickBot('#continue-with');
+    await until("document.activeElement?.matches('.follow-up-menu [role=menuitemradio]')");
+    await shotAcross('choose-author', null, async () => {
+      assert.ok(await js(`(() => {
+        const box = document.querySelector('.follow-up-menu [role=menu]')?.getBoundingClientRect();
+        return box && box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight;
+      })()`), 'the contributor menu fits the window');
+    });
+    await key({ key: 'Escape' }, 'document.activeElement');
+    await until("document.activeElement === " + choice + " && !document.querySelector('.follow-up-menu [role=menu]')");
+    await clickBot('#continue-with');
+    await clickBot('.follow-up-menu [role=menuitemradio]');
+    await until(choice + "?.textContent === 'With Price watch bot' && document.activeElement === " + input);
+    await clickBot('#send');
+    await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The original author revised the quote.') && " + idle);
+    assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 1);
+    assert.equal(await js("!!document.querySelector('.follow-up-bar')"), false);
+
+    // Another primary chat can deliberately use the author's latest
+    // contribution. The selection stays with its draft while switching.
+    const lead = await js("document.querySelector('#bots-list .selected').dataset.botId");
+    const returnToLead = async () => {
+      await clickBot(`#bots-list [data-bot-id="${lead}"] .chat-open`);
+      await until("document.getElementById('chat-title')?.textContent === 'Updated form bot' && " + idle);
+    };
+    const openMain = async () => {
+      await clickBot('#bots-list [data-bot-id=main] .chat-open');
+      await until("document.getElementById('chat-title')?.textContent === 'Gizmo' && " + idle);
+    };
+    await openMain();
+    const savedInput = await js(input + '.value');
+    await fill('#input', 'Make it shorter.');
+    await until(choice + "?.textContent === 'Continue from another chat'");
+    await clickBot('#continue-with');
+    const pick = "[...document.querySelectorAll('.follow-up-menu [role=menuitemradio]')].find(item => item.textContent.includes('Price watch bot') && item.textContent.includes('From Updated form bot'))";
+    await until('!!' + pick);
+    await js(pick + '.click()');
+    await until(choice + "?.textContent === 'With Price watch bot'");
+    await fill('#input', "Add a line: please don't invite anyone else.");
+    await until(choice + "?.textContent === 'With Price watch bot'");
+    await fill('#input', 'Make it shorter.');
+    await returnToLead();
+    assert.equal(await js(input + '.value'), '');
+    await openMain();
+    await until(choice + "?.textContent === 'With Price watch bot' && " + input + ".value === 'Make it shorter.'");
+    await fill('#input', '');
+    await until("!document.querySelector('.follow-up-bar')");
+    if (savedInput) await fill('#input', savedInput);
+    await returnToLead();
   }
 
   // Save an empty group, fill it by dropping two bots, and send an
@@ -784,11 +988,35 @@ try {
     await clickBot('#send');
     await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The orders total $12.') && " + idle);
     assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
+    await checkAllInvitation(input);
     await clickBot('.group-head .icon-button');
     await clickBot(`.group-editor input[value="${removing}"]`);
     await clickBot('.group-editor [type=submit]');
     await until(`!document.querySelector('.group-dialog') && window.orion.preferences().then(view => view.botGroups[0].botIds.includes("${removing}"))`);
     return ids;
+  }
+
+  // Add a fifth guest while the draft is open. The preview and the
+  // actual board must both follow the roster past the saved-group limit.
+  async function checkAllInvitation(input) {
+    await fill('#input', 'Check in with @al');
+    await until("document.querySelector('#suggestions strong')?.textContent === 'All'");
+    await key({ key: 'Tab' }, input);
+    await until(`${input}.value === 'Check in with @All ' && document.querySelectorAll('.group-recipients li').length === 4`);
+    const id = await js("window.orion.bots.create({ name: 'Calendar', mission: 'Check dates.', schedule: null }).then(view => view.created)");
+    window.webContents.send('orion:event', { type: 'schedule-changed' });
+    await until("document.querySelectorAll('.group-recipients li').length === 5 && document.querySelector('.group-recipients').textContent.includes('Calendar')");
+    assert.equal(await js("document.getElementById('invite-bot').disabled"), true);
+    assert.equal(await js("document.querySelectorAll('.invited-bots li').length"), 1);
+    await shot('invite-all');
+    await clickBot('#send');
+    await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('Everyone checked in.') && " + idle);
+    const board = "[...document.querySelectorAll('.board-team')].at(-1)";
+    assert.equal(await js(board + ".querySelectorAll('.bot-avatar').length"), 4);
+    assert.ok(await js(board + ".textContent.includes('+1')"));
+    await js(`window.orion.bots.action('${id}', 'remove')`);
+    window.webContents.send('orion:event', { type: 'schedule-changed' });
+    await until(`!document.querySelector('#bots-list [data-bot-id="${id}"]')`);
   }
 
   async function deleteBotGroup(ids) {
@@ -1123,6 +1351,7 @@ try {
     await clickBot('#place-back');
     await until("document.getElementById('chat-title')?.textContent === 'Updated form bot'");
     const bot = await js(saved);
+    assert.equal(bot.specialty, 'Project planning');
     assert.deepEqual([bot.name, bot.schedule, bot.approvalMode, bot.notebook], ['Updated form bot', '0 8 * * 1-5', 'auto', 'A preference for this bot only.']);
     await checkSchedulePanel(saved);
     await checkBotComputer(id, saved, bot);
@@ -1145,6 +1374,7 @@ try {
     assert.equal((await js(saved)).notebook, bot.notebook);
     await clickBot('.bot-editor .duplicate');
     await until("document.querySelector('.bot-editor input')?.value === 'Updated form bot copy'");
+    assert.equal(await js("document.querySelector('.bot-editor input[name=specialty]').value"), 'Project planning');
     assert.equal(await js("!!document.querySelector('.when-fields select')"), false);
     assert.ok(await js("!document.querySelector('.creation-dialog .bot-editor textarea')"));
     assert.equal((await js(saved)).mission, 'Check the smoke fixture.');
@@ -1252,6 +1482,8 @@ try {
       return await body(async () => clipboard.readText());
     } finally { if (typeof saved === 'string') clipboard.writeText(saved); }
   }
+  // Windows uses CRLF on the system clipboard. Keep every other character.
+  const clipboardLines = text => text.replace(/\r\n/g, '\n');
   const copiedBecomes = async (copied, check) => {
     for (let i = 0; i < 40; i++) { if (check(await copied())) return true; await new Promise(resolve => setTimeout(resolve, 50)); }
     return false;
@@ -1280,14 +1512,13 @@ try {
     await js("document.querySelector('.bot-bar-close').click()");
     await until("document.getElementById('chat-title')?.textContent === 'Gizmo' && !!document.querySelector('[data-bot-id=main].selected')");
   };
-  const shot = async name => {
+  const shot = async (name, contents = window.webContents) => {
     if (!screenshotDirectory) return;
     // Let the last update paint before capturing.
     await new Promise(resolve => setTimeout(resolve, 300));
     mkdirSync(screenshotDirectory, { recursive: true });
     // The first capture of a resized surface after a reload can lose
     // that surface mid-copy. Request one fresh frame before trying again.
-    const contents = window.webContents;
     const image = await contents.capturePage().catch(async error => {
       if (error.message !== 'UnknownVizError') throw error;
       contents.invalidate();
@@ -1305,7 +1536,7 @@ try {
     if (!screenshotDirectory) return;
     const [width, height] = window.getSize();
     const sizes = [[1280, 800], [480, 800]];
-    if (['--continuity', '--artifacts', '--review'].some(option => process.argv.includes(option))) sizes.push([480, 480]);
+    if (['--continuity', '--artifacts', '--review', '--events'].some(option => process.argv.includes(option))) sizes.push([480, 480]);
     for (const [size, h] of sizes) {
       window.setSize(size, h);
       if (prepare) await prepare();
@@ -1511,11 +1742,10 @@ try {
       await window.webContents.executeJavaScript("lastTurn().querySelector('.message-actions button').click()", true);
       // The answer (after the file step the fixture model sends its usual
       // reply) copies as its Markdown source, not the rendered text.
-      const lines = text => text.replace(/\r\n/g, '\n');
-      assert.ok(await copiedBecomes(copied, text => lines(text).startsWith('## Ready\n\nA **clean** reply with [the docs](https://example.com/docs)')), 'a reply copies as its Markdown');
+      assert.ok(await copiedBecomes(copied, text => clipboardLines(text).startsWith('## Ready\n\nA **clean** reply with [the docs](https://example.com/docs)')), 'a reply copies as its Markdown');
       await openMenuFor('copy-conversation');
       await window.webContents.executeJavaScript("document.getElementById('copy-conversation').click()", true);
-      assert.ok(await copiedBecomes(copied, text => lines(text).includes('### You\n\nWrite the summary file\n\n### Gizmo\n\n## Ready\n\nA **clean** reply')),
+      assert.ok(await copiedBecomes(copied, text => clipboardLines(text).includes('### You\n\nWrite the summary file\n\n### Gizmo\n\n## Ready\n\nA **clean** reply')),
         'the conversation copies as Markdown, without the work steps');
     });
     await closeMenu();
@@ -2930,6 +3160,22 @@ try {
     await until("!document.querySelector('.folder-chip')");
   } finally { dialog.showOpenDialog = realOpenDialog; }
 
+  if (process.argv.includes('--actions')) {
+    const { checkAutomaticWork } = await import('./desktop-event-triggers.js');
+    await checkAutomaticWork({ window, js, fill, click: clickBot, until, shot, mission: process.argv.includes('--mission') });
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Automatic work before the first message, saved files and receipts passed.');
+    return;
+  }
+  if (process.argv.includes('--events')) {
+    const { checkEventTriggers } = await import('./desktop-event-triggers.js');
+    await checkEventTriggers({ window, fixture, js, fill, click: clickBot, until, shot, shotAcross, withGmailMailbox, refreshSchedule });
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Automatic first message, follow-up controls, event setup, scheduling, pings, reports and pause/resume passed.');
+    return;
+  }
   if (process.argv.includes('--continuity')) {
     await checkContinuity({ fixture, js, fill, idle, shotAcross, until, waitFor, selectedChat, botOptions, contents: window.webContents });
     assert.deepEqual(errors, []);
@@ -3398,6 +3644,9 @@ try {
   await fill('#input', 'Wait for cancellation'); await js("document.getElementById('composer').requestSubmit()");
   await until("!document.getElementById('stop').hidden && !!document.querySelector('.turn-active .live-status')");
   await until("document.getElementById('input')?.getAttribute('aria-label') === 'Follow up on the running task'");
+  // The composer is ready while the board is still preparing. A correction
+  // then applies immediately. Test the queued case with a request in flight.
+  await waitFor(() => cancellationPending);
   await fill('#input', 'Change destination while running');
   await js("document.getElementById('input').form.requestSubmit()");
   await until("document.querySelector('.message-queued')?.textContent.includes('Change destination while running')");
@@ -3597,11 +3846,55 @@ try {
   await fill(searchSettings, 'token price');
   await key({ key: 'Enter' }, settingsField);
   await until("document.activeElement?.id === 'settings-prices-title' && document.querySelector('.settings-tabs details').open");
+  // Exercise a real pending pair without waiting for idle time or asking
+  // a provider. Only validated choices can come back from the window.
+  const teamwork = await import('../src/learning/teamwork.js');
+  const ids = ['main', 'b1b1b1b1'];
+  await teamwork.recordTeamTask({ ids, partial: false, followUps: [] }, () => true);
+  const pair = await teamwork.claimTeamChat(ids, Date.now(), () => true);
+  assert.ok(await teamwork.saveTeamChat(pair, { first: 'compare', second: 'verify' }, Date.now(), () => 'suggest'));
   await tabKey('model-details', 'ArrowUp');
   await until("document.activeElement?.id === 'settings-tab-behavior' && !!document.querySelector('#settings-panel-behavior [data-setting=MAX_WORKING_CHATS]')");
   assert.equal(await js("!!document.querySelector('[data-setting=RECOVERY_ENABLED], [data-setting=CONFIRM_TOOLS], [data-setting=AGENTS_ENABLED]')"), false);
   assert.equal(await js("window.orion.getSettings().then(value => value.recoveryEnabled === false)"), false);
   await shot('settings-behavior');
+  assert.equal(await js("document.getElementById('automatic-follow-ups').checked"), true);
+  assert.equal(await js("document.getElementById('automatic-actions').checked"), true);
+  await clickBot('#automatic-actions');
+  await until("window.orion.preferences().then(view => view.automaticActions === false && view.automaticFollowUps)");
+  await clickBot('#automatic-actions');
+  await until("window.orion.preferences().then(view => view.automaticActions === true)");
+  await clickBot('#automatic-follow-ups');
+  await until("window.orion.preferences().then(view => view.automaticFollowUps === false)");
+  await until("document.querySelector('#automatic-actions:disabled:not(:checked)') !== null");
+  await clickBot('#automatic-follow-ups');
+  await until("window.orion.preferences().then(view => view.automaticFollowUps === true)");
+  const scope = '#settings-teamwork select';
+  const teamRow = '#settings-teamwork .row-head';
+  await until("document.querySelector('#settings-teamwork select')?.value === 'shared'");
+  await clickBot(teamRow);
+  await until("document.querySelector('#settings-teamwork .row-body')?.textContent.includes('Suggested roles')");
+  assert.equal(await js("document.querySelectorAll('#settings-teamwork .team-role').length"), 2);
+  await js("document.querySelector('#settings-teamwork').scrollIntoView({ block: 'center' })");
+  await shot('teamwork-roles');
+  await clickBot('#settings-teamwork .row-actions button');
+  await until("!document.querySelector('#settings-teamwork .tag')");
+  await clickBot(teamRow);
+  await until("document.querySelector('#settings-teamwork .row-body')?.textContent.includes('Saved roles')");
+  assert.deepEqual(teamwork.teamworkView().pairs[0].agreed, ['weigh options and trade-offs', 'check claims against sources']);
+  await clickBot('#settings-teamwork .row-actions button');
+  await until("document.querySelector('#settings-teamwork .row-head')?.getAttribute('aria-expanded') === 'false'");
+  assert.equal(teamwork.teamworkView().pairs[0].agreed, null);
+  await clickBot(teamRow);
+  for (const value of ['off', 'all', 'shared']) {
+    await fill(scope, value);
+    await until(`document.querySelector('#settings-teamwork select:not(:disabled)')?.value === '${value}'`);
+    assert.equal(teamwork.teamScope(), value);
+  }
+  await clickBot('#settings-teamwork .danger-button');
+  await clickBot('#settings-teamwork .danger-button.armed');
+  await until("!document.querySelector('#settings-teamwork .row-head')");
+  assert.equal(teamwork.teamworkView().pairs.length, 0);
   await js("document.getElementById('settings-tab-permissions').click()");
   await until("document.getElementById('settings-tab-permissions')?.getAttribute('aria-selected') === 'true'");
   await js("document.querySelector('.settings-tabs details').open = false");
@@ -3867,6 +4160,8 @@ try {
   // earlier version is retained but is no longer a separate active memory.
   await clickBot('#place-back');
   await until("document.getElementById('welcome')?.textContent.includes('Review 4 saved memories')");
+  await until("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b0b0b0b0')?.inferredSpecialty === 'Order intake')");
+  assert.equal(startupSuggestions, 1, 'an existing unlabeled bot is classified once at startup');
   // Only bots go in the roster. Tasks appear under their owner.
   const botsPage = 'main.bots-page';
   const rowNames = `[...document.querySelectorAll('${botsPage} .rows > .row .row-title > span:first-child')].map(node => node.textContent).join('|')`;
@@ -3927,6 +4222,7 @@ try {
   await clickBot('#new-bot');
   await until(`!!document.querySelector('${botsPage} .bot-editor input') && !document.querySelector('.when-fields')`);
   await chooseAvatar();
+  assert.equal(plannerSuggestions, 0, 'drafts stay local until saved');
   await fill(`${botsPage} .editor input`, 'Smoke form bot');
   assert.equal(await js(`document.querySelector('${botsPage} .editor button[type=submit]').textContent`), 'Create bot');
   await js(`document.querySelector('${botsPage} .editor button[type=submit]').click()`);
@@ -3934,7 +4230,11 @@ try {
   const formBot = JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs.find(job => job.name === 'Smoke form bot');
   assert.deepEqual([formBot.kind, formBot.approval_mode], ['bot', 'auto']);
   await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"]')?.classList.contains('selected') === true`);
+  assert.equal(formBot.specialty, undefined, 'inference leaves the override empty');
+  await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"] .chat-sub')?.textContent === 'Meeting coordination'`);
+  assert.equal(plannerSuggestions, 1, 'one model request for the saved instructions');
   await checkBotProfile(formBot.id);
+  assert.equal(plannerSuggestions, 1, 'changing drafts and saving a manual override skip AI');
   await checkBotBoard();
   const teammates = await checkBotGroups(formBot.id);
   await closeBotConversation();
@@ -3964,7 +4264,7 @@ try {
   // Even if a live refresh renders a new task before the click, the
   // original confirmation cannot authorize deleting its reports.
   await js(`window.orion.createScheduledTask({ botId: "${formBot.id}", name: "Late addition", prompt: "Check notes.", schedule: "every 6h" })`);
-  window.webContents.send('orion:event', { type: 'schedule-changed' });
+  refreshSchedule();
   await until("document.querySelector('.delete-bot ul')?.textContent.includes('Late addition')");
   await clickBot('.delete-bot [type=submit]');
   await until("document.querySelector('.delete-bot .form-error')?.textContent.includes('task list changed') && document.querySelector('.delete-bot ul')?.textContent.includes('Late addition')");
@@ -4247,8 +4547,12 @@ try {
   assert.equal(await js("!!document.getElementById('settle-chat')"), false);
   await closeMenu();
   assert.match(await js("document.getElementById('input').placeholder"), /to continue…/);
+  // Reopening removes the banner before the new request starts. Wait
+  // for its reply so the next message cannot become a follow-up.
+  const beforeReopen = await js("document.querySelectorAll('#messages .answer').length");
   await send('Back to this one');
-  await until(`!!${chatItem(settledChat)} && !document.querySelector('.done-banner') && ${idle}`);
+  await until(`!!${chatItem(settledChat)} && !document.querySelector('.done-banner') &&
+    document.querySelectorAll('#messages .answer').length > ${beforeReopen} && ${idle}`);
   // Done by Gizmo (#748): a reply that marks the work finished leaves the
   // shown chat in Chats; once the user has seen it and goes to another chat
   // the notice offers Undo. Pinned work stays open, so

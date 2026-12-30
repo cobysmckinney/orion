@@ -15,7 +15,7 @@ A skill is a set of instructions a bot can follow for a recurring task. Every bo
 | `manage_memory` | “Remember that I want dates written as day, month and year for this project.” |
 | `connect_apps` | “Can this bot read Google Calendar in a scheduled task? Show me what’s missing.” |
 
-To ask another bot, select **Use skill** under **Ask another bot** or type `@` in a regular desktop message. Pick up to four other bots and include the question in that message. The invited bots see the question and the board for this exchange. The lead bot can ask each guest for one follow-up if it still has a reply available. Slash commands cannot send invitations. See [Invite bots to a message](bots-and-schedules.md#invite-bots-to-a-message).
+To ask another bot, select **Use skill** under **Ask another bot** or type `@` in a regular desktop message. Pick up to four other bots or choose **All** to invite everyone. Include the question in that message. The invited bots see the question and the board for this exchange. The lead bot can ask each guest for one follow-up if it still has a reply available. Slash commands cannot send invitations. See [Invite bots to a message](bots-and-schedules.md#invite-bots-to-a-message).
 
 Right-click a bot in the sidebar to open **Skills** or **Memory**. Its chat and scheduled tasks share its personal skills, memories and suggestions. Ask the bot a question such as “What did we decide about the May digest?” to recall its past conversations and scheduled work.
 
@@ -90,7 +90,7 @@ Learned skills carry their origin, version and usage counts in front matter. Ear
 
 The `/skills curate` command checks all eligible learned skills for 60 days of inactivity and moves unused ones to `.archive`. It also compares up to 40 skills for near-duplicates, rotating through larger libraries on successive passes. If a proposed merge is too long for one pass, the bot queues it for review under **Skills**. In suggestion mode you review proposed merges and archives before they take effect.
 
-`LEARNING` and the `LEARNING_*` keys in [Configuration](configuration.md#learning) set how much the bots learn. They share a daily review limit. The `session_search` tool refreshes a local keyword index in `~/.orion/index` and searches the current bot’s sessions. Deleting or pruning a session removes it from the index.
+`LEARNING` and the `LEARNING_*` keys in [Configuration](configuration.md#learning) set how much the bots learn. They share a daily review limit. A [background conversation between bots](bots-and-schedules.md#how-bots-learn-to-work-together) reserves two of those reviews. The `session_search` tool refreshes a local keyword index in `~/.orion/index` and searches the current bot’s sessions. Deleting or pruning a session removes it from the index.
 
 Recall masks recognized credentials in titles and excerpts before sending them to the model. Your local conversation keeps its original title. The search covers up to 2,000 records for the bot, giving the latest save of each conversation priority over older copies. If the index is still updating, repeating a search checks more records. A separate notice says when older saves fall outside the limit.
 

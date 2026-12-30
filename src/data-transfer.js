@@ -36,6 +36,7 @@ import { keyStore } from "./key-store.js";
 import { sameAddress } from "./provider-presets.js";
 import { listProcesses, recordedEdithProcesses, scannedEdithProcesses, runtimeCacheDirectory } from "./update/uninstall.js";
 import { DATA_DIR_LABEL, dataDir, dataDirLabel } from "./data-dir.js";
+import { resetImportedFolders } from "./desktop/outreach-state.js";
 import { PREFERENCES_PATH, portablePreferences, restorePreferences } from "./desktop/preferences.js";
 import { VISITS_PATH, portableVisits, restoreVisits } from "./browser/visits.js";
 
@@ -626,6 +627,12 @@ export function importData(folder, { home = homedir(), replace = false, now = ne
     for (const category of categories) importCategory(preview, category, target, values, copied);
     if (review && importDigest(target, categories, values) !== review.digest) {
       throw new Error("An export file changed after review. Review the export again.");
+    }
+    // Only a verified replacement of bot settings or permissions can
+    // invalidate the local folder observations. Do this last so a failed
+    // reset rolls the import back along with the replaced settings.
+    if (categories.some(({ id }) => ["preferences", "config", "schedule", "approvals"].includes(id))) {
+      resetImportedFolders(target);
     }
   } catch (error) {
     const { undone, remaining } = undoImport(target, backup, copied, movedAside);

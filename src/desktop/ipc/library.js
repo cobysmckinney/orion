@@ -57,6 +57,19 @@ export default [
     returns: '`{ mode, dailyLimit, suggestions, memorySuggestions, archived, skillWarnings }`',
     notes: '`mode`: `auto`, `suggest` or `off` (`LEARNING` in `{dataDir}/config`). `suggestions` are for the Skills page; suggested memories are in `memorySuggestions` (`{ id, kind: \'memory\', createdAt, reason, name, title, preview }`), reviewed on the Memory page with `decide`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot\'s skills folder that did not load (too long, a malformed metadata block, unreadable): the file\'s name and the reason, never its text. The same lines go to Activity once per change; the Skills page does not show them yet.',
   }),
+  learning('teamwork', 'teamwork', {
+    returns: '`{ scope, pairs }`',
+    notes: 'Shared task counts and agreed or suggested roles for each pair of current bots. No transcripts. The pair id changes on every edit.',
+  }),
+  learning('setTeamScope', 'teamwork-scope', {
+    params: [arg('scope', v.oneOf('shared', 'all', 'off'))], invalid: 'Invalid teamwork setting.',
+    returns: 'teamwork view', notes: 'After shared tasks, allow introductions after solo tasks too, or pause background conversations and role hints.',
+  }),
+  learning('decideTeamwork', 'teamwork-decide', {
+    params: [arg('id', v.string({ pattern: 'REPLY_ID' })), arg('decision', v.oneOf('approve', 'dismiss', 'undo', 'forget'))],
+    invalid: 'Invalid teamwork decision.', returns: 'teamwork view',
+    notes: 'Approve or dismiss a suggestion, undo the last role change, or forget the pair. A stale id is refused.',
+  }),
   learning('history', 'learning-history', {
     params: [bot, arg('name', v.string())],
     invalid: 'Invalid skill.',

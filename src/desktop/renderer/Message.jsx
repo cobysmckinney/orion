@@ -4,13 +4,13 @@ import { ReplyDetails, ReplyChat } from './ReplyDetails.jsx';
 import { Markdown } from './Markdown.jsx';
 import { Briefing } from './Briefing.jsx';
 import { BRAND } from './brand.js';
-import { isReplyRole } from '../../ui-roles.js';
+import { AUTOMATIC_FILES, FOLLOW_UP, isReplyRole } from '../../ui-roles.js';
 import { BotAvatar, SpeakingBot } from './BotAvatar.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
 import { resultTime } from './task-thread.js';
 import { Button, CopyButton, MenuItem, onMenuKeys, useMenu } from './ui.jsx';
 import { Icon, IconButton } from './Icons.jsx';
-import { useChatActions } from './chat-actions.js';
+import { api, useChatActions } from './chat-actions.js';
 import { repeatDraft, skillDraft } from './bot-editor.js';
 
 export function TaskSources({ sources }) {
@@ -105,6 +105,32 @@ function ProblemActions({ entry, onRetry, onHelp }) {
   </div>;
 }
 
+// A report may offer to open the bot's folder. No path from the report
+// reaches the host, and the user always opens the folder explicitly.
+function BotFolderButton() {
+  const botId = useContext(SpeakingBot);
+  const actions = useChatActions();
+  if (!botId || botId === MAIN_BOT) return null;
+  return <Button variant="text" small icon="folder" onClick={() => api.bots.openFolder(botId).catch(actions.report)}>
+    Open bot folder
+  </Button>;
+}
+
+function FollowUp({ entry, author }) {
+  const chatId = useContext(ReplyChat);
+  const actions = useChatActions();
+  const label = entry.artifactId ? 'Automatic action' : 'Follow-up';
+  return <article className="message message-reply" aria-label={label}>
+    <Author label={author || BRAND}><span className="caption turn-provider">· {label}</span></Author>
+    <div className="message-content follow-up-text">{entry.text}</div>
+    {entry.artifactId && chatId && <button type="button" className="task-source hstack" data-artifact-id={entry.artifactId}
+      onClick={() => actions.openArtifact(chatId, entry.artifactId)}>
+      <Icon name="doc" size={15} />Open in Files<Icon name="arrow" size={14} />
+    </button>}
+    <MessageActions text={entry.text} />
+  </article>;
+}
+
 // A message outside a reply: the user's own, an error, or a notice.
 // Memoized so a streamed token re-renders only the message it belongs to.
 // author: who replies in this chat when it is not Gizmo itself (a bot's name).
@@ -112,6 +138,7 @@ function ProblemActions({ entry, onRetry, onHelp }) {
 export const Message = memo(function Message({ entry, request, onLearnedAction, author, onRetry, onHelp }) {
   if (entry.role === 'LEARNED' && entry.learned) return <LearnedNotice entry={entry} onAction={onLearnedAction} />;
   if (entry.role === 'SESSION') return <SessionNote text={entry.text} />;
+  if (entry.role === FOLLOW_UP) return <FollowUp entry={entry} author={author} />;
   const user = /YOU|HISTORY/.test(entry.role);
   const error = /ERROR/.test(entry.role);
   if (user) {
@@ -128,6 +155,7 @@ export const Message = memo(function Message({ entry, request, onLearnedAction, 
   return <Container className={`message ${reply ? 'message-reply' : 'message-notice'}${error ? ' message-error' : ''}`} role={error ? 'alert' : undefined}>
     <Author error={error} label={reply ? author || BRAND : ROLE_LABELS[entry.role] || entry.role} />
     {reply || entry.role === 'RUN REPORT' ? <Briefing text={entry.text} entry={entry} /> : <Markdown text={entry.text} />}
+    {entry.role === 'RUN REPORT' && entry.text.includes('\n\n' + AUTOMATIC_FILES + '\n') && <BotFolderButton />}
     {reply && entry.sources?.length > 0 && <TaskSources sources={entry.sources} />}
     {error && <ProblemActions entry={entry} onRetry={onRetry} onHelp={onHelp} />}
     {entry.receipt && <ReplyDetails receipt={entry.receipt} />}

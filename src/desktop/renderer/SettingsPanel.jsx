@@ -14,6 +14,7 @@ import { CustomToolsSettings } from './CustomToolsSettings.jsx';
 import { ScopedPermissions } from './ScopedPermissions.jsx';
 import { DataTransferSettings } from './DataTransferSettings.jsx';
 import { LEARNING_MODE_LABELS } from './learning-view.js';
+import { TeamworkSettings } from './TeamworkSettings.jsx';
 import { SETTINGS_TABS, settingsTab, tabAfterKey, findSettings } from './settings-tabs.js';
 import { byteLabel } from './text-format.js';
 import { IS_MAC } from './app-shortcuts.js';
@@ -119,8 +120,20 @@ function TextSetting({ value, onCommit, secret = false, ...input }) {
 }
 
 function BehaviorSettings({ values, commit, preferences, onPreferences }) {
+  const follows = !values.runsDisabled && values.schedulerEnabled && preferences?.automaticFollowUps !== false;
   return <>
     <SettingsGroup id="settings-scheduling" title="All bots">
+      {preferences && onPreferences && <Toggle id="automatic-follow-ups" label="Let bots message me first"
+        description={values.runsDisabled ? 'Paused by your administrator.' : !values.schedulerEnabled ? 'Paused while scheduled tasks are off.' :
+          'Bots can follow up on chats, assignments, notes, new files or unresolved tasks. Up to 16 model checks and four follow-ups a day across all bots. Mute a bot in Activity.'}
+        disabled={values.runsDisabled || !values.schedulerEnabled}
+        checked={follows}
+        onChange={automaticFollowUps => onPreferences({ automaticFollowUps })} />}
+      {preferences && onPreferences && <Toggle id="automatic-actions" label="Let bots take action on their own"
+        description={follows ? 'Bots can save drafts in Files. Specialists can also work on documents in their own folder using their saved instructions. Up to two actions a day across all bots. Work can use additional model requests.'
+          : 'Requires automatic follow-ups and scheduled tasks to be on.'}
+        disabled={!follows} checked={follows && preferences.automaticActions !== false}
+        onChange={automaticActions => onPreferences({ automaticActions })} />}
       <Toggle setting="SCHEDULER_ENABLED" label="Run scheduled tasks" disabled={values.runsDisabled}
         description={values.runsDisabled ? 'Paused by your administrator. Your schedule is saved.' : 'Turn off to pause every schedule. You can still message your bots.'}
         checked={!values.runsDisabled && values.schedulerEnabled} onChange={value => commit({ schedulerEnabled: value })} />
@@ -135,6 +148,7 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
       }
     </SettingsGroup>
     <LearningSettings values={values} commit={commit} />
+    <TeamworkSettings api={api} learningMode={values.learningMode} />
   </>;
 }
 
@@ -146,7 +160,7 @@ function WindowSettings({ values, commit }) {
   return <SettingsGroup id="settings-window" title="Window and notifications">
     <SettingSelect setting="ON_CLOSE" label="When I close the window during a task"
       value={values.onClose} onChange={onClose => commit({ onClose })} choices={ON_CLOSE_LABELS} />
-    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Let me know when a bot finishes or needs me while Gizmo is in the background."
+    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Let me know when a bot finishes, follows up or needs me while Gizmo is in the background."
       checked={values.notifyChats} onChange={value => commit({ notifyChats: value })} />
   </SettingsGroup>;
 }
@@ -271,7 +285,7 @@ function RuleForm({ tools, onAdded, onCancel }) {
       </Select>
       <input className="wide" {...input('path')} placeholder="Path, e.g. ~/Work/** (optional)" aria-label="Path pattern" />
       <input className="wide" {...input('command')} placeholder="Command pattern, e.g. ^git status$ (optional)" aria-label="Command pattern" />
-      <input className="wide" {...input('operation')} placeholder="Browser operation, e.g. click (optional)" aria-label="Browser operation" />
+      <input className="wide" {...input('operation')} placeholder={name === 'ask_bot' ? 'invite for bot invitations' : 'Tool operation, e.g. click (optional)'} aria-label="Tool operation" />
     </div>
     {unknown && <p id="permission-tool-warning" className="form-warning" role="status">
       No tool is named {name} right now. The rule can be saved, but it matches nothing until a tool with that name exists.</p>}
@@ -282,14 +296,15 @@ function RuleForm({ tools, onAdded, onCancel }) {
 // command itself, other command rules the pattern.
 function RuleRow({ item, detail, index, onRemove, onMove, first, last }) {
   const scripts = item?.scripts && typeof item.scripts === 'object' ? Object.keys(item.scripts).length : 0;
+  const invitation = item?.tool === 'ask_bot' && item.operation === 'invite';
   return <div className="rule-row hstack">
     <div className="row-main">
       <span className={`tag ${decisionTag[item?.decision] ?? ''}`}>{DECISIONS.find(([id]) => id === item?.decision)?.[1] ?? String(item?.decision ?? '')}</span>
-      <strong>{item?.tool === '*' ? 'Any tool' : String(item?.tool ?? '')}</strong>
+      <strong>{invitation ? 'Bot invitations' : item?.tool === '*' ? 'Any tool' : String(item?.tool ?? '')}</strong>
       {typeof item?.command === 'string' && (typeof detail?.exactCommand === 'string'
         ? <code>exactly: {detail.exactCommand}</code> : <code>command matches {item.command}</code>)}
       {typeof item?.path === 'string' && <code>path {item.path}</code>}
-      {typeof item?.operation === 'string' && <code>{item.operation}</code>}
+      {typeof item?.operation === 'string' && <code>{invitation ? 'ask_bot invite' : item.operation}</code>}
       {typeof item?.cwd === 'string' && <code>in {item.cwd}</code>}
       {scripts > 0 && <span className="rule-note caption">while its {scripts === 1 ? 'script file is' : `${scripts} script files are`} unchanged</span>}
       {typeof item?.note === 'string' && item.note && <span className="rule-note caption">{item.note}</span>}

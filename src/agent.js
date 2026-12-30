@@ -31,6 +31,7 @@ import { installDirectory } from "./agent/directory.js";
 import { installRecovery } from "./agent/recovery.js";
 import { changeReply } from "./agent/reply-record.js";
 import { installHostPosts } from "./agent/host-posts.js";
+import { canConsiderOutreach, considerOutreach } from "./agent/outreach.js";
 import { installSettings } from "./agent/settings.js";
 import { installToolGroups } from "./agent/tool-groups.js";
 import { installToolDispatch } from "./agent/tool-dispatch.js";
@@ -115,6 +116,11 @@ function connectDiagnostics(ctx) {
 //   readOnly                offer only built-in reads and read-only subagents,
 //                           checking the actual effect again at dispatch
 //   admitTool(tool)         optional host limit on calls in every frame
+//   allowedTools            optional set limiting the tools this run sees
+//   inputAliases            host input references resolved before approval,
+//                           with real names masked on the way to the model
+//   maxToolRounds           optional lower ceiling for background work
+//   disableLearning         do not turn an automatic action into a new skill
 //   processHooks: false     do not claim process-wide debug/incident hooks
 //   chatId                  the desktop chat this agent serves (its browser tabs)
 //   otherWorkActive()       true while another agent in this process is working;
@@ -163,6 +169,8 @@ export function createAgent(ui, dependencies = {}) {
     // The saved session this conversation reopens from (src/agent/recovery.js).
     get reopenSessionId() { return ctx.reopenSessionId(); },
     get conversationId() { return ctx.conversationId; },
+    // Host only. The desktop lists the contributors, never their work.
+    get botHandoff() { return ctx.botHandoff; },
     sessionSnapshot() { return ctx.sessionState(); },
     changeReply: (id, changes) => ctx.inWorkspace(() => changeReply(ctx, id, changes)),
     replyLocation: (id, index) => ctx.sourceLocations.get(id)?.get(index),
@@ -182,6 +190,9 @@ export function createAgent(ui, dependencies = {}) {
     // ({ label, note, text, id? }, src/agent/host-posts.js). false while busy.
     postMessage: (post) => ctx.postMessage(post),
     get lastPostId() { return ctx.lastPostId; },
+    // Only the desktop host can initiate this optional, tool-free check.
+    get canConsiderOutreach() { return canConsiderOutreach(ctx); },
+    considerOutreach: (prompt, signal, allowDraft) => ctx.inWorkspace(() => considerOutreach(ctx, prompt, signal, allowDraft)),
     // Stops the /btw side question in flight (its panel was closed). With an
     // id, only that question. Returns whether one was stopped.
     cancelSideQuestion: (id) => ctx.cancelSideQuestion(id),

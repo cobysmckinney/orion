@@ -171,6 +171,9 @@ export function installRootFrame(ctx) {
 
     turn.history.push({ role: "user", content: text + attachmentText, sent_at: new Date().toISOString(),
       ...(attachments.length ? { attachments: attachments.map(attachmentRecord) } : {}) });
+    // A selected handoff already holds its own snapshot. A stopped,
+    // unrelated or independent turn must not revive the previous team.
+    ctx.botHandoff = null;
     accepted();
     // Where "earlier turns" end for this request: the task's first message,
     // so a continued (or automatically resumed) task keeps its own results
@@ -231,6 +234,11 @@ export function installRootFrame(ctx) {
   // The conversation's decision points: task updates, the bridge access
   // clarification, the verification follow-up and the final reply's warnings.
   const rootPolicy = {
+    // Resolve host-provided input names before preflight, evidence and
+    // approval checks, including for a call whose group is still unloaded.
+    prepareCalls(_turn, tools) {
+      ctx.dependencies.inputAliases?.prepareCalls(tools);
+    },
     // Run before another frame can take the prompt. The permission was
     // for one draft, not for a renamed memory or a rewritten notebook.
     onApprovalDecision(turn, tool, approved) {
@@ -375,7 +383,10 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     ctx.dropDoneSignal();
     turn.verificationFollowUp = false;
     Object.assign(turn, repetitionState());
+    turn.invitationHint = "";
+    turn.finishBoard = null;
     if (turn.boardNote) {
+      turn.resultPreviews = null;
       turn.boardNote = () => "The bot board closed when the user updated the request. No new invitations were sent.";
       turn.toolset = ctx.rootToolset();
     }

@@ -198,9 +198,12 @@ const botMenu = id => `${botRow(id)} [role=menu]`;
 // Right-click a bot even while another one is open. The first menu item
 // gets focus and the built-in context menu must be suppressed.
 async function openBotMenu(id) {
+  // Scrolling the sidebar dismisses a menu. Let the scroll from moving
+  // or revealing the bot finish before right-clicking its new position.
+  await js(`document.querySelector('${botRow(id)} .chat-open').scrollIntoView({ block: 'nearest' })`);
+  await nextPaint();
   const prevented = await js(`(() => {
     const row = document.querySelector('${botRow(id)} .chat-open');
-    row.scrollIntoView({ block: 'nearest' });
     const { left, top, width, height } = row.getBoundingClientRect();
     return !row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true,
       button: 2, clientX: left + width / 2, clientY: top + height / 2 }));
@@ -225,6 +228,7 @@ async function checkBotMenuKeys() {
     const { x, y, width, height } = document.activeElement.getBoundingClientRect();
     return document.activeElement.contains(document.elementFromPoint(x + width / 2, y + height / 2));
   })()`);
+  await nextPaint(); // Let focus scroll the bot into view before opening its menu.
   await press('F10', 121, 8); // Shift+F10, the keyboard equivalent of right-click.
   await until(`document.activeElement === ${items}[0]`, 'Shift+F10 opens bot options');
   const actions = await js(`[...${items}].map(item => item.textContent.trim())`);
@@ -243,6 +247,7 @@ async function checkBotMenuKeys() {
   const last = await js("document.querySelector('#bots-list .bot-item:last-child').dataset.botId");
   await js(`document.querySelector('${botRow(last)} .chat-open').focus()`);
   for (const label of ['Pin bot', 'Unpin bot']) {
+    await nextPaint();
     await press('F10', 121, 8);
     await until(`document.activeElement.matches('${botMenu(last)} [role=menuitem]')`, 'the specialist menu opens');
     await press('End', 35);
@@ -597,6 +602,7 @@ async function checkNewChat() {
     await checkBotMenuKeys();
     await press('Tab');
     await until("document.activeElement.getAttribute('aria-label') === 'Options for Gizmo'", 'Gizmo options follow the bot');
+    await nextPaint(); // Tab can scroll the Options button even when the row was already visible.
     await press(' ', 32);
     await until("document.activeElement.matches('#bots-list [role=menuitem]')", 'Space opens bot options from the visible button');
     await press('Escape', 27);
@@ -667,6 +673,18 @@ async function checkNewChat() {
     await js("document.getElementById('input').select()");
     await press('Backspace', 8);
     await until("!document.querySelector('.invited-bots') && !document.getElementById('input').value", 'clearing a draft removes its invitation');
+    await window.webContents.insertText('@al');
+    await until("document.querySelector('#suggestions strong')?.textContent === 'All'", 'All appears without a saved group');
+    await press('Tab');
+    const count = await js("orion.bots.view().then(view => view.bots.length)");
+    await until(`document.querySelectorAll('.group-recipients li').length === ${count}`, 'All previews every specialist');
+    await press('Tab', 9, 8);
+    await until("document.activeElement.matches('.group-recipients')", 'Shift+Tab reaches the scrollable list of recipients');
+    await check('All invitation at 200%', { keys: false });
+    await press('Tab', 9, 8);
+    await until("document.activeElement.getAttribute('aria-label') === 'Remove @All'", 'Shift+Tab reaches Remove All');
+    await press(' ', 32);
+    await until("document.activeElement.id === 'input' && !document.activeElement.value", 'removing All returns to the empty draft');
     await window.webContents.insertText('/');
     await until("!!document.getElementById('suggestions')", 'the command list');
     if (!await js("document.getElementById('suggestions').scrollWidth <= document.getElementById('suggestions').clientWidth + 1")) {
@@ -1632,7 +1650,7 @@ async function checkBotProfiles() {
   assert.ok(await js("document.querySelector('.bot-editor [type=submit]').disabled"), 'a bot needs a name');
   await window.webContents.insertText('Draft bot');
   assert.ok(await js("!document.querySelector('.creation-dialog :is(.bot-starters,textarea,#bot-own-folder,#bot-own-browser,.custom-color)')"));
-  await check('new bot', { from: 'place-back', required: ['.bot-editor input', '.preview-button', '.avatar-shapes button',
+  await check('new bot', { from: 'place-back', required: ['.bot-editor input', '.add-instructions', 'input[name=specialty]', '.preview-button', '.avatar-shapes button',
     '.custom-shape', '.avatar-colors button', '.bot-editor [type=submit]'] });
   await js("document.querySelector('.creation-dialog .avatar-shapes button').focus()");
   await press('ArrowDown', 40);
@@ -1667,6 +1685,12 @@ async function checkBotProfiles() {
   await press('Escape', 27);
   await until("!document.querySelector('.avatar-dialog[open]') && document.activeElement.matches('.creation-dialog:modal .preview-button')", 'Escape returns to the profile');
   await checkCreation('bot');
+  await js("document.querySelector('.add-instructions').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.matches('.bot-editor textarea')", 'adding instructions focuses the new field');
+  await window.webContents.insertText('Track shipments for me.');
+  await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'AI suggests on save'", 'explain when AI suggests a specialty');
+  await check('new bot with instructions', { from: 'place-back', required: ['.bot-editor textarea', 'input[name=specialty]', '.bot-editor [type=submit]'] });
   await click('#place-back');
   const { id, name } = await js("window.orion.bots.view().then(data => data.bots[0])");
   await openBotMenu(id);
@@ -1693,7 +1717,7 @@ async function checkBotProfiles() {
   for (const section of ['Profile', 'Tasks', 'Notebook', 'Computer']) {
     await selectBotTab(section);
     const required = { Profile: ['.bot-appearance .preview-button', '.bot-appearance .avatar-shapes button',
-      '.bot-appearance .avatar-colors button', '.bot-editor input', '.bot-starters button', '.bot-editor textarea'],
+      '.bot-appearance .avatar-colors button', '.bot-editor input', 'input[name=specialty]', '.bot-starters button', '.bot-editor textarea'],
       Tasks: ['#new-task'], Notebook: ['.bot-notebook .page-header [aria-expanded]', '.bot-notebook .page-header .primary-button'],
       Computer: ['#bot-own-folder', '#bot-own-browser'] };
     await check('bot ' + section, { from: 'place-back', required: required[section] });

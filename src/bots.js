@@ -17,6 +17,7 @@
 import { readFileSync, rmSync, readdirSync, statSync } from "node:fs";
 import { removeTree, removeTreeSync } from "./core/remove-tree.js";
 import { knowledgeRoot } from "./bot-knowledge.js";
+import { eventLabel, isEventTask } from "./event-task.js";
 import { pruneFileChanges } from "./file-undo-store.js";
 import { checkBotQueues } from "./task-queue.js";
 import { join } from "node:path";
@@ -31,6 +32,7 @@ import { readJobs, updateJobs, updateJobsAsync, addJob, addJobAsync, findJob, qu
 import { isRunStart, listRunStems, readRun as readRunRecord, runStartedOf, runStem, summarizeRun } from "./run-records.js";
 import { removeScheduledJob, removeScheduledJobAsync } from "./scheduler.js";
 import { containsSecret, redactText } from "./learning/redact.js";
+import { forgetTeamBot } from "./learning/teamwork.js";
 import { lineDiff } from "./learning/skill-file.js";
 import { recordDiagnostic } from "./diagnostics.js";
 import { defineStore, writeWholeFile } from "./core/store.js";
@@ -39,6 +41,7 @@ import { clipLine } from "./plain-text.js";
 import { reportExcerpt, REPORT_NOTICE, UNSAVED_REPORT_NOTICE, REPORT_PAGE_CHARS } from "./run-report-text.js";
 import { executionLine } from "./run-outcome.js";
 import { isBotId } from "./bot-tasks.js";
+import { checkSpecialty } from "./bot-profile.js";
 export { isBotId, BOT_ID_PATTERN } from "./bot-tasks.js";
 import { refusedStepsLine } from "./approval-wording.js";
 
@@ -137,8 +140,8 @@ export async function createBotAsync(fields) {
   return addJobAsync(newBotJob(fields));
 }
 
-function newBotJob({ name, mission, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask }) {
-  return { kind: "bot", name, schedule, prompt: mission, workspace, approvalMode, computer, firstTask };
+function newBotJob({ name, mission, specialty, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask }) {
+  return { kind: "bot", name, schedule, prompt: mission, specialty, workspace, approvalMode, computer, firstTask };
 }
 
 // A scheduled task becomes a bot ("Make this a bot"): the same job, so its
@@ -155,7 +158,7 @@ export async function botFromScheduledTaskAsync(id) {
   return convertJobToBotAsync(id);
 }
 
-// changes: { name?, mission?, schedule?, enabled?, approvalMode? }. A
+// changes: { name?, mission?, specialty?, schedule?, enabled?, approvalMode? }. A
 // schedule of null/"" makes the bot on-demand. approvalMode comes from the
 // Bots page only: bot_update never changes it.
 export function updateBot(id, changes = {}, now = Date.now()) {
@@ -179,6 +182,17 @@ function botEdit(id, changes, now) {
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name, "name must not be empty.");
     if (changes.mission !== undefined) next.prompt = checkJobPrompt(changes.mission, { field: "mission", max: MAX_MISSION_CHARS });
+    // An existing bot can receive a new assignment. Preserve its original
+    // identity and leave the date alone when a form just resaves the text.
+    if (next.prompt !== job.prompt) {
+      next.mission_updated_at = new Date(now).toISOString();
+      delete next.specialty_ai;
+    }
+    if (changes.specialty !== undefined) {
+      const specialty = checkSpecialty(changes.specialty);
+      if (specialty) next.specialty = specialty;
+      else delete next.specialty;
+    }
     if (changes.enabled !== undefined) next.enabled = changes.enabled === true;
     if (changes.approvalMode !== undefined) next.approval_mode = checkJobApprovalMode(changes.approvalMode);
     if (changes.schedule !== undefined) {
@@ -282,6 +296,8 @@ export function deleteBot(id, check) {
   for (const store of botStores(id)) withStoreLock(store.path(), store.remove);
   removeTreeSync(historyDirectory(id));
   withStoreLock(root, () => removeTreeSync(root));
+  try { forgetTeamBot(id); }
+  catch { recordDiagnostic("teamwork_cleanup_failed", {}); }
   return removed;
 }
 
@@ -296,6 +312,8 @@ export async function deleteBotAsync(id, check) {
   await withStoreLockAsync(root, () => {});
   await removeTree(historyDirectory(id));
   await removeTree(root);
+  try { await forgetTeamBot(id, true); }
+  catch { recordDiagnostic("teamwork_cleanup_failed", {}); }
   return removed;
 }
 
@@ -320,6 +338,11 @@ export function notebookVersion(id) {
 
 function notebookStat(id) {
   try { return statSync(notebookPath(id)); } catch { return null; }
+}
+
+// The desktop can look for changed notes without opening every notebook.
+export function notebookUpdatedAt(id) {
+  return Math.floor(notebookStat(id)?.mtimeMs ?? 0);
 }
 
 function notebookStamp(id, text, info = notebookStat(id)) {
@@ -918,7 +941,7 @@ export function botChatBrief(bot) {
     botBrowserLine(bot),
     botStateLine(bot, tasks.length > 0),
     ...(tasks.length ? [`YOUR SCHEDULED TASKS (${tasks.length}, use list_scheduled_tasks for details)`,
-      ...tasks.slice(0, 12).map(task => `- ${task.id} ${clipLine(task.name, 80)} (${task.schedule}${task.enabled ? "" : ", paused"})`)] : []),
+      ...tasks.slice(0, 12).map(task => `- ${task.id} ${clipLine(task.name, 80)} (${isEventTask(task) ? eventLabel(task.event) : task.schedule}${task.enabled ? "" : ", paused"})`)] : []),
     "",
     "MISSION (set by the user)",
     bot.prompt,
@@ -936,7 +959,7 @@ export function botChatBrief(bot) {
       `teaches you something that should hold for future runs, save it before you reply: bot_notebook with id "${bot.id}" and the complete ` +
       "updated notebook (keep what is still true). Gizmo also reviews this chat into the notebook later, but saving it yourself is what makes it " +
       "certain. Change the mission or its schedule with bot_update only when the user asks for that.",
-    "- Use schedule_task for a separate task of yours. Use update_scheduled_task to change one, keeping its history.",
+    "- Use watch_event for new files, inbox mail or task results. Use schedule_task for timed work and update_scheduled_task to keep its history.",
     "- Asked to do the task now: do the mission here, with the user watching. Unlike an unattended run you may ask questions and request " +
       "approvals. Finish by updating the notebook. Use bot_run only when the user wants an unattended run in the background.",
     "- Anything else the user asks: help as usual with every tool you have.",

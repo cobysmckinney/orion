@@ -61,7 +61,8 @@ export function installContinuation(ctx) {
   // /task new: the next message starts a new task.
   function closeOpenTask() {
     forgetTaskPermissions(ctx.activeTaskEvidence);
-    const had = matchingTask() !== null;
+    const had = matchingTask() !== null || !!ctx.botHandoff;
+    ctx.botHandoff = null;
     ctx.openTask = null;
     publishContinuation();
     return had;

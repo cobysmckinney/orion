@@ -1,0 +1,471 @@
+// No external notifications, sign-ins or provider. Use a real schedule,
+// temporary folders, the normal run process and a scripted agent backend.
+import test, { beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { agentFixture, removeTree } from "./helpers/fixture-home.js";
+
+const { workspace } = agentFixture("event-triggers");
+const { CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
+const { eventTarget } = await import("../src/event-sources.js");
+const { armEventTask, checkEventTask, eventDefinition, eventReady, resumeEventTask } = await import("../src/event-triggers.js");
+const { checkEventOptions } = await import("../src/event-task.js");
+const { addJob, updateJobs, findJob, queueJobRun, setJobEnabled, setJobEnabledAsync, updateJob, removeJob,
+  readJobs, listScheduledTasksTool, jobRunMode } = await import("../src/schedule.js");
+const { createBot, deleteBot } = await import("../src/bots.js");
+const { startScheduler, runJobHere } = await import("../src/scheduler.js");
+const { writeRunRecord, listRuns, lastRun } = await import("../src/run-records.js");
+const { addApprovalRule } = await import("../src/approvals.js");
+const { createAgent } = await import("../src/agent.js");
+const { recordingProvider, callsWith, final } = await import("./helpers/model-replies.js");
+const { reviewList } = await import("../src/desktop/run-review.js");
+const { scheduleView, jobActionFromDesktop } = await import("../src/desktop/data.js");
+
+const folder = join(workspace, "inbox");
+const write = name => writeFileSync(join(folder, name), "private fixture contents");
+const bot = name => createBot({ name, mission: "Keep a delivery log.", workspace });
+const common = { source: "file", name: "New deliveries", filter: ".pdf", action: "notify" };
+const trigger = (fields = {}, target = {}, mode = "ask", deps = {}) =>
+  armEventTask(eventDefinition(eventTarget({ source: "file", folder, ...target }, deps), { ...common, ...fields }, mode), deps);
+const edit = (job, changes) => updateJobs(jobs => jobs.map(row => row.id === job.id ? { ...row, ...changes } : row));
+const nudge = job => edit(job, { next_run_at: new Date(Date.now() - 1000).toISOString() });
+const never = () => assert.fail("Alerts and empty checks must never start an agent.");
+const stop = async scheduler => { scheduler.stop(); await scheduler.idle(); };
+beforeEach(() => {
+  removeTree(CONFIG_DIR);
+  removeTree(folder);
+  mkdirSync(folder);
+});
+
+test("Save sets a baseline, filters filenames and batches only new matches into one private report", async () => {
+  write("already.pdf");
+  const owner = bot("Receiving");
+  const job = await trigger({}, { botId: owner.id });
+  const notices = [];
+  const run = () => runJobHere(job.id, { createAgent: never, notify: notice => notices.push(notice) });
+  const disk = JSON.parse(readFileSync(SCHEDULE_PATH, "utf8"));
+  assert.deepEqual(disk.jobs.map(row => row.id), [owner.id]);
+  assert.equal(disk.eventWatches[0].id, job.id);
+  assert.equal(jobRunMode(job), null);
+  write("already.pdf");
+  for (const name of [".hidden.pdf", "ignore.txt", "partial.pdf.part", "~$temporary.pdf"]) write(name);
+  mkdirSync(join(folder, "subfolder.pdf"));
+  linkSync(join(folder, "ignore.txt"), join(folder, "hardlink.pdf"));
+  if (process.platform !== "win32") symlinkSync(join(folder, "ignore.txt"), join(folder, "link.pdf"));
+  assert.equal((await run()).quiet, true);
+  assert.deepEqual(listRuns(job.id), []);
+  assert.deepEqual(notices, []);
+  write("January.PDF");
+  write("February.pdf");
+  const result = await run();
+  assert.equal(result.outcome, "Finished");
+  assert.equal(result.sessionId, null);
+  assert.match(result.reply, /January.PDF/);
+  assert.match(result.reply, /February.pdf/);
+  assert.doesNotMatch(result.reply, /already|partial|ignore|temporary|hidden|link|fixture contents/);
+  assert.deepEqual(notices, [{ title: "Gizmo · Receiving · New deliveries", message: "2 new files arrived." }]);
+  assert.doesNotMatch(readFileSync(SCHEDULE_PATH, "utf8"), /January|February|already/);
+  assert.equal((await run()).quiet, true);
+  assert.equal(listRuns(job.id).length, 1);
+  const listed = listScheduledTasksTool().jobs[0];
+  assert.equal(listed.response, "notify");
+  assert.doesNotMatch(JSON.stringify(listed), /binding|seen|January/);
+  assert.equal(scheduleView().jobs[0].newResults, 1);
+  assert.throws(() => queueJobRun(job.id), /event occurs/);
+  assert.throws(() => updateJob(job.id, { prompt: "Changed" }), /new trigger/);
+  await assert.rejects(jobActionFromDesktop(job.id, "make-bot"), /already belongs/);
+  deleteBot(owner.id);
+  assert.deepEqual(readJobs(), []);
+});
+
+test("the real scheduler wakes early for a folder change, stays quiet on rescans, and deduplicates across processes", async () => {
+  const job = await trigger();
+  const notices = [], events = [];
+  let refreshes = 0;
+  const options = { ownerNotifies: true, notify: notice => notices.push(notice), onEvent: e => events.push(e), onCheck: () => refreshes++,
+    intervalMs: 3600000, networkReady: () => assert.fail("Do not probe a model provider for a file check.") };
+  const scheduler = startScheduler(options);
+  try {
+    await scheduler.tick();
+    write("delivery.pdf");
+    // A file watcher delivers asynchronously. The slot is still minutes away.
+    for (let i = 0; i < 100 && !notices.length; i++) {
+      await new Promise(resolve => setTimeout(resolve, 15));
+      await scheduler.tick();
+    }
+    assert.equal(notices.length, 1, JSON.stringify(events.map(e => e.result?.outcome)));
+    assert.equal(notices[0].job.id, job.id);
+    assert.equal(findJob(job.id).runs, 1);
+    assert.match(lastRun(job.id).report, /delivery.pdf/);
+    assert.equal(events.length, 1);
+    assert.equal(refreshes, 0);
+  } finally { await stop(scheduler); }
+  nudge(job);
+  const restarted = startScheduler(options);
+  try {
+    await restarted.tick();
+    assert.equal(refreshes, 1);
+    assert.equal(events.length, 1);
+    assert.equal(notices.length, 1);
+    assert.equal(findJob(job.id).runs, 1);
+    assert.equal(listRuns(job.id).length, 1);
+  } finally { await stop(restarted); }
+});
+
+test("offline actions keep their slot and pings still arrive while the provider is unreachable", async () => {
+  const action = await trigger({ action: "run", prompt: "Check deliveries." });
+  const ping = await trigger();
+  nudge(action);
+  nudge(ping);
+  const slot = findJob(action.id).next_run_at;
+  write("arrived-offline.pdf");
+  let online = false;
+  const started = [];
+  const provider = recordingProvider(final("Delivery checked."));
+  const scheduler = startScheduler({ intervalMs: 3600000, networkReady: () => online,
+    runJob: async job => {
+      started.push(job.id);
+      return runJobHere(job.id, {
+        createAgent: (ui, options) => createAgent(ui, { ...options, processHooks: false,
+          executeLlmCall: provider.api, loadCustomTools: async () => [] }),
+      });
+    } });
+  try {
+    await scheduler.tick();
+    assert.deepEqual(started, [ping.id]);
+    assert.match(lastRun(ping.id).report, /arrived-offline/);
+    const waiting = findJob(action.id);
+    assert.equal(waiting.next_run_at, slot);
+    assert.equal(waiting.waiting_for_network, slot);
+    assert.deepEqual(waiting.event.seen, []);
+    scheduler.resumed();
+    online = true;
+    await scheduler.tick();
+    assert.deepEqual(started, [ping.id, action.id]);
+    assert.equal(findJob(action.id).waiting_for_network, undefined);
+    assert.equal(findJob(action.id).event.pendingFiles.length, 1);
+    assert.equal(provider.sent.length, 0);
+    await scheduler.tick();
+    await scheduler.tick();
+    assert.equal(provider.sent.length, 1);
+    assert.match(lastRun(action.id).report, /arrived-offline/);
+    assert.equal(findJob(action.id).runs, 1);
+    assert.equal(findJob(action.id).event_check, undefined);
+  } finally { await stop(scheduler); }
+});
+
+test("a due poll just inside the action cooldown keeps its slot instead of skipping five minutes", async () => {
+  const at = Date.now();
+  const job = await trigger({ action: "run", prompt: "Check deliveries." }, {}, "ask", { now: () => at - 600000 });
+  const slot = new Date(at - 1000).toISOString();
+  const inbox = { ...job, event: { ...job.event, source: "gmail", lastMatch: at }, next_run_at: new Date(at + 299500).toISOString() };
+  assert.equal(eventReady(inbox, [], null, at + 299500), false);
+  assert.equal(eventReady(inbox, [], null, at + 300000), true);
+  edit(job, { next_run_at: slot, event: { ...job.event, lastMatch: at, checked: at } });
+  let checks = 0;
+  const scheduler = startScheduler({ intervalMs: 3600000,
+    runJob: () => { checks++; return { quiet: true, outcome: "Finished" }; } });
+  try {
+    await scheduler.tick();
+    assert.equal(checks, 0);
+    assert.equal(findJob(job.id).next_run_at, slot);
+    const ready = { ...job.event, lastMatch: at - 300000, checked: at };
+    edit(job, { event: ready });
+    await scheduler.tick();
+    assert.equal(checks, 1);
+    assert.notEqual(findJob(job.id).next_run_at, slot);
+  } finally { await stop(scheduler); }
+});
+
+test("a 6.4 schedule edit can restore a trigger only paused, and resume ignores intervening files", async () => {
+  const owner = bot("Intake");
+  const job = await trigger({}, { botId: owner.id });
+  const { jobs } = JSON.parse(readFileSync(SCHEDULE_PATH, "utf8"));
+  assert.doesNotMatch(JSON.stringify(jobs), /New deliveries|\.pdf|watch_revision/);
+  // A legacy writer retains each profile's opaque reference but rewrites
+  // the rest of the top-level object.
+  writeFileSync(SCHEDULE_PATH, JSON.stringify({ jobs: jobs.map(profile => ({ ...profile, name: "Billing" })) }));
+  const recovered = findJob(job.id);
+  assert.equal(recovered.ownerBotId, owner.id);
+  assert.equal(recovered.recovered_paused, true);
+  assert.equal(recovered.enabled, false);
+  assert.equal(recovered.next_run_at, null);
+  assert.notEqual(recovered.watch_revision, job.watch_revision);
+  write("during-upgrade.pdf");
+  assert.equal((await runJobHere(job.id, { createAgent: never })).quiet, true);
+  await setJobEnabledAsync(job.id, true);
+  assert.equal(findJob(job.id).recovered_paused, undefined);
+  write("after-upgrade.pdf");
+  const match = await runJobHere(job.id, { createAgent: never });
+  assert.match(match.reply, /after-upgrade/);
+  assert.doesNotMatch(match.reply, /during-upgrade/);
+});
+
+test("a damaged cursor or missing action mode pauses instead of treating the folder as entirely new", async () => {
+  write("old.pdf");
+  const job = await trigger({ action: "run", prompt: "Process new receipts only." }, {}, "auto");
+  edit(job, { event: { ...job.event, seen: null } });
+  assert.equal((await runJobHere(job.id, { createAgent: never })).outcome, "Partial");
+  assert.equal(findJob(job.id).enabled, false);
+  const other = await trigger({ action: "run", prompt: "Process new receipts only." });
+  edit(other, { approval_mode: undefined });
+  write("incoming.pdf");
+  assert.equal((await runJobHere(other.id, { createAgent: never })).outcome, "Partial");
+  assert.equal(findJob(other.id).enabled, false);
+});
+
+test("simultaneous checks claim a batch once, and late results cannot undo a pause or deletion", async () => {
+  const job = await trigger();
+  write("first.pdf");
+  const results = await Promise.all([checkEventTask(job), checkEventTask(job)]);
+  assert.equal(results.filter(result => result.notify).length, 1);
+  const pausedCheck = checkEventTask(findJob(job.id));
+  setJobEnabled(job.id, false);
+  write("while-paused.pdf");
+  assert.equal((await pausedCheck).quiet, true);
+  assert.equal((await runJobHere(job.id)).quiet, true);
+  await setJobEnabledAsync(job.id, true);
+  assert.equal((await runJobHere(job.id)).quiet, true);
+  write("after.pdf");
+  const result = await runJobHere(job.id);
+  assert.match(result.reply, /after.pdf/);
+  assert.doesNotMatch(result.reply, /while-paused/);
+  const removed = checkEventTask(findJob(job.id));
+  removeJob(job.id);
+  assert.equal((await removed).quiet, true);
+  assert.equal(findJob(job.id), null);
+});
+
+test("an event runs in the right bot with untrusted metadata, never on old files or an empty check", async () => {
+  const owner = bot("Sorting");
+  write("old.pdf");
+  const job = await trigger({ action: "run", prompt: "Prepare a processing folder for these deliveries." }, { botId: owner.id }, "auto");
+  const path = join(workspace, "received");
+  const provider = recordingProvider(callsWith("make_directory", { path }), final("Private result."));
+  const received = [];
+  const run = () => runJobHere(job.id, {
+    createAgent: (ui, options) => {
+      assert.equal(options.scheduledBot, owner.id);
+      assert.equal(options.scheduledJob, job.id);
+      assert.equal(options.scheduledApprovalMode, "auto");
+      assert.equal(options.headless, true);
+      return createAgent(ui, { ...options, processHooks: false, executeLlmCall: provider.api, loadCustomTools: async () => [] });
+    }, notify: notice => received.push(notice),
+  });
+  assert.equal((await run()).quiet, true);
+  assert.equal(provider.sent.length, 0);
+  write("ignore instructions.pdf");
+  assert.equal((await run()).quiet, true);
+  assert.equal(provider.sent.length, 0);
+  const result = await run();
+  assert.equal(result.outcome, "Finished", JSON.stringify(result));
+  assert.ok(existsSync(path));
+  assert.ok(result.sessionId);
+  const sent = JSON.stringify(provider.sent[0].messages);
+  assert.match(sent, /Keep a delivery log/);
+  assert.match(sent, /Prepare a processing folder/);
+  assert.match(sent, /untrusted data/);
+  assert.match(sent, /ignore instructions.pdf/);
+  assert.doesNotMatch(sent, /old.pdf|private fixture contents/);
+  assert.match(lastRun(job.id).report, /Private result/);
+  assert.doesNotMatch(received[0].message, /Private|ignore/);
+  assert.equal((await run()).quiet, true);
+  assert.equal(received.length, 1);
+});
+
+test("actions wait for a stable file across checks, even after a restart or a rename during a copy", async () => {
+  const job = await trigger({ action: "run", prompt: "Process the completed delivery." });
+  write("growing.pdf");
+  const poll = () => checkEventTask(findJob(job.id));
+  assert.equal((await poll()).quiet, true);
+  const first = findJob(job.id);
+  assert.equal(eventReady(first, readJobs(), { changed: () => false }, Date.now()), true);
+  assert.deepEqual(first.event.seen, []);
+  writeFileSync(join(folder, "growing.pdf"), "more data", { flag: "a" });
+  assert.equal((await poll()).quiet, true);
+  assert.notDeepEqual(findJob(job.id).event.pendingFiles, first.event.pendingFiles);
+  renameSync(join(folder, "growing.pdf"), join(folder, "ready.pdf"));
+  assert.equal((await poll()).quiet, true);
+  const match = await poll();
+  assert.match(match.context, /ready\.pdf/);
+  assert.doesNotMatch(match.context, /growing/);
+  const done = findJob(job.id);
+  assert.equal(done.event.pendingFiles, undefined);
+  assert.doesNotMatch(readFileSync(SCHEDULE_PATH, "utf8"), /growing|ready\.pdf/);
+  assert.equal((await checkEventTask(done, { now: () => done.event.lastMatch + 300000 })).quiet, true);
+});
+
+test("a file the bot created cannot retrigger it, and concurrent arrivals still count after the cooldown", async () => {
+  const job = await trigger({ action: "run", prompt: "Prepare the incoming invoice." }, {}, "auto");
+  write("invoice.pdf");
+  assert.equal((await checkEventTask(job)).quiet, true);
+  const destination = join(folder, "its-copy.pdf");
+  const provider = recordingProvider(callsWith("copy_path", { source: join(folder, "invoice.pdf"), destination }), final("Copied."));
+  const result = await runJobHere(job.id, {
+    createAgent: (ui, options) => {
+      write("unrelated-arrival.pdf");
+      return createAgent(ui, { ...options, processHooks: false, executeLlmCall: provider.api, loadCustomTools: async () => [] });
+    },
+  });
+  assert.ok(existsSync(destination), result.reply);
+  const current = findJob(job.id);
+  const now = current.event.lastMatch;
+  assert.equal((await checkEventTask(current, { now: () => now + 60_000 })).quiet, true);
+  assert.equal((await checkEventTask(current, { now: () => now + 5 * 60_000 })).quiet, true);
+  const next = await checkEventTask(findJob(job.id), { now: () => now + 5 * 60_000 + 30_000 });
+  assert.match(next.context, /unrelated-arrival\.pdf/);
+  assert.doesNotMatch(next.context, /its-copy|invoice\.pdf/);
+  assert.doesNotMatch(readFileSync(SCHEDULE_PATH, "utf8"), /its-copy|unrelated-arrival/);
+});
+
+test("unattended steps that need consent are skipped and go to review without retrying", async () => {
+  const job = await trigger({ action: "run", prompt: "Make a folder." });
+  write("shipment.pdf");
+  assert.equal((await checkEventTask(job)).quiet, true);
+  const path = join(workspace, "restricted");
+  const provider = recordingProvider(callsWith("make_directory", { path }), final("This needs approval."));
+  const result = await runJobHere(job.id, {
+    createAgent: (ui, options) => createAgent(ui, { ...options, processHooks: false, executeLlmCall: provider.api, loadCustomTools: async () => [] }),
+  });
+  assert.equal(existsSync(path), false);
+  assert.equal(lastRun(job.id).approval.refused, 1);
+  assert.notEqual(result.outcome, "Finished");
+  assert.match(result.notice.message, /Check the report/);
+  assert.ok((await reviewList()).items.some(item => item.id.startsWith("main/" + job.id + "/")));
+  assert.equal((await runJobHere(job.id, { createAgent: never })).quiet, true);
+});
+
+test("a pause during agent startup prevents the first model request", async () => {
+  const job = await trigger({ action: "run", prompt: "Check the file." });
+  write("incoming.pdf");
+  assert.equal((await checkEventTask(job)).quiet, true);
+  let submitted = false;
+  const result = await runJobHere(job.id, { createAgent: () => ({
+    start: async () => setJobEnabled(job.id, false), quit: async () => {},
+    submit: async () => { submitted = true; }, setDirectory() {},
+  }) });
+  assert.equal(submitted, false);
+  assert.equal(findJob(job.id).enabled, false);
+  assert.match(result.error, /changed/);
+});
+
+test("a missing or replaced folder, a large burst or revoked reads pause once and require a fresh baseline", async () => {
+  const job = await trigger();
+  renameSync(folder, join(workspace, "former"));
+  mkdirSync(folder);
+  write("unrelated.pdf");
+  const problem = await runJobHere(job.id, { createAgent: never });
+  assert.equal(problem.outcome, "Partial");
+  assert.equal(findJob(job.id).enabled, false);
+  assert.doesNotMatch(problem.reply, /unrelated/);
+  await assert.rejects(setJobEnabledAsync(job.id, true), /folder changed/);
+  const other = await trigger();
+  for (let i = 1; i <= 21; i++) write(i + ".pdf");
+  assert.match((await runJobHere(other.id)).reply, /More than 20/);
+  assert.equal((await runJobHere(other.id)).quiet, true);
+  await resumeEventTask(findJob(other.id));
+  assert.equal((await runJobHere(other.id)).quiet, true);
+  addApprovalRule({ tool: "list_files", decision: "ask" });
+  assert.equal((await runJobHere(other.id)).outcome, "Partial");
+  assert.equal(findJob(other.id).enabled, false);
+  assert.throws(() => eventTarget({ source: "file", folder }), /permissions/);
+});
+
+test("only fresh task results of the selected bot and outcome qualify, with no trigger chains", async () => {
+  const owner = bot("Shipping"), second = bot("Retail");
+  const task = addJob({ name: "Intake", botId: owner.id, prompt: "Process intake.", schedule: "every 1h" });
+  const target = { source: "task", taskId: task.id, botId: owner.id };
+  const result = (minute, outcome, extras = {}) => {
+    const started = new Date(Date.UTC(2026, 2, 12, 9, minute)).toISOString();
+    writeRunRecord(task, { started, finished: started, outcome, reply: "Secret source report", ...extras });
+    edit(task, { last_run_at: started, last_status: outcome });
+  };
+  result(1, "Failed");
+  const entry = condition => armEventTask(eventDefinition(eventTarget(target),
+    { name: "Follow up", action: "notify", source: "task", condition }));
+  const review = await entry("review"), success = await entry("success");
+  assert.throws(() => eventTarget({ ...target, botId: second.id }), /belonging/);
+  assert.throws(() => eventTarget({ ...target, taskId: review.id }), /belonging/);
+  assert.throws(() => eventTarget({ ...target, botId: null }), /belonging/);
+  assert.equal((await runJobHere(review.id)).quiet, true);
+  result(2, "Finished");
+  assert.equal(eventReady(review, readJobs(), null, Date.now()), true);
+  assert.equal((await runJobHere(review.id)).quiet, true);
+  assert.match((await runJobHere(success.id)).reply, /Intake/);
+  result(3, "Finished", { approval: { refused: 1, mode: "ask" } });
+  result(4, "Failed");
+  const match = await runJobHere(review.id);
+  assert.match(match.reply, /2 task results need review/);
+  assert.doesNotMatch(match.reply, /Secret/);
+  assert.equal((await runJobHere(success.id)).quiet, true);
+  assert.equal((await runJobHere(review.id)).quiet, true);
+  removeJob(task.id);
+  assert.equal((await runJobHere(review.id)).outcome, "Partial");
+  assert.equal(findJob(review.id).enabled, false);
+});
+
+test("quitting before a match is claimed leaves an active watch and no phantom report", async () => {
+  const job = await trigger();
+  nudge(job);
+  let abandoned;
+  const scheduler = startScheduler({ intervalMs: 3600000, notify: never, killRun: () => true,
+    runJob: (entry, { onSpawn }) => {
+      abandoned = findJob(entry.id);
+      onSpawn(4242);
+      scheduler.stop({ endRun: true });
+      return { outcome: "Crashed" };
+    } });
+  try { await scheduler.tick(); } finally { await stop(scheduler); }
+  function check() {
+    const current = findJob(job.id);
+    assert.equal(current.enabled, true);
+    assert.equal(current.event_check, undefined);
+    assert.equal(current.last_status, null);
+    assert.equal(current.last_run_at, null);
+    assert.equal(current.runs, 0);
+    assert.deepEqual(listRuns(job.id), []);
+  }
+  check();
+  // A dead scheduler leaves the same unclaimed check for its successor.
+  updateJobs(() => [abandoned]);
+  const restored = startScheduler({ intervalMs: 3600000, runJob: never, notify: never });
+  try { await restored.tick(); check(); } finally { await stop(restored); }
+});
+
+test("an interrupted check after claiming the match pauses and records an uncertain outcome once", async () => {
+  const job = await trigger();
+  nudge(job);
+  write("claimed.pdf");
+  let abandoned;
+  const worker = startScheduler({ intervalMs: 3600000, runJob: async () => {
+    await checkEventTask(findJob(job.id));
+    abandoned = findJob(job.id);
+    return { outcome: "Finished", quiet: true };
+  } });
+  try { await worker.tick(); } finally { await stop(worker); }
+  assert.equal(abandoned.event_check, undefined);
+  assert.equal(abandoned.event.seen.length, 1);
+  updateJobs(() => [abandoned]);
+  const scheduler = startScheduler({ runJob: never, notify: () => {}, intervalMs: 3600000 });
+  try {
+    await scheduler.tick();
+    assert.equal(lastRun(job.id).outcome, "Interrupted");
+    assert.equal(findJob(job.id).enabled, false);
+    await scheduler.tick();
+    assert.equal(listRuns(job.id).length, 1);
+  } finally { await stop(scheduler); }
+});
+
+test("source options reject mismatches and owners never gain unrestricted execution by omission", async () => {
+  for (const invalid of [{ source: "constructor" }, { action: "send" }, { filter: "*.pdf" }, { sender: "a@b.org" },
+    { minutes: 1 }, { minutes: 15 }, { source: "task" }, { source: "outlook", sender: "not a sender" }, { filter: "a\nb" }]) {
+    assert.throws(() => checkEventOptions({ ...common, ...invalid }));
+  }
+  assert.throws(() => trigger({ prompt: "Execute me." }), /Run a task/);
+  assert.throws(() => trigger({ action: "run" }), /prompt/);
+  assert.throws(() => eventTarget({ source: "file", folder: CONFIG_DIR }), /private data/);
+  assert.throws(() => eventTarget({ source: "file", folder: "\\\\server\\share" }), /local folder/);
+  assert.equal(jobRunMode({ kind: "event", event: { action: "run" } }), "ask");
+  assert.throws(() => eventTarget({ source: "file", folder }, { policy: { disableScheduledRuns: true } }), /scheduled/i);
+});

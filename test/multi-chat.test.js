@@ -46,11 +46,11 @@ async function until(condition, label = "condition", timeoutMs = 10_000) {
 // A manager whose model replies through `reply(messages, signal)`; every
 // event the renderer would receive is kept in `events`.
 // `more` is passed to the manager as it is (now, onExitRequest, ...).
-async function managerWith(reply, { tools = [], maxWorking = 4, store = null, bots = null, ...more } = {}) {
+async function managerWith(reply, { tools = [], maxWorking = 4, store = null, bots = null, teamChats, ...more } = {}) {
   const events = [];
   const manager = createChatManager({
     createAgent, send: (event) => events.push(event), store, maxWorking, bots, ...more,
-    agentDependencies: { executeLlmCall: (messages, _onText, signal) => reply(messages, signal), loadCustomTools: async () => tools },
+    agentDependencies: { teamChats, executeLlmCall: (messages, _onText, signal) => reply(messages, signal), loadCustomTools: async () => tools },
   });
   const first = manager.start();
   await until(() => manager.configured && manager.get(first).agent.ready, "first chat start");
@@ -62,6 +62,34 @@ async function newChat(manager) {
   return id;
 }
 const statusOf = (manager, id) => manager.list().chats.find((chat) => chat.id === id)?.status;
+
+test("a quota continuation interrupts teamwork until every chat is quiet again", async t => {
+  let paused = false, limited = false, continuing = false;
+  const teamChats = { pause() { paused = true; }, resume() { paused = false; }, offer() {}, cancel() {} };
+  const gate = Promise.withResolvers();
+  const { manager, first } = await managerWith(async (messages, signal) => {
+    if (userSaid(messages, "Check after the quota reset")) {
+      if (!limited) {
+        limited = true;
+        throw Object.assign(new Error("Limit reached"), { usageLimit: true, resumeAt: new Date(Date.now() - 59_500) });
+      }
+      continuing = true;
+      await abortable(gate.promise, signal);
+    }
+    return final("Done.");
+  }, { teamChats });
+  t.after(() => { gate.resolve(); return manager.quitAll(); });
+  const second = await newChat(manager);
+  await manager.submit(first, "Check after the quota reset").done;
+  assert.equal(paused, false);
+  await until(() => continuing, "automatic continuation");
+  assert.equal(paused, true);
+  await manager.submit(second, "Another job").done;
+  assert.equal(paused, true, "finishing another chat cannot restart the idle timer");
+  gate.resolve();
+  await until(() => !manager.anyWorking() && !paused, "idle after continuation");
+});
+
 // A bot's run record, as the scheduler writes it.
 function writeBotRun(botId, started, outcome, report) {
   const directory = join(SCHEDULE_RUNS_DIR, botId);
@@ -107,6 +135,51 @@ test("two chats run at once with independent conversations, events and recovery 
   assert.equal(snapshot.seq, chatEvents(events, first).at(-1).seq);
   assert.ok(snapshot.events.some((event) => event.type === "message" && event.entry.text.includes("alpha task")));
   await manager.quitAll({ timeoutMs: 2000 });
+});
+
+test("a lead bot can propose an @ invitation in an ordinary desktop chat before anyone else is on the board", async t => {
+  const { createBot, deleteBot } = await import("../src/bots.js");
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const lead = createBot({ name: "Planner", mission: "Plan meetings." });
+  const guest = createBot({ name: "Time Keeper", mission: "Check calendars." });
+  const requests = [];
+  const { manager, events } = await managerWith(async messages => {
+    requests.push(JSON.stringify(messages));
+    return final(["@Time-Keeper, which date works?", "Thursday works.", "Let's meet Thursday.", "New answer."][requests.length - 1] ?? "Unexpected.");
+  }, { bots: botChatDirectory });
+  t.after(async () => {
+    await manager.quitAll({ timeoutMs: 2000 });
+    for (const bot of [lead, guest]) deleteBot(bot.id);
+  });
+  const { id } = manager.openBot(lead.id);
+  await manager.whenStarted(id);
+  await manager.handBackNote(id, "Private browser hand-back.");
+  await manager.submitDraft(id, "Find a meeting date.");
+  await until(() => statusOf(manager, id) !== "working", "invitation approval");
+  assert.equal(statusOf(manager, id), "awaiting_approval");
+  assert.equal(requests.length, 1);
+  assert.match(requests[0], /@Time-Keeper/);
+  const prompt = chatEvents(events, id).findLast(event => event.type === "prompt");
+  assert.equal(prompt.kind, "confirm");
+  assert.match(prompt.effect.what, /@Planner.*@Time-Keeper/);
+  assert.match(prompt.label, /which date works/);
+  assert.equal(prompt.allowAlways, true);
+  assert.match(prompt.alwaysScope, /bot invitations in every desktop chat/);
+  assert.equal(manager.answer(id, prompt.id, "approve"), true);
+  await until(() => statusOf(manager, id) === "idle", "combined reply");
+  assert.equal(requests.length, 3);
+  assert.match(requests[1], /GIZMO BOT BOARD.*You are @Time-Keeper/);
+  assert.match(requests[1], /Find a meeting date/);
+  assert.match(requests[1], /which date works/);
+  assert.doesNotMatch(requests[1], /Private browser hand-back|Plan meetings/);
+  assert.match(requests[2], /Thursday works/);
+  assert.ok(chatEvents(events, id).some(e => e.type === "step-start" && e.speaker === guest.id));
+  const history = manager.get(id).agent.conversation;
+  assert.equal(history.at(-1).content, "Let's meet Thursday.");
+  assert.doesNotMatch(JSON.stringify(history), /which date works|Thursday works/);
+  await manager.submitDraft(id, "A different task.");
+  await until(() => statusOf(manager, id) === "idle", "next reply");
+  assert.doesNotMatch(requests[3], /which date works|Thursday works/);
 });
 
 test("approvals are per chat: answering or cancelling one never touches the other", async () => {

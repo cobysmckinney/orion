@@ -10,7 +10,8 @@ import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
 import { sourceDetails, taskSources } from '../../task-sources.js';
 import { BRAND } from './brand.js';
 import { activityEntry } from './activity-view.js';
-import { artifactOf } from './artifact-view.js';
+import { ARTIFACT_ID, artifactOf } from './artifact-view.js';
+import { FOLLOW_UP } from '../../ui-roles.js';
 import { isFailure } from '../../outcomes.js';
 import { effectLines, effectView, MAX_APPROVAL_LABEL } from '../../approval-wording.js';
 import { outcomeBadgeTone } from './outcome-tags.js';
@@ -178,6 +179,9 @@ function addMessage(chat, event, now) {
     ...(source.retry === true && /ERROR/.test(String(source.role)) ? { retry: true } : {}) };
   if (Array.isArray(source.sources)) {
     entry.sources = source.sources.slice(0, 5).map(sourceDetails).filter(Boolean);
+  }
+  if (entry.role === FOLLOW_UP && typeof source.artifactId === 'string' && ARTIFACT_ID.test(source.artifactId)) {
+    entry.artifactId = source.artifactId;
   }
   // The first user message belongs to this run. Later corrections and
   // messages from earlier turns must never become its scheduled request.
@@ -880,11 +884,13 @@ export function approvalView(prompt) {
   const agent = text(prompt?.agent, 40);
   const details = approvalDetails(text(prompt?.label, MAX_APPROVAL_LABEL), { agent, risky, targets });
   const required = prompt?.reviewRequired === true;
-  const careful = risky || required || Boolean(targets?.reasons.length);
   const allowAlways = prompt?.allowAlways === true && !elevated && !required;
   // What, Where, Undo and Why (src/approval-wording.js): the same lines the
   // terminal shows; none when the call could not be described.
   const effect = effectView(prompt?.effect);
+  // Sharing is irreversible. Keep the exact question in view and focus
+  // Don't allow even when the user can opt into automatic invitations.
+  const careful = risky || required || effect?.kind === 'invite_bot' || Boolean(targets?.reasons.length);
   return {
     effect, lines: effect ? effectLines(effect, prompt?.reason) : [],
     tool: text(prompt?.tool, 120), description: text(prompt?.description, 300), details, risky,

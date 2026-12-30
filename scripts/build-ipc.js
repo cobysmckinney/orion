@@ -119,7 +119,7 @@ const PATTERN_NAMES = {
   ARTIFACT_ID: 'an artifact id', BOOKMARK_ID: 'a bookmark id', DOWNLOAD_ID: 'a download id',
   HISTORY_FILE_ID: 'a saved document or attachment id',
   CERTIFICATE_REQUEST_ID: 'a certificate request id', HELP_TOPIC_ID: 'a Help topic id',
-  PERMISSION_RULE_ID: 'a rule id',
+  PERMISSION_RULE_ID: 'a rule id', REPLY_ID: 'a UUID',
 };
 const code = (text) => `\`${text}\``;
 const either = (items) => (items.length === 1 ? items[0] : `${items.slice(0, -1).join(', ')} or ${items.at(-1)}`);
@@ -145,6 +145,7 @@ export function describeCheck([check, options = {}]) {
     case 'oneOf': return either(options.map((choice) => code(literal(choice))));
     case 'nullOr': return `${code('null')} or ${describeCheck(options)}`;
     case 'attachmentIds': return 'up to 10 distinct staged attachment IDs';
+    case 'botHandoff': return `"solo" or a chat ID, reply ID and 1 to ${options} distinct contributor IDs`;
     case 'reviewEdit': return 'a single new name (up to 100 characters) and, only for a plain text note, text up to 700 characters';
     case 'appScopes': return 'a list of 1 to 20 distinct app permission IDs';
     case 'plainObject': return 'an object';
