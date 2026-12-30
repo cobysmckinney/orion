@@ -16,16 +16,16 @@ const { parseReflection, reflectionPrompt } = await import("../src/learning/refl
 const { applyProposal, approveSuggestion, rejectSuggestion, skillSimilarity } = await import("../src/learning/apply.js");
 const { checkSkillSafety } = await import("../src/learning/safety.js");
 const { readSkillFile, saveLearnedSkill, undoSkillChange, skillHistory, recordSkillUse, restoreSkillVersion, HISTORY_DIR, ARCHIVE_DIR } = await import("../src/learning/skill-store.js");
-const { listSuggestions, readLearningConfig } = await import("../src/learning/state.js");
+const { listSuggestions, readLearningConfig, lastCurated, curatorOffset } = await import("../src/learning/state.js");
 const { runCurator, parseCuratorReply, parseMergeReply, MAX_MERGE_SOURCE_CHARS } = await import("../src/learning/curator.js");
 const { searchSessions, refreshSessionIndex, tokenize, readSessionExcerpt, messageTexts, rankSessions } = await import("../src/learning/session-index.js");
 const { namedSkills } = await import("../src/built-in-skills.js");
 const { learningIdle, createLearner } = await import("../src/learning/learner.js");
-const { lastCurated } = await import("../src/learning/state.js");
 const { recalledMemoriesNote, skillHintsNote } = await import("../src/features/learning.js");
 const { lineDiff } = await import("../src/learning/skill-file.js");
 const { readUserSkills, readBuiltInSkills } = await import("../src/extensions.js");
 const { saveSession } = await import("../src/sessions.js");
+const { replySummary } = await import("../src/reply-records.js");
 const { saveMemory, readMemory, listMemories } = await import("../src/memory.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
@@ -704,6 +704,7 @@ test("turning off weekly reviews between curator calls leaves both skills alone"
     } });
   await learningIdle();
   assert.equal(calls, 2);
+  assert.equal(lastCurated(), 0, "the interrupted week is still due");
   assert.equal(readSkillFile("printer-first").meta.version, 1);
   assert.equal(readSkillFile("printer-second").meta.version, 1);
 });
@@ -724,26 +725,66 @@ test("a curator rechecks learning settings after each reply, before the next cal
     assert.equal(model.prompts.length, stopAfter);
     assert.deepEqual(result.merged, []);
     assert.equal(result.suggested, changed === "suggest" ? 1 : 0);
+    assert.equal(lastCurated() > 0, changed === "suggest");
     assert.equal(readSkillFile("printer-first").meta.version, 1);
     assert.equal(readSkillFile("printer-second").meta.version, 1);
   }
 });
 
+function learningState() {
+  const path = join(CONFIG_DIR, "learning", "state.json");
+  return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+}
+
+test("disabled and stopped passes leave the week due, and completed local checks use no daily review", async () => {
+  const { saveSkillText } = await import("../src/learning/skill-store.js");
+  let mode = "off";
+  const learner = createLearner({ readConfig: () => ({ ...learningConfig, mode, dailyLimit: 1 }) });
+  const skip = (skills, signal) => learner.curateNow({ skills, signal, callModel: () => assert.fail("no review expected") });
+  saveSkillText({ name: "source-notes", source: "report.txt", description: "My notes.", body: "Source material." });
+  saveSkillText({ name: "recent-report", description: "New checklist.", body: "Check the schedule." });
+  const single = readUserSkills();
+  saveSkillText({ name: "old-report", description: "Old checklist.", body: "Check the schedule." });
+  const old = new Date(Date.now() - 90 * 86_400_000).toISOString();
+  const file = readSkillFile("old-report");
+  writeFileSync(file.path, file.raw.replace(/created: .*/, `created: ${old}`).replace(/updated: .*/, `updated: ${old}`));
+  const skills = readUserSkills();
+  assert.match((await skip(skills)).text, /Learning is off/);
+  mode = "auto";
+  await assert.rejects(skip(skills, AbortSignal.abort()), { name: "AbortError" });
+  assert.deepEqual(learningState(), {});
+  await skip([]);
+  assert.ok(lastCurated());
+  await skip(single);
+  assert.ok(readSkillFile("old-report"));
+  const local = await skip(skills.filter(skill => skill.name !== "recent-report"));
+  assert.deepEqual(local.archived, ["old-report"]);
+  assert.equal(local.requests, 0);
+  assert.deepEqual(Object.keys(learningState()), ["lastCurate"]);
+  assert.ok(readSkillFile("source-notes"));
+  saveSkillText({ name: "new-report", description: "Another checklist.", body: "Check the schedule." });
+  const result = await learner.curateNow({ skills: readUserSkills(), callModel: async () => ({ text: '{"merges":[]}' }) });
+  assert.equal(result.requests, 1);
+  assert.equal(learningState().reflections, 1);
+  assert.ok(lastCurated());
+});
+
 test("curator passes take a daily slot first, curateNow counts against the limit, and cancel aborts it", async () => {
   const learnerConfig = (extra = {}) => () => ({ mode: "auto", dailyLimit: 1, scheduled: false, minToolCalls: 5, nudgeEvery: 0, curateWeekly: true, ...extra });
+  applyProposal({ action: "create_skill", skill: skill() }, { mode: "auto", skills: [] });
+  applyProposal({ action: "create_skill", skill: skill({ name: "map-network-drive", description: "Map a network drive with net use." }) }, { mode: "auto", skills: [] });
   // The reflection uses the only slot: the weekly pass must not be marked done.
   const learner = createLearner({ readConfig: learnerConfig() });
   let calls = 0;
   learner.onRequestFinished({ kind: "turn", outcome: "Finished", info: { userText: "fix it", toolLog: Array.from({ length: 5 }, () => call("run_shell")), corrections: [], usedSkills: [] },
-    skills: [], callModel: async () => { calls++; return final("{\"action\":\"none\"}"); } });
+    skills: readUserSkills(), callModel: async () => { calls++; return final("{\"action\":\"none\"}"); } });
   await learningIdle();
   assert.equal(calls, 1);
   assert.equal(lastCurated(), 0, "the week's curation is still pending");
   // curateNow shares the limit.
-  await assert.rejects(learner.curateNow({ skills: [], callModel: async () => assert.fail("over the limit") }), /learning limit/);
+  await assert.rejects(learner.curateNow({ skills: readUserSkills(), callModel: async () => assert.fail("over the limit") }), /learning limit/);
+  assert.equal(learningState().lastCurateAttempt, undefined);
 
-  applyProposal({ action: "create_skill", skill: skill() }, { mode: "auto", skills: [] });
-  applyProposal({ action: "create_skill", skill: skill({ name: "map-network-drive", description: "Map a network drive with net use." }) }, { mode: "auto", skills: [] });
   const fresh = createLearner({ readConfig: learnerConfig({ dailyLimit: 5 }) });
   const request = new AbortController();
   let started;
@@ -756,6 +797,9 @@ test("curator passes take a daily slot first, curateNow counts against the limit
   fresh.cancel();
   await assert.rejects(pending, /cancelled/);
   assert.equal(request.signal.aborted, false);
+  assert.equal(lastCurated(), 0);
+  assert.ok(Date.parse(learningState().lastCurateAttempt));
+  assert.equal(learningState().reflections, 2, "a request that started still counts");
 });
 
 // --- Safety --------------------------------------------------------------------------------
@@ -979,6 +1023,7 @@ test("the curator checks cancellation and learning mode even with one unused ski
     assert.deepEqual(disabled.archived, []);
     assert.ok(readSkillFile(name));
     assert.deepEqual(listSuggestions(), []);
+    assert.equal(lastCurated(), 0);
   }
   const suggested = await runCurator({ ...pass, mode: "auto", readMode: () => "suggest" });
   assert.equal(suggested.suggested, 1);
@@ -986,13 +1031,227 @@ test("the curator checks cancellation and learning mode even with one unused ski
   assert.equal(listSuggestions()[0].name, name);
 });
 
-test("curation checks all unused skills and rotates bounded comparisons without touching sourced skills", async () => {
+async function sampleSkills(count = 42) {
   const { saveSkillText } = await import("../src/learning/skill-store.js");
-  for (let index = 0; index < 42; index++) {
+  for (let index = 0; index < count; index++) {
     const name = "sample-" + String(index).padStart(2, "0");
     saveSkillText({ name, description: "Local checklist.", body: "Check the schedule." });
   }
   saveSkillText({ name: "source-notes", source: "report.txt", description: "My notes.", body: "Source material." });
+  return readUserSkills();
+}
+
+test("a completed weekly pass without candidates spends only the turn's review", async () => {
+  const learner = createLearner({ readConfig: () => ({ mode: "auto", minToolCalls: 1, dailyLimit: 10, curateWeekly: true }) });
+  const prompts = [];
+  learner.onRequestFinished({ kind: "turn", outcome: "Finished", skills: [],
+    info: { userText: "Check the schedule.", toolLog: [call("read_file")] },
+    callModel: async prompt => { prompts.push(prompt); return { text: '{"action":"none"}' }; } });
+  await learner.idle();
+  assert.equal(prompts.length, 1);
+  assert.equal(learningState().reflections, 1);
+  assert.equal(learningState().lastCurateAttempt, undefined);
+  assert.ok(lastCurated());
+});
+
+test("a rejected archive for a single skill stays dismissed for the rest of the week", async () => {
+  const skills = await sampleSkills(1);
+  const file = readSkillFile("sample-00");
+  const old = new Date(Date.now() - 90 * 86_400_000).toISOString();
+  writeFileSync(file.path, file.raw.replace(/created: .*/, `created: ${old}`).replace(/updated: .*/, `updated: ${old}`));
+  const learner = createLearner({ readConfig: () => ({ mode: "suggest", minToolCalls: 1, dailyLimit: 10, curateWeekly: true }) });
+  const notices = [], prompts = [];
+  async function turn() {
+    learner.onRequestFinished({ kind: "turn", outcome: "Finished", skills,
+      info: { userText: "Check the schedule.", toolLog: [call("read_file")] },
+      notify: notice => notices.push(notice),
+      callModel: async prompt => { prompts.push(prompt); return { text: '{"action":"none"}' }; } });
+    await learner.idle();
+  }
+  await turn();
+  const [proposal] = listSuggestions();
+  assert.equal(proposal.name, "sample-00");
+  assert.equal(proposal.kind, "archive");
+  rejectSuggestion(proposal.id);
+  const completed = lastCurated();
+  await turn();
+  assert.deepEqual(listSuggestions(), []);
+  assert.equal(notices.length, 1);
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts.every(prompt => prompt.startsWith("GIZMO LEARNING REVIEW")));
+  assert.ok(completed);
+  assert.equal(lastCurated(), completed);
+  assert.equal(learningState().reflections, 2);
+  assert.equal(learningState().lastCurateAttempt, undefined);
+  assert.ok(readSkillFile("sample-00"));
+  assert.ok(readSkillFile("source-notes"));
+});
+
+test("a failed weekly merge retries the same pair and an empty comparison advances both markers", async () => {
+  const skills = await sampleSkills();
+  const learner = createLearner({ readConfig: () => ({ mode: "auto", minToolCalls: 1, dailyLimit: 10, curateWeekly: true }) });
+  const comparisons = [];
+  let reflections = 0, merges = 0;
+  async function turn() {
+    const receipt = learner.onRequestFinished({ kind: "turn", outcome: "Finished", skills,
+      info: { userText: "Check the schedule.", toolLog: [call("read_file")] },
+      callModel: async prompt => {
+        if (prompt.startsWith("GIZMO LEARNING REVIEW")) { reflections++; return { text: '{"action":"none"}' }; }
+        if (prompt.startsWith("GIZMO SKILL CURATOR: MERGE")) { merges++; throw new Error("merge failed"); }
+        comparisons.push(prompt);
+        return { text: comparisons.length === 1 ? '{"merges":[{"into":"sample-37","from":["sample-38"]}]}' : '{"merges":[]}' };
+      } });
+    assert.equal(receipt.started, true);
+    await learner.idle();
+  }
+  await turn();
+  assert.equal(merges, 1);
+  assert.match(comparisons[0], /### sample-37[\s\S]*### sample-38/);
+  assert.deepEqual([lastCurated(), curatorOffset()], [0, 0]);
+  assert.ok(Date.parse(learningState().lastCurateAttempt));
+  await turn();
+  assert.equal(comparisons[1], comparisons[0]);
+  assert.ok(lastCurated());
+  assert.equal(curatorOffset(), 39);
+  await turn();
+  assert.equal(comparisons.length, 2, "a successful comparison covers the week");
+  assert.equal(reflections, 3);
+  assert.equal(learningState().reflections, 5, "three turn reviews and two curator attempts");
+});
+
+test("failed or malformed provider replies keep the previous completion and comparison group", async () => {
+  const skills = await sampleSkills();
+  const learner = createLearner({ readConfig: () => ({ mode: "auto", dailyLimit: 10 }) });
+  const run = callModel => learner.curateNow({ skills, callModel });
+  await run(async () => ({ text: '{"merges":[]}' }));
+  const completed = lastCurated();
+  assert.ok(completed);
+  assert.equal(curatorOffset(), 39);
+  await assert.rejects(run(async () => { throw new Error("comparison failed"); }), /comparison failed/);
+  await assert.rejects(run(async () => ({ text: "not JSON" })), /invalid/i);
+  await assert.rejects(run(async prompt => ({ text: prompt.startsWith("GIZMO SKILL CURATOR: MERGE")
+    ? '{"skill":{"description":"incomplete"}}' : '{"merges":[{"into":"sample-39","from":["sample-40"]}]}' })), /invalid/i);
+  assert.equal(lastCurated(), completed);
+  assert.equal(curatorOffset(), 39);
+  assert.equal(learningState().reflections, 4);
+  const declined = curatorModel({ merges: [{ into: "sample-39", from: ["sample-40"] }], skill: null });
+  await run(declined.callModel);
+  assert.equal(declined.prompts.length, 2);
+  assert.equal(curatorOffset(), 36, "an explicit decline completes the review");
+});
+
+function twoGroupModel(fail = () => ({ text: "invalid second merge" })) {
+  const merges = [{ into: "sample-00", from: ["sample-01"] }, { into: "sample-02", from: ["sample-03"] }];
+  return async prompt => {
+    if (prompt.startsWith("GIZMO LEARNING REVIEW")) return { text: '{"action":"none"}' };
+    if (!prompt.startsWith("GIZMO SKILL CURATOR: MERGE")) return { text: JSON.stringify({ merges }) };
+    if (prompt.includes("### sample-02")) return fail();
+    return { text: JSON.stringify({ skill: skill() }) };
+  };
+}
+
+test("an invalid second weekly merge reports the saved first merge with Undo and keeps the group due", async t => {
+  const { undoFromDesktop, unarchiveFromDesktop } = await import("../src/desktop/learning-data.js");
+  const { loadSession } = await import("../src/sessions.js");
+  config("LEARNING=auto\nLEARNING_MIN_TOOL_CALLS=1\nLEARNING_CURATE_WEEKLY=1\n");
+  await sampleSkills();
+  const original = readSkillFile("sample-00");
+  const review = twoGroupModel();
+  let step = 0;
+  const { agent, ui } = scriptedAgent({ dependencies: { executeLlmCall: async messages => {
+    const prompt = messages[0]?.content;
+    if (isReflection(messages) || prompt?.startsWith("GIZMO SKILL CURATOR")) return final((await review(prompt)).text);
+    return step++ === 0 ? toolCall("check_spooler") : final();
+  } } });
+  await agent.start();
+  t.after(() => agent.quit());
+  await agent.submit("Check the print queue.");
+  await learningIdle();
+  assert.equal(readSkillFile("sample-00").meta.version, 2);
+  assert.equal(readSkillFile("sample-01"), null);
+  assert.equal(readSkillFile("sample-02").meta.version, 1);
+  assert.equal(readSkillFile("sample-03").meta.version, 1);
+  assert.deepEqual([lastCurated(), curatorOffset()], [0, 0]);
+  assert.equal(learningState().reflections, 2);
+  const notices = ui.events.filter(event => event[0] === "learned");
+  assert.equal(notices.length, 1);
+  const notice = learnedNotice(notices[0][1], 1);
+  assert.match(notice.text, /stopped after 3 model requests/i);
+  assert.match(notice.text, /sample-01/);
+  assert.match(notice.text, /sample-00/);
+  assert.doesNotMatch(notice.text, /sample-02|sample-03|invalid second merge/);
+  const chat = applyChatEvent({ ...createChat("chat-aaaaaaaaaaaa"), hydrated: true }, { type: "learned", notice });
+  const { undoable, name, version } = chat.entries.at(-1).learned;
+  assert.deepEqual([undoable, name, version], [true, "sample-00", 2]);
+  const saved = loadSession(agent.recoveryId).replyRecords.at(-1).actions.filter(action => action.library);
+  assert.deepEqual(saved.map(action => [action.library, action.name, action.version]), [["skill", name, version]]);
+  assert.ok(saved[0].revision);
+  undoFromDesktop(name, version);
+  assert.equal(readSkillFile(name).body, original.body);
+  unarchiveFromDesktop("sample-01");
+  assert.ok(readSkillFile("sample-01"));
+});
+
+test("a failed manual review reports earlier queued merges without offering Undo or marking completion", async () => {
+  const learner = createLearner({ readConfig: () => ({ mode: "suggest", dailyLimit: 1 }) });
+  const notices = [];
+  await assert.rejects(learner.curateNow({ skills: await sampleSkills(4), notify: notice => notices.push(notice),
+    callModel: twoGroupModel() }), /invalid reply/i);
+  assert.equal(listSuggestions().length, 1);
+  assert.equal(listSuggestions()[0].into, "sample-00");
+  assert.equal(readSkillFile("sample-00").meta.version, 1);
+  assert.ok(readSkillFile("sample-01"));
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].status, "queued");
+  assert.match(notices[0].text, /1 change queued/i);
+  assert.equal(lastCurated(), 0);
+  assert.equal(learningState().reflections, 1);
+});
+
+test("a failed curation without a notification sink includes committed changes in the error", async () => {
+  const learner = createLearner({ readConfig: () => ({ mode: "auto", dailyLimit: 1 }) });
+  await assert.rejects(learner.curateNow({ skills: await sampleSkills(4), callModel: twoGroupModel() }),
+    error => /stopped early.*sample-01 -> sample-00/.test(error.message) && /invalid reply/.test(error.cause.message));
+  assert.equal(lastCurated(), 0);
+});
+
+test("stopping a later merge still reports the saved version and propagates cancellation", async () => {
+  const learner = createLearner({ readConfig: () => ({ mode: "auto", dailyLimit: 1 }) });
+  const notices = [];
+  const stop = new AbortController();
+  const callModel = twoGroupModel(() => {
+    stop.abort();
+    return { text: JSON.stringify({ skill: skill() }) };
+  });
+  await assert.rejects(learner.curateNow({ skills: await sampleSkills(4), callModel, signal: stop.signal,
+    notify: notice => notices.push(notice) }), { name: "AbortError" });
+  assert.deepEqual(notices.map(({ name, version }) => [name, version]), [["sample-00", 2]]);
+  assert.equal(readSkillFile("sample-02").meta.version, 1);
+  assert.equal(lastCurated(), 0);
+});
+
+test("a five-group review spends one daily review and reports all six model requests", async () => {
+  const skills = await sampleSkills(10);
+  const learner = createLearner({ readConfig: () => ({ mode: "auto", dailyLimit: 1 }) });
+  const merges = Array.from({ length: 5 }, (_, i) => ({ into: `sample-0${2 * i}`, from: [`sample-0${2 * i + 1}`] }));
+  const model = curatorModel({ merges, skill: skill() });
+  const result = await learner.curateNow({ skills, callModel: model.callModel });
+  assert.equal(model.prompts.length, 6);
+  assert.equal(result.requests, 6);
+  assert.match(result.text, /1 review for 6 model requests/);
+  assert.equal(result.merged.length, 5);
+  for (const { into, from } of merges) {
+    assert.equal(readSkillFile(into).meta.version, 2);
+    assert.ok(existsSync(join(ARCHIVE_DIR, from[0] + ".md")));
+  }
+  assert.equal(learningState().reflections, 1);
+  assert.ok(lastCurated());
+  await assert.rejects(learner.curateNow({ skills: readUserSkills(), callModel: model.callModel }), /learning limit/);
+  assert.equal(model.prompts.length, 6);
+});
+
+test("curation checks all unused skills and rotates bounded comparisons without touching sourced skills", async () => {
+  await sampleSkills();
   const old = new Date(Date.now() - 90 * 86_400_000).toISOString();
   for (const name of ["sample-41", "source-notes"]) {
     const file = readSkillFile(name);
@@ -1256,7 +1515,7 @@ test("a merge is written from the skills' full text, never from the excerpt that
   assert.equal(readSkillFile("clear-print-queue").meta.version, 2);
 });
 
-test("a group too long to send whole is merged for review only, never applied (#674)", async () => {
+function oversizedMergeGroup() {
   const names = ["print-queue-a", "print-queue-b", "print-queue-c", "print-queue-d", "print-queue-e"];
   for (const name of names) {
     applyProposal({ action: "create_skill", skill: skill({ name, description: `Clear the print queue (${name}).`, steps: longSteps(name, 140),
@@ -1266,6 +1525,11 @@ test("a group too long to send whole is merged for review only, never applied (#
   assert.ok(total > MAX_MERGE_SOURCE_CHARS, `${total} characters`);
   const merged = { description: "Clear the print queue.", steps: "1. Stop-Service Spooler\n2. Start-Service Spooler" };
   const model = curatorModel({ merges: [{ into: names[0], from: names.slice(1), reason: "same procedure" }], skill: merged });
+  return { names, model };
+}
+
+test("a group too long to send whole is merged for review only, never applied (#674)", async () => {
+  const { names, model } = oversizedMergeGroup();
   const result = await runCurator({ skills: readUserSkills(), mode: "auto", callModel: model.callModel });
   assert.deepEqual([result.merged, result.suggested, result.rejected], [[], 1, 0]);
   assert.match(result.text, /1 change queued for review on the Skills page/);
@@ -1280,6 +1544,19 @@ test("a group too long to send whole is merged for review only, never applied (#
   assert.equal(suggestion.kind, "merge");
   assert.deepEqual([suggestion.into, suggestion.from], [names[0], names.slice(1)]);
   assert.match(suggestion.reason, /^Written from the first part of each skill/);
+});
+
+test("a weekly review in auto mode reports a partial merge as queued", async () => {
+  const { model } = oversizedMergeGroup();
+  const notices = [];
+  const learner = createLearner({ readConfig: () => ({ ...learningConfig, mode: "auto", dailyLimit: 10, curateWeekly: true }) });
+  learner.onRequestFinished({ kind: "turn", outcome: "Finished", skills: readUserSkills(),
+    info: { userText: "fix it", toolLog: Array.from({ length: 5 }, () => call("run_shell")) },
+    callModel: prompt => prompt.startsWith("GIZMO LEARNING REVIEW") ? { text: '{"action":"none"}' } : model.callModel(prompt),
+    notify: notice => notices.push(notice) });
+  await learner.idle();
+  assert.deepEqual(listSuggestions().map(item => item.kind), ["merge"]);
+  assert.deepEqual(notices.map(item => [item.kind, item.status]), [["curator", "queued"]]);
 });
 
 test("a skill given a source by /learn after a merge or archive was proposed is never merged or archived (#412)", async () => {
@@ -1521,6 +1798,48 @@ for (const instruction of ["Cancel the pending save.", "I take back my request t
   });
 }
 
+for (const mode of ["suggest", "auto"]) for (const released of [false, true]) {
+  test(`weekly curation adds no save or workflow to a reply · ${mode} · ${released ? "after /new" : "active chat"}`, async () => {
+    const { loadSession } = await import("../src/sessions.js");
+    config(`LEARNING=${mode}\nLEARNING_CURATE_WEEKLY=1\n`);
+    const name = "old-report";
+    applyProposal({ action: "create_skill", skill: skill({ name, description: "Build the old report." }) }, { mode: "auto" });
+    const file = readSkillFile(name);
+    const old = new Date(Date.now() - 90 * 86_400_000).toISOString();
+    writeFileSync(file.path, file.raw.replace(/created: .*/, `created: ${old}`).replace(/updated: .*/, `updated: ${old}`));
+    const gate = Promise.withResolvers();
+    const { agent, ui } = scriptedAgent({ reflect: async () => {
+      await gate.promise;
+      return final('{"action":"none"}');
+    } });
+    await agent.start();
+    try {
+      await agent.submit("Is it ready?");
+      const id = agent.recoveryId;
+      const before = loadSession(id).replyRecords.at(-1);
+      assert.equal(before.outcome, "Finished");
+      assert.deepEqual(before.actions, []);
+      assert.equal(replySummary(before).workflow, undefined);
+      if (released) await agent.submit("/new");
+      gate.resolve();
+      await learningIdle();
+
+      const queued = mode === "suggest";
+      assert.deepEqual(listSuggestions().map(item => [item.kind, item.name]), queued ? [["archive", name]] : []);
+      assert.equal(!!readSkillFile(name), queued);
+      const receipt = loadSession(id).replyRecords.at(-1);
+      assert.deepEqual(receipt.actions, []);
+      assert.equal(replySummary(receipt).workflow, undefined);
+      const notices = ui.events.filter(([type]) => type === "learned").map(([, item]) => [item.kind, item.status]);
+      assert.deepEqual(notices, released ? [] : [["curator", queued ? "queued" : "applied"]]);
+      if (!released) assert.deepEqual(agent.sessionSnapshot().replyRecords.at(-1).actions, []);
+    } finally {
+      gate.resolve();
+      await agent.quit();
+    }
+  });
+}
+
 for (const route of ["fresh", "refused", "other", "disputed", "reopened", "deleted"]) {
   test("a delayed review belongs only to its original conversation after /new · " + route, async () => {
     const { loadSession, deleteSession, sessionExists } = await import("../src/sessions.js");
@@ -1567,6 +1886,7 @@ for (const route of ["fresh", "refused", "other", "disputed", "reopened", "delet
       } else {
         assert.equal(readMemory("spooler-scope").learned_from, original);
         assert.equal(saved?.name, "spooler-scope");
+        assert.deepEqual([saved.tool, saved.state], ["memory_save", "completed"]);
         assert.equal(saved.version, Date.parse(readMemory("spooler-scope").updated));
         const { undoLearnedMemory } = await import("../src/learning/memory-undo.js");
         assert.equal(undoLearnedMemory(saved.name, saved.version).action, "memory_deleted");

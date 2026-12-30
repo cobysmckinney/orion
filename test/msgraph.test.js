@@ -631,13 +631,13 @@ function fakeStore() {
 
 // Stands in for login.microsoftonline.*: issues numbered tokens and records
 // every form it receives.
-function fakeIdentity({ scope = "https://graph.microsoft.us/Mail.ReadWrite https://graph.microsoft.us/User.Read openid profile" } = {}) {
+function fakeIdentity({ scope = "https://graph.microsoft.us/Mail.ReadWrite https://graph.microsoft.us/User.Read openid profile", tenantId = "tenant-guid" } = {}) {
   const requests = [];
   const state = { issued: 0, challenge: "", refreshError: null, pending: 0, delay: 0 };
   const tokens = () => {
     state.issued++;
     return { token_type: "Bearer", expires_in: 3600, scope, access_token: `access-${state.issued}`, refresh_token: `refresh-${state.issued}`,
-      id_token: idToken({ preferred_username: "ada@contoso.example", name: "Ada Lovelace", tid: "tenant-guid", oid: "object-guid" }) };
+      id_token: idToken({ preferred_username: "ada@contoso.example", name: "Ada Lovelace", tid: tenantId, oid: "object-guid" }) };
   };
   async function fetch(url, init) {
     // Tenant discovery: answers with state.graphHost, kept apart from the token requests.
@@ -940,6 +940,43 @@ test("adding a permission keeps the account: no account picker, the same tenant,
   await session.signIn({ cloud: "USGov", permissions: ["Chat.Read"] });
   assert.equal(asked().get("prompt"), "select_account");
   assert.deepEqual(scopes(), [...clouds.DEFAULT_PERMISSIONS, "Chat.Read"]);
+});
+
+test("a configured tenant starts a new sign-in but does not override the account when adding permissions", async () => {
+  const tenantId = "12345678-abcd-4321-abcd-123456789012";
+  for (const tenant of ["contoso.onmicrosoft.us", tenantId.toUpperCase()]) {
+    const { session, identity } = sessionWith({ identity: fakeIdentity({ tenantId }), defaults: () => ({ cloud: "USGov", tenant }) });
+    await session.signIn({ permissions: ["Files.ReadWrite.All"] });
+    assert.equal(identity.state.authorize.pathname, `/${tenant.toLowerCase()}/oauth2/v2.0/authorize`);
+    assert.equal(identity.state.authorize.searchParams.get("prompt"), "select_account");
+
+    await session.signIn({ permissions: ["Chat.Read"] });
+    const { pathname, searchParams } = identity.state.authorize;
+    assert.equal(pathname, `/${tenantId}/oauth2/v2.0/authorize`);
+    assert.equal(searchParams.get("login_hint"), "ada@contoso.example");
+    assert.equal(searchParams.has("prompt"), false);
+    assert.deepEqual(clouds.grantedPermissions(searchParams.get("scope")), [...clouds.DEFAULT_PERMISSIONS, "Files.ReadWrite.All", "Chat.Read"]);
+  }
+});
+
+test("chat adds to the desktop account's known grants even after signing in with only approved permissions", async () => {
+  for (const grantedOnly of [true, false]) {
+    const identity = fakeIdentity({ scope: "User.Read Files.ReadWrite.All" });
+    const { session } = sessionWith({ identity, defaults: () => ({ cloud: "Global" }) });
+    await session.signIn(signInOptions({ cloud: "USGov", grantedOnly }));
+    const first = identity.state.authorize.searchParams.get("scope");
+    assert.equal(first, grantedOnly ? clouds.grantedOnlyScope(USGOV) : clouds.scopeParameter(USGOV, clouds.DEFAULT_PERMISSIONS));
+
+    const feature = createGraphFeature({ connection: createGraphConnection({ session }) });
+    const result = await feature.handlers.graph_sign_in({ scopes: ["Chat.Read"] });
+    assert.equal(result.action, "graph_signed_in");
+    assert.deepEqual(result.permissions, ["User.Read", "Files.ReadWrite.All"], "the result lists only the actual grants");
+    assert.equal(result.cloud, "USGov", "the desktop account selects the cloud for the additional permission");
+    const { searchParams } = identity.state.authorize;
+    assert.equal(searchParams.get("login_hint"), "ada@contoso.example");
+    assert.equal(searchParams.get("scope"), clouds.scopeParameter(USGOV, [...clouds.DEFAULT_PERMISSIONS, "Files.ReadWrite.All", "Chat.Read"]));
+    assert.equal(identity.requests.at(-1).form.scope, searchParams.get("scope"));
+  }
 });
 
 test("adding permissions cannot replace the account when the sign-in returns a different user", async () => {

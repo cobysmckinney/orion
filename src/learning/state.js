@@ -13,7 +13,7 @@ import { jsonObjectParser } from "../core/store.js";
 export { LEARNING_MODES };
 export const MAX_SUGGESTIONS = 50;
 
-// LEARNING=auto|suggest|off, LEARNING_DAILY_LIMIT (reflections per day),
+// LEARNING=auto|suggest|off, LEARNING_DAILY_LIMIT (reviews per day),
 // LEARNING_SCHEDULED (also reflect on scheduled runs), LEARNING_MIN_TOOL_CALLS,
 // LEARNING_NUDGE_EVERY (turns between memory nudges, 0 = never),
 // LEARNING_CURATE_WEEKLY (run the curator weekly in the background).
@@ -54,7 +54,7 @@ const queueStore = () => libraryStore({ name: "learning-suggestions", path: join
 
 const today = () => new Date().toISOString().slice(0, 10);
 
-// Curation and suggestions belong to the bot. The daily model-call
+// Curation and suggestions belong to the bot. The daily review
 // limit belongs to the app, including its unattended work.
 function countReflections(state, limit, slots) {
   const day = today();
@@ -83,18 +83,27 @@ export function lastCurated() {
   return Number.isFinite(value) ? value : 0;
 }
 
-export function markCurated() {
-  stateStore().update((state) => ({ ...state, lastCurate: new Date().toISOString() }));
+// Charge one review as the comparison starts, even if it later fails.
+// For a specialist, check the owning library under its lock before taking
+// the app-wide slot. For the main bot these are the same file.
+export function reserveCuration(limit = readLearningConfig().dailyLimit) {
+  return !!stateStore().update(state => {
+    if (botKnowledge().id === null) state = countReflections(state, limit, 1);
+    else if (!takeReflectionSlot(limit)) return;
+    if (state) return { ...state, lastCurateAttempt: new Date().toISOString() };
+  });
+}
+
+// Only a completed pass advances this bot's comparison and weekly date.
+export function markCurated(offset) {
+  stateStore().update(state => ({ ...state, lastCurate: new Date().toISOString(),
+    ...(offset === undefined ? {} : { curatorOffset: offset }) }));
 }
 
 // The next group to compare belongs to this bot, just like lastCurate.
 export function curatorOffset() {
   const offset = readState().curatorOffset;
   return Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
-}
-
-export function setCuratorOffset(offset) {
-  stateStore().update(state => ({ ...state, curatorOffset: offset }));
 }
 
 // The review queue. A missing file is an empty queue. One that cannot be

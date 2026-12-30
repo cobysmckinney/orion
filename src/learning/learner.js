@@ -4,7 +4,8 @@
 // validated proposal is applied, queued or dropped. Reflections of one agent
 // never overlap, are bounded per day, and are cancelled when the agent quits.
 import { recordDiagnostic } from "../diagnostics.js";
-import { readLearningConfig, takeReflectionSlot, lastCurated, markCurated } from "./state.js";
+import { botKnowledge } from "../bot-knowledge.js";
+import { readLearningConfig, takeReflectionSlot, lastCurated } from "./state.js";
 import { qualifyTurn, buildDigest, resolvedFailures, workCalls } from "./digest.js";
 import { reflectionPrompt, parseReflection, reviewChars, configuredReviewBudget } from "./reflect.js";
 import { applyProposal } from "./apply.js";
@@ -20,6 +21,9 @@ const WEEK_MS = 7 * 86_400_000;
 // tests only: shutdown waits for a chat's own learner (the learning
 // feature's `settle` hook) or ends it (`disposeState`).
 const inflight = new Set();
+// Chats sharing a bot should not start a second comparison while the first
+// is waiting on the model and has yet to record its completion.
+const curating = new Set();
 export function learningIdle() { return Promise.allSettled([...inflight]).then(() => undefined); }
 function track(promise) {
   inflight.add(promise);
@@ -48,6 +52,19 @@ function recordUsage(info) {
 function activeMemories() {
   try { return listMemories().filter((memory) => memory.status === "active" && memory.auto_recall !== "off"); }
   catch (error) { recordDiagnostic("learning_memories_failed", { error }); return []; }
+}
+
+// A cancelled command may only show "cancelled", and the weekly pass
+// otherwise has no reply. Keep each committed version available for Undo.
+function reportPartialCuration(event, result) {
+  for (const { name, version, text } of result.updates ?? []) {
+    event.notify?.({ kind: "skill", status: "applied", action: "updated", name, version,
+      text: `The skill review stopped after ${result.requests} model requests. ${text} Undo restores ${name}. Restore archived skills separately on the Skills page.` });
+  }
+  if (result.archived.length || result.suggested) {
+    event.notify?.({ kind: "curator", status: result.archived.length ? "applied" : "queued", action: "curated",
+      name: "", version: null, text: result.text });
+  }
 }
 
 function focusLines(info, reason) {
@@ -110,23 +127,44 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     }
   }
 
+  async function curate(event, config, signal, weekly) {
+    const owner = botKnowledge().id;
+    if (curating.has(owner)) {
+      if (weekly) return null;
+      throw new Error("A skill review is already running for this bot. Try again in a moment.");
+    }
+    curating.add(owner);
+    try {
+      const result = await runCurator({ skills: event.skills ?? [], mode: config.mode, dailyLimit: config.dailyLimit, signal,
+        reviewBudget: event.reviewBudget,
+        onPartial: event.notify ? result => reportPartialCuration(event, result) : undefined,
+        readMode: () => {
+          const latest = readConfig();
+          return (!weekly || latest.curateWeekly) && event.canLearn?.() !== false ? latest.mode : "off";
+        },
+        callModel: (prompt, signal) => event.callModel(prompt, signal, { maxTokens: REFLECTION_MAX_TOKENS * 2 }) });
+      if (!result) {
+        recordDiagnostic("learning_skipped", { kind: "daily_limit" });
+        if (weekly) return null;
+        throw new Error(`Today's learning limit (${config.dailyLimit} reviews, LEARNING_DAILY_LIMIT) is reached. Try again tomorrow.`);
+      }
+      recordDiagnostic("learning_curator", { mode: config.mode, rounds: result.requests, count: result.merged.length, items: result.archived.length });
+      return result;
+    } finally { curating.delete(owner); }
+  }
+
   async function maybeCurate(event, config) {
     if (!config.curateWeekly || config.mode === "off" || Date.now() - lastCurated() < WEEK_MS) return null;
-    // The week counts as curated only once a slot is taken: over today's
-    // limit, the pass is retried on a later request instead of being lost.
-    if (!takeReflectionSlot(config.dailyLimit)) { recordDiagnostic("learning_skipped", { kind: "daily_limit" }); return null; }
-    markCurated();
     const controller = new AbortController();
     state.controller = controller;
     try {
-      const result = await runCurator({ skills: event.skills ?? [], mode: config.mode, signal: controller.signal, reviewBudget: event.reviewBudget,
-        readMode: () => {
-          const latest = readConfig();
-          return latest.curateWeekly && event.canLearn?.() !== false ? latest.mode : "off";
-        },
-        callModel: (prompt, signal) => event.callModel(prompt, signal, { maxTokens: REFLECTION_MAX_TOKENS * 2 }) });
-      recordDiagnostic("learning_curator", { mode: config.mode, count: result.merged.length, items: result.archived.length });
-      if (result.merged.length || result.archived.length || result.suggested) event.notify?.({ kind: "curator", status: "applied", action: "curated", name: "", version: null, text: result.text });
+      const result = await curate(event, config, controller.signal, true);
+      if (result && (result.merged.length || result.archived.length || result.suggested)) {
+        // A merge based on partial text can only be queued, even in automatic mode.
+        const applied = result.merged.length || result.archived.length;
+        event.notify?.({ kind: "curator", status: applied ? "applied" : "queued", action: "curated",
+          name: "", version: null, text: result.text });
+      }
       return result;
     } catch (error) {
       recordDiagnostic("learning_curator_failed", { error });
@@ -185,22 +223,14 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
   async function curateNow(event) {
     const config = readConfig();
     if (state.running) throw new Error("A learning review is still running in this chat. Try again in a moment.");
-    if (!takeReflectionSlot(config.dailyLimit)) {
-      throw new Error(`Today's learning limit (${config.dailyLimit} reviews, LEARNING_DAILY_LIMIT) is reached. Try again tomorrow.`);
-    }
     const controller = new AbortController();
     state.controller = controller;
     // Either the request's own stop or cancel() (the chat quitting) ends it.
     const signal = event.signal ? AbortSignal.any([event.signal, controller.signal]) : controller.signal;
-    const run = (async () => {
-      try {
-        const result = await runCurator({ skills: event.skills ?? [], mode: config.mode, readMode: () => readConfig().mode, signal, reviewBudget: event.reviewBudget,
-          callModel: (prompt, signal) => event.callModel(prompt, signal, { maxTokens: REFLECTION_MAX_TOKENS * 2 }) });
-        markCurated();
-        recordDiagnostic("learning_curator", { mode: config.mode, count: result.merged.length, items: result.archived.length });
-        return result;
-      } finally { state.running = null; if (state.controller === controller) state.controller = null; }
-    })();
+    const run = curate(event, config, signal, false).finally(() => {
+      state.running = null;
+      if (state.controller === controller) state.controller = null;
+    });
     state.running = track(run);
     return run;
   }

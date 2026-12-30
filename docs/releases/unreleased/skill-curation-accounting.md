@@ -1,0 +1,1 @@
+Weekly skill checks with too few skills to compare use no daily review. If a review stops early, Gizmo reports changes already saved and can retry the same group. The summary shows how many model requests Gizmo made, up to six per review.
