@@ -212,7 +212,7 @@
     "src/event-task.js": "705a7d7073a9457afb34a5e675697082b4d05480e9ec817a4bc2a14879ca6b1a",
     "src/file-lists.js": "e24e826d95fdf02e165956363c3883203d07a63afae4a1768ca0fcedad3e2869",
     "src/graph/permissions.js": "ee4b8e82903bc687f50876380a39b329dd1d4af96817a12f96f285cecfed2796",
-    "src/graph/policy.js": "627921b9a4241f7f1fd5d8d5be87095669a49abee6be3d6a44f12f58a11fff06",
+    "src/graph/policy.js": "b1781600b3599e785be4a6941c0e4b2cb393f5bdd7c624b10ed32d0e484f9ed9",
     "src/group-workflow.js": "e3eb11be977ecbd98dc7ebb03c8c1e3e304aa28af9c32667ce796b83ca88e308",
     "src/is-record.js": "f3e0f5d208909a27c07f55aa84aa1f2e6fd64f97a5ba7bbab734293a957a7b48",
     "src/learning/redact.js": "de47a6b813ce9e03b0a692dc7c41f932cc97c99eaf16068a8039ed835a69ad4f",
