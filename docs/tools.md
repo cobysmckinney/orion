@@ -169,7 +169,7 @@ These read-only tools belong to [Ask Gizmo about itself](desktop.md#ask-gizmo-ab
 - `gizmo_help(search?, topic?, section?)` searches this manual or reads one topic or section.
 - `open_gizmo_settings(setting)` shows the page in Settings. Only a chat in the desktop app has it, and it changes nothing.
 
-Keys are reported as configured or not configured and addresses as the host name only. Recent problems are counts of known kinds from the last seven days. The tools never return conversations, tool arguments or log lines.
+Keys are reported as configured or not configured, and Microsoft 365 application, cloud and tenant values as set or not set. Addresses are the host name only, or “a custom address” for a private or internal one. A model chosen by its path is only its file name. Recent problems are counts of known kinds from the last seven days. The tools never return conversations, tool arguments or log lines.
 
 ## Optional skill tools
 
