@@ -43,24 +43,30 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   }, [store.draftRevision, fileRevision]);
   // Main needs to protect every draft, including a failed send or a
   // restored message whose composer isn't mounted. Never send its contents.
-  const occupiedDrafts = useRef(new Map());
+  // Main outlives this window, so an empty composer is reported once too:
+  // the window before a crash or reload may have left its draft counted.
+  // Wait for the snapshot, which can bring back text or files.
+  const reportedDrafts = useRef(new Map()); // chat id -> { occupied, update }
   const noteDraft = chatId => {
     const occupied = hasUnsent(savedDraft(chatId));
-    const known = occupiedDrafts.current;
-    if (known.has(chatId) === occupied) return known.get(chatId);
-    const update = api.chats.setDraft(chatId, occupied).catch(error => {
-      if (known.get(chatId) === update) known.delete(chatId);
-      if (storeRef.current.chats[chatId]) report(error, chatId);
+    const known = reportedDrafts.current;
+    const last = known.get(chatId);
+    if (last?.occupied === occupied) return occupied ? last.update : undefined;
+    if (!last && !occupied && storeRef.current.chats[chatId]?.hydrated === false) return undefined;
+    const next = { occupied };
+    known.set(chatId, next);
+    next.update = api.chats.setDraft(chatId, occupied).catch(error => {
+      if (known.get(chatId) === next) known.delete(chatId);
+      if ((last || occupied) && storeRef.current.chats[chatId]) report(error, chatId);
       return false;
     });
-    if (occupied) known.set(chatId, update);
-    else known.delete(chatId);
-    return occupied ? update : undefined;
+    return occupied ? next.update : undefined;
   };
+  const loading = Object.values(store.chats).filter(chat => chat.hydrated === false).length;
   useEffect(() => {
     for (const { id } of store.list) noteDraft(id);
-    for (const id of occupiedDrafts.current.keys()) if (!store.chats[id]) occupiedDrafts.current.delete(id);
-  }, [store.list, savedDraft]);
+    for (const id of reportedDrafts.current.keys()) if (!store.chats[id]) reportedDrafts.current.delete(id);
+  }, [store.list, savedDraft, loading]);
   const [workspacePrompt, setWorkspacePrompt] = useState(null); // { sessionId }: resuming it asks first
   // Discard only after a confirmed close, including a removed specialist.
   useEffect(() => {

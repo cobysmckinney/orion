@@ -247,6 +247,25 @@ test("New checks every candidate, including a late failed attachment, before cho
   assert.deepEqual(errors, []);
 });
 
+test("a reloaded window clears the last window's draft mark, but only once a chat's own text and files are back", { skip }, async () => {
+  const { store, render, errors } = windowWithChats();
+  const [selected, other] = store.current.list.map(item => item.id);
+  const { chats } = store.current;
+  chats[selected] = { hydrated: true, failedSends: [] };
+  chats[other] = { hydrated: false, failedSends: [] };
+  const { chatActions } = render();
+  draftChanges.length = 0;
+  await chatActions.newConversation(selected);
+  assert.deepEqual(draftChanges, [[selected, false]], "the other chat's snapshot isn't here yet");
+  chats[other] = { hydrated: true, failedSends: [], restoreInput: { text: "Returned follow-up" } };
+  for (let i = 0; i < 2; i++) {
+    store.current.selectedChatId = selected;
+    await chatActions.newConversation(selected);
+  }
+  assert.deepEqual(draftChanges, [[selected, false], [other, true]], "each state is reported once");
+  assert.deepEqual(errors, []);
+});
+
 test("Finish checks the latest renderer draft and only occupancy changes cross the bridge", { skip }, async () => {
   const { store, toasts, render } = windowWithChats();
   const id = store.current.selectedChatId;

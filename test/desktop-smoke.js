@@ -1861,11 +1861,20 @@ try {
   // working bridge; its Quit quits and its Reload brings the app back (#771).
   async function checkCrashLoop() {
     const loaded = () => new Promise(resolve => window.webContents.once('did-finish-load', resolve));
+    const draftCounted = "window.orion.chats.list().then(({ chats, activeChatId }) => chats.find(chat => chat.id === activeChatId).hasDraft === true)";
+    await until("!!document.getElementById('input')");
+    await fill('#input', 'Text that a crash loses');
+    await until(draftCounted);
     for (let crash = 1; crash <= 3; crash++) {
       const reloaded = loaded();
       window.webContents.forcefullyCrashRenderer();
       await reloaded;
       if (crash < 3) await until("!!document.getElementById('input')");
+      // Main must not keep a chat open for text that is gone.
+      if (crash === 1) {
+        assert.equal(await js("document.getElementById('input').value"), '');
+        await until(`${draftCounted}.then(counted => !counted)`);
+      }
     }
     assert.match(window.webContents.getURL(), /\/crashed\.html\?pack=/);
     assert.match(await js("document.getElementById('pack-path').textContent"), /gizmo-debug-.+-incident-renderer_gone\.txt$/);
