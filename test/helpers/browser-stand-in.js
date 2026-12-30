@@ -35,7 +35,9 @@ class StandInContents extends EventEmitter {
     };
     // What the page's DevTools connection answers: (method, params) => result.
     this.onCommand = async () => ({});
-    this.debugger = { on() {}, isAttached: () => true, attach() {}, detach() {}, sendCommand: (method, params) => this.onCommand(method, params) };
+    this.debugger = Object.assign(new EventEmitter(), {
+      isAttached: () => true, attach() {}, detach() {}, sendCommand: (method, params) => this.onCommand(method, params),
+    });
   }
   once(name, handler) { if (name === "dom-ready") { setImmediate(handler); return this; } return super.once(name, handler); }
   // A load: the page's address and title change, and it navigates (as Electron says it did).
@@ -44,8 +46,7 @@ class StandInContents extends EventEmitter {
     const hold = stalled.get(url);
     if (hold) {
       stalled.delete(url);
-      hold();
-      return new Promise(() => {});
+      await new Promise((resolve, reject) => hold({ resolve, reject }));
     }
     if (url !== "about:blank") {
       this.entries = [...this.entries.slice(0, this.active + 1), { url, title: `Page at ${new URL(url).host}` }];
@@ -74,8 +75,12 @@ class StandInContents extends EventEmitter {
 }
 
 class StandInWindow extends EventEmitter {
+  constructor(options) {
+    super();
+    this.webContents = StandInWindow.createContents(options);
+  }
+  static createContents() { return { focus() {} }; }
   contentView = { addChildView() {}, removeChildView(view) { removed.push(view); } };
-  webContents = { focus() {} };
   isDestroyed() { return false; }
   isVisible() { return true; }
   isMinimized() { return false; }
@@ -117,7 +122,10 @@ export async function standInBrowser() {
     },
     session: {
       fromPath: () => standInSession,
-      fromPartition: () => ({ ...standInSession, setProxy: async () => {}, protocol: { handle() {} } }),
+      fromPartition: () => ({
+        ...standInSession, setProxy: async () => {},
+        protocol: { handle(_scheme, handler) { this.handler = handler; } },
+      }),
     },
   };
   const canStandIn = typeof module.registerHooks === "function";
@@ -133,7 +141,7 @@ export async function standInBrowser() {
   const { createBrowserManager } = canStandIn ? await import("../../src/desktop/browser-view.js") : {};
   installed = {
     createBrowserManager, StandInWindow, app, created, removed, menus, dialog, sessionEvents, cleared,
-    // Resolve when the next load starts and leave that navigation pending until cancellation.
+    // Resolve when the next load starts. Leave it pending unless the test finishes it.
     holdNextLoad: url => new Promise(resolve => stalled.set(url, resolve)),
     skip: !canStandIn && "needs module.registerHooks",
     // The newest stand-in page at an address.

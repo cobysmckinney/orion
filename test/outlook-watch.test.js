@@ -147,14 +147,20 @@ test('Outlook stops on a repeated page and never follows an unrelated continuati
   }
 });
 
-test('a malformed Outlook continuation cannot turn a partial check into a no-reply report', async () => {
-  const box = mailbox();
-  const job = await box.create({ mode: 'deadline' });
-  box.page = () => ({ value: box.messages, '@odata.nextLink': { invalid: true } });
-  const result = await box.check(job.id, 62);
-  assert.equal(result.outcome, 'Partial');
-  assert.doesNotMatch(result.reply, /No incoming|reply arrived/);
-  assert.equal(findJob(job.id).outlook.closed, 'Check failed');
+test('an unusable Outlook continuation cannot turn a partial check into a no-reply report', async t => {
+  const longLink = 'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=private-continuation'.padEnd(4001, 'a');
+  for (const link of [{ invalid: true }, longLink]) {
+    const box = mailbox();
+    const job = await box.create({ mode: 'deadline' });
+    const send = t.mock.method(box.deps, 'send');
+    box.page = () => ({ value: box.messages, '@odata.nextLink': link });
+    const result = await box.check(job.id, 62);
+    assert.equal(result.outcome, 'Partial');
+    assert.doesNotMatch(result.reply, /No incoming|reply arrived|private-continuation/);
+    assert.equal(send.mock.callCount(), 1, 'the watch never tries to reuse the bad link');
+    assert.equal(findJob(job.id).outlook.checked, box.start);
+    assert.equal(findJob(job.id).outlook.closed, 'Check failed');
+  }
 });
 
 function messagePages(...pages) {

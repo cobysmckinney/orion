@@ -1,0 +1,1 @@
+Gizmo keeps track of a helper’s unfinished changes even after the helper times out and many more helpers run. It continues to block duplicate changes and shows the outcome as unknown while the original operation may still be running.

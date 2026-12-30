@@ -9,6 +9,7 @@
 import { zipParts } from "../ooxml-package.js";
 import { xmlTree, child, children, path, descendants, textOf, relationshipsOf, integer } from "./xml-tree.js";
 import { OFFICE_THEME_COLORS } from "./office-colors.js";
+import { sliceProblem } from "./chart-values.js";
 
 const MAX_PREVIEW_SLIDES = 300;
 const MAX_ELEMENTS = 400;
@@ -287,7 +288,8 @@ function plotOf(plot, items, look) {
   });
   const longest = series.reduce((best, item) => (item.categories.length > best.length ? item.categories : best), []);
   const count = Math.min(Math.max(longest.length, ...series.map((item) => item.values.length)), MAX_CHART_POINTS);
-  return { kind, horizontal: child(plot, "barDir")?.attrs.val === "bar", stacked: /stacked/i.test(child(plot, "grouping")?.attrs.val ?? ""),
+  const grouping = child(plot, "grouping")?.attrs.val;
+  return { kind, horizontal: child(plot, "barDir")?.attrs.val === "bar", grouping, stacked: grouping === "stacked" || grouping === "percentStacked",
     axisIds: children(plot, "axId").map(axis => axis.attrs.val).filter(present),
     hole: integer(child(plot, "holeSize")?.attrs.val, kind === "doughnut" ? 50 : 0),
     categories: Array.from({ length: count }, (_unused, at) => longest[at] ?? String(at + 1)),
@@ -323,8 +325,9 @@ export function chartOf(xml, look, check) {
   // document order, and make the limitation visible on the chart itself.
   const shown = plots.find(plot => plot.kind === "bar") ?? plots[0];
   const title = path(space, "chart", "title");
+  const partial = plots.length > 1 || truncated;
   return { ...shown, plots, truncated,
-    warning: plots.length > 1 || truncated ? "Partial chart preview. Open in PowerPoint to see all series." : "",
+    warning: sliceProblem(shown.kind, shown.series) || (partial ? "Partial chart preview. Open in PowerPoint to see all series." : ""),
     title: title ? descendants(title, "t").map(textOf).join("") : "",
     legend: path(space, "chart", "legend") ? (path(space, "chart", "legend", "legendPos")?.attrs.val ?? "r") : null };
 }

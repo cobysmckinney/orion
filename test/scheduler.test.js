@@ -324,6 +324,80 @@ test('the scheduler reports active work immediately, including failed starts, an
   } finally { loop.stop(); await loop.idle(); }
 });
 
+test('a quit confirmation identifies one run even when the same job runs again', async () => {
+  schedule.updateJobs(() => [job('repeat')]);
+  const snapshots = [];
+  const loop = scheduler.startScheduler({ runJob: async () => {
+    snapshots.push(loop.runTokens);
+    return { outcome: 'Finished', quiet: true };
+  } });
+  try {
+    await loop.tick();
+    schedule.queueJobRun('repeat');
+    await loop.tick();
+    assert.deepEqual(snapshots.map(tokens => tokens.length), [1, 1]);
+    assert.notEqual(snapshots[0][0], snapshots[1][0]);
+    assert.deepEqual(loop.runTokens, []);
+  } finally { loop.stop(); await loop.idle(); }
+});
+
+test('only one alert overlaps a task and Quit stops and accounts for both children', async () => {
+  const trigger = (id, action) => job(id, { kind: 'event', event: { source: 'gmail', action } });
+  const prompt = job('long'), action = trigger('aaaaaaaa', 'run'), ping = trigger('bbbbbbbb', 'notify');
+  const second = trigger('cccccccc', 'notify');
+  schedule.updateJobs(() => [prompt, job('ordinary'), action, ping, second]);
+  const entered = Promise.withResolvers(), finishTask = Promise.withResolvers(), finishCheck = Promise.withResolvers();
+  const started = [], killed = [], states = [];
+  const loop = scheduler.startScheduler({ intervalMs: 3600000, onRunStateChange: busy => states.push(busy),
+    killRun(pid) { killed.push(pid); return true; },
+    async runJob(entry, { onSpawn }) {
+      const task = entry.id === prompt.id;
+      const exit = scheduledChild(task ? 4242 : 4243, onSpawn);
+      started.push(entry.id);
+      if (started.length === 2) entered.resolve();
+      await (task ? finishTask : finishCheck).promise;
+      exit();
+      return { outcome: 'Crashed' };
+    } });
+  const tick = loop.tick();
+  try {
+    await entered.promise;
+    assert.equal(loop.runCount, 2);
+    assert.equal(loop.activeTaskName, prompt.name);
+    const shown = loop.runTokens;
+    assert.equal(new Set(shown).size, 2);
+    assert.deepEqual(started.slice().sort(), [ping.id, prompt.id]);
+    await loop.tick();
+    let reserved = false;
+    await loop.startMission({}, {}, () => { reserved = true; });
+    assert.equal(reserved, false);
+    assert.equal(started.length, 2);
+    assert.deepEqual(loop.runTokens, shown, 'the same active runs retain their identities across checks');
+    assert.equal(schedule.findJob(action.id).next_run_at, action.next_run_at);
+    assert.equal(schedule.findJob(second.id).next_run_at, second.next_run_at);
+    loop.stop({ endRun: true });
+    loop.stop({ endRun: true });
+    assert.deepEqual(killed.sort(), [4242, 4243]);
+    finishTask.resolve();
+    assert.equal(await loop.idle({ timeoutMs: 20 }), false);
+    assert.equal(loop.runInFlight, true);
+    assert.equal(loop.activeTaskName, '', 'the finished task no longer names the quiet check still ending');
+    assert.equal(scheduler.schedulerStatus().self, true);
+  } finally {
+    loop.stop();
+    finishCheck.resolve();
+    finishTask.resolve();
+    await tick;
+    await loop.idle();
+  }
+  assert.deepEqual(states, [true, false]);
+  assert.equal(scheduler.schedulerStatus().running, false);
+  assert.equal(schedule.findJob(prompt.id).last_status, 'Interrupted');
+  assert.equal(schedule.findJob(ping.id).last_status, null, 'a read-only poll was stopped before claiming a match');
+  assert.equal(schedule.findJob(ping.id).runs, 0);
+  assert.equal(started.length, 2);
+});
+
 test('a damaged schedule cannot be mistaken for deletion while a run finishes', async () => {
   schedule.updateJobs(() => [job('damaged-while-running')]);
   const loop = scheduler.startScheduler({ runJob: async () => {
