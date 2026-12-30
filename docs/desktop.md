@@ -146,7 +146,7 @@ After a failure or interruption, resolve the earlier task before choosing **Resu
 
 If the original folder is gone, open **Task queue** and compare the previous and current folders. Check any paths in your instructions and make sure the attachments are still right. Confirm **Use current folder for these tasks** only when the new location is suitable. This leaves the queue paused until you resume it.
 
-Choose **Pause after current action** beside the running reply to pause this task. Actions already running can finish. Gizmo closes pending approvals and waits before starting another action. Choose **Resume task** when ready. A queue you paused stays paused until you choose **Resume queue**.
+Choose **Pause after current action** beside the running reply to pause this task. Actions already running can finish. Gizmo closes pending approvals and waits before starting another action. Choose **Resume task** when ready. A saved research comparison has no pause, only **Stop**. A queue you paused stays paused until you choose **Resume queue**.
 
 Open a step on the checklist to inspect its status, result or reason for waiting. For a pending step, suggest skipping it, move it or add instructions. Plan changes are requests to the bot. All normal checks and approvals still apply.
 

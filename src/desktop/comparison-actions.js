@@ -74,7 +74,7 @@ export function createComparisonActions({ chats, displayed, lookup, choose, conf
       }
       return { chatId, owner, conversationId, path, sources, answer, title: cleanTitle(basename(path, extname(path))),
         check(running = false) {
-          const current = activeReply(chats, chatId, replyId);
+          const current = activeReply(chats, chatId, replyId, { shown: !running });
           if (current.chat !== chat || current.agent !== agent || agent.conversationId !== conversationId ||
               current.owner !== owner || current.state.botChat !== owner || current.reply !== reply ||
               (!running && chats.busy(chatId)) || chats.draining) throw stale();

@@ -199,7 +199,8 @@ export function installRequests(ctx) {
     const { controller } = current;
     // A continuation reuses the task id, but only this run may accept a
     // pause from the window. Reviews and maintenance commands cannot pause.
-    if (request.taskTurn && request.kind !== "review" && !ctx.isHeadless()) current.pauseId = randomUUID();
+    // Nor can a saved comparison: an ordinary reply couldn't pick it up.
+    if (request.taskTurn && !["review", "comparison"].includes(request.kind) && !ctx.isHeadless()) current.pauseId = randomUUID();
     ui.beginRun?.({ pauseId: current.pauseId });
     let outcome = "Finished";
     let receipt;

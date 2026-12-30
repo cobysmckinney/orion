@@ -35,12 +35,14 @@ async function checkFiles(source, paths) {
 // Bind reads, edits and staging to the very same preview. A reload can
 // replace the source without changing the artifact id or version.
 // A research refresh keeps the original only while it is the same version
-// in the same chat. Once running, the preview may show something else.
+// in the same chat. Once running, the user may look at another preview or
+// chat, or attach files to the next message.
 export function previewContext({ chats, displayed, lookup }, chatId, conversationId, id, version, updatedAt) {
   const source = displayed();
   const chat = chats.get(chatId);
   function check({ writing = true, running = false } = {}) {
-    if (!source?.identity || (!running && source !== displayed()) || source.chatId !== chatId || chats.activeChatId !== chatId ||
+    if (!source?.identity || source.chatId !== chatId ||
+        (!running && (source !== displayed() || chats.activeChatId !== chatId)) ||
         !SESSION_ID_PATTERN.test(conversationId) || chats.get(chatId) !== chat || chat.closing ||
         chat.agent?.conversationId !== conversationId || source.record.conversationId !== conversationId ||
         (chat.botId ?? null) !== source.record.botId) throw changed();
@@ -55,7 +57,7 @@ export function previewContext({ chats, displayed, lookup }, chatId, conversatio
   // The file itself, read without a gap before the caller acts on it.
   function unchanged(running = false) {
     const record = check({ running });
-    if (chat.staged.size) throw new Error('Send or clear the attachments in your draft first.');
+    if (!running && chat.staged.size) throw new Error('Send or clear the attachments in your draft first.');
     let stamp;
     try { stamp = identity(lstatSync(record.path, { bigint: true })); } catch { throw changed(); }
     if (!stamp || stamp !== source.identity || namesDataStream(record.path)) throw changed();

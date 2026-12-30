@@ -237,7 +237,7 @@ async function researchChat(t, { specialist = true, slug = "pricing" } = {}) {
     const { key } = await review(...input);
     return (await review(...input, change && { key, ...change })).notes;
   }
-  return { notes, path, sources, run, requests, visits, reviews, approvals, actions, save, record, select, refresh, chats, first,
+  return { notes, events, show: source => { displayed = source; }, path, sources, run, requests, visits, reviews, approvals, actions, save, record, select, refresh, chats, first,
     settled, ledger, html, reopen, snapshot, submit, messages };
 }
 
@@ -370,6 +370,57 @@ test("a refresh leaves the composer alone, records the report under both replies
   const { outputFiles, replyRecords } = r.snapshot();
   assert.deepEqual(outputFiles.map(file => [file.path, file.replyId]), replyRecords.slice(-2).map(reply => [r.path, reply.id]));
   assert.equal(chat.agent.featureAction("artifactRecord", "a2"), null);
+});
+
+test("saving and refreshing continue while the user opens another chat, another file or attaches one to the next message", async t => {
+  const r = await researchChat(t, { slug: "background" });
+  const id = r.chats.activeChatId, chat = r.chats.get(id);
+  t.after(() => chat.staged.clear());
+  let looks = 0;
+  const lookAway = () => {
+    looks++;
+    r.chats.activate(r.first);
+    r.show(null);
+    chat.staged.set("next", { id: "next", name: "next.txt", kind: "text", size: 1, path: join(workspace, "next.txt") });
+  };
+  // Leave while the pages are read, so every later check runs in the background.
+  const answer = () => final(JSON.stringify({ claims: r.sources.map((_, i) => ({ id: "C" + (i + 1), source: i + 1, label: "Plan " + i,
+    status: "supported", value: i ? "$8" : r.run.price, quote: (i ? "Starter plan $8" : "Pro plan " + r.run.price) })) }));
+  r.run.extract = () => { lookAway(); return answer(); };
+  assert.equal(await r.save(), true);
+  await r.settled();
+  assert.equal(r.chats.activeChatId, r.first);
+  assert.equal(r.ledger().claims[0].value, "$10");
+
+  r.chats.activate(id);
+  chat.staged.clear();
+  r.run.price = "$12";
+  await r.refresh();
+  assert.equal(looks, 2);
+  assert.equal(r.chats.activeChatId, r.first);
+  assert.equal(r.ledger().claims[0].value, "$12", r.messages());
+  assert.ok(chat.staged.has("next"), "the file stays with the next message");
+
+  // Looking away never excuses a file that changed in the meantime.
+  r.chats.activate(id);
+  chat.staged.clear();
+  const edited = r.html().replace("Changed", "Checked");
+  r.run.extract = () => { lookAway(); writeFileSync(r.path, edited); return answer(); };
+  await r.refresh();
+  assert.equal(r.html(), edited);
+  assert.equal(r.record().version, 2);
+});
+
+test("a comparison offers Stop but no pause, because an ordinary reply cannot resume it", async t => {
+  const r = await researchChat(t, { slug: "pause" });
+  const starts = () => r.events.filter(event => event.type === "run-start");
+  assert.ok(starts().at(-1).pauseId, "an ordinary request can pause");
+  const count = starts().length;
+  await r.save();
+  await r.settled();
+  await r.refresh();
+  assert.equal(starts().length, count + 2);
+  for (const start of starts().slice(count)) assert.equal(start.pauseId, undefined);
 });
 
 test("an explicit approval denial leaves the original untouched", async t => {

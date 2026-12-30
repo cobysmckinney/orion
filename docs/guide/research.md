@@ -32,7 +32,7 @@ Some networks limit the default search service. When that happens Gizmo says the
 The Research starter **Compare sources** puts a question in the composer. You can stop at the answer.
 
 1. On an answer with public web sources, choose **Save for later comparison**. Pick a new HTML file. Check the listed pages and the file location before you confirm. Gizmo uses the built-in Compare sources procedure once for this bot. Your skill settings stay the same.
-2. In the same bot’s conversation, open the saved report in **Files** and choose **Refresh**. Review the pages and the original file again. Approve the write if Gizmo asks. If you edit the file while Gizmo works, it leaves your edits alone.
+2. In the same bot’s conversation, open the saved report in **Files** and choose **Refresh**. Review the pages and the original file again. Approve the write if Gizmo asks. You can look at another conversation or write your next message meanwhile. To end the check, choose **Stop**. If you edit the file while Gizmo works, it leaves your edits alone.
 3. Read **Changes since last verified run**. **Last attempt** tells you when Gizmo tried. **Last verified** advances only when it can check every listed claim against a fresh page. If a page times out, the report shows the gap and keeps the previous verified value. A later retry still compares against the last complete check. **Reload from the file** just shows what’s on disk.
 
 This shortcut tracks quoted values on up to eight public text pages. It needs the original addresses, so links with private parameters are excluded. For an existing report, a larger comparison or sources that require sign-in, you can still ask for a refresh in chat.
