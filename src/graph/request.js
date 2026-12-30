@@ -13,6 +13,7 @@ import { writeOutputFile } from "../output-files.js";
 import { dispositionFilename, documentExtension, saveDocument } from "../web-downloads.js";
 import { MAX_DOCUMENT_BYTES } from "../constants.js";
 import { cloudNamed, publicCloudName } from "./clouds.js";
+import { GraphAuthError } from "./oauth.js";
 import { batchRequests, classifyGraphRequest, HEADER_NAMES, isGraphBatch, normalizeMethod, parseGraphPath, segmentName } from "./policy.js";
 import { SignInRequired } from "./session.js";
 import { lacksPermission, permissionDescription, requiredPermission } from "./permissions.js";
@@ -502,7 +503,7 @@ function sameSignIn(first, second) {
 // cancellation, which the dispatcher reports.
 export async function sendGraphRequest(args = {}, {
   session, fetch = globalThis.fetch, signal, saveOutput = writeOutputFile, saveDownload = saveDocument, onRequest = () => {},
-  timeZone = localTimeZone(), expectedAccount, forReview = false, beforeRequest,
+  timeZone = localTimeZone(), expectedAccount, forReview = false, forWatch = false, beforeRequest,
 } = {}) {
   signal?.throwIfAborted();
   let effect;
@@ -515,6 +516,13 @@ export async function sendGraphRequest(args = {}, {
     beforeRequest?.();
     return waitOrAbort(session.accessToken({ force, expectedAccount }), signal);
   };
+  // Only a scheduled watch needs to distinguish a temporary renewal
+  // failure from lost access. Do not pass it the token endpoint's details.
+  function watchRenewalFailure(error) {
+    if (forWatch && effect === "read" && error instanceof GraphAuthError && error.temporary) {
+      return { error: "Microsoft 365 sign-in is temporarily unavailable.", renewal_unavailable: true, not_executed: true };
+    }
+  }
   let grant;
   let request;
   try {
@@ -524,7 +532,7 @@ export async function sendGraphRequest(args = {}, {
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof SignInRequired) return signInRequiredResult(error);
-    return { error: error.message, not_executed: true };
+    return watchRenewalFailure(error) ?? { error: error.message, not_executed: true };
   }
   let permissions = Array.isArray(grant.permissions) ? grant.permissions : [];
   const required = requiredPermission({ segments: request.segments, effect }, grant.account);
@@ -551,6 +559,8 @@ export async function sendGraphRequest(args = {}, {
       try { renewed = await accessToken(true); }
       catch (error) {
         if (signal?.aborted || error instanceof SignInRequired) throw error;
+        const unavailable = watchRenewalFailure(error);
+        if (unavailable) return unavailable;
         onRequest({ method: request.method, status: response.status, duration_ms: Date.now() - started, error });
         return { error: `Not executed: Microsoft Graph did not accept the sign-in, and it could not be renewed (${error.message}). Try again later.`,
           not_executed: true };
