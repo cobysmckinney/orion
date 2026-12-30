@@ -561,8 +561,10 @@ test("a run that reported itself is not recorded or announced a second time", as
 test("a run killed at the time limit is recorded and announced (a real job process)", async () => {
   const bot = queuedBot("Hangs");
   const notifications = [];
-  // The process is stopped long before it could load the agent, so no model is involved.
-  await tickOnce((job, options) => spawnJobProcess(job, { ...options, timeoutMs: 1 }), { notify: async (args) => { notifications.push(args); } });
+  // Killed directly, because the tree stop can take long enough on Windows for
+  // the process to load and report its own timeout. No model is involved.
+  const stop = (child) => child.kill("SIGKILL");
+  await tickOnce((job, options) => spawnJobProcess(job, { ...options, timeoutMs: 1, stop }), { notify: async (args) => { notifications.push(args); } });
   const after = bots.findBot(bot.id);
   assert.equal(after.last_status, "Timed out");
   assert.equal(after.child_pid, undefined);
