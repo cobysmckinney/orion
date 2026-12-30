@@ -69,7 +69,7 @@
     "src/desktop/renderer/Message.jsx": "e8020120c93a8af6364a12ef1ebebe7c04dea99013ec22e684154d7af7b6f743",
     "src/desktop/renderer/ModelPicker.jsx": "ed7302952de0de7e8f34d65ec7370f2549f440c9173f279486d70b173f0e4669",
     "src/desktop/renderer/OptionalSkillRow.jsx": "e60fe03f3fe41a3e1579cab934b004c7700fa3e1e782edd9509316989a33fc77",
-    "src/desktop/renderer/OutlookWatch.jsx": "7f94155ff63ead006c3d7ea21571b68df9463860e9607fa567d644977b7aca89",
+    "src/desktop/renderer/OutlookWatch.jsx": "b39614842ce5bdebf490fa73e707e2a1d45db90f28226997f54f86c7de7b535f",
     "src/desktop/renderer/PanelHead.jsx": "8478393899f7ea3a3cec1b1d707c7b64033c3cd5797a32ad03b144f2ce787df6",
     "src/desktop/renderer/PlanPanel.jsx": "83009b3300a18ea3143ae9c9c54f283a3bd1016e6e1baa3de6e03015dc776bc3",
     "src/desktop/renderer/ProvidersSettings.jsx": "0508cd9860cecdfd03306040469bbacf25c2e41b6c0b722f3877a2449155342e",
@@ -217,7 +217,7 @@
   },
   "outputs": {
     "assets/index.css": "7949b4235baa4a86c5665cb8eeb1cbf15be18fa8091c8a5104f3f077de0b68c3",
-    "assets/index.js": "d62fb31629c27d2da0b88da4256581b222fa157bcee71ce0a8d0277f743c7118",
+    "assets/index.js": "e9835a8bc03f3c0fc47fc2988d3ad97b3ef2a6e6ecce2e7a400b0cba16872f8a",
     "assets/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "aa4ddf2037fef9f67b5e4e0b74ad21aea0e003b0067a18bd7cce77b5ff088a60"

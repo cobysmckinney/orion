@@ -10,7 +10,7 @@ const { CONFIG_DIR, SCHEDULE_PATH } = await import('../src/constants.js');
 const { createAppService } = await import('../src/apps/service.js');
 const { createAppAccounts } = await import('../src/apps/accounts.js');
 const { GOOGLE_APP, googleAccess } = await import('../src/apps/google.js');
-const { gmailPicker, checkGmail } = await import('../src/apps/gmail-watch.js');
+const { gmailInbox, gmailPicker, checkGmail } = await import('../src/apps/gmail-watch.js');
 const { createAppsFeature } = await import('../src/features/apps.js');
 const { addJob, findJob, readJobs, listScheduledTasksTool, setJobEnabled, queueJobRun, updateJob, updateJobs,
   checkScheduleImport, cancelScheduledTaskTool } = await import('../src/schedule.js');
@@ -55,12 +55,13 @@ async function mailbox({ remember = true, scheduled = true, granted = ['gmail'] 
     box.calls.push({ url: parsed, options });
     await box.beforeResponse?.();
     if (url === 'https://oauth2.googleapis.com/token') return box.tokenResponse();
-    const status = typeof box.failure === 'function' ? box.failure(parsed) : box.failure;
+    const failure = typeof box.failure === 'function' ? box.failure(parsed) : box.failure;
+    const status = failure ?? (path.at(-2) === 'messages' && box.metadataFailure?.[path.at(-1)]);
     if (status) return Response.json({ error: { message: 'private failure details' } }, { status });
     if (path.at(-1) === 'messages') {
-      return Response.json({ messages: box.messages.map(({ id, threadId }) => ({ id, threadId })), ...box.listExtra });
+      return Response.json({ messages: box.listed ?? box.messages.map(({ id, threadId }) => ({ id, threadId })), ...box.listExtra });
     }
-    if (path.at(-2) === 'messages') return Response.json(box.messages.find(row => row.id === path.at(-1)));
+    if (path.at(-2) === 'messages') return Response.json(box.messages.find(row => row.id === path.at(-1)) ?? null);
     if (path.at(-2) !== 'threads' || path.at(-1) !== threadId) throw new Error('wrong endpoint');
     return Response.json({ id: threadId, messages: box.messages, ...box.extra });
   }
@@ -105,6 +106,86 @@ test('the picker issues expiring opaque choices and uses a brief link only to hi
   box.now += 11 * minute;
   await assert.rejects(save(view.suggested), /choose a conversation/);
   assert.deepEqual(readJobs(), []);
+});
+
+test('the Gmail picker skips bad candidates across batches and checks the whole selected thread before saving', async () => {
+  const box = await mailbox();
+  const duplicate = message('ambiguous', box.start);
+  duplicate.payload.headers.push({ name: 'SUBJECT', value: 'private duplicate' });
+  box.messages = [message('gone', box.start), message('broken', box.start, 'private invalid sender'),
+    duplicate, message('draft', box.start, address, ['DRAFT']), message('later', box.start)];
+  box.metadataFailure = { gone: 404 };
+  const view = await box.picker.threads('', gmailLink);
+  assert.deepEqual(box.calls.map(({ url }) => url.pathname.split('/').at(-1)),
+    ['messages', 'gone', 'broken', 'ambiguous', 'draft', 'later']);
+  assert.match(view.warning, /incomplete/);
+  assert.equal(view.rows.length, 1);
+  assert.equal(view.suggested, view.rows[0].choice);
+  assert.equal(view.rows[0].title, title);
+  assert.doesNotMatch(JSON.stringify(view), /private|ambiguous|later/);
+  const save = () => box.picker.watch(view.suggested, null, 'reply', 5, box.start + 60 * minute);
+  await assert.rejects(save(), /whole Gmail thread/);
+  box.messages = [message('original', box.start)];
+  await assert.rejects(save(), /whole Gmail thread/);
+  assert.deepEqual(readJobs(), []);
+  box.messages.push(message('later', box.start));
+  const saved = await save();
+  assert.equal(saved.gmail.baseline.length, 2);
+  assert.equal(saved.gmail.id, threadId);
+  assert.equal(box.calls.filter(({ url }) => url.pathname.endsWith('/threads/' + threadId)).length, 3);
+});
+
+test('only picker results may omit a missing, mismatched or malformed Gmail message', async () => {
+  const box = await mailbox();
+  const inbox = gmailInbox(null, { service: box.service });
+  box.metadataFailure = { original: 404 };
+  const unavailable = await box.picker.threads();
+  assert.deepEqual(unavailable.rows, []);
+  assert.match(unavailable.warning, /incomplete/);
+  await assert.rejects(inbox.read(0), { reason: 'missing' });
+  box.metadataFailure = null;
+  box.listed = [{ id: 'bad/id', threadId }, { id: 'original', threadId: 'unrelated' }];
+  const mismatched = await box.picker.threads();
+  assert.deepEqual(mismatched.rows, []);
+  assert.match(mismatched.warning, /incomplete/);
+  assert.equal(box.calls.some(({ url }) => url.pathname.includes('bad/id')), false);
+  await assert.rejects(inbox.read(0), { reason: 'incomplete' });
+  box.listed = [{ id: 'empty', threadId }, { id: 'original', threadId }];
+  const partial = await box.picker.threads();
+  assert.equal(partial.rows.length, 1, 'a null metadata response leaves the other message available');
+  assert.match(partial.warning, /incomplete/);
+  box.listed = null;
+  box.messages[0].payload.headers.push({ name: 'Subject', value: 'other' });
+  await assert.rejects(inbox.read(0), /whole Gmail thread/);
+  box.messages = [message('draft', box.start, address, ['DRAFT'])];
+  assert.deepEqual(await box.picker.threads(), { account: address, rows: [] });
+});
+
+test('Gmail list failures allow a fresh subject search without turning access failures into partial results', async () => {
+  const box = await mailbox();
+  box.failure = 503;
+  const view = await box.picker.threads('', gmailLink);
+  assert.deepEqual(view.rows, []);
+  assert.equal(view.suggested, undefined);
+  assert.match(view.warning, /temporarily unavailable/);
+  assert.doesNotMatch(JSON.stringify(view), /private|Settings/);
+  box.failure = null;
+  const found = await box.picker.threads(title);
+  assert.equal(box.calls[1].url.searchParams.get('q'), 'subject:"New invoice"');
+  assert.equal(found.warning, undefined);
+  assert.equal(found.rows.length, 1);
+  box.messages.push(message('second', box.start));
+  box.metadataFailure = { second: 429 };
+  const limited = await box.picker.threads();
+  assert.match(limited.warning, /limiting requests/);
+  assert.deepEqual(limited.rows, []);
+  for (const status of [401, 403]) {
+    box.metadataFailure = { second: status };
+    await assert.rejects(box.picker.threads(), /Settings → Accounts/);
+  }
+  box.failure = 503;
+  box.beforeResponse = () => box.service.disconnect('google');
+  await assert.rejects(box.picker.threads(), /Connect Google Workspace/);
 });
 
 test('the IPC contract rejects out-of-range or invalid watch inputs before selection', () => {
@@ -1026,7 +1107,6 @@ test('Gmail rules survive two failed renewals, catch up once and pause immediate
 });
 
 test('a confirmed Gmail grant rejection takes precedence over a simultaneous check timeout', async t => {
-  const { gmailInbox } = await import('../src/apps/gmail-watch.js');
   const { AppProblem } = await import('../src/apps/request.js');
   const timeout = new AbortController();
   t.mock.method(AbortSignal, 'timeout', () => timeout.signal);

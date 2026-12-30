@@ -467,9 +467,11 @@ async function withOutlookMailbox(check) {
 
 // Only the account and the transport are fixtures. The Google request
 // builder, choice validation, IPC, scheduler and cancel flow are real.
-async function withGmailMailbox(check, expected = ['messages', 'messages/other', 'messages/quote', 'threads/thread-quote']) {
+async function withGmailMailbox(check, expected = ['messages', 'messages/other', 'messages/quote', 'threads/thread-quote'],
+  { recoverSearch = false } = {}) {
   const { appService } = await import('../src/apps/index.js');
   const { GOOGLE_APP } = await import('../src/apps/google.js');
+  const { AppProblem } = await import('../src/apps/request.js');
   const { gmailAccount, gmailHeaders } = appService;
   const account = { address: 'team@example.org', ref: 'fixture-google' };
   const rows = ['other', 'quote'].map(id => ({
@@ -484,8 +486,13 @@ async function withGmailMailbox(check, expected = ['messages', 'messages/other',
     assert.equal(method, 'GET');
     const path = pathname.split('/me/')[1];
     requests.push(path);
+    if (recoverSearch && path === 'messages') {
+      if (!searchParams.has('q')) return { messages: 'unreadable' };
+      assert.equal(searchParams.get('q'), 'subject:"quote"');
+    }
     if (path === 'messages') return { messages: rows.map(({ id, threadId }) => ({ id, threadId })) };
     assert.equal(searchParams.get('format'), 'metadata');
+    if (recoverSearch && path === 'messages/other') throw new AppProblem('Missing message', 'missing');
     if (path === 'threads/thread-quote') return { id: 'thread-quote', messages: [rows[1]] };
     return rows.find(row => path === 'messages/' + row.id);
   }
@@ -3517,6 +3524,23 @@ try {
     });
     await click('.task-dialog .editor-actions [type=button]');
     assert.equal(readJobs().length, before + 1);
+    await click('#place-back');
+    await withGmailMailbox(async () => {
+      await click('.brief-item button:nth-child(2)');
+      await until("document.querySelector('.watch-fields .page-warning')?.textContent.includes('Could not load')");
+      assert.equal(await js("document.querySelector('.task-dialog [type=submit]').disabled"), true);
+      assert.doesNotMatch(await js("document.querySelector('.watch-fields').textContent"), /No conversations found/);
+      await fill('.watch-search input', 'quote');
+      await click('.watch-search button');
+      await until("document.querySelector('.watch-fields select')?.options.length === 2");
+      assert.match(await js("document.querySelector('.watch-fields .page-warning').textContent"), /incomplete/);
+      await fill('.watch-fields select', await js("document.querySelector('.watch-fields select').options[1].value"));
+      await until("document.querySelector('.watch-fields select')?.selectedOptions[0]?.textContent === 'Updated quote'");
+      assert.equal(await js("document.querySelector('.task-dialog [type=submit]').disabled"), false);
+      await shotAcross('watch-gmail-partial');
+      await click('.task-dialog .editor-actions [type=button]');
+      assert.equal(readJobs().length, before + 1);
+    }, ['messages', 'messages', 'messages/other', 'messages/quote'], { recoverSearch: true });
     await click('#place-back');
     await withGmailMailbox(async () => {
       await click('.brief-item button:nth-child(2)');

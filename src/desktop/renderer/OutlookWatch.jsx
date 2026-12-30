@@ -48,6 +48,7 @@ export function ReplyWatch({ owner, onSave, onCancel, context, scheduler }) {
   const hint = !query && provider === origin.provider ? origin.hint : '';
   const threads = useLoader(() => provider === 'gmail' ? api.gmail.threads(query, hint) : api.outlook.threads(query, hint),
     null, JSON.stringify([provider, query, hint]));
+  const mailboxStatus = threads.data?.needsSignIn || (!threads.data && !query) || (provider === 'gmail' && threads.error);
   const chosen = choice ?? threads.data?.suggested ?? '';
   const selected = !threads.error && threads.data?.rows.find(row => row.choice === chosen);
   const deadline = watchDeadline(until);
@@ -81,7 +82,7 @@ export function ReplyWatch({ owner, onSave, onCancel, context, scheduler }) {
         <button type="button" aria-pressed={provider === 'outlook'} onClick={() => switchMailbox('outlook')}>Outlook</button>
         <button type="button" aria-pressed={provider === 'gmail'} onClick={() => switchMailbox('gmail')}>Gmail</button>
       </div>
-      {threads.data?.needsSignIn || (!threads.data && !query) ? <MailboxStatus threads={threads} label={label} /> : <div className="bot-fields watch-fields">
+      {mailboxStatus ? <MailboxStatus threads={threads} label={label} /> : <div className="bot-fields watch-fields">
         <p className="subtext">{owner.name} · {threads.data?.account || label}</p>
         <div className="watch-search">
           <SearchField label={`Find a subject in ${label}`} placeholder="Find a subject"
@@ -89,8 +90,9 @@ export function ReplyWatch({ owner, onSave, onCancel, context, scheduler }) {
             onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); find(); } }} />
           <Button onClick={find}>Search</Button>
         </div>
+        {threads.data?.warning && <p className="page-warning" role="status">{threads.data.warning}</p>}
         {threads.error ? <WatchProblem message={threads.error} /> : !threads.data ? <p role="status">Checking {label}…</p> :
-          !threads.data.rows.length ? <p role="status">No conversations found. Try another subject.</p> :
+          !threads.data.rows.length ? !threads.data.warning && <p role="status">No conversations found. Try another subject.</p> :
           <Field label="Conversation" hint={selected && `${selected.title.length > 40 ? selected.title + ' · ' : ''}${selected.from} · ${when(Date.parse(selected.received))}`}>
             <Select required value={chosen} onChange={event => setChoice(event.target.value)}>
               <option value="">Choose a thread…</option>

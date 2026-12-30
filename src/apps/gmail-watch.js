@@ -6,7 +6,7 @@ import { addJobAsync, findJob, updateJobsAsync } from '../schedule.js';
 import { WATCH_MINUTES, WATCH_MODES, watchTiming } from '../outlook-watch.js';
 import { CLOCK_TOLERANCE_MS, finishWatch, headerText, InboxUnavailable, messageStamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
 import { appService } from './index.js';
-import { isGmailId } from './google.js';
+import { gmailItemProblem, isGmailId } from './google.js';
 import { googleRetryReason } from './google-oauth.js';
 import { AppProblem } from './request.js';
 
@@ -148,22 +148,37 @@ export function gmailPicker({ service = appService, save = addJobAsync, now = Da
       check();
       const account = service.gmailAccount();
       if (!address(account.address)) throw new AppProblem(changed, 'changed');
-      const messages = await service.gmailHeaders(account, { subject }, { signal: AbortSignal.timeout(45000), check });
+      const view = { account: headerText(account.address), rows: [] };
+      let messages;
+      try {
+        messages = await service.gmailHeaders(account, { subject }, { signal: AbortSignal.timeout(45000), check });
+      } catch (error) {
+        // An unreadable list can be searched again. A lost grant cannot.
+        const retry = retryReason(error);
+        if (!retry && !gmailItemProblem(error)) throw error;
+        check();
+        service.gmailAccount(account);
+        return { ...view, warning: retry ? problem(error) : 'Could not load Gmail conversations. Try another subject or search again.' };
+      }
       const suggestedId = typeof hint === 'string' && hintPattern.exec(hint)?.[1];
       const seen = new Set();
-      const rows = [];
-      let suggested;
       for (const message of messages) {
         const id = message?.threadId;
-        const item = metadata(message, id);
-        if (!item || seen.has(id)) continue;
+        let item, title;
+        try {
+          item = metadata(message, id);
+          if (!item || seen.has(id)) continue;
+          title = headerText(field(message, 'subject')) || 'Untitled conversation';
+        } catch {
+          view.warning = 'Some Gmail messages could not be read. The conversation list may be incomplete.';
+          continue;
+        }
         seen.add(id);
-        const title = headerText(field(message, 'subject')) || 'Untitled conversation';
         const choice = choices.offer({ id, anchor: item.stamp, title, account });
-        rows.push({ choice, title, from: headerText(item.from), received: new Date(item.at).toISOString() });
-        if (id === suggestedId) suggested = choice;
+        view.rows.push({ choice, title, from: headerText(item.from), received: new Date(item.at).toISOString() });
+        if (id === suggestedId) view.suggested = choice;
       }
-      return { account: headerText(account.address), rows, ...(suggested && { suggested }) };
+      return view;
     } catch (error) {
       throw new Error(problem(error));
     }

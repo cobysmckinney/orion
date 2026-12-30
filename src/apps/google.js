@@ -16,13 +16,15 @@ const SLIDES = "https://slides.googleapis.com/v1/presentations";
 const TASKS = "https://tasks.googleapis.com/tasks/v1";
 const hosts = [...new Set([USERINFO, MAIL, CALENDARS, DRIVE, DOCS, SHEETS, SLIDES, TASKS].map(url => new URL(url).hostname))];
 
-async function get(request, endpoint, params = {}) {
+async function get(request, endpoint, params = {}, invalidReason) {
   const url = new URL(endpoint);
   for (const [key, value] of Object.entries(params)) {
     for (const item of Array.isArray(value) ? value : [value]) url.searchParams.append(key, item);
   }
   const result = await request({ url: url.href, method: "GET", headers: {} });
-  if (!result || typeof result !== "object" || Array.isArray(result) || result.error) throw new AppProblem("Google returned an invalid response.");
+  if (!result || typeof result !== "object" || Array.isArray(result) || result.error) {
+    throw new AppProblem("Google returned an invalid response.", invalidReason);
+  }
   return result;
 }
 
@@ -103,6 +105,7 @@ async function searchMail({ query, limit }, request) {
 export const isGmailId = value => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 const mailFields = "id,threadId,labelIds,internalDate,payload(headers(name,value))";
 const invalidMail = () => new AppProblem("Gmail returned incomplete thread metadata.", "incomplete");
+export const gmailItemProblem = error => error instanceof AppProblem && ["missing", "incomplete", "invalid", "too_large"].includes(error.reason);
 
 async function gmailHeaders(request, { threadId, subject, inboxSince }) {
   if (threadId !== undefined) {
@@ -130,23 +133,30 @@ async function gmailHeaders(request, { threadId, subject, inboxSince }) {
   if (subject.trim() && !phrase) throw invalidMail();
   const list = await get(request, MAIL, { maxResults: 20, fields: "messages(id,threadId)",
     ...(phrase && { q: `subject:"${phrase}"` }) });
-  return messageHeaders(request, list, 20, ["From", "Subject"]);
+  return messageHeaders(request, list, 20, ["From", "Subject"], { picker: true });
 }
 
-async function messageHeaders(request, list, limit, headers) {
+async function messageHeaders(request, list, limit, headers, { picker = false } = {}) {
   const messages = list.messages === undefined ? [] : list.messages;
   if (!Array.isArray(messages) || messages.length > limit) throw invalidMail();
-  const rows = [];
-  for (let start = 0; start < messages.length; start += 4) {
-    const batch = messages.slice(start, start + 4);
-    rows.push(...await Promise.all(batch.map(async item => {
+  async function read(item) {
+    try {
       if (!isGmailId(item?.id) || !isGmailId(item.threadId)) throw invalidMail();
       const row = await get(request, MAIL + "/" + item.id, {
         format: "metadata", metadataHeaders: headers, fields: mailFields,
-      });
+      }, picker ? "incomplete" : undefined);
       if (row.id !== item.id || row.threadId !== item.threadId) throw invalidMail();
       return row;
-    })));
+    } catch (error) {
+      // Leave a gap for the picker to report. Access and service failures
+      // affect the whole list, and scheduled reads must account for every row.
+      if (picker && gmailItemProblem(error)) return null;
+      throw error;
+    }
+  }
+  const rows = [];
+  for (let start = 0; start < messages.length; start += 4) {
+    rows.push(...await Promise.all(messages.slice(start, start + 4).map(read)));
   }
   return rows;
 }

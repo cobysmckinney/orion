@@ -78,7 +78,7 @@
     "src/desktop/renderer/Message.jsx": "e8020120c93a8af6364a12ef1ebebe7c04dea99013ec22e684154d7af7b6f743",
     "src/desktop/renderer/ModelPicker.jsx": "ed7302952de0de7e8f34d65ec7370f2549f440c9173f279486d70b173f0e4669",
     "src/desktop/renderer/OptionalSkillRow.jsx": "e60fe03f3fe41a3e1579cab934b004c7700fa3e1e782edd9509316989a33fc77",
-    "src/desktop/renderer/OutlookWatch.jsx": "7f94155ff63ead006c3d7ea21571b68df9463860e9607fa567d644977b7aca89",
+    "src/desktop/renderer/OutlookWatch.jsx": "b39614842ce5bdebf490fa73e707e2a1d45db90f28226997f54f86c7de7b535f",
     "src/desktop/renderer/PanelHead.jsx": "8478393899f7ea3a3cec1b1d707c7b64033c3cd5797a32ad03b144f2ce787df6",
     "src/desktop/renderer/PlanPanel.jsx": "83009b3300a18ea3143ae9c9c54f283a3bd1016e6e1baa3de6e03015dc776bc3",
     "src/desktop/renderer/ProvidersSettings.jsx": "0508cd9860cecdfd03306040469bbacf25c2e41b6c0b722f3877a2449155342e",
@@ -227,9 +227,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-44qe77Ex.js": "ccbe5d246dad180436d4f8f17689fe108da34b954ef91dfc3a385f73a5d89d5b",
+    "assets/index-BVyqQ2v_.js": "7cbcd5aed7e238b2732104bf23956f4d4efc79e871c3359ca67f99b1d115e2fd",
     "assets/index-udyrYPKv.css": "f89c35cb3e49f2e0c1663c5e7949ae4597d148d10eb721a3af9b79b610e2cdaf",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "241c0bbf9640b2de34424fe8242f5429750904b5e6593b9f3b52d6d57018813f"
+    "index.html": "123afa11febd343b50460d122d32ecc96cb806fe25574619347655ec8e30ec76"
   }
 }
