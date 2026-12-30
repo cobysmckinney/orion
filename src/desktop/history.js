@@ -87,12 +87,17 @@ function searchRange(scope = 'current', from = '', through = '') {
 function historyReferences() {
   const issued = new Map();
   function grant(chatId, active, items) {
+    // While refreshing this page a detail read can still be using its
+    // reference. Keep only exact matches that survived the refresh.
+    const previous = new Map(Array.from(issued, ([token, match]) => [JSON.stringify(match), token]));
+    issued.clear();
     for (const item of items) {
       const owner = item.owner === MAIN_BOT_IDENTITY.id ? null : item.owner;
       const id = item.attachmentId ?? item.artifactId;
       if (active === owner || !item.sessionId || (item.type !== 'chat' && !id)) continue;
-      item.reference = randomBytes(16).toString('hex');
-      issued.set(item.reference, { chatId, active, owner, sessionId: item.sessionId, id });
+      const match = { chatId, active, owner, sessionId: item.sessionId, id };
+      item.reference = previous.get(JSON.stringify(match)) ?? randomBytes(16).toString('hex');
+      issued.set(item.reference, match);
     }
   }
   function resolve(chatId, active, { sessionId, id, reference }) {
@@ -117,7 +122,9 @@ function historyReader(chats) {
   const search = createWorkerQueue(new URL('./history-worker.js', import.meta.url),
     { label: 'History', timeoutMs: 10_000, idleMs: 30_000, cooperative: true });
   const references = historyReferences();
+  let page = null;
   function cancelAll(chatId) {
+    if (!chatId || page?.chatId === chatId) page = null;
     references.clear(chatId);
     for (const entry of running.values()) if (!chatId || entry.chatId === chatId) entry.cancel(true);
     return true;
@@ -130,8 +137,14 @@ function historyReader(chats) {
     const owner = references.resolve(chatId, active, request);
     const { kind, sessionId } = request;
     if (kind !== 'search' && (typeof sessionId !== 'string' || !SESSION_ID_PATTERN.test(sessionId))) throw new Error('Invalid conversation.');
-    if (kind === 'search') cancelAll();
-    else running.get(kind)?.cancel(true);
+    if (kind === 'search') {
+      // The same query, filters and offset refresh the rows still on
+      // screen. Only a new page should interrupt its open reader.
+      const key = JSON.stringify([active, request]);
+      if (page?.chatId !== chatId || page.key !== key) cancelAll();
+      page = { chatId, key };
+    }
+    running.get(kind)?.cancel(true);
     const unavailable = kind === 'search' ? 'History could not be read. Try again.' : 'This saved item is no longer available. Refresh history.';
     if (kind === 'search') {
       const controller = new AbortController();

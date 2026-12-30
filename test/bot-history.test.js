@@ -100,6 +100,33 @@ test('All bots groups and joins within each owner and grants only the visible sa
   assert.throws(() => call('detail', main, second.id, 0, again.items[0].reference), /no longer available/);
 });
 
+test('an expanded History preview follows its saved conversation, even if the live chat closes or starts over (#1161)', () => {
+  const row = { type: 'chat', owner: 'main', chatId: main, sessionId: 'archive' };
+  assert.equal(historyKey(row), historyKey({ ...row, chatId: undefined, title: 'New title' }));
+  assert.notEqual(historyKey(row), historyKey({ ...row, sessionId: 'replacement' }));
+});
+
+test('refreshing the same History page keeps an in-flight detail and only the references still listed (#1161)', async () => {
+  const bot = profile('Trips');
+  const { id } = saveSession({ botChat: bot.id, messages: [message('Travel quotes')] });
+  const { search, call } = host();
+  const refresh = () => search('quotes', 'chats', 0, 'all');
+  const { items: [row] } = await refresh();
+  const [detail, updated] = await Promise.all([call('detail', main, id, 0, row.reference), refresh()]);
+  assert.match(detail.report, /Travel quotes/);
+  assert.equal(updated.items[0].reference, row.reference);
+  const stale = call('detail', main, id, 0, row.reference);
+  const anotherPage = search('quotes', 'chats', 1000, 'all');
+  await assert.rejects(stale, /no longer available/);
+  await anotherPage;
+  const { items: [back] } = await refresh();
+  assert.notEqual(back.reference, row.reference, 'returning to the same page does not revive retired references');
+  const { deleteSession } = await import('../src/sessions.js');
+  deleteSession(id);
+  assert.deepEqual((await refresh()).items, []);
+  assert.throws(() => call('detail', main, id, 0, back.reference), /no longer available/);
+});
+
 test('matching memory details and skill procedures stay in the correct bot library', async () => {
   const a = profile('Books'), b = profile('Trips');
   for (const [owner, noun] of [[a.id, 'invoices'], [b.id, 'tickets'], [null, 'plans']]) {

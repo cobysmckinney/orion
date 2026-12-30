@@ -104,9 +104,11 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
   const offset = starts.at(-1);
   // Returning to the same text is a fresh search. Its former saved-file
   // references expired as soon as the user changed the query.
-  const key = useMemo(() => [query, filter, starts, scope, from, through, refresh], [query, filter, starts, scope, from, through, refresh]);
+  // Background work refreshes the same results. Keep the expanded reader
+  // and its keyboard focus while the new metadata is loading.
+  const key = useMemo(() => [query, filter, starts, scope, from, through], [query, filter, starts, scope, from, through]);
   const invalidRange = from && through && from > through;
-  const request = useLoader(() => invalidRange ? null : api.searchHistory(chatId, query, filter, offset, scope, from, through), null, key, query ? 160 : 0);
+  const request = useLoader(() => invalidRange ? null : api.searchHistory(chatId, query, filter, offset, scope, from, through), refresh, key, query ? 160 : 0);
   const { items = [], next, incomplete } = request.data ?? {};
   const selected = scope === 'current' ? owner : profiles.find(bot => bot.id === scope);
   const name = scope === 'all' ? 'all bots' : selected ? profileName(selected) : 'unavailable bot';

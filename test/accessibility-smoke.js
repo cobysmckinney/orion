@@ -831,30 +831,73 @@ async function checkBotGroups() {
   await until("!document.querySelector('.group-dialog, .sidebar-group') && document.activeElement.id === 'new-bot-group'", 'focus returns after deletion');
 }
 
+// Keep the reader mounted while an unrelated completion refreshes the list.
+async function checkHistoryRefresh(kind, event) {
+  const body = `document.querySelector('.history-item[data-kind=${kind}] .history-body')`;
+  for (const page of [2, 3]) {
+    await js(`${body}.querySelector('.row-actions button:last-child').click()`);
+    await until(`${body}?.querySelector('.report-page')?.textContent.includes('part ${page}')`, `${kind} page ${page}`);
+  }
+  await js(`(() => {
+    const pending = a11yDemo.history.refresh = Promise.withResolvers();
+    pending.previous = [...${body}.querySelectorAll('button')].find(button => button.textContent === 'Previous page');
+    pending.previous.focus();
+    document.querySelector('.history-page').scrollTop = 80;
+    a11yDemo.deliver(${JSON.stringify(event)});
+  })()`);
+  await until("a11yDemo.history.refresh.started", 'the background history search starts');
+  const reading = `document.activeElement === a11yDemo.history.refresh.previous &&
+    ${body}?.querySelector('.report-page')?.textContent.includes('part 3') &&
+    document.querySelector('.history-page').scrollTop === 80`;
+  assert.ok(await js(reading), `${kind} keeps page three, scroll and focus during refresh`);
+  await js(`a11yDemo.history.refresh.resolve('Updated ${kind}')`);
+  await until(`document.querySelector('.history-hit')?.textContent.includes('Updated ${kind}')`, 'the refreshed metadata arrives');
+  assert.ok(await js(reading), `${kind} keeps page three, scroll and focus after refresh`);
+}
+
 // A delayed reply to an older query must not replace a newer one. Keep
 // long names, detail, keyboard order and reflow in the same check.
 async function checkBotHistory() {
   await js(`(() => {
     const { searchHistory, historyDetail } = orion;
+    const { detail } = orion.review;
     const slow = a11yDemo.history = Promise.withResolvers();
-    slow.restore = () => Object.assign(orion, { searchHistory, historyDetail });
-    orion.searchHistory = async (chat, query) => !query ? slow.promise : { next: null, items: [
-      { type: 'chat', owner: 'main', bot: 'Gizmo', title: 'Travel quotes', sessionId: 'archive', pinned: true, at: 1700000000000, snippet: 'Discussed the refundable options.' },
-      { type: 'file', owner: 'main', bot: 'Gizmo', title: 'Supplier quote', name: 'A'.repeat(220) + '.pdf', sessionId: 'archive', artifactId: 'a1' },
-    ] };
-    orion.historyDetail = async () => ({ report: 'Earlier conversation', pageCount: 1 });
+    slow.restore = () => { Object.assign(orion, { searchHistory, historyDetail }); orion.review.detail = detail; };
+    orion.searchHistory = async (chat, query) => {
+      if (!query) return slow.promise;
+      if (slow.refresh) slow.refresh.started = true;
+      const snippet = slow.refresh ? await slow.refresh.promise : 'Discussed the refundable options.';
+      return { next: null, items: [
+        { type: 'chat', owner: 'main', bot: 'Gizmo', title: 'Travel quotes', sessionId: 'archive', pinned: true, at: 1700000000000, snippet },
+        { type: 'report', owner: 'main', bot: 'Gizmo', title: 'Weekly quotes', reportId: 'main/quotes/run' },
+        { type: 'file', owner: 'main', bot: 'Gizmo', title: 'Supplier quote', name: 'A'.repeat(220) + '.pdf', sessionId: 'archive', artifactId: 'a1' },
+      ] };
+    };
+    const part = (title, page) => ({ report: title + ' part ' + (page + 1) + (page === 2 ? '\\nMore quotes'.repeat(80) : ''),
+      pageCount: 3, truncated: true, errors: [] });
+    orion.historyDetail = async (chat, id, page) => part('Earlier conversation', page);
+    orion.review.detail = async (id, page) => part('Weekly report', page);
   })()`);
   try {
     await shortcut('k');
     await until("document.activeElement.id === 'history-search' && document.querySelector('.history-status')?.textContent.includes('Searching')", 'bot history opens in search');
     await window.webContents.insertText('quotes');
-    await until("document.querySelectorAll('.history-hit').length === 2", 'search matches');
+    await until("document.querySelectorAll('.history-hit').length === 3", 'search matches');
     await js("a11yDemo.history.resolve({ items: [], next: null })");
     await nextPaint();
     await press('Enter', 13);
     await until("document.activeElement.matches('.history-hit') && document.querySelector('.history-body')?.textContent.includes('Earlier conversation')", 'the newest results remain and Enter shows the saved conversation');
     await check('bot history', { from: 'place-back', required: ['#history-search', '#history-scope', '#history-from', '#history-through', '[data-filter=pinned]', '.history-hit', '.history-body button'] });
+    await checkHistoryRefresh('chat', { type: 'schedule-changed' });
+    await click('.history-item[data-kind=report] .history-hit');
+    await until("document.querySelector('.history-body')?.textContent.includes('Weekly report')", 'the saved report opens');
+    await checkHistoryRefresh('report', { type: 'finished', chatId: 'chat-0000000000ff', outcome: 'Finished' });
     await shortcut('k');
+    await js("a11yDemo.history.refresh = Promise.withResolvers(); true");
+    await window.webContents.insertText('different');
+    await nextPaint();
+    assert.equal(await js("document.querySelectorAll('.history-hit').length"), 0, 'a new query hides old hits during debounce');
+    await js("a11yDemo.history.refresh.resolve('Other results')");
     await press('Escape', 27);
     await until("document.activeElement.id === 'history-search' && !document.activeElement.value", 'Escape clears the query first');
     await press('Escape', 27);
