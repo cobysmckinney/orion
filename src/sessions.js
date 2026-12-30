@@ -19,7 +19,7 @@ import {
 } from "./constants.js";
 import { isInternalUserMessage, isRealUserMessage } from "./context.js";
 import { savedKnowledgeHolds, validTaskEvidence } from './task-evidence.js';
-import { validOpenTask } from './agent/continuation.js';
+import { validOpenTask, validTaskStart } from './agent/continuation.js';
 import { acknowledgesWork, savedBotHandoff } from './bot-handoff.js';
 import { isSuccess } from './outcomes.js';
 import { endsWithPost, validPostId } from './agent/host-posts.js';
@@ -276,6 +276,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
       !["bridge", "native"].includes(toolMode)) throw new Error("Invalid session metadata or tool mode.");
   const safeMessages = validateSessionMessages(messages);
   const evidence = validTaskEvidence(taskEvidence);
+  const taskStart = validTaskStart(rest.taskStart, evidence?.taskId, safeMessages);
   const replies = savedReplies(rest.replyRecords);
   const holds = savedKnowledgeHolds(rest.knowledgeHolds, replies, evidence);
   // Said as what it is, not as a fault of the workspace bound to the record.
@@ -294,6 +295,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
     model, workspace, toolMode, summary, conversationId, plan: bound?.plan ?? (evidence ? [] : validPlan(plan)),
     activeSkills: bound ? bound.methods.map(method => method.name) : (evidence ? [] : validSkillNames(activeSkills)),
     taskEvidence: evidence, taskUpdate: validTaskUpdate(taskUpdate, evidence), taskWorkspace: bound, ...featureFields,
+    ...(taskStart && { taskStart }),
     ...(validPostId(rest.lastPostId) ? { lastPostId: rest.lastPostId } : {}),
     // The unfinished task a plain message continues (src/agent/continuation.js).
     ...(validOpenTask(openTask, evidence?.taskId) ? { openTask: validOpenTask(openTask, evidence.taskId) } : {}),

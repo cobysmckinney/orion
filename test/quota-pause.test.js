@@ -11,7 +11,7 @@ import { approvingUi } from "./helpers/agent-ui.js";
 const { workspace } = agentFixture("quota");
 const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
-const { saveRecovery } = await import("../src/sessions.js");
+const { loadSession, saveRecovery, saveSession } = await import("../src/sessions.js");
 const { finishReply } = await import("../src/api.js");
 const { final } = await import("./helpers/model-replies.js");
 const { RESUME_TEXT } = await import("../src/agent/quota-pause.js");
@@ -97,6 +97,8 @@ for (const saved of [true, false]) {
       assert.equal(notices.includes("Continuing the paused task"), !saved);
       assert.equal(notices.includes("will not continue automatically"), saved);
       if (saved) {
+        const checkpoint = loadSession(agent.recoveryId);
+        assert.equal(checkpoint.messages.at(-checkpoint.taskStart.fromEnd).content, "Review the checklist");
         assert.equal(agent.busy, false);
         await agent.submit("/continue");
       } else await until(() => outcomes(ui).length === 2);
@@ -121,29 +123,52 @@ test("unattended runs and limits without a known reset are not paused", async ()
   other.quit();
 });
 
-test("earlier tasks' tool results are sent shortened; the current task's and the saved history stay whole", async () => {
+test("a finished task keeps its full results on immediate continuation and after reopening twice", async t => {
   // Within what a request carries of one result (#793).
-  writeFileSync(join(workspace, "big.txt"), `START ${"x".repeat(11_000)} END`);
+  const marker = "MIDDLE OF BIG FILE";
+  const file = `START ${"x".repeat(5_500)}${marker}${"x".repeat(5_500)} END`;
+  writeFileSync(join(workspace, "big.txt"), file);
   const sent = [];
-  let round = 0;
   const api = async (messages) => {
-    sent.push(JSON.stringify(messages));
-    round++;
-    if (round === 1) return calls("read_file", { path: "big.txt" });
+    sent.push(messages.find(message => message.role === "tool")?.content);
+    if (sent.length === 1) return calls("read_file", { path: "big.txt" });
     return final("Read it.");
   };
-  const agent = createAgent(mockUi(), { executeLlmCall: api, loadCustomTools: async () => [] });
-  await agent.start();
+  const start = async () => {
+    const agent = createAgent(mockUi(), { executeLlmCall: api, loadCustomTools: async () => [] });
+    t.after(() => agent.quit());
+    await agent.start();
+    return agent;
+  };
+  const agent = await start();
   await agent.submit("Read big.txt");
+  assert.ok(sent[1].includes(marker));
   assert.doesNotMatch(sent[1], /omitted to save tokens/, "the current task sees its own result whole");
   const taskId = agent.sessionSnapshot().taskEvidence.taskId;
   await agent.submit(`/continue ${taskId} and summarize it`);
-  assert.doesNotMatch(sent[2], /omitted to save tokens/, "a continued task keeps its own results whole");
-  await agent.submit("Something new");
-  assert.match(sent[3], /omitted to save tokens/);
-  assert.ok(sent[3].length < sent[2].length - 7_000);
-  assert.match(JSON.stringify(agent.conversation), /x{11000}/, "the saved history is unchanged");
-  agent.quit();
+  assert.equal(sent[2], sent[1]);
+  const snapshot = agent.sessionSnapshot();
+  assert.equal(snapshot.openTask, null, "the task finished successfully");
+  // Reply records are bounded and can lose the first turn of a long task.
+  // Only the persistent boundary can identify that turn here.
+  const saved = saveSession({ ...snapshot, replyRecords: snapshot.replyRecords.slice(-1) });
+  await agent.quit();
+
+  const reopened = await start();
+  await reopened.submit(`/resume ${saved.id}`);
+  const checkpoint = reopened.recoveryId;
+  assert.deepEqual(loadSession(checkpoint).taskStart, snapshot.taskStart);
+  await reopened.submit(`/resume ${checkpoint}`);
+  assert.notEqual(reopened.recoveryId, checkpoint);
+  assert.equal(sent.length, 3, "neither resume sends a request");
+  await reopened.submit(`/continue ${taskId} and summarize it`);
+  assert.ok(sent[3].includes(marker), "reopening kept the middle of the task's read");
+  assert.equal(sent[3], sent[2]);
+  await reopened.submit("Something new");
+  assert.match(sent[4], /omitted to save tokens/);
+  assert.ok(!sent[4].includes(marker) && sent[4].length < sent[3].length - 7_000);
+  const history = loadSession(reopened.recoveryId).messages;
+  assert.ok(history.find(message => message.role === "tool").content.includes(file), "saved history stays whole");
 });
 
 test("shortening keeps both ends of a result and leaves other messages alone", () => {
