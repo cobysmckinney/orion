@@ -276,6 +276,18 @@ test("an event runs in the right bot with untrusted metadata, never on old files
   assert.equal(received.length, 1);
 });
 
+async function unattendedPrompts(scheduled, watch) {
+  const provider = recordingProvider(final("Reviewed."));
+  const options = { createAgent: (ui, deps) => createAgent(ui, { ...deps, processHooks: false,
+    executeLlmCall: provider.api, loadCustomTools: async () => [] }), notify: () => {} };
+  assert.equal((await runJobHere(scheduled.id, options)).outcome, "Finished");
+  write("new-delivery.pdf");
+  assert.equal((await runJobHere(watch.id, options)).quiet, true);
+  assert.equal((await runJobHere(watch.id, options)).outcome, "Finished");
+  assert.equal(provider.sent.length, 2);
+  return provider.sent.map(request => JSON.stringify(request.messages));
+}
+
 test("scheduled and triggered runs see the final applied preference, never stopped or single-use instructions, even with learning off", async t => {
   saveConfig({ LEARNING: "off" });
   const owner = bot("Deliveries");
@@ -315,19 +327,53 @@ test("scheduled and triggered runs see the final applied preference, never stopp
   await chat.submit("Only this time, use a yellow cover.");
   assert.deepEqual(outcomes, ["Finished", "Stopped", "Finished", "Finished"]);
 
-  const provider = recordingProvider(final("Reviewed."));
-  const options = { createAgent: (ui, deps) => createAgent(ui, { ...deps, processHooks: false,
-    executeLlmCall: provider.api, loadCustomTools: async () => [] }), notify: () => {} };
-  assert.equal((await runJobHere(scheduled.id, options)).outcome, "Finished");
-  write("new-delivery.pdf");
-  assert.equal((await runJobHere(watch.id, options)).quiet, true);
-  assert.equal((await runJobHere(watch.id, options)).outcome, "Finished");
-  assert.equal(provider.sent.length, 2);
-  for (const request of provider.sent) {
-    const prompt = JSON.stringify(request.messages);
+  for (const prompt of await unattendedPrompts(scheduled, watch)) {
     assert.match(prompt, /Sort delivery dates newest first/);
     assert.match(prompt, /Always use a green cover/);
     assert.doesNotMatch(prompt, /orange cover|purple cover|yellow cover|copy to the warehouse/i);
+  }
+});
+
+test("both unattended prompts keep additive rules across applied updates with learning off", async t => {
+  saveConfig({ LEARNING: "off" });
+  const owner = bot("Delivery preferences");
+  const scheduled = addJob({ botId: owner.id, name: "Daily list", prompt: "List deliveries.", schedule: "every 1d", workspace });
+  const watch = await trigger({ action: "run", prompt: "Prepare the delivery log." }, { botId: owner.id });
+  const gates = [0, 1].map(() => ({ started: Promise.withResolvers(), reply: Promise.withResolvers() }));
+  let round = 0;
+  const chat = createAgent(recordingUi({ reviewCorrections: true }), {
+    processHooks: false, loadCustomTools: async () => [],
+    executeLlmCall: async () => {
+      const gate = gates[round++];
+      if (!gate) return final("I included the Q3 figures.");
+      gate.started.resolve();
+      return gate.reply.promise;
+    },
+  });
+  t.after(() => chat.quit());
+  await chat.start();
+  chat.featureAction("bindBotChat", owner.id);
+  const run = chat.submit("Always skip newsletters.");
+  const updates = ["also sort by date", "Also group by carrier.\n\nAlways flag mail from alerts@example.test."];
+  for (const [index, gate] of gates.entries()) {
+    await gate.started.promise;
+    await chat.submit("/update " + updates[index]);
+    assert.deepEqual(pendingChat(owner.id), [], "a pending reply has no effect");
+    gate.reply.resolve(final("Discarded reply."));
+  }
+  await run;
+  assert.equal(chat.sessionSnapshot().taskUpdate.status, "applied");
+  assert.equal(chat.sessionSnapshot().replyRecords.at(-1).correction, undefined);
+  await chat.submit("Don't include receipts.");
+  await chat.submit("Stop including offers.");
+  const requests = ["Use the file I just sent.", "Include the Q3 figures.", "Keep going."];
+  for (const text of requests) await chat.submit(text);
+  assert.deepEqual(pendingChat(owner.id).filter(entry => entry.reviewOnly).map(entry => entry.user), requests);
+
+  for (const prompt of await unattendedPrompts(scheduled, watch)) {
+    for (const rule of ["Always skip newsletters", "also sort by date", "Also group by carrier", "Don't include receipts",
+      "Stop including offers", "Always flag mail from alerts@example.test"]) assert.ok(prompt.includes(rule), rule);
+    assert.doesNotMatch(prompt, /file I just sent|Q3 figures|Keep going|Discarded reply/);
   }
 });
 

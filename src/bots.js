@@ -778,20 +778,39 @@ function changePendingChat(id, change) {
   return exchanges;
 }
 
-// Queues one exchange of the bot's chat. Returns the queue.
-export function recordChatExchange(id, { user, reply, reviewOnly = false }, now = Date.now()) {
+// A single turn can contain both standing directions and one-off requests.
+// Queue them together under the same lock so runs see a consistent snapshot.
+export function recordChatExchanges(id, entries, now = Date.now()) {
   requireBot(id);
-  const said = exchangeText(user);
-  if (!said) return pendingChat(id);
-  const answer = exchangeText(reply);
+  const additions = [];
+  for (const { user, reply, reviewOnly } of entries) {
+    const said = exchangeText(user);
+    if (!said) continue;
+    // Keep adjacent directions of the same kind together. A paragraph
+    // with twelve sentences needn't evict the bot's whole queue.
+    const prior = additions.at(-1);
+    if (prior && !reply && !prior.reply && !!prior.reviewOnly === !!reviewOnly &&
+        prior.user.length + 2 + said.length <= EXCHANGE_CHARS) {
+      prior.user += "\n\n" + said;
+    } else {
+      additions.push({ user: said, reply: exchangeText(reply), ...(reviewOnly && { reviewOnly: true }) });
+      if (additions.length > MAX_PENDING_EXCHANGES) additions.shift();
+    }
+  }
+  if (!additions.length) return pendingChat(id);
   return changePendingChat(id, (exchanges) => {
     requireBot(id);
     // Reviews clear through a timestamp. Assign it under the queue lock so
     // two windows writing in the same millisecond get distinct cutoffs.
     const previous = exchanges.at(-1);
-    const at = new Date(previous ? Math.max(now, Date.parse(previous.at) + 1) : now).toISOString();
-    return [...exchanges, { at, user: said, reply: answer, ...(reviewOnly && { reviewOnly: true }) }].slice(-MAX_PENDING_EXCHANGES);
+    const start = previous ? Math.max(now, Date.parse(previous.at) + 1) : now;
+    return [...exchanges, ...additions.map((entry, index) =>
+      ({ at: new Date(start + index).toISOString(), ...entry }))].slice(-MAX_PENDING_EXCHANGES);
   });
+}
+
+export function recordChatExchange(id, entry, now) {
+  return recordChatExchanges(id, [entry], now);
 }
 
 // A run and a review may both be settling the same exchanges. If one

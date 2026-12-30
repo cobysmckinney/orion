@@ -3,8 +3,9 @@
 // the same provider and model, and the notice path back to the chat.
 import { changeReply, learnedAction } from "./reply-record.js";
 import { releasedReplyWriter } from "../sessions.js";
-import { notifyRequestFinished } from "../features/index.js";
+import { notifyRequestFinished, runFeatureAction } from "../features/index.js";
 import { isRoutineReply, looksLikeCorrection } from "../learning/digest.js";
+import { notebookDirectionsOnly } from "../learning/corrections.js";
 import { isCompleted } from "../outcomes.js";
 import { sideRequest } from "./side-request.js";
 import { backgroundRoute, withBackgroundModel } from "./background-model.js";
@@ -52,10 +53,11 @@ export function installLearningHook(ctx) {
       .map((name) => find(name)?.name).filter(Boolean))];
     // Found by identity: a compaction during the turn moves every index.
     const start = turn.history.indexOf(turn.userMessage);
+    const botChat = runFeatureAction(ctx.featureStates, "currentBotId");
     return { userText: turn.userText, toolLog: turn.toolLog, corrections, usedSkills,
-      // The digest's correction cues can include the original request.
-      // A specialist needs the last instruction actually applied instead.
-      appliedUpdate: current.lastUpdate,
+      // The digest's correction cues can include the original request
+      // out of order. Preserve the applied sequence for specialist chats.
+      ...(botChat && { appliedUpdates: turn.appliedUpdates, notebookDirectionsOnly: notebookDirectionsOnly(ctx, turn) }),
       replyId: turn.replyRecord?.id, feedback: turn.feedback,
       reviewCorrection: !!turn.reviewedDirection || !!current.knowledgeDeclined || ctx.knowledgeHolds.length > 0,
       finalText: finalReply(turn.history, Math.max(0, start)) };

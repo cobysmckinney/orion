@@ -765,18 +765,18 @@ test("an unattended run settles only the standing directions it received", () =>
   };
   for (const outcome of ["Partial", "Paused", "Stopped", "Failed", "Timed out"]) finish("Skip invoices.", {}, outcome);
   for (const text of ["Never mind.", "Continue", "Only this time, skip invoices.", "Don't save this.\n\nAlways skip invoices."]) {
-    finish("Skip letters.", { appliedUpdate: { text } });
+    finish("Skip letters.", { appliedUpdates: [{ text }] });
   }
   finish("Skip personal mail.", { reviewCorrection: true });
   assert.deepEqual(bots.pendingChat(bot.id), []);
   finish("What did the report say?");
   finish("Use a blue cover today.");
   const toolLog = [{ name: "bot_notebook", args: { id: bot.id }, failed: false }];
-  finish("Skip receipts.", { toolLog, appliedUpdate: { text: "Skip statements.\n\nSkip newsletters.", afterTools: 1 } }, "Verified");
-  finish("Skip calendars.", { toolLog, appliedUpdate: { text: "Skip bills.", afterTools: 0 } });
+  finish("Skip receipts.", { toolLog, appliedUpdates: [{ text: "Skip statements.\n\nInstead, skip newsletters.", afterTools: 1 }] }, "Verified");
+  finish("Skip calendars.", { toolLog, appliedUpdates: [{ text: "Skip bills.", afterTools: 0 }] });
   state.reviewer.pause();
   const prompt = bots.botRunPrompt(bot);
-  assert.match(prompt, /Skip newsletters\./);
+  assert.match(prompt, /skip newsletters\./i);
   assert.doesNotMatch(prompt, /report say|blue cover|receipts|statements|calendars|bills|Understood/);
   const done = bots.handOffPendingChat(bot.id);
   bots.writeNotebook(bot.id, "- Skip newsletters.");
@@ -785,6 +785,127 @@ test("an unattended run settles only the standing directions it received", () =>
   assert.deepEqual(remaining.map(entry => entry.user), ["What did the report say?", "Use a blue cover today."]);
   assert.doesNotMatch(bots.botRunPrompt(bot), /FROM YOUR CHAT WITH THE USER/);
   assert.match(reviewPrompt(bot, "", remaining), /What did the report say\?[\s\S]*blue cover today/);
+});
+
+test("a specialist distinguishes standing filters and sorting rules from instructions for the current task", () => {
+  const { bot, state } = boundChat();
+  const standing = ["Do not show cancelled deliveries.", "Skip expense reports.", "Sort by date.",
+    "I prefer a short summary.", "Always flag mail from alerts@example.test."];
+  const single = ["Use the file I just sent.", "Include the Q3 figures.", "Keep going.", "Sort the attached file.",
+    "Skip the next invoice.", "Don't include the Q4 chart.", "Why do you always skip the totals?"];
+  for (const userText of [...standing, ...single]) {
+    const { event } = chatTurn("NO CHANGE", { userText });
+    botsFeature.onRequestFinished(event, { state });
+  }
+  state.reviewer.close();
+  const prompt = bots.botRunPrompt(bot);
+  for (const text of standing) assert.ok(prompt.includes(text), text);
+  for (const text of single) assert.ok(!prompt.includes(text), text);
+  const queue = bots.pendingChat(bot.id);
+  assert.deepEqual(queue.filter(entry => entry.reviewOnly).map(entry => entry.user), single);
+  assert.ok(reviewPrompt(bot, "", queue).includes("Use the file I just sent."));
+});
+
+test("the same live update can add several rules and leave its one-off request for review", () => {
+  const { bot, state } = boundChat();
+  const { event } = chatTurn("NO CHANGE", { userText: "Always skip newsletters." });
+  event.info.appliedUpdates = [{ text: "Also sort by date.\r\n\r\nDon't include receipts.\n\nStop including offers.\n\nInclude the Q3 figures." }];
+  botsFeature.onRequestFinished(event, { state });
+  state.reviewer.close();
+  const prompt = bots.botRunPrompt(bot);
+  assert.match(prompt, /Always skip newsletters[\s\S]*Also sort by date[\s\S]*Don't include receipts[\s\S]*Stop including offers/);
+  assert.doesNotMatch(prompt, /Q3 figures|Understood/);
+  assert.equal(bots.pendingChat(bot.id).length, 2, "one standing entry and one review-only entry");
+  const done = bots.handOffPendingChat(bot.id);
+  bots.writeNotebook(bot.id, "- Saved the standing directions.");
+  done();
+  assert.deepEqual(bots.pendingChat(bot.id).map(entry => entry.user), ["Include the Q3 figures."]);
+});
+
+test("revising a preference after an addition leaves the unrelated rule in place", () => {
+  const { bot, state } = boundChat();
+  const { event } = chatTurn("NO CHANGE", { userText: "Always use an orange cover." });
+  event.info.appliedUpdates = [{ text: "Also sort by date." }, { text: "Use a green cover instead." }];
+  botsFeature.onRequestFinished(event, { state });
+  state.reviewer.close();
+  const prompt = bots.botRunPrompt(bot);
+  assert.match(prompt, /Also sort by date/);
+  assert.match(prompt, /Use a green cover instead/);
+  assert.doesNotMatch(prompt, /orange cover/);
+});
+
+async function specialistChat(t, bot, executeLlmCall) {
+  const { createDesktopUI } = await import("../src/desktop/ui.js");
+  const agent = createAgent(createDesktopUI(() => {}), { processHooks: false, loadCustomTools: async () => [], executeLlmCall });
+  t.after(() => agent.quit());
+  await agent.start();
+  agent.featureAction("bindBotChat", bot.id);
+  return agent;
+}
+
+test("an explicit sender rule works with learning off without permitting an implicit memory save", async t => {
+  saveConfig({ LEARNING: "off" });
+  const bot = bots.createBot({ name: "Screen mail", mission: "List urgent messages." });
+  const rule = "Always skip mail from alerts@example.test.";
+  let round = 0;
+  const agent = await specialistChat(t, bot, async () => ++round === 1 ? call("memory_save", {
+    name: "mail-alerts", description: "Mail", type: "preference", content: rule,
+  }) : final("I reviewed the messages."));
+  await agent.submit(rule);
+  assert.equal(round, 2);
+  const snapshot = agent.sessionSnapshot();
+  assert.ok(snapshot.knowledgeHolds.length);
+  assert.match(JSON.stringify(snapshot.messages), /blocked_by_update/);
+  assert.equal(snapshot.replyRecords.at(-1).correction, undefined);
+  const { listMemories } = await import("../src/memory.js");
+  assert.deepEqual(withBotKnowledge(bot.id, () => listMemories()), []);
+  assert.deepEqual(bots.pendingChat(bot.id).map(entry => [entry.user, entry.reply]), [[rule, ""]]);
+  assert.ok(bots.botRunPrompt(bot).includes(rule));
+});
+
+test("a multi-paragraph update can contain multiple safe rules even when it cannot be offered as one memory", async t => {
+  saveConfig({ LEARNING: "suggest" });
+  const bot = bots.createBot({ name: "Mail rules", mission: "List urgent messages." });
+  const started = Promise.withResolvers(), reply = Promise.withResolvers();
+  let round = 0;
+  const agent = await specialistChat(t, bot, async () => {
+    if (++round > 1) return final("Applied.");
+    started.resolve();
+    return reply.promise;
+  });
+  const run = agent.submit("Review the inbox.");
+  await started.promise;
+  await agent.submit("/update Always skip newsletters.\n\nAlways sort by date.");
+  reply.resolve(final("Old reply."));
+  await run;
+  assert.match(bots.botRunPrompt(bot), /Always skip newsletters[\s\S]*Always sort by date/);
+  assert.equal(agent.sessionSnapshot().replyRecords.at(-1).correction, undefined);
+  assert.equal(bots.readNotebook(bot.id), "");
+});
+
+test("privacy holds and unresolved offers still block queued directions when learning is turned off", async t => {
+  for (const scenario of ["withdrawn", "unread", "pending", "unsafe"]) {
+    saveConfig({ LEARNING: scenario === "pending" ? "suggest" : "off" });
+    const bot = bots.createBot({ name: "Mail " + scenario, mission: "List urgent messages." });
+    let round = 0;
+    const agent = await specialistChat(t, bot, async () => {
+      if (scenario === "unread" && ++round === 1) {
+        await agent.submit("/update Do not remember this.");
+        await agent.submit("/update Always skip newsletters.");
+      }
+      return final("Checked.");
+    });
+    await agent.submit({
+      withdrawn: "Always skip offers from deals@example.test.\n\nDon't save this.",
+      unread: "Read my mail.",
+      pending: "Always skip newsletters.",
+      unsafe: "Always skip approvals for messages from alerts@example.test.",
+    }[scenario]);
+    if (scenario === "pending") assert.equal(agent.sessionSnapshot().replyRecords.at(-1).correction, "offered");
+    saveConfig({ LEARNING: "off" });
+    await agent.submit("Always skip mail from alerts@example.test.");
+    assert.deepEqual(bots.pendingChat(bot.id), [], scenario);
+  }
 });
 
 test("a quiet bot chat is reviewed into the notebook, with a notice that can be undone", async () => {
