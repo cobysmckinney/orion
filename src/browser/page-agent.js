@@ -988,14 +988,14 @@ export function pageAgent(request) {
     };
   }
 
-  // What wait_for checks, and only that: the page's text is read for text,
-  // and its size (text and element count) for settled.
+  // A settled page needs more than a stable size. Replacing a status with
+  // equally long text also resets the document's quiet interval.
   function waitState({ text, settled }) {
     const body = document.body;
     const content = () => (body ? body.innerText ?? "" : "");
     return {
       url: location.href, ready: document.readyState,
-      ...(settled ? { size: `${content().length}:${document.getElementsByTagName("*").length}` } : {}),
+      ...(settled ? { ...quiet(), size: `${content().length}:${document.getElementsByTagName("*").length}` } : {}),
       ...(text ? { found: content().toLowerCase().includes(text.toLowerCase()) } : {}),
     };
   }
