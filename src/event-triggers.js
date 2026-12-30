@@ -110,9 +110,11 @@ function waitingItems(job, rows) {
 
 // Compare file identities in this process only. A name alone could refer
 // to a different file by the time the dialog closes. A new file can reuse
-// the number of a deleted one, but not the time it was created.
+// the number of a deleted one, but not the time it was created. On Windows
+// it is the other way round: numbers are not reused, and a copy ends by
+// setting the original's creation time.
 const describeFile = (_, { dev, ino, birthtimeNs, size, mtimeNs, ctimeNs }) =>
-  ({ file: [dev, ino, birthtimeNs].join(":"), size, times: [mtimeNs, ctimeNs] });
+  ({ file: (process.platform === "win32" ? [dev, ino] : [dev, ino, birthtimeNs]).join(":"), size, times: [mtimeNs, ctimeNs] });
 
 // A reviewed file can still be copying. Windows sets the full size first and
 // then changes only the times, so any change to the same file is accepted
