@@ -3,6 +3,7 @@
 // approval wait and wording, the lines a finished tool or run leaves, the
 // commands that act while a task runs and answers to ask_user.
 import { APPROVALS_PATH } from "./constants.js";
+import { recordDiagnostic } from "./diagnostics.js";
 import { terminalText } from "./ui-helpers.js";
 import { compactLine, describeTool, elapsedLabel } from "./repl-style.js";
 import { toolStepSummary } from "./tool-presentation.js";
@@ -149,6 +150,17 @@ export const RETRY_HINT = "/continue tries again. /docs troubleshooting says wha
 export function problemText(text, options) {
   return options?.retry === true ? `${text}
 ${RETRY_HINT}` : text;
+}
+
+const MAX_ENTRIES = 300;
+
+// Both terminals append to a message by identity until it leaves the history.
+export function addMessageEntry(entries, role, text, options) {
+  const entry = { role: String(role), text: problemText(String(text), options) };
+  if (/ERROR/i.test(entry.role)) recordDiagnostic("ui_error", { error: entry.text });
+  entries.push(entry);
+  if (entries.length > MAX_ENTRIES) entries.shift();
+  return entry;
 }
 
 // The line that says the next message continues an unfinished task, or null.

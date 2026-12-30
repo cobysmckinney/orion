@@ -1,4 +1,3 @@
-import { recordDiagnostic } from "./diagnostics.js";
 import { createInterface } from "node:readline";
 import { PassThrough, Writable } from "node:stream";
 import { terminalText, formatToolApproval, createColorizer } from "./ui-helpers.js";
@@ -10,7 +9,7 @@ import { outcomeTone } from "./outcomes.js";
 import { isReplyRole } from "./ui-roles.js";
 import {
   APPROVAL_ARM_DELAY_MS, TOO_SOON_TEXT, isWarningActivity, busyCommand, runViewCommand, runDetails, statusText,
-  toolFinishedOutput, showToolOutput, approvalText, optionAnswer, learnedText, continuationText, terminalLines, terminalPrompts, problemText,
+  toolFinishedOutput, showToolOutput, approvalText, optionAnswer, learnedText, continuationText, terminalLines, terminalPrompts, addMessageEntry,
 } from "./terminal-ui-shared.js";
 
 const ROLE_COLORS = {
@@ -411,10 +410,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     },
 
     message(role, text, options) {
-      const entry = { role: String(role), text: problemText(String(text), options) };
-      if (/ERROR/i.test(entry.role)) recordDiagnostic("ui_error", { error: entry.text });
-      entries.push(entry);
-      if (entries.length > 300) entries.shift();
+      const entry = addMessageEntry(entries, role, text, options);
       const name = terminalText(entry.role).toUpperCase();
       if (interactive && !screen && name === "YOU" && text === lastInput) return entry;
       if (name === "THINKING" && collapsed) return entry;
