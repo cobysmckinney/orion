@@ -249,7 +249,7 @@ test("refused text sent back while its chat is off screen fills the message box 
 
 // --- The message box ------------------------------------------------------------
 
-const { pasteAction, canSend, stageDraftFiles, BUSY_ATTACH_MESSAGE } = await import("../src/desktop/renderer/composer-input.js");
+const { pasteAction, canSend, stageDraftFiles, stagePastedFile, BUSY_ATTACH_MESSAGE } = await import("../src/desktop/renderer/composer-input.js");
 
 // --- Pasting text that comes with a picture of itself (#107) --------------------
 
@@ -262,6 +262,35 @@ test("a paste that carries text is pasted as text, even with an image beside it"
   assert.equal(pasteAction({ hasFiles: true, text: undefined }), "attach");
 });
 
+test("pastes read at most two files through host acceptance, releasing slots on either failure (#1154)", async () => {
+  const reads = [], copies = [], errors = [];
+  const read = Promise.withResolvers(), copy = Promise.withResolvers();
+  const attach = async (name, bytes) => {
+    copies.push([name, bytes.length]);
+    if (name === "second") return copy.promise;
+    return { id: name };
+  };
+  let batch = null;
+  for (const name of ["first", "second", "third", "fourth"]) {
+    const file = { name, async arrayBuffer() {
+      reads.push(name);
+      return name === "first" ? read.promise : new ArrayBuffer(3);
+    } };
+    batch = stageDraftFiles(batch, { chatId: "a" }, () => stagePastedFile(file, attach), error => errors.push(error.message), 1);
+  }
+  assert.equal(batch.count, 4, "all slots are counted before the first read");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, ["first", "second"]);
+  assert.deepEqual(copies, [["second", 3]], "a pending host copy holds its slot");
+  copy.reject(new Error("copy failed"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, ["first", "second", "third", "fourth"]);
+  read.reject(new Error("read failed"));
+  assert.deepEqual(await batch.ready, [{ id: "third" }, { id: "fourth" }]);
+  assert.deepEqual(errors, ["copy failed", "read failed"]);
+  assert.deepEqual(copies, [["second", 3], ["third", 3], ["fourth", 3]]);
+});
+
 test("overlapping attachment batches keep the original destination and wait through failed reads (#1097)", async () => {
   const first = Promise.withResolvers(), last = Promise.withResolvers();
   const original = { chatId: "a", mode: "queue", conversationId: "first" };
@@ -270,7 +299,8 @@ test("overlapping attachment batches keep the original destination and wait thro
   const started = stageDraftFiles(null, original, () => first.promise, report);
   const failed = stageDraftFiles(started, { mode: "update" }, () => { throw new Error("Could not read file"); }, report);
   const all = stageDraftFiles(failed, { mode: "side" }, () => last.promise, report);
-  const { ready, ...destination } = all;
+  const { ready, count, ...destination } = all;
+  assert.equal(count, 0, "pickers without a known count leave the limit to the host");
   assert.deepEqual(destination, original);
   assert.notEqual(ready, started.ready);
   let finished = false;

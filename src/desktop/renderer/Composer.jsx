@@ -10,9 +10,10 @@ import { mayTakeFocus } from './focus-policy.js';
 import { finishDictation, insertDictation } from './dictation-recorder.js';
 import { ANSWER_PLACEHOLDER } from '../../approval-wording.js';
 import { acceptsAttachments } from '../../message-input.js';
+import { assertAttachmentRoom, assertPastedSize } from '../../attachment-limits.js';
 import { referenceRanges } from './references.js';
 import './message-input.js';
-import { BUSY_ATTACH_MESSAGE, BUSY_COMMAND_MESSAGE, EMPTY_SIDE_QUESTION_MESSAGE, STAGED_ATTACHMENTS_NOTE, activeSuggestion, busyInputAction, canSend, commandSuggestions, mergeAttachments, pasteAction, recallStep, sendsAsTyped, sideQuestion, stageDraftFiles } from './composer-input.js';
+import { BUSY_ATTACH_MESSAGE, BUSY_COMMAND_MESSAGE, EMPTY_SIDE_QUESTION_MESSAGE, STAGED_ATTACHMENTS_NOTE, activeSuggestion, busyInputAction, canSend, commandSuggestions, mergeAttachments, pasteAction, recallStep, sendsAsTyped, sideQuestion, stageDraftFiles, stagePastedFile } from './composer-input.js';
 
 const api = window.orion;
 const destinations = [['update', 'Update current task'], ['queue', 'Queue next task'], ['side', 'Ask a side question']];
@@ -299,9 +300,9 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   }, [text, attachments, staging, chosenMode, addressed, turn, choice, restoring]);
   // Register synchronously: one paste can start several reads before React
   // renders, and requestSubmit() can bypass a disabled Send button.
-  const addAttachments = load => {
+  const addAttachments = (load, count) => {
     const destination = { chatId, conversation, conversationId, addressed: turn || 'new', mode: busy && conversationId ? 'queue' : mode };
-    pendingFiles.current = stageDraftFiles(pendingFiles.current, destination, load, onError);
+    pendingFiles.current = stageDraftFiles(pendingFiles.current, destination, load, onError, count);
     setStaging(pendingFiles.current);
   };
   const discardPendingFiles = () => {
@@ -484,12 +485,13 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     event.preventDefault();
     if (action === 'text') { if (plain) input.current.insert(plain); return; }
     if (action === 'refuse') { onError(new Error(BUSY_ATTACH_MESSAGE)); return; }
-    for (const file of files) {
-      addAttachments(async () => {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        return [await api.chats.attachData(chatId, file.name || 'pasted-image.png', bytes)];
-      });
-    }
+    try {
+      const unsent = failedSends.reduce((count, item) => count + item.attachments.length, 0);
+      assertAttachmentRoom(attachments.length + unsent + (pendingFiles.current?.count ?? 0), files.length);
+      for (const file of files) assertPastedSize(file.size);
+    } catch (error) { onError(error); return; }
+    const attach = (name, bytes) => api.chats.attachData(chatId, name, bytes);
+    for (const file of files) addAttachments(() => stagePastedFile(file, attach), 1);
   };
   // Dictated words go where the cursor was when dictation started (or
   // replace the selection), and appear there while the user speaks. The
@@ -641,7 +643,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       if (filesLocked) onError(new Error(BUSY_ATTACH_MESSAGE));
       else {
         const files = Array.from(event.dataTransfer.files);
-        addAttachments(() => api.chats.attachFiles(chatId, files));
+        addAttachments(() => api.chats.attachFiles(chatId, files), files.length);
       }
     }}>
     {changedTask && !waiting && <p className="caption changed-task" role="status">The task changed while you were typing. Choose where to send this draft.</p>}

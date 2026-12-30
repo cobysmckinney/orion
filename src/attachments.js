@@ -11,9 +11,9 @@ import { ATTACHMENTS_DIR } from "./constants.js";
 import { inspectImage, MAX_IMAGE_BYTES } from "./image-format.js";
 import { isProbablyBinaryFile, readTextFile } from "./binary.js";
 import { resolveAbsPath, isPrivateConfigFile } from "./paths.js";
+import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, assertAttachmentRoom, assertPastedSize } from "./attachment-limits.js";
 
-export const MAX_ATTACHMENT_BYTES = 25_000_000;
-export const MAX_ATTACHMENTS = 10;
+export { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS };
 const INLINE_TEXT_CHARS = 20_000;
 const RETENTION_DAYS = 90;
 // Formats extract_document reads (document-extraction.js).
@@ -128,7 +128,7 @@ export function storeAttachmentFromPath(sourcePath) {
 
 export function storeAttachmentFromBytes(name, bytes) {
   const buffer = Buffer.from(bytes);
-  if (!buffer.length || buffer.length > MAX_ATTACHMENT_BYTES) throw new Error(`Attachments must be 1 byte to ${MAX_ATTACHMENT_BYTES / 1_000_000} MB.`);
+  assertPastedSize(buffer.length);
   return storeCopy(displayName(name), buffer);
 }
 
@@ -173,17 +173,12 @@ export async function queuedAttachment(file) {
   return { name: file.name, path, ...classify(path, file.name) };
 }
 
-function assertRoom(staged, count) {
-  if (staged.size + count <= MAX_ATTACHMENTS) return;
-  throw new Error(`At most ${MAX_ATTACHMENTS} attachments per message.${staged.size ? ` ${staged.size} ${staged.size === 1 ? "is" : "are"} attached already.` : ""}`);
-}
-
 // Stores and stages the files together or not at all, and returns them. The
 // count is checked before anything is copied, and a file that cannot be
 // attached (too large, a folder, unreadable) removes the copies made before
 // it: a failed call must not leave attachments the user never sees.
 export function stageAttachmentsFromPaths(staged, paths) {
-  assertRoom(staged, paths.length);
+  assertAttachmentRoom(staged.size, paths.length);
   const stored = [];
   try {
     for (const path of paths) stored.push(storeAttachmentFromPath(path));
@@ -197,7 +192,7 @@ export function stageAttachmentsFromPaths(staged, paths) {
 
 // One pasted or dropped file, given as bytes.
 export function stageAttachmentFromBytes(staged, name, bytes) {
-  assertRoom(staged, 1);
+  assertAttachmentRoom(staged.size, 1);
   const attachment = storeAttachmentFromBytes(name, bytes);
   staged.set(attachment.id, attachment);
   return attachment;

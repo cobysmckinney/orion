@@ -40,12 +40,28 @@ export const STAGED_ATTACHMENTS_NOTE = 'Only a new task can include these files.
 // An unfinished copy occupies its draft even before it has an attachment id.
 export const hasDraftFiles = draft => Boolean(draft?.staging || draft?.attachments?.length);
 
-// Start each read immediately, but keep a single completion for the whole
-// draft, in selection order. A failed read must not unlock the others.
-export function stageDraftFiles(previous, destination, load, onError) {
+// Reserve the known file count immediately, even across rapid pastes. A
+// picker has no count yet. A failed read must not unlock the other files.
+export function stageDraftFiles(previous, destination, load, onError, count = 0) {
   const request = Promise.resolve().then(load).catch(error => { onError(error); return []; });
   const ready = Promise.all([previous?.ready ?? [], request]).then(([first, added]) => mergeAttachments(first, added));
-  return { ...(previous ?? destination), ready };
+  return { ...(previous ?? destination), count: (previous?.count ?? 0) + count, ready };
+}
+
+// Hold a slot through the bridge call so a slow copy cannot leave a pile
+// of buffers in memory. Overlapping pastes and chats share the same limit.
+const waitingPastes = [];
+let activePastes = 0;
+export async function stagePastedFile(file, attach) {
+  if (activePastes < 2) activePastes++;
+  else await new Promise(resolve => waitingPastes.push(resolve));
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return [await attach(file.name || 'pasted-image.png', bytes)];
+  } finally {
+    if (waitingPastes.length) waitingPastes.shift()();
+    else activePastes--;
+  }
 }
 
 // File copies and rejected sends can finish after a chat switch. A draft

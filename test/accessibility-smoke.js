@@ -1227,6 +1227,7 @@ async function checkAttachments() {
     await js(`${files}.restore()`);
   }
   await checkRejectedMessages(select, original, other);
+  await checkPasteLimits();
   await checkPendingAttachments(select, original, other);
   await checkReturnedFollowUps(select, original, other);
 }
@@ -1284,6 +1285,43 @@ async function checkReturnedFollowUps(select, original, other) {
   }
 }
 
+// Synthetic clipboard metadata only. A rejected batch must never ask for
+// the bytes, even for a small file before the one that exceeds the limit.
+async function checkPasteLimits() {
+  const files = 'a11yDemo.files';
+  const chips = "document.querySelectorAll('#composer .attachment-chip').length";
+  await js("a11yDemo.enableAttachments()");
+  try {
+    await js(`${files}.paste(Array.from({ length: 15 }, (_, i) => 'large-' + i), '', Array(15).fill(30_000_000));
+      ${files}.paste(['small', 'large'], '', [1, 25_000_001]);
+      ${files}.paste(['empty'], '', [0])`);
+    await nextPaint();
+    assert.equal(await js(`${files}.reads`), 0, 'no file in a refused batch is read');
+    assert.deepEqual(await js(`Object.keys(${files}.copies)`), [], 'no part of a refused paste reaches the host');
+    assert.ok(await js("document.getElementById('messages').textContent.includes('25 MB')"));
+    await click('#attach');
+    await click('#attach-files');
+    await until(`${files}.opened`, 'picker for the first nine files');
+    await js(`${files}.picker.resolve(Array.from({ length: 9 }, (_, i) => ({ id: String(i), name: 'file-' + i })))`);
+    await until(`${chips} === 9`, 'only one attachment slot remains');
+    await js(`${files}.paste(['extra', 'another'])`);
+    await nextPaint();
+    assert.equal(await js(`${files}.reads`), 0, 'nine existing files leave no room for a pair');
+    assert.deepEqual(await js(`Object.keys(${files}.copies)`), []);
+    assert.ok(await js("document.getElementById('messages').textContent.includes('At most 10 attachments')"));
+    await js(`${files}.paste(['exact'], '', [25_000_000]); ${files}.paste(['overflow'])`);
+    await until(`!!${files}.copies.exact`, 'a file of exactly 25 MB fits');
+    assert.equal(await js(`${files}.reads`), 1, 'the pending paste occupies the last slot immediately');
+    await js(`${files}.copies.exact.resolve({ id: 'exact', name: 'exact' })`);
+    await until(`${chips} === 10`, 'the first nine files are intact');
+    await send('The complete batch');
+    await until(`${chips} === 0 && ${files}.sent.length === 1`, 'send all ten');
+    assert.deepEqual(await js(`${files}.sent[0].ids`), ['0', '1', '2', '3', '4', '5', '6', '7', '8', 'exact']);
+  } finally {
+    await js(`${files}.restore()`);
+  }
+}
+
 // Hold the file reads and bridge calls separately. Enter submits the form
 // even with a disabled Send button, so check the actual deliveries too.
 async function checkPendingAttachments(select, original, other) {
@@ -1300,7 +1338,7 @@ async function checkPendingAttachments(select, original, other) {
   const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
   await js("a11yDemo.enableAttachments()");
   try {
-    await js(`${files}.paste(['cells.png'], 'North\\t12')`);
+    await js(`${files}.paste(['cells.png'], 'North\\t12', [30_000_000])`);
     await until(`${input}.value === 'North\\t12' && !document.getElementById('send').disabled`, 'spreadsheet text is ready immediately');
     assert.equal(await js(`${files}.reads`), 0, 'the accompanying picture is never read');
     await compose('Read both files');

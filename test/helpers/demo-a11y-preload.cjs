@@ -146,11 +146,11 @@ window.a11yDemo = {
       const copy = files.copies[name] = Promise.withResolvers();
       return copy.promise;
     };
-    files.paste = (names, text = '') => {
+    files.paste = (names, text = '', sizes = []) => {
       const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
       Object.defineProperty(event, 'clipboardData', { value: {
         getData: () => text,
-        files: names.map(name => ({ name, arrayBuffer() {
+        files: names.map((name, index) => ({ name, size: sizes[index] ?? 1, arrayBuffer() {
           files.reads++;
           return files.read?.[name]?.promise ?? Promise.resolve(new ArrayBuffer(1));
         } })),
