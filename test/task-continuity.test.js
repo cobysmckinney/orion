@@ -703,10 +703,11 @@ test("rereading a Graph page replaces all its descendants and preserves separate
 });
 
 test("an exact Graph continuation supersedes a separate read of that cursor at another page size", async t => {
-  const { job, page, check } = await microsoftBrief(t);
+  const { job, page, check, notifications } = await microsoftBrief(t);
   const root = "/me/messages", next = root + "?$skiptoken=2&$top=2";
   const items = ["A", "B", "C", "D"].map(id => ({ id }));
-  const first = page(root, items.slice(0, 2), next);
+  const first = page(root, items.slice(0, 2), next, { $top: 2 });
+  const restart = page(root, items, undefined, { $top: 4 });
   const resized = page(root, items.slice(2), undefined, { $top: 3, $skiptoken: "2" });
   const exact = page(next, items.slice(2));
   const failed = [{ name: "graph_request", args: { path: next } }, { status: 429, error: "rate limited" }];
@@ -716,21 +717,30 @@ test("an exact Graph continuation supersedes a separate read of that cursor at a
     page(root + "?$skiptoken=other", [{ id: "other" }]),
     page(root + "?$skiptoken=2&$filter=isRead%20eq%20false", [{ id: "unread" }]),
     page("/me/mailFolders/sentitems/messages?$skiptoken=2", [{ id: "sent" }]),
+    page("/beta/me/messages?$skiptoken=2&$top=3", [{ id: "beta" }]),
   ]]) {
-    assert.equal((await check(page(root, items), ...separate)).outcome, "Finished");
+    assert.equal((await check(restart, ...separate)).outcome, "Finished");
     const baseline = findJob(job.id).continuity.verified.checks;
     assert.equal(baseline[0].count, items.length + separate.length);
     assert.equal((await check(first, resized, ...separate)).outcome, "Partial");
     assert.equal((await check(first, failed, resized, ...separate)).outcome, "Partial");
+    const before = notifications.length;
     for (const reads of [
       [first, resized, exact], [resized, first, exact],
       [first, failed, resized, exact], [first, exact, resized, exact],
       [first, failed, ...stale, exact], [first, exact, ...stale, exact],
+      [first, resized, restart], [first, failed, resized, restart],
+      [first, exact, resized, restart], [first, exact, resized],
+      [first, exact, ...stale], [first, ...stale, restart],
+      [resized, first, restart], [...stale, first, restart],
+      [first, page(root + "?$top=3&$skiptoken=2", [], root), restart],
+      [first, page(next, [items[2]], later), page(later + "&$top=3", [items[3]]), exact],
     ]) {
       assert.equal((await check(...reads, ...separate)).outcome, "Finished");
       assert.deepEqual(findJob(job.id).continuity.verified.checks, baseline);
       assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
     }
+    assert.equal(notifications.length, before);
   }
 });
 

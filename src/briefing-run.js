@@ -125,26 +125,46 @@ function microsoftSource(connection) {
   const missing = status?.problem ? { status: "unavailable", reason: "sign-in" }
     : status?.signedIn === false ? { status: "unconfigured" } : { status: "not checked" };
   const account = status?.account;
-  // A pending link can name a page already read on its own. Keep it
-  // separate from the pages actually read as part of this search.
+  // Only an exact link can extend a search. Remember advertised cursors
+  // without the page size too, so a resized copy cannot become a second
+  // search, even after the original query has been restarted.
   const chains = new Map();
+  const cursors = new Set();
   const chainFor = key => [...chains.values()].find(chain => chain.keys.includes(key));
   const waitingFor = key => [...chains.values()].find(chain => chain.next === key);
   const pages = graphPageFilter();
+  function nextPage(response, path, source) {
+    if (response.next_link == null) return;
+    try {
+      const next = parseGraphPath(response.next_link, { origin: cloudNamed(account?.cloud).graph, version: path.version });
+      if (next.version === path.version && collection(next.segments, account?.username) === source) return next;
+    } catch { /* an invalid next link leaves this page incomplete */ }
+  }
+  function discard(root, source, record) {
+    const old = chains.get(root);
+    if (!old) return;
+    chains.delete(root);
+    for (const key of old.keys) record(source, key, null);
+  }
   function observePage(path, query, response, record) {
     const source = collection(path.segments, account?.username);
     if (!source) return;
     const key = pageKey(path, query);
     const check = graphStatus(response);
     const root = pageKey(path, query, true);
-    // Only an exact link can extend a search or retry a page within it.
-    // Either can supersede a standalone read with a different page size.
-    const chain = waitingFor(key) ?? chainFor(key) ?? { keys: [] };
-    const standalone = chains.get(root);
-    if (standalone && standalone !== chain) {
-      chains.delete(root);
-      for (const old of standalone.keys) record(source, old, null);
+    const owner = waitingFor(key) ?? chainFor(key);
+    const next = check.status === "checked" && nextPage(response, path, source);
+    if (!owner && cursors.has(root)) {
+      // Following links from that copy cannot add its tail either. A
+      // fresh exact link from the real search still takes precedence.
+      if (next) {
+        const tail = pageKey(next, undefined, true);
+        if (!chains.has(tail)) cursors.add(tail);
+      }
+      return check.status !== "checked";
     }
+    const chain = owner ?? { keys: [] };
+    if (chains.get(root) !== chain) discard(root, source, record);
     const index = chain.keys.indexOf(key);
     if (index !== -1) {
       for (const old of chain.keys.splice(index)) record(source, old, null);
@@ -153,23 +173,26 @@ function microsoftSource(connection) {
     const parent = chain.keys.at(-1) ?? null;
     chain.next = null;
     chain.keys.push(key);
-    if (check.status !== "checked") {
+    chain.failed = check.status !== "checked";
+    if (chain.failed) {
       record(source, key, check);
       return true;
     }
     if (parent) record(source, parent, check);
     if (response.next_link == null) return record(source, key, check, response.items, parent);
     record(source, key, { status: "partial", reason: "limit" }, response.items, parent);
-    try {
-      const next = parseGraphPath(response.next_link, { origin: cloudNamed(account?.cloud).graph, version: path.version });
-      const expected = pageKey(next);
-      const earlier = chainFor(expected);
-      // Never accept a cycle or take a continuation from another search.
-      if (next.version === path.version && collection(next.segments, account?.username) === source &&
-          !waitingFor(expected) && (!earlier || (earlier !== chain && earlier.keys[0] === expected))) {
-        chain.next = expected;
-      }
-    } catch { /* an invalid next link leaves this page incomplete */ }
+    if (!next) return;
+    const expected = pageKey(next);
+    const cursor = pageKey(next, undefined, true);
+    const earlier = chainFor(expected);
+    // Never accept a cycle or take a continuation from another search.
+    if (chains.get(cursor) === chain || waitingFor(expected) ||
+        (earlier && (earlier === chain || earlier.keys[0] !== expected))) return;
+    chain.next = expected;
+    cursors.add(cursor);
+    // An earlier standalone result is now obsolete. A failed standalone
+    // request still needs an actual retry before it can be cleared.
+    if (!chains.get(cursor)?.failed) discard(cursor, source, record);
   }
   return {
     name: "Microsoft 365", missing, recover: recoveryFor, reportText: pages.reportText,
