@@ -73,6 +73,19 @@ test("an edit checks its expected version again when the skill becomes writable"
   assert.match(readSkillFile("demo").body, /second window/);
 });
 
+test("an automatic update rechecks the reviewed description under the skill lock", async t => {
+  const { applyProposal } = await import("../src/learning/apply.js");
+  create("1. original");
+  const review = { mode: "auto", skills: readUserSkillFiles().skills, seenSkills: ["demo"] };
+  const { path, raw } = readSkillFile("demo");
+  const edited = raw.replace(/^description: .*/m, "description: A last-minute correction.");
+  beforeNextSave(t, () => writeFileSync(path, edited));
+  const result = applyProposal({ action: "update_skill", skill: skill("1. updated") }, review);
+  assert.equal(result.status, "queued");
+  assert.equal(readFileSync(path, "utf8"), edited);
+  assert.deepEqual(historyVersions("demo"), []);
+});
+
 test("/learn cannot overwrite a correction saved while the file was busy", async (t) => {
   const { saveSourceSkill } = await import("../src/learning/from-source.js");
   create("1. original");
