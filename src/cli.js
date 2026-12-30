@@ -37,8 +37,8 @@ async function main() {
   const ui = tui.tuiSupported({ stdin }) ? tui.createTuiUI({ stdin }) : (await import("./repl.js")).createReplUI({ stdin });
   const agent = createAgent(ui, { requestExit: () => ui.onExit() });
   const [{ startScheduler, sendRunNotification }, { providerReachable }] = await Promise.all([import("./scheduler.js"), import("./provider-reachable.js")]);
-  const scheduler = startScheduler({ notify: sendRunNotification, role: "terminal", networkReady: providerReachable, onEvent: ({ type, job, result }) => ui.activity(type === "started"
-    ? `Scheduled task started: ${job.name}` : `Scheduled task ${job.name}: ${result.outcome}${result.sessionId ? ` (session ${result.sessionId})` : ""}`) });
+  const scheduler = startScheduler({ notify: sendRunNotification, role: "terminal", networkReady: providerReachable, onEvent: ({ type, job, result, delayText = "" }) => ui.activity((type === "started"
+    ? `Scheduled task started: ${job.name}` : `Scheduled task ${job.name}: ${result.outcome}${result.sessionId ? ` (session ${result.sessionId})` : ""}`) + delayText) });
   // Periodic work of features, such as keeping the Microsoft 365 sign-in fresh.
   const stopBackground = (await import("./features/index.js")).startFeatureBackground();
   return runTerminalSession({ ui, agent, stdin, scheduler, stopBackground });
@@ -61,8 +61,10 @@ export async function runTerminalSession({ ui, agent, stdin, scheduler, stopBack
     // quit() closes the UI. A scheduled child can outlive it and keeps
     // its own time limit, separate from the agent's shutdown deadline.
     if (scheduler.runInFlight) {
-      const name = clipLine(scheduler.activeTaskName, 80);
-      const task = name ? `scheduled task “${name}”` : "a scheduled task";
+      // A reply watch or alert can run beside an ordinary task.
+      const name = clipLine(scheduler.activeTaskName, 80), others = (scheduler.runCount ?? 1) - 1;
+      const task = name ? `scheduled task “${name}”${others > 0 ? ` and ${others} other` : ""}`
+        : others > 0 ? `${others + 1} scheduled tasks` : "a scheduled task";
       console.error(`Gizmo is waiting for ${task} to finish before exiting. No new tasks will start in this terminal.`);
     }
     return quitting;
@@ -193,8 +195,8 @@ async function runSchedulerDaemon(options = []) {
   try {
     await startProcessWatchdog("scheduler");
     if (closing) return;
-    scheduler = startScheduler({ keepAlive: true, notify: sendRunNotification, role: "background", networkReady: providerReachable, onEvent: ({ type, job, result }) =>
-      log(type === "started" ? `started ${job.id} ${job.name}` : `finished ${job.id} ${job.name}: ${result.outcome}${result.runRecord ? ` (${result.runRecord})` : ""}`) });
+    scheduler = startScheduler({ keepAlive: true, notify: sendRunNotification, role: "background", networkReady: providerReachable, onEvent: ({ type, job, result, delayText = "" }) =>
+      log((type === "started" ? `started ${job.id} ${job.name}` : `finished ${job.id} ${job.name}: ${result.outcome}${result.runRecord ? ` (${result.runRecord})` : ""}`) + delayText) });
     stopBackground = startFeatureBackground();
     await scheduler.tick();
     if (closing) return;

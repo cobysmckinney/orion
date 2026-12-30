@@ -36,7 +36,7 @@ export function formatBytes(bytes) {
 
 // Lines without their endings; a final line ending adds no empty line.
 function splitLines(text) {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const lines = text.split(/\r\n?|\n/);
   if (lines.length > 1 && lines.at(-1) === "") lines.pop();
   return lines;
 }
@@ -79,11 +79,11 @@ export function overwriteApprovalDetail(args = {}) {
     // A uniform file keeps its original endings. An overwrite of a mixed
     // file uses the new text verbatim, which a line-only diff can hide.
     if (decoded.text !== args.new_str && lineEndingStyle(decoded.text) === "mixed" &&
-        decoded.text.replace(/\r\n/g, "\n") === args.new_str.replace(/\r\n/g, "\n")) {
+        decoded.text.replace(/\r\n?/g, "\n") === args.new_str.replace(/\r\n?/g, "\n")) {
       return { approval_text: "Changes line endings in a file with mixed line endings." };
     }
-    const finalLf = args.new_str.endsWith("\n");
-    const ending = finalLf === decoded.text.endsWith("\n") ? "" : finalLf ? "Adds a final line ending." : "Removes the final line ending.";
+    const finalBreak = /[\r\n]$/.test(args.new_str);
+    const ending = finalBreak === /[\r\n]$/.test(decoded.text) ? "" : finalBreak ? "Adds a final line ending." : "Removes the final line ending.";
     return { approval_text: formatDiff(lineDiff(splitLines(decoded.text), splitLines(args.new_str)), ending) };
   } catch {
     return null;

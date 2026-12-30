@@ -9,13 +9,14 @@ import {
   mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync,
   utimesSync, linkSync, symlinkSync, readlinkSync, statSync, chmodSync,
 } from "node:fs";
-import { join, isAbsolute } from "node:path";
-import { fixtureHome } from "./helpers/fixture-home.js";
+import { dirname, join, isAbsolute } from "node:path";
+import { fixtureHome, spyOnFs } from "./helpers/fixture-home.js";
+import { watchWorkerFs } from "./helpers/worker-fs.js";
 
 // Isolate the home folder and the start directory before any module reads them.
 const { root: fixture, home, workspace } = fixtureHome("file-tools-listing", { workspace: "home" });
 
-const { CONFIG_DIR, CONFIG_PATH, SKILLS_DIR, SENT_RESULT_CHARS } = await import("../src/constants.js");
+const { CONFIG_DIR, CONFIG_PATH, SKILLS_DIR, SENT_RESULT_CHARS, TOOL_RESULTS_DIR } = await import("../src/constants.js");
 const { TOOL_REGISTRY, readFileTool, editFileTool } = await import("../src/tools.js");
 const { listFilesTool, copyPathTool } = await import("../src/file-tools.js");
 const { TOOL_DEFINITIONS, getToolEffect } = await import("../src/tool-definitions.js");
@@ -24,6 +25,7 @@ const { boundToolResult } = await import("../src/tool-results.js");
 const { formatToolApproval } = await import("../src/ui-helpers.js");
 const { describeTool } = await import("../src/repl-style.js");
 const { runInWorkspace } = await import("../src/workspace.js");
+const { withBotKnowledge } = await import("../src/bot-knowledge.js");
 mkdirSync(SKILLS_DIR, { recursive: true });
 writeFileSync(CONFIG_PATH, "API_KEY=fixture-not-a-secret\n");
 
@@ -120,9 +122,32 @@ test("list_files is bounded and pages with start and next_start", () => {
   assert.ok(listFilesTool({ path: join(root, "missing") }).error);
 });
 
-test("a large folder returns the first 200 entries unless more are asked for", () => {
+for (const sort of ["size", "modified"]) {
+  test(`list_files rejects starts past the end of both fresh and cached ${sort} listings`, () => {
+    const root = folder("range");
+    for (const name of ["a", "b"]) writeFileSync(join(root, name), name);
+    const list = start => listFilesTool({ path: root, sort, start, max_items: 1 });
+    const fresh = list(3);
+    assert.deepEqual(fresh, { path: root, total_items: 2, error: "start 3 is past the end of the listing (2 entries)." });
+    const first = list(1);
+    assert.equal(first.next_start, 2);
+    assert.deepEqual(list(3), fresh);
+    const last = list(first.next_start);
+    assert.equal(last.files.length, 1);
+    assert.equal(last.next_start, undefined);
+    assert.deepEqual(list(3), fresh);
+  });
+}
+
+test("a 200-entry listing resumes at the shortened page boundary without rescanning metadata", async t => {
   const root = folder("large");
-  for (let index = 0; index < 230; index++) writeFileSync(join(root, `item-${String(index).padStart(3, "0")}`), "");
+  const names = Array.from({ length: 230 }, (_, index) => "item-" + String(index).padStart(3, "0"));
+  for (const [index, name] of names.entries()) {
+    const path = join(root, name);
+    writeFileSync(path, "x".repeat(index));
+    const time = new Date(1_700_000_000_000 + (230 - index) * 1000);
+    utimesSync(path, time, time);
+  }
   const result = listFilesTool({ path: root });
   assert.equal(result.files.length, 200);
   assert.equal(result.total_items, 230);
@@ -138,6 +163,107 @@ test("a large folder returns the first 200 entries unless more are asked for", (
   assert.equal(rest.files[0].name, "item-" + String(sent.files.length).padStart(3, "0"));
   assert.equal(listFilesTool({ path: root, max_items: 5_000 }).files.length, 230, "max_items is capped at 500");
   assert.deepEqual(namesOf(listFilesTool({ path: root, start: 229 })), ["item-228", "item-229"]);
+
+  const stats = watchWorkerFs(t, new URL("../src/list-files-worker.js", import.meta.url), "lstatSync", root);
+  const context = { signal: new AbortController().signal, onOutput() {} };
+  const list = (sort, start, ctx = context) => runInWorkspace({ directory: root, conversationId: "listing" },
+    () => TOOL_REGISTRY.list_files({ path: ".", sort, start }, ctx));
+  for (const sort of ["modified", "size", "name"]) {
+    const before = stats.count(), delivered = [];
+    let start = 1, prepared = 0;
+    while (start) {
+      const entered = start === 1 ? stats.pauseNext() : null;
+      const pending = list(sort, start);
+      assert.equal(typeof pending.then, "function");
+      if (entered) {
+        assert.equal(await Promise.race([entered, pending]), "ok");
+        // The host timer must run while the worker is inside the scan.
+        await new Promise(resolve => setTimeout(resolve, 1));
+        stats.release();
+      }
+      const page = await pending;
+      assert.equal(page.error, undefined);
+      assert.equal(page.path, root);
+      assert.equal(page.total_items, names.length);
+      prepared += page.files.length;
+      const sent = boundToolResult(page, SENT_RESULT_CHARS);
+      if (start === 1) {
+        assert.ok(sent.next_start > 1 && sent.next_start < 201);
+        // An invalid continuation must neither return an empty page nor
+        // force the next valid continuation to scan the folder again.
+        assert.deepEqual(await list(sort, 231), {
+          path: root, total_items: 230, error: "start 231 is past the end of the listing (230 entries).",
+        });
+      }
+      for (const entry of sent.files) assert.match(entry.modified, /T\d\d:\d\d:\d\dZ$/);
+      delivered.push(...namesOf(sent));
+      if (sent.next_start) assert.equal(sent.next_start, delivered.length + 1);
+      start = sent.next_start;
+    }
+    assert.deepEqual(delivered, sort === "size" ? names.toReversed() : names);
+    assert.equal(stats.count() - before, sort === "name" ? prepared : names.length);
+  }
+
+  const stop = new AbortController();
+  const entered = stats.pauseNext();
+  const active = list("size", 1, { signal: stop.signal });
+  assert.equal(await Promise.race([entered, active]), "ok");
+  const queued = list("modified", 2);
+  stop.abort();
+  assert.match((await active).error, /cancelled/i);
+  stats.release();
+  assert.equal((await queued).files[0].name, names[1]);
+});
+
+test("a metadata snapshot is isolated, bounded and refreshed on restart, expiry or directory changes", t => {
+  const root = folder("snapshot");
+  const first = join(root, "first"), second = join(root, "second");
+  writeFileSync(first, "aa");
+  writeFileSync(second, "b");
+  const list = (start, conversationId = "main", bot = null) =>
+    runInWorkspace({ directory: root, conversationId }, () => withBotKnowledge(bot, () =>
+      listFilesTool({ path: ".", sort: "size", start })));
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { spy, restore } = spyOnFs(t, "lstatSync");
+  const count = () => spy.mock.calls.filter(call => dirname(call.arguments[0]) === root).length;
+  try {
+    const page = list(1);
+    page.files[1].name = "client change";
+    assert.deepEqual(namesOf(list(2)), ["second"]);
+    assert.equal(count(), 2, "a result returned in full may still be shortened later");
+    list(2, "other");
+    list(2, "main", "12345678");
+    assert.equal(count(), 6, "no reuse across chats or bots");
+    t.mock.timers.tick(30_001);
+    list(2);
+    assert.equal(count(), 8, "expired");
+    writeFileSync(second, "longer");
+    assert.deepEqual(namesOf(list(1)), ["second", "first"]);
+    assert.equal(count(), 10, "a new first page always refreshes the metadata");
+    writeFileSync(join(root, "third"), "ccc");
+    const changed = new Date(1_700_000_000_000);
+    utimesSync(root, changed, changed);
+    assert.deepEqual(namesOf(list(2)), ["third", "first"]);
+    assert.equal(count(), 13);
+    for (let index = 0; index < 4; index++) list(1, "chat-" + index);
+    list(2);
+    assert.equal(count(), 28, "only the four most recent listings are kept");
+  } finally { restore(); }
+});
+
+test("a warm listing worker checks the current chat before serving a continuation", async () => {
+  const directory = join(TOOL_RESULTS_DIR, "listing-owner");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "a"), "one");
+  writeFileSync(join(directory, "b"), "two");
+  const list = (conversationId, start) => runInWorkspace({ directory, conversationId }, () =>
+    TOOL_REGISTRY.list_files({ path: ".", start, max_items: 1, sort: "size" }, { signal: new AbortController().signal }));
+  const first = await list("listing-owner", 1);
+  assert.equal(first.next_start, 2);
+  const other = await list("other", first.next_start);
+  assert.match(other.error, /another chat/);
+  assert.equal(other.files, undefined);
+  assert.deepEqual(namesOf(await list("listing-owner", first.next_start)), ["b"]);
 });
 
 test("a listing shortened to fit the result budget says where the next page starts", () => {

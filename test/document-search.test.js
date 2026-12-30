@@ -74,8 +74,20 @@ test('which sheet mentions invoice 4471: XLSX and CSV matches name the cell', ()
   const row = extract({ path: csv, query: 'Invoice 4471' });
   assert.deepEqual(row.header, ['ID', 'Memo']);
   // CSV rows are numbered as extract_document numbers them, the header being row 1.
-  assert.deepEqual(row.matches[0].location, { row: 2, start_line: 2, end_line: 2, column: 'Memo' });
+  assert.deepEqual(row.matches[0].location, { row: 2, start_line: 2, end_line: 2, column: 'Memo', column_index: 2 });
   assert.equal(excerpt({ handle: row.handle, start: row.matches[0].start, max_items: 1 }).items[0].row, 2);
+});
+
+test('CSV and TSV data matches distinguish blank and repeated labels by column position', () => {
+  const header = ['ID', '', 'Memo', '', 'Invoice', 'Status', 'Invoice'];
+  const cells = ['A', '123', 'skip', '123', '123', 'skip', '123'];
+  for (const [extension, delimiter] of [['csv', ','], ['tsv', '\t']]) {
+    const path = source('duplicates.' + extension, header.join(delimiter) + '\n' + cells.join(delimiter));
+    const result = extract({ path, query: '123' });
+    assert.equal(result.total_matches, 4);
+    assert.deepEqual(result.matches.map(({ start, location }) => [start, location.column, location.column_index]),
+      [[1, '', 2], [1, '', 4], [1, 'Invoice', 5], [1, 'Invoice', 7]]);
+  }
 });
 
 test('a search with no match says whether the whole document was searched', () => {
