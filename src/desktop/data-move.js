@@ -17,11 +17,13 @@ export function runTransferWorker(request) {
   });
 }
 
-function importWarning(view) {
+function importWarning(view, schedulingOff) {
   const replace = view.categories.filter(category => category.conflict).map(category => category.label);
   const detail = [
     view.folder,
-    'Only import an export you trust. Its custom tools can run code, its permission rules can change access, and scheduled tasks may start automatically.',
+    'Only import an export you trust. Its custom tools can run code, its permission rules can change access, and ' +
+      (schedulingOff ? 'its scheduled tasks can make changes once you turn scheduling on. None starts before that.' : 'scheduled tasks may start automatically.'),
+    view.activeTasks && !schedulingOff ? 'Both computers will run the scheduled tasks that are on (' + view.activeTasks + ') until you turn off scheduling on one of them.' : '',
     replace.length ? 'Gizmo will back up and replace these items on this computer.\n' + replace.join(', ') : '',
     'Gizmo will close your chats, import the reviewed files and restart.',
   ].filter(Boolean).join('\n\n');
@@ -64,14 +66,14 @@ export function createDesktopTransfers({ choose, confirm, checkReady, restart, r
     return { ...view, id };
   });
 
-  const apply = id => exclusive(async () => {
+  const apply = (id, schedulingOff = false) => exclusive(async () => {
     if (!current || current.id !== id) throw new Error('Review the export again.');
     checkReady();
     await run({ kind: 'check', folder: current.view.folder, review: current.review });
     checkReady();
-    if (!await confirm(importWarning(current.view))) return false;
+    if (!await confirm(importWarning(current.view, schedulingOff))) return false;
     checkReady();
-    pending = { folder: current.view.folder, review: current.review };
+    pending = { folder: current.view.folder, review: current.review, ...(schedulingOff && { schedulingOff }) };
     current = null;
     try { restart(); } catch (error) { pending = null; throw error; }
     return true;
