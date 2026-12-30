@@ -1279,7 +1279,7 @@ in main.
 | `events.linearStatuses(choice, issue)` | `event-linear-statuses` | `choice`: text of at most 64 characters, not blank; `issue`: text of at most 64 characters, not blank | Invalid Linear issue. |
 | `events.create(choice, fields)` | `event-create` | `choice`: text of at most 64 characters, not blank; `fields`: an object | Invalid event trigger. |
 | `brief.status(botId, keys)` | `brief-status` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | Invalid brief items. |
-| `brief.change(botId, key, action, date, revision)` | `brief-change` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `key`: text of 64 to 64 characters; `action`: `'dismiss'`, `'resolve'`, `'today'`, `'tomorrow'`, `'date'` or `'undo'`; `date`: text of at most 10 characters; `revision`: `null` or text of 36 to 36 characters | Invalid brief decision. |
+| `brief.change(botId, key, action, date, revision)` | `brief-change` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `key`: text of 64 to 64 characters; `action`: `'hide'`, `'dismiss'`, `'resolve'`, `'today'`, `'tomorrow'`, `'date'` or `'undo'`; `date`: text of at most 10 characters; `revision`: `null` or text of 36 to 36 characters | Invalid brief decision. |
 | `taskHistory.view(id)` | `task-history` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid task. |
 | `taskHistory.reset(id, revision)` | `task-history-reset` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `revision`: text of at most 64 characters, not blank | Invalid task history. |
 | `outlook.threads(subject, hint = '')` | `outlook-threads` | `subject`: text of at most 120 characters; `hint`: text of at most 2048 characters (default `''`) | Invalid Outlook subject. |

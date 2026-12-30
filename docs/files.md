@@ -24,7 +24,7 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `desktop-preferences.json` | Desktop preferences including bot shapes, colors and animation. Open the updated app once before exporting to bring over choices saved by older versions. |
 | `sessions/` | [Saved conversations and recovery checkpoints](context-and-recovery.md) in private plain text. Recent replies can include a bounded list of sources and actions. |
 | `task-queues/` | Pending messages in plain text, references to their files and a record of which requests have started. Queues stay on this computer. |
-| `brief-decisions.json` | Local dismissal, resolution and snooze decisions with item fingerprints and expiration times. |
+| `brief-decisions.json` | Local hides, snoozes and earlier brief decisions with item fingerprints and expiration times. |
 | `file-undo/` | [File change history](guide/undo-something.md#undo-a-file-change) and private, unencrypted restore copies, kept locally for up to seven days. Scheduled runs by specialists skip file undo. Copies stay out of exports and diagnostics. |
 | `index/` | A cached session listing and search index. Each bot can recall its own conversations and scheduled work. |
 | `memory/` | Gizmo’s memories, one Markdown file each. |

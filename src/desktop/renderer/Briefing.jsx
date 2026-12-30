@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Markdown } from './Markdown.jsx';
 import { Button, CopyButton, FormError, useLoader, useMinute } from './ui.jsx';
 import { useSubmission } from './EditorForm.jsx';
@@ -6,8 +6,7 @@ import { useChatActions } from './chat-actions.js';
 import { SpeakingBot } from './BotAvatar.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
 import { BRIDGE_NAME } from '../ipc/contract.js';
-import { formatDate } from './date-format.js';
-import { briefActions, briefDraft, briefFollowUp, briefItemKey, briefParts, tomorrowLocal } from './briefing.js';
+import { briefActions, briefDecisionLabel, briefDraft, briefFollowUp, briefItemKey, briefParts, tomorrowLocal } from './briefing.js';
 
 const api = window[BRIDGE_NAME];
 const CHANGED = 'brief-decision-changed';
@@ -48,13 +47,13 @@ function useDecisions(bot, parts) {
 function MoreActions({ part, bot, disabled, change, now }) {
   const [date, setDate] = useState('');
   const actions = useChatActions();
+  const draftHint = useId();
   return <details className="brief-more">
-    <summary>Resolve, snooze or follow up</summary>
+    <summary>Snooze or check again later</summary>
     <div className="brief-options">
-      <Button small disabled={disabled} onClick={() => change('resolve')}>Resolve</Button>
-      <Button small onClick={() => actions.taskDraft(bot, briefFollowUp(part))}>Follow up…</Button>
+      <Button small aria-describedby={draftHint} onClick={() => actions.taskDraft(bot, briefFollowUp(part))}>Check again later</Button>
+      <span id={draftHint} className="caption">Opens a read-only task draft. Nothing is scheduled until you save it.</span>
     </div>
-    <p className="caption">Decisions stay in Gizmo. A change to the item brings it back. Follow up opens a task draft.</p>
     <fieldset className="brief-snooze" disabled={disabled}>
       <legend>Snooze until</legend>
       <div className="brief-options">
@@ -73,6 +72,7 @@ function MoreActions({ part, bot, disabled, change, now }) {
 
 function DecisionBrief({ bot, parts }) {
   const actions = useChatActions();
+  const localHint = useId();
   const { data, pending, change, error, reload } = useDecisions(bot, parts);
   const [shown, setShown] = useState(null);
   const now = useMinute();
@@ -90,6 +90,7 @@ function DecisionBrief({ bot, parts }) {
   }
   const loading = !data && !error;
   return <section className="decision-brief" aria-label="Daily brief" aria-busy={loading} ref={root}>
+    {parts.some(part => part.item) && <p className="caption" id={localHint}>Hiding or snoozing only affects this bot’s briefs on this computer. Your mail and calendar stay unchanged.</p>}
     {loading && <p role="status" className="subtext">Checking saved decisions…</p>}
     {error && <div className="brief-options"><FormError>{error}</FormError><Button small onClick={reload}>Reload decisions</Button></div>}
     {parts.map((part, index) => {
@@ -98,8 +99,7 @@ function DecisionBrief({ bot, parts }) {
       if (!item) return <Markdown key={index} text={text} />;
       const saved = data?.saved[data.keys[index]];
       if (saved && (!saved.until || saved.until > now)) return <div className="brief-hidden subtext" key={index} data-brief-index={index}>
-        <span role="status">{saved.action === 'dismiss' ? 'Dismissed' : saved.action === 'resolve' ? 'Resolved'
-          : 'Snoozed until ' + formatDate(saved.until, { dateStyle: 'medium', timeStyle: 'short' })}</span>
+        <span role="status">{briefDecisionLabel(saved)}</span>
         <Button small variant="text" disabled={pending} onClick={() => decide(index, 'undo')}>Undo</Button>
       </div>;
       const { reply, watch } = briefActions(part);
@@ -111,7 +111,7 @@ function DecisionBrief({ bot, parts }) {
             {shown === index ? 'Hide draft' : 'Show draft'}
           </Button> : reply && <Button small onClick={() => actions.briefDraft(bot, briefDraft(item))}>Draft a reply</Button>}
           {watch && <Button small onClick={() => actions.taskDraft(bot, { watch: true, context: item })}>Watch for a reply</Button>}
-          <Button small variant="text" disabled={pending} onClick={() => decide(index, 'dismiss')}>Dismiss</Button>
+          <Button small variant="text" disabled={pending} aria-describedby={localHint} onClick={() => decide(index, 'hide')}>Hide until changed</Button>
         </div>
         {draft && shown === index && <div className="brief-reply">
           <p>{draft}</p>

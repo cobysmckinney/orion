@@ -38,11 +38,20 @@ export function withBriefScope(job) {
   return { ...job, scope: BRIEF_SCOPE, briefSource: job.briefSource ?? "microsoft", approval_mode: "ask" };
 }
 
+// "hide" is a UI command only. Older copies still recognize the saved
+// dismissal and keep it on their next write. Only new hides get the label.
+export function briefDecision(action, date, now) {
+  const until = briefExpiry(action, date, now);
+  if (action === "undo") return null;
+  if (action === "hide") return { action: "dismiss", hideUntilChanged: true, until };
+  return { action: until ? "snooze" : action, until };
+}
+
 // Calendar dates use the machine's local clock, including across a daylight
 // saving transition. A date such as February 30 must not roll into March.
 export function briefExpiry(action, date, now) {
   if (action !== "date" && date !== "") throw new Error("Choose a valid snooze date.");
-  if (action === "dismiss" || action === "resolve" || action === "undo") return null;
+  if (action === "hide" || action === "dismiss" || action === "resolve" || action === "undo") return null;
   const wake = new Date(now);
   if (action === "today") {
     wake.setHours(24, 0, 0, 0);

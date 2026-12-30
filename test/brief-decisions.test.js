@@ -11,7 +11,7 @@ const { workspace } = agentFixture("brief-decisions");
 const { CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
 const { createBriefDecisions } = await import("../src/brief-decisions.js");
 const { briefExpiry, FOLLOW_UP_SCOPE } = await import("../src/daily-brief.js");
-const { briefItemKey, briefParts, briefFollowUp, tomorrowLocal } = await import("../src/desktop/renderer/briefing.js");
+const { briefDecisionLabel, briefItemKey, briefParts, briefFollowUp, tomorrowLocal } = await import("../src/desktop/renderer/briefing.js");
 const { addJob, findJob, readJobs, updateJob, removeJob, jobRunMode } = await import("../src/schedule.js");
 const { createJobFromDesktop, jobActionFromDesktop } = await import("../src/desktop/data.js");
 const { installAutomationHandlers } = await import("../src/desktop/automation-handlers.js");
@@ -52,23 +52,38 @@ test("reordered items and later checks retain a decision, while a material chang
   assert.equal(items(messages).length, 2, "coverage warnings cannot be dismissed");
 });
 
-test("dismiss, resolve and undo survive restart without persisting text, links, unsalted keys or mail access", async t => {
+test("hide survives a later check and restart alongside legacy labels. Undo affects only that revision locally", async t => {
   const fetch = t.mock.method(globalThis, "fetch", () => { throw new Error("network not allowed"); });
-  const store = createBriefDecisions();
-  const first = await store.change(null, id, "dismiss", "", null);
-  const second = await store.change(null, next, "resolve", "", null);
-  assert.equal(first.action, "dismiss");
-  assert.equal(second.action, "resolve");
+  let time = Date.parse("2027-03-12T08:00");
+  const now = () => time;
+  const store = createBriefDecisions({ now });
+  const report = messages.replace("## Meeting prep", "## Meeting prep\n- Check the contract · Checked 2027-03-12 08:00");
+  const keys = text => Promise.all(items(text).map(part => briefItemKey(null, part)));
+  const [, contract] = await keys(report);
+  const dismissed = await store.change(null, contract, "dismiss", "", null);
+  const resolved = await store.change(null, next, "resolve", "", null);
+  const hidden = await store.change(null, id, "hide", "", null);
+  assert.equal(dismissed.action, "dismiss");
+  assert.equal(resolved.action, "resolve");
+  assert.deepEqual(hidden, { action: "dismiss", hideUntilChanged: true, until: null, revision: hidden.revision });
   for (const file of [path, path + ".bak"]) {
     const text = readFileSync(file, "utf8");
-    assert.doesNotMatch(text, /delivery|draft|abc123|google|supplier|calendar|https|08:00/i);
+    assert.doesNotMatch(text, /delivery|draft|abc123|google|supplier|contract|calendar|https|08:00/i);
     assert.equal(text.includes(id), false);
   }
-  const restart = createBriefDecisions();
-  assert.deepEqual(restart.status(null, [id, next]), { [id]: first, [next]: second });
-  assert.deepEqual(restart.status(null, [next]), { [next]: second });
-  assert.equal(await restart.change(null, id, "undo", "", first.revision), null);
-  assert.deepEqual(store.status(null, [id, next]), { [next]: second });
+  time += 100 * 86400_000;
+  const restart = createBriefDecisions({ now });
+  const checkedAgain = report.replaceAll("Checked 2027-03-12 08:00", "Checked 2027-06-20 09:00");
+  const unchanged = await keys(checkedAgain);
+  const saved = restart.status(null, unchanged);
+  const legacy = { [contract]: dismissed, [next]: resolved };
+  assert.deepEqual(saved, { [id]: hidden, ...legacy });
+  assert.deepEqual(restart.status(null, [next]), { [next]: resolved });
+  assert.deepEqual(unchanged.map(key => briefDecisionLabel(saved[key])), ["Hidden until changed", "Dismissed", "Resolved"]);
+  assert.deepEqual(restart.status(null, await keys(checkedAgain.replace("10:45", "11:15"))), legacy);
+  assert.deepEqual(restart.status(null, await keys(checkedAgain.replace("/u/0/", "/u/1/"))), legacy);
+  assert.equal(await restart.change(null, id, "undo", "", hidden.revision), null);
+  assert.deepEqual(store.status(null, unchanged), legacy);
   assert.equal(fetch.mock.callCount(), 0);
   assert.deepEqual(readJobs(), []);
 });
@@ -126,9 +141,13 @@ test("the desktop contract and main guard the operation, item keys, batch size a
   assert.throws(() => call("brief-change", null, id, "send", "", null), /Invalid/);
   await assert.rejects(() => call("brief-change", null, "x".repeat(64), "dismiss", "", null), /Invalid/);
   await assert.rejects(() => call("brief-change", null, id, "tomorrow", "2028-01-01", null), /date/);
+  await assert.rejects(() => call("brief-change", null, id, "hide", "2028-01-01", null), /date/);
   assert.equal(existsSync(path), false);
   const choice = await call("brief-change", null, id, "resolve", "", null);
-  assert.deepEqual(call("brief-status", null, [id]), { [id]: choice });
+  const hidden = await call("brief-change", null, next, "hide", "", null);
+  assert.equal(hidden.action, "dismiss");
+  assert.equal(hidden.hideUntilChanged, true);
+  assert.deepEqual(call("brief-status", null, [id, next]), { [id]: choice, [next]: hidden });
 });
 
 test("a 6.4 edit preserves a follow-up's read-only scope without restoring a queued run", async () => {
@@ -157,6 +176,7 @@ test("a follow-up is an editable local draft until saved. Its read-only scope su
   const before = readJobs();
   const draft = briefFollowUp(original, Date.parse("2027-03-13T16:30"));
   assert.equal(draft.at, "2027-03-14T09:00");
+  assert.match(draft.name, /^Check again later/);
   assert.doesNotMatch(draft.name, /https|Checked/);
   assert.match(draft.instructions, /context only/);
   assert.doesNotMatch(draft.instructions, /Private fixture draft|Checked/);
@@ -190,7 +210,8 @@ test("a follow-up is an editable local draft until saved. Its read-only scope su
 test("the demo simulates brief actions in memory only", async () => {
   const recording = { data: {}, scenarios: [], recordedAt: "2026-01-01T00:00:00Z" };
   const { api } = createDemoBackend(recording);
-  const choice = await api.brief.change(null, id, "resolve", "", null);
+  const choice = await api.brief.change(null, id, "hide", "", null);
+  assert.equal(briefDecisionLabel(choice), "Hidden until changed");
   assert.deepEqual(await api.brief.status(null, [id]), { [id]: choice });
   assert.deepEqual(await createDemoBackend(recording).api.brief.status(null, [id]), {});
   assert.equal(await api.brief.change(null, id, "undo", "", choice.revision), null);

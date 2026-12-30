@@ -3704,7 +3704,7 @@ try {
     await until(`${idle} && document.querySelectorAll('.brief-item').length === 3`);
     assert.match(await js("document.querySelector('.decision-brief').textContent"), /14:30.*shipping promise.*shared calendar was unavailable/s);
     assert.deepEqual(await js("[...document.querySelectorAll('.brief-item')].map(item => [...item.querySelectorAll('.row-actions button')].map(button => button.textContent))"),
-      [['Draft a reply', 'Watch for a reply', 'Dismiss'], ['Dismiss'], ['Show draft', 'Dismiss']]);
+      [['Draft a reply', 'Watch for a reply', 'Hide until changed'], ['Hide until changed'], ['Show draft', 'Hide until changed']]);
     assert.equal(readJobs().length, before);
     await shot('decision-brief');
     await click('.brief-more summary');
@@ -3715,11 +3715,21 @@ try {
     await until("document.querySelector('.brief-hidden')?.textContent.includes('Snoozed until')");
     await click('.brief-hidden button');
     await until("document.querySelectorAll('.brief-item').length === 3");
-    await click('.brief-more summary');
-    await click('.brief-more[open] .brief-options button:first-child');
-    await until("document.querySelector('.brief-hidden')?.textContent.includes('Resolved')");
+    await click('.brief-item .row-actions button:last-child');
+    await until("document.querySelector('.brief-hidden [role=status]')?.textContent === 'Hidden until changed'");
+    await until("document.activeElement.matches('.brief-hidden button')");
+    await shot('hidden-until-changed');
     await click('.brief-hidden button');
     await until("document.querySelectorAll('.brief-item').length === 3");
+    await click('.brief-more summary');
+    assert.equal(await js("document.querySelector('.brief-more[open] button').textContent"), 'Check again later');
+    await click('.brief-more[open] button');
+    await until("document.querySelector('.task-dialog input')?.value.startsWith('Check again later')");
+    assert.match(await js("document.querySelector('.task-dialog').textContent"), /Read-only follow-up/);
+    await click('.task-dialog .editor-actions [type=button]');
+    await click('#place-back');
+    await until("document.querySelectorAll('.brief-item').length === 3");
+    assert.equal(readJobs().length, before, 'Hiding, snoozing, undoing and canceling a draft schedule nothing');
     const originalRequest = async () => {
       await click('.turn .message-actions .reply-reuse');
       await until('!!document.querySelector(".workflow-editor[open] .workflow-preview")');

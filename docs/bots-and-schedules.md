@@ -255,13 +255,14 @@ Earlier daily brief templates continue to use Microsoft 365 until you switch the
 
 Read the source and check time beside each item. **Could not check** lists gaps the bot found. **Show draft** reveals suggested wording to copy or revise. **Draft a reply** prepares a request in the message box. Neither action writes to your mailbox.
 
-Choose **Dismiss** to hide an item or open **Resolve, snooze or follow up** for more choices.
+Choose **Hide until changed** to hide this item from the bot’s briefs on this computer. **Undo** brings it back. Your mail and calendar stay unchanged, and no commitment is marked complete. Earlier decisions still say **Dismissed** or **Resolved**.
 
-- **Resolve** marks the item handled in Gizmo. You can **Undo** a decision from the brief.
+Open **Snooze or check again later** for two other options.
+
 - **Later today** snoozes the item for three hours or until midnight, whichever comes first. **Tomorrow** and a date you choose bring it back at 8 a.m. local time.
-- **Follow up** opens a read-only task draft for the same bot, initially set for 9 a.m. tomorrow. Check the instructions and timing, then save or cancel. An older release that can’t enforce this restriction won’t run the follow-up.
+- **Check again later** opens a read-only task draft for the same bot, initially set for 9 a.m. tomorrow. Check the instructions and timing, then save or cancel. An older release that can’t enforce this restriction won’t run the follow-up.
 
-These decisions stay on this computer and leave the mailbox and calendar alone. Gizmo remembers the same item across briefs, even if the check time changes. An updated item, such as a meeting at a different time, reappears. The decision list stores fingerprints and status, without copying the item text, source links or drafts.
+Gizmo remembers the same item across briefs, even if the check time changes. An updated item, such as a meeting at a different time, reappears. The decision list stores fingerprints and status, without copying the item text, source links or drafts.
 
 ### Set up an event trigger
 

@@ -71,9 +71,12 @@ test('a saved report or check cannot be presented as a job that never ran', () =
 
 test('only actionable brief items offer local actions and read-only task drafts', () => {
   const rendered = markup(Briefing, { text });
-  for (const label of ['Draft a reply', 'Watch for a reply', 'Dismiss', 'Resolve', 'Later today', 'Tomorrow', 'Choose snooze date', 'Follow up…']) {
+  for (const label of ['Draft a reply', 'Watch for a reply', 'Hide until changed', 'Later today', 'Tomorrow', 'Choose snooze date', 'Check again later']) {
     assert.ok(rendered.includes(label), label);
   }
+  assert.doesNotMatch(rendered, />Dismiss<|>Resolve<|>Follow up/);
+  assert.match(rendered, /mail and calendar stay unchanged/);
+  assert.match(rendered, /read-only task draft/);
   assert.equal(rendered.match(/class="brief-item"/g).length, 1);
   assert.doesNotMatch(markup(Briefing, { text, active: true }), /class="brief-item"/);
   const editor = markup(TaskEditor, { initial: briefFollowUp(item), owner, host });

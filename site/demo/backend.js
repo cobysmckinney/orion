@@ -9,7 +9,7 @@ import { APP_INFO, directoryEntry, GOOGLE_SCOPES } from '../../src/apps/director
 import { OPTIONAL_SKILL_NAMES } from '../../src/optional-skills/catalog.js';
 import { activeWorkflows } from '../../src/optional-skills/workflows.js';
 import { nextRunAfter, parseSchedule } from '../../src/schedule-spec.js';
-import { briefExpiry } from '../../src/daily-brief.js';
+import { briefDecision } from '../../src/daily-brief.js';
 
 const ISO_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
 // Pauses between recorded events are stretched so a run can be followed, and
@@ -153,9 +153,9 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
   function changeBrief(owner, key, action, date, expected) {
     const id = owner + '/' + key;
     if ((briefStatus(owner, [key])[key]?.revision ?? null) !== expected) throw new Error('The item changed. Try again.');
-    if (action === 'undo') { decisions.delete(id); return null; }
-    const until = briefExpiry(action, date, now());
-    const next = { action: until ? 'snooze' : action, until, revision: crypto.randomUUID() };
+    const fields = briefDecision(action, date, now());
+    if (!fields) { decisions.delete(id); return null; }
+    const next = { ...fields, revision: crypto.randomUUID() };
     decisions.set(id, next);
     return next;
   }
