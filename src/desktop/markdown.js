@@ -162,6 +162,7 @@ function tableRow(section, cells, tag, alignments, columns, references) {
     row.append(cell);
   }
   section.append(row);
+  return row;
 }
 
 function createTable(header, separator, references, offset) {
@@ -250,18 +251,16 @@ function extendsText(text, previous) {
 }
 
 // Streaming view: finished blocks are rendered once and kept; only the text
-// after the last stable point is rebuilt on each update. Stable points are
-// blank lines outside a code fence and fence lines themselves (both reset all
-// paragraph and list state). Inside an open fence each complete line is
-// appended to the open code element, so a long code block streams in linear
-// time. The result is the same DOM that renderMarkdown would produce for the
-// whole text.
+// after the last stable point is rebuilt on each update. Blank lines, fences
+// and confirmed table headers reset paragraph and list state. Inside a fence
+// or table each complete line appends to the same element.
 export function createMarkdownView(target, references) {
   let previous = '', stableLength = 0, lineStart = 0, openCode = null, fence = '', tailNodes = [];
+  let possibleHeader = null, openTable = null;
   const reset = () => {
     target.replaceChildren();
     stableLength = lineStart = 0;
-    openCode = null;
+    openCode = possibleHeader = openTable = null;
     tailNodes = [];
   };
   const commitThrough = (text, end) => {
@@ -273,6 +272,8 @@ export function createMarkdownView(target, references) {
     for (let newline = text.indexOf('\n', lineStart); newline !== -1; newline = text.indexOf('\n', lineStart)) {
       const line = text.slice(lineStart, newline).replace(/\r$/, ''), next = newline + 1;
       const marker = fenceMarker(line);
+      const row = !openCode && TABLE_ROW.test(line);
+      if (!row) openTable = null;
       if (openCode) {
         if (marker?.startsWith(fence)) openCode = null;
         else openCode.append(document.createTextNode(line + '\n'));
@@ -284,13 +285,26 @@ export function createMarkdownView(target, references) {
         openCode = document.createElement('code');
         pre.append(openCode); target.append(pre);
         stableLength = next;
+      } else if (openTable) {
+        openTable.addRow(line, lineStart);
+        stableLength = next;
+      } else if (possibleHeader && isTableSeparator(line)) {
+        commitThrough(text, possibleHeader.from);
+        openTable = createTable(possibleHeader.line, line, references, possibleHeader.from);
+        target.append(openTable.element);
+        stableLength = next;
       } else if (!line.trim()) commitThrough(text, next);
+      possibleHeader = row && !openTable ? { line, from: lineStart } : null;
       lineStart = next;
     }
   };
   const renderTail = (text) => {
     const tail = text.slice(stableLength);
-    if (!openCode) {
+    // The last line can still switch between a row and ordinary text as
+    // more cells arrive. Only a complete non-row closes the table.
+    if (openTable && TABLE_ROW.test(tail)) {
+      tailNodes = [openTable.addRow(tail, stableLength)];
+    } else if (!openCode) {
       const fragment = renderFragment(tail, references, stableLength);
       tailNodes = [...fragment.childNodes];
       target.append(fragment);

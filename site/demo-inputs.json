@@ -31,7 +31,7 @@
     "src/desktop/activity-event.js": "4e586d48cb98d3a5dc4feba55a32aac32d45ee9b2024ef8dd1f166c7f2d1062d",
     "src/desktop/icons/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "src/desktop/ipc/contract.js": "e2065713b55f89c1d470eb9126da7594e874d84b40eaf24c7c308655398ae4cc",
-    "src/desktop/markdown.js": "b3a413c16d022c59b5c91829403adb6b526d5ffb0cf25cbba97b77dff75527d7",
+    "src/desktop/markdown.js": "04c5996e251aebb2d65dcbcb640cbc712818a54b9df188051c40d15bac9b4e9c",
     "src/desktop/renderer/ActivityDrawer.jsx": "82ac5416c013f73daf5c6af6e06e1e42af00fd7d797a372815cd94213efc8932",
     "src/desktop/renderer/Announcer.jsx": "806e103db8a0ead515e29ef2d325e737fd34b37a438f150de2f6d01f9f2083e7",
     "src/desktop/renderer/App.jsx": "6c413a532d2b41b7e4a9a1943063ff49544b7dee8ea6b15e6446a8cba731c606",
@@ -223,9 +223,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-Bnn7xpzM.js": "1fa3470b1129d86685bce99ef908136bf3e02990b6f37c8df4b0abf84f24d2c5",
+    "assets/index-BNSVI2OL.js": "c9c194feae949f9dde674df17c46eb175223f733a5ad11d8e1999ec6268692b7",
     "assets/index-ueosE1R6.css": "e4458977b2a17b98788af6f1cb1fededd0724dd4f2d04bfdcbf03697c3be0dfd",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "4d8511913e7a99c63edfa58cefb2b7759283f3f2144fffcb52d3bd9848c31950"
+    "index.html": "064dbfd7432774717817b061a50fe189dace49bf00834382f8fdddf6c7f80d01"
   }
 }
