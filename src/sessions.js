@@ -235,9 +235,9 @@ function validTaskWorkspace(value, evidence) {
   return { taskId: value.taskId, plan: validPlan(value.plan), methods };
 }
 
-// Tie the optional draft to a real exchange. Only an unanswered request
-// or a plain exchange of thanks can follow it. Verify every later message
-// against its record, so a tool, cancellation or report ends the chain.
+// Tie the optional draft to a real exchange. A failed edit can be
+// unanswered or have a plain reply reporting a guest failure. Verify
+// every later message so a tool, cancellation or report ends the chain.
 function conversationHandoff(value, replies, messages, taskId, leadId) {
   const latest = replies.at(-1);
   if (!value || !latest || latest.taskId !== taskId) return null;
@@ -245,14 +245,16 @@ function conversationHandoff(value, replies, messages, taskId, leadId) {
   let end = messages.length;
   const carried = value.retryAfter ?? value.acknowledgedBy;
   if (carried !== undefined) {
+    const guestFailure = reply => !value.direct && reply.outcome === "Partial";
     if (carried !== latest.id || latest.id === value.replyId ||
-        (value.retryAfter !== undefined) !== (latest.outcome === "Needs attention")) return null;
+        (value.retryAfter !== undefined) !== (latest.outcome === "Needs attention" || guestFailure(latest))) return null;
     while (index >= 0 && replies[index].id !== value.replyId) {
       const reply = replies[index--];
       if (reply.updates.length) return null;
-      if (isSuccess(reply.outcome)) {
+      if (isSuccess(reply.outcome) || guestFailure(reply)) {
         const answer = messages[--end];
-        if (answer?.role !== "assistant" || answer.tool_calls?.length || !acknowledgesWork(messages[end - 1]?.content)) return null;
+        if (answer?.role !== "assistant" || answer.tool_calls?.length ||
+            (!guestFailure(reply) && !acknowledgesWork(messages[end - 1]?.content))) return null;
       } else if (reply.outcome !== "Needs attention") return null;
       const message = messages[--end];
       if (!message || !isRealUserMessage(message) || message.sent_at !== reply.sentAt) return null;

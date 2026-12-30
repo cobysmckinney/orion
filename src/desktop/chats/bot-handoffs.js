@@ -16,7 +16,9 @@ export function handoffSummary(chat) {
   const handoff = available(chat);
   if (!handoff) return {};
   const { replyId, authorId, direct, members, team } = handoff;
+  const retryIds = handoff.retryAfter && members.filter(member => member.retryRequest).map(member => member.id);
   return { handoff: { replyId, authorId, direct, team,
+    ...(retryIds?.length && { retryIds }),
     members: members.map(({ id, name, handle }) => ({ id, name, handle })) } };
 }
 

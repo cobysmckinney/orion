@@ -1,7 +1,7 @@
 // One completed exchange, scoped to its conversation. A returning bot
 // gets its own previous work, never a transcript, a tool result or another
 // bot's brief. A handoff describes work. It cannot authorize an invitation.
-import { MAIN_BOT_IDENTITY, MAX_INVITES } from "./bot-mentions.js";
+import { isBotRetry, MAIN_BOT_IDENTITY, MAX_INVITES } from "./bot-mentions.js";
 import { isBotId } from "./bot-tasks.js";
 import { isSuccess } from "./outcomes.js";
 import { containsSecret } from "./learning/redact.js";
@@ -108,9 +108,7 @@ export function completedHandoff(board, replyId, answer) {
 // delivered draft. Only return a direction to the same bot that received
 // it in this chat. The previous work never comes from the failed attempt.
 export function retryDirection(board, member) {
-  if (board.retryHandoff?.retryAfter && /^(?:please )?(?:try (?:that |it )?again|retry)(?: please)?[.! ]*$/i.test(board.text)) {
-    return member.retryRequest;
-  }
+  if (board.retryHandoff?.retryAfter && isBotRetry(board.text)) return member.retryRequest;
 }
 
 // Only a standalone acknowledgement may be skipped when looking back
@@ -130,11 +128,11 @@ export function failedHandoff(board, replyId) {
   const last = board.retryHandoff ?? board.lastContributors;
   // A new assignment to a familiar bot must never turn into an edit
   // of its old draft just because the lead failed to answer.
-  if (!last || (board.members.length && !board.previous?.length)) return null;
+  if (!last || (board.members.length && !board.contacted.size)) return null;
   const { acknowledgedBy, ...source } = last;
   const members = last.members.map(member => {
     const { retryRequest, ...prior } = member;
-    if (!board.work.has(member.id)) return prior;
+    if (!board.contacted.has(member.id)) return prior;
     const request = retryDirection(board, member) ?? board.text;
     return safeText(request, MAX_BRIEF) ? { ...prior, retryRequest: request } : prior;
   });

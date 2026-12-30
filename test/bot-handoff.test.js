@@ -337,6 +337,25 @@ test("only the author of a shared draft is selected, and switching to another co
   assert.doesNotMatch(requests[3].text, /Dear Sam/);
 });
 
+test("retrying a failed edit uses the chosen contributor even when another bot wrote the draft", async t => {
+  const writer = make("Writer"), research = make("Research");
+  const draft = "Dear Sam, can we discuss the new plans for our community center on Thursday afternoon?";
+  const { main, requests, send, choices, target } = await setup(t, [writer, research], (_bot, _text, i) => {
+    if (i === 4) throw new Error("Research unavailable.");
+    return [draft, "Supporting source 71.", draft, "", "Research couldn't finish.", "Source 72.", "Updated."][i - 1];
+  });
+  await send(main, "@Writer draft a letter. @Research check the date.", [writer.id, research.id]);
+  const other = choices(main).find(item => item.label === "Research");
+  await send(main, "Check Friday as well.", undefined, other.key);
+  assert.deepEqual(target(main, "Make it friendlier.").handoff.botIds, [writer.id]);
+  assert.deepEqual(target(main, "Could you try again?").handoff.botIds, [research.id]);
+  await send(main, "Could you try again?");
+  assert.equal(requests[5].bot, "Research");
+  assert.match(requests[5].text, /Supporting source 71/);
+  assert.match(requests[5].text, /Check Friday as well/);
+  assert.doesNotMatch(requests[5].text, /Dear Sam/);
+});
+
 test("a shared assignment remains a team choice, with separate earlier contributions", async t => {
   const writer = make("Writer"), editor = make("Editor");
   const { main, manager, send, target, requests } = await setup(t, [writer, editor], (_bot, _text, i) =>
@@ -352,6 +371,26 @@ test("a shared assignment remains a team choice, with separate earlier contribut
   assert.match(requests[4].text, /Closing from Editor/);
   assert.doesNotMatch(requests[4].text, /Opening from Writer/);
   assert.match(requests[4].text, /Short opening/);
+});
+
+test("a failed team revision retries the whole assignment from its last complete version", async t => {
+  const writer = make("Writer"), editor = make("Editor");
+  const ids = [writer.id, editor.id];
+  const { main, requests, send, target } = await setup(t, [writer, editor], (_bot, _text, i) => {
+    if (i === 4) throw new Error("Writer unavailable.");
+    return ["Writer's complete opening.", "Editor's complete closing.", "Both sections ready.",
+      "", "One tentative change.", "Opening unavailable.", "Short intro.", "Short sign-off.", "Updated."][i - 1];
+  });
+  await send(main, "@Writer and @Editor draft this together.", ids);
+  await send(main, "Shorten it.");
+  assert.deepEqual(target(main, "Try again.").handoff.botIds, ids);
+  await send(main, "Try again.");
+  assert.match(requests[6].text, /Writer's complete opening/);
+  assert.match(requests[7].text, /Editor's complete closing/);
+  for (const request of requests.slice(6, 8)) {
+    assert.match(request.text, /Shorten it/);
+    assert.doesNotMatch(request.text, /One tentative change|Opening unavailable/);
+  }
 });
 
 test("no retry or unattended reuse of a stale, replaced, ineligible or explicitly dismissed handoff", async t => {
@@ -426,6 +465,47 @@ test("a failed same-chat revision keeps only the delivered draft through recover
   assert.equal(completed.members[0].retryRequest, undefined);
 });
 
+for (const explicit of [false, true]) {
+  test("retry keeps the last complete draft when the returning writer " + (explicit ? "is truncated" : "fails"), async t => {
+    const writer = make("Writer");
+    const { main, manager, send, requests, choices, summary, target } = await setup(t, [writer], (_bot, _text, i) => {
+      if (i === 3) {
+        if (explicit) return "Unfinished excerpt. " + "x".repeat(6500);
+        throw new Error("Writer's provider is unavailable.");
+      }
+      return ["Invitation for Friday.", "Ready.", "", "Writer couldn't finish.", "Warmer draft for Friday.", "Revised."][i - 1];
+    });
+    await send(main, "@Writer draft an invitation.", [writer.id]);
+    const source = summary(main).handoff.replyId;
+    if (explicit) {
+      const text = "@Writer, make it warmer.";
+      const { handoff } = mentionedFollowUp(choices(main), botMentions(text, botRosterHandles([writer])), text);
+      await manager.submitDraft(main, text, [], [writer.id], handoff);
+      await until(() => summary(main).status === "idle");
+    } else await send(main, "Make it warmer.");
+    const agent = manager.get(main).agent;
+    const saved = loadSession(agent.recoveryId);
+    assert.equal(saved.replyRecords.at(-1).outcome, "Partial");
+    assert.equal(summary(main).handoff?.replyId, source);
+    assert.equal(saved.botHandoff?.replyId, source);
+    assert.equal(saved.botHandoff.retryAfter, saved.replyRecords.at(-1).id);
+    assert.equal(saved.botHandoff.members[0].work, "Invitation for Friday.");
+    assert.match(saved.botHandoff.members[0].retryRequest, /make it warmer/i);
+    const copy = saveSession(saved);
+    await send(main, "/new");
+    await send(main, "/resume " + copy.id);
+    assert.deepEqual(target(main, "Try again.").handoff.botIds, [writer.id]);
+    await send(main, "Try again.");
+    assert.deepEqual(requests.map(item => item.bot), ["Writer", null, "Writer", null, "Writer", null]);
+    assert.match(requests[4].text, /Invitation for Friday/);
+    assert.match(requests[4].text, /make it warmer/i);
+    assert.doesNotMatch(requests[4].text, /Unfinished excerpt|couldn't finish/);
+    const updated = loadSession(agent.recoveryId).botHandoff;
+    assert.equal(updated.members[0].work, "Warmer draft for Friday.");
+    assert.equal(updated.retryAfter, undefined);
+  });
+}
+
 test("an error before an indirect invitation keeps the draft but never shares the unanswered message", async t => {
   const writer = make("Writer");
   const { main, send, requests, target, manager } = await setup(t, [writer], (_bot, _text, i) => {
@@ -466,6 +546,32 @@ test("manual Continue retries only the failed shared edit, checks permission and
   assert.match(requests[4].text, /Invitation for Friday/);
   assert.match(requests[4].text, /Make it warmer/);
   assert.doesNotMatch(requests[4].text, /Unpublished draft|Available to invite|@Other/);
+  assert.equal(summary(main).handoff.authorId, writer.id);
+});
+
+test("a second guest error preserves the edit for manual Continue with fresh approval", async t => {
+  const writer = make("Writer");
+  const { main, manager, send, requests, events, summary } = await setup(t, [writer], (_bot, _text, i) => {
+    if (i === 3 || i === 5) throw new Error("No connection to Writer.");
+    return ["Invitation for Friday.", "Ready.", "", "No draft yet.", "", "Still unavailable.", "Short invitation.", "Revised."][i - 1];
+  });
+  await send(main, "@Writer draft an invitation.", [writer.id]);
+  await send(main, "Make it shorter.");
+  await send(main, "Try again.");
+  const saved = loadSession(manager.get(main).agent.recoveryId);
+  assert.equal(saved.botHandoff?.members[0].retryRequest, "Make it shorter.");
+  assert.equal(saved.botHandoff.members[0].work, "Invitation for Friday.");
+  await manager.submitDraft(main, "/continue");
+  await until(() => summary(main).status === "awaiting_approval" || requests.length > 6);
+  assert.equal(requests.length, 6);
+  const prompt = events.find(event => event.type === "prompt");
+  assert.match(prompt.effect.what, /@Writer/);
+  manager.answer(main, prompt.id, "approve");
+  await until(() => summary(main).status === "idle");
+  assert.equal(requests[6].bot, "Writer");
+  assert.match(requests[6].text, /Make it shorter/);
+  assert.match(requests[6].text, /Invitation for Friday/);
+  assert.doesNotMatch(requests[6].text, /Still unavailable|No draft yet/);
   assert.equal(summary(main).handoff.authorId, writer.id);
 });
 
@@ -649,7 +755,8 @@ test("the composer suggests revisions, keeps explicit work-alone requests privat
   for (const text of ["Make it warmer.", "Please make the second paragraph shorter.", "Can we change Monday to Friday?",
     "Actually, try again.", "More concise", "Now please revise the email.", "Use the first one instead.", "Keep going.",
     "Change the date to Thursday.", "Less stiff", "Please change the greeting to Hello.", "Change that address to team@example.org instead.",
-    "Make it warmer without using a greeting.", "Make it shorter. Don't use the word urgent."]) {
+    "Make it warmer without using a greeting.", "Make it shorter. Don't use the word urgent.",
+    "Make this a bit more personal.", "Make it sound like me.", "Keep it brief.", "Fix the greeting."]) {
     assert.equal(followUpIntent(text), "continue", text);
   }
   for (const text of ["Do it yourself.", "Make it shorter, but work alone.", "No other bots.",
@@ -662,7 +769,8 @@ test("the composer suggests revisions, keeps explicit work-alone requests privat
     "Draft a flyer that says no specialists needed.", "Add that to my calendar.", "Remove that meeting.",
     "Add that to my Google Calendar.", "Add this to the shared calendar.", "Add that as a reminder.",
     "Turn this into a calendar event.", "Can you add that in Outlook?", "Move it to Friday.",
-    "Tell them we deliver without using agents.",
+    "Tell them we deliver without using agents.", "Make this a recurring reminder.", "Make it happen.",
+    "Keep this in mind for the future.", "Fix this bug in my script.", "Make this a calendar event instead.",
     "Please put this on the calendar.", "Move those files to my documents.", "Delete that contact.",
     "Update my calendar for this week.", "Continue reading my inbox.", "Make it shorter. password=private-example-72"]) {
     assert.equal(followUpIntent(text), null, text);

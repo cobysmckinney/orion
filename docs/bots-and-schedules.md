@@ -56,7 +56,7 @@ Ask your usual bot to draft an email, and let Writing help. Once the reply arriv
 - If no name appears, use **Continue with a bot** beside the message box. You can also choose a contribution from another open chat or give a specialist its last direct reply to revise. You choose when to move work between chats.
 - For less obvious edits your lead can propose bringing back the previous contributor. The usual invitation rules apply.
 
-Gizmo remembers who contributed to the latest work. A quick “Thank you” keeps the draft available, even in a direct chat. If the model connection fails before a revision comes back, choose **Try again** or **Continue** in the same chat. The writer can pick up the last delivered draft and the change you asked it to make. Gizmo checks invitation permissions again.
+Gizmo remembers who contributed to the latest work. A quick “Thank you” keeps the draft available, even in a direct chat. If the writer can’t finish a revision, type “Try again” or choose **Continue** in the same chat. Gizmo checks invitation permissions again. A retry goes to the bots you asked for that change. If they were revising a draft together, they start from the last version they completed together.
 
 A returning bot gets its own work and the original request you shared with it, when available. Other history, files and browser notes stay in their chat. A new topic replaces the previous work. **New conversation** and `/task new` clear the selection.
 

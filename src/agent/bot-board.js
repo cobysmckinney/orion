@@ -288,7 +288,7 @@ function newInvitations(ctx, turn, board, ready) {
 }
 
 export async function startBotBoard(ctx, turn, offered) {
-  const board = { ...offered, members: [...offered.members], work: new Map() };
+  const board = { ...offered, members: [...offered.members], work: new Map(), contacted: new Set() };
   const { lead, members } = board;
   // Remember whom the user or lead asked to do the work. A specialist
   // brought in by a guest may finish first and only supply one fact.
@@ -343,6 +343,10 @@ export async function startBotBoard(ctx, turn, offered) {
     // import another chat's work on failure or publish unfinished posts.
     if (failed) return final === turn.userMessage && !turn.ranTools ? failedHandoff(board, reply.id) : null;
     if (final?.role !== "assistant" || final.tool_calls?.length) return null;
+    // A lead can report a guest failure. Keep the last complete version
+    // of a shared assignment instead of crediting only whoever replied.
+    if (reply.outcome === "Partial" && !turn.ranTools &&
+        [...board.contacted].some(id => !board.work.has(id))) return failedHandoff(board, reply.id);
     const handoff = completedHandoff(board, reply.id, replyProse(final.content, turn.mode === "bridge"));
     return savedBotHandoff(handoff, reply, lead.id);
   };
@@ -368,6 +372,7 @@ export async function startBotBoard(ctx, turn, offered) {
     const report = await runInWorkspace({ directory: member.directory, conversationId: null },
       () => ctx.runBoardMember(turn, step, member, prompt, signal));
     ctx.checkTurn(turn);
+    if (previous && report.status !== "stopped") board.contacted.add(member.id);
     const result = postOf(report);
     if (result.status !== "complete") turn.current.helpersPartial = true;
     const post = { from: tag(member), ...result };
