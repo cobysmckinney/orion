@@ -1,10 +1,10 @@
 // The report and its saved conversation have separate lifetimes. Check the
 // current session listing even on a report cache hit. Older sessions without
 // an explicit owner are bound by the job, like recall and report detail.
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { SCHEDULE_RUNS_DIR } from '../constants.js';
 import { defineStore } from '../core/store.js';
-import { ownerOf } from '../bot-tasks.js';
+import { hasTaskThread, isBotId, ownerOf } from '../bot-tasks.js';
 import { isReplyWatch } from '../outlook-watch.js';
 import { savedSessionInfo } from '../sessions.js';
 import { executionSummary, isRunStart, listRunStems, runStartedOf, RUNS_KEPT_PER_JOB } from '../run-records.js';
@@ -12,6 +12,16 @@ import { needsReview, reviewFacts } from '../run-outcome.js';
 import { reportExcerpt } from '../run-report-text.js';
 
 export const RECENT_REPORTS = 8;
+
+// Capture the run when the notice is posted. Only the validated start
+// time crosses the bridge, never the local report path.
+export function runNotificationEvent(job, result) {
+  const owner = ownerOf(job);
+  const thread = hasTaskThread(job);
+  const started = thread && typeof result?.runRecord === 'string'
+    ? runStartedOf(basename(result.runRecord, '.md')) : null;
+  return { type: 'open-run', jobId: job.id, botId: isBotId(owner) ? owner : null, thread, ...(started && { started }) };
+}
 
 export function matchingRunSession(job, id, read = savedSessionInfo) {
   if (!id) return null;

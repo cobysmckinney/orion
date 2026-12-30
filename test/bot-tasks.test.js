@@ -19,7 +19,7 @@ const schedule = await import("../src/schedule.js");
 const bots = await import("../src/bots.js");
 const { default: feature } = await import("../src/features/bots.js");
 const { runJobHere } = await import("../src/scheduler.js");
-const { writeRunRecord, listRunStems } = await import("../src/run-records.js");
+const { writeRunRecord, listRunStems, runStem } = await import("../src/run-records.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
 const { listSessions } = await import("../src/sessions.js");
@@ -31,7 +31,7 @@ const { createReplayBuffer } = await import("../src/desktop/chats/replay-buffer.
 const { historyEntries, showHistory } = await import("../src/agent/history-view.js");
 const { toolResultMessage } = await import("../src/protocol.js");
 const { reviewDetail } = await import("../src/desktop/run-review.js");
-const { markResultsSeen } = await import("../src/desktop/run-summaries.js");
+const { markResultsSeen, runNotificationEvent } = await import("../src/desktop/run-summaries.js");
 const { REPORT_PAGE_CHARS } = await import("../src/run-report-text.js");
 
 beforeEach(() => removeTree(CONFIG_DIR));
@@ -268,6 +268,36 @@ test("a mission and two tasks keep separate histories and read positions across 
   assert.deepEqual(profiles.botChatDirectory.reports(bot.id).runs, []);
   assert.deepEqual(profiles.botsView().bots[0].runStarts, [mission]);
   assert.equal((await withBotKnowledge(bot.id, () => readResult({ id: bot.id }))).report, "3");
+});
+
+test("an old task notification addresses just its saved result without moving the first read position", async () => {
+  const bot = make("Scout"), job = task(bot);
+  const first = savedRun(job, 1, "First report");
+  const dir = join(SCHEDULE_RUNS_DIR, job.id);
+  const event = runNotificationEvent(job, { runRecord: join(dir, runStem(first) + ".md") });
+  for (let i = 2; i <= 5; i++) savedRun(job, i);
+  assert.deepEqual(event, { type: "open-run", jobId: job.id, botId: bot.id, thread: true, started: first });
+  assert.equal(desktop.newResultCount(job.id), 1);
+  const result = await reviewDetail([event.botId, event.jobId, runStem(event.started)].join("/"));
+  assert.equal(result.report, "First report");
+  assert.equal(desktop.newResultCount(job.id), 1);
+  assert.equal(fs.existsSync(join(dir, ".seen")), false);
+});
+
+test("notifications keep on-demand missions in chat and only forward validated run times to task threads", () => {
+  const job = { id: "abcdef12" };
+  const started = "2026-03-12T09:01:02.345Z";
+  const saved = { runRecord: join("private", runStem(started) + ".md") };
+  const thread = { type: "open-run", jobId: job.id, botId: null, thread: true };
+  assert.deepEqual(runNotificationEvent(job, saved), { ...thread, started });
+  assert.deepEqual(runNotificationEvent({ ...job, kind: "event" }, saved), { ...thread, started });
+  const mission = { ...job, kind: "bot" };
+  assert.deepEqual(runNotificationEvent(mission, saved), { ...thread, botId: job.id, thread: false });
+  assert.deepEqual(runNotificationEvent({ ...mission, missionThread: true }, saved), { ...thread, botId: job.id, started });
+  assert.deepEqual(runNotificationEvent(job), thread);
+  for (const runRecord of [null, 1, "notes.md", "2026-02-30T09-01-02-345Z.md"]) {
+    assert.deepEqual(runNotificationEvent({ ...job, ownerBotId: "unknown" }, { runRecord }), thread);
+  }
 });
 
 test("task read positions preserve old timestamps, serialize concurrent visits and recover damage", async () => {

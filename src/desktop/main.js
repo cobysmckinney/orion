@@ -19,8 +19,7 @@ import { createDesktopTransfers } from './data-move.js';
 import { createPstackImporter, pstackCatalog } from './pstack.js';
 import * as bots from './bots-data.js';
 import { hasTaskThread, ownerOf } from '../bot-tasks.js';
-import { isEventTask } from '../event-task.js';
-import { runStartedOf } from '../run-records.js';
+import { runNotificationEvent } from './run-summaries.js';
 import * as subagents from './subagents-data.js';
 import { createSignInStart } from './autostart.js';
 import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from '../attachment-limits.js';
@@ -213,18 +212,14 @@ async function withBackground(view) {
 const shownNotices = new Set();
 async function notifyRun({ title, message, job, result }) {
   if (!nativeNotifications || !Notification.isSupported()) return sendRunNotification({ title, message });
-  // The user may open a notification after another match. Only the run's
-  // validated timestamp crosses the bridge, never the local report path.
-  const started = isEventTask(job) && typeof result?.runRecord === 'string'
-    ? runStartedOf(basename(result.runRecord, '.md')) : null;
+  const event = runNotificationEvent(job, result);
   const notice = new Notification({ title, body: message });
   shownNotices.add(notice);
   const forget = () => shownNotices.delete(notice);
   notice.on('click', () => {
     forget();
     if (!bringWindowForward()) return;
-    const botId = bots.validBotId(ownerOf(job)) ? ownerOf(job) : null;
-    sendEvent({ type: 'open-run', jobId: job.id, botId, thread: hasTaskThread(job), ...(started && { started }) });
+    sendEvent(event);
   });
   notice.on('close', forget);
   notice.on('failed', () => { forget(); sendRunNotification({ title, message }).catch(() => {}); });

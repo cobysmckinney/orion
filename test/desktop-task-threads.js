@@ -1,7 +1,11 @@
 // Runs in the isolated desktop smoke fixture (--threads or --review).
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { nativeTheme } from 'electron';
 import { createBot } from '../src/bots.js';
+import { SCHEDULE_RUNS_DIR } from '../src/constants.js';
+import { newResultCount, runNotificationEvent } from '../src/desktop/run-summaries.js';
 import { addJob, updateJob } from '../src/schedule.js';
 import { writeRunRecord } from '../src/run-records.js';
 
@@ -15,10 +19,10 @@ export async function checkTaskThreads({ window, js, until, click, fill, send, s
     date.setDate(date.getDate() - days);
     date.setHours(8, 0, 0, 0);
     const started = date.toISOString();
-    writeRunRecord(job, { started, finished: started, outcome: 'Finished', reply });
-    return started;
+    const runRecord = writeRunRecord(job, { started, finished: started, outcome: 'Finished', reply });
+    return { started, notice: runNotificationEvent(job, { runRecord }) };
   }
-  const notify = job => window.webContents.send('orion:event', { type: 'open-run', thread: true, jobId: job.id, botId: job.ownerBotId ?? null });
+  const notify = event => window.webContents.send('orion:event', event);
   const refresh = () => window.webContents.send('orion:event', { type: 'schedule-changed' });
   const task = id => `.bot-panel [data-thread="${id}"]`;
   const text = selector => `document.querySelector(${JSON.stringify(selector)})?.textContent`;
@@ -26,20 +30,29 @@ export async function checkTaskThreads({ window, js, until, click, fill, send, s
   const input = "document.getElementById('input')";
   const link = '.turn .task-source';
   const draft = 'Keep this draft in Research.';
-  const newest = record(prices, 0, 'Atlas has it for $279 with free shipping. That’s $21 below your target.');
-  record(prices, 1, 'The lowest price was $309 at Atlas. Shipping was free.');
+  const oldest = record(prices, 3, 'The monitor was out of stock.');
   record(prices, 2, 'Atlas and Northline both listed it at $319.');
-  record(prices, 3, 'The monitor was out of stock.');
+  record(prices, 1, 'The lowest price was $309 at Atlas. Shipping was free.');
+  const { started: newest } = record(prices, 0, 'Atlas has it for $279 with free shipping. That’s $21 below your target.');
   record(other, 0, 'Unrelated weekly notes.');
   record(other, 7, 'The full report ends here. '.repeat(600) + 'Last page of the weekly report.');
   record(main, 0, 'A separate digest for Gizmo.');
   window.setContentSize(1320, 830);
   nativeTheme.themeSource = 'light';
   refresh();
-  await click(`#bots-list [data-bot-id="${bot.id}"] .chat-open`);
+  await until(`!!document.querySelector('#bots-list [data-bot-id="${bot.id}"] .chat-open')`);
+  // Click the first alert after three more runs, before visiting the thread.
+  notify(oldest.notice);
   await until(`${text('#chat-title')} === 'Research' && !!${input}`);
-  if (await js("document.getElementById('bot-panel-toggle').ariaExpanded !== 'true'")) await click('#bot-panel-toggle');
-  await until(`!!document.querySelector('${task(prices.id)}')`);
+  await until(`${text('.result-copy')}?.includes('out of stock')`);
+  assert.equal(await js("document.querySelector('.result-copy time').dateTime"), oldest.started);
+  assert.match(await js(text('.result-pager')), /1 of 4/);
+  await click(close);
+  await until("!document.querySelector('.bot-panel')");
+  await click('#bot-panel-toggle');
+  await until(`!!document.querySelector('${task(prices.id)} .thread-new')`);
+  assert.equal(newResultCount(prices.id), 1);
+  assert.equal(existsSync(join(SCHEDULE_RUNS_DIR, prices.id, '.seen')), false, 'the first visit did not move the read position');
   assert.doesNotMatch(await js(text('.chat') + " || document.getElementById('messages').textContent"), /Atlas has it|Unrelated weekly notes/);
   await click(task(prices.id));
   await until("document.querySelectorAll('.thread-results > li').length === 3");
@@ -52,6 +65,13 @@ export async function checkTaskThreads({ window, js, until, click, fill, send, s
   await until(`document.activeElement === document.querySelector('${task(prices.id)}')`);
   await until(`!document.querySelector('${task(prices.id)} .thread-new') && !!document.querySelector('${task(other.id)} .thread-new')`);
   await click('.bot-panel [aria-label="Close bot details"]');
+  await until("!document.querySelector('.bot-panel')");
+  // With no saved time a notice still opens the three latest results.
+  notify(runNotificationEvent(prices));
+  await until("document.querySelectorAll('.thread-results > li').length === 3");
+  assert.match(await js(text('.thread-results')), /Atlas has it[^]*\$309[^]*\$319/);
+  assert.doesNotMatch(await js(text('.thread-results')), /out of stock/);
+  await click(close);
   await until("!document.querySelector('.bot-panel')");
   await send('Did the monitor drop below $300 yet?');
   await until("!!document.querySelector('.turn:not(.turn-active) .answer, .message-error')");
@@ -98,7 +118,7 @@ export async function checkTaskThreads({ window, js, until, click, fill, send, s
   await until(`!document.querySelector('.bot-panel') && ${input}?.value === '${draft}'`);
   await click('#browser-toggle');
   await until("!!document.getElementById('browser-panel')");
-  notify(other);
+  notify(runNotificationEvent(other));
   await until(`${text('dialog.bot-panel[open] .thread-results')}?.includes('Unrelated weekly notes')`);
   assert.equal(await js(autoOpen), '1', 'a notification leaves automatic browser opening on');
   await until(`${text('.thread-results')}?.includes('Report page 1 of 2')`);
@@ -109,7 +129,7 @@ export async function checkTaskThreads({ window, js, until, click, fill, send, s
   await until(`!!document.querySelector('dialog.bot-panel[open] [data-thread="${other.id}"]')`);
   await click('.bot-panel [aria-label="Close bot details"]');
   assert.equal(await js(`${input}.value`), draft);
-  notify(main);
+  notify(runNotificationEvent(main));
   await until(`${text('.thread-results')}?.includes('A separate digest')`);
   assert.doesNotMatch(await js(text('#messages')), /A separate digest|Unrelated weekly notes/);
   await click(close);

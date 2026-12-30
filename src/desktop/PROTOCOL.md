@@ -283,11 +283,11 @@ next scheduled task from the same bot and task views as the sidebar, without
 waiting for either request. Selecting the next task opens its owner's schedule.
 
 While the desktop app runs the scheduler it raises each run's notification.
-Clicking sends the global event `open-run` with `{ jobId, botId, thread }`.
-For a scheduled task the renderer opens the owner's chat and its task history.
-An event trigger's notification also carries the saved report's ISO `started`
-time, so a later match can't change which result opens.
-For an on-demand mission it opens the bot's chat.
+Clicking sends the global event `open-run` with `{ jobId, botId, thread, started? }`.
+For a task with a history, including an event trigger or scheduled mission,
+the renderer opens the owner's chat and the report identified by its ISO
+`started` time. If the notification lacks a valid start time, the task's
+history opens instead. An on-demand mission without a history opens the bot's chat.
 
 Global (not per chat) on `window.orion`: `getSettings()`,
 `saveSettings(values)`, `providers()`, `saveProvider(fields)`, `deleteProvider(id)`,
