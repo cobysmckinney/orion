@@ -243,8 +243,10 @@ test(`the uninstaller's administrator's steps run after the PowerShell that star
     { encoding: "utf8", windowsHide: true, env: { ...process.env, ORION_ADMIN_STEPS: Buffer.from(steps, "utf16le").toString("base64") } });
   assert.equal(started.status, 0, started.stdout + started.stderr);
   assert.equal(existsSync(said), false, "not yet: the starting PowerShell does not wait for them");
-  for (let waited = 0; waited < 60 && !existsSync(said); waited++) await new Promise((done) => setTimeout(done, 500));
-  assert.match(readFileSync(said, "utf8").trim(), /^\d+$/, "the steps ran");
+  // Set-Content creates the file before it writes: wait for the text, not the file.
+  const written = () => { try { return readFileSync(said, "utf8").trim(); } catch { return ""; } };
+  for (let waited = 0; waited < 60 && !written(); waited++) await new Promise((done) => setTimeout(done, 500));
+  assert.match(written(), /^\d+$/, "the steps ran");
   const uninstall = read("src/update/uninstall.js");
   assert.doesNotMatch(/function runAdminSteps[\s\S]*?\n\}/.exec(uninstall)[0], /detached/, "a detached PowerShell runs nothing");
 });

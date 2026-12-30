@@ -137,7 +137,7 @@ function runTask(task, type = 'run') {
       demo.hidden = false;
       demo.src = demo.src;
     }
-    waitForStart();
+    waitForLoad();
     return;
   }
   playPendingTask();
@@ -154,6 +154,15 @@ function playPendingTask() {
   demo.contentWindow.postMessage({
     source: 'edith-site', type, requestId, scenario: task.dataset.scenario,
   }, location.origin);
+}
+function waitForLoad() {
+  clearTimeout(startTimeout);
+  startTimeout = setTimeout(() => {
+    // Keep the choice: a slow connection can still finish loading the frame.
+    const choice = queuedReplay;
+    demoFailed();
+    queuedReplay = choice;
+  }, 60_000);
 }
 function waitForStart() {
   // An iframe can fire load even for an error page or a missing script.
@@ -172,8 +181,10 @@ function demoFailed() {
 }
 function demoReady() {
   if (!demo.contentDocument) return demoFailed();
-  if (demo.hidden || demo.contentDocument.URL === 'about:blank') return;
+  if (demo.contentDocument.URL === 'about:blank') return;
   demoLoaded = true;
+  demo.hidden = false;
+  demoError.hidden = true;
   playPendingTask();
   wake();
 }

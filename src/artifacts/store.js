@@ -60,8 +60,10 @@ function nextArtifactId(state) {
 }
 
 // Adds an artifact, or records a new version of the one already at this
-// path. The oldest record is dropped past MAX_ARTIFACTS (its file stays).
-export function registerArtifact(state, { kind, title, path, bytes = 0, shown = false, comparison }, now = Date.now()) {
+// path. Showing a file again whose bytes are the ones recorded (revision, the
+// SHA-256 of its content) is not a new version, so nothing tied to this one
+// changes (#1555). The oldest record is dropped past MAX_ARTIFACTS (its file stays).
+export function registerArtifact(state, { kind, title, path, bytes = 0, shown = false, comparison, revision = null }, now = Date.now()) {
   const existing = state.items.find((item) => samePath(item.path, path));
   if (existing) {
     // Showing a prior output again does not change where it came from.
@@ -70,12 +72,18 @@ export function registerArtifact(state, { kind, title, path, bytes = 0, shown = 
     // an ordinary page over a report removes its refresh action.
     if (comparison !== undefined || existing.path !== path || kind !== "html") delete existing.comparison;
     if (comparison) existing.comparison = comparison;
-    Object.assign(existing, { kind, path, title: title ? cleanTitle(title, existing.title) : existing.title, bytes, version: existing.version + 1, updatedAt: now });
+    const unchanged = shown && revision !== null && existing.revision === revision && existing.path === path && existing.kind === kind;
+    if (title) existing.title = cleanTitle(title, existing.title);
+    if (unchanged) return existing;
+    Object.assign(existing, { kind, path, bytes, version: existing.version + 1, updatedAt: now });
+    if (revision) existing.revision = revision;
+    else delete existing.revision;
     return existing;
   }
   const record = { id: nextArtifactId(state), kind, title: title ? cleanTitle(title, basename(path)) : basename(path).slice(0, MAX_TITLE_CHARS), path, bytes, version: 1, createdAt: now, updatedAt: now };
   if (shown) record.shown = true;
   if (comparison) record.comparison = comparison;
+  if (revision) record.revision = revision;
   state.items.push(record);
   while (state.items.length > MAX_ARTIFACTS) state.items.shift();
   return record;
@@ -98,17 +106,18 @@ export async function announceArtifact(state, record, { show = true, card = true
 // it is a kind the panel shows, it becomes an artifact of the chat and is
 // shown. featureStates: the chat's feature states. Returns its record, or
 // null when the file is not a kind Gizmo shows.
-export function offerArtifact(featureStates, { path, bytes = 0 } = {}) {
+export function offerArtifact(featureStates, { path, bytes = 0, revision } = {}) {
   const state = featureStates?.artifacts;
   const kind = artifactKindOf(path);
   if (!state || !kind || typeof path !== "string" || !isAbsolute(path)) return null;
-  const record = registerArtifact(state, { kind, title: null, path, bytes });
+  const record = registerArtifact(state, { kind, title: null, path, bytes, revision });
   // Keep transient display state out of the saved record.
   return { ...record, preview: announceArtifact(state, record) };
 }
 
 // --- Saved with the session ---------------------------------------------------
 
+const isRevision = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 const number = (value, fallback) => (Number.isFinite(value) && value >= 0 ? value : fallback);
 
 function savedRecord(entry) {
@@ -120,12 +129,12 @@ function savedRecord(entry) {
   const { owner, conversationId, revision } = entry.comparison ?? {};
   const comparison = entry.kind === "html" && (owner === null || isBotId(owner)) &&
     typeof conversationId === "string" && SESSION_ID_PATTERN.test(conversationId) &&
-    typeof revision === "string" && /^[0-9a-f]{64}$/.test(revision);
+    isRevision(revision);
   return { id: entry.id, kind: entry.kind, title: cleanTitle(entry.title, basename(entry.path)), path: entry.path, bytes: number(entry.bytes, 0),
     ...(comparison && { comparison: { owner, conversationId, revision } }),
     version: Number.isSafeInteger(entry.version) && entry.version > 0 ? entry.version : 1,
     createdAt: number(entry.createdAt, 0), updatedAt: number(entry.updatedAt, 0), ...(entry.shown === true && { shown: true }),
-    ...(notes.length && { notes }) };
+    ...(isRevision(entry.revision) && { revision: entry.revision }), ...(notes.length && { notes }) };
 }
 
 // A saved list from an untrusted session file. A malformed entry is dropped;

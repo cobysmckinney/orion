@@ -20,6 +20,15 @@ test("a nightly is cut from next unless either channel already serves the commit
   assert.equal(again.tag, "nightly-20261201-0123456");
 });
 
+// A draft has no git tag (#1553).
+test("a draft left by another commit takes the day's tag; a retry of the same commit keeps its own", () => {
+  const plan = (release) => planRelease({ event: "schedule", commit, manifests: { stable: null, beta: null }, today: "20261230", releases: [release] }).tag;
+  const draft = { tag: "nightly-20261230", target: "f".repeat(40), draft: true };
+  assert.equal(plan(draft), "nightly-20261230-0123456");
+  assert.equal(plan({ ...draft, target: commit }), "nightly-20261230");
+  assert.equal(plan({ ...draft, tag: "nightly-20261229" }), "nightly-20261230");
+});
+
 test("the schedule respects a beta withdrawal until a new commit or an explicit release", () => {
   for (const action of ["pause", "rollback"]) {
     const args = { commit, today: "20261201", manifests: { stable: null, beta: other },

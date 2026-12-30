@@ -148,7 +148,7 @@ export function installRecovery(ctx) {
     const state = sessionState(messages);
     state.replyRecords = recoveryReplies(ctx, pending);
     return dependencies.scheduledJob
-      ? { ...state, scheduled: dependencies.scheduledJob, scheduledBot: dependencies.scheduledBot } : state;
+      ? { ...state, scheduled: dependencies.scheduledJob, scheduledBot: dependencies.scheduledBot, automaticRun: dependencies.automaticRun } : state;
   }
 
   // Only a successful, complete checkpoint can stand in for a save at quit.

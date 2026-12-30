@@ -13,6 +13,7 @@ import {
 import { ARTIFACT_TYPES, ARTIFACT_KINDS, CREATABLE_TYPES } from "../artifacts/kinds.js";
 import { CHART_TYPES, PPTX_LIMITS } from "../artifacts/pptx-writer.js";
 import { PDF_PAGE_SIZES, previewResult } from "../artifacts/host.js";
+import { contentRevision } from "../artifacts/file-identity.js";
 import { readPreview } from "../artifacts/preview.js";
 import {
   announceArtifact, createArtifactState, findArtifact, listArtifacts, registerArtifact, resetArtifacts, restoreArtifacts, saveArtifacts,
@@ -122,7 +123,7 @@ export async function createArtifactTool(args = {}, context = {}) {
     path: written.path, outcome_unknown: true,
     error: "The file changed immediately after saving. Check the current file before trying again.",
   };
-  const record = { ...registerArtifact(context.state, { kind: request.type, title: request.title, path: written.path, bytes: written.bytes,
+  const record = { ...registerArtifact(context.state, { kind: request.type, title: request.title, path: written.path, bytes: written.bytes, revision: written.revision,
     comparison: written.facts.same_bytes === true ? context.comparison ?? null : null }) };
   recordDiagnostic("artifact_created", { kind: request.type, bytes: written.bytes });
   const preview = await previewResult(announceArtifact(context.state, record), record, context);
@@ -147,7 +148,10 @@ export async function showArtifactTool(args = {}, context = {}) {
   let file;
   try { file = checkShowRequest(args); }
   catch (error) { return refusal(error); }
-  const record = { ...registerArtifact(context.state, { kind: file.kind, title: file.title, path: file.path, bytes: file.bytes, shown: true }) };
+  const revision = await contentRevision(file.path, context.signal);
+  // A stopped call must not list anything in a chat that has moved on.
+  context.signal?.throwIfAborted();
+  const record = { ...registerArtifact(context.state, { kind: file.kind, title: file.title, path: file.path, bytes: file.bytes, revision, shown: true }) };
   const [preview, outline] = await Promise.all([
     previewResult(announceArtifact(context.state, record, { previewOnly: true }), record, context), outlineOf(record, context.signal),
   ]);
