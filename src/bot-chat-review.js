@@ -3,15 +3,16 @@
 // in a bot's chat is queued (src/bots.js: recordChatExchange) and, once the
 // chat has been quiet for a while, ONE background model call reads the queue
 // against the notebook and returns either "NO CHANGE" or the complete updated
-// notebook. The update is validated like any notebook write, the version it
-// replaces is kept for undo, and the chat shows what was learned.
+// notebook. Suggest mode puts the validated change in the bot's review
+// queue. Automatic changes keep the version they replaced for undo.
 //
 // A review never overlaps a turn of its chat (it is paused when one starts),
 // never overwrites a notebook that changed while it ran, and is skipped when
 // learning is off (LEARNING=off). Whatever stays queued is shown to the bot's
 // next unattended run instead (botRunPrompt).
-import { findBot, readNotebook, writeNotebook, pendingChat, clearPendingChat, markChatReviewed, chatExchangeLines, MAX_NOTEBOOK_CHARS } from "./bots.js";
-import { readLearningConfig } from "./learning/state.js";
+import { findBot, notebookInfo, notebookVersion, validateNotebook, writeNotebook, pendingChat, clearPendingChat, markChatReviewed, chatExchangeLines, MAX_NOTEBOOK_CHARS } from "./bots.js";
+import { withBotKnowledge } from "./bot-knowledge.js";
+import { readLearningConfig, takeReflectionSlot, queueSuggestion } from "./learning/state.js";
 import { recordDiagnostic } from "./diagnostics.js";
 
 export const REVIEW_IDLE_MS = 90_000;
@@ -76,6 +77,8 @@ export function parseReview(text) {
 // callModel(prompt, signal, { maxTokens }) resolves { text }.
 // Resolves { status, ... }:
 //   none        nothing is queued
+//   off, daily_limit, queue_full   the exchanges stay queued
+//   queued      a change awaits approval on this bot's Skills page
 //   unchanged   the chat held nothing new; the queue is cleared
 //   updated     the notebook was rewritten ({ summary, name, version: the
 //               notebookVersion it now has }); queue cleared
@@ -84,26 +87,44 @@ export function parseReview(text) {
 //   rejected    the proposed notebook is not valid ({ reason }); the queue
 //               stays for the next run, marked reviewed so it is not
 //               proposed again until something new is said
-export async function reviewBotChat(id, { callModel, signal }) {
+export async function reviewBotChat(id, { callModel, signal, readConfig = readLearningConfig }) {
   const bot = findBot(id);
   const exchanges = bot ? pendingChat(id) : [];
   if (!exchanges.some((entry) => !entry.reviewed)) return { status: "none" };
+  const { mode, dailyLimit } = readConfig();
+  if (mode === "off") return { status: "off" };
   const through = exchanges.at(-1);
-  const notebook = readNotebook(id);
+  const { text: notebook, revision } = notebookInfo(id);
+  signal?.throwIfAborted();
+  if (!takeReflectionSlot(dailyLimit)) return { status: "daily_limit" };
   const reply = await callModel(reviewPrompt(bot, notebook, exchanges), signal, { maxTokens: REVIEW_MAX_TOKENS });
   signal?.throwIfAborted();
+  // A review can lose permission while waiting, never gain it. Even
+  // NO CHANGE would discard the exchanges the reviewer saw.
+  const latest = readConfig().mode;
+  if (latest === "off") return { status: "off" };
   const proposal = parseReview(reply?.text);
   if (!proposal) return { status: "unreadable" };
   // "No change" can mean the notebook already contained the lesson.
   // An edit while the review ran may have removed it.
-  if (!proposal.change) {
-    if (readNotebook(id) !== notebook) return { status: "conflict" };
+  if (notebookVersion(id) !== revision) return { status: "conflict" };
+  if (!proposal.change || proposal.notebook === notebook) {
     clearPendingChat(id, through);
     return { status: "unchanged" };
   }
-  let written;
-  try { written = writeNotebook(id, proposal.notebook, { by: "review" }, notebook); }
+  let text;
+  try { text = validateNotebook(proposal.notebook); }
   catch (error) { markChatReviewed(id, through); return { status: "rejected", reason: error.message }; }
+  if (mode === "suggest" || latest === "suggest") {
+    const queued = withBotKnowledge(id, () => queueSuggestion({ kind: "notebook", botId: id, notebook: text,
+      expectedNotebookRevision: revision }, { ifRoom: true }));
+    if (!queued) return { status: "queue_full" };
+    // The suggestion now holds the lesson. Do not also send the exchange
+    // to a run that could save it before the user makes a decision.
+    clearPendingChat(id, through);
+    return { status: "queued", name: bot.name, suggestionId: queued.id };
+  }
+  const written = writeNotebook(id, text, { by: "review" }, revision);
   if (written.conflict !== undefined) return { status: "conflict" };
   clearPendingChat(id, through);
   return written.changed ? { status: "updated", summary: proposal.summary, name: bot.name, version: written.noticeVersion } : { status: "unchanged" };
@@ -124,13 +145,18 @@ export function botChatReviewsIdle() { return Promise.allSettled([...inflight]).
 export function createChatReviewer({ idleMs = REVIEW_IDLE_MS, readConfig = readLearningConfig } = {}) {
   const state = { timer: null, controller: null, running: null, botId: null, hooks: null, closed: false };
 
-  function report(result, hooks) {
+  function report(result, hooks, botId) {
     recordDiagnostic("bot_chat_review", { outcome: result.status });
     if (result.status === "updated") {
       // version: which notebook this notice is about. Its Undo is refused
       // once the notebook is no longer that one (restorePreviousNotebook).
-      hooks.notify?.({ kind: "notebook", status: "applied", action: "updated", name: state.botId, version: result.version ?? null,
+      hooks.notify?.({ kind: "notebook", status: "applied", action: "updated", name: botId, version: result.version ?? null,
         text: `${result.name} updated its notebook${result.summary ? `: ${result.summary}` : "."}` });
+    } else if (result.status === "queued") {
+      hooks.notify?.({ kind: "notebook", status: "queued", action: "update", name: botId, suggestionId: result.suggestionId,
+        text: `${result.name} suggested a notebook update. Review it on this bot’s Skills page.` });
+    } else if (result.status === "queue_full") {
+      hooks.activity?.("This bot’s suggestion queue is full. Review pending suggestions in Skills or Memory.", "warning");
     } else if (result.status === "rejected") {
       hooks.activity?.(`Bot notebook review: the proposed notebook was refused (${result.reason}); nothing was changed.`, "warning");
     }
@@ -138,12 +164,13 @@ export function createChatReviewer({ idleMs = REVIEW_IDLE_MS, readConfig = readL
 
   async function review() {
     const { botId, hooks } = state;
-    if (state.closed || !botId || !hooks?.callModel || readConfig().mode === "off") return null;
+    if (state.closed || !botId || !hooks?.callModel) return null;
     const controller = new AbortController();
     state.controller = controller;
     try {
-      const result = await reviewBotChat(botId, { callModel: hooks.callModel, signal: controller.signal });
-      report(result, hooks);
+      const result = await reviewBotChat(botId, { callModel: hooks.callModel, signal: controller.signal, readConfig });
+      if (result.status === "off") return null;
+      report(result, hooks, botId);
       return result;
     } catch (error) {
       if (!controller.signal.aborted) {
