@@ -192,7 +192,7 @@ Choose **Notifications** when creating or editing a recurring task. Every run st
 - **Always** sends an alert after every run. Existing tasks start here.
 - **Changes only** waits for a difference after the first verified check. Gizmo also alerts you if it cannot make a reliable comparison or something needs your attention.
 - **Attention only** alerts you to problems, requests for review and outstanding work.
-- **Daily digest** counts runs, changes and alerts. The first run at least 24 hours after the count starts delivers the digest. Open **Task history → Latest digest** for up to six distinct recent results. Problems and outstanding work still alert you right away.
+- **Daily digest** counts runs, changes and alerts. The first run starts the count. The first run to finish on a later local date delivers the digest, including that run. Open **Task history → Latest digest** for up to six distinct recent results. Problems and outstanding work still alert you right away.
 
 ### Set up a daily brief
 

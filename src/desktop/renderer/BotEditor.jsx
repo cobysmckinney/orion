@@ -280,7 +280,7 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
         always: 'Get a notification after each run. Every run saves a report.',
         changes: 'The first verified check sets a baseline. Get alerts for changes, incomplete checks or work needing attention.',
         attention: 'Only alert for problems, requests for review or outstanding work. Reports stay available.',
-        digest: 'Get a digest on the first run after 24 hours. See its results in Task history. Problems and open work still alert right away.',
+        digest: 'Get a digest when the first run of a new local day finishes. See results in Task history. Problems and open work still alert right away.',
       }[form.notificationMode]}>
         <Select {...input('notificationMode')}>
           {Object.entries(NOTIFICATION_MODES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}

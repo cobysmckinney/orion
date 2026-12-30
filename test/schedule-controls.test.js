@@ -56,6 +56,8 @@ test('a recurring task editor offers all four notification choices and a separat
   const editor = markup(TaskEditor, { entry: { type: 'task', item: job }, owner, host });
   for (const mode of ['Always', 'Changes only', 'Attention only', 'Daily digest']) assert.ok(editor.includes(mode), mode);
   assert.match(editor, /<option value="digest" selected="">Daily digest/);
+  assert.match(editor, /first run of a new local day/);
+  assert.doesNotMatch(editor, /first run after 24 hours/);
   assert.match(markup(ScheduleHistory, { job }), /<summary>Task history<\/summary>/);
 });
 
