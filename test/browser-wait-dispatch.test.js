@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
 import { approvingUi } from "./helpers/agent-ui.js";
@@ -82,6 +82,28 @@ test("an ongoing browser download can be waited on again even with identical pro
   const actions = snapshot.replyRecords.at(-1).actions.filter(action => action.tool === "browser");
   assert.deepEqual(actions.map(action => action.state), Array(6).fill("completed"));
   assert.ok(existsSync(join(workspace, path)));
+});
+
+test("a saved wait keeps the download pending through repeated reads and holds the dependent write (#1106, #1192)", async t => {
+  const progress = { ...timedOut, download: { state: "progressing", bytes: 50 }, details: Array(800).fill("x".repeat(100)) };
+  const path = "after-saved-download", early = "before-saved-download";
+  let attempts = 0;
+  const { results, steps } = await run(t, () => ++attempts < 5 ? progress
+    : { ok: true, satisfied: true, download: { state: "completed" } },
+  calls(download, ["make_directory", { path: early }]), calls(download), calls(download), calls(download),
+  calls(download, ["make_directory", { path }]));
+  assert.equal(attempts, 5);
+  assert.equal(results[1].not_executed, true);
+  assert.equal(existsSync(join(workspace, early)), false);
+  assert.equal(existsSync(join(workspace, path)), true);
+  assert.ok(steps.every(step => step.ok));
+  const waits = results.filter(result => result.timed_out);
+  assert.equal(waits.length, 4);
+  for (const result of waits) {
+    assert.equal(toolResultState(result, { name: "browser", args: download[1] }), "waiting");
+    assert.equal(result.gizmo_note, undefined);
+    assert.deepEqual(JSON.parse(readFileSync(result.full_output_path, "utf8")), progress);
+  }
 });
 
 test("a completed browser wait with an unmet condition keeps the read and skips the next change (#1106)", async t => {

@@ -42,10 +42,45 @@ const SWEEP_INTERVAL_MS = 60 * 60_000;
 export const STORED_RESULT_NOTE = "This result was too long to send whole: the complete text is saved at full_output_path. " +
   "Read the part you need with read_file (start_line; the outline gives line numbers) or find it with search_files, instead of running the call again.";
 
+// When a custom payload can't be shortened, its file is the payload.
+// Keep the fields used by toolResultState, feature waits and task evidence
+// so an export, a helper's changes or an interruption keeps its outcome.
+const RECEIPT_FIELDS = ["ok", "error", "exit_code", "not_executed", "denied", "approval_status", "outcome_unknown",
+  "cancelled", "interrupted", "timeout", "timed_out", "satisfied", "tab_closed", "download",
+  "blocked_by_unknown", "blocked_by_running", "blocked_by_verification", "blocked_by_update", "blocked_retries",
+  "action", "status", "path", "source", "destination", "saved_path", "revision", "artifact", "exists", "receipts",
+  "complete", "partial", "incomplete", "http_status", "bodyUnavailable", "sign_in_required", "sign_in_expired", "missing_permission",
+  "full_output_truncated", "result_omitted", "tool_group_loaded", "gizmo_note"];
+
+function operationReceipt(result) {
+  const fields = result.action === "agent_report" ? [...RECEIPT_FIELDS, "changes"] : RECEIPT_FIELDS;
+  return Object.freeze(Object.fromEntries(fields.filter(key => Object.hasOwn(result, key)).map(key => [key, result[key]])));
+}
+
+// A mixed result may still fit as a shorter text and a shorter list. Only
+// fall back to its receipt once those previews have all been tried.
+function withSavedReceipt(preview, receipt, note, limit) {
+  if (!preview.result_omitted || !preview.full_output_path || receipt.result_omitted) return preview;
+  const { full_output_path, full_output_chars } = preview;
+  const saved = { ...receipt, full_output_path, full_output_chars, truncated: true };
+  if (note) saved.full_output_note = note;
+  if (JSON.stringify(saved).length <= limit) return saved;
+  // A long error is still an error. Preview it only if our own saved
+  // file contains the complete message.
+  if (typeof saved.error === "string" && !saved.full_output_truncated && note === STORED_RESULT_NOTE) {
+    saved.error = textPreview(saved.error, OTHER_HEAD_CHARS, OTHER_TAIL_CHARS);
+    if (JSON.stringify(saved).length <= limit) return saved;
+  }
+  delete saved.full_output_note;
+  // If per-operation receipts themselves cannot fit, keep the unknown
+  // outcome and the retry guard, with the file available to inspect (#646).
+  return JSON.stringify(saved).length <= limit ? saved : preview;
+}
+
 // A page of a source the model can read again: a file read by lines, a
 // list or document read by items, output a tool already saved whole.
 function readableAgain(result) {
-  if (typeof result.full_output_path === "string") return true;
+  if (typeof result.full_output_path === "string" && result.full_output_path) return true;
   if (typeof result.path !== "string") return false;
   return Number.isInteger(result.start_line) || Number.isInteger(result.start);
 }
@@ -207,10 +242,19 @@ function previewForFile(text, path, limit) {
 // The result as one request carries it: itself when it is small enough,
 // else shortened or saved and previewed (see the top of this file). Never
 // throws: when saving fails, the result is shortened instead.
-export function referenceLargeResult(result, { conversationId, tool, limit = SENT_RESULT_CHARS, root = TOOL_RESULTS_DIR, now = new Date() } = {}) {
+export function referenceLargeResult(result, options = {}) {
+  const { limit = SENT_RESULT_CHARS } = options;
   let text;
   try { text = JSON.stringify(result); } catch { return boundToolResult(result, limit); }
   if (text === undefined || text.length <= limit) return result;
+  const receipt = isRecord(result) ? operationReceipt(result) : null;
+  const preview = saveOrShorten(result, text, limit, options);
+  if (!receipt) return preview;
+  const note = preview.full_output_path === result.full_output_path ? result.full_output_note : STORED_RESULT_NOTE;
+  return withSavedReceipt(preview, receipt, note, limit);
+}
+
+function saveOrShorten(result, text, limit, { conversationId, tool, root = TOOL_RESULTS_DIR, now = new Date() }) {
   if (!isRecord(result) || readableAgain(result)) return boundToolResult(result, limit);
   try {
     const file = resultFile({ conversationId, tool, root, now });
