@@ -18,10 +18,12 @@ const sources = {
 };
 
 function incomplete(result, paged, pageFailures) {
-  if (result?.denied || result?.not_executed || result?.outcome_unknown) return true;
-  // The final source checks decide whether an unavailable or clipped
-  // Graph page was recovered. Keep all other signals of incomplete work.
-  if (paged && pageFailures?.has(result)) return partialSource({ ...result, truncated: false }, true);
+  // Final page coverage settles the Graph error or clipping. Still check
+  // the rest of the receipt for a refusal, an unknown outcome or other gaps.
+  if (paged && pageFailures?.has(result)) {
+    const remaining = { ...result, error: undefined, truncated: false };
+    return isToolFailure(remaining) || partialSource(remaining, true);
+  }
   return isToolFailure(result) || unavailableSource(result) || partialSource(result, paged);
 }
 

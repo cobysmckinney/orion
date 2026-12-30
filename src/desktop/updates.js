@@ -532,10 +532,13 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   // "Try again": forgets that the active release did not start and starts it.
   function retryRelease() {
     if (!fallback()) throw new Error("No release is waiting to be tried again.");
+    // The desktop may refuse the restart if its chats cannot be saved.
+    // Only an accepted restart can clear the fallback. The new process
+    // starts after shutdown, once this call has returned.
+    restart();
     clearFallback(records);
     fallbackNotice = false;
     recordDiagnostic("update_retry", {});
-    restart();
     return view();
   }
 
@@ -548,8 +551,8 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
 
   function restartNow() {
     if (!readyRelease()) throw new Error("No update is ready to start.");
-    recordDiagnostic("update_restart", {});
     restart();
+    recordDiagnostic("update_restart", {});
     return view();
   }
 

@@ -23,28 +23,28 @@ export async function printHtmlToPdf(artifacts, html, options, { signal } = {}) 
   await artifacts.ready;
   // Stopped while the session got ready: the abort listener below would not hear it.
   signal?.throwIfAborted();
+  let window, timer, onAbort;
   const published = artifacts.publish({ body: html, type: "text/html; charset=utf-8", csp: HTML_ARTIFACT_CSP }, "print.html");
-  const window = new BrowserWindow({ show: false, width: 1100, height: 1400, skipTaskbar: true, title: "Gizmo PDF",
-    webPreferences: artifactWebPreferences(artifacts.session, { backgroundThrottling: false }) });
-  let timer, onAbort;
-  const stopped = new Promise((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error("The page took too long to print. Simplify it (a script may never finish) and try again.")), PRINT_TIMEOUT_MS);
-    onAbort = () => reject(signal.reason ?? new Error("Cancelled."));
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-  const print = async () => {
-    lockPage(window.webContents);
-    await window.webContents.loadURL(published.url);
-    try { await window.webContents.executeJavaScript(SETTLE_SCRIPT, true); } catch { /* print what is there */ }
-    return window.webContents.printToPDF(pdfSettings(options));
-  };
   try {
+    window = new BrowserWindow({ show: false, width: 1100, height: 1400, skipTaskbar: true, title: "Gizmo PDF",
+      webPreferences: artifactWebPreferences(artifacts.session, { backgroundThrottling: false }) });
+    const stopped = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("The page took too long to print. Simplify it (a script may never finish) and try again.")), PRINT_TIMEOUT_MS);
+      onAbort = () => reject(signal.reason ?? new Error("Cancelled."));
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+    const print = async () => {
+      lockPage(window.webContents);
+      await window.webContents.loadURL(published.url);
+      try { await window.webContents.executeJavaScript(SETTLE_SCRIPT, true); } catch { /* print what is there */ }
+      return window.webContents.printToPDF(pdfSettings(options));
+    };
     const bytes = await Promise.race([print(), stopped]);
     return Buffer.from(bytes);
   } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", onAbort);
     published.withdraw();
-    if (!window.isDestroyed()) window.destroy();
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+    if (window && !window.isDestroyed()) window.destroy();
   }
 }

@@ -126,7 +126,7 @@ function sameReview(item, entry) {
   if (entry.kind === "memory") return item.expectedMemoryRevision === entry.expectedMemoryRevision &&
     isDeepStrictEqual(item.memory, entry.memory);
   if (entry.kind === "archive") return item.name === entry.name && item.expected?.revision === entry.expected?.revision &&
-    item.lastUsed === entry.lastUsed;
+    item.lastUsed === entry.lastUsed && item.lastActivity === entry.lastActivity;
   return entry.kind === "merge" && item.into === entry.into && isDeepStrictEqual(item.from, entry.from) &&
     isDeepStrictEqual(item.expected, entry.expected) && isDeepStrictEqual(item.skill, entry.skill);
 }
