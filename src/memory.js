@@ -219,6 +219,7 @@ export function readMemory(name) {
 
 // A request uses one consistent read for its index, changes and excerpts.
 // The opaque token lets a turn reuse its ranking without holding the files.
+// A pending review reserves even hidden names against a concurrent Forget.
 export function memoryView({ reserveNames } = {}) {
   const stored = listMemories();
   if (reserveNames) for (const memory of stored) reserveNames.add(memory.name);

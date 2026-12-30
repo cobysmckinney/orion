@@ -16,6 +16,7 @@ import { SKILL_FIELD_LIMITS, REQUIRED_SKILL_FIELDS, MAX_SKILL_CHARS } from "./sk
 export const UNUSED_DAYS = 60;
 const MAX_MERGE_CANDIDATES = 40;
 const MAX_MERGES = 5;
+const SKIPPED = Symbol("review request skipped");
 // How much of each skill the first call is shown: enough to tell which
 // describe the same procedure, never enough to write a merge from.
 const EXCERPT_CHARS = 1_200;
@@ -186,6 +187,7 @@ async function writeMerge(group, callModel, signal, limit) {
   if (!sources) return { held: true };
   const reply = await callModel(mergePrompt(group, sources), signal);
   signal?.throwIfAborted?.();
+  if (reply === SKIPPED) return { held: true };
   const skill = parseMergeReply(reply?.text, group.into, invalidReply);
   if (!skill) return { held: false };
   // The model can have missed a correction to either the skill it would
@@ -198,14 +200,18 @@ async function writeMerge(group, callModel, signal, limit) {
   return { held: true, complete: sources.complete, merge: { into: group.into, from: group.from, skill, reason, expected } };
 }
 
-// Each group commits independently. If a later request or write fails,
-// report what is already saved without treating the pass as complete.
+function hasReviewOutcome(results) {
+  return Boolean(results.merged.length || results.archived.length || results.suggested || results.duplicates || results.deferred);
+}
+
+// Each group commits independently. A later failure must still report
+// pending and deferred decisions, even if this pass saved nothing.
 export async function runCurator(options) {
   const results = { merged: [], archived: [], suggested: 0, rejected: 0, unused: [], requests: 0 };
   try {
     return await curate(options, results);
   } catch (error) {
-    if (!results.merged.length && !results.archived.length && !results.suggested) throw error;
+    if (!hasReviewOutcome(results)) throw error;
     results.text = changeSummary(results, "The skill review stopped early.");
     // Live callers can show both the saved changes and the original error.
     // Preserve provider failures and the caller's cancellation unchanged.
@@ -221,7 +227,8 @@ export async function runCurator(options) {
 // callModel(prompt, signal) -> { text }. Returns null if a model review
 // needs a slot and the daily limit has been reached.
 async function curate({ skills, callModel, signal, mode = "auto", readMode = () => mode,
-  reviewBudget = configuredReviewBudget, dailyLimit, now = Date.now() }, results) {
+  reviewBudget = configuredReviewBudget, dailyLimit, readDailyLimit = () => dailyLimit,
+  withModel = (_signal, run) => run(), now = Date.now() }, results) {
   // A change of settings can narrow the original permission, even on a
   // pass with no model call. Never promote a suggestions-only pass to auto.
   let permitted = mode;
@@ -239,9 +246,20 @@ async function curate({ skills, callModel, signal, mode = "auto", readMode = () 
     else if (status === "duplicate") results.duplicates = (results.duplicates ?? 0) + 1;
     else results.deferred = (results.deferred ?? 0) + 1;
   }
+  // A different chat may own the provider. Reserve only when admitted,
+  // once per review, and count each request at the point it is dispatched.
   function request(prompt, signal) {
-    results.requests++;
-    return callModel(prompt, signal);
+    return withModel(signal, () => {
+      if (currentMode() === "off") return SKIPPED;
+      if (reviewChars(prompt) > reviewBudget()) throw new Error("The model's input limit changed. Try the skill review again.");
+      if (!results.requests) {
+        const limit = readDailyLimit();
+        signal?.throwIfAborted();
+        if (!reserveCuration(limit)) return SKIPPED;
+      }
+      results.requests++;
+      return callModel(prompt, signal);
+    });
   }
   if (currentMode() === "off") return { ...results, text: "Learning is off." };
   const records = learnedSkillRecords(skills);
@@ -251,9 +269,9 @@ async function curate({ skills, callModel, signal, mode = "auto", readMode = () 
     ? mergeCandidates(records, reviewBudget()) : { candidates: [] };
   let groups = [];
   if (candidates.length >= 2 && currentMode() !== "off") {
-    if (!reserveCuration(dailyLimit)) return null;
     const reply = await request(prompt, signal);
     if (currentMode() !== "off") {
+      if (reply === SKIPPED) return null;
       groups = parseCuratorReply(reply?.text, candidates.map(record => record.name), invalidReply);
       if (next !== undefined) results.compared = candidates.length;
     }
@@ -313,7 +331,7 @@ function curatorSummary(results, total, mode) {
   }
   const parts = [changeSummary(results, intro)];
   if (mode === "off") parts.push("Learning is off.");
-  else if (!results.merged.length && !results.archived.length && !results.suggested && !results.duplicates && !results.deferred) {
+  else if (!hasReviewOutcome(results)) {
     parts.push(results.unused.length ? `Unused: ${results.unused.join(", ")}.` : "Nothing to change.");
   }
   return parts.join(" ");

@@ -56,7 +56,7 @@
 //                notebook), so they never leave a task with an unverified action.
 //   readOnly:   names of its tools that never change anything (may run in parallel)
 //   handlers:    { toolName: (args, context) => result } where context has
-//                { signal, state, featureStates, agentId, ui, headless, allows, prompt, holdDeadline, subagent, chatId };
+//                { signal, state, featureStates, agentId, ui, headless, allows, prompt, holdDeadline, subagent, chatId, replyId };
 //                state is this chat's feature state, featureStates every
 //                feature's state, ui the chat's UI (for secure prompts),
 //                headless() is true in scheduled runs, subagent is true when
@@ -70,7 +70,8 @@
 //                prompt (a browser hand-off) and returns its release;
 //                chatId is the desktop chat the call is for (assigned by
 //                the host; null outside the desktop), for state kept per
-//                chat such as the browser's tabs
+//                chat such as the browser's tabs. replyId is the host's
+//                receipt id for this turn, when it has one.
 //   preflight:   { toolName: async (args, { signal }) => null | { findings, details? }
 //                  | { blocked: true, message, errors } }, optional. Runs before
 //                the approval decision, like the run_shell parse preflight:
@@ -110,6 +111,8 @@
 //                shell session; the next call then starts in the new one.
 //   onRequestFinished(event, { state, agentId }): after each request ends, optional;
 //                must return quickly (start background work, do not await it)
+//                event.withModel(signal, run) admits one background request.
+//                In run, check permission before using event.callModel.
 //   settle(state):             resolves when the background work this state started has
 //                ended, optional (may be async). An unattended run awaits it, for a
 //                bounded time, before its agent quits (settleFeatureStates); a chat

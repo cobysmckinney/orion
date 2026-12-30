@@ -22,7 +22,7 @@ const { recalledMemoriesNote: recall } = await import("../src/learning/memory-no
 const { applyProposal, rejectSuggestion } = await import("../src/learning/apply.js");
 const { buildDigest } = await import("../src/learning/digest.js");
 const { createLearner } = await import("../src/learning/learner.js");
-const { lastCurated, listSuggestions } = await import("../src/learning/state.js");
+const { lastCurated, listSuggestions, reflectionSlotAvailable } = await import("../src/learning/state.js");
 beforeEach(() => removeTreeSync(MEMORY_DIR));
 after(() => removeTreeSync(home, { maxRetries: 5 }));
 
@@ -409,6 +409,7 @@ test("learning sees matches past its summary limit and avoids exact repeats acro
 // A simulated clock makes short fixture notes exercise the same time
 // slices as a full store, without depending on the speed of this machine.
 function reviewFixture(t) {
+  removeTreeSync(join(home, "data", "learning"));
   const scope = { project: "elsewhere" };
   const example = save("other-0", "Unrelated note.", scope);
   const template = readFileSync(example.path, "utf8");
@@ -540,6 +541,84 @@ test("a review rechecks permission after preparing memories and before calling t
   await learner.idle();
   assert.equal(calls, 0);
 });
+
+for (const change of ["cancel", "close", "off", "withdrawal"]) {
+  test("a stopped preparation leaves the only review for the next task · " + change, async t => {
+    const { learner, start, config } = reviewFixture(t);
+    config.dailyLimit = 1;
+    let calls = 0, allowed = true;
+    const review = async () => { calls++; return { text: '{"action":"none"}' }; };
+    assert.ok(start(review, "cafe close", { canLearn: () => allowed }).started);
+    if (change === "cancel") learner.cancel();
+    if (change === "close") learner.close();
+    if (change === "off") config.mode = "off";
+    if (change === "withdrawal") allowed = false;
+    await learner.idle();
+    assert.equal(calls, 0);
+    assert.ok(reflectionSlotAvailable(1));
+    config.mode = "suggest";
+    const next = createLearner({ readConfig: () => config });
+    t.after(() => next.close());
+    assert.ok(next.onRequestFinished({ kind: "turn", outcome: "Finished",
+      info: { userText: "cafe close", toolLog: [{ name: "read_file" }] }, callModel: review }).started);
+    await next.idle();
+    assert.equal(calls, 1);
+    assert.equal(reflectionSlotAvailable(1), false);
+  });
+}
+
+test("a second invalidated preparation defers a large review without ranking a cold list", async t => {
+  const { learner, start, last, config } = reviewFixture(t);
+  config.dailyLimit = 1;
+  let changes = 0, queued = 0;
+  start(async () => ({ text: '{"action":"none"}' }), "cafe close", {
+    canLearn() {
+      save(last.name, "Changed during slice " + ++changes, { project: last.project });
+      return true;
+    },
+    withModel() { queued++; },
+  });
+  await learner.idle();
+  assert.equal(changes, 2);
+  assert.equal(queued, 0);
+  assert.ok(reflectionSlotAvailable(1));
+});
+
+for (const change of ["forget", "disable", "edit", "lower budget", "off", "unchanged"]) {
+  test("a large prepared review rechecks the queued request at dispatch · " + change, async t => {
+    const { learner, start, last, config } = reviewFixture(t);
+    config.dailyLimit = 1;
+    let calls = 0, queued = 0, limit = 28_000, available, reachedSend;
+    const skills = Array.from({ length: 72 }, (_, i) => ({ name: "queue-" + i, description: '"'.repeat(150) }));
+    const withModel = async (_signal, send) => {
+      queued++;
+      available = reflectionSlotAvailable(1);
+      if (change === "forget") deleteMemory(last.name);
+      if (change === "disable") await setMemoryRecall(last.name, memoryRevision(last), false);
+      if (change === "edit") writeFileSync(last.path, readFileSync(last.path, "utf8").replace("Cafe hours", "Updated times"));
+      if (change === "lower budget") limit = MIN_CONTEXT_CHARS;
+      if (change === "off") config.mode = "off";
+      reachedSend = true;
+      return send();
+    };
+    let sent;
+    assert.ok(start(async prompt => {
+      sent = prompt;
+      calls++;
+      return { text: '{"action":"none"}' };
+    }, "cafe close", { withModel, skills, reviewBudget: () => limit }).started);
+    await learner.idle();
+    assert.equal(queued, 1);
+    assert.equal(available, true);
+    assert.equal(reachedSend, true);
+    assert.equal(calls, change === "unchanged" ? 1 : 0);
+    assert.equal(reflectionSlotAvailable(1), change !== "unchanged");
+    if (sent) {
+      assert.ok(measureRequest([{ role: "user", content: sent }]).chars > MIN_CONTEXT_CHARS);
+      assert.match(sent, /Cafe hours/);
+    }
+  });
+}
 
 test("cancelling a learning review at its first preparation yield makes no model call", async t => {
   const { learner, start, config } = reviewFixture(t);

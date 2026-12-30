@@ -236,7 +236,7 @@ const handlers = {
     return { action: "bot_queued", id: bot.id, name: bot.name,
       note: "Starts within a minute while Gizmo is open, or while it is closed when \"Run when Gizmo is closed\" is on. You’ll get a notification and a report from this bot." };
   }),
-  bot_notebook: guarded((args) => {
+  bot_notebook: guarded((args, context) => {
     const bot = requireBot(args.id);
     const reviewed = notebookReviews.get(args);
     notebookReviews.delete(args);
@@ -244,9 +244,10 @@ const handlers = {
       : { action: result.changed ? "notebook_saved" : "notebook_unchanged", id: args.id, chars: result.chars };
     // A bot run writes its own notebook as that run; anything else is a chat turn.
     if (getActiveBotRun() === args.id) return saved(writeRunNotebook(args.id, args.notebook));
-    if (!reviewed) return saved(writeNotebook(args.id, args.notebook, { by: "chat" }));
+    const author = { by: "chat", replyId: context.replyId };
+    if (!reviewed) return saved(writeNotebook(args.id, args.notebook, author));
     if (bot.id !== reviewed.id || bot.name !== reviewed.name) throw new Error("This bot changed. Review its notebook again.");
-    return writeNotebookAsync(args.id, args.notebook, { by: "chat" }, reviewed.revision)
+    return writeNotebookAsync(args.id, args.notebook, author, reviewed.revision)
       .then(saved, error => ({ error: error.message }));
   }),
   bot_delete: guarded((args) => {
@@ -329,8 +330,9 @@ function chatTurnFinished(event, state) {
   const info = event.info ?? {};
   if (!bot || info.reviewCorrection || !String(info.userText ?? "").trim()) return;
   try {
-    if (!savedNotebook(info, bot.id)) recordChatExchange(bot.id, { user: info.userText, reply: info.finalText });
-    if (pendingChat(bot.id).length) state.reviewer.schedule(bot.id, { callModel: event.callModel, notify: event.notify, activity: event.activity });
+    if (!savedNotebook(info, bot.id)) recordChatExchange(bot.id, { user: info.userText, reply: info.finalText, replyId: info.replyId });
+    if (pendingChat(bot.id).length) state.reviewer.schedule(bot.id, { callModel: event.callModel, withModel: event.withModel,
+      notify: event.notify, activity: event.activity });
   } catch { /* the review is a convenience; the turn already ended */ }
 }
 
