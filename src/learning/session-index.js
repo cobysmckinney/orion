@@ -2,6 +2,7 @@
 // ~/.edith/index/sessions.json (term counts per session file), refreshed
 // incrementally by file size and modification time, and ranked with BM25.
 // Snippets are read from the session file at query time and redacted.
+import { isDeepStrictEqual } from "node:util";
 import { loadSession, recallCandidates, sessionKeyHolds } from "../sessions.js";
 import { HOST_RESULT_PREFIX, isInternalUserMessage, startsWithMarker } from "../context.js";
 import { readIndex, writeIndex } from "./session-index-store.js";
@@ -194,15 +195,35 @@ function snippetOffset(text, terms) {
   return -1;
 }
 
-// Only a message that holds a term is redacted, and its snippet is cut from
-// the redacted text (#526): a long session is not redacted whole for one line.
-function snippets(id, terms, allowed) {
-  let texts;
+function currentMatch({ id, doc }, allowed) {
   try {
     const session = loadSession(id);
-    if (!allowed(session)) return null;
-    texts = rawMessageTexts(session.messages);
+    return allowed(session) && session.conversationId === doc.conversationId && sessionKeyHolds(id, doc.key) ? session : null;
   } catch { return null; }
+}
+
+// BM25 can favor a short early save. Keep its score for the conversation,
+// but read the latest match that carries the same messages in order. Try
+// newest first and bound the extra file reads even for a chat with many forks.
+const MAX_CONTINUATION_READS = 4;
+function continuedMatch(hit, session, matches, allowed, check) {
+  const newer = matches.filter(({ doc }) => doc.savedAt > hit.doc.savedAt)
+    .sort((a, b) => String(b.doc.savedAt).localeCompare(String(a.doc.savedAt)));
+  for (const candidate of newer.slice(0, MAX_CONTINUATION_READS)) {
+    check?.();
+    const next = currentMatch(candidate, allowed);
+    if (next && next.messages.length >= session.messages.length &&
+        session.messages.every((message, index) => isDeepStrictEqual(message, next.messages[index]))) {
+      return { ...candidate, session: next };
+    }
+  }
+  return { ...hit, session };
+}
+
+// Only a message that holds a term is redacted, and its snippet is cut from
+// the redacted text (#526): a long session is not redacted whole for one line.
+function snippets(messages, terms) {
+  const texts = rawMessageTexts(messages);
   const found = [];
   const wanted = new Set(terms);
   const mentions = (text) => { const lower = text.normalize("NFKC").toLowerCase(); return terms.some((term) => lower.includes(term)); };
@@ -235,16 +256,21 @@ export function searchSessions(query, limit = 5, check, onIndex) {
   // cannot affect this bot's rankings or crowd its results out.
   const docs = Object.entries(index.docs).filter(([, doc]) => !doc.invalid && allowed(doc));
   const terms = [...new Set(tokenize(query))];
+  const ranked = rankEntries(docs, terms);
+  const matches = Map.groupBy(ranked, hit => hit.doc.conversationId);
   const seen = new Set();
   const results = [];
   const visible = recallFilter();
-  for (const { id, doc, score } of rankEntries(docs, terms)) {
+  for (const hit of ranked) {
     check?.();
-    if (seen.has(doc.conversationId)) continue;
-    const excerpts = snippets(id, terms, visible);
-    if (!excerpts || !sessionKeyHolds(id, doc.key)) continue;
+    if (seen.has(hit.doc.conversationId)) continue;
+    const original = currentMatch(hit, visible);
+    if (!original) continue;
+    const { id, doc, session } = continuedMatch(hit, original, matches.get(hit.doc.conversationId), visible, check);
+    const excerpts = snippets(session.messages, terms);
+    if (!sessionKeyHolds(id, doc.key)) continue;
     seen.add(doc.conversationId);
-    results.push({ session_id: id, title: doc.title, date: doc.savedAt, score: Number(score.toFixed(3)),
+    results.push({ session_id: id, title: doc.title, date: doc.savedAt, score: Number(hit.score.toFixed(3)),
       ...(doc.scheduled ? { scheduled: true } : {}), ...(doc.unresolved ? { unresolved: doc.unresolved } : {}), snippets: excerpts });
     if (results.length >= count) break;
   }
