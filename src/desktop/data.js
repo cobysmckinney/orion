@@ -8,7 +8,7 @@ import { createWorkerQueue } from '../worker-queue.js';
 import { listMemories, memoryRevision, setMemoryRecall, saveMemoryAsync, deleteMemoryAsync, MEMORY_TYPES } from '../memory.js';
 import { isBotId } from '../bot-tasks.js';
 import { isEventTask } from '../event-task.js';
-import { eventView } from '../event-triggers.js';
+import { eventView, resumeEventTask } from '../event-triggers.js';
 import { BRIEF_SCOPE, briefFields, isBriefFollowUp, isDailyBrief } from '../daily-brief.js';
 import { botKnowledge, knowledgeDirectory, withBotKnowledge } from '../bot-knowledge.js';
 import { recallFilter } from '../learning/recall.js';
@@ -259,7 +259,7 @@ export async function createJobFromDesktop(fields, workspace) {
 // creation; a direct job, which runs without a model, takes name and
 // schedule only) | make-bot (the
 // task becomes a bot with the same id; the view's `bot` is its id).
-export async function jobActionFromDesktop(id, action, payload = null) {
+export async function jobActionFromDesktop(id, action, payload = null, chooseFiles) {
   const job = shortText(id, 40) && findJob(id);
   if (!job || isBotJob(job)) throw new Error('That scheduled task no longer exists.');
   if (action === 'edit') {
@@ -277,6 +277,7 @@ export async function jobActionFromDesktop(id, action, payload = null) {
   if (action === 'make-bot') { await botFromScheduledTaskAsync(id); return { ...await scheduleViewAsync(), bot: id }; }
   if (action === 'seen') { await markResultsSeen(id, payload); return scheduleViewAsync(); }
   if (action === 'pause') await setJobEnabledAsync(id, false);
+  else if (action === 'resume' && isEventTask(job)) await resumeEventTask(job, { chooseFiles });
   else if (action === 'resume') await setJobEnabledAsync(id, true);
   // A run in progress is stopped with the task.
   else if (action === 'remove') await removeScheduledJobAsync(id, (_, current) => {

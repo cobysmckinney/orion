@@ -715,7 +715,7 @@ function installSettingsHandlers() {
     if (changesNeedIdleChats(changes)) assertIdle({ requireReady: false });
     if (!Object.keys(changes).length) return settingsSnapshot();
     // Another process's lock on the settings file is waited for without holding up the window.
-    await saveConfigAsync(withSearchKeyOwner(changes, readSavedConfig()));
+    if (!await saveConfigAsync(withSearchKeyOwner(changes, readSavedConfig()), { chooseFiles })) return settingsSnapshot();
     if (changes.LEARNING) teamChats.cancel();
     if (changes.MODEL && chats.configured) await chats.command(settingsChat().id, `/model ${changes.MODEL}`);
     else if (changes.MODEL) process.env.MODEL = changes.MODEL;
@@ -1030,7 +1030,7 @@ function installDataHandlers(scheduler) {
     });
     return canceled ? null : filePaths[0];
   }
-  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, chooseEventFolder, withBackground });
+  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, chooseEventFolder, chooseFiles, withBackground });
   handle('skills', data.forBot(data.skillsView));
   handle('optional-skills', data.forBot(data.optionalSkills));
   handle('optional-skill-set', data.forBot(data.changeOptionalSkill));
@@ -1275,6 +1275,23 @@ function enterTray({ explain = false } = {}) {
 // "Pause scheduling" in the tray menu is Settings' Scheduled tasks switch.
 const schedulingPaused = () => readTunables().tunables.schedulerEnabled === false;
 
+// Both controls ask in the main process. File names stay out of the
+// renderer, diagnostics and OS notifications. A hidden window can't parent
+// the dialog when the user resumes from the tray.
+async function chooseFiles({ name, folder, count, files }) {
+  const options = {
+    type: 'question', title: 'Gizmo', message: `Resume “${name}”?`,
+    detail: 'Resume from now skips waiting files, including arrivals during the pause. ' +
+      (files ? 'Including these files lets the saved task run on them and may create or change files.'
+        : `${count} files are waiting. The limit is 20. Cancel to review the folder first.`) +
+      '\n\n' + folder + (files ? '\n' + files.map(file => '• ' + JSON.stringify(file)).join('\n') : ''),
+    buttons: files ? ['Resume from now', 'Include listed files', 'Cancel'] : ['Resume from now', 'Cancel'],
+    defaultId: 0, cancelId: files ? 2 : 1, noLink: true,
+  };
+  const { response } = await (inTray ? dialog.showMessageBox(options) : dialog.showMessageBox(window, options));
+  return response === 0 ? 'now' : files && response === 1 ? 'include' : null;
+}
+
 // The tray icon, its menu and the hidden host's check (./tray-host.js).
 function installTrayHost(scheduler) {
   trayIcon = createTrayIcon({ electron: { Tray, Menu, nativeImage }, iconPath: appIcon, open: bringWindowForward,
@@ -1282,8 +1299,15 @@ function installTrayHost(scheduler) {
     menu: () => trayMenuTemplate({ paused: schedulingPaused(), runsDisabled: machinePolicy().disableScheduledRuns,
       open: bringWindowForward, togglePause: () => { togglePause().catch(() => {}); }, quit: () => { quitFromTray().catch(() => {}); } }) });
   async function togglePause() {
-    try { await saveConfigAsync({ SCHEDULER_ENABLED: schedulingPaused() ? '1' : '0' }); }
-    catch (error) { recordDiagnostic('desktop_tray_failed', { phase: 'desktop', error }); }
+    try {
+      const resume = schedulingPaused();
+      await saveConfigAsync({ SCHEDULER_ENABLED: resume ? '1' : '0' }, { chooseFiles });
+      if (!resume) trayIcon.explain({ title: 'Scheduling paused',
+        content: 'Running tasks can finish. On resume, folder triggers skip waiting files unless you include them. Other schedules may catch up.' });
+    } catch (error) {
+      recordDiagnostic('desktop_tray_failed', { phase: 'desktop', error });
+      trayIcon.explain({ title: 'Scheduling could not be changed', content: 'Check your triggers in Tasks and try again.' });
+    }
     trayIcon.refresh();
     sendEvent({ type: 'schedule-changed' });
   }

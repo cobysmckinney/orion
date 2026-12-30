@@ -2,13 +2,15 @@
 // batch under the schedule lock before the first notification or model call.
 // A crashed action may need review, but it must never replay automatically.
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { addJobAsync, checkJobName, checkJobPrompt, findJob, jobWorkspaceMissing, readJobs, resumeSlot, updateJobsAsync } from "./schedule.js";
 import { sameWatch, headerText, InboxUnavailable } from "./reply-watch.js";
 import { AppProblem } from "./apps/request.js";
 import { checkEventOptions, eventLabel, isEventTask, mailSource } from "./event-task.js";
 import { BotComputerChanged, eventSnapshot, verifyTarget } from "./event-sources.js";
 import { MAX_FILES, outputStamp } from "./event-files.js";
-import { readTunables } from "./config.js";
+import { readTunables, schedulingRevision } from "./config.js";
+import { checkingEvent, INTERRUPTED_STATUS } from "./scheduler-lock.js";
 import { isSuccess } from "./outcomes.js";
 import { MIN_INTERVAL_MINUTES } from "./schedule-spec.js";
 
@@ -53,14 +55,14 @@ async function baseline(config, botId, deps) {
   delete event.failures;
   const verify = jobs => {
     deps.signal?.throwIfAborted();
-    verifyTarget(event, botId, jobs, deps);
+    return verifyTarget(event, botId, jobs, deps);
   };
   verify(readJobs());
   let snapshot;
   try { snapshot = await eventSnapshot(event, botId, started, { ...deps, guard: () => deps.signal?.throwIfAborted() }); }
   catch { throw new Error("Couldn’t start watching. " + problemFor(event.source)); }
   const seen = snapshot.rows.map(row => row.stamp);
-  return { ready: { ...event, seen, ...(snapshot.version !== undefined && { version: snapshot.version }) }, verify };
+  return { ready: { ...event, seen, ...(snapshot.version !== undefined && { version: snapshot.version }) }, verify, rows: snapshot.rows };
 }
 
 export async function armEventTask(definition, deps = {}) {
@@ -68,20 +70,127 @@ export async function armEventTask(definition, deps = {}) {
   return addJobAsync({ ...definition, event: ready }, undefined, verify);
 }
 
+const activeFile = job => job.enabled && isEventTask(job) && job.event?.source === "file";
+const changed = () => new Error("The trigger or its files changed. Review the schedule again.");
+
+// A missed action is opt-in, only for a complete cursor and a manual
+// pause. Never offer to replay an interrupted action or a recovered watch.
+function canReview(job, deps) {
+  return job.event.action === "run" && !job.recovered_paused && !job.event.gap &&
+    (job.enabled || job.disabled_reason === "paused") && job.last_status !== "running" &&
+    job.last_status !== INTERRUPTED_STATUS && validCursor(job, clock(deps));
+}
+
+function waitingFiles(job, rows) {
+  const seen = new Set(job.event.seen);
+  return rows.filter(row => !seen.has(row.stamp)).sort((a, b) => a.stamp.localeCompare(b.stamp));
+}
+
+// Keep file identities in this process. A name alone could refer to a
+// different file by the time the dialog closes.
+const describeFile = (_, stat) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs];
+
+async function fileBaseline(job, deps) {
+  try { return await baseline(job.event, job.ownerBotId ?? null, deps); }
+  catch (error) {
+    if (!job.enabled) throw error;
+    throw new Error(`Check “${job.name}” or pause it in Tasks before resuming other schedules. ${error.message}`);
+  }
+}
+
+async function reviewFiles(triggers, deps) {
+  const include = new Map();
+  for (const job of triggers) {
+    if (!canReview(job, deps)) continue;
+    const { rows } = await fileBaseline(job, { ...deps, describeFile });
+    const waiting = waitingFiles(job, rows);
+    if (!waiting.length) continue;
+    const files = waiting.length <= MAX_BATCH ? waiting.map(row => row.item.name).sort() : null;
+    const choice = await deps.chooseFiles({ name: job.name, folder: job.event.binding.path, count: waiting.length, files });
+    if (choice === "include" && files) include.set(job.id, waiting);
+    else if (choice !== "now") return null;
+  }
+  return include;
+}
+
+async function fileBaselines(triggers, deps) {
+  const include = deps.chooseFiles ? await reviewFiles(triggers, deps) : new Map();
+  if (!include) return null;
+  // Take every baseline *after* confirmation, while work is still paused.
+  // A first-poll baseline would also swallow post-resume arrivals.
+  const plans = new Map();
+  for (const job of triggers) {
+    const approved = include.get(job.id);
+    const { ready, verify, rows } = await fileBaseline(job, approved ? { ...deps, describeFile } : deps);
+    if (approved) {
+      if (!isDeepStrictEqual(waitingFiles(job, rows), approved)) throw changed();
+      // The ordinary two stable checks and cooldown still apply.
+      const seen = new Set(job.event.seen);
+      ready.seen = ready.seen.filter(stamp => seen.has(stamp));
+    }
+    plans.set(job.id, { ready, approved: Boolean(approved), verify: jobs => {
+      if (verify(jobs) !== ready.version) throw changed();
+    } });
+  }
+  return plans;
+}
+
+// The global switch does not disable individual jobs. Replace only enabled
+// file cursors, all in one schedule write. Other sources keep their own
+// catch-up rules, in particular the original deadlines on reply watches.
+export async function resumeScheduledFiles(revision, chooseFiles) {
+  const triggers = readJobs().filter(activeFile);
+  // A claimed action can still be writing its own outputs. Changing its
+  // revision now would prevent rememberOutputs from suppressing them.
+  const busy = triggers.find(job => job.event.action === "run" && job.last_status === "running" && !checkingEvent(job));
+  if (busy) throw new Error(`Let “${busy.name}” finish or pause it in Tasks before resuming other schedules.`);
+  const plans = await fileBaselines(triggers, { chooseFiles });
+  if (!plans) return null;
+  const resumed = new Map();
+  if (triggers.length) await updateJobsAsync(jobs => {
+    if (canRun() || schedulingRevision() !== revision || jobs.filter(activeFile).length !== triggers.length) throw changed();
+    for (const job of triggers) {
+      const current = jobs.find(entry => entry.id === job.id);
+      if (!sameTrigger(current, job) || current.name !== job.name) throw changed();
+      const { ready, verify, approved } = plans.get(job.id);
+      verify(jobs);
+      resumed.set(job.id, { ...current, event: ready, watch_revision: randomUUID(),
+        ...(approved && { next_run_at: new Date().toISOString() }) });
+    }
+    return jobs.map(job => resumed.get(job.id) ?? job);
+  });
+  // Another process might have changed the schedule while we waited for
+  // the settings lock. A stale decision must never switch work back on.
+  return () => {
+    const active = readJobs().filter(activeFile);
+    if (active.length !== resumed.size || active.some(job => !sameTrigger(resumed.get(job.id), job))) throw changed();
+  };
+}
+
 // A manual pause withdraws consent to act on arrivals until Resume.
-// Re-establish a baseline before enabling it, including after a gap.
 export async function resumeEventTask(job, deps = {}) {
   if (job.enabled) return job;
   if (job.last_status === "running") throw new Error("Wait for the current check to finish.");
-  const { ready, verify } = await baseline(job.event, job.ownerBotId ?? null, deps);
+  const file = job.event.source === "file";
+  const revision = file && schedulingRevision();
+  const enabled = file && canRun();
+  // With overlapping pauses the last Resume owns the decision.
+  let plan;
+  if (!file) plan = await baseline(job.event, job.ownerBotId ?? null, deps);
+  else if (!enabled && canReview(job, deps)) {
+    plan = { ready: job.event, verify: jobs => verifyTarget(job.event, job.ownerBotId ?? null, jobs, deps) };
+  } else plan = (await fileBaselines([job], deps))?.get(job.id);
+  if (!plan) return job;
+  const { ready, verify, approved } = plan;
   let resumed;
   await updateJobsAsync(jobs => {
     const current = jobs.find(entry => entry.id === job.id);
     if (!current || current.enabled || !sameTrigger({ ...current, enabled: true }, job)) throw new Error("The trigger changed. Check it again.");
+    if (file && (current.name !== job.name || schedulingRevision() !== revision || canRun() !== enabled)) throw changed();
     verify(jobs);
     const { disabled_reason, recovered_paused, last_error, ...rest } = current;
     resumed = { ...rest, event: ready, watch_revision: randomUUID(), enabled: true,
-      next_run_at: new Date(resumeSlot(current, clock(deps))).toISOString() };
+      next_run_at: new Date(approved ? clock(deps) : resumeSlot(current, clock(deps))).toISOString() };
     return jobs.map(entry => entry === current ? resumed : entry);
   });
   return resumed;
@@ -92,6 +201,7 @@ export async function resumeEventTask(job, deps = {}) {
 export function eventView(job) {
   const { source, action, minutes, label, sender, filter, condition, checked, lastMatch, gap } = job.event;
   return { source, action, minutes, label, sender, filter, condition, checked, lastMatch, gap,
+    ...(source === "file" && Array.isArray(job.event.pendingFiles) && { waiting: job.event.pendingFiles.length }),
     ...(job.enabled && job.event.failures && { retrying: true }) };
 }
 

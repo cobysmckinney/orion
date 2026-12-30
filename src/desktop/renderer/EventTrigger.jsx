@@ -137,6 +137,7 @@ export function EventDetails({ job }) {
       <dt>Checks</dt><dd>{eventTiming(event)}</dd>
       <dt>Last checked</dt><dd>{when(event.checked)}</dd>
       <dt>Last match</dt><dd>{when(event.lastMatch)}</dd>
+      {event.waiting > 0 && <><dt>Waiting at last check</dt><dd>{event.waiting} {event.waiting === 1 ? 'file' : 'files'}</dd></>}
       {event.action === 'run' && <>
         <dt>Allow changes</dt><dd>{job.approvalMode === 'auto' ? 'Yes, within unattended limits' : 'Only preapproved steps'}</dd>
         <dt>Workspace</dt><dd>{job.workspace}</dd>
@@ -145,6 +146,9 @@ export function EventDetails({ job }) {
     {event.action === 'run' && <p className="row-text">{job.prompt}</p>}
     {event.retrying && <p className="page-warning">The inbox was unavailable. Gizmo will try again at the next check.</p>}
     {event.gap && <p className="page-warning">{event.gap}</p>}
-    {!job.enabled && <p className="page-note">Resuming starts fresh. Items that arrived while paused are skipped.</p>}
+    {event.source === 'file' ? <p className="page-note">Pausing stops new checks. Resuming skips waiting files, including arrivals during the pause.
+      {event.action === 'run' && !event.gap && !job.recoveredPaused && job.lastStatus !== 'Interrupted' &&
+        ' When you resume, you can review and include up to 20 files.'}</p>
+      : !job.enabled && <p className="page-note">Resuming starts fresh. Items that arrived while paused are skipped.</p>}
   </>;
 }

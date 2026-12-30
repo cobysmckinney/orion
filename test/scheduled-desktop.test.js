@@ -3,7 +3,8 @@
 // asks it to stop. No provider, browser or other process is used.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, utimesSync } from "node:fs";
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
 import { setImmediate as turn } from "node:timers/promises";
@@ -12,7 +13,12 @@ import { scheduledChild } from "./helpers/scheduler-child.js";
 
 const { workspace } = agentFixture("scheduled-desktop");
 const { CONFIG_DIR } = await import("../src/constants.js");
-const { saveConfig } = await import("../src/config.js");
+const { saveConfig, saveConfigAsync, readTunables, readSavedConfig } = await import("../src/config.js");
+const { desktopSettingsChanges, changesNeedIdleChats, orderedSettingsWriter } = await import("../src/desktop/settings.js");
+const { withSearchKeyOwner } = await import("../src/search-key.js");
+const { installAutomationHandlers } = await import("../src/desktop/automation-handlers.js");
+const { eventTarget } = await import("../src/event-sources.js");
+const { armEventTask, checkEventTask, eventDefinition } = await import("../src/event-triggers.js");
 const { startScheduler, schedulerStatus } = await import("../src/scheduler.js");
 const { LOCK_PATH } = await import("../src/scheduler-lock.js");
 const { addJob, findJob, readJobs, setJobEnabled, queueJobRun, SCHEDULING_PAUSED } = await import("../src/schedule.js");
@@ -30,6 +36,70 @@ function between(from, to) {
   const end = source.indexOf(to, start);
   assert.ok(start >= 0 && end > start, from);
   return source.slice(start, end);
+}
+
+for (const control of ["tray", "Settings", "Tasks"]) {
+  test(`${control} confirms missed file actions before resuming, even with the main window hidden`, async () => {
+    const folder = join(workspace, control);
+    mkdirSync(folder);
+    const write = file => writeFileSync(join(folder, file), "private contents");
+    const job = await armEventTask(eventDefinition(eventTarget({ source: "file", folder }),
+      { source: "file", name: "Intake", action: "run", filter: ".pdf", prompt: "Process new deliveries." }, "auto"));
+    const handlers = new Map(), prompts = [];
+    const host = {
+      handle: (channel, fn) => handlers.set(channel, fn), window: {}, inTray: control === "tray",
+      readTunables, saveConfigAsync, readSavedConfig, withSearchKeyOwner, orderedSettingsWriter, desktopSettingsChanges, changesNeedIdleChats,
+      assertIdle() {}, settingsSnapshot: () => readTunables().tunables, chats: { afterSettingsChange() {} },
+      sendEvent() {}, trayIcon: { refresh() {}, explain() {} }, recordDiagnostic: () => assert.fail("Tray error"),
+      dialog: { showMessageBox: async (...args) => {
+        assert.equal(args.length, host.inTray ? 1 : 2);
+        if (!host.inTray) assert.equal(args[0], host.window);
+        const options = args.at(-1);
+        prompts.push(options);
+        if (prompts.length === 1) return { response: options.cancelId };
+        if (prompts.length === 3) return { response: options.buttons.indexOf("Include listed files") };
+        write("during-confirmation.pdf");
+        return { response: options.defaultId };
+      } },
+    };
+    runInNewContext([
+      between("const schedulingPaused =", "// The tray icon, its menu"),
+      between("async function togglePause()", "// Quit stops every chat"),
+      between("handle('save-settings'", "// Providers, load balancing"),
+    ].join("\n"), host);
+    installAutomationHandlers({ handle: host.handle, chooseFiles: host.chooseFiles, withBackground: view => view });
+    const toggle = enabled => control === "tray" ? host.togglePause()
+      : control === "Settings" ? handlers.get("save-settings")({ schedulerEnabled: enabled })
+        : handlers.get("schedule-action")(job.id, enabled ? "resume" : "pause");
+    const active = () => findJob(job.id).enabled && readTunables().tunables.schedulerEnabled;
+    await toggle(false);
+    assert.equal(active(), false);
+    write("waiting.pdf");
+    await toggle(true);
+    assert.equal(active(), false);
+    assert.equal(prompts.length, 1);
+    assert.deepEqual(Array.from(prompts[0].buttons), ["Resume from now", "Include listed files", "Cancel"]);
+    assert.equal(prompts[0].defaultId, 0);
+    assert.match(prompts[0].detail, /waiting\.pdf/);
+    assert.doesNotMatch(prompts[0].detail, /private contents/);
+    await toggle(true);
+    assert.equal(active(), true);
+    write("after.pdf");
+    const poll = () => checkEventTask(findJob(job.id));
+    assert.equal((await poll()).quiet, true);
+    const match = await poll();
+    assert.match(match.context, /after\.pdf/);
+    assert.doesNotMatch(match.context, /waiting\.pdf|during-confirmation\.pdf/);
+    assert.equal((await poll()).quiet, true);
+    await toggle(false);
+    write("approved.pdf");
+    await toggle(true);
+    assert.match(prompts[2].detail, /approved\.pdf/);
+    assert.doesNotMatch(prompts[2].detail, /after\.pdf|waiting\.pdf/);
+    const afterCooldown = () => checkEventTask(findJob(job.id), { now: () => Date.now() + 300000 });
+    assert.equal((await afterCooldown()).quiet, true);
+    assert.match((await afterCooldown()).context, /approved\.pdf/);
+  });
 }
 
 function desktop(scheduler, tray) {

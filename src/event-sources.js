@@ -126,7 +126,7 @@ function taskSnapshot(event, botId, deps) {
 }
 
 export async function eventSnapshot(event, botId, at, deps) {
-  if (event.source === "file") return folderSnapshot(event, deps.policy);
+  if (event.source === "file") return folderSnapshot(event, deps.policy, { describe: deps.describeFile });
   if (event.source === "task") return taskSnapshot(event, botId, deps);
   return mailSnapshot(event, at, deps);
 }

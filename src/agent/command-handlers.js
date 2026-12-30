@@ -183,8 +183,17 @@ export function installCommandHandlers(ctx) {
       const job = findJob(id);
       if (!job || (owner !== undefined && ownerOf(job) !== owner)) throw new Error("No such task here. Use /schedule list to see task ids.");
       if (action === "remove") return display("Schedule", removeScheduled(job));
-      if (action === "pause") return display("Schedule", `Paused ${(await setJobEnabledAsync(id, false)).name}.`);
-      if (action === "resume") return display("Schedule", `Resumed ${(await setJobEnabledAsync(id, true)).name}.`);
+      if (action === "pause" || action === "resume") {
+        const resume = action === "resume";
+        const updated = await setJobEnabledAsync(id, resume);
+        let note = "";
+        if (updated.event?.source === "file") {
+          if (!resume) note = " Resuming here skips waiting files, including arrivals during the pause.";
+          else if (!readTunables().tunables.schedulerEnabled) note = " Scheduling is still paused.";
+          else if (!job.enabled) note = " Waiting files are skipped.";
+        }
+        return display("Schedule", `${resume ? "Resumed" : "Paused"} ${updated.name}.${note}`);
+      }
       if (action === "run") {
         const queued = queueJobRun(id);
         const status = schedulerStatus();
@@ -215,8 +224,8 @@ export function installCommandHandlers(ctx) {
 
   // /config (src/agent/config-command.js). A saved change reaches this chat
   // and the others the way a Settings change does.
-  function configCommand(argument) {
-    const text = configCommandText(argument, { busy: Boolean(ctx.operation), onSaved: ctx.settingsChanged });
+  async function configCommand(argument) {
+    const text = await configCommandText(argument, { busy: Boolean(ctx.operation), onSaved: ctx.settingsChanged });
     return display("Config", text);
   }
 

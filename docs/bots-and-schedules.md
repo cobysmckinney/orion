@@ -237,7 +237,14 @@ Save output in a separate folder. Gizmo ignores files that its built-in file too
 
 If Gizmo quits while checking a source, it can keep watching when it restarts. If it stops after accepting a match and can’t confirm the outcome, it pauses the trigger for review. It never automatically repeats the action. **Run a task** uses the same [network wait](#when-tasks-run) as other scheduled work. **Ping me** needs no model connection.
 
-In **Tasks**, expand the trigger to see **Last checked** and **Last match**. **Pause** stops future checks. **Resume** starts fresh, ignoring arrivals during the pause. To change the source or instructions, create a new trigger. Deleting the old trigger removes its saved reports. There’s no **Run now** for a trigger.
+In **Tasks**, expand the trigger to see **Last checked**, **Last match** and any files waiting at the last check. **Pause** stops future checks. A run already under way can finish. To change the source or instructions, create a new trigger. Deleting the old trigger removes its saved reports. There’s no **Run now** for a trigger.
+
+Pausing a file trigger and turning off all scheduling have the same effect on waiting files. If both are paused, the last switch you turn back on decides what happens. Closing Gizmo without pausing still lets it pick up new files when it restarts.
+
+- **Resume from now** skips files already waiting, including files still copying and files that arrived during the pause. Files that arrive after you confirm count even before the next check. **Ping me** and the terminal commands `/schedule resume` and `/config SCHEDULER_ENABLED 1` always resume this way.
+- For a **Run a task** trigger, the desktop app also lets you **Include listed files** when you resume in Tasks, Settings or the tray. Check the folder and names first. The task may create or change files. **Cancel** leaves work paused. If more than 20 files are waiting, review the folder before resuming. Gizmo won’t run a partial list.
+
+If a folder is unavailable or its task is still writing files, pause that trigger in **Tasks** to resume other schedules. An individual email or task-result trigger starts fresh on resume. Turning off all schedules keeps those triggers’ previous checks, so they can catch up. Reply watches keep their deadlines.
 
 If the inbox is temporarily unavailable, Gizmo tries again at the next interval, starting from the last successful check. Three failures in a row pause the trigger. An incomplete result or a change of account or permissions pauses it immediately.
 

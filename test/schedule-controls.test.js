@@ -8,6 +8,8 @@ import { localWatchTime, watchDeadline } from '../src/outlook-watch.js';
 const { Briefing } = await import('../src/desktop/renderer/Briefing.jsx');
 const { ReplyWatch, WatchDetails } = await import('../src/desktop/renderer/OutlookWatch.jsx');
 const { TaskEditor } = await import('../src/desktop/renderer/BotEditor.jsx');
+const { EventDetails } = await import('../src/desktop/renderer/EventTrigger.jsx');
+const { SettingsPanel } = await import('../src/desktop/renderer/SettingsPanel.jsx');
 const { ScheduleHistory } = await import('../src/desktop/renderer/ScheduleHistory.jsx');
 const { ScheduleFooter, ScheduleFileNotice } = await import('../src/desktop/renderer/ScheduleParts.jsx');
 const owner = { id: 'main', name: 'Gizmo' };
@@ -15,6 +17,20 @@ const text = ['## Decide today', '- Reply to [Gmail](https://mail.google.com/mai
   '## Meeting prep', '- None', '## Waiting on others', '- None', '## Could not check', '- Another account was unavailable.'].join('\n');
 const item = briefParts(text).find(part => part.item);
 const host = { scheduler: { running: true, enabled: true, role: 'desktop' } };
+
+test('the scheduler and trigger explain waiting files before and after pausing', () => {
+  for (const enabled of [true, false]) {
+    const settings = markup(SettingsPanel, { target: { tab: 'behavior' }, loads: { config: {}, appearance: {} },
+      values: { schedulerEnabled: enabled, learningMode: 'off' } });
+    assert.match(settings, /folder triggers skip waiting files unless you include them/i);
+    assert.match(settings, /other schedules may catch up/i);
+    const details = action => markup(EventDetails, { job: { enabled, event: { source: 'file', action, waiting: 1 } } });
+    assert.match(details('run'), /Waiting at last check<\/dt><dd>1 file/);
+    assert.match(details('run'), /skips waiting files.*review and include up to 20 files/);
+    assert.match(details('notify'), /skips waiting files/);
+    assert.doesNotMatch(details('notify'), /review and include/);
+  }
+});
 
 test('an interruption and a damaged file both have a distinct, dismissible explanation', () => {
   const notice = { kept: 'notice-id', interrupted: true, damage: { kept: 'schedule.json.unreadable-backup' } };

@@ -214,7 +214,28 @@ export function saveConfig(config, options) {
 // saveConfig for the desktop's main process (Settings): waiting for another
 // process's lock on the file never holds up the window (updateAsync).
 export async function saveConfigAsync(config, options) {
-  return (await configStore.updateAsync(configChange(config, options))) !== undefined;
+  const change = configChange(config, options);
+  if (!Object.hasOwn(config, "SCHEDULER_ENABLED") || String(config.SCHEDULER_ENABLED).trim() === "0") {
+    return (await configStore.updateAsync(change)) !== undefined;
+  }
+  // Settings, the tray and /config resume while the switch is still off.
+  // Never hold the config lock across a folder scan or a user decision.
+  const previous = configStore.read();
+  const paused = parseConfig(previous, CONFIG_PATH).SCHEDULER_ENABLED === "0";
+  const revision = previous.match(scheduleMarker)?.[1];
+  let verify;
+  if (paused) {
+    const { resumeScheduledFiles } = await import("./event-triggers.js");
+    verify = await resumeScheduledFiles(revision, options?.chooseFiles);
+    if (!verify) return false;
+  }
+  return (await configStore.updateAsync(text => {
+    if ((parseConfig(text, CONFIG_PATH).SCHEDULER_ENABLED === "0") !== paused || text.match(scheduleMarker)?.[1] !== revision) {
+      throw new Error("Scheduling changed. Check the schedule again.");
+    }
+    verify?.();
+    return change(text);
+  })) !== undefined;
 }
 
 // Snapshot the request before waiting for the file lock.
