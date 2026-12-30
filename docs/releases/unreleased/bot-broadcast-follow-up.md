@@ -1,0 +1,1 @@
+After you invite more than four bots with **@All**, an edit can return only to the bot whose draft was used. A guest who asks a question or can’t finish no longer makes the remaining group the audience for your next edit.

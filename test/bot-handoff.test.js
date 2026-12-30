@@ -179,6 +179,58 @@ test("two drafts too long to keep together prefer the most recent revision, even
   assert.equal(completedHandoff(board, "id", earlier).members[0].work, earlier);
 });
 
+test("the original broadcast size limits a handoff even when only four guests save drafts", () => {
+  const members = ["Inbox", "Writer", "Calendar", "Research", "Orders"].map((name, index) =>
+    ({ id: String(index + 1).padStart(8, "0"), name, handle: name }));
+  const contributors = members.slice(0, 4);
+  const work = new Map(contributors.map(bot => [bot.id, { ...bot, posts: ["Draft by " + bot.name + "."] }]));
+  const board = { lead: { id: "main" }, inviteAll: true, members, work, assigned: new Set(members.map(bot => bot.id)) };
+  const writer = members[1];
+  const delivered = completedHandoff(board, "id", "Draft by Writer.");
+  assert.equal(delivered.authorId, writer.id);
+  assert.deepEqual(delivered.members.map(member => member.id), [writer.id]);
+  assert.equal(completedHandoff(board, "id", "Combined."), null);
+  const oneDraft = { ...board, work: new Map([[writer.id, work.get(writer.id)]]) };
+  assert.equal(completedHandoff(oneDraft, "id", "Combined."), null, "a sole contributor is not necessarily the author");
+  const smaller = { ...board, members: contributors };
+  for (const answer of ["Draft by Writer.", "Combined."]) {
+    assert.deepEqual(completedHandoff(smaller, "id", answer).members.map(member => member.id), [...work.keys()]);
+  }
+});
+
+test("a question in a five-guest broadcast cannot turn four drafts into a follow-up audience", async t => {
+  const posts = {
+    Inbox: "@Calendar, which day is free?", Calendar: "Friday is free.", Writer: "Dear Lee, join us on Friday.",
+    Research: "The venue is open.", Orders: "The order is ready.",
+  };
+  const profiles = Object.keys(posts).map(make);
+  const writer = profiles.find(bot => bot.name === "Writer");
+  let answer = "The event is ready.";
+  const { main, requests, send, choices, summary, manager } = await setup(t, profiles, bot => bot ? posts[bot] : answer);
+  const broadcast = () => send(main, "@All prepare an invitation.", profiles.map(bot => bot.id));
+  await broadcast();
+  assert.deepEqual(requests.map(r => r.bot), [...Object.keys(posts), null]);
+  const offered = choices(main), afterBroadcast = requests.length;
+  await send(main, "Make it shorter.");
+  assert.deepEqual(requests.slice(afterBroadcast).map(r => r.bot), [null]);
+  assert.deepEqual(offered, []);
+
+  answer = posts.Writer;
+  await broadcast();
+  const saved = loadSession(manager.get(main).agent.recoveryId);
+  assert.deepEqual(saved.botHandoff.members.map(member => member.id), [writer.id]);
+  const copy = saveSession(saved);
+  await send(main, "/new");
+  await send(main, "/resume " + copy.id);
+  assert.equal(summary(main).handoff.authorId, writer.id);
+  assert.deepEqual(choices(main).map(choice => choice.selection.botIds), [[writer.id]]);
+  const before = requests.length;
+  await send(main, "Make it shorter.");
+  assert.deepEqual(requests.slice(before).map(r => r.bot), ["Writer", null]);
+  assert.match(requests[before].text, /Dear Lee/);
+  assert.doesNotMatch(requests[before].text, /Friday is free|venue is open|order is ready/);
+});
+
 test("a usable draft with an unresolved date keeps its author and its Partial outcome through recovery", async t => {
   const writer = make("Writer");
   const { main, requests, manager, send, target } = await setup(t, [writer], (_bot, _text, i) => [
