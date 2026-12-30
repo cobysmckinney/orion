@@ -728,12 +728,39 @@ try {
       assert.equal(await js("document.getElementById('prompt-title').textContent"), 'Invite another bot?');
       const effect = await js("document.getElementById('approval-effect').textContent");
       assert.ok(effect.includes(`@${sender} wants to invite @${target}`), effect);
-      assert.equal(await js("!!document.getElementById('always')"), false);
+      assert.equal(await js("document.getElementById('always').textContent"), 'Always allow…');
+      assert.equal(await js("document.getElementById('prompt').getAttribute('aria-details')"), 'prompt-label');
       await shot('bot-invites-' + target);
-      await clickBot('#confirm');
+      if (target === 'Price-watch-bot') await clickBot('#confirm');
+      else {
+        await clickBot('#always');
+        await until("document.getElementById('always-confirm')?.getAttribute('aria-disabled') === 'false'");
+        assert.match(await js("document.getElementById('always-scope').textContent"), /bot invitations in every desktop chat/);
+        assert.match(await js("document.getElementById('always-confirm-effect').textContent"), /Earlier messages, attachments and browser notes/);
+        assert.doesNotMatch(await js("document.getElementById('prompt').textContent"), /scheduled work/);
+        await clickBot('#always-confirm');
+      }
     }
     await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The quote dates from Monday.') && " + idle);
     assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
+
+    // A guest's successful invitation authorizes future leads and guests.
+    // Both must join without a second prompt. Remove the saved rule in Settings.
+    const count = "[...document.querySelectorAll('#messages .answer')].filter(node => node.textContent.includes('The quote dates from Monday.')).length";
+    const before = await js(count);
+    await send('Check the vendor quote date for the widget price again');
+    await until(`${count} > ${before} && ${idle}`);
+    assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
+    await clickBot('#settings');
+    await clickBot('#settings-tab-permissions');
+    const row = "[...document.querySelectorAll('#settings-permissions .rule-row')].find(node => node.querySelector('strong')?.textContent === 'Bot invitations')";
+    await until(`!!${row}`);
+    await js(`${row}.querySelector('.text-button').click()`);
+    await until(`!!${row}.querySelector('.armed')`);
+    await js(`${row}.querySelector('.armed').click()`);
+    await until(`!${row}`);
+    await clickBot('#place-back');
+    await until("!!document.getElementById('input') && " + idle);
   }
 
   // Save an empty group, fill it by dropping two bots, and send an

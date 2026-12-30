@@ -8,7 +8,7 @@ Ask a specialist who can help, even if the user didn’t name one. Respect reque
 
 ## Before starting
 
-Read this turn’s board. In desktop chats the user can choose guests with @. The lead or a guest in its first post can propose another bot. Gizmo asks the user before adding each guest, up to four in all. Slash commands and scheduled tasks have no board.
+Read this turn’s board. In desktop chats the user can choose guests with @. The lead or a guest in its first post can propose another bot. Gizmo checks permission and asks when needed, up to four guests in all. Slash commands and scheduled tasks have no board.
 
 ## Procedure
 

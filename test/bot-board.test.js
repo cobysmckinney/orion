@@ -15,7 +15,7 @@ const { createPreferences } = await import("../src/desktop/preferences.js");
 const { finishReply } = await import("../src/api.js");
 const { createBot, updateBot, writeNotebook, pendingChat } = await import("../src/bots.js");
 const { storeAttachmentFromBytes } = await import("../src/attachments.js");
-const { addApprovalRule } = await import("../src/approvals.js");
+const { addApprovalRule, decideApproval, loadApprovalRules, readApprovalRules, removeApprovalRule } = await import("../src/approvals.js");
 const { saveSession } = await import("../src/sessions.js");
 const { isReplyRole } = await import("../src/ui-roles.js");
 const { measureRequest } = await import("../src/context.js");
@@ -31,6 +31,7 @@ const calls = (...tools) => finishReply({ role: "assistant", content: null, tool
   id: "call-" + name + index, type: "function", function: { name, arguments: JSON.stringify(args) },
 })) }, "tool_calls");
 const make = name => createBot({ name, mission: name + " own mission" });
+const allowInvitations = { tool: "ask_bot", operation: "invite", decision: "allow" };
 const callTool = (mode, name, args) => mode === "native" ? calls([name, args]) : answer(`orion: ${name}(${JSON.stringify(args)})`);
 
 function contextLimit(limit, extra = "") {
@@ -200,7 +201,8 @@ test("a guest can invite a new bot with a leading @ and the lead can follow up w
   await agent.submit("Private browser note.\n" + text, { board, plainText: true, attachments: [file] });
   assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", "Calendar", null, "Calendar", null]);
   assert.equal(approvals.length, 1);
-  assert.equal(approvals[0].options.allowAlways, false);
+  assert.equal(approvals[0].options.allowAlways, true);
+  assert.deepEqual(readApprovalRules().rules, [], "Allow once leaves no invitation permission");
   assert.match(approvals[0].tool.effect.what, /@Inbox.*@Calendar/);
   assert.match(approvals[0].tool.approval_text, /can you check the time/);
   assert.match(requests[1].text, /@Calendar/);
@@ -312,6 +314,160 @@ test("the bridge lead can invite Gizmo and its guest can ask one peer for help",
   assert.deepEqual(requests.map(r => r.bot), [null, "Gizmo", "Inbox", null]);
   assert.match(requests.at(-1).text, /It is \$4/);
   assert.deepEqual(agent.conversation.map(item => item.content), [text, "The quote is $4."]);
+});
+
+test("Always allow covers nested invitations and later chats until the rule is removed", async t => {
+  make("Inbox");
+  make("Calendar");
+  const prompts = [];
+  const approval = async (tool, options) => {
+    prompts.push(tool.args.bot);
+    assert.equal(options.allowAlways, true);
+    assert.match(options.alwaysScope, /bot invitations in every desktop chat/);
+    return prompts.length === 1 ? "always" : false;
+  };
+  const text = "When is the workshop?";
+  const board = () => botChatDirectory.invitationOptions(text, null);
+  // A specialist may have only a partial answer and need a second guest.
+  // The invitation itself succeeded as soon as its post reached the board.
+  const first = await setup(t, (_r, i) => [
+    answer("@Inbox, please check the private invite."),
+    calls(["submit_report", { status: "partial", summary: "@Calendar, can you confirm the time?" }]),
+    answer("Tuesday at noon."), answer("It’s Tuesday at noon."),
+  ][i - 1], { approval });
+  await first.agent.submit(text, { board: board() });
+  assert.deepEqual(first.requests.map(r => r.bot), [null, "Inbox", "Calendar", null]);
+  assert.deepEqual(prompts, ["@Inbox"]);
+  const { rules, details } = readApprovalRules();
+  assert.equal(rules.length, 1);
+  assert.deepEqual(rules[0], { ...allowInvitations, note: rules[0].note });
+  assert.match(rules[0].note, /^From an approval, \d{4}-\d\d-\d\d$/);
+  for (const name of ["ask_bot", "delegate_task", "bot_run"]) {
+    const decision = decideApproval({ name, args: { bot: "@Inbox" } }, { rules: loadApprovalRules().rules, confirmTools: true });
+    assert.equal(decision.decision, "ask", name);
+  }
+
+  make("Travel");
+  const second = await setup(t, (_r, i) => answer([
+    "@Travel, where is it?", "Room 12.", "It’s in Room 12.", "@Inbox, check again.", "No update.",
+  ][i - 1]), { approval });
+  await second.agent.submit(text, { board: board() });
+  assert.deepEqual(second.requests.map(r => r.bot), [null, "Travel", null]);
+  assert.deepEqual(prompts, ["@Inbox"]);
+  removeApprovalRule(0, details[0].id);
+  await second.agent.submit("Any changes?", { board: botChatDirectory.invitationOptions("Any changes?", null) });
+  assert.deepEqual(prompts, ["@Inbox", "@Inbox"]);
+  assert.deepEqual(second.requests.slice(3).map(r => r.bot), [null, null]);
+});
+
+test("broad allowances do not opt the user into sharing a message with new guests", async t => {
+  make("Inbox");
+  for (const tool of ["*", "delegate_task", "ask_bot"]) addApprovalRule({ tool, decision: "allow" });
+  addApprovalRule({ tool: "*", operation: "invite", decision: "allow" });
+  let prompts = 0;
+  const { agent, requests } = await setup(t, () => answer("@Inbox, please help."), {
+    approval: async () => { prompts++; return false; },
+  });
+  const text = "Review the quote.";
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.equal(prompts, 1);
+  assert.deepEqual(requests.map(r => r.bot), [null, null]);
+});
+
+for (const tool of ["ask_bot", "delegate_task"]) {
+  for (const managed of [false, true]) {
+    test(`${managed ? "managed review" : "an Ask rule"} for ${tool} overrides saved invitations`, async t => {
+      make("Inbox");
+      addApprovalRule(allowInvitations);
+      if (!managed) addApprovalRule({ tool, decision: "ask" });
+      const approvals = [];
+      const { agent, requests } = await setup(t, () => answer("@Inbox, please help."), {
+        machinePolicy: { managed, disabledTools: [], requireApproval: managed ? [tool] : [] },
+        approval: async (request, options) => { approvals.push({ request, options }); return "always"; },
+      });
+      const text = "Review the quote.";
+      await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+      assert.equal(approvals.length, 1);
+      assert.equal(approvals[0].options.allowAlways, false);
+      assert.equal(approvals[0].request.reviewRequired, true);
+      assert.deepEqual(requests.map(r => r.bot), [null, null], "a forged Always cannot approve a mandatory prompt");
+    });
+  }
+}
+
+test("an approval rule changed during a guest reply cannot be overwritten by Always allow", async t => {
+  make("Inbox");
+  make("Calendar");
+  const block = { tool: "ask_bot", operation: "invite", decision: "deny" };
+  const { agent, requests, events } = await setup(t, ({ bot }, i) => {
+    if (bot === "Inbox") addApprovalRule(block);
+    return answer(["@Inbox, check the date.", "@Calendar, what time?", "No confirmation."][i - 1]);
+  }, { approval: async () => "always" });
+  const text = "Review the date.";
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", null]);
+  assert.deepEqual(readApprovalRules().rules, [block]);
+  assert.match(requests.at(-1).text, /rules blocked the invitation to @Calendar/);
+  assert.ok(events.some(event => event.type === "message" && /approval rules changed during the invitation/.test(event.entry.text)));
+});
+
+test("a guest that cannot finish never creates a standing permission", async t => {
+  make("Inbox");
+  const { agent, requests, events } = await setup(t, ({ bot }, i) => {
+    if (bot) throw new Error("Guest unavailable");
+    return answer(i === 1 ? "@Inbox, check the date." : "No confirmation.");
+  }, { approval: async () => "always" });
+  const text = "Review the date.";
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", null]);
+  assert.deepEqual(readApprovalRules().rules, []);
+  assert.ok(events.some(event => event.type === "message" && /guest didn’t post a reply/.test(event.entry.text)));
+});
+
+test("another chat enabling invitations while the guest replies keeps its rule and reports the effective permission", async t => {
+  make("Inbox");
+  const existing = { ...allowInvitations, note: "Saved in another chat" };
+  const { agent, events } = await setup(t, ({ bot }, i) => {
+    if (bot) addApprovalRule(existing);
+    return answer(i === 1 ? "@Inbox, when is the event?" : "Tuesday.");
+  }, { approval: async () => "always" });
+  const text = "Review the date.";
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.deepEqual(readApprovalRules().rules, [existing]);
+  assert.ok(events.some(event => event.type === "message" && /Automatic bot invitations are on/.test(event.entry.text)));
+});
+
+test("a correction during the guest reply explains why Always allow was not saved", { timeout: 10000 }, async t => {
+  make("Inbox");
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const { agent, events } = await setup(t, ({ bot }, i) => {
+    if (bot) { started.resolve(); return finish.promise; }
+    return answer(i === 1 ? "@Inbox, when is the event?" : "Updated.");
+  }, { approval: async () => "always" });
+  const text = "Review the date.";
+  const work = agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  await started.promise;
+  await agent.submit("/update Use the new plan instead.");
+  finish.resolve(answer("Tuesday."));
+  await work;
+  assert.deepEqual(readApprovalRules().rules, []);
+  assert.ok(events.some(event => event.type === "message" && /didn’t save.*The request changed/.test(event.entry.text)));
+});
+
+test("automatic invitations still check identity and respect a block added after the lead starts", async t => {
+  const inbox = make("Inbox");
+  make("Calendar");
+  addApprovalRule(allowInvitations);
+  const { agent, requests } = await setup(t, (_r, i) => {
+    if (i === 1) { updateBot(inbox.id, { name: "Renamed" }); make("Inbox"); }
+    if (i === 2) addApprovalRule({ tool: "delegate_task", decision: "deny" });
+    return answer(["@Inbox, check the date.", "@Calendar, what time?", "No confirmation."][i - 1]);
+  });
+  const text = "Review the date.";
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.deepEqual(requests.map(r => r.bot), [null, null, null]);
+  assert.match(requests[1].text, /@Inbox is no longer available/);
+  assert.match(requests[2].text, /rules blocked the invitation to @Calendar/);
 });
 
 test("a rule that blocks invitations while approval is open wins over Allow once", async t => {
@@ -493,8 +649,9 @@ test("a correction while a lead invitation waits closes the board before sharing
   const work = agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
   await opened.promise;
   await agent.submit("/update Use the new plan instead.");
-  decision.resolve(true);
+  decision.resolve("always");
   await work;
+  assert.deepEqual(readApprovalRules().rules, []);
   assert.deepEqual(requests.map(r => r.bot), [null, null]);
   assert.match(requests[1].text, /Use the new plan instead/);
   assert.doesNotMatch(requests[1].text, /look up the date|Available to invite/);
@@ -518,8 +675,9 @@ test("Stop cancels an unanswered invitation and a late approval cannot start the
   await work;
   assert.equal(agent.busy, false);
   assert.ok(!events.some(event => event.type === "message" && isReplyRole(event.entry.role)));
-  decision.resolve(true);
+  decision.resolve("always");
   await agent.submit("Different message.");
+  assert.deepEqual(readApprovalRules().rules, []);
   assert.deepEqual(requests.map(r => r.bot), [null, null]);
   assert.doesNotMatch(requests[1].text, /@Inbox, check this/);
   assert.ok(!requests[1].tools.includes("ask_bot"));
@@ -550,6 +708,7 @@ for (const [restriction, options] of [
 ]) {
   test("no invitation offered or run when " + restriction, async t => {
     make("Inbox");
+    addApprovalRule(allowInvitations);
     let prompts = 0;
     const { agent, requests } = await setup(t, () => answer("@Inbox, help."), {
       ...options, approval: async () => { prompts++; return true; },

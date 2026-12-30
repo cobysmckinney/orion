@@ -1,5 +1,5 @@
 // One board belongs to one accepted request. The user selects the initial
-// guests and approves each addition. Only the draft and board posts are
+// guests and can allow automatic invitations. Only the draft and posts are
 // shared, never the transcript, attachments or another bot's private brief.
 import { botMentions, MAIN_BOT_IDENTITY, MAX_INVITES } from "../bot-mentions.js";
 import { ownToolArgs } from "../features/index.js";
@@ -7,9 +7,10 @@ import { toolDefinition } from "../features/tool-definition.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { runInWorkspace } from "../workspace.js";
 import { WAITING_FOR_ANSWER } from "../approval-wording.js";
-import { deniedEverywhere, loadApprovalRules } from "../approvals.js";
+import { addApprovalRuleAsync, approvalRulesUnchanged, decideApproval, loadApprovalRules, ruleNote, waitForApprovalRules } from "../approvals.js";
 
 const ASK = "ask_bot";
+const INVITE = { name: ASK, args: { operation: "invite" } };
 const BOARD_TOOLS = ["delegate_task", ASK];
 const MAX_POST = 1_600, MAX_QUESTION = 800;
 const tag = member => "@" + member.handle;
@@ -54,14 +55,14 @@ function invitationHint(invitations, matches) {
   return [
     ...(!invitations.notices.length && hasSpecialist(candidates) ? [specialistHint(candidates, matches)] : []),
     "To invite a bot, start a short reply with its @handle and one question, without tool calls. Quote literal examples and drafts. " +
-    "Gizmo asks before sharing this message and board posts. Keep the question free of private details.",
+    "Gizmo checks permission before sharing this message and board posts. Keep the question free of private details.",
     "Available to invite: " + candidates.map(tag).join(", "),
   ].join("\n");
 }
 
 // Delay only a possible opening address until we know it's an invitation.
-// Ordinary answers still stream. An invitation appears in the approval
-// prompt instead of leaving a second, unsaved answer in the conversation.
+// Ordinary answers still stream. An invitation belongs to the board, so it
+// must not leave a second, unsaved answer in the conversation.
 function holdAddress(view) {
   let held = "";
   function flush() {
@@ -111,39 +112,74 @@ function postOf(report) {
   return { status: report.status, message: text.length > MAX_POST ? text.slice(0, MAX_POST) + "…" : text };
 }
 
+const requiresReview = policy => BOARD_TOOLS.some(name => policy.requireApproval.includes(name));
+
 async function allowed(ctx, turn, members) {
   const policy = ctx.dependencies.machinePolicy ?? machinePolicy();
   const excluded = new Set(ctx.dependencies.excludeTools);
   if (ctx.isHeadless() || BOARD_TOOLS.some(name => toolDisabled(name, policy) || excluded.has(name))) return false;
-  if (!members.length || !BOARD_TOOLS.some(name => policy.requireApproval.includes(name))) return true;
+  if (!members.length || !requiresReview(policy)) return true;
   return await ctx.confirmSerially({ name: "delegate_task", args: {
     agent: members.map(tag).join(", "), task: "Share this message and replies with the invited bots for this request. Read-only access.",
   } }, { signal: turn.signal, allowAlways: false }) === true;
 }
 
-function invitationsBlocked() {
-  const { rules } = loadApprovalRules();
-  return BOARD_TOOLS.some(name => deniedEverywhere(rules, { name }));
+// Asking a seated guest for a follow-up and sharing a message with a new
+// guest are different permissions. A pre-existing broad Allow grants neither
+// new access nor an exception to the user's Ask or Block rules.
+function invitationPermission(ctx) {
+  const snapshot = loadApprovalRules();
+  const rules = snapshot.rules.filter(rule => rule.decision !== "allow" ||
+    (rule.tool === ASK && rule.operation === INVITE.args.operation));
+  const delegation = decideApproval({ name: "delegate_task" }, { rules, readOnly: true });
+  if (delegation.decision === "deny") return delegation;
+  const alwaysConfirm = delegation.decision === "ask" || snapshot.warnings.length > 0 ||
+    requiresReview(ctx.dependencies.machinePolicy ?? machinePolicy());
+  const permission = decideApproval(INVITE, { rules, confirmTools: true, alwaysConfirm });
+  return permission.source === "default" ? { ...permission, snapshot } : permission;
 }
 
-async function approveInvitation(ctx, turn, { sender, target, message }) {
+function approveInvitation(ctx, turn, { sender, target, message }, allowAlways) {
   turn.sink.setState(WAITING_FOR_ANSWER, true);
-  return await ctx.confirmSerially({
-    name: ASK, args: { bot: tag(target), question: message }, reviewRequired: true,
+  return ctx.confirmSerially({
+    name: ASK, args: { bot: tag(target), question: message }, reviewRequired: !allowAlways,
     effect: {
       kind: "invite_bot", what: `${tag(sender)} wants to invite ${tag(target)} to read your message and the board posts, including the question below.`,
       where: "On this request’s board only. Attachments, browser notes and earlier messages stay with the lead bot.",
       undo: "The guest can’t make changes. Once shared, the message can’t be taken back.", undoable: "no",
     },
     approval_text: message,
-  }, { signal: turn.signal, allowAlways: false }) === true;
+  }, { signal: turn.signal, allowAlways, alwaysScope: "bot invitations in every desktop chat" });
+}
+
+// The invitation succeeds when the guest posts, even if it can only answer
+// part of the question. A failed or stopped guest has no message. A late
+// post must not undo an intervening rule edit or correction.
+async function rememberInvitations(ctx, turn, snapshot, ready, post) {
+  const current = () => !turn.signal.aborted && ctx.isCurrent(turn.current);
+  let reason = "The approval rules changed during the invitation.";
+  if (post.message && current() && ready()) {
+    const rule = { tool: ASK, ...INVITE.args, decision: "allow", note: ruleNote("From an approval") };
+    try { await addApprovalRuleAsync(rule, undefined, () => current() && ready() && approvalRulesUnchanged(snapshot)); }
+    catch { reason = "Gizmo couldn’t update your rules. Check Settings → Rules."; }
+  }
+  if (!current()) return;
+  // Another chat may already have saved this same permission.
+  if (invitationPermission(ctx).decision === "allow") {
+    ctx.ui.message("SYSTEM", "Automatic bot invitations are on. To be asked again, remove Bot invitations in Settings → Rules.");
+    return;
+  }
+  if (turn.current.deadline?.expired) reason = "The request ran out of time.";
+  else if (!ready()) reason = "The request changed.";
+  else if (!post.message) reason = "The guest didn’t post a reply.";
+  ctx.ui.message("SYSTEM", `Gizmo didn’t save your “Always allow” choice for bot invitations. ${reason}`);
 }
 
 function newInvitations(ctx, turn, board, ready) {
   const candidates = new Map((board.candidates ?? []).map(bot => [bot.id, bot]));
   // Do not advertise a guest the user's rules already exclude. Recheck
   // on admission in case the rules change while a bot or the user replies.
-  if (candidates.size && invitationsBlocked()) candidates.clear();
+  if (candidates.size && invitationPermission(ctx).decision === "deny") candidates.clear();
   const notices = [];
   let seats = MAX_INVITES - board.members.length;
   let prompts = MAX_INVITES;
@@ -172,13 +208,23 @@ function newInvitations(ctx, turn, board, ready) {
   async function admit(request) {
     const { target } = request;
     const denied = () => refused(target, `Approval rules blocked the invitation to ${tag(target)}.`);
-    if (invitationsBlocked()) return denied();
-    const approved = await approveInvitation(ctx, turn, request);
-    ctx.checkTurn(turn);
-    if (!ready()) return null;
-    if (!approved) return refused(target, `The user declined the invitation to ${tag(target)}.`);
-    if (invitationsBlocked()) return denied();
-    // Resolve private data only after one-time consent.
+    const { decision, snapshot } = invitationPermission(ctx);
+    if (decision === "deny") return denied();
+    let remember;
+    if (decision === "ask") {
+      const choice = await approveInvitation(ctx, turn, request, Boolean(snapshot));
+      ctx.checkTurn(turn);
+      if (!ready()) return null;
+      if (choice === "always" && snapshot) {
+        try { await waitForApprovalRules(); }
+        catch { return refused(target, "Gizmo couldn’t check the invitation rules."); }
+        ctx.checkTurn(turn);
+        if (!ready()) return null;
+        remember = snapshot;
+      } else if (choice !== true) return refused(target, `The user declined the invitation to ${tag(target)}.`);
+      if (invitationPermission(ctx).decision === "deny") return denied();
+    }
+    // Resolve private data and recheck the identity even on automatic invitations.
     let guest;
     try { guest = board.approvedMember(target); } catch { /* no private folder or notebook errors on the board */ }
     if (!guest) {
@@ -186,7 +232,7 @@ function newInvitations(ctx, turn, board, ready) {
       return refused(target, `${tag(target)} is no longer available.`);
     }
     board.members.push(guest);
-    return guest;
+    return { member: guest, remember };
   }
   return { available, reserve, admit, notices };
 }
@@ -246,14 +292,16 @@ export async function startBotBoard(ctx, turn, offered) {
     for (const item of queue) {
       ctx.checkTurn(turn);
       if (!ready()) break;
-      const member = item.member ?? await invitations.admit(item);
-      if (!member || !ready()) continue;
+      const admitted = item.member ? item : await invitations.admit(item);
+      if (!admitted || !ready()) continue;
+      const { member, remember } = admitted;
       if (item.sender === lead) posts.push({ from: tag(lead), to: tag(member), message: item.message });
       const step = { name: "bot_board", args: { bot: tag(member) }, botId: member.id };
       turn.sink.toolStarted(step);
       let post, target;
       try { ({ post, target } = await respond(member, item.followUp, turn.signal, step)); }
       finally { turn.sink.toolFinished(step, post ?? blocked("Stopped")); }
+      if (remember) await rememberInvitations(ctx, turn, remember, ready, post);
       if (item.followUp || !post.message) continue;
       if (target && replies.delete(target)) {
         queue.push({ member: members.find(bot => bot.id === target), followUp: true });

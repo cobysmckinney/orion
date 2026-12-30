@@ -135,7 +135,8 @@ test("a lead bot can propose an @ invitation in an ordinary desktop chat before 
   assert.equal(prompt.kind, "confirm");
   assert.match(prompt.effect.what, /@Planner.*@Time-Keeper/);
   assert.match(prompt.label, /which date works/);
-  assert.equal(prompt.allowAlways, false);
+  assert.equal(prompt.allowAlways, true);
+  assert.match(prompt.alwaysScope, /bot invitations in every desktop chat/);
   assert.equal(manager.answer(id, prompt.id, "approve"), true);
   await until(() => statusOf(manager, id) === "idle", "combined reply");
   assert.equal(requests.length, 3);

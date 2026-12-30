@@ -20,7 +20,7 @@ Gizmo works on this computer with your account. It sees what a task needs, when 
 
 An **@mention** in a new message invites a bot or a group to a board for that request. Grouping bots in the sidebar alone shares nothing. Check the names above the message before sending.
 
-Even without an **@mention**, a bot can propose a specialist. Gizmo compares your message with bot names and instructions on this computer. The suggestion contains handles and matching words from your message. It leaves out the specialists’ instructions and notebooks. Gizmo shows you the question and asks for approval before sharing anything with a new guest.
+Even without an **@mention**, a bot can propose a specialist. Gizmo compares your message with bot names and instructions on this computer. The suggestion contains handles and matching words from your message. It leaves out the specialists’ instructions and notebooks. By default, Gizmo shows you the question and asks before sharing with a new guest. If you choose **Always allow for all bots**, any bot can invite another in future desktop chats without asking. Remove **Bot invitations** in **Settings → Rules** to be asked again.
 
 Each guest sees your message, its own instructions and notebook, and the board posts, including earlier posts on that board. Earlier conversations, browser hand-backs and attachments stay with the lead bot. Guests can read public pages and connected Microsoft 365 data. They use your configured model service, just as the lead bot does.
 

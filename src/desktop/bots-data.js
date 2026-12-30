@@ -76,8 +76,8 @@ function boardFor(text, lead, roster, bots, members = []) {
     specialists: signal => matchSpecialists(text, bots, signal) };
 }
 
-// Only the ids chosen in the composer authorize sharing without a new
-// prompt. Resolve them from one current directory snapshot before acceptance.
+// The composer authorizes only the selected ids. Resolve them from one
+// current directory snapshot. Bot-initiated invitations check their own rule.
 export function invitedBots(text, sender, ids) {
   if (!Array.isArray(ids) || !ids.length || ids.length > MAX_INVITES) throw new Error('Check the bots mentioned in your message.');
   const bots = listBots(intactJobs() ?? []);

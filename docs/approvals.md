@@ -6,6 +6,8 @@ Gizmo works on its own. Routine changes run automatically, including edits to fi
 
 Gizmo still asks before Administrator actions, actions that require review under a managed policy, and changes such as sending a Microsoft 365 message. A risky shell command prompts for review unless an exact approval already covers that command, its working folder and the scripts it runs. An explicit block always wins.
 
+In desktop chats, a bot asks before [inviting another bot](bots-and-schedules.md#invite-bots-to-a-message). Choose **Always allow… → Always allow for all bots** to let any lead or guest share the current message and board posts with other bots automatically. After a successful reply, this saves **Bot invitations** (`ask_bot` with operation `invite`) in **Settings → Rules**. Remove it there to restore prompts. A general Allow rule for a tool or for all tools doesn’t enable automatic invitations.
+
 ## What an approval says
 
 An approval leads with what will happen, in plain words that Gizmo's code writes from the call and the risk checks, never the model:
