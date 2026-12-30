@@ -1715,6 +1715,7 @@ test("a failed reply leaves both senders' questions unanswered without exposing 
   }
   assert.doesNotMatch(lead, /Private provider error/);
   assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
+  assert.equal(agent.conversation.at(-1).content, "Two checks left.\n\nNote: No report from @Bot0.");
 });
 
 for (const text of ["@All please check.", "@Inbox and @Calendar please check."]) {
@@ -1733,6 +1734,7 @@ for (const text of ["@All please check.", "@Inbox and @Calendar please check."])
     assert.equal(requests[1].toolChoice, "none");
     assert.match(requests[1].text, /used its time budget/);
     assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
+    assert.match(agent.conversation.at(-1).content, /\n\nNote: The time limit was reached before @Calendar finished\.$/);
   });
 }
 
@@ -1790,6 +1792,7 @@ for (const mode of ["native", "bridge"]) {
       if (corrected) {
         assert.match(last.text, /replacement order/);
         assert.doesNotMatch(last.text, /The parcel shipped|Available to invite/);
+        assert.equal(agent.conversation.at(-1).content, "Here is the latest.\n\nNote: The bots stopped when you updated the request.");
         return;
       }
       assert.match(last.text, /The parcel shipped\./);
@@ -1802,6 +1805,8 @@ for (const mode of ["native", "bridge"]) {
       }
       const saved = loadSession(agent.recoveryId);
       assert.equal(saved.replyRecords.at(-1).outcome, expired ? "Partial" : "Finished");
+      assert.equal(agent.conversation.at(-1).content, "Here is the latest." + (!expired ? "" :
+        "\n\nNote: The time limit was reached" + (pending ? " before @Calendar, @Inbox finished." : ".")));
       if (!expired) assert.deepEqual(saved.botHandoff.members.map(member => member.id), [guest.id]);
     });
   }
@@ -2165,6 +2170,28 @@ for (const mode of ["native", "bridge"]) {
     assert.equal(wrong.reply.outcome, "Finished");
   });
 }
+
+// The user never sees Partial without a reason, whatever was asked.
+test("a request without checks also says why it ends Partial", async t => {
+  const partial = calls(["submit_report", { status: "partial", summary: "Step two is unclear.", gaps: ["Who does it."] }]);
+  for (const [first, note] of [
+    [partial, "Incomplete report from @Cedar."],
+    [calls(["submit_report", { status: "complete", summary: "Step. ".repeat(1_100) }]), "@Cedar's report was shortened."],
+  ]) {
+    removeTree(CONFIG_DIR);
+    const { final, reply } = await verifiedBoard(t, "Check the plan.", [first, "Fine.", "The plan is ready."]);
+    assert.equal(reply.outcome, "Partial");
+    assert.equal(final, "The plan is ready.\n\nNote: " + note);
+  }
+});
+
+test("a note after the answer is not part of the lead's draft", async t => {
+  const draft = "Hello Ana, see you on Friday.";
+  const { agent, final } = await verifiedBoard(t, "Prepare a note for Ana.", [draft,
+    calls(["submit_report", { status: "partial", summary: "Ana's address is missing.", gaps: ["The address."] }]), draft]);
+  assert.equal(final, draft + "\n\nNote: Incomplete report from @Maple.");
+  assert.equal(agent.botHandoff.members.find(member => member.id === agent.botHandoff.authorId)?.handle, "Cedar");
+});
 
 test("a guest is offered quotes only when the request compares prices", async t => {
   const { requests } = await verifiedBoard(t, "Check the plan.", ["Fine.", "Fine.", "The plan is fine."]);

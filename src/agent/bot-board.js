@@ -7,7 +7,7 @@ import {
 } from "../bot-handoff.js";
 import { endsTurnWithDone, withoutDoneText } from "./mark-done.js";
 import {
-  assessBoard, checkInstructions, contributionPlan, leadChecks, noteForAnswer, planChecks, possibleChecks, recordReport,
+  checkInstructions, contributionPlan, leadChecks, NO_ANSWER, noteForAnswer, planChecks, possibleChecks, reasonsNote, recordReport,
 } from "./board-checks.js";
 import { replyProse } from "./history-view.js";
 import { SENT_RESULT_CHARS } from "../constants.js";
@@ -582,11 +582,11 @@ function newInvitations(ctx, turn, board, ready) {
     let guest;
     try { guest = board.approvedMember(target); } catch { /* no private folder or notebook errors on the board */ }
     if (!guest) {
-      turn.current.helpersPartial = true;
+      board.partial("@ is no longer available.", target);
       return refused(target, `${tag(target)} is no longer available.`);
     }
     if (!await fits(guest, request.previous)) {
-      turn.current.helpersPartial = true;
+      board.partial("There was no room to ask @.", target);
       return refused(target, `No room for ${tag(target)}'s reply. The invitation was not sent.`);
     }
     if (decision === "allow") board.automatic.add(guest.id);
@@ -608,12 +608,19 @@ export async function startBotBoard(ctx, turn, offered) {
   board.original = new Set(members.map(member => member.id));
   board.automatic = new Set();
   board.assigned = new Set(board.original);
+  // Everything that ends the request Partial says why. "@" stands for the
+  // bots it applies to.
+  board.reasons = new Map();
+  board.partial = (reason, ...bots) => {
+    turn.current.helpersPartial = true;
+    board.reasons.set(reason, [...new Set([...board.reasons.get(reason) ?? [], ...bots])]);
+  };
   board.current = () => {
     if (!board.assignments && !board.preference) return true;
     try {
       if (board.preference ? board.preference.active() : board.dutiesCurrent()) return true;
     } catch { /* unavailable */ }
-    turn.current.helpersPartial = true;
+    board.partial("The group, workflow or assignment changed during this request.");
     return false;
   };
   if (board.procedureCandidate && board.canReview()) {
@@ -640,7 +647,7 @@ export async function startBotBoard(ctx, turn, offered) {
 
   function unanswered(post, member) {
     questions.get(post).unanswered = tag(member);
-    turn.current.helpersPartial = true;
+    board.partial(NO_ANSWER, member);
   }
 
   // A correction restored with the task precedes this draft. Only a new
@@ -648,9 +655,27 @@ export async function startBotBoard(ctx, turn, offered) {
   const priorUpdate = turn.current.lastUpdate;
   const corrected = () => turn.current.pendingUpdate || turn.current.lastUpdate !== priorUpdate;
   const ready = () => !corrected() && !turn.current.deadline?.expired;
+  // The final answer, or null for a reply that is none.
+  function finalAnswer(reply, tools) {
+    if (reply.message.refusal || tools.some(tool => tool.invalid) || (tools.length && !endsTurnWithDone(tools, reply, turn.mode))) return null;
+    return turn.mode === "bridge" ? withoutDoneText(reply.text) : reply.text;
+  }
+  let addedNote = "";
+  function withNote(answer, note) {
+    addedNote = note && "\n\n" + note;
+    return note ? { answer, note } : null;
+  }
+  // For a board that closed early: its reports no longer matter, only why
+  // the outcome is Partial.
+  function noteReasons(_frame, reply, tools) {
+    const answer = finalAnswer(reply, tools);
+    if (answer === null || !turn.current.helpersPartial && !turn.current.incompleteGuests?.size) return null;
+    return withNote(answer, reasonsNote(corrected() ? new Map([["The bots stopped when you updated the request.", []]]) : board.reasons));
+  }
   function interrupted() {
     if (!members.length) return;
-    turn.current.helpersPartial = true;
+    board.partial("The time limit was reached before the bots finished.");
+    turn.policy = { ...turn.policy, noteAnswer: noteReasons };
     turn.boardNote = () => "Collaboration was interrupted. Follow the latest user message and flag any outstanding checks.";
   }
   if (!ready()) return interrupted();
@@ -662,7 +687,8 @@ export async function startBotBoard(ctx, turn, offered) {
     if (!members.length) return;
     const reason = "Collaboration was not approved. No invitations were sent.";
     turn.boardNote = () => reason;
-    turn.current.helpersPartial = true;
+    board.partial(reason);
+    turn.policy = { ...turn.policy, noteAnswer: noteReasons };
     turn.sink.activity(reason, "warning");
     return;
   }
@@ -710,7 +736,9 @@ export async function startBotBoard(ctx, turn, offered) {
       const end = beforeRevisionLookups(turn.history, turn.history.length - (failed ? 0 : 1), reply);
       return turn.history[end - 1] === turn.userMessage ? failedHandoff(board, reply.id) : null;
     }
-    const handoff = completedHandoff(board, reply.id, replyProse(final.content, turn.mode === "bridge"));
+    // The note is not part of the lead's draft.
+    const written = addedNote ? final.content.replace(addedNote, () => "") : final.content;
+    const handoff = completedHandoff(board, reply.id, replyProse(written, turn.mode === "bridge"));
     const result = savedBotHandoff(handoff, reply, lead.id);
     // Keep the invitation available for a deliberate save while this
     // reply is current. savedBotHandoff strips it on the way to disk.
@@ -788,7 +816,7 @@ export async function startBotBoard(ctx, turn, offered) {
     let current;
     try { if (stillAllowed()) current = previous ? board.approvedMember(previous) : member; } catch { /* unavailable */ }
     if (!current) {
-      turn.current.helpersPartial = true;
+      board.partial("@ could not be asked, because an invitation, a bot or its group changed.", member);
       replies.delete(member.id);
       for (const post of incoming) unanswered(post, member);
       const post = { from: tag(member), ...blocked(previous ? "This bot is no longer available for this follow-up." :
@@ -913,12 +941,13 @@ export async function startBotBoard(ctx, turn, offered) {
       pending.delete(member.id);
     }
     if (turn.current.deadline?.expired) {
-      turn.current.helpersPartial = true;
       followUps = false;
       replies.clear();
       // An author still waiting for an answer never finished its own work.
       const missing = [...queue.slice(index).map(item => item.member ?? item.target), ...unfinished.reverse()];
       outstanding = [...new Map(missing.map(member => [member.id, member])).values()];
+      if (outstanding.length) board.partial("The time limit was reached before @ finished.", ...outstanding);
+      else board.partial("The time limit was reached.");
     }
     return true;
   }
@@ -975,7 +1004,7 @@ export async function startBotBoard(ctx, turn, offered) {
     if (!ready() || !member || !replies.has(member.id)) return blocked("Only invited bots with a reply left can answer.");
     if (typeof question !== "string" || !question.trim() || question.length > MAX_QUESTION) return blocked("Ask one short question.");
     if (noRoom) {
-      turn.current.helpersPartial = true;
+      board.partial("There was no room for another question to @.", member);
       return blocked("This batch cannot fit. Use the existing posts or ask fewer questions.");
     }
     replies.delete(member.id);
@@ -1006,22 +1035,21 @@ export async function startBotBoard(ctx, turn, offered) {
 
   const canInvite = () => turn.invitationHint && ready() && !turn.finalRound && !turn.verificationFollowUp;
   const { response } = turn.views;
-  const needsCheck = () => ready() && board.evidence.size && (Object.values(board.checks).some(Boolean) ||
-    assessBoard(board, turn.replyRecord).gaps.length > 0);
   turn.views.response = () => canInvite() ? holdAddress(response()) : response();
   // The answer stays as the lead wrote it. The note goes after it.
   function noteAnswer(frame, reply, tools) {
-    if (!needsCheck() || !board.current() || reply.message.refusal || tools.some(tool => tool.invalid) ||
-        (tools.length && !endsTurnWithDone(tools, reply, turn.mode))) return null;
+    if (corrected() || !board.current()) return noteReasons(frame, reply, tools);
+    const answer = finalAnswer(reply, tools);
+    if (answer === null || !board.evidence.size && !turn.current.helpersPartial && !turn.current.incompleteGuests?.size) return null;
     board.checked = false;
-    const answer = turn.mode === "bridge" ? withoutDoneText(reply.text) : reply.text;
     const note = noteForAnswer(board, frame, answer);
+    if (!ready() || !Object.values(board.checks).some(Boolean)) board.checked = false;
     const plan = board.procedureCandidate;
     if (board.checked && plan && board.reviewable && !turn.reviewedDirection && !ctx.knowledgeHolds.length && !invitations.notices.length &&
         !turn.current.helpersPartial && !turn.current.incompleteGuests?.size && plan.duties.every(row => board.work.has(row.botId)) && board.canReview()) {
       turn.replyRecord.checkedHandoff = board.checkedScope(plan, board.evidence);
     }
-    return note && { answer, note };
+    return withNote(answer, note);
   }
   function takeReply(frame, reply, round) {
     if (!canInvite() || turn.omitInvitations || round >= frame.maxRounds() || reply.text.length > MAX_QUESTION) return null;

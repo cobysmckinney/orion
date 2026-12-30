@@ -84,18 +84,34 @@ test("findings agree across notations, and only then", () => {
   }
 });
 
-test("an incomplete report is named at any length, and a complete one the host shortened is not", () => {
-  const note = submission => {
-    const board = { checks: planChecks("Compare the supplier quotes."), evidence: new Map(), requests: new Map() };
+test("times in two zones neither disagree nor confirm each other", () => {
+  const corroborated = (a, b) => {
+    const board = { checks: planChecks("Verify the facts independently."), evidence: new Map(), requests: new Map() };
+    for (const [id, value] of [["A", a], ["B", b]]) recordReport(board, { id, handle: id }, { findings: [{ key: "Start", value, refs: ["https://example.invalid/" + id] }], gaps: [] }, { status: "complete", message: "Done." });
+    return assessBoard(board).corroborated.length;
+  };
+  assert.deepEqual([corroborated("March 14, 3 PM ET", "March 14, 3 PM ET"), corroborated("March 14, 3 PM ET", "March 14, 1 PM PT")], [1, 0]);
+});
+
+test("an incomplete report is named at any length, and one the host shortened says only that", () => {
+  const note = (submission, request = "Compare the supplier quotes.", answer = "Done.") => {
+    const board = { checks: planChecks(request), evidence: new Map(), requests: new Map() };
     const report = buildReport({ submission }, { profile: {}, observed: new Set(), changes: [], stats: {}, postLimit: MAX_BOT_POST });
     recordReport(board, { id: "a", handle: "Cedar" }, report, postOf(report));
     assert.deepEqual(assessBoard(board).unresolved, submission.status === "complete" && submission.summary.length < MAX_BOT_POST ? [] : ["@Cedar"]);
-    return noteForAnswer(board, { current: {}, replyRecord: {} }, "Done.");
+    return noteForAnswer(board, { current: {}, replyRecord: {} }, answer);
   };
   const incomplete = "Note: Incomplete report from @Cedar.";
   for (const length of [40, MAX_BOT_POST - 10, MAX_BOT_POST + 100]) for (const [status, gaps, expected] of [
-    ["partial", ["Delivery fee missing"], incomplete], ["blocked", ["Delivery fee missing"], incomplete], ["blocked", [], incomplete], ["complete", [], ""],
-  ]) assert.equal(note({ status, summary: "A base USD 95.".padEnd(length, "x"), gaps }), expected, status + " " + length);
+    ["partial", ["Delivery fee missing"], incomplete], ["blocked", ["Delivery fee missing"], incomplete], ["blocked", [], incomplete], ["complete", [], length < MAX_BOT_POST ? "" : "Note: @Cedar's report was shortened."],
+  ]) for (const request of ["Compare the supplier quotes.", "Check the plan."]) {
+    assert.equal(note({ status, summary: "A base USD 95.".padEnd(length, "x"), gaps }, request), expected, status + " " + length + " " + request);
+  }
+  // Naming the bot is not enough. The answer has to say that something is missing.
+  const partial = { status: "partial", summary: "A base USD 95.", gaps: ["Delivery fee missing"] };
+  assert.equal(note(partial, "Check the plan.", "Thanks to @Cedar, the plan is ready."), incomplete);
+  assert.equal(note(partial, "Check the plan.", "No changes. Cedar checked the plan."), incomplete);
+  assert.equal(note(partial, "Check the plan.", "Cedar could not find the delivery fee."), "");
 });
 
 test("a guest is asked only for the facts its own part needs", () => {
